@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dbx_core::db::duckdb_worker_process::DuckDbWorkerClient;
 use dbx_core::db::duckdb_worker_protocol::{
-    DuckDbWorkerConnectParams, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerRequest, DuckDbWorkerResponse,
+    DuckDbWorkerConnectParams, DuckDbWorkerExecuteParams, DuckDbWorkerMethod, DuckDbWorkerPath, DuckDbWorkerRequest,
+    DuckDbWorkerResponse,
 };
 use dbx_core::query_cancel::{RunningQueries, RunningTaskMetadata};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
@@ -35,6 +36,46 @@ async fn worker_parquet_exports_preserve_rows_and_project_totals() {
 async fn worker_export_snapshots_preserve_values_and_cleanup() {
     let _guard = duckdb_worker_process_test_guard().await;
     export_regressions::run_snapshot_cleanup(PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_process_opens_primary_and_attached_files_read_only() {
+    use dbx_core::models::connection::AttachedDatabaseConfig;
+
+    let _guard = duckdb_worker_process_test_guard().await;
+    let paths = [temp_duckdb_path(), temp_duckdb_path(), temp_duckdb_path()];
+    for path in &paths {
+        let con = duckdb::Connection::open(path).unwrap();
+        con.execute_batch("CREATE TABLE orders AS SELECT 42 AS id").unwrap();
+    }
+    let params = DuckDbWorkerConnectParams {
+        path: DuckDbWorkerPath::ReadOnly(paths[0].to_string_lossy().into_owned()),
+        attached_databases: vec![AttachedDatabaseConfig {
+            name: "archive".into(),
+            path: paths[1].to_string_lossy().into_owned(),
+        }],
+        init_script: None,
+    };
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    let client = DuckDbWorkerClient::open_with_params(Some(executable), params, 4).await.unwrap();
+    client
+        .attach_database(AttachedDatabaseConfig { name: "other".into(), path: paths[2].to_string_lossy().into_owned() })
+        .await
+        .unwrap();
+
+    for table in ["orders", "archive.orders", "other.orders"] {
+        let result = client.execute(None, format!("SELECT id FROM {table}"), None, None, None).await.unwrap();
+        assert_eq!(result.rows, vec![vec![serde_json::json!(42)]]);
+        let error = client
+            .execute(None, format!("INSERT INTO {table} VALUES (99)"), None, None, None)
+            .await
+            .expect_err("file must be read-only");
+        assert!(error.to_lowercase().contains("read-only"), "{error}");
+    }
+    client.shutdown().await;
+    for path in paths {
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -178,24 +219,35 @@ async fn worker_process_recovers_after_registered_cancel_interrupt() {
     let execution_id = "duckdb-worker-cancel-test";
     let registered = running_queries
         .register_task(execution_id.to_string(), RunningTaskMetadata::query("duckdb-conn", "main", None));
-    let cancel_client = client.clone();
-    running_queries.register_interrupt(execution_id, move || {
-        let cancel_client = cancel_client.clone();
-        tokio::spawn(async move {
-            let _ = cancel_client.cancel().await;
-        });
-    });
+    // Query dispatch signals the operation token from the registry callback.
+    // A detached worker kill can arrive after the next query reconnects.
+    let operation_cancel = CancellationToken::new();
+    let interrupt_token = operation_cancel.clone();
+    running_queries.register_interrupt(execution_id, move || interrupt_token.cancel());
 
     let long_query = client.execute(
         None,
         "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
         Some(10),
-        Some(registered.token()),
+        Some(operation_cancel),
         Some(Duration::from_secs(30)),
     );
     tokio::pin!(long_query);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let wait_until_busy = async {
+        loop {
+            match client.list_databases().await {
+                Err(error) if error == "DuckDB worker is executing a query" => break,
+                Err(error) => panic!("failed to check whether the query started: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        result = &mut long_query => panic!("long query finished before cancellation: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(5), wait_until_busy) => ready.expect("worker should start executing the query"),
+    }
     assert!(running_queries.cancel(execution_id));
 
     let cancelled = tokio::time::timeout(Duration::from_secs(5), &mut long_query)
@@ -352,7 +404,7 @@ async fn worker_process_exits_when_stdin_closes_during_active_query() {
             "connect",
             DuckDbWorkerMethod::Connect,
             DuckDbWorkerConnectParams {
-                path: db_path.to_string_lossy().to_string(),
+                path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
                 attached_databases: Vec::new(),
                 init_script: None,
             },
@@ -371,6 +423,7 @@ async fn worker_process_exits_when_stdin_closes_during_active_query() {
             DuckDbWorkerExecuteParams {
                 sql: "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
                 database: None,
+                schema: None,
                 max_rows: Some(10),
                 preserve_insertion_order: false,
             },
@@ -402,9 +455,11 @@ async fn worker_process_is_killed_after_connect_timeout() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(1),
         Duration::from_secs(5),
@@ -438,9 +493,11 @@ async fn worker_process_is_killed_after_connect_error() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -494,9 +551,11 @@ async fn worker_process_retries_connect_after_transient_file_lock() {
     let client = DuckDbWorkerClient::new_unconnected_with_timeouts(
         executable,
         Vec::new(),
-        db_path.to_string_lossy().to_string(),
-        Vec::new(),
-        None,
+        DuckDbWorkerConnectParams {
+            path: DuckDbWorkerPath::ReadWrite(db_path.to_string_lossy().to_string()),
+            attached_databases: Vec::new(),
+            init_script: None,
+        },
         4,
         Duration::from_secs(5),
         Duration::from_secs(5),
@@ -569,6 +628,405 @@ async fn worker_shutdown_checkpoints_and_removes_wal() {
     client.shutdown().await;
     assert!(!wal_path.exists(), "second shutdown should also remove the WAL file");
     let _ = std::fs::remove_file(&db_path);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_process_syncs_schema_for_direct_and_paginated_editor_queries() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    let dir = std::env::temp_dir().join(format!("dbx-duckdb-schema-e2e-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("1.duckdb");
+
+    let client =
+        DuckDbWorkerClient::open_with_executable(executable, db_path.to_string_lossy().to_string(), Vec::new(), None)
+            .await
+            .expect("worker process connects");
+
+    let special_schema = r#"my "quoted".schema"#;
+    let quoted_special = format!("\"{}\"", special_schema.replace('"', "\"\""));
+    client
+        .execute(
+            Some("main".to_string()),
+            format!(
+                "CREATE TABLE main.items (id INTEGER, src VARCHAR); \
+                 INSERT INTO main.items VALUES (1, 'main'); \
+                 CREATE SCHEMA a; \
+                 CREATE TABLE a.items (id INTEGER, src VARCHAR); \
+                 INSERT INTO a.items VALUES (1, 'a-1'), (2, 'a-2'), (3, 'a-3'); \
+                 CREATE SCHEMA b; \
+                 CREATE TABLE b.items (id INTEGER, src VARCHAR); \
+                 INSERT INTO b.items VALUES (1, 'b-1'); \
+                 CREATE SCHEMA {quoted_special}; \
+                 CREATE TABLE {quoted_special}.items (id INTEGER, src VARCHAR); \
+                 INSERT INTO {quoted_special}.items VALUES (1, 'special-1');"
+            ),
+            Some(10),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("seed schemas and tables");
+
+    // 1. Direct execution with schema = `a` updates current_schema() and resolves unqualified table.
+    let ctx_a = client
+        .execute_with_schema(
+            Some("main".to_string()),
+            Some("a".to_string()),
+            "SELECT current_database(), current_schema()".to_string(),
+            Some(10),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("query context in schema a");
+    assert_eq!(ctx_a.rows, vec![vec![serde_json::json!("1"), serde_json::json!("a")]]);
+
+    // 2. Paginated execution (the path used by DBX's SQL editor) syncs schema across pages.
+    let page1 = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("a".to_string()),
+            "SELECT id, src, current_schema() AS active_schema FROM items ORDER BY id".to_string(),
+            Some(100),
+            2,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("page 1 in schema a");
+    assert_eq!(
+        page1.rows,
+        vec![
+            vec![serde_json::json!(1), serde_json::json!("a-1"), serde_json::json!("a")],
+            vec![serde_json::json!(2), serde_json::json!("a-2"), serde_json::json!("a")],
+        ]
+    );
+    assert!(page1.has_more);
+    let session_id = page1.session_id.clone().expect("page 1 session id");
+
+    // Fetching next page after switching schema must reject the stale cursor cleanly.
+    let mismatch = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("b".to_string()),
+            "SELECT id, src, current_schema() AS active_schema FROM items ORDER BY id".to_string(),
+            Some(100),
+            2,
+            Some(&session_id),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect_err("schema mismatch must expire page session");
+    assert!(mismatch.contains("expired"), "unexpected error: {mismatch}");
+
+    // Start a fresh paged query in schema `a` and read both pages to completion.
+    let fresh_page1 = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("a".to_string()),
+            "SELECT id, src FROM items ORDER BY id".to_string(),
+            Some(100),
+            2,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("fresh page 1");
+    let fresh_session_id = fresh_page1.session_id.expect("fresh session id");
+    let fresh_page2 = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("a".to_string()),
+            "SELECT id, src FROM items ORDER BY id".to_string(),
+            Some(100),
+            2,
+            Some(&fresh_session_id),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("fresh page 2");
+    assert_eq!(fresh_page2.rows, vec![vec![serde_json::json!(3), serde_json::json!("a-3")]]);
+    assert!(!fresh_page2.has_more);
+
+    // Snapshot cleanup at the end of page 2 must NOT reset current_schema() back to main.
+    let after_cleanup = client
+        .execute(None, "SELECT current_schema()".to_string(), Some(10), None, Some(Duration::from_secs(5)))
+        .await
+        .expect("query schema after snapshot cleanup");
+    assert_eq!(after_cleanup.rows, vec![vec![serde_json::json!("a")]]);
+
+    // 3. Special-character schema name works through paginated execution.
+    let special_res = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some(special_schema.to_string()),
+            "SELECT current_schema(), src FROM items".to_string(),
+            Some(100),
+            10,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("query special-character schema");
+    assert_eq!(special_res.rows, vec![vec![serde_json::json!(special_schema), serde_json::json!("special-1")]]);
+
+    // 4. Switching back to `main` restores `main` context.
+    let back_to_main = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("main".to_string()),
+            "SELECT current_schema(), src FROM items".to_string(),
+            Some(100),
+            10,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("query main schema");
+    assert_eq!(back_to_main.rows, vec![vec![serde_json::json!("main"), serde_json::json!("main")]]);
+
+    client.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_process_syncs_schema_through_dbx_core_execute_multi_and_respects_in_script_use() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    // Linux CI test threads default to a 2 MiB stack, while debug-mode
+    // `dbx_core::query::execute_multi_*` futures have a large state machine.
+    // Match `export_regressions::run_with_stack` by polling on a 16 MiB thread
+    // and boxing each `execute_multi` call onto the heap.
+    run_on_large_stack(move || run_dbx_core_execute_multi_schema_sync(executable));
+}
+
+fn run_on_large_stack<F: std::future::Future<Output = ()> + 'static>(test: impl FnOnce() -> F + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(Box::pin(test()));
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn run_dbx_core_execute_multi_schema_sync(executable: PathBuf) {
+    let dir = std::env::temp_dir().join(format!("dbx-duckdb-core-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("1.duckdb");
+
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.expect("open storage");
+    let state = dbx_core::connection::AppState::new(storage);
+    let conn_id = "duckdb-schema-sync".to_string();
+    let config: dbx_core::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+        "id": conn_id,
+        "name": "1.duckdb",
+        "db_type": "duckdb",
+        "host": db_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "query_timeout_secs": 30,
+        "keepalive_interval_secs": 0
+    }))
+    .expect("connection config");
+
+    let client = std::sync::Arc::new(
+        DuckDbWorkerClient::open_with_executable(executable, db_path.to_string_lossy().to_string(), Vec::new(), None)
+            .await
+            .expect("worker connects"),
+    );
+    client
+        .execute(
+            Some("main".to_string()),
+            "CREATE SCHEMA a; \
+             CREATE TABLE a.orders (id INTEGER, label VARCHAR); \
+             INSERT INTO a.orders VALUES (1, 'order-a'); \
+             CREATE SCHEMA b; \
+             CREATE TABLE b.orders (id INTEGER, label VARCHAR); \
+             INSERT INTO b.orders VALUES (2, 'order-b');"
+                .to_string(),
+            Some(10),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("seed schemas");
+
+    state.configs.write().await.insert(conn_id.clone(), config.clone());
+    state
+        .insert_connection_pool(conn_id.clone(), dbx_core::connection::PoolKind::DuckDbWorker(client.clone()), &config)
+        .await
+        .expect("insert duckdb pool");
+
+    // Editor single-statement execution with page_size (default desktop editor path).
+    let paged_options =
+        dbx_core::query::QueryExecutionOptions { max_rows: Some(1000), page_size: Some(100), ..Default::default() };
+    let single = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "SELECT current_database(), current_schema();",
+        Some("a"),
+        None,
+        paged_options.clone(),
+    ))
+    .await
+    .expect("execute single statement in schema a");
+    assert_eq!(single[0].result.rows, vec![vec![serde_json::json!("1"), serde_json::json!("a")]]);
+
+    let unqualified = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "SELECT id, label FROM orders;",
+        Some("a"),
+        None,
+        paged_options.clone(),
+    ))
+    .await
+    .expect("query unqualified table in schema a");
+    assert_eq!(unqualified[0].result.rows, vec![vec![serde_json::json!(1), serde_json::json!("order-a")]]);
+
+    // Multi-statement DDL + DML + SELECT resolves inside schema `a`.
+    let batch = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "CREATE TABLE notes (body VARCHAR); INSERT INTO notes VALUES ('in-a'); SELECT current_schema(), body FROM notes;",
+        Some("a"),
+        None,
+        dbx_core::query::QueryExecutionOptions::default(),
+    ))
+    .await
+    .expect("execute multi-statement batch in schema a");
+    assert_eq!(batch.len(), 3);
+    assert_eq!(batch[2].result.rows, vec![vec![serde_json::json!("a"), serde_json::json!("in-a")]]);
+
+    // Explicit `USE b;` inside a multi-statement batch overrides schema for the remainder of that batch.
+    let explicit_use = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "USE b; SELECT current_schema(), label FROM orders;",
+        Some("a"),
+        None,
+        dbx_core::query::QueryExecutionOptions::default(),
+    ))
+    .await
+    .expect("execute multi-statement batch with explicit USE");
+    assert_eq!(explicit_use.len(), 2);
+    assert_eq!(explicit_use[1].result.rows, vec![vec![serde_json::json!("b"), serde_json::json!("order-b")]]);
+
+    // Explicit `SET schema = 'b';` inside a multi-statement batch also works.
+    let explicit_set = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "SET schema = 'b'; SELECT current_schema(), label FROM orders;",
+        Some("a"),
+        None,
+        dbx_core::query::QueryExecutionOptions::default(),
+    ))
+    .await
+    .expect("execute multi-statement batch with explicit SET schema");
+    assert_eq!(explicit_set.len(), 2);
+    assert_eq!(explicit_set[1].result.rows, vec![vec![serde_json::json!("b"), serde_json::json!("order-b")]]);
+
+    // Next separate editor execution still respects the toolbar's selected schema (`a`).
+    let back_to_toolbar = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client_typed(
+        &state,
+        &conn_id,
+        "main",
+        "SELECT current_schema(), label FROM orders;",
+        Some("a"),
+        None,
+        paged_options,
+    ))
+    .await
+    .expect("next run syncs back to toolbar schema a");
+    assert_eq!(back_to_toolbar[0].result.rows, vec![vec![serde_json::json!("a"), serde_json::json!("order-a")]]);
+
+    client.shutdown().await;
+    drop(state);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_process_legacy_fallback_syncs_schema_without_worker_protocol_support() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    let executable = PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver"));
+    let dir = std::env::temp_dir().join(format!("dbx-duckdb-legacy-schema-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let db_path = dir.join("1.duckdb");
+
+    let client =
+        DuckDbWorkerClient::open_with_executable(executable, db_path.to_string_lossy().to_string(), Vec::new(), None)
+            .await
+            .expect("worker process connects");
+
+    let special_schema = r#"legacy "quoted".schema"#;
+    let quoted_special = format!("\"{}\"", special_schema.replace('"', "\"\""));
+    client
+        .execute(
+            Some("main".to_string()),
+            format!(
+                "CREATE SCHEMA a; \
+                 CREATE TABLE a.items (src VARCHAR); \
+                 INSERT INTO a.items VALUES ('legacy-a'); \
+                 CREATE SCHEMA {quoted_special}; \
+                 CREATE TABLE {quoted_special}.items (src VARCHAR); \
+                 INSERT INTO {quoted_special}.items VALUES ('legacy-special');"
+            ),
+            Some(10),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("seed legacy test schemas");
+
+    // Simulate an older installed dbx-duckdb-driver binary that did not advertise `supportsExecuteSchema`.
+    client.set_supports_execute_schema_for_test(false).await;
+
+    let res_a = client
+        .execute_query_page_with_schema(
+            Some("main".to_string()),
+            Some("a".to_string()),
+            "SELECT current_database(), current_schema(), src FROM items".to_string(),
+            Some(100),
+            10,
+            None,
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("legacy fallback in schema a");
+    assert_eq!(res_a.rows, vec![vec![serde_json::json!("1"), serde_json::json!("a"), serde_json::json!("legacy-a")]]);
+
+    let res_special = client
+        .execute_with_schema(
+            Some("main".to_string()),
+            Some(special_schema.to_string()),
+            "SELECT current_schema(), src FROM items".to_string(),
+            Some(10),
+            None,
+            Some(Duration::from_secs(5)),
+        )
+        .await
+        .expect("legacy fallback in special-character schema");
+    assert_eq!(res_special.rows, vec![vec![serde_json::json!(special_schema), serde_json::json!("legacy-special")]]);
+
+    client.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 async fn write_worker_request(stdin: &mut tokio::process::ChildStdin, request: DuckDbWorkerRequest) {

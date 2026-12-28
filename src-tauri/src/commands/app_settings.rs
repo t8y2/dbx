@@ -6,19 +6,23 @@ use std::{
 
 use dbx_core::storage::{
     AppAppearanceSettings, AppAppearanceSettingsPatch, DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState,
+    SavedSqlEditorPositionsUpdate,
 };
-use tauri::{AppHandle, Manager, State, Window};
+use tauri::{AppHandle, Emitter, Manager, State, Window};
 
 use super::connection::AppState;
 use crate::{
     apply_debug_log_level, apply_desktop_settings, clear_startup_probe_after_frontend_ready,
-    hide_main_window_for_close, refresh_native_menus, request_app_close, AppLocaleState, CloseBehaviorState,
+    emit_workspace_close_request, hide_main_window_for_close, is_workspace_window_label, other_workspace_window_labels,
+    promoted_build::PromotedBuildState, refresh_native_menus, AppLocaleState, CloseBehaviorState, WindowOwnershipState,
 };
 
 const DEVELOPMENT_OPEN_TABS_STATE_KEY: &str = "development_open_tabs";
 const DETACHED_TABS_STATE_KEY: &str = "detached_tabs";
 static DETACHED_TABS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static APPROVED_DETACHED_CLOSES: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+static EDITOR_SETTINGS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+static WORKSPACE_WINDOW_NAMES_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn detached_tabs_lock() -> &'static tokio::sync::Mutex<()> {
     DETACHED_TABS_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -49,6 +53,86 @@ fn open_tabs_state_key(debug_build: bool) -> &'static str {
     }
 }
 
+/// Workspace-window snapshots are namespaced by the backend. `cfg!(debug_assertions)`
+/// stays the single source of truth for the dev namespace (shared with
+/// `open_tabs_state_key` and the single-instance guard), so a debug build never
+/// reads or overwrites the installed app's snapshots. The frontend must not
+/// derive this marker from `import.meta.env.DEV`: `tauri build --debug` bundles a
+/// production frontend with debug assertions, and the two signals disagree.
+fn workspace_window_snapshot_key(window_label: &str) -> String {
+    format!("workspace-window:{}{window_label}", if cfg!(debug_assertions) { "development:" } else { "" })
+}
+
+/// Workspace records carry their own discriminator so they are never mistaken for
+/// legacy single-tab handoffs stored in the same map.
+fn is_current_workspace_window_snapshot(value: &serde_json::Value) -> bool {
+    if value.get("kind").and_then(|kind| kind.as_str()) != Some("workspace-window") {
+        return false;
+    }
+    let Some(label) = value.get("windowLabel").and_then(|label| label.as_str()) else {
+        return false;
+    };
+    let key = workspace_window_snapshot_key(label);
+    value.get("key").and_then(|value_key| value_key.as_str()) == Some(key.as_str())
+        && value.get("payload").and_then(|payload| payload.get("tabs")).is_some_and(|tabs| tabs.is_array())
+}
+
+fn workspace_window_names_key() -> &'static str {
+    if cfg!(debug_assertions) {
+        "development_workspace_window_names"
+    } else {
+        "workspace_window_names"
+    }
+}
+
+async fn load_workspace_window_names(state: &AppState) -> Result<std::collections::BTreeMap<String, String>, String> {
+    state
+        .storage
+        .load_open_tabs_state_with_key(workspace_window_names_key())
+        .await?
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| error.to_string())
+        .map(Option::unwrap_or_default)
+}
+
+#[tauri::command]
+pub async fn list_workspace_window_names(
+    state: State<'_, Arc<AppState>>,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    load_workspace_window_names(state.inner()).await
+}
+
+#[tauri::command]
+pub async fn rename_workspace_window(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    label: String,
+    name: String,
+) -> Result<(), String> {
+    let name = name.trim();
+    if name.chars().count() > 48 || name.chars().any(char::is_control) {
+        return Err("Invalid workspace window name".into());
+    }
+    let _guard = WORKSPACE_WINDOW_NAMES_LOCK.lock().await;
+    if !is_workspace_window_label(window.label())
+        || !is_workspace_window_label(&label)
+        || app.get_webview_window(&label).is_none()
+    {
+        return Err("Workspace window is no longer available".into());
+    }
+    let mut names = load_workspace_window_names(state.inner()).await?;
+    if name.is_empty() {
+        names.remove(&label);
+    } else {
+        names.insert(label.clone(), name.to_string());
+    }
+    state.storage.save_open_tabs_state_with_key(workspace_window_names_key(), &serde_json::json!(names)).await?;
+    let _ = app.emit("dbx:workspace-windows-changed", &label);
+    Ok(())
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DriverStoreMigrationResult {
     pub driver_store_dir: Option<String>,
@@ -77,6 +161,7 @@ pub async fn save_desktop_settings(
     if let Err(err) = apply_desktop_settings(&app, &settings) {
         eprintln!("Failed to apply desktop settings: {err}");
     }
+    let _ = app.emit("dbx:desktop-settings-changed", &settings);
     Ok(())
 }
 
@@ -118,6 +203,42 @@ pub async fn set_app_locale(
     refresh
 }
 
+/// Display-only: records the beta build the renderer recognised as promoted,
+/// mirroring how `set_app_locale` feeds the native menus. Persisted next to the
+/// other app state because the renderer's localStorage is not reliable across
+/// macOS restarts and the About panel is built before the webview runs. Must
+/// stay callable while the data migration gate is closed, so the panel is right
+/// for migration users too.
+#[tauri::command]
+pub async fn set_promoted_build(
+    app: AppHandle,
+    promoted_build: State<'_, PromotedBuildState>,
+    build_version: String,
+) -> Result<(), String> {
+    let normalize = dbx_platform::version::normalize_version;
+    let build_version = normalize(&build_version);
+    // A report about some other build says nothing about this one: the renderer
+    // can still hold a marker from before an upgrade. Ignore it rather than
+    // overwrite the value seeded from storage.
+    if build_version.is_empty() || build_version != normalize(env!("CARGO_PKG_VERSION")) {
+        return Ok(());
+    }
+    if !promoted_build.record(&build_version) {
+        return Ok(());
+    }
+    // `AppState` only exists once setup reaches storage; the renderer may call
+    // this while startup is still running (that is why the migration gate lets
+    // the command through), and the marker is re-reported on the next launch.
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        if let Err(error) = state.storage.save_promoted_build(&build_version).await {
+            log::warn!("[ABOUT] failed to persist the promoted build: {error}");
+        }
+    }
+    // Runs once per process at most: the check above returns early unless the
+    // marker actually changed.
+    refresh_native_menus(&app).map_err(|err| format!("failed to refresh native menus: {err}"))
+}
+
 #[tauri::command]
 pub async fn save_max_agent_turns(state: State<'_, Arc<AppState>>, max_agent_turns: u32) -> Result<(), String> {
     state.storage.save_max_agent_turns(max_agent_turns).await
@@ -154,9 +275,24 @@ pub async fn save_max_retries(state: State<'_, Arc<AppState>>, max_retries: u32)
 }
 
 #[tauri::command]
-pub async fn complete_app_close(app: AppHandle, window: Window, action: String) -> Result<(), String> {
+pub async fn complete_app_close(
+    app: AppHandle,
+    window: Window,
+    action: String,
+    quit_request_id: Option<String>,
+) -> Result<(), String> {
     match action.as_str() {
         "quit" => {
+            let labels = crate::workspace_session::quit_window_labels(&app);
+            let next = app.state::<crate::workspace_session::WorkspaceSessionState>().approve(
+                window.label(),
+                quit_request_id.as_deref(),
+                &labels,
+            )?;
+            if let Some((id, label)) = next {
+                crate::workspace_session::send_quit_request(&app, &id, &label);
+                return Ok(());
+            }
             if let Some(state) = app.try_state::<CloseBehaviorState>() {
                 state.allow_next_exit();
             }
@@ -184,18 +320,76 @@ pub async fn complete_app_close(app: AppHandle, window: Window, action: String) 
 }
 
 #[tauri::command]
-pub fn mark_frontend_ready(app: AppHandle) -> Result<(), String> {
+pub fn cancel_app_quit(app: AppHandle, quit_request_id: Option<String>) -> Result<(), String> {
+    if app.state::<crate::workspace_session::WorkspaceSessionState>().cancel(quit_request_id.as_deref()) {
+        let _ = app.emit("dbx-app-quit-cancelled", ());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn mark_frontend_ready(app: AppHandle, window: Window) -> Result<(), String> {
+    app.state::<crate::workspace_session::WorkspaceSessionState>().set_ready(window.label(), true);
     let state =
         app.try_state::<CloseBehaviorState>().ok_or_else(|| "close behavior state is unavailable".to_string())?;
     state.set_frontend_ready(true);
     let main_window_visible = app.get_webview_window("main").is_some_and(|window| window.is_visible().unwrap_or(false));
     clear_startup_probe_after_frontend_ready(main_window_visible);
+    if let Some(id) = app.state::<crate::workspace_session::WorkspaceSessionState>().pending_for(window.label()) {
+        crate::workspace_session::send_quit_request(&app, &id, window.label());
+    }
     Ok(())
 }
 
 #[tauri::command]
-pub async fn request_app_close_from_window_controls(app: AppHandle) -> Result<(), String> {
-    request_app_close(&app, "settings");
+pub async fn request_app_close_from_window_controls(app: AppHandle, window: Window) -> Result<(), String> {
+    let target = if other_workspace_window_labels(&app, window.label()).is_empty() { "settings" } else { "window" };
+    emit_workspace_close_request(&window, target);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn complete_window_close(app: AppHandle, window: Window) -> Result<(), String> {
+    let remaining_labels = other_workspace_window_labels(&app, window.label());
+    if remaining_labels.is_empty() {
+        return Err("last workspace window must use the app close flow".to_string());
+    }
+    if let Some(state) = app.try_state::<WindowOwnershipState>() {
+        if let Some(next_primary) = state.complete_close(window.label(), &remaining_labels) {
+            log::info!("[WINDOW] logical primary transferred: {} -> {}", window.label(), next_primary);
+        }
+    }
+    // `close` emits CloseRequested again. The close has already been confirmed
+    // by this window's frontend, so destroy it without re-entering that flow.
+    window.destroy().map_err(|err| format!("failed to close workspace window: {err}"))?;
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        let _guard = detached_tabs_lock().lock().await;
+        let mut tabs = load_detached_tabs_map(state.inner()).await?;
+        tabs.remove(&workspace_window_snapshot_key(window.label()));
+        state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await?;
+        if window.label() == "main" {
+            state
+                .storage
+                .save_open_tabs_state_with_key(
+                    open_tabs_state_key(cfg!(debug_assertions)),
+                    &serde_json::json!({ "tabs": [], "activeTabId": null }),
+                )
+                .await?;
+        }
+    }
+    if window.label() != "main" {
+        if let Some(state) = app.try_state::<Arc<AppState>>() {
+            let _guard = WORKSPACE_WINDOW_NAMES_LOCK.lock().await;
+            let mut names = load_workspace_window_names(state.inner()).await?;
+            if names.remove(window.label()).is_some() {
+                state
+                    .storage
+                    .save_open_tabs_state_with_key(workspace_window_names_key(), &serde_json::json!(names))
+                    .await?;
+            }
+        }
+        log::info!("[WINDOW] child workspace window destroyed: {}", window.label());
+    }
     Ok(())
 }
 
@@ -339,13 +533,47 @@ pub async fn save_mcp_global_policy(state: State<'_, Arc<AppState>>, policy: Mcp
 }
 
 #[tauri::command]
+pub async fn load_startup_ssh_forward_ids(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    state.storage.load_startup_ssh_forward_ids().await
+}
+
+#[tauri::command]
+pub async fn set_startup_ssh_forward(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    enabled: bool,
+) -> Result<(), String> {
+    state.storage.set_startup_ssh_forward(&connection_id, enabled).await
+}
+
+#[tauri::command]
 pub async fn load_editor_settings(state: State<'_, Arc<AppState>>) -> Result<Option<serde_json::Value>, String> {
     state.storage.load_editor_settings().await
 }
 
 #[tauri::command]
-pub async fn save_editor_settings(state: State<'_, Arc<AppState>>, settings: serde_json::Value) -> Result<(), String> {
-    state.storage.save_editor_settings(&settings).await
+pub async fn save_editor_settings(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    settings: serde_json::Value,
+    patch: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let _guard = EDITOR_SETTINGS_LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await;
+    let settings = if let Some(serde_json::Value::Object(patch)) = patch {
+        let mut current = state
+            .storage
+            .load_editor_settings()
+            .await?
+            .and_then(|value| value.as_object().cloned())
+            .unwrap_or_else(|| settings.as_object().cloned().unwrap_or_default());
+        current.extend(patch);
+        serde_json::Value::Object(current)
+    } else {
+        settings
+    };
+    state.storage.save_editor_settings(&settings).await?;
+    let _ = app.emit("dbx:editor-settings-changed", &settings);
+    Ok(settings)
 }
 
 const GLOBAL_SEARCH_SETTINGS_FILE: &str = "global-search-settings.json";
@@ -384,11 +612,18 @@ pub async fn save_open_tabs_state(state: State<'_, Arc<AppState>>, payload: serd
 
 #[tauri::command]
 pub async fn save_detached_tab_handoff(
+    app: AppHandle,
+    window: Window,
     state: State<'_, Arc<AppState>>,
     tab_id: String,
     handoff: serde_json::Value,
 ) -> Result<(), String> {
     let _guard = detached_tabs_lock().lock().await;
+    if tab_id.starts_with("workspace-window:")
+        && (tab_id != workspace_window_snapshot_key(window.label()) || app.get_webview_window(window.label()).is_none())
+    {
+        return Err("Workspace snapshot does not belong to a live caller window".to_string());
+    }
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
     tabs.insert(tab_id, handoff);
     state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
@@ -417,6 +652,64 @@ pub async fn delete_detached_tab_handoff(state: State<'_, Arc<AppState>>, tab_id
     state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
 }
 
+/// Persist this window's workspace snapshot under the backend-owned namespace.
+/// The frontend sends only the payload and geometry; the key is derived from the
+/// caller window and the build namespace, so it can never drift from the cleanup
+/// path in `complete_window_close`.
+#[tauri::command]
+pub async fn save_workspace_window_snapshot(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    payload: serde_json::Value,
+    position: Option<serde_json::Value>,
+    size: Option<serde_json::Value>,
+    maximized: Option<bool>,
+) -> Result<(), String> {
+    let _guard = detached_tabs_lock().lock().await;
+    if app.get_webview_window(window.label()).is_none() {
+        return Err("Workspace snapshot does not belong to a live caller window".to_string());
+    }
+    let key = workspace_window_snapshot_key(window.label());
+    let snapshot = serde_json::json!({
+        "kind": "workspace-window",
+        "key": key,
+        "windowLabel": window.label(),
+        "payload": payload,
+        "position": position,
+        "size": size,
+        "maximized": maximized,
+    });
+    let mut tabs = load_detached_tabs_map(state.inner()).await?;
+    tabs.insert(key, snapshot);
+    state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
+}
+
+#[tauri::command]
+pub async fn load_workspace_window_snapshot(
+    state: State<'_, Arc<AppState>>,
+    window: Window,
+) -> Result<Option<serde_json::Value>, String> {
+    let key = workspace_window_snapshot_key(window.label());
+    let _guard = detached_tabs_lock().lock().await;
+    let record = load_detached_tabs_map(state.inner()).await?.remove(&key);
+    Ok(record
+        .filter(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("workspace-window"))
+        .and_then(|value| value.get("payload").cloned()))
+}
+
+#[tauri::command]
+pub async fn list_workspace_window_snapshots(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let _guard = detached_tabs_lock().lock().await;
+    Ok(load_detached_tabs_map(state.inner())
+        .await?
+        .into_values()
+        .filter(is_current_workspace_window_snapshot)
+        .collect())
+}
+
 #[tauri::command]
 pub fn approve_detached_window_close(window: Window) -> Result<(), String> {
     if !window.label().starts_with("detached-tab-") {
@@ -436,12 +729,37 @@ pub async fn load_saved_sql_editor_positions(
     state.storage.load_saved_sql_editor_positions().await
 }
 
+fn sql_bookmark_document_key(document_key: &str) -> String {
+    if cfg!(debug_assertions) {
+        format!("development:{document_key}")
+    } else {
+        document_key.to_string()
+    }
+}
+
+#[tauri::command]
+pub async fn load_sql_document_bookmarks(
+    state: State<'_, Arc<AppState>>,
+    document_key: String,
+) -> Result<Option<serde_json::Value>, String> {
+    state.storage.load_sql_document_bookmarks(&sql_bookmark_document_key(&document_key)).await
+}
+
+#[tauri::command]
+pub async fn save_sql_document_bookmarks(
+    state: State<'_, Arc<AppState>>,
+    document_key: String,
+    bookmarks: serde_json::Value,
+) -> Result<(), String> {
+    state.storage.save_sql_document_bookmarks(&sql_bookmark_document_key(&document_key), &bookmarks).await
+}
+
 #[tauri::command]
 pub async fn save_saved_sql_editor_positions(
     state: State<'_, Arc<AppState>>,
-    positions: serde_json::Value,
+    update: SavedSqlEditorPositionsUpdate,
 ) -> Result<(), String> {
-    state.storage.save_saved_sql_editor_positions(&positions).await
+    state.storage.save_saved_sql_editor_positions(update).await
 }
 
 #[tauri::command]
@@ -455,6 +773,65 @@ pub async fn save_transfer_task_library(
     library: serde_json::Value,
 ) -> Result<(), String> {
     state.storage.save_transfer_task_library(&library).await
+}
+
+async fn frontend_log_task<T: Send + 'static>(
+    state: State<'_, Arc<AppState>>,
+    task: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || task(&dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn append_frontend_debug_logs(state: State<'_, Arc<AppState>>, batch: String) -> Result<(), String> {
+    frontend_log_task(state, move |dir| crate::frontend_logs::append(dir, &batch)).await
+}
+
+#[tauri::command]
+pub async fn export_frontend_debug_logs(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    header: String,
+    footer: String,
+) -> Result<bool, String> {
+    use std::io::Write;
+    use tauri_plugin_dialog::DialogExt;
+    let dir = state.storage.data_dir().join("logs");
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        let Some(destination) = app
+            .dialog()
+            .file()
+            .set_file_name(format!("dbx-debug-log-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+            .add_filter("Text", &["txt", "log"])
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = destination.into_path().map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("Invalid export directory")?;
+        let mut output = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+        writeln!(output, "{header}").map_err(|e| e.to_string())?;
+        crate::frontend_logs::export(&dir, &mut output).map_err(|e| e.to_string())?;
+        output.write_all(footer.as_bytes()).map_err(|e| e.to_string())?;
+        output.persist(path).map_err(|e| e.to_string())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn read_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    frontend_log_task(state, crate::frontend_logs::read).await
+}
+
+#[tauri::command]
+pub async fn clear_frontend_debug_logs(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    frontend_log_task(state, crate::frontend_logs::clear).await
 }
 
 #[tauri::command]
@@ -801,7 +1178,8 @@ fn load_native_debug_logs_from_dir(log_dir: PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        driver_store_migration_result, open_tabs_state_key, resolve_driver_store_dirs_from_settings, DesktopSettings,
+        driver_store_migration_result, is_current_workspace_window_snapshot, open_tabs_state_key,
+        resolve_driver_store_dirs_from_settings, workspace_window_snapshot_key, DesktopSettings,
         DEVELOPMENT_OPEN_TABS_STATE_KEY,
     };
     use std::path::PathBuf;
@@ -874,6 +1252,37 @@ mod tests {
     fn isolates_open_tabs_for_development_builds() {
         assert_eq!(open_tabs_state_key(true), DEVELOPMENT_OPEN_TABS_STATE_KEY);
         assert_eq!(open_tabs_state_key(false), "open_tabs");
+    }
+
+    #[test]
+    fn workspace_snapshot_key_uses_debug_namespace() {
+        let prefix = if cfg!(debug_assertions) { "workspace-window:development:" } else { "workspace-window:" };
+        assert_eq!(workspace_window_snapshot_key("main"), format!("{prefix}main"));
+        assert_eq!(workspace_window_snapshot_key("dbx-tab-1"), format!("{prefix}dbx-tab-1"));
+    }
+
+    #[test]
+    fn workspace_snapshot_filter_rejects_legacy_and_foreign_namespace_records() {
+        let key = workspace_window_snapshot_key("dbx-tab-1");
+        let current = serde_json::json!({
+            "kind": "workspace-window",
+            "key": key,
+            "windowLabel": "dbx-tab-1",
+            "payload": { "tabs": [] },
+        });
+        assert!(is_current_workspace_window_snapshot(&current));
+
+        let foreign_prefix = if cfg!(debug_assertions) { "workspace-window:" } else { "workspace-window:development:" };
+        let foreign = serde_json::json!({
+            "kind": "workspace-window",
+            "key": format!("{foreign_prefix}dbx-tab-1"),
+            "windowLabel": "dbx-tab-1",
+            "payload": { "tabs": [] },
+        });
+        assert!(!is_current_workspace_window_snapshot(&foreign));
+
+        let legacy = serde_json::json!({ "tabId": "dbx-tab-window-transfer:1" });
+        assert!(!is_current_workspace_window_snapshot(&legacy));
     }
 
     fn path(value: &str) -> String {

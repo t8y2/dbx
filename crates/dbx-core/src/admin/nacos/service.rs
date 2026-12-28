@@ -615,6 +615,7 @@ mod tests {
             version_mode: Some(NacosVersionMode::Auto),
             api_plane: None,
             context_path: "/nacos".to_string(),
+            context_path_implied: false,
             managed_namespaces: Vec::new(),
             namespace_discovery: Default::default(),
             rnacos_console_addr: String::new(),
@@ -674,8 +675,10 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -714,6 +717,7 @@ mod tests {
             is_production: false,
             production_databases: Vec::new(),
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         cfg.read_only = true;
@@ -766,8 +770,10 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -806,6 +812,7 @@ mod tests {
             is_production: false,
             production_databases: Vec::new(),
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         state.configs.write().await.insert(cfg.id.clone(), cfg);

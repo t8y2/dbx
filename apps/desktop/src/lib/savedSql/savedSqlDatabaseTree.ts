@@ -26,6 +26,10 @@ export interface SavedSqlDatabaseScope {
 export type SavedSqlDatabaseIndex = ReadonlyMap<string, readonly SavedSqlFile[]>;
 type SavedSqlDatabaseSource = readonly SavedSqlFile[] | SavedSqlDatabaseIndex;
 
+export function supportsDatabaseSavedSqlTree(type: TreeNode["type"]): boolean {
+  return type === "database" || type === "redis-db";
+}
+
 export function savedSqlDatabaseScopeKey(scope: SavedSqlDatabaseScope): string {
   // Null is deliberately a concrete built-in/default catalog scope, not a wildcard.
   return JSON.stringify([scope.connectionId, scope.catalog || null, scope.database]);
@@ -107,18 +111,24 @@ export function withDatabaseSavedSqlRoot(databaseNode: Pick<TreeNode, "id" | "co
   if (existingRoot && sameMetadata && sameFiles) return databaseNode.children ? [...databaseNode.children] : metadataChildren;
 
   const root = buildDatabaseSavedSqlRootNode(databaseNode, source, existingRoot);
-  return root ? [...metadataChildren, root] : metadataChildren;
+  if (!root) return metadataChildren;
+  if (sameMetadata && existingRoot && databaseNode.children) {
+    // Replacing the folder in place keeps its pin position when files are edited.
+    return databaseNode.children.map((node) => (node === existingRoot ? { ...existingRoot, ...root } : node));
+  }
+  return [...metadataChildren, root];
 }
 
 export function decorateDatabaseSavedSqlTreeNodes(nodes: readonly TreeNode[], source: SavedSqlDatabaseSource, existingNodes: readonly TreeNode[] = []): TreeNode[] {
   let existingById: Map<string, TreeNode> | undefined;
   return nodes.map((node) => {
     // Non-database nodes without children (the bulk of a large table page) are returned untouched.
-    if (node.type !== "database" && !node.children?.length) return node;
+    const supportsSavedSql = supportsDatabaseSavedSqlTree(node.type);
+    if (!supportsSavedSql && !node.children?.length) return node;
     existingById ??= new Map(existingNodes.map((existingNode) => [existingNode.id, existingNode] as const));
     const existing = existingById.get(node.id);
     const children = decorateDatabaseSavedSqlTreeNodes(node.children ?? [], source, existing?.children ?? []);
-    if (node.type !== "database") {
+    if (!supportsSavedSql) {
       return { ...node, children };
     }
 

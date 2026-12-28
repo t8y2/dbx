@@ -14,6 +14,7 @@ export interface DataGridScrollbarsOptions {
 export interface DataGridScrollbarsRuntime {
   readonly active: boolean;
   readonly disposed: boolean;
+  startRightDrag(event: MouseEvent, scroller?: Element | null): void;
   scheduleUpdate(): void;
   scheduleHorizontalDrag(clientX: number): void;
   scheduleVerticalDrag(clientY: number): void;
@@ -39,6 +40,8 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
   let pendingClientX = 0;
   let pendingClientY = 0;
   let resizeObserver: ResizeObserver | null = null;
+  let observedElements: Element[] = [];
+  let rightDrag: AbortController | undefined;
 
   const cancelFrame = (frame: number | null) => {
     if (frame !== null) options.frameDriver.cancel(frame);
@@ -49,6 +52,58 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
     },
     get disposed() {
       return disposed;
+    },
+    startRightDrag(event, scrollTarget) {
+      rightDrag?.abort();
+      if (!active || disposed || event.button !== 2 || !(event.target instanceof Element)) return;
+      const scroller = scrollTarget ?? options.getScroller();
+      if (!scroller?.contains(event.target) || event.target.closest("input, textarea, select, button, a, [contenteditable=true]")) return;
+      if (scroller.scrollWidth <= scroller.clientWidth && scroller.scrollHeight <= scroller.clientHeight) return;
+
+      const drag = new AbortController();
+      rightDrag = drag;
+      const { signal } = drag;
+      const { scrollLeft, scrollTop } = scroller;
+      let moved = false;
+      let openMenu: (() => void) | undefined;
+
+      // Some platforms dispatch contextmenu on press, others on release.
+      const deferMenu = (menu: Event) => {
+        if (!(menu instanceof MouseEvent) || menu.button !== 2) return;
+        const target = menu.target;
+        if (!moved && (!(target instanceof Element) || !scroller.contains(target))) return;
+        menu.preventDefault();
+        menu.stopPropagation();
+        if (!moved && target instanceof Element) {
+          openMenu = () => {
+            if (scroller.contains(target)) target.dispatchEvent(new MouseEvent("contextmenu", menu));
+          };
+        }
+      };
+      const pan = (move: MouseEvent) => {
+        if (!(move.buttons & 2)) return drag.abort();
+        const dx = move.clientX - event.clientX;
+        const dy = move.clientY - event.clientY;
+        if (!moved && Math.hypot(dx, dy) < 5) return;
+        moved = true;
+        scroller.scrollLeft = scrollLeft - dx;
+        scroller.scrollTop = scrollTop - dy;
+      };
+      const finish = (up: MouseEvent) => {
+        if (up.button !== 2) return;
+        if (moved) {
+          // Keep catching the release menu even when the pointer is outside the scroller.
+          window.removeEventListener("mousemove", pan, true);
+          setTimeout(() => drag.abort(), 0);
+          return;
+        }
+        drag.abort();
+        openMenu?.();
+      };
+      window.addEventListener("contextmenu", deferMenu, { capture: true, signal });
+      window.addEventListener("mousemove", pan, { capture: true, signal });
+      window.addEventListener("mouseup", finish, { capture: true, signal });
+      window.addEventListener("blur", () => drag.abort(), { signal });
     },
     scheduleUpdate() {
       if (!active || disposed || updateFrame !== null) return;
@@ -86,22 +141,25 @@ export function useDataGridScrollbars(options: DataGridScrollbarsOptions): DataG
       options.applyVerticalDrag(pendingClientY);
     },
     observeScroller() {
-      resizeObserver?.disconnect();
-      resizeObserver = null;
       if (!active || disposed) return;
       const scroller = options.getScroller();
-      if (scroller) {
-        resizeObserver = createResizeObserver(runtime.scheduleUpdate);
-        resizeObserver?.observe(scroller);
-        // Child size changes can alter scrollWidth without resizing the scroller itself.
-        for (const child of Array.from(scroller.children)) resizeObserver?.observe(child);
+      // Child size changes can alter scrollWidth without resizing the scroller itself.
+      const elements = scroller ? [scroller, ...Array.from(scroller.children)] : [];
+      const targetsChanged = elements.length !== observedElements.length || elements.some((element, index) => element !== observedElements[index]);
+      if (targetsChanged) {
+        resizeObserver?.disconnect();
+        observedElements = elements;
+        resizeObserver = elements.length > 0 ? createResizeObserver(runtime.scheduleUpdate) : null;
+        for (const element of elements) resizeObserver?.observe(element);
       }
       runtime.scheduleUpdate();
     },
     pause() {
+      rightDrag?.abort();
       active = false;
       resizeObserver?.disconnect();
       resizeObserver = null;
+      observedElements = [];
       cancelFrame(updateFrame);
       cancelFrame(horizontalFrame);
       cancelFrame(verticalFrame);

@@ -1,9 +1,12 @@
 import type { Extension } from "@codemirror/state";
 import type { EditorTheme, CustomThemeColors } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/app/appFonts";
-import { customUiAppearance, type AppCustomUiColors, type AppThemeAppearance, type AppThemePalette } from "@/lib/app/appTheme";
+import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "./sqlEditorLineHeight";
+import type { AppThemeAppearance, AppThemePalette } from "@/lib/app/appTheme";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+
+export { editorThemeAppearanceFor } from "@/lib/editor/editorThemeSettings";
 
 // @codemirror/lang-sql tags dialect builtin-list words (COUNT, DATE_FORMAT, ...) as
 // standard(name) — not standard(variableName), which is a *child* tag of name and so never
@@ -19,12 +22,70 @@ export const SQL_BUILTIN_HIGHLIGHT_TAG = tags.standard(tags.name);
 export const SQL_QUOTED_IDENTIFIER_HIGHLIGHT_TAG = tags.special(tags.string);
 
 type CodeMirrorStyleSpec = Parameters<typeof import("@codemirror/view").EditorView.theme>[0];
+type CodeMirrorViewConstructor = typeof import("@codemirror/view").EditorView;
+
+const MAX_CACHED_EDITOR_THEMES = 256;
+const editorThemeCache = new WeakMap<CodeMirrorViewConstructor, Map<string, Extension>>();
+
+// style-mod retains mounted modules on the document after editor destruction.
+// Reuse their identities across tab restores and short-lived editor instances
+// so identical settings do not append another copy of the CSS on every visit.
+function cachedEditorTheme(EditorView: CodeMirrorViewConstructor, key: string, build: () => Extension): Extension {
+  let cache = editorThemeCache.get(EditorView);
+  if (!cache) editorThemeCache.set(EditorView, (cache = new Map()));
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    cache.delete(key);
+    cache.set(key, existing);
+    return existing;
+  }
+  const extension = build();
+  if (cache.size >= MAX_CACHED_EDITOR_THEMES) cache.delete(cache.keys().next().value!);
+  cache.set(key, extension);
+  return extension;
+}
 type LucideIconNode = Array<[string, Record<string, string>]>;
 
 export const EDITOR_FONT_SIZE_CSS_VAR = "--dbx-editor-font-size";
 export { EDITOR_FONT_FAMILY_CSS_VAR };
 export const SQL_TABLE_COLOR_CSS_VAR = "--dbx-sql-table-color";
+export const SQL_SCHEMA_COLOR_CSS_VAR = "--dbx-sql-schema-color";
+export const SQL_ALIAS_COLOR_CSS_VAR = "--dbx-sql-alias-color";
 const EDITOR_SELECTION_BACKGROUND_CSS_VAR = "--dbx-editor-selection-background";
+
+function normalizeOptionalSqlSemanticColor(color?: string): string | undefined {
+  const trimmed = color?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function optionalSqlSemanticColorVars(schemaColor?: string, aliasColor?: string): Record<string, string> {
+  return {
+    ...(schemaColor ? { [SQL_SCHEMA_COLOR_CSS_VAR]: schemaColor } : {}),
+    ...(aliasColor ? { [SQL_ALIAS_COLOR_CSS_VAR]: aliasColor } : {}),
+  };
+}
+
+// Emit schema/alias color overrides only when explicitly configured by the active
+// theme so unset themes inherit the underlying field/identifier highlight color
+// without CSS var() falling back to invalid-at-computed-value-time `inherit`.
+function optionalSqlSemanticColorRules(schemaColor?: string, aliasColor?: string): CodeMirrorStyleSpec {
+  return {
+    ...(schemaColor
+      ? {
+          ".cm-sql-schema-name, .cm-sql-schema-name *": {
+            color: `var(${SQL_SCHEMA_COLOR_CSS_VAR}) !important`,
+          },
+        }
+      : {}),
+    ...(aliasColor
+      ? {
+          ".cm-sql-table-alias, .cm-sql-table-alias *": {
+            color: `var(${SQL_ALIAS_COLOR_CSS_VAR}) !important`,
+          },
+        }
+      : {}),
+  };
+}
 
 export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HTMLButtonElement {
   const marker = document.createElement("button");
@@ -37,29 +98,36 @@ export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HT
 }
 
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
-  return EditorView.theme({
-    ".cm-sql-table-name, .cm-sql-table-name *": {
-      // Built-in CodeMirror themes do not define the editor-specific table color
-      // variable. Keep semantic table names visible there as well, while custom
-      // and IDE themes continue to use their configured table color.
-      color: `var(${SQL_TABLE_COLOR_CSS_VAR}, #b4530b) !important`,
-    },
-  });
+  return cachedEditorTheme(EditorView, "sql-semantic", () =>
+    EditorView.theme({
+      ".cm-sql-unused-output, .cm-sql-unused-output *": {
+        color: "var(--muted-foreground, #808080) !important",
+      },
+      ".cm-sql-table-name, .cm-sql-table-name *": {
+        // Built-in CodeMirror themes do not define the editor-specific table color
+        // variable. Keep semantic table names visible there as well, while custom
+        // and IDE themes continue to use their configured table color.
+        color: `var(${SQL_TABLE_COLOR_CSS_VAR}, #b4530b) !important`,
+      },
+    }),
+  );
 }
 
 // MongoDB and other shell-style editors keep the SQL grammar, so their `//` comments are decorated
 // manually. The decoration carries the active theme's comment highlight class, so it only has to
 // keep the SQL grammar's colours from leaking through on the tokens it wraps.
 export function shellLineCommentTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
-  return EditorView.theme({
-    ".cm-shell-line-comment": {
-      fontStyle: "italic",
-    },
-    ".cm-shell-line-comment *": {
-      color: "inherit !important",
-      fontStyle: "italic",
-    },
-  });
+  return cachedEditorTheme(EditorView, "shell-comment", () =>
+    EditorView.theme({
+      ".cm-shell-line-comment": {
+        fontStyle: "italic",
+      },
+      ".cm-shell-line-comment *": {
+        color: "inherit !important",
+        fontStyle: "italic",
+      },
+    }),
+  );
 }
 
 const SUPPORTS_COLOR_MIX = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("color", "color-mix(in oklch, black 50%, white)");
@@ -109,6 +177,13 @@ export function resolveCustomThemeBackgrounds(colors?: Pick<CustomThemeColors, "
 
 /** 创建自定义 CodeMirror 主题 */
 function createCustomTheme(EditorView: typeof import("@codemirror/view").EditorView, colors?: CustomThemeColors, isDark: boolean = true): Extension {
+  const colorEntries = Object.entries(colors ?? {})
+    .filter(([, value]) => value !== undefined)
+    .sort(([left], [right]) => left.localeCompare(right));
+  return cachedEditorTheme(EditorView, `custom:${JSON.stringify([isDark, colorEntries])}`, () => buildCustomTheme(EditorView, colors, isDark));
+}
+
+function buildCustomTheme(EditorView: CodeMirrorViewConstructor, colors: CustomThemeColors | undefined, isDark: boolean): Extension {
   // 根据系统主题设置默认背景色和前景色
   const backgrounds = resolveCustomThemeBackgrounds(colors, isDark);
   const defaultColors = { background: backgrounds.background, foreground: isDark ? "#cdd6f4" : "#242424" };
@@ -123,6 +198,8 @@ function createCustomTheme(EditorView: typeof import("@codemirror/view").EditorV
     }
   }
   const tableColor = colors?.table || c.property;
+  const schemaColor = normalizeOptionalSqlSemanticColor(colors?.schema);
+  const aliasColor = normalizeOptionalSqlSemanticColor(colors?.alias);
 
   const theme = EditorView.theme(
     {
@@ -131,7 +208,9 @@ function createCustomTheme(EditorView: typeof import("@codemirror/view").EditorV
         color: c.foreground,
         [EDITOR_SELECTION_BACKGROUND_CSS_VAR]: c.selection,
         [SQL_TABLE_COLOR_CSS_VAR]: tableColor,
+        ...optionalSqlSemanticColorVars(schemaColor, aliasColor),
       },
+      ...optionalSqlSemanticColorRules(schemaColor, aliasColor),
       ".cm-content": {
         caretColor: c.cursor,
       },
@@ -156,6 +235,12 @@ function createCustomTheme(EditorView: typeof import("@codemirror/view").EditorV
       ".cm-matchingBracket": {
         backgroundColor: c.matchingBracket,
         outline: "none",
+      },
+      // The SQL grammar never tags function calls, so a decoration layer marks
+      // them (see codemirrorSqlFunctionHighlight.ts). Third-party themes do not
+      // define this rule, so their token colours are unchanged.
+      ".cm-sql-function-name, .cm-sql-function-name *": {
+        color: `${c.function} !important`,
       },
     },
     { dark: isDark },
@@ -259,6 +344,8 @@ export type IdeEditorThemeColors = {
   punctuation: string;
   property: string;
   table: string;
+  schema?: string;
+  alias?: string;
   builtin: string;
   meta: string;
   invalid: string;
@@ -534,6 +621,12 @@ export const IDE_EDITOR_THEMES = {
 } satisfies Record<string, IdeEditorThemeColors>;
 
 function createIdeEditorTheme(EditorView: typeof import("@codemirror/view").EditorView, c: IdeEditorThemeColors): Extension {
+  return cachedEditorTheme(EditorView, `ide:${JSON.stringify(c)}`, () => buildIdeEditorTheme(EditorView, c));
+}
+
+function buildIdeEditorTheme(EditorView: CodeMirrorViewConstructor, c: IdeEditorThemeColors): Extension {
+  const schemaColor = normalizeOptionalSqlSemanticColor(c.schema);
+  const aliasColor = normalizeOptionalSqlSemanticColor(c.alias);
   const theme = EditorView.theme(
     {
       "&": {
@@ -541,7 +634,9 @@ function createIdeEditorTheme(EditorView: typeof import("@codemirror/view").Edit
         color: c.foreground,
         [EDITOR_SELECTION_BACKGROUND_CSS_VAR]: c.selection,
         [SQL_TABLE_COLOR_CSS_VAR]: c.table,
+        ...optionalSqlSemanticColorVars(schemaColor, aliasColor),
       },
+      ...optionalSqlSemanticColorRules(schemaColor, aliasColor),
       ".cm-content": {
         caretColor: c.cursor,
       },
@@ -569,6 +664,12 @@ function createIdeEditorTheme(EditorView: typeof import("@codemirror/view").Edit
       ".cm-matchingBracket": {
         backgroundColor: c.matchingBracket,
         outline: "none",
+      },
+      // See codemirrorSqlFunctionHighlight.ts: function calls carry a dedicated
+      // class because the SQL grammar has no function token, and this rule keeps
+      // the custom/IDE "function" colour working for them.
+      ".cm-sql-function-name, .cm-sql-function-name *": {
+        color: `${c.function} !important`,
       },
     },
     { dark: c.dark },
@@ -727,18 +828,6 @@ export function resolveEditorTheme(theme: EditorTheme, appAppearance: AppThemeAp
 }
 
 /**
- * Effective appearance for the "Follow app theme" editor: with the custom UI
- * palette the mode's light/dark flag is replaced by the custom background's
- * luminance, keeping tokens, selection, cursor, search matches and diagnostics
- * readable on arbitrarily dark/light custom backgrounds. Other palettes keep
- * the previous appearance unchanged.
- */
-export function editorThemeAppearanceFor(appAppearance: AppThemeAppearance, appPalette: AppThemePalette, customUiColors?: AppCustomUiColors): AppThemeAppearance {
-  if (appPalette === "custom" && customUiColors) return customUiAppearance(customUiColors);
-  return appAppearance;
-}
-
-/**
  * Diagnostic marker colors for the editor surface, chosen from the resolved
  * editor appearance so error/warning underlines stay legible on the actual
  * editor background instead of using app-level warning/destructive tokens.
@@ -748,6 +837,44 @@ export function editorDiagnosticColors(appearance: AppThemeAppearance): { error:
 }
 
 /** Load a CodeMirror theme extension by theme name. */
+// Keep the cursor row and its line number distinct from the canvas, while
+// retaining the palette of each built-in theme. Custom colors are user-owned.
+const SQL_ACTIVE_LINE_COLORS: Record<Exclude<EditorTheme, "app" | "custom">, string> = {
+  "one-dark": "#383f4b",
+  "vscode-dark": "#343434",
+  "vscode-light": "#e8e8e8",
+  nord: "#404b5e",
+  okaidia: "#161712",
+  material: "#40474e",
+  "duotone-light": "#ede2d4",
+  "duotone-dark": "#3e394a",
+  xcode: "#deecff",
+  "xcode-dark": "#3e3f45",
+  "idea-light": "#f8f0d4",
+  "idea-dark": "#414141",
+  "jetbrains-light": "#e4edfc",
+  "jetbrains-dark": "#32353d",
+  "cursor-light": "#e5e5e5",
+  "cursor-dark": "#2e2e2e",
+  "claude-light": "#f0e2d4",
+  "claude-dark": "#36302b",
+};
+
+export async function loadSqlEditorTheme(...args: Parameters<typeof loadEditorTheme>): Promise<Extension> {
+  const [theme, appearance = "dark", , palette] = args;
+  const resolved = resolveEditorTheme(theme, appearance, palette);
+  const base = await loadEditorTheme(...args);
+  if (resolved === "custom") return base;
+
+  const { EditorView } = await import("@codemirror/view");
+  const activeLine = cachedEditorTheme(EditorView, `sql-active-line:${resolved}`, () =>
+    EditorView.theme({
+      ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: SQL_ACTIVE_LINE_COLORS[resolved] },
+    }),
+  );
+  return [activeLine, base];
+}
+
 export async function loadEditorTheme(theme: EditorTheme, appAppearance: AppThemeAppearance = "dark", customColors?: CustomThemeColors, appPalette: AppThemePalette = "pearl"): Promise<Extension> {
   const resolvedTheme = resolveEditorTheme(theme, appAppearance, appPalette);
   switch (resolvedTheme) {
@@ -813,7 +940,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       // same fix already applied to DataGridConditionEditor.vue.
       fontVariantLigatures: "none",
       fontFeatureSettings: '"liga" 0, "calt" 0',
-      lineHeight: "1.6",
+      lineHeight: `var(${SQL_EDITOR_LINE_HEIGHT_CSS_VAR}, ${DEFAULT_SQL_EDITOR_LINE_HEIGHT})`,
       padding: "0",
     },
     ".cm-line": {
@@ -863,8 +990,12 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       borderRight: "0 !important",
       fontSize: `var(${EDITOR_FONT_SIZE_CSS_VAR}, ${defaults?.size ?? 13}px)`,
       fontFamily: `var(${EDITOR_FONT_FAMILY_CSS_VAR}, ${defaults?.family ?? "monospace"})`,
-      position: "relative",
+      position: "sticky",
       userSelect: "none",
+    },
+    ".cm-scroller[data-scrolled-x] > .cm-gutters, .cm-gutters[data-scrolled-x], .cm-gutters.cm-gutters-scrolled-x": {
+      backgroundColor: `var(--background-solid, var(--background))`,
+      boxShadow: "2px 0 8px rgba(0, 0, 0, 0.18)",
     },
     ".cm-gutters:after": {
       background: "rgba(148, 163, 184, 0.38)",
@@ -890,7 +1021,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       userSelect: "none",
     },
     ".cm-foldGutter": {
-      width: "16px",
+      minWidth: "16px",
     },
     ".cm-foldGutter .cm-gutterElement": {
       alignItems: "center",
@@ -904,6 +1035,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       alignItems: "center",
       color: "var(--muted-foreground)",
       display: "inline-flex",
+      flexShrink: "0",
       height: "16px",
       justifyContent: "center",
       opacity: "0.65",
@@ -1014,7 +1146,8 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
 
 /** Build a CodeMirror theme extension for font size + font family. */
 export function editorFontTheme(EditorView: typeof import("@codemirror/view").EditorView, size: number, family: string, opts?: { fixedHeight?: boolean; scrollable?: boolean }): Extension {
-  return EditorView.theme(buildEditorFontThemeRules(opts, { size, family }));
+  const key = `font:${JSON.stringify([size, family, !!opts?.fixedHeight, !!opts?.scrollable])}`;
+  return cachedEditorTheme(EditorView, key, () => EditorView.theme(buildEditorFontThemeRules(opts, { size, family })));
 }
 
 export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
@@ -1207,5 +1340,5 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
 }
 
 export function sqlCompletionTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
-  return EditorView.theme(buildSqlCompletionThemeRules());
+  return cachedEditorTheme(EditorView, "sql-completion", () => EditorView.theme(buildSqlCompletionThemeRules()));
 }

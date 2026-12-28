@@ -1,5 +1,5 @@
 import { isMacShortcutPlatform, parseShortcutParts } from "@/lib/editor/shortcutDisplay";
-import { readNormalizedShortcutSettings, type ShortcutActionId, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
+import { readNormalizedShortcutSettings, DEFAULT_SHORTCUT_SETTINGS, type ShortcutActionId, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
 
 export interface ShortcutLikeEvent {
   key: string;
@@ -134,6 +134,11 @@ function matchesShortcutKey(event: ShortcutLikeEvent, key: string, platform = gl
     return true;
   }
 
+  // Physical Tab key fallback for Linux/X11 ISO_Left_Tab and non-composing IME Process/Unidentified events.
+  if (normalizedTarget === "Tab" && (event.code === "Tab" || event.key === "ISO_Left_Tab")) {
+    return true;
+  }
+
   // KeyboardEvent.code 回退：event.key 随布局/修饰键变形时按物理键位匹配
   // （macOS Option+字母 → 变形字符如 ⌥W="∑"；俄文等非拉丁布局 → "Ц"）。
   // 仅限 Alt 组合键场景
@@ -165,6 +170,9 @@ function shortcutKeyNameFromEvent(event: ShortcutLikeEvent, platform: string): s
   }
   const baseKey = baseKeyForEvent(event);
   if (baseKey) return shortcutKeyName(baseKey);
+  if (event.key === "ISO_Left_Tab" || ((event.key === "Process" || event.key === "Unidentified") && event.code === "Tab")) {
+    return "Tab";
+  }
   if ((event.key === "Process" || event.key === "Unidentified") && /^Key[A-Z]$/.test(event.code ?? "")) {
     return event.code!.slice(3).toUpperCase();
   }
@@ -278,6 +286,14 @@ export function isReopenClosedTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
   return matchesShortcut(event, actionShortcut("reopenClosedTab", shortcuts));
 }
 
+export function isOpenRecentTabsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openRecentTabs", shortcuts));
+}
+
+export function isOpenRecentTablesShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("openRecentTables", shortcuts));
+}
+
 export function isCloseOtherTabsShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): boolean {
   return matchesShortcut(event, actionShortcut("closeOtherTabs", shortcuts), platform);
 }
@@ -335,8 +351,37 @@ export function isRefreshDataShortcut(event: ShortcutLikeEvent, shortcuts?: Part
   return matchesShortcut(event, actionShortcut("refreshData", shortcuts));
 }
 
+export function isCommitTransactionShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("commitTransaction", shortcuts));
+}
+
+/**
+ * Sidebar tree refresh predates the configurable `refreshData` binding and also
+ * accepted Ctrl/Cmd+R. Keep that alias only while the user runs the default
+ * binding: once the shortcut is customized (#14919), every other key — the old
+ * F5 included — must stop refreshing the tree.
+ */
+export function isSidebarRefreshShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  if (isRefreshDataShortcut(event, shortcuts)) return true;
+  const configured = shortcuts?.refreshData;
+  if (configured !== undefined && configured !== DEFAULT_SHORTCUT_SETTINGS.refreshData) return false;
+  return isModRShortcut(event);
+}
+
 export function isToggleResultsPaneShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("toggleResultsPane", shortcuts));
+}
+
+export function isFocusResultGridShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("focusResultGrid", shortcuts), platform);
+}
+
+export function isFocusSqlEditorShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("focusSqlEditor", shortcuts), platform);
+}
+
+export function isCopyActiveResultShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform?: string): boolean {
+  return matchesShortcut(event, actionShortcut("copyActiveResult", shortcuts), platform);
 }
 
 export function isModRShortcut(event: ShortcutLikeEvent): boolean {
@@ -488,6 +533,14 @@ export function isEditSidebarTableStructureShortcut(event: ShortcutLikeEvent, sh
   return matchesShortcut(event, actionShortcut("editSidebarTableStructure", shortcuts, platform), platform);
 }
 
+export function isCreateSidebarTableShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("createSidebarTable", shortcuts));
+}
+
+export function isCreateSidebarDatabaseShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
+  return matchesShortcut(event, actionShortcut("createSidebarDatabase", shortcuts));
+}
+
 export function isQuickOpenShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): boolean {
   return matchesShortcut(event, actionShortcut("quickOpen", shortcuts));
 }
@@ -530,6 +583,36 @@ export function isSwitchToNextTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
   return matchesShortcut(event, actionShortcut("switchToNextTab", shortcuts));
 }
 
+function withoutShift(event: ShortcutLikeEvent): ShortcutLikeEvent {
+  // Native KeyboardEvent properties live on KeyboardEvent.prototype as getters,
+  // so object spread (`{ ...event, shiftKey: false }`) drops `key`/`code`/`ctrlKey`/etc.
+  return {
+    key: event.key,
+    code: event.code,
+    metaKey: event.metaKey,
+    ctrlKey: event.ctrlKey,
+    altKey: event.altKey,
+    shiftKey: false,
+    isComposing: event.isComposing,
+  };
+}
+
+/**
+ * Derives the reverse-direction tab switcher combo by adding Shift to a
+ * configured single-stroke shortcut that does not already include Shift
+ * (e.g. "Ctrl+Tab" -> "Ctrl+Shift+Tab"). Returns "" when unavailable.
+ */
+export function tabSwitcherReverseShortcut(shortcut: string): string {
+  const trimmed = shortcut.trim();
+  if (!trimmed || /\s/.test(trimmed)) return "";
+  const parts = parseShortcutParts(trimmed);
+  if (parts.length === 0) return "";
+  const modifiers = parts.slice(0, -1);
+  if (modifiers.includes("Shift")) return "";
+  const key = parts[parts.length - 1]!;
+  return [...modifiers, "Shift", key].join("+");
+}
+
 /**
  * JetBrains-style tab switcher: exact match advances forward; adding Shift to
  * the configured combo (Ctrl+Shift+Tab by default) moves backward. Returns
@@ -538,7 +621,7 @@ export function isSwitchToNextTabShortcut(event: ShortcutLikeEvent, shortcuts?: 
 export function tabSwitcherDirectionFromShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): -1 | 1 | null {
   const shortcut = actionShortcut("tabSwitcher", shortcuts, platform);
   if (matchesShortcut(event, shortcut, platform)) return 1;
-  if (event.shiftKey && matchesShortcut({ ...event, shiftKey: false }, shortcut, platform)) return -1;
+  if (event.shiftKey && matchesShortcut(withoutShift(event), shortcut, platform)) return -1;
   return null;
 }
 
@@ -546,6 +629,15 @@ export function switchToTabIndexFromShortcut(event: ShortcutLikeEvent, shortcuts
   const normalized = readNormalizedShortcutSettings(shortcuts);
   const index = SWITCH_TO_TAB_ACTIONS.findIndex((actionId) => matchesShortcut(event, normalized[actionId]));
   return index >= 0 ? index : null;
+}
+
+const COPY_RESULT_COLUMN_ACTIONS: ShortcutActionId[] = ["copyResultColumn1", "copyResultColumn2", "copyResultColumn3", "copyResultColumn4", "copyResultColumn5"];
+
+/** The 1-based result column the event's copy-result-column shortcut targets, or null. */
+export function copyResultColumnIndexFromShortcut(event: ShortcutLikeEvent, shortcuts?: Partial<ShortcutSettings>): number | null {
+  const normalized = readNormalizedShortcutSettings(shortcuts);
+  const index = COPY_RESULT_COLUMN_ACTIONS.findIndex((actionId) => matchesShortcut(event, normalized[actionId]));
+  return index >= 0 ? index + 1 : null;
 }
 
 export function isBrowserReloadShortcut(event: ShortcutLikeEvent): boolean {

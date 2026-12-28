@@ -12,6 +12,7 @@ import {
   isHiddenGridColumn,
   isTdengineExistingRowReadonlyColumn,
   isTableDataEditable,
+  postgresTupleLocatorUnsupportedEngine,
   supportsDataGridTransaction,
   usesSyntheticRowIdKey,
 } from "../../apps/desktop/src/lib/table/tableEditing.ts";
@@ -78,7 +79,9 @@ test("detects whether table data supports inserted rows", () => {
   assert.equal(canInsertTableRows("postgres"), true);
   assert.equal(canInsertTableRows("mysql"), true);
   assert.equal(canInsertTableRows("hive"), true);
-  assert.equal(canInsertTableRows("jdbc"), false);
+  // Generic JDBC connections allow inserts since #14715; the driver surfaces
+  // anything the backend rejects on save.
+  assert.equal(canInsertTableRows("jdbc"), true);
   assert.equal(canInsertTableRows("clickhouse"), true);
   assert.equal(canInsertTableRows("influxdb"), false);
 });
@@ -164,4 +167,12 @@ test("hides only the synthetic Oracle ROWID grid column", () => {
   assert.equal(isHiddenGridColumn("oracle", "ROWID", [DBX_ROWID_COLUMN]), false);
   assert.equal(isHiddenGridColumn("mysql", DBX_ROWID_COLUMN, [DBX_ROWID_COLUMN]), false);
   assert.equal(isHiddenGridColumn("neo4j", DBX_NEO4J_ELEMENT_ID_COLUMN, [DBX_NEO4J_ELEMENT_ID_COLUMN]), true);
+});
+
+test("detects PostgreSQL-family engines that reject tableoid/ctid/xmin locators", () => {
+  assert.equal(postgresTupleLocatorUnsupportedEngine({ db_type: "postgres", database_info: { productName: "Hologres", productVersion: "PostgreSQL 11.12 (Hologres 2.1.18)" } }), true);
+  assert.equal(postgresTupleLocatorUnsupportedEngine({ db_type: "postgres", driver_profile: "hologres" }), true);
+  assert.equal(postgresTupleLocatorUnsupportedEngine({ db_type: "jdbc", database_info: { productVersion: "PostgreSQL 11.12 (Hologres 2.1.18)" } }), true);
+  assert.equal(postgresTupleLocatorUnsupportedEngine({ db_type: "postgres", database_info: { productName: "PostgreSQL", productVersion: "PostgreSQL 16.2" } }), false);
+  assert.equal(postgresTupleLocatorUnsupportedEngine({ db_type: "mysql", database_info: { productName: "Hologres" } }), false);
 });

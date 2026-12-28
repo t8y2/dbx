@@ -626,6 +626,82 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void fallsBackToJdbcMetadataWhenAllObjectsViewIsMissing() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        List<String> jdbcMetadataCalls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            sqls,
+            jdbcMetadataCalls,
+            List.of(
+                List.of("TABLE_A", "TABLE", "table comment"),
+                List.of("VIEW_B", "VIEW", "view comment")
+            ),
+            null,
+            new SQLException("第7 行附近出现错误:\n无效的表或视图名[ALL_OBJECTS]", "22000", -2106)
+        ));
+
+        List<TableInfo> tables = agent.listTables("APP");
+
+        Assertions.assertEquals(List.of("TABLE_A", "VIEW_B"), tables.stream().map(TableInfo::getName).toList());
+        Assertions.assertTrue(sqls.size() >= 2, String.join("\n", sqls));
+        Assertions.assertEquals(
+            List.of("catalog=null,schema=APP,table=%,types=null"),
+            jdbcMetadataCalls
+        );
+    }
+
+    @Test
+    void fallsBackToJdbcMetadataObjectsWhenAllObjectsViewIsMissing() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        List<String> jdbcMetadataCalls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            sqls,
+            jdbcMetadataCalls,
+            List.of(List.of("TABLE_A", "TABLE", "table comment")),
+            null,
+            new SQLException("第7 行附近出现错误:\n无效的表或视图名[ALL_OBJECTS]", "22000", -2106)
+        ));
+
+        List<ObjectInfo> objects = agent.listObjects("APP");
+
+        Assertions.assertEquals(List.of("TABLE_A"), objects.stream().map(ObjectInfo::getName).toList());
+        Assertions.assertTrue(sqls.size() >= 2, String.join("\n", sqls));
+        Assertions.assertEquals(
+            List.of("catalog=null,schema=APP,table=%,types=null"),
+            jdbcMetadataCalls
+        );
+    }
+
+    @Test
+    void exactIdentityObjectListingStillThrowsWhenAllObjectsViewIsMissing() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(),
+            new ArrayList<>(),
+            List.of(),
+            null,
+            new SQLException("第7 行附近出现错误:\n无效的表或视图名[ALL_OBJECTS]", "22000", -2106)
+        ));
+
+        RuntimeException error = Assertions.assertThrows(
+            RuntimeException.class,
+            () -> agent.listObjects(
+                "APP",
+                new MetadataListConstraints("TABLE_A", 1, 0, List.of("TABLE")),
+                MetadataReadOptions.EXACT
+            )
+        );
+
+        Assertions.assertTrue(
+            String.valueOf(error.getCause() == null ? "" : error.getCause().getMessage()).contains("ALL_OBJECTS")
+                || String.valueOf(error.getMessage()).contains("ALL_OBJECTS"),
+            String.valueOf(error)
+        );
+    }
+
+    @Test
     void mapsTableCommentToObjectMetadata() {
         DamengAgent agent = new DamengAgent();
         TestSupport.setPrivateConnection(agent, metadataConnection());
@@ -974,6 +1050,111 @@ class DamengAgentMetadataTest {
             .filter(sql -> !sql.contains("FROM DBA_OBJECTS"))
             .allMatch(sql -> sql.contains("ALL_OBJECTS")), String.join("\n", sqls));
         Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA\\%2026,table=%,types=null"), jdbcMetadataCalls);
+    }
+
+    @Test
+    void restrictedSchemaBrowserFallsBackToTablesForExactTriggerDiscovery() {
+        assertSchemaBrowserFallback(new SQLException("没有[SYS.ALL_OBJECTS]对象的查询权限", "28000", -5504));
+    }
+
+    @Test
+    void schemaBrowserFallsBackToTablesWhenAllObjectsViewIsMissing() {
+        assertSchemaBrowserFallback(missingCatalogViewError("ALL_OBJECTS"));
+    }
+
+    private static void assertSchemaBrowserFallback(SQLException catalogError) {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "APPXDATA", "other owner"),
+                List.of("B", "TABLE", "APP_DATA", "visible"),
+                List.of("C", "TRIGGER", "APP_DATA", "not a JDBC table")
+            ),
+            null, catalogError
+        ));
+        String request = """
+            {"id":1,"method":"list_objects","params":{"schema":"APP_DATA","identity_mode":"exact",
+             "object_types":["TABLE","VIEW","MATERIALIZED_VIEW","PROCEDURE","FUNCTION","TRIGGER",
+                             "SEQUENCE","PACKAGE","PACKAGE_BODY","TYPE","TYPE_BODY"]}}
+            """;
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request)).getAsJsonObject();
+        Assertions.assertFalse(response.has("error"), response.toString());
+        ObjectInfo[] objects = new Gson().fromJson(response.get("result"), ObjectInfo[].class);
+        Assertions.assertEquals(1, objects.length);
+        Assertions.assertEquals("B", objects[0].getName());
+        Assertions.assertEquals("APP_DATA", objects[0].getSchema());
+        Assertions.assertEquals("TABLE", objects[0].getObject_type());
+        Assertions.assertEquals("visible", objects[0].getComment());
+        Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA,table=%,types=null"), calls);
+    }
+
+    @Test
+    void restrictedExactDiscoveryFiltersOwnerBeforePaging() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "app", "keep"),
+                List.of("B", "TABLE", "APP", "skip"),
+                List.of("C", "TABLE", "APP", "keep"),
+                List.of("D", "TABLE", "APP", "keep")
+            ),
+            null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        List<ObjectInfo> page = agent.listObjects("APP",
+            new MetadataListConstraints("keep", 1, 1, List.of("TABLE", "TRIGGER")), MetadataReadOptions.EXACT);
+        Assertions.assertEquals(List.of("D"), page.stream().map(ObjectInfo::getName).toList());
+    }
+
+    @Test
+    void restrictedExactReadsOutsideMixedTriggerDiscoveryStillRequireDictionary() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        for (List<String> types : List.of(List.of("TRIGGER"), List.of("TABLE"), List.of("TRIGGER", "PROCEDURE"),
+                List.of("TABLE", "TRIGGER", "INDEX"))) {
+            Assertions.assertThrows(RuntimeException.class, () -> agent.listObjects("APP",
+                new MetadataListConstraints(null, null, null, types), MetadataReadOptions.EXACT));
+        }
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotFallbackForMissingUserTable() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException missingTable = missingCatalogViewError("APP.ORDERS");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, missingTable));
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        Assertions.assertSame(missingTable, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotHideTimeoutOrJdbcFailure() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        SQLException timeout = new SQLException("ALL_OBJECTS timed out", "HYT00");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, timeout));
+        Assertions.assertSame(timeout, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+
+        SQLException failure = new SQLException("getTables failed");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), failure, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT));
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals(1, error.getSuppressed().length);
     }
 
     @Test
@@ -3757,7 +3938,8 @@ class DamengAgentMetadataTest {
                     return value == null ? null : value.toString();
                 }
                 return switch (((String) args[0]).toUpperCase()) {
-                    case "TABLE_NAME", "TABLE_SCHEM", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_NAME", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_SCHEM" -> string(rows, index[0], rows.get(index[0]).size() == 4 ? 2 : 0);
                     case "TABLE_TYPE", "OBJECT_TYPE" -> string(rows, index[0], 1);
                     case "COLUMN_NAME" -> string(rows, index[0], 0);
                     case "DATA_TYPE" -> string(rows, index[0], 1);

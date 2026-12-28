@@ -4,6 +4,7 @@ import { GAUSSDB_M_JDBC_DRIVER_PROFILE } from "@/lib/database/jdbcDialect";
 import { effectiveRedisDatabaseIndex } from "@/lib/redis/redisDatabaseIndex";
 import { isSecretConnectionProperty, normalizeJdbcProperties, quoteJdbcProperty } from "@/lib/connection/jdbcProperties";
 import { redactConnectionStringSecrets } from "@/lib/connection/connectionStringRedaction";
+import { externalBasePath } from "@/lib/connection/connectionUrl";
 
 /**
  * Builds copy-ready connection strings (standard URL / JDBC URL / libpq DSN /
@@ -74,6 +75,7 @@ const STANDARD_URL_SCHEMES: Partial<Record<DatabaseType, string>> = {
   iris: "iris",
   trino: "trino",
   databend: "databend",
+  tdengine: "taosws",
 };
 
 /** Schemes that are plain HTTP(S) endpoints. */
@@ -153,7 +155,7 @@ export function connectionSupportsUrlCopy(config: ConnectionUrlCopyConfig | unde
 }
 
 function effectiveDatabase(config: ConnectionUrlCopyConfig, options?: ConnectionUrlCopyOptions): string {
-  const database = options?.database?.trim() || config.database?.trim() || "";
+  const database = options?.database?.trim() || config.database?.trim() || (config.db_type === "oracle" ? "ORCL" : "");
   // A Redis database is a numeric index; dirty values resolve to the index the
   // backend actually connects with (see effectiveRedisDatabaseIndex).
   if (database && config.db_type === "redis") return effectiveRedisDatabaseIndex(database);
@@ -162,6 +164,18 @@ function effectiveDatabase(config: ConnectionUrlCopyConfig, options?: Connection
 
 function effectiveUsername(config: ConnectionUrlCopyConfig): string {
   return config.username?.trim() ?? "";
+}
+
+/**
+ * InfluxDB passes databases and buckets as query parameters, so its URL path
+ * is free for the reverse-proxy sub path the deployment is served under.
+ * Returns `null` for every other database type.
+ */
+function influxBasePath(config: ConnectionUrlCopyConfig): string | null {
+  if (config.db_type !== "influxdb" && config.db_type !== "influxdb3") return null;
+  // Same lookup as the driver and the connection form, so the copied URL
+  // never advertises a prefix that the driver would not request.
+  return externalBasePath(config.external_config);
 }
 
 function queryHasParam(params: string, keys: string[]): boolean {
@@ -255,6 +269,8 @@ function standardUrlScheme(config: ConnectionUrlCopyConfig): string | null {
       return profile === GAUSSDB_M_JDBC_DRIVER_PROFILE ? "jdbc:gaussdb" : "postgresql";
     case "iris":
       return profile === "cache" ? "cache" : "iris";
+    case "tdengine":
+      return config.ssl ? "taoswss" : "taosws";
     default: {
       if (HTTP_URL_DB_TYPES.has(config.db_type)) return config.db_type === "dynamodb" ? "https" : config.ssl ? "https" : "http";
       return STANDARD_URL_SCHEMES[config.db_type] ?? null;
@@ -276,6 +292,8 @@ function standardUrlQuery(config: ConnectionUrlCopyConfig, scheme: string): stri
       extras.push("secure=1");
     } else if (scheme === "cassandra" && !queryHasParam(raw, ["ssl"])) {
       extras.push("ssl=true");
+    } else if (scheme === "taoswss" && !queryHasParam(raw, ["ssl", "usessl"])) {
+      extras.push("useSSL=true");
     }
   }
   return joinNonEmpty("&", [raw, ...extras]);
@@ -287,6 +305,7 @@ function buildStandardUrl(config: ConnectionUrlCopyConfig, options: ConnectionUr
   if (explicit && (!scheme || looksLikeConnectionString(explicit))) {
     return options.includePassword ? explicit : redactConnectionStringSecrets(explicit);
   }
+  if (config.db_type === "oracle" && (config.oracle_connection_type === "descriptor_service_name" || config.oracle_connection_type === "descriptor_sid" || config.oracle_connection_type === "legacy_service_name")) return null;
   if (!scheme) return null;
   const host = config.host?.trim() ?? "";
   if (!host) return null;
@@ -297,7 +316,8 @@ function buildStandardUrl(config: ConnectionUrlCopyConfig, options: ConnectionUr
   const userInfo = usesApiKey ? "" : buildUserInfo(config, options.includePassword, encode, scheme === "oceanbase" ? encodeOceanBaseUrlUsername : encode);
   const hostPart = formatHostForUrl(host);
   const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
-  const path = database ? `/${encodeURIComponent(database)}` : "";
+  const influxPath = influxBasePath(config);
+  const path = influxPath !== null ? influxPath : database ? `/${encodeURIComponent(database)}` : "";
   const query = standardUrlQuery(config, scheme);
   return `${scheme}://${userInfo}${hostPart}${portPart}${path}${query ? `?${query}` : ""}`;
 }
@@ -390,6 +410,12 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
         const explicit = explicitConnectionString(config);
         return explicit ? explicit : null;
       }
+      const prefix = normalizedDriverProfile(config) === "oci" ? "jdbc:oracle:oci8:@" : "jdbc:oracle:thin:@";
+      if (connectionType === "descriptor_service_name" || connectionType === "descriptor_sid") {
+        if (withCredentials) return null;
+        const key = connectionType === "descriptor_sid" ? "SID" : "SERVICE_NAME";
+        return `${prefix}(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=${host})(PORT=${config.port}))(CONNECT_DATA=(${key}=${database})))`;
+      }
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
       // Oracle Easy Connect Plus does not URI-decode credentials. Offer the
       // with-credentials item only when the stored values can be embedded
@@ -403,10 +429,12 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
         oracleCredentials = jdbcCredentialParams(config, true, (value) => value);
       }
       const query = joinNonEmpty("&", [...oracleCredentials, rawParams.replace(/^[?&]+/, "")]);
+      const endpoint = `${formatHostForUrl(host)}${portPart}`;
       if (connectionType === "sid") {
-        return `jdbc:oracle:thin:@${formatHostForUrl(host)}${portPart}:${database}${query ? `?${query}` : ""}`;
+        return `${prefix}${endpoint}:${database}${query ? `?${query}` : ""}`;
       }
-      return `jdbc:oracle:thin:@//${formatHostForUrl(host)}${portPart}/${database}${query ? `?${query}` : ""}`;
+      const slashes = connectionType === "legacy_service_name" ? "" : "//";
+      return `${prefix}${slashes}${endpoint}/${database}${query ? `?${query}` : ""}`;
     }
     case "saphana": {
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
@@ -467,6 +495,8 @@ function jdbcQuery(config: ConnectionUrlCopyConfig, prefix: string, withCredenti
       parts.push("sslMode=REQUIRED");
     } else if (prefix === "jdbc:clickhouse" && !queryHasParam(raw, ["ssl", "sslmode", "secure"])) {
       parts.push("ssl=true");
+    } else if ((prefix === "jdbc:TAOS-WS" || prefix === "jdbc:TAOS-RS") && !queryHasParam(raw, ["ssl", "usessl"])) {
+      parts.push("useSSL=true");
     }
   }
   return joinNonEmpty("&", parts);

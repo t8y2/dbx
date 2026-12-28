@@ -20,6 +20,9 @@ import (
 
 const metadataTimeout = 15 * time.Second
 
+// connectionInfoSQL reads the session identity in one round trip.
+const connectionInfoSQL = "SELECT current_database(), current_user, version(), current_schema()"
+
 const (
 	kingbaseListDatabasesSQL         = "SELECT datname FROM sys_catalog.sys_database WHERE datallowconn AND LOWER(datname) NOT IN ('template0', 'template1') ORDER BY datname"
 	kingbaseListDatabasesPostgresSQL = "SELECT datname FROM pg_catalog.pg_database WHERE datallowconn AND LOWER(datname) NOT IN ('template0', 'template1') ORDER BY datname"
@@ -38,6 +41,7 @@ var kingbaseDataTypes = []string{
 
 type kingbaseMode struct {
 	compatibilityMode string
+	sysBitOID         uint32
 	postgresCatalog   bool
 	mysqlCompat       bool
 	sqlServerIdentity bool
@@ -225,7 +229,29 @@ func detectKingbaseMode(db *sql.DB, configuredMySQL bool) kingbaseMode {
 	if !mode.postgresCatalog {
 		mode.sqlServerIdentity = !mode.mysqlCompat && catalogExists(db, "sys.identity_columns")
 	}
+	if mode.compatibilityMode == "sqlserver" {
+		mode.sysBitOID = detectSysBitOID(db, mode.postgresCatalog)
+	}
 	return mode
+}
+
+// format_type may print both bit types without their namespace. Resolve the
+// compatibility type once per database session, never from values or casing.
+func detectSysBitOID(db *sql.DB, postgresCatalog bool) uint32 {
+	catalog, prefix := "sys_catalog", "sys"
+	if postgresCatalog {
+		catalog, prefix = "pg_catalog", "pg"
+	}
+	query := fmt.Sprintf(`SELECT t.oid FROM %s.%s_type t
+		JOIN %s.%s_namespace n ON n.oid = t.typnamespace
+		WHERE n.nspname = 'sys' AND t.typname = 'bit'`, catalog, prefix, catalog, prefix)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var id uint32
+	if err := db.QueryRowContext(ctx, query).Scan(&id); err != nil {
+		return 0
+	}
+	return id
 }
 
 func catalogExists(db *sql.DB, catalog string) bool {
@@ -290,15 +316,25 @@ func (s *server) quoteDDLIdentifier(value string) string {
 }
 
 func (s *server) connectionInfo() (map[string]any, error) {
-	db, err := s.requireDB()
-	if err != nil {
-		return nil, err
-	}
 	var database, username, version string
 	var schema sql.NullString
-	err = db.QueryRow("SELECT current_database(), current_user, version(), current_schema()").Scan(&database, &username, &version, &schema)
-	if err != nil {
-		return nil, err
+	if s.manualConn != nil {
+		// The pool holds a single connection (SetMaxOpenConns(1)) and the open
+		// interactive transaction pinned it, so it is the only connection this
+		// session can use.
+		err := s.manualConn.QueryRowContext(context.Background(), connectionInfoSQL).Scan(&database, &username, &version, &schema)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		db, err := s.requireDB()
+		if err != nil {
+			return nil, err
+		}
+		err = db.QueryRow(connectionInfoSQL).Scan(&database, &username, &version, &schema)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{
 		"database": database, "username": username, "version": version, "schema": schema.String,
@@ -643,9 +679,9 @@ type customTypeCatalogQueries struct {
 func qualifiedCatalogTypeExpression(typeAlias, namespaceAlias, elementAlias, elementNamespaceAlias, oidExpression, typmodExpression string) string {
 	return fmt.Sprintf(`CASE
   WHEN %s.typelem <> 0 AND %s.nspname NOT IN ('pg_catalog', 'sys_catalog')
-    THEN quote_ident(%s.nspname) || '.' || quote_ident(%s.typname) || '[]'
+    THEN concat(quote_ident(%s.nspname), '.', quote_ident(%s.typname), '[]')
   WHEN %s.nspname NOT IN ('pg_catalog', 'sys_catalog')
-    THEN quote_ident(%s.nspname) || '.' || quote_ident(%s.typname)
+    THEN concat(quote_ident(%s.nspname), '.', quote_ident(%s.typname))
   WHEN %s.typname = 'json'
     THEN 'json'
   WHEN %s.typname = '_json'
@@ -682,7 +718,7 @@ t.typalign::text, t.typstorage::text, t.typtypmod,
 pi.proname, po.proname, pr.proname, ps.proname, pa.proname,
 d.description,
 CASE WHEN t.typrelid != 0 THEN (SELECT c.relkind::text FROM %s c WHERE c.oid = t.typrelid) END,
-CASE WHEN cl.oid IS NULL THEN NULL ELSE quote_ident(ncl.nspname) || '.' || quote_ident(cl.collname) END
+CASE WHEN cl.oid IS NULL THEN NULL ELSE concat(quote_ident(ncl.nspname), '.', quote_ident(cl.collname)) END
 FROM %s t
 JOIN %s n ON n.oid = t.typnamespace
 LEFT JOIN %s d ON d.objoid = t.oid AND d.classoid = 'pg_catalog.pg_type'::regclass AND d.objsubid = 0
@@ -715,7 +751,7 @@ WHERE t.oid = %%[1]d`, domainBaseType, typeTable, namespaceTable, typeTable, nam
 		domainRenderedDefault: fmt.Sprintf(`SELECT %s(t.typdefaultbin, 0)
 FROM %s t WHERE t.oid = %%d`, getExpr, typeTable),
 		domainConstraints: fmt.Sprintf(`SELECT c.conname, %s(c.oid, true) FROM %s c WHERE c.contypid = %%d ORDER BY c.conname`, getConstraintDef, constraintTable),
-		rangeAttributes: fmt.Sprintf(`SELECT %s, quote_ident(ncan.nspname) || '.' || quote_ident(pcan.proname), quote_ident(ndiff.nspname) || '.' || quote_ident(pdiff.proname), quote_ident(nopc.nspname) || '.' || quote_ident(opc.opcname)
+		rangeAttributes: fmt.Sprintf(`SELECT %s, CASE WHEN pcan.oid IS NULL THEN NULL ELSE concat(quote_ident(ncan.nspname), '.', quote_ident(pcan.proname)) END, CASE WHEN pdiff.oid IS NULL THEN NULL ELSE concat(quote_ident(ndiff.nspname), '.', quote_ident(pdiff.proname)) END, CASE WHEN opc.oid IS NULL THEN NULL ELSE concat(quote_ident(nopc.nspname), '.', quote_ident(opc.opcname)) END
 FROM %s r
 JOIN %s st ON st.oid = r.rngsubtype
 JOIN %s stn ON stn.oid = st.typnamespace
@@ -728,7 +764,7 @@ LEFT JOIN %s ncan ON ncan.oid = pcan.pronamespace
 LEFT JOIN %s ndiff ON ndiff.oid = pdiff.pronamespace
 LEFT JOIN %s nopc ON nopc.oid = opc.opcnamespace
 WHERE r.rngtypid = %%d`, rangeSubtype, rangeTable, typeTable, namespaceTable, typeTable, namespaceTable, procTable, procTable, opclassTable, namespaceTable, namespaceTable, namespaceTable),
-		rangeAttributesForMultirange: fmt.Sprintf(`SELECT %s, quote_ident(ncan.nspname) || '.' || quote_ident(pcan.proname), quote_ident(ndiff.nspname) || '.' || quote_ident(pdiff.proname), quote_ident(nopc.nspname) || '.' || quote_ident(opc.opcname)
+		rangeAttributesForMultirange: fmt.Sprintf(`SELECT %s, CASE WHEN pcan.oid IS NULL THEN NULL ELSE concat(quote_ident(ncan.nspname), '.', quote_ident(pcan.proname)) END, CASE WHEN pdiff.oid IS NULL THEN NULL ELSE concat(quote_ident(ndiff.nspname), '.', quote_ident(pdiff.proname)) END, CASE WHEN opc.oid IS NULL THEN NULL ELSE concat(quote_ident(nopc.nspname), '.', quote_ident(opc.opcname)) END
 FROM %s r
 JOIN %s st ON st.oid = r.rngsubtype
 JOIN %s stn ON stn.oid = st.typnamespace
@@ -745,7 +781,7 @@ WHERE r.rngmultitypid = %%d`, rangeSubtype, rangeTable, typeTable, namespaceTabl
 FROM %s r
 JOIN %s mt ON mt.oid = r.rngmultitypid
 WHERE r.rngtypid = %%d`, rangeTable, typeTable),
-		collationName: fmt.Sprintf(`SELECT quote_ident(ncl.nspname) || '.' || quote_ident(cl.collname) FROM %s cl JOIN %s ncl ON ncl.oid = cl.collnamespace WHERE cl.oid = %%d`, collationTable, namespaceTable),
+		collationName: fmt.Sprintf(`SELECT concat(quote_ident(ncl.nspname), '.', quote_ident(cl.collname)) FROM %s cl JOIN %s ncl ON ncl.oid = cl.collnamespace WHERE cl.oid = %%d`, collationTable, namespaceTable),
 	}
 }
 
@@ -1889,8 +1925,12 @@ func (s *server) queryCatalogColumns(
 		visibilityFunction := kingbaseCatalogFunction(catalog, "sys_table_is_visible", "pg_table_is_visible")
 		relationPredicate = fmt.Sprintf("c.relname = %s AND %s(c.oid)", quoteLiteral(table), visibilityFunction)
 	}
+	flagCase := ""
+	if s.mode.sysBitOID != 0 {
+		flagCase = fmt.Sprintf("WHEN a.atttypid = %d THEN 'sys.bit'", s.mode.sysBitOID)
+	}
 	query := fmt.Sprintf(`SELECT n.nspname, a.attname,
-	CASE
+	CASE %s
 		WHEN t.typname = 'json' THEN 'json'
 		WHEN t.typname = '_json' THEN 'json[]'
 		ELSE format_type(a.atttypid, a.atttypmod)
@@ -1903,7 +1943,7 @@ func (s *server) queryCatalogColumns(
 	FROM %s.%s_attribute a JOIN %s.%s_type t ON t.oid = a.atttypid
 	JOIN %s.%s_class c ON c.oid = a.attrelid JOIN %s.%s_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN %s.%s_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, identityExpression, generatedExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
+WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, flagCase, expression, identityExpression, generatedExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
 	rows, err := s.metadataQuery(query)
 	if err != nil && s.cacheMissingColumnGenerationCapability(err) {
 		return s.queryCatalogColumns(schema, table, catalog, prefix, expression)
@@ -2119,13 +2159,17 @@ func (s *server) listIndexes(schema, table string) ([]indexInfo, error) {
 	if s.mode.postgresCatalog {
 		catalog, prefix = "pg_catalog", "pg"
 	}
-	if s.indexOrdinalityUnsupported {
+	if s.indexOrdinalityUnsupported || s.indexOrdinalityCastUnsupported {
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	keyCount, expression := s.indexMetadataExpressions(catalog)
 	rows, err := s.metadataQuery(kingbaseListIndexesQuery(catalog, prefix, effective, table, keyCount, expression))
 	if err != nil && isUnsupportedWithOrdinality(err) {
 		s.indexOrdinalityUnsupported = true
+		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
+	}
+	if err != nil && isUnsupportedIndexOrdinalityCast(err) {
+		s.indexOrdinalityCastUnsupported = true
 		return s.listIndexesWithoutOrdinality(catalog, prefix, effective, table)
 	}
 	if err != nil && s.cacheMissingIndexMetadataCapability(err) {
@@ -2209,6 +2253,29 @@ func isUnsupportedWithOrdinality(err error) bool {
 	isSyntaxError := errors.As(err, &driverError) && string(driverError.Code) == "42601"
 	normalized := strings.ToLower(err.Error())
 	return (isSyntaxError || strings.Contains(normalized, "syntax error") || strings.Contains(normalized, "语法错误")) && strings.Contains(normalized, "with ordinality")
+}
+
+// Match a directed cast between whole type names: "to int8" is not "to int".
+var indexOrdinalityCastPattern = regexp.MustCompile(`(?i)\b(int8|bigint)\b\s*(to|到|转换为|为)\s*\b(int|integer|int4)\b`)
+
+// KingbaseES V9 in SQL Server compatibility mode can reject `CAST(pos.n AS integer)`
+// (where `pos.n` from `unnest(ix.indkey) WITH ORDINALITY` is `int8`) with SQLSTATE
+// 42846 ("不能够从int8到int转换类型" / "cannot cast type int8 to int", issue #17369).
+// Falling back to `listIndexesWithoutOrdinality` avoids casting `int8` to `integer`
+// entirely and passes literal integer ordinals to `sys_get_indexdef` only for
+// expression keys.
+func isUnsupportedIndexOrdinalityCast(err error) bool {
+	if err == nil {
+		return false
+	}
+	var driverError *gokb.Error
+	if errors.As(err, &driverError) && driverError.Code != "" {
+		return driverError.Code == "42846" && indexOrdinalityCastPattern.MatchString(driverError.Message)
+	}
+	message := strings.ToLower(err.Error())
+	return (strings.Contains(message, "cannot cast type") ||
+		strings.Contains(message, "不能够从") ||
+		strings.Contains(message, "无法从")) && indexOrdinalityCastPattern.MatchString(message)
 }
 
 func (s *server) listIndexesWithoutOrdinality(catalog, prefix, schema, table string) ([]indexInfo, error) {
@@ -2732,8 +2799,7 @@ func (s *server) listTriggers(schema, table string) ([]triggerInfo, error) {
 		if s.triggerInternalUnsupported {
 			internalPredicate = "tg.tgkind <> 'c'"
 		}
-		return fmt.Sprintf(`SELECT tg.tgname,
-trim(trailing ',' FROM (CASE WHEN (tg.tgtype & 4) <> 0 THEN 'INSERT,' ELSE '' END || CASE WHEN (tg.tgtype & 8) <> 0 THEN 'DELETE,' ELSE '' END || CASE WHEN (tg.tgtype & 16) <> 0 THEN 'UPDATE,' ELSE '' END || CASE WHEN (tg.tgtype & 32) <> 0 THEN 'TRUNCATE,' ELSE '' END)), tg.tgtype
+		return fmt.Sprintf(`SELECT tg.tgname, tg.tgtype
 FROM %s.%s_trigger tg JOIN %s.%s_class c ON c.oid = tg.tgrelid JOIN %s.%s_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relname = %s AND %s ORDER BY tg.tgname`, catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(effective), quoteLiteral(table), internalPredicate)
 	}
@@ -2748,12 +2814,16 @@ WHERE n.nspname = %s AND c.relname = %s AND %s ORDER BY tg.tgname`, catalog, pre
 	defer rows.Close()
 	result := []triggerInfo{}
 	for rows.Next() {
-		var name, event string
+		var name string
 		var triggerType int
-		if err := rows.Scan(&name, &event, &triggerType); err != nil {
+		if err := rows.Scan(&name, &triggerType); err != nil {
 			return nil, err
 		}
-		result = append(result, triggerInfo{Name: name, Event: event, Timing: decodeTriggerTiming(triggerType)})
+		result = append(result, triggerInfo{
+			Name:   name,
+			Event:  decodeTriggerEvent(triggerType),
+			Timing: decodeTriggerTiming(triggerType),
+		})
 	}
 	return result, rows.Err()
 }
@@ -3175,22 +3245,39 @@ func (s *server) getExplainInfo(sqlText string) (string, error) {
 }
 
 func (s *server) metadataQuery(query string) (*sql.Rows, error) {
+	// These are bounded, internally generated statements. Calling Query without
+	// arguments keeps gokb on its single-round-trip simple-query path. The pool
+	// holds a single connection (SetMaxOpenConns(1)) and an open interactive
+	// transaction pinned it, so the query has to run on that connection instead
+	// of waiting for the pool.
+	if s.manualConn != nil {
+		return s.manualConn.QueryContext(context.Background(), query)
+	}
 	db, err := s.requireDB()
 	if err != nil {
 		return nil, err
 	}
-	// These are bounded, internally generated statements. Calling Query without
-	// arguments keeps gokb on its single-round-trip simple-query path.
 	return db.Query(query)
 }
 
 func (s *server) requireDBQueryRow(query string, destination ...any) error {
+	ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+	defer cancel()
+	return s.requireDBQueryRowContext(ctx, query, destination...)
+}
+
+// requireDBQueryRowContext runs one row query on the caller's context, so a
+// fallback chain keeps the single deadline it started with. While an
+// interactive transaction is open the pinned connection is the only one the
+// session can use, so the query runs on it instead of waiting for the pool.
+func (s *server) requireDBQueryRowContext(ctx context.Context, query string, destination ...any) error {
+	if s.manualConn != nil {
+		return s.manualConn.QueryRowContext(ctx, query).Scan(destination...)
+	}
 	db, err := s.requireDB()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
-	defer cancel()
 	return db.QueryRowContext(ctx, query).Scan(destination...)
 }
 
@@ -3355,6 +3442,23 @@ func normalizeTableType(value string) string {
 	default:
 		return "TABLE"
 	}
+}
+
+func decodeTriggerEvent(triggerType int) string {
+	events := make([]string, 0, 4)
+	if triggerType&4 != 0 {
+		events = append(events, "INSERT")
+	}
+	if triggerType&8 != 0 {
+		events = append(events, "DELETE")
+	}
+	if triggerType&16 != 0 {
+		events = append(events, "UPDATE")
+	}
+	if triggerType&32 != 0 {
+		events = append(events, "TRUNCATE")
+	}
+	return strings.Join(events, ",")
 }
 
 func decodeTriggerTiming(triggerType int) string {

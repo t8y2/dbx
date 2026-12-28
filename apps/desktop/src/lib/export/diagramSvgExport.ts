@@ -1,8 +1,9 @@
-import type { EngineeringDiagram, EngineeringEntityNode } from "@/lib/diagram/engineeringDiagram";
+import { Position } from "@vue-flow/core";
+import { buildEngineeringDiagramConnections, type EngineeringDiagram } from "@/lib/diagram/engineeringDiagram";
 import { isDroppedColumn, type DiagramPosition, type DiagramRelationship, type DiagramTable } from "@/lib/diagram/erDiagram";
 import { pickHandles } from "@/lib/diagram/vue-flow-adapter";
-import { pointAlongPolyline, pointsToSvgPath, type Point } from "@/lib/diagram/edge-obstacle-router";
-import { CARD_WIDTH, COMMENT_LINE_HEIGHT, MARGIN, diagramTableCardHeight, tableCardHeight, type DiagramCardMetrics } from "@/lib/diagram/diagram-constants";
+import { selfRelationshipPoints, pathHitsObstacles, pointAlongPolyline, pointsToSvgPath, routeOrthogonalAroundObstacles, type ObstacleRect, type Point } from "@/lib/diagram/edge-obstacle-router";
+import { COLUMN_ROW_HEIGHT, CARD_HEADER_HEIGHT, CARD_WIDTH, COMMENT_LINE_HEIGHT, EDGE_ROUTE_OFFSET, GAP_Y, MARGIN, diagramTableCardHeight, tableCardHeight, type DiagramCardMetrics } from "@/lib/diagram/diagram-constants";
 import { escapeXml, svgNumber, svgText } from "./svgPrimitives";
 
 const SOURCE_CARDINALITY_T = 0.18;
@@ -38,6 +39,33 @@ export type DiagramSvgTable = DiagramTable & { diagramKey?: string };
 
 function tableExportKey(table: DiagramSvgTable): string {
   return table.diagramKey || table.name;
+}
+
+/** Grow the export around collapsed cards while preserving the live layout. */
+export function fitExpandedTableDiagramPositions(tables: DiagramSvgTable[], positions: Record<string, DiagramPosition>, canvasHeights: Record<string, number>): Record<string, DiagramPosition> {
+  const cards = tables.flatMap((table) => {
+    const key = tableExportKey(table);
+    const position = positions[key];
+    const height = diagramTableCardHeight(table);
+    return position ? [{ key, position, height, canvasHeight: canvasHeights[key] ?? height }] : [];
+  });
+  if (!cards.some(({ height, canvasHeight }) => height > canvasHeight)) return positions;
+  cards.sort((left, right) => left.position.y - right.position.y);
+
+  const fitted = { ...positions };
+  for (const [index, card] of cards.entries()) {
+    let y = card.position.y;
+    for (let previous = 0; previous < index; previous++) {
+      const upper = cards[previous];
+      if (Math.abs(upper.position.x - card.position.x) >= CARD_WIDTH) continue;
+      // Preserve existing overlaps and spacing that already fits the full cards.
+      if (card.position.y < upper.position.y + upper.canvasHeight) continue;
+      const exportBottom = fitted[upper.key].y + upper.height;
+      if (y < exportBottom) y = exportBottom + GAP_Y;
+    }
+    if (y !== card.position.y) fitted[card.key] = { x: card.position.x, y };
+  }
+  return fitted;
 }
 
 /** Comments are optional metadata; blank/whitespace-only values render nothing. */
@@ -79,22 +107,20 @@ function isForeignKeyColumn(table: DiagramTable, columnName: string): boolean {
   return table.foreignKeys.some((fk) => fk.column === columnName);
 }
 
-function handleAnchor(pos: DiagramPosition, handle: string, width: number, height: number): Point {
-  const cx = pos.x + width / 2;
-  const cy = pos.y + height / 2;
-  if (handle.startsWith("right")) return { x: pos.x + width, y: cy };
-  if (handle.startsWith("left")) return { x: pos.x, y: cy };
-  if (handle.startsWith("bottom")) return { x: cx, y: pos.y + height };
-  return { x: cx, y: pos.y };
+function handlePosition(handle: string): Position {
+  if (handle.startsWith("right")) return Position.Right;
+  if (handle.startsWith("left")) return Position.Left;
+  if (handle.startsWith("bottom")) return Position.Bottom;
+  return Position.Top;
 }
 
-/** Orthogonal fallback polyline when no ELK/obstacle waypoints are stored. */
-function orthogonalPointsBetweenTables(sourcePos: DiagramPosition, targetPos: DiagramPosition, sourceHeight: number, targetHeight: number, cardWidth: number): Point[] {
-  const { sourceHandle, targetHandle } = pickHandles(sourcePos, targetPos, sourceHeight, targetHeight, cardWidth);
-  const s = handleAnchor(sourcePos, sourceHandle, cardWidth, sourceHeight);
-  const t = handleAnchor(targetPos, targetHandle.replace(/-target$/, ""), cardWidth, targetHeight);
-  const mid: Point = Math.abs(s.x - t.x) >= Math.abs(s.y - t.y) ? { x: t.x, y: s.y } : { x: s.x, y: t.y };
-  return [s, mid, t];
+function handleAnchor(pos: DiagramPosition, side: Position, width: number, height: number): Point {
+  const cx = pos.x + width / 2;
+  const cy = pos.y + height / 2;
+  if (side === Position.Right) return { x: pos.x + width, y: cy };
+  if (side === Position.Left) return { x: pos.x, y: cy };
+  if (side === Position.Bottom) return { x: cx, y: pos.y + height };
+  return { x: cx, y: pos.y };
 }
 
 type RelationshipGeometryInput = {
@@ -109,10 +135,53 @@ type RelationshipGeometryInput = {
   commentLineHeight?: number;
 };
 
-/**
- * Build relationship polylines from live waypoints or table positions.
- */
-export function buildTableRelationshipPolylines(input: RelationshipGeometryInput): Record<string, Point[]> {
+function exportedColumnCenter(table: DiagramTable, columnName: string, metrics: DiagramCardMetrics): number {
+  const headerHeight = metrics.cardHeaderHeight ?? CARD_HEADER_HEIGHT;
+  const rowHeight = metrics.columnRowHeight ?? COLUMN_ROW_HEIGHT;
+  const commentHeight = metrics.commentLineHeight ?? COMMENT_LINE_HEIGHT;
+  let top = headerHeight + (commentText(table.comment) ? commentHeight : 0);
+  for (const column of tableExportColumns(table)) {
+    if (column.name === columnName) return top + rowHeight / 2;
+    top += rowHeight + (commentText(column.comment) ? commentHeight : 0);
+  }
+  return headerHeight / 2;
+}
+
+function routeSelfRelationship(card: ObstacleRect, sourceY: number, targetY: number, obstacles: ObstacleRect[]): Point[] | null {
+  const sides = [
+    { x: card.x + card.width, direction: 1 },
+    { x: card.x, direction: -1 },
+  ];
+  const candidates = sides.map(({ x, direction }) => selfRelationshipPoints({ x, y: sourceY }, { x, y: targetY }, direction * EDGE_ROUTE_OFFSET));
+  for (const points of candidates) {
+    if (!pathHitsObstacles(points, obstacles)) return points;
+  }
+
+  for (const [index, { x, direction }] of sides.entries()) {
+    const y1 = candidates[index][0].y;
+    const y2 = candidates[index][3].y;
+    let clearance = EDGE_ROUTE_OFFSET;
+    for (const obstacle of obstacles) {
+      if (obstacle.y > Math.max(y1, y2) || obstacle.y + obstacle.height < Math.min(y1, y2)) continue;
+      const nearEdge = direction > 0 ? obstacle.x : obstacle.x + obstacle.width;
+      const farEdge = direction > 0 ? obstacle.x + obstacle.width : obstacle.x;
+      if (direction * (farEdge - x) < 0) continue;
+      clearance = Math.min(clearance, direction * (nearEdge - x));
+    }
+    if (clearance <= 0) continue;
+    const points = selfRelationshipPoints({ x, y: sourceY }, { x, y: targetY }, (direction * clearance) / 2);
+    if (!pathHitsObstacles(points, obstacles)) return points;
+  }
+  return null;
+}
+
+type RelationshipRouting = { relationshipPolylines: Record<string, Point[]> } | { error: Error; blocker: ObstacleRect | undefined; obstacles: ObstacleRect[] };
+
+function cardsOverlapHorizontally(a: ObstacleRect, b: ObstacleRect): boolean {
+  return a.x <= b.x + b.width && b.x <= a.x + a.width;
+}
+
+function routeTableRelationships(input: RelationshipGeometryInput, waypointPositions = input.positions): RelationshipRouting {
   const cardWidth = input.cardWidth ?? CARD_WIDTH;
   const metrics: DiagramCardMetrics = {
     cardHeaderHeight: input.cardHeaderHeight,
@@ -122,28 +191,105 @@ export function buildTableRelationshipPolylines(input: RelationshipGeometryInput
   };
   // Relationships address tables by their diagram id, cards by their table; index both so the
   // routed edges match the drawn card heights in multi-schema mode too.
-  const heightByName = new Map<string, number>();
-  for (const table of input.tables) {
-    const height = diagramTableCardHeight(table, metrics);
-    heightByName.set(tableExportKey(table), height);
-    heightByName.set(table.name, height);
-  }
+  const cardsByName = new Map<string, ObstacleRect>();
+  const obstacles = input.tables.map((table): ObstacleRect => {
+    const id = tableExportKey(table);
+    const position = input.positions[id] ?? input.positions[table.name] ?? { x: 0, y: 0 };
+    const card: ObstacleRect = { id, ...position, width: cardWidth, height: diagramTableCardHeight(table, metrics), kind: "table" };
+    cardsByName.set(table.name, card);
+    return card;
+  });
+  for (const card of obstacles) cardsByName.set(card.id, card);
   const polylines: Record<string, Point[]> = {};
 
   for (const rel of input.relationships) {
-    const stored = input.waypoints?.[rel.id];
-    if (stored && stored.length >= 2) {
-      polylines[rel.id] = stored.map((p) => ({ ...p }));
-      continue;
-    }
     const sourcePos = input.positions[rel.sourceTable];
     const targetPos = input.positions[rel.targetTable];
     if (!sourcePos || !targetPos) continue;
-    const sh = heightByName.get(rel.sourceTable) ?? tableCardHeight(0, metrics);
-    const th = heightByName.get(rel.targetTable) ?? tableCardHeight(0, metrics);
-    polylines[rel.id] = orthogonalPointsBetweenTables(sourcePos, targetPos, sh, th, cardWidth);
+    const sourceCard = cardsByName.get(rel.sourceTable);
+    const targetCard = cardsByName.get(rel.targetTable);
+    const endpointIds: [string, string] = [sourceCard?.id ?? rel.sourceTable, targetCard?.id ?? rel.targetTable];
+    const interveningCards = obstacles.filter(({ id }) => !endpointIds.includes(id));
+    const routeFailure = () => ({
+      error: new Error(`Could not route relationship ${rel.sourceTable}.${rel.sourceColumn} → ${rel.targetTable}.${rel.targetColumn}.`),
+      blocker: interveningCards.find((card) => [sourceCard, targetCard].some((endpoint) => endpoint && cardsOverlapHorizontally(card, endpoint) && card.y <= endpoint.y + endpoint.height && endpoint.y <= card.y + card.height)),
+      obstacles,
+    });
+    const selfTable = sourceCard && rel.sourceTable === rel.targetTable ? input.tables.find((table) => tableExportKey(table) === sourceCard.id) : undefined;
+    if (sourceCard && selfTable) {
+      const sourceY = sourcePos.y + exportedColumnCenter(selfTable, rel.sourceColumn, metrics);
+      const targetY = targetPos.y + exportedColumnCenter(selfTable, rel.targetColumn, metrics);
+      const loop = routeSelfRelationship(sourceCard, sourceY, targetY, interveningCards);
+      if (!loop) return routeFailure();
+      polylines[rel.id] = loop;
+      continue;
+    }
+    const stored = sourcePos === waypointPositions[rel.sourceTable] && targetPos === waypointPositions[rel.targetTable] ? input.waypoints?.[rel.id] : undefined;
+    if (stored && stored.length >= 2 && !pathHitsObstacles(stored, interveningCards)) {
+      polylines[rel.id] = stored.map((p) => ({ ...p }));
+      continue;
+    }
+    const sourceHeight = sourceCard?.height ?? tableCardHeight(0, metrics);
+    const targetHeight = targetCard?.height ?? tableCardHeight(0, metrics);
+    const { sourceHandle, targetHandle } = pickHandles(sourcePos, targetPos, sourceHeight, targetHeight, cardWidth);
+    const sourceSide = handlePosition(sourceHandle);
+    const targetSide = handlePosition(targetHandle);
+    const source = handleAnchor(sourcePos, sourceSide, cardWidth, sourceHeight);
+    const target = handleAnchor(targetPos, targetSide, cardWidth, targetHeight);
+    const bend = Math.abs(source.x - target.x) >= Math.abs(source.y - target.y) ? { x: target.x, y: source.y } : { x: source.x, y: target.y };
+    const direct = [source, bend, target];
+    if (!pathHitsObstacles(direct, interveningCards)) {
+      polylines[rel.id] = direct;
+      continue;
+    }
+
+    const sides = [Position.Top, Position.Bottom, Position.Left, Position.Right];
+    const handlePairs: [Position, Position][] = [[sourceSide, targetSide], ...sides.map((side): [Position, Position] => [side, side]), ...sides.flatMap((start) => sides.filter((end) => end !== start).map((end): [Position, Position] => [start, end]))];
+    let route: Point[] | null = null;
+    for (const [start, end] of handlePairs) {
+      route = routeOrthogonalAroundObstacles({
+        obstacles,
+        endpointIds,
+        offset: EDGE_ROUTE_OFFSET / 2,
+        allowExteriorDetours: true,
+        source: handleAnchor(sourcePos, start, cardWidth, sourceHeight),
+        target: handleAnchor(targetPos, end, cardWidth, targetHeight),
+        sourcePosition: start,
+        targetPosition: end,
+      });
+      if (route) break;
+    }
+    if (!route) return routeFailure();
+    polylines[rel.id] = route;
   }
-  return polylines;
+  return { relationshipPolylines: polylines };
+}
+
+/** Build relationship polylines from live waypoints or table positions. */
+export function buildTableRelationshipPolylines(input: RelationshipGeometryInput): Record<string, Point[]> {
+  const result = routeTableRelationships(input);
+  if ("error" in result) throw result.error;
+  return result.relationshipPolylines;
+}
+
+/** Move a blocking card only in the export, keeping the drawing and its routes in sync. */
+export function buildTableDiagramRelationshipGeometry(input: RelationshipGeometryInput) {
+  let positions = input.positions;
+  while (true) {
+    const result = routeTableRelationships({ ...input, positions }, input.positions);
+    if ("relationshipPolylines" in result) return { positions, relationshipPolylines: result.relationshipPolylines };
+    const { blocker, obstacles } = result;
+    if (!blocker) throw result.error;
+
+    // The first free slot below the blocker leaves it disjoint from every other card.
+    const alignedCards = obstacles.filter((card) => card.id !== blocker.id && cardsOverlapHorizontally(card, blocker)).sort((first, second) => first.y - second.y);
+    let y = blocker.y;
+    for (const card of alignedCards) {
+      if (y + blocker.height + GAP_Y <= card.y) break;
+      y = Math.max(y, card.y + card.height + GAP_Y);
+    }
+    positions = { ...positions, [blocker.id]: { x: blocker.x, y } };
+  }
 }
 
 /**
@@ -336,13 +482,6 @@ export function buildTableDiagramSvg(options: TableDiagramSvgOptions): string {
   return parts.join("");
 }
 
-function nodeCenter(node: { x: number; y: number; width: number; height: number }): DiagramPosition {
-  return {
-    x: node.x + node.width / 2,
-    y: node.y + node.height / 2,
-  };
-}
-
 function cardinalityPoint(from: DiagramPosition, to: DiagramPosition): DiagramPosition {
   return {
     x: from.x + (to.x - from.x) * 0.72,
@@ -350,30 +489,22 @@ function cardinalityPoint(from: DiagramPosition, to: DiagramPosition): DiagramPo
   };
 }
 
-function entityCenterMap(entities: EngineeringEntityNode[]): Map<string, DiagramPosition> {
-  return new Map(entities.map((entity) => [entity.name, nodeCenter(entity)]));
-}
-
 export function buildEngineeringDiagramSvg(diagram: EngineeringDiagram): string {
   const parts = [svgHeader(diagram.canvas)];
-  const centers = entityCenterMap(diagram.entities);
+  const { attributeLines, relationshipLines } = buildEngineeringDiagramConnections(diagram);
+  const relationshipLinesById = new Map(relationshipLines.map((line) => [line.id, line]));
 
   parts.push('<g stroke="#52525b" stroke-width="1.2">');
-  for (const attribute of diagram.attributes) {
-    const from = centers.get(attribute.tableName);
-    if (!from) continue;
-    const to = nodeCenter(attribute);
-    parts.push(`<line x1="${svgNumber(from.x)}" y1="${svgNumber(from.y)}" x2="${svgNumber(to.x)}" y2="${svgNumber(to.y)}"/>`);
+  for (const line of [...attributeLines, ...relationshipLines]) {
+    parts.push(`<line x1="${svgNumber(line.x1)}" y1="${svgNumber(line.y1)}" x2="${svgNumber(line.x2)}" y2="${svgNumber(line.y2)}"/>`);
   }
   for (const relationship of diagram.relationships) {
-    const source = centers.get(relationship.sourceTable);
-    const target = centers.get(relationship.targetTable);
+    const source = relationshipLinesById.get(`relationship:${relationship.id}:source`);
+    const target = relationshipLinesById.get(`relationship:${relationship.id}:target`);
     if (!source || !target) continue;
-    const middle = nodeCenter(relationship);
-    parts.push(`<line x1="${svgNumber(source.x)}" y1="${svgNumber(source.y)}" x2="${svgNumber(middle.x)}" y2="${svgNumber(middle.y)}"/>`);
-    parts.push(`<line x1="${svgNumber(middle.x)}" y1="${svgNumber(middle.y)}" x2="${svgNumber(target.x)}" y2="${svgNumber(target.y)}"/>`);
-    const sourceLabel = cardinalityPoint(middle, source);
-    const targetLabel = cardinalityPoint(middle, target);
+    const middle = { x: source.x2, y: source.y2 };
+    const sourceLabel = cardinalityPoint(middle, { x: source.x1, y: source.y1 });
+    const targetLabel = cardinalityPoint(middle, { x: target.x2, y: target.y2 });
     parts.push(
       svgText(relationship.sourceCardinality, sourceLabel.x, sourceLabel.y - 8, {
         size: 13,

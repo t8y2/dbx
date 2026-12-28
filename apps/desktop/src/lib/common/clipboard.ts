@@ -30,12 +30,21 @@ interface ClipboardContainer {
   removeChild(node: unknown): unknown;
 }
 
+interface ClipboardFocusTarget {
+  closest?(selector: string): ClipboardContainer | null;
+  focus?(options?: FocusOptions): void;
+  readonly isConnected?: boolean;
+  readonly selectionStart?: number | null;
+  readonly selectionEnd?: number | null;
+  readonly selectionDirection?: "forward" | "backward" | "none" | null;
+  setSelectionRange?(start: number, end: number, direction?: "forward" | "backward" | "none"): void;
+}
+
 interface ClipboardDocument {
   body?: ClipboardContainer;
-  activeElement?: {
-    closest?(selector: string): ClipboardContainer | null;
-  };
+  activeElement?: ClipboardFocusTarget;
   createElement(tagName: "textarea"): ClipboardTextarea;
+  getSelection?(): Selection | null;
   execCommand?(command: string): boolean;
 }
 
@@ -88,7 +97,7 @@ interface NativeClipboardSelectionEnvironment {
 
 const EDITABLE_CLIPBOARD_TARGET_SELECTOR = "input, textarea, [contenteditable='true'], [role='textbox']";
 const NATIVE_CLIPBOARD_REGION_SELECTOR = "[data-native-clipboard]";
-const DATA_GRID_ROOT_SELECTOR = "[data-grid-root]";
+const APP_SELECT_ALL_TARGET_SELECTOR = "[data-grid-root], [data-object-browser-select-all]";
 let clipboardWriteRevision = 0;
 
 export function getClipboardWriteRevision(): number {
@@ -101,6 +110,43 @@ function recordClipboardWrite(): void {
 
 function legacyClipboardContainer(document: ClipboardDocument): ClipboardContainer | undefined {
   return document.activeElement?.closest?.("[role='dialog']") ?? document.body;
+}
+
+function preserveLegacyClipboardFocus(document: ClipboardDocument): () => void {
+  const activeElement = document.activeElement;
+  const inputSelection = typeof activeElement?.selectionStart === "number" && typeof activeElement.selectionEnd === "number" ? { start: activeElement.selectionStart, end: activeElement.selectionEnd, direction: activeElement.selectionDirection ?? undefined } : undefined;
+  const selection = document.getSelection?.();
+  const ranges = selection ? Array.from({ length: selection.rangeCount }, (_, index) => selection.getRangeAt(index).cloneRange()) : [];
+  const anchorNode = selection?.anchorNode;
+  const anchorOffset = selection?.anchorOffset ?? 0;
+  const focusNode = selection?.focusNode;
+  const focusOffset = selection?.focusOffset ?? 0;
+
+  return () => {
+    try {
+      if (selection) {
+        selection.removeAllRanges();
+        if (ranges.length === 1 && anchorNode?.isConnected && focusNode?.isConnected && selection.setBaseAndExtent) {
+          selection.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+        } else {
+          for (const range of ranges) {
+            if (range.commonAncestorContainer.isConnected) selection.addRange(range);
+          }
+        }
+      }
+    } catch {
+      // A removed editor must not turn a successful clipboard write into an error.
+    }
+    try {
+      // Restoring a contenteditable selection may itself move browser focus.
+      if (activeElement?.isConnected !== false) {
+        activeElement?.focus?.({ preventScroll: true });
+        if (inputSelection) activeElement?.setSelectionRange?.(inputSelection.start, inputSelection.end, inputSelection.direction);
+      }
+    } catch {
+      // Focus handlers may have replaced the original input during copying.
+    }
+  };
 }
 
 function closestElement(target: unknown, selector: string): unknown {
@@ -122,7 +168,7 @@ export function isPlainClipboardShortcut(event: ClipboardShortcutEvent, key: str
 }
 
 export function shouldBlockAppNativeSelectAll(event: ClipboardShortcutEvent): boolean {
-  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, DATA_GRID_ROOT_SELECTOR);
+  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, APP_SELECT_ALL_TARGET_SELECTOR);
 }
 
 export function hasNativeClipboardSelection(env: NativeClipboardSelectionEnvironment = globalThis as unknown as NativeClipboardSelectionEnvironment): boolean {
@@ -158,6 +204,20 @@ export async function readTextFromClipboard(env: ClipboardEnvironment = globalTh
   }
 
   throw new Error("Clipboard API is not available");
+}
+
+/**
+ * Whether this runtime can read the clipboard on demand.
+ *
+ * The Web Clipboard API is only exposed in secure contexts (HTTPS or
+ * localhost). A DBX web build served over plain HTTP — for example a Docker
+ * deployment opened by LAN IP — has no `navigator.clipboard`, so callers that
+ * need clipboard text must fall back to a user-initiated paste event instead of
+ * failing outright (issue #15158).
+ */
+export function canReadClipboardText(env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): boolean {
+  if (isTauriRuntime(env as unknown as Record<string, unknown>)) return true;
+  return typeof env.navigator?.clipboard?.readText === "function";
 }
 
 export interface ClipboardImagePayload {
@@ -200,10 +260,45 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+let x11ClipboardTextLimit: Promise<number | null> | undefined;
+
+async function tryWriteX11Clipboard(text: string, html?: string): Promise<boolean> {
+  x11ClipboardTextLimit ??= import("@tauri-apps/api/core")
+    .then(({ invoke }) => invoke<number | null>("get_x11_clipboard_text_limit"))
+    .catch(() => {
+      x11ClipboardTextLimit = undefined;
+      return null;
+    });
+  const limit = await x11ClipboardTextLimit;
+  if (limit === null) return false;
+
+  // Keep the X11 limit even when GTK is unavailable and we fall back to arboard.
+  // Each UTF-16 code unit contributes at most three UTF-8 bytes.
+  const flavors = html === undefined ? [text] : [text, html];
+  const encoder = new TextEncoder();
+  if (flavors.some((flavor) => flavor.length * 3 > limit && encoder.encode(flavor).byteLength > limit)) {
+    const { default: i18n } = await import("@/i18n");
+    throw new Error(i18n.global.t("common.x11ClipboardTextTooLarge"));
+  }
+
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<boolean>("write_x11_clipboard", { text, html });
+  } catch {
+    // Older desktop hosts only expose the clipboard plugin.
+    return false;
+  }
+}
+
 export async function copyToClipboard(text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
-  text = clipboardLineEndings(text);
+  const platform = getPlatform();
+  text = clipboardLineEndings(text, platform);
 
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
+    if (platform === "linux" && (await tryWriteX11Clipboard(text))) {
+      recordClipboardWrite();
+      return;
+    }
     try {
       const { writeText } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeText(text);
@@ -238,6 +333,9 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
   textarea.style.left = "-9999px";
   textarea.style.opacity = "0";
 
+  // Capture only when the synchronous fallback starts: a pending Web Clipboard
+  // request may have allowed the user to move focus to another editor.
+  const restoreFocus = preserveLegacyClipboardFocus(document);
   container.appendChild(textarea);
   try {
     textarea.focus?.();
@@ -248,7 +346,11 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
     }
     recordClipboardWrite();
   } finally {
-    container.removeChild(textarea);
+    try {
+      container.removeChild(textarea);
+    } finally {
+      restoreFocus();
+    }
   }
 }
 
@@ -260,16 +362,21 @@ export async function copyToClipboard(text: string, env: ClipboardEnvironment = 
  * same copy works everywhere.
  *
  * Order of attempts:
- * 1. Tauri `clipboard-manager` `writeHtml`, whose `altText` argument is the
- *    plain-text flavor.
+ * 1. GTK for the Linux X11 path, then Tauri `clipboard-manager` `writeHtml`
+ *    with the plain-text flavor in `altText`.
  * 2. Web `navigator.clipboard.write` with a two-flavor `ClipboardItem`.
  * 3. Plain text via {@link copyToClipboard}. Rich writes need a secure
  *    context, and a non-secure web deployment should still copy something
  *    rather than fail.
  */
 export async function copyRichTextToClipboard(html: string, text: string, env: ClipboardEnvironment = globalThis as unknown as ClipboardEnvironment): Promise<void> {
-  text = clipboardLineEndings(text);
+  const platform = getPlatform();
+  text = clipboardLineEndings(text, platform);
   if (isTauriRuntime(env as unknown as Record<string, unknown>)) {
+    if (platform === "linux" && (await tryWriteX11Clipboard(text, html))) {
+      recordClipboardWrite();
+      return;
+    }
     try {
       const { writeHtml } = await import("@tauri-apps/plugin-clipboard-manager");
       await writeHtml(html, text);

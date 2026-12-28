@@ -3,19 +3,17 @@ use std::collections::HashSet;
 use super::create_options::PostgresForeignTableCreateOptions;
 use super::dialect::StructureDialect;
 use super::types::TableStructureSqlOptions;
-use super::util::{quote_ident, quote_string};
-use crate::models::connection::DatabaseType;
+use super::util::{quote_ident_with, quote_string};
 
 pub(super) fn create_clause(
     options: &TableStructureSqlOptions,
     foreign: &PostgresForeignTableCreateOptions,
 ) -> Result<String, Vec<String>> {
     let mut warnings = Vec::new();
-    let native_profile = options
-        .driver_profile
-        .as_deref()
-        .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("postgres"));
-    if options.database_type != Some(DatabaseType::Postgres) || !native_profile || options.is_gaussdb_m_mode {
+    let native_postgres = options
+        .database_type
+        .is_some_and(|db_type| db_type.is_native_postgres_profile(options.driver_profile.as_deref().map(str::trim)));
+    if !native_postgres || options.is_gaussdb_m_mode {
         warnings.push("Foreign table creation is supported only for PostgreSQL.".into());
     }
     if foreign.server.trim().is_empty() || foreign.server.contains('\0') {
@@ -46,13 +44,18 @@ pub(super) fn create_clause(
     if !warnings.is_empty() {
         return Err(warnings);
     }
-    let mut clause = format!(" SERVER {}", quote_ident(StructureDialect::Postgres, &foreign.server));
+    let quote = options.identifier_quote.as_deref();
+    let mut clause = format!(" SERVER {}", quote_ident_with(StructureDialect::Postgres, &foreign.server, quote));
     if !foreign.options.is_empty() {
         let values = foreign
             .options
             .iter()
             .map(|option| {
-                format!("{} {}", quote_ident(StructureDialect::Postgres, &option.name), quote_string(&option.value))
+                format!(
+                    "{} {}",
+                    quote_ident_with(StructureDialect::Postgres, &option.name, quote),
+                    quote_string(&option.value)
+                )
             })
             .collect::<Vec<_>>()
             .join(", ");

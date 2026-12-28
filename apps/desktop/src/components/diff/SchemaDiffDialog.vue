@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { areDdlTextPreferencesEqual, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useToast } from "@/composables/useToast";
@@ -30,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { getSchemaDiffOptionsForDbType } from "@/lib/schema/schemaDiffOptions";
 import { buildContinueOnErrorDeployLog, buildDeployTxResult, type DeployTxResult } from "@/lib/schema/deployTxResult";
 import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
+import { schemaDiffDefersTableDdl } from "@/lib/schema/schemaDiffMetadataLoad";
 import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
 import { countSchemaDiffActionableObjects, partitionSchemaDiffObjectsByResultTab, swapSchemaDiffRoutineMappings } from "@/lib/schema/schemaDiffRoutine";
 import { schemaDiffRoutineObjectTypesIntersection, schemaDiffRoutineProductType } from "@/lib/database/databaseObjectCapabilities";
@@ -54,7 +56,7 @@ import {
   canRegenerateOracleRoutineDeployment,
 } from "@/lib/schema/oracleRoutineDeploy";
 import type { SchemaDiffCompareOptions, SchemaDiffConfig, FieldMappingEntry, SchemaDiffTableMapping, SchemaDiffRoutineMapping, OracleRoutineKind, OracleRoutineIdentity } from "@/types/schemaDiff";
-import { getSchemaDiffSession, schemaDiffSessionObjects, startSchemaDiffSession, type SchemaDiffSession } from "@/composables/useSchemaDiffSession";
+import { getSchemaDiffSession, replaceSchemaDiffSessionInGroup, resultObjectCount, schemaDiffSessionObjects, startSchemaDiffSessions, type SchemaDiffSession } from "@/composables/useSchemaDiffSession";
 import type { DatabaseType, ObjectSourceKind } from "@/types/database";
 import {
   detectDestructiveSchemaDiffStatements,
@@ -62,6 +64,7 @@ import {
   injectColumnRenameSql,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
+  canRefreshSchemaSyncDatabaseName,
   databaseTypeToDialectKind,
   schemaDiffEngineDatabaseType,
   findSchemaDiffObject,
@@ -210,6 +213,10 @@ const showNoDifferences = computed(() => showTableResultTab.value && tableDiffOb
 const routineInventoriesComplete = computed(() => !!comparisonSession.value?.routineSnapshots?.source?.enumerationComplete && !!comparisonSession.value?.routineSnapshots?.target?.enumerationComplete);
 const showRoutineNoDifferences = computed(() => showRoutineResultTab.value && routineDiffObjects.value.length === 0 && (!isOracleRoutineComparison.value || routineInventoriesComplete.value));
 const comparisonSession = computed(() => getSchemaDiffSession(activeSessionId.value));
+const additionalSchemas = ref<string[]>([]);
+const schemaSessionGroup = computed(() => (comparisonSession.value?.group ?? []).flatMap((id) => getSchemaDiffSession(id) ?? []));
+// A recompare starts at once, so waiting for the group keeps its sessions one at a time.
+const schemaSessionGroupRunning = computed(() => schemaSessionGroup.value.some((session) => session.status === "running"));
 const isOracleRoutineComparison = computed(() => {
   const snapshots = comparisonSession.value?.routineSnapshots;
   return !!snapshots?.source && !!snapshots.target && [snapshots.source.endpoint.databaseType, snapshots.target.endpoint.databaseType].every((type) => type === "oracle" || type === "oceanbase-oracle");
@@ -367,14 +374,17 @@ const displayedSelectedObject = computed(() => {
   };
 });
 
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([include, compact, separate, dirty, confirming, busy]) => {
-  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
-  const indexesChanged = ddlPreferences.value.separateDdlIndexes !== separate;
-  const compactChanged = ddlPreferences.value.compactDdlSql !== compact;
-  ddlPreferences.value = { includeDdlStorage: include, compactDdlSql: compact, separateDdlIndexes: separate };
+// #16698: the dialog owns the three switches, so it applies them itself instead of
+// mirroring editor settings that no longer change when a switch moves.
+function applyDdlPreferences(next: DdlTextPreferences) {
+  const previous = ddlPreferences.value;
+  if (areDdlTextPreferencesEqual(previous, next)) return;
+  const indexesChanged = previous.separateDdlIndexes !== next.separateDdlIndexes;
+  const compactChanged = previous.compactDdlSql !== next.compactDdlSql;
+  ddlPreferences.value = next;
   if (isOracleRoutineDeploy.value) {
     const state = routineDeployment.value;
-    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: compact, regenerateGenerated: true });
+    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: next.compactDdlSql, regenerateGenerated: true });
     return;
   }
   if (indexesChanged) {
@@ -382,6 +392,12 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
     void regenerateFocusedDeploySql();
     return;
   }
+  renderSelectedPlan();
+  renderFocusedPlan();
+}
+
+watch([deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([dirty, confirming, busy]) => {
+  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
   renderSelectedPlan();
   renderFocusedPlan();
 });
@@ -394,6 +410,26 @@ const ignoreForeignKeyChecks = ref(false);
 const continueOnError = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
+
+const canRefreshDatabaseName = computed(
+  () =>
+    !!lastDiffResult.value &&
+    !isOracleRoutineDeploy.value &&
+    canRefreshSchemaSyncDatabaseName(targetEngineDbType.value ?? getDbType(), {
+      dirty: deploySqlDirty.value,
+      confirming: showConfirmDialog.value,
+      busy: deployIsBusy.value,
+    }),
+);
+
+watch(
+  () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+  () => {
+    if (!canRefreshDatabaseName.value) return;
+    void regenerateSelectedDeploySql({ preferenceOnly: true });
+    void regenerateFocusedDeploySql();
+  },
+);
 
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
@@ -481,12 +517,29 @@ let saveTimeout: number | null = null;
 
 function setupResizeObserver() {
   if (componentUnmounted) return;
-  const el = document.querySelector('[data-slot="dialog-content"]') as HTMLElement;
+  // Pin the query to this dialog so a concurrently open dialog elsewhere cannot
+  // leak its size into this dialog's saved size.
+  const el = document.querySelector<HTMLElement>('.dbx-schema-diff-dialog[data-slot="dialog-content"]');
   if (!el) return;
 
+  // Tailwind's preflight sizes every element border-box, but ResizeObserver
+  // reports the content box, which excludes the dialog's own padding (p-4) and
+  // border. Persisting the raw contentRect saved a value 2x(padding+border)
+  // smaller than what the user saw, and dialogStyle reapplies it to the border
+  // box, so the dialog degenerated by that margin on every result-step visit
+  // (#15244). Convert the measurement back to the border box before saving.
+  const cssNumber = (value: string) => parseFloat(value) || 0;
+
   resizeObserver = new ResizeObserver((entries) => {
+    // While maximized the dialog is forced to fill the viewport; that transient
+    // size must not overwrite the saved windowed size.
+    if (isMaximized.value) return;
+    const style = getComputedStyle(el);
+    const horizontalChrome = cssNumber(style.paddingLeft) + cssNumber(style.paddingRight) + cssNumber(style.borderLeftWidth) + cssNumber(style.borderRightWidth);
+    const verticalChrome = cssNumber(style.paddingTop) + cssNumber(style.paddingBottom) + cssNumber(style.borderTopWidth) + cssNumber(style.borderBottomWidth);
     for (const entry of entries) {
-      const { width, height } = entry.contentRect;
+      const width = entry.contentRect.width + horizontalChrome;
+      const height = entry.contentRect.height + verticalChrome;
       if (width <= 0 || height <= 0) continue;
       if (saveTimeout) clearTimeout(saveTimeout);
       saveTimeout = window.setTimeout(() => {
@@ -563,19 +616,33 @@ watch([selectedObject, () => ddlPreferences.value.separateDdlIndexes, sourceConn
   const generation = ++independentPreviewGeneration;
   independentPreview.value = null;
   const object = selectedObject.value;
-  if (!open.value || !ddlPreferences.value.separateDdlIndexes || object?.objectKind !== "table") return;
+  if (!open.value || object?.objectKind !== "table") return;
   const diff = lastDiffResult.value?.diffs.find((diff) => diff.name === object.name);
   if (!diff) return;
+  const separateIndexes = ddlPreferences.value.separateDdlIndexes;
   const sides = [
-    { side: "source" as const, exists: diff.type !== "removed", type: sourceEngineDbType.value, connectionId: sourceConnectionId.value, database: sourceDatabase.value, schema: sourceSchema.value, tableName: diff.name },
-    { side: "target" as const, exists: diff.type !== "added", type: targetEngineDbType.value, connectionId: targetConnectionId.value, database: targetDatabase.value, schema: targetSchema.value, tableName: diff.targetName ?? diff.name },
-  ].filter((side) => side.exists && (side.type === "oracle" || side.type === "oceanbase-oracle"));
+    { side: "source" as const, exists: diff.type !== "removed", deferred: !object.sourceDdl && schemaDiffDefersTableDdl(sourceDbType.value), type: sourceEngineDbType.value, connectionId: sourceConnectionId.value, database: sourceDatabase.value, schema: sourceSchema.value, tableName: diff.name },
+    {
+      side: "target" as const,
+      exists: diff.type !== "added",
+      deferred: !object.targetDdl && schemaDiffDefersTableDdl(targetDbType.value),
+      type: targetEngineDbType.value,
+      connectionId: targetConnectionId.value,
+      database: targetDatabase.value,
+      schema: targetSchema.value,
+      tableName: diff.targetName ?? diff.name,
+    },
+  ].filter((side) => side.exists && (side.deferred || (separateIndexes && (side.type === "oracle" || side.type === "oceanbase-oracle"))));
   if (!sides.length) return;
   independentPreview.value = { objectId: object.id, issues: [], loading: true };
   const results = await Promise.all(
     sides.map(async (side) => {
       try {
-        const { ddl } = await loadObjectDdl({ connectionId: side.connectionId, queryTimeoutSecs: store.getConfig(side.connectionId)?.query_timeout_secs, database: side.database, schema: side.schema, tableName: side.tableName, separateIndexes: true });
+        // A deferred table was just found to differ, so a cached DDL could contradict that result.
+        const { ddl } = await loadObjectDdl(
+          { connectionId: side.connectionId, queryTimeoutSecs: store.getConfig(side.connectionId)?.query_timeout_secs, database: side.database, schema: side.schema, tableName: side.tableName, ...(side.deferred ? {} : { separateIndexes: true }) },
+          side.deferred ? { force: true } : undefined,
+        );
         return { side: side.side, ddl, issue: undefined };
       } catch (error: any) {
         return { side: side.side, ddl: undefined, issue: `${t(side.side === "source" ? "diff.sourceDdl" : "diff.targetDdl")} ${side.schema}.${side.tableName}: ${error?.message || String(error)}` };
@@ -674,6 +741,17 @@ function comparisonEndpointLabel(connectionId: string, database: string, schema:
   return [connection?.name || connectionId, database, schema].filter(Boolean).join(" / ");
 }
 
+/**
+ * Source/target endpoints kept visible above the result and deploy steps, so the
+ * last screen before "deploy to server" still names the two databases (#14877).
+ * The deploy step itself only received the target props, and the config step was
+ * already the only place the choice was visible.
+ */
+const comparisonEndpoints = computed(() => ({
+  source: comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value),
+  target: comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value),
+}));
+
 function restoreSchemaDiffSession(session: SchemaDiffSession): void {
   const config = session.config;
   runWithoutTargetIdentityReset(() => {
@@ -696,6 +774,22 @@ function restoreSchemaDiffSession(session: SchemaDiffSession): void {
   });
   updateActiveConfigOptions(config.options);
   schemaDiffHasExtraObjectPhase.value = shouldLoadSchemaDiffExtraObjectPhase(schemaDiffRoutineProductType(config.sourceDbType, config.sourceEngineDbType), schemaDiffRoutineProductType(config.targetDbType, config.targetEngineDbType), config.options);
+}
+
+function showSchemaDiffSession(session: SchemaDiffSession | undefined): void {
+  activeSessionId.value = session?.id ?? null;
+  additionalSchemas.value = [];
+  appliedSessionResult = null;
+  shownSessionError = "";
+  resetComparisonResultState();
+  if (!session) return;
+  restoreSchemaDiffSession(session);
+  applySchemaDiffSession(session);
+}
+
+function handleSwitchSchemaSession(session: SchemaDiffSession): void {
+  if (session.id === activeSessionId.value || !confirmDiscardDeployEdits()) return;
+  showSchemaDiffSession(session);
 }
 
 function applySchemaDiffSession(session: SchemaDiffSession | undefined): void {
@@ -774,15 +868,8 @@ watch(
       return;
     }
     const session = getSchemaDiffSession(props.sessionId);
-    activeSessionId.value = session?.id ?? null;
-    appliedSessionResult = null;
-    shownSessionError = "";
-    resetComparisonResultState();
-    if (session) {
-      restoreSchemaDiffSession(session);
-      applySchemaDiffSession(session);
-      return;
-    }
+    showSchemaDiffSession(session);
+    if (session) return;
 
     ensureDefaultConfig();
     if (props.prefillConnectionId) {
@@ -1006,7 +1093,25 @@ function handleFieldMappingsUpdate(mappings: FieldMappingEntry[]) {
   }
 }
 
-function handleCompare(): void {
+function handleRecompare(): void {
+  const previous = comparisonSession.value;
+  const config = previous?.config;
+  // Comparing a group's schema again, from its result or after a failure, replaces
+  // only that schema and keeps the others' results. Anything else is a new compare.
+  const repeatsGroupSchema =
+    !!previous?.group &&
+    !additionalSchemas.value.length &&
+    config?.sourceConnectionId === sourceConnectionId.value &&
+    config.sourceDatabase === sourceDatabase.value &&
+    config.sourceSchema === sourceSchema.value &&
+    config.targetConnectionId === targetConnectionId.value &&
+    config.targetDatabase === targetDatabase.value &&
+    config.targetSchema === targetSchema.value;
+  const session = handleCompare();
+  if (previous && session && repeatsGroupSchema) replaceSchemaDiffSessionInGroup(previous, session);
+}
+
+function handleCompare(): SchemaDiffSession | undefined {
   if (!confirmDiscardDeployEdits()) return;
   const sourceConfig = store.getConfig(sourceConnectionId.value);
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1019,26 +1124,30 @@ function handleCompare(): void {
   shownSessionError = "";
   resetComparisonResultState();
   schemaDiffHasExtraObjectPhase.value = shouldLoadSchemaDiffExtraObjectPhase(schemaDiffRoutineProductType(sourceDbType, sourceEngineDbType.value), schemaDiffRoutineProductType(targetDbType, targetEngineDbType.value), options);
-  const session = startSchemaDiffSession(
-    {
+  const pairs = [{ source: sourceSchema.value, target: targetSchema.value }, ...additionalSchemas.value.map((schema) => ({ source: schema, target: schema }))];
+  const [session] = startSchemaDiffSessions(
+    pairs.map(({ source, target }) => ({
       sourceConnectionId: sourceConnectionId.value,
       sourceDatabase: sourceDatabase.value,
-      sourceSchema: sourceSchema.value,
+      sourceSchema: source,
       targetConnectionId: targetConnectionId.value,
       targetDatabase: targetDatabase.value,
-      targetSchema: targetSchema.value,
+      targetSchema: target,
       sourceDbType,
       targetDbType,
+      sourceDriverProfile: sourceConfig?.driver_profile ?? undefined,
+      targetDriverProfile: targetConfig?.driver_profile ?? undefined,
       sourceEngineDbType: sourceEngineDbType.value,
       targetEngineDbType: targetEngineDbType.value,
       options,
       ignoreComments: ignoreComments.value,
-      label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
-    },
+      label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, source)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, target)}`,
+    })),
     { tableListLoader: schemaDiffTableListLoader },
   );
   activeSessionId.value = session.id;
   applySchemaDiffSession(session);
+  return session;
 }
 
 function handleToggleGroup(operationType: DiffOperationType) {
@@ -1096,12 +1205,14 @@ function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
   const engineDbType = targetEngineDbType.value ?? getDbType();
   return {
     databaseType: engineDbType,
+    compareCharset: options.compareCharset,
     targetSchema: schemaDiffDeployTargetSchema(getDbType(), targetDatabase.value, targetSchema.value),
     cascadeDelete: options.cascadeDelete,
     sourceDialect: options.sourceDialect ? normalizeDialectKind(options.sourceDialect) : sourceEngineDbType.value ? databaseTypeToDialectKind(sourceEngineDbType.value) : undefined,
     fieldMappings: options.fieldMappings,
     enableRollback: options.enableRollback,
     ignoreForeignKeyChecks: effectiveIgnoreForeignKeyChecks.value,
+    includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     ...(ddlPreferences.value.separateDdlIndexes && (engineDbType === "oracle" || engineDbType === "oceanbase-oracle")
       ? {
           oracleDdl: {
@@ -1135,10 +1246,11 @@ function clearSelectedDeploySql() {
   missingRollbackObjects.value = [];
 }
 
-async function regenerateSelectedDeploySql() {
+async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
   const result = lastDiffResult.value;
   const generation = ++selectedDeploySqlGeneration;
-  selectedPlanCurrent.value = false;
+  // An edit made during a preference refresh must keep the displayed plan usable.
+  if (!preferenceOnly) selectedPlanCurrent.value = false;
   if (!result) {
     clearSelectedDeploySql();
     return;
@@ -1158,6 +1270,7 @@ async function regenerateSelectedDeploySql() {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
+  if (preferenceOnly && !canRefreshDatabaseName.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";
@@ -1665,6 +1778,7 @@ const targetConnectionInfo = computed(() => {
   const config = store.getConfig(targetConnectionId.value);
   if (!config) return null;
   return {
+    name: config.name || targetConnectionId.value,
     host: config.host || "-",
     port: config.port || "-",
     dbType: config.db_type || "-",
@@ -1674,7 +1788,13 @@ const targetConnectionInfo = computed(() => {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent :class="['flex flex-col overflow-hidden dbx-schema-diff-dialog', isMaximized ? 'dbx-dialog-maximized min-w-0' : 'min-w-[800px] resize']" :portal-class="isMaximized ? 'p-0' : undefined" :style="dialogStyle" @interact-outside.prevent @escape-key-down="handleDialogEscape">
+    <DialogContent
+      :class="['flex flex-col overflow-hidden dbx-schema-diff-dialog', isMaximized ? 'dbx-dialog-maximized min-w-0' : 'min-w-[min(800px,calc(100vw-2rem))] resize']"
+      :portal-class="isMaximized ? 'p-0' : undefined"
+      :style="dialogStyle"
+      @interact-outside.prevent
+      @escape-key-down="handleDialogEscape"
+    >
       <Button variant="ghost" size="icon-sm" class="absolute top-2 right-10 z-10" @click="toggleMaximize">
         <Maximize2 v-if="!isMaximized" class="w-4 h-4" />
         <Minimize2 v-else class="w-4 h-4" />
@@ -1687,6 +1807,37 @@ const targetConnectionInfo = computed(() => {
           {{ t("diff.title") }}
         </DialogTitle>
       </DialogHeader>
+
+      <!-- #14877: keep both endpoints in view on the result and deploy steps so the
+           user can confirm which two databases the script will touch before running it.
+           The config step is where they are chosen, so it needs no reminder. -->
+      <div v-if="(step === 'result' || step === 'deploy-review') && (comparisonEndpoints.source || comparisonEndpoints.target)" class="flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground" data-schema-diff-endpoints>
+        <span class="truncate" :title="comparisonEndpoints.source">
+          {{ t("diff.sourceObject") }}: <span class="text-foreground">{{ comparisonEndpoints.source }}</span>
+        </span>
+        <span aria-hidden="true">→</span>
+        <span class="truncate" :title="comparisonEndpoints.target">
+          {{ t("diff.targetObject") }}: <span class="text-foreground">{{ comparisonEndpoints.target }}</span>
+        </span>
+      </div>
+
+      <!-- Stays on the config step too, which is where a failed schema's session lands. -->
+      <div v-if="schemaSessionGroup.length > 1" role="group" :aria-label="t('diff.schemaResults')" class="flex shrink-0 flex-wrap items-center gap-1 border-b px-3 py-1.5">
+        <Button
+          v-for="session in schemaSessionGroup"
+          :key="session.id"
+          :variant="session.id === activeSessionId ? 'secondary' : 'ghost'"
+          :aria-pressed="session.id === activeSessionId"
+          :disabled="deployIsBusy"
+          size="sm"
+          :class="['h-7 gap-1 text-xs', session.status === 'failed' && 'text-destructive']"
+          @click="handleSwitchSchemaSession(session)"
+        >
+          <Loader2 v-if="session.status === 'running'" class="h-3 w-3 animate-spin" />
+          {{ session.config.sourceSchema }}
+          <span v-if="session.result" class="text-muted-foreground">({{ resultObjectCount(session.result) }})</span>
+        </Button>
+      </div>
 
       <!-- Result step relies on splitpanes to manage its own scroll/heights, so it keeps
            `overflow-hidden`; the config step's tall content (e.g. the table multi-select
@@ -1711,10 +1862,11 @@ const targetConnectionInfo = computed(() => {
           :options="schemaDiffPanelOptions"
           :selected-tables="schemaDiffPanelOptions.selectedTables"
           :selected-routines="schemaDiffPanelOptions.selectedRoutines"
+          v-model:additional-schemas="additionalSchemas"
           :table-list-loader="schemaDiffTableListLoader"
-          :loading="loading"
+          :loading="loading || schemaSessionGroupRunning"
           :recent-configs="recentConfigs"
-          @compare="handleCompare"
+          @compare="handleRecompare"
           @swap="handleSwap"
           @show-options="showOptionsPanel = true"
           @save-config="handleSaveConfig"
@@ -1829,7 +1981,16 @@ const targetConnectionInfo = computed(() => {
               <Splitpanes horizontal class="min-h-0 flex-1" @resized="handleSplitpanesResized">
                 <Pane :size="splitpanesSize" min-size="20">
                   <div class="h-full overflow-auto">
-                    <SchemaDiffObjectTree :groups="tableDiffGroups" :selected-object-id="selectedTableObjectId" @toggle-group="handleToggleGroup" @toggle-group-selection="handleToggleGroupSelection" @toggle-object-selection="handleToggleObjectSelection" @select-object="handleSelectObject" />
+                    <SchemaDiffObjectTree
+                      :key="comparisonSession?.id"
+                      :table-search-text="comparisonSession?.tableSearchText"
+                      :groups="tableDiffGroups"
+                      :selected-object-id="selectedTableObjectId"
+                      @toggle-group="handleToggleGroup"
+                      @toggle-group-selection="handleToggleGroupSelection"
+                      @toggle-object-selection="handleToggleObjectSelection"
+                      @select-object="handleSelectObject"
+                    />
                   </div>
                 </Pane>
                 <Pane :size="100 - splitpanesSize" min-size="20">
@@ -1844,6 +2005,7 @@ const targetConnectionInfo = computed(() => {
                     :target-db-type="targetDbType"
                     :deploy-sql="focusedDeploySql"
                     :deploy-sql-all="selectedDeploySql"
+                    :charset-sync-disabled="['mysql', 'goldendb'].includes(targetEngineDbType ?? '') && schemaDiffPanelOptions.compareCharset === false"
                     :rollback-forward-sql="selectedForwardDeploySql"
                     :compatibility-warnings="selectedCompatibilityWarnings"
                     :rollback-sql="rollbackSql"
@@ -1911,7 +2073,7 @@ const targetConnectionInfo = computed(() => {
 
         <!-- Deploy Review Step -->
         <template v-else-if="step === 'deploy-review'">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
           <ul v-if="!isOracleRoutineDeploy && selectedGenerationIssues.length" role="alert" class="max-h-32 shrink-0 overflow-auto px-3 py-2 text-sm text-destructive">
             <li v-for="(issue, index) in selectedGenerationIssues" :key="index">{{ issue.table ? `${issue.table} / ` : "" }}{{ issue.name }}: {{ issue.reason }}</li>
           </ul>
@@ -1957,12 +2119,12 @@ const targetConnectionInfo = computed(() => {
       <!-- Footer -->
       <DialogFooter class="flex items-center justify-between">
         <div v-if="step === 'result'" class="flex items-center gap-2">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
           <Button variant="outline" size="sm" @click="step = 'config'">
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}
           </Button>
-          <Button variant="outline" size="sm" :disabled="loading" @click="handleCompare">
+          <Button variant="outline" size="sm" :disabled="loading || schemaSessionGroupRunning" @click="handleRecompare">
             <GitCompareArrows class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.recompare") }}
           </Button>
@@ -1983,7 +2145,7 @@ const targetConnectionInfo = computed(() => {
 
       <!-- Deploy Confirm Dialog -->
       <Dialog v-model:open="showConfirmDialog">
-        <DialogContent class="sm:max-w-[520px]">
+        <DialogContent class="flex flex-col sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 text-destructive">
               <AlertTriangle class="h-5 w-5" />
@@ -1991,14 +2153,20 @@ const targetConnectionInfo = computed(() => {
             </DialogTitle>
           </DialogHeader>
 
-          <div class="py-2 space-y-3 min-w-0">
+          <div class="min-h-0 min-w-0 space-y-3 overflow-y-auto py-2">
             <p class="text-sm text-muted-foreground">{{ t("diff.deployConfirmMessage") }}</p>
 
-            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1">
-              <div v-if="targetConnectionInfo">
-                {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
-                <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
-              </div>
+            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1 wrap-anywhere">
+              <template v-if="targetConnectionInfo">
+                <div>
+                  {{ t("transfer.targetConnection") }}:
+                  <span class="text-primary font-bold">{{ targetConnectionInfo.name }}</span>
+                </div>
+                <div>
+                  {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
+                  <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
+                </div>
+              </template>
               <div v-if="targetDbVersion">{{ t("diff.dbVersion") }}: {{ targetDbVersion }}</div>
               <div>
                 {{ t("diff.targetDatabase") }}:

@@ -1,9 +1,10 @@
 use crate::db;
-use crate::query::{agent_execute_query_params, QueryExecutionOptions};
+use crate::query::{agent_execute_query_params, QueryExecutionOptions, AGENT_PROTOCOL_MAX_ROWS};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::{query_result_cell_string, sql_string};
+use super::{metadata_recovery, query_result_cell_string, sql_string, DatabaseType, MetadataErrorAction};
 
 #[derive(Clone, Copy)]
 enum ExtensionCatalog {
@@ -27,6 +28,8 @@ impl ExtensionCatalog {
     }
 }
 
+const RELTUPLES_ESTIMATE: &str = "CAST(CASE WHEN c.reltuples < 0 THEN 0 ELSE c.reltuples END AS BIGINT)";
+
 pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectStatisticsAttempt> {
     vec![
         ("catalog", object_statistics_sql(schema), true),
@@ -34,9 +37,21 @@ pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectSta
         // are an estimate, may be stale, and exclude indexes and TOAST storage.
         (
             "estimated-pages",
-            object_statistics_size_sql(
+            object_statistics_columns_sql(
                 schema,
+                RELTUPLES_ESTIMATE,
                 "CAST(c.relpages AS BIGINT) * CAST(current_setting('block_size') AS BIGINT)",
+            ),
+            true,
+        ),
+        // SQL Server mode on V8 can reject both float4 -> bigint (reltuples)
+        // and int4 -> bigint (relpages). Both functions already return bigint.
+        (
+            "live-tuples",
+            object_statistics_columns_sql(
+                schema,
+                "sys_catalog.sys_stat_get_live_tuples(c.oid)",
+                "pg_catalog.pg_total_relation_size(c.oid)",
             ),
             true,
         ),
@@ -44,13 +59,13 @@ pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectSta
 }
 
 pub(super) fn object_statistics_sql(schema: &str) -> String {
-    object_statistics_size_sql(schema, "sys_total_relation_size(c.oid)")
+    object_statistics_columns_sql(schema, RELTUPLES_ESTIMATE, "sys_total_relation_size(c.oid)")
 }
 
-fn object_statistics_size_sql(schema: &str, size_expression: &str) -> String {
+fn object_statistics_columns_sql(schema: &str, rows_expression: &str, size_expression: &str) -> String {
     format!(
         "SELECT c.relname, n.nspname, \
-                CAST(CASE WHEN c.reltuples < 0 THEN 0 ELSE c.reltuples END AS BIGINT) AS estimated_rows, \
+                {rows_expression} AS estimated_rows, \
                 CAST({size_expression} AS BIGINT) AS total_bytes \
          FROM sys_catalog.sys_class c \
          JOIN sys_catalog.sys_namespace n ON n.oid = c.relnamespace \
@@ -121,6 +136,64 @@ async fn query_result_with_catalog_fallback(
             .await
             .map_err(|pg_error| format!("{sys_error}; pg_catalog fallback failed: {pg_error}")),
     }
+}
+
+fn schema_comments_sql(catalog: ExtensionCatalog) -> String {
+    let catalog_name = catalog.catalog_name();
+    let prefix = catalog.prefix();
+    let namespace = format!("{catalog_name}.{prefix}_namespace");
+    format!(
+        "SELECT n.nspname, d.description \
+         FROM {namespace} n \
+         JOIN {catalog_name}.{prefix}_description d ON d.objoid = n.oid \
+          AND d.objsubid = 0 AND d.classoid = '{namespace}'::regclass"
+    )
+}
+
+pub(super) async fn list_schema_infos(
+    client: Arc<db::agent_driver::PooledAgentClient>,
+    database: &str,
+    show_system_schemas: bool,
+    timeout_duration: Option<Duration>,
+) -> Result<Vec<db::SchemaInfo>, String> {
+    // The agent owns mode-specific discovery (including information_schema in
+    // MySQL mode). A catalog lookup must never add, drop or reorder its names.
+    let names = client
+        .lock()
+        .await
+        .list_schemas_filtered::<Vec<String>>(database, None, show_system_schemas, timeout_duration)
+        .await?;
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut comments = HashMap::new();
+    for catalog in [ExtensionCatalog::Sys, ExtensionCatalog::Pg] {
+        let sql = schema_comments_sql(catalog);
+        let result = match query_result(client.clone(), database, &sql, AGENT_PROTOCOL_MAX_ROWS, timeout_duration).await
+        {
+            // A compatibility view can have a different regclass from the
+            // catalog that owns the descriptions.
+            Ok(result) if result.rows.is_empty() => continue,
+            Ok(result) => result,
+            Err(error) => {
+                // Missing catalog or insufficient privileges are non-fatal, but
+                // let the caller recover a failed connection or session.
+                let recovery = metadata_recovery(Some(DatabaseType::Kingbase), &error, false);
+                if recovery.action != MetadataErrorAction::Return || crate::query::is_connection_error(&error) {
+                    return Err(error);
+                }
+                continue;
+            }
+        };
+        comments.extend(result.rows.iter().filter_map(|row| {
+            let name = query_result_cell_string(row, 0)?;
+            let comment = query_result_cell_string(row, 1).filter(|s| !s.trim().is_empty())?;
+            Some((name, comment))
+        }));
+        break;
+    }
+    Ok(names.into_iter().map(|name| db::SchemaInfo { comment: comments.remove(&name), name }).collect())
 }
 
 pub(super) async fn list_extensions(

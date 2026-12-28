@@ -25,7 +25,7 @@ export const AI_SELECTION_CONTEXT_MAX_CHARS = 12_000;
 export const AI_SELECTION_CONTEXT_MAX_COUNT = 8;
 export const AI_SELECTION_CONTEXT_MAX_TOTAL_CHARS = 32_000;
 
-export const AI_TEXT_ATTACHMENT_EXTENSIONS = new Set(["csv", "md", "markdown", "txt", "text", "json", "yaml", "yml", "xml", "log", "tsv"]);
+export const AI_TEXT_ATTACHMENT_EXTENSIONS = new Set(["csv", "md", "markdown", "txt", "text", "json", "yaml", "yml", "xml", "log", "tsv", "sql"]);
 export const AI_IMAGE_ATTACHMENT_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 export const AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION: Record<string, string> = {
   png: "image/png",
@@ -242,7 +242,8 @@ export function imageAttachmentBudgetError(existing: readonly AttachmentImageBud
 
 export function formatAttachmentBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  // Compared after rounding, so 1,048,575 bytes reads "1.0 MB", not "1024 KB".
+  if (Math.round(bytes / 1024) < 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
@@ -265,3 +266,5 @@ export function physicalDropPositionInsideRect(position: DropPosition | undefine
   const y = position.y / safeScale;
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
+
+export const AI_ATTACHMENT_ACCEPT = [...Array.from(AI_IMAGE_ATTACHMENT_TYPES), ...Array.from(AI_TEXT_ATTACHMENT_EXTENSIONS, (ext) => `.${ext}`)].join(",");

@@ -1,5 +1,5 @@
 import type { QueryResult } from "@/types/database";
-import { isMongoExtendedJsonId, mongoDocumentGridValue, mongoDocumentIdForGrid } from "@/lib/mongo/mongoDocumentValues";
+import { isMongoExtendedJsonId, mongoDocumentGridColumnTypes, mongoDocumentGridValue, mongoDocumentIdForGrid } from "@/lib/mongo/mongoDocumentValues";
 import {
   chainedMethodCallPattern,
   describeMongoCommandParseFailure as describeMongoCommandParseFailureBasic,
@@ -142,7 +142,7 @@ function diagnoseMongoCommand(source: string): string | null {
     return diagnoseMongoCommand(inner) ?? describeMongoCommandParseFailureBasic(inner);
   }
   if (/^show\s+(collections|tables)\b/i.test(source)) {
-    return "show collections is not supported here; collections are listed in the sidebar. Supported: show dbs, show users, show roles.";
+    return "show collections and show tables do not take arguments.";
   }
 
   const shape = COMMAND_SHAPE.exec(source);
@@ -221,7 +221,7 @@ function findUnsupportedValueConstructor(argument: string): string | null {
       else if (char === quote) quote = null;
       continue;
     }
-    if (char === '"' || char === "'") {
+    if (char === '"' || char === "'" || char === "`") {
       quote = char;
       continue;
     }
@@ -320,6 +320,7 @@ export type MongoCommand =
   | ({ kind: "findOne" } & MongoFindOneCommand)
   | MongoVersionCommand
   | MongoShowDatabasesCommand
+  | { kind: "showCollections" }
   | ({ kind: "countDocuments" } & MongoCountDocumentsCommand)
   | ({ kind: "aggregate" } & MongoAggregateCommand)
   | ({ kind: "distinct" } & MongoDistinctCommand)
@@ -1046,6 +1047,7 @@ export function parseMongoCommand(input: string): ParsedMongoCommand | null {
   // returned kind matches the result renderer we want to use downstream.
   const parsers: Array<(source: string) => MongoCommand | null> = [
     parseMongoShowDatabasesCommand,
+    (source) => (/^show\s+(?:collections|tables)\s*;?$/i.test(source) ? { kind: "showCollections" } : null),
     (source) => {
       const version = parseMongoVersionCommand(source);
       return version ?? null;
@@ -1229,28 +1231,32 @@ export interface MongoDocumentsToQueryResultOptions {
 
 export function mongoDocumentsToQueryResult(documents: unknown[], executionTimeMs: number, total: number, copyDocuments?: unknown[], totalIsExact = true, options: MongoDocumentsToQueryResultOptions = {}): QueryResult {
   const documentGridValues = options.documentGridValues !== false;
-  const columns: string[] = [];
-
+  const columnNames = new Set<string>();
   for (const doc of documents) {
     if (isRecord(doc)) {
-      for (const key of Object.keys(doc)) {
-        if (!columns.includes(key)) columns.push(key);
-      }
-    } else if (!columns.includes("value")) {
-      columns.push("value");
+      for (const key of Object.keys(doc)) columnNames.add(key);
+    } else {
+      columnNames.add("value");
     }
   }
+  const columns = Array.from(columnNames);
 
   const rows = documents.map((doc) => {
     if (isRecord(doc)) return columns.map((column) => toCellValue(doc[column], documentGridValues));
     return columns.map((column) => (column === "value" ? toCellValue(doc, documentGridValues) : null));
   });
 
+  const canonicalDocuments = copyDocuments?.length === documents.length ? copyDocuments : undefined;
+  // Query cells keep their existing text for editing and export. Only canonical
+  // BSON dates provide evidence that the column should use date display settings.
+  const dateColumnTypes = documentGridValues && canonicalDocuments ? mongoDocumentGridColumnTypes(canonicalDocuments.filter(isRecord), columns, "datesOnly") : [];
+
   return {
     columns,
     rows,
+    ...(dateColumnTypes.includes("datetime") ? { column_types: dateColumnTypes } : {}),
     mongo_documents: documents,
-    ...(copyDocuments?.length === documents.length ? { mongo_copy_documents: copyDocuments } : {}),
+    ...(canonicalDocuments ? { mongo_copy_documents: canonicalDocuments } : {}),
     ...(totalIsExact ? {} : { total_is_exact: false }),
     affected_rows: total,
     execution_time_ms: Math.max(0, Math.round(executionTimeMs)),
@@ -1443,21 +1449,18 @@ export interface MongoTextRange {
 export function splitMongoCommandTextRanges(input: string): MongoTextRange[] {
   const commands: MongoTextRange[] = [];
   for (const segment of splitMongoSemicolonSeparatedSegments(input)) {
-    const parsed = parseMongoCommand(segment.text);
-    if (parsed) {
-      commands.push({ ...segment, text: parsed.text });
+    // The semicolon splitter already trimmed comments and whitespace. Only a segment
+    // with multiple candidate statements needs parsing to disambiguate its boundaries.
+    if (!/[\r\n]/.test(segment.text)) {
+      commands.push(segment);
       continue;
     }
-
-    // Mongo shell users often omit semicolons and rely on one top-level
-    // command per line, so fall back to a conservative newline split.
     const softSplit = splitMongoSegmentAtSoftStarts(segment);
-    if (softSplit.length > 1) {
+    if (softSplit.length > 1 && !parseMongoCommand(segment.text)) {
       commands.push(...softSplit);
-      continue;
+    } else {
+      commands.push(segment);
     }
-
-    commands.push(segment);
   }
   return commands;
 }
@@ -1657,7 +1660,7 @@ function mongoTopLevelCommandLineStarts(segment: string): number[] {
 
 function isMongoCommandLineStart(segment: string, index: number): boolean {
   const rest = segment.slice(index);
-  return /^use\b/i.test(rest) || /^show\s+(?:dbs|databases|users|roles)\b/i.test(rest) || /^db(?:\s*\.|\b)/i.test(rest);
+  return /^use\b/i.test(rest) || /^show\s+(?:dbs|databases|collections|tables|users|roles)\b/i.test(rest) || /^db(?:\s*\.|\b)/i.test(rest);
 }
 
 function pushMongoSegment(segments: MongoTextRange[], source: string, from: number, to: number) {
@@ -1690,7 +1693,7 @@ function mongoCommentAwareBodyEnd(source: string, start: number, end: number): n
       bodyEnd = i;
       continue;
     }
-    if (char === '"' || char === "'") {
+    if (char === '"' || char === "'" || char === "`") {
       quote = char;
       i += 1;
       bodyEnd = i;

@@ -5,6 +5,7 @@ import * as api from "@/lib/backend/api";
 import { createTableGenerateState, formatGeneratedRowValues, generateInsertBatches, generateTableRowsChunk, splitValueRowsByByteBudget, type ColumnGenerateConfig, type GenerateResult, type TableGenerateConfig } from "@/lib/dataGrid/dataGenerate";
 import { errorMessage, isQueryCanceledError, summarizeBatchResults } from "@/lib/dataGrid/generateInsertAccounting";
 import { qualifiedTableName } from "@/lib/table/tableSelectSql";
+import { truncateTableStatement } from "@/lib/database/dbAdminSql";
 import { uuid } from "@/lib/common/utils";
 import type { DatabaseType, QueryResult } from "@/types/database";
 
@@ -214,7 +215,7 @@ async function streamInsertTable(session: MutableDataGenerateSession, target: Da
 
   if (options.truncate) {
     const table = qualifiedTableName({ databaseType, schema: target.schema, tableName: target.tableName, database });
-    if (!(await executeBatch([`TRUNCATE TABLE ${table};`], [0]))) return finish();
+    if (!(await executeBatch([truncateTableStatement(databaseType, table)], [0]))) return finish();
   }
 
   while (state.nextIndex < target.targetRowCount && !session.cancelRequested) {

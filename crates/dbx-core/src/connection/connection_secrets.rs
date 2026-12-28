@@ -17,6 +17,8 @@ pub const MQ_AUTH_TOKEN_KEY: &str = "mq.auth.token";
 pub const MQ_AUTH_PASSWORD_KEY: &str = "mq.auth.password";
 pub const MQ_AUTH_API_KEY_VALUE_KEY: &str = "mq.auth.api_key_value";
 pub const MQ_AUTH_CLIENT_SECRET_KEY: &str = "mq.auth.client_secret";
+// AMQP auth changes replace the entire mq.auth.* namespace independently.
+pub const MQ_MANAGEMENT_PASSWORD_KEY: &str = "mq.management.password";
 pub const MQ_TOKEN_SIGNING_SECRET_PREFIX: &str = "mq.token_signing.";
 pub const MQ_TOKEN_SIGNING_KEY: &str = "mq.token_signing.key";
 pub const NACOS_AUTH_SECRET_PREFIX: &str = "nacos.auth.";
@@ -451,6 +453,7 @@ fn delete_removed_connection_secrets(
         store.delete_secret(&config.id, CONNECTION_STRING_KEY)?;
         store.delete_secret(&config.id, INIT_SCRIPT_KEY)?;
         delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX)?;
+        store.delete_secret(&config.id, MQ_MANAGEMENT_PASSWORD_KEY)?;
         delete_secret_prefix(store, &config.id, MQ_TOKEN_SIGNING_SECRET_PREFIX)?;
         delete_secret_prefix(store, &config.id, MQTT_AUTH_SECRET_PREFIX)?;
         delete_secret_prefix(store, &config.id, CASSANDRA_TLS_SECRET_PREFIX)?;
@@ -492,7 +495,43 @@ fn delete_secret_prefix(
     store.delete_secret_prefix(connection_id, key_prefix)
 }
 
+pub(crate) fn rabbitmq_management_auth(
+    config: &ConnectionConfig,
+) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    let external = config.external_config.as_ref()?;
+    if config.db_type != DatabaseType::MessageQueue || external.get("systemKind")? != "rabbitmq" {
+        return None;
+    }
+    external.get("managementAuth")?.as_object()
+}
+
+pub(crate) fn rabbitmq_management_auth_mut(
+    config: &mut ConnectionConfig,
+) -> Option<&mut serde_json::Map<String, serde_json::Value>> {
+    rabbitmq_management_auth(config)?;
+    config.external_config.as_mut()?.get_mut("managementAuth")?.as_object_mut()
+}
+
+pub(crate) fn scrub_mq_management_secret(config: &mut ConnectionConfig) {
+    if config.db_type == DatabaseType::MessageQueue {
+        if let Some(auth) = config
+            .external_config
+            .as_mut()
+            .and_then(|ext| ext.get_mut("managementAuth"))
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            scrub_json_secret(auth, "password");
+        }
+    }
+}
+
 fn persist_mq_auth_secrets(store: &dyn ConnectionSecretStore, config: &ConnectionConfig) -> Result<(), String> {
+    // The HTTP account can be enabled even when AMQP uses the default guest.
+    if let Some(auth) = rabbitmq_management_auth(config) {
+        persist_json_secret_if_present(store, &config.id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password")?;
+    } else {
+        store.delete_secret(&config.id, MQ_MANAGEMENT_PASSWORD_KEY)?;
+    }
     if is_rocketmq_connection(config) && !config.save_password {
         return delete_secret_prefix(store, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
@@ -570,6 +609,10 @@ fn hydrate_mq_auth_secrets(
         return Ok(());
     }
 
+    let id = config.id.clone();
+    if let Some(auth) = rabbitmq_management_auth_mut(config) {
+        hydrate_json_secret(store, &id, MQ_MANAGEMENT_PASSWORD_KEY, auth, "password", needs_rewrite)?;
+    }
     let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) else {
         return Ok(());
     };
@@ -641,6 +684,7 @@ fn hydrate_json_secret(
 }
 
 fn scrub_mq_auth_secrets(config: &mut ConnectionConfig) {
+    scrub_mq_management_secret(config);
     let Some(auth) = mq_auth_object_mut(config.external_config.as_mut()) else {
         return;
     };
@@ -829,7 +873,9 @@ fn persist_mqtt_auth_secrets(store: &dyn ConnectionSecretStore, config: &Connect
     };
 
     match mqtt_auth_kind(auth).as_deref() {
-        Some("password") => replace_mqtt_auth_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password")?,
+        Some("password" | "certificate") => {
+            replace_mqtt_auth_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password")?
+        }
         _ => delete_secret_prefix(store, &config.id, MQTT_AUTH_SECRET_PREFIX)?,
     }
 
@@ -849,7 +895,7 @@ fn hydrate_mqtt_auth_secrets(
         return Ok(());
     };
 
-    if let Some("password") = mqtt_auth_kind(auth).as_deref() {
+    if let Some("password" | "certificate") = mqtt_auth_kind(auth).as_deref() {
         hydrate_json_secret(store, &config.id, MQTT_AUTH_PASSWORD_KEY, auth, "password", needs_rewrite)?
     }
 
@@ -860,7 +906,7 @@ fn scrub_mqtt_auth_secrets(config: &mut ConnectionConfig) {
     let Some(auth) = mqtt_auth_object_mut(config.external_config.as_mut()) else {
         return;
     };
-    if let Some("password") = mqtt_auth_kind(auth).as_deref() {
+    if let Some("password" | "certificate") = mqtt_auth_kind(auth).as_deref() {
         scrub_json_secret(auth, "password")
     }
 }
@@ -1127,8 +1173,10 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: crate::models::connection::default_connect_timeout_secs(),
             query_timeout_secs: crate::models::connection::default_query_timeout_secs(),
+            write_timeout_secs: 0,
             idle_timeout_secs: crate::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: crate::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: crate::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -1167,6 +1215,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -1577,6 +1626,24 @@ mod tests {
     }
 
     #[test]
+    fn rabbitmq_file_separates_and_removes_management_password() {
+        let path = temp_connections_file("rabbitmq-management");
+        let store = MemorySecretStore::default();
+        let mut config = connection("rabbit", "", "");
+        config.db_type = DatabaseType::MessageQueue;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "rabbitmq", "auth": {"kind": "none"},
+            "managementAuth": {"username": "reader", "password": "mgmt-pass"}
+        }));
+        save_connections_to_file(&path, &[config], &store).unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mgmt-pass"));
+        let loaded = load_connections_from_file(&path, &store).unwrap();
+        assert_eq!(loaded[0].external_config.as_ref().unwrap()["managementAuth"]["password"], "mgmt-pass");
+        save_connections_to_file(&path, &[], &store).unwrap();
+        assert!(store.get_existing("rabbit", super::MQ_MANAGEMENT_PASSWORD_KEY).is_none());
+    }
+
+    #[test]
     fn save_connections_preserves_existing_mq_secret_when_config_is_sanitized() {
         let path = temp_connections_file("mq-auth-preserve");
         let store = MemorySecretStore::default();
@@ -1680,6 +1747,30 @@ mod tests {
         assert_eq!(store.get_existing("mqtt-broker", MQTT_AUTH_PASSWORD_KEY).as_deref(), Some("mqtt-secret"));
         let persisted_json = std::fs::read_to_string(&path).unwrap();
         assert!(!persisted_json.contains("mqtt-secret"));
+    }
+
+    #[test]
+    fn certificate_mqtt_credentials_round_trip_through_secret_store() {
+        let path = temp_connections_file("mqtt-certificate-auth");
+        let store = MemorySecretStore::default();
+        let mut config = connection("mqtt-certificate", "", "");
+        config.db_type = DatabaseType::Mqtt;
+        config.external_config = Some(serde_json::json!({
+            "tls": true,
+            "auth": {
+                "kind": "certificate", "username": "device", "password": "mqtt-secret",
+                "clientCertPath": "/client.crt", "clientKeyPath": "/client.key"
+            }
+        }));
+        save_connections_to_file(&path, &[config], &store).unwrap();
+        assert_eq!(store.get_existing("mqtt-certificate", MQTT_AUTH_PASSWORD_KEY).as_deref(), Some("mqtt-secret"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("mqtt-secret"));
+        let loaded = load_connections_from_file(&path, &store).unwrap();
+        let auth = &loaded[0].external_config.as_ref().unwrap()["auth"];
+        assert_eq!(auth["username"], "device");
+        assert_eq!(auth["password"], "mqtt-secret");
+        assert_eq!(auth["clientCertPath"], "/client.crt");
+        assert_eq!(auth["clientKeyPath"], "/client.key");
     }
 
     #[test]

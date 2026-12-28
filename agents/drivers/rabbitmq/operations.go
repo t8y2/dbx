@@ -296,11 +296,14 @@ func consumersFromQueueInfo(info jsonObject) []jsonObject {
 		}
 		consumer := jsonObject(consumerMap)
 		channelName := ""
+		address := ""
 		if channelDetails := objectOrNil(consumer, "channel_details"); channelDetails != nil {
 			channelName = stringOrEmpty(channelDetails, "name")
+			address = stringOrEmpty(channelDetails, "peer_host")
 		}
 		entry := jsonObject{
 			"name":        channelName,
+			"address":     address,
 			"tag":         stringOrEmpty(consumer, "consumer_tag"),
 			"active":      boolOrDefault(consumer, "active", false),
 			"ackRequired": boolOrDefault(consumer, "ack_required", false),
@@ -855,7 +858,7 @@ func (s *server) createUser(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := assertNotConnectedUser("create or modify", name, stringOrDefault(connection, "username", "guest")); err != nil {
+	if err := assertNotConnectedUser("create or modify", name, connection); err != nil {
 		return nil, err
 	}
 	body := jsonObject{"password": password, "tags": userTagsParam(params)}
@@ -892,7 +895,7 @@ func (s *server) deleteUser(params jsonObject) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := assertNotConnectedUser("delete", name, stringOrDefault(connection, "username", "guest")); err != nil {
+	if err := assertNotConnectedUser("delete", name, connection); err != nil {
 		return nil, err
 	}
 	if _, err := managementSend(connection, http.MethodDelete, "/api/users/"+urlEncodePathSegment(name), nil); err != nil {
@@ -901,8 +904,13 @@ func (s *server) deleteUser(params jsonObject) (any, error) {
 	return okResult(), nil
 }
 
-func assertNotConnectedUser(action, name, connectedUser string) error {
-	if name == connectedUser {
+func assertNotConnectedUser(action, name string, connection jsonObject) error {
+	// Protect both identities used by this workbench from self-modification.
+	managementUser, _, err := managementCredentials(connection)
+	if err != nil {
+		return err
+	}
+	if name == credentialOrGuest(connection, "username") || name == managementUser {
 		return fmt.Errorf("Cannot %s user '%s' while connected as that user", action, name)
 	}
 	return nil
@@ -1170,28 +1178,14 @@ func (s *server) peekMessages(params jsonObject) (any, error) {
 	if totalToFetch > maxPeekMessages {
 		totalToFetch = maxPeekMessages
 	}
-	var channel *amqp.Channel
-	var ownedConnection *amqp.Connection
-	if s.cachedConnection != nil {
-		channel, err = s.channelFor(params)
-	} else {
-		config := deepCopyObject(connectionObject(params))
-		if vhost := stringOrNull(params, "virtual_host"); vhost != nil && strings.TrimSpace(*vhost) != "" {
-			config["virtual_host"] = *vhost
-		}
-		ownedConnection, err = openConnection(config)
-		if err == nil {
-			channel, err = ownedConnection.Channel()
-		}
-	}
+	channel, ownedConnection, err := s.ephemeralChannelFor(params)
 	if err != nil {
-		closeConnection(ownedConnection)
 		return nil, err
 	}
 	if ownedConnection != nil {
 		defer closeConnection(ownedConnection)
-		defer closeChannel(channel)
 	}
+	defer closeChannel(channel)
 	fetched := make([]amqp.Delivery, 0, totalToFetch)
 	var lastDeliveryTag uint64
 	for index := int64(0); index < totalToFetch; index++ {
@@ -1210,10 +1204,11 @@ func (s *server) peekMessages(params jsonObject) (any, error) {
 			return nil, err
 		}
 	}
+	decodePayload := boolOrDefault(params, "decode", false) || boolOrDefault(params, "decodePayload", false) || boolOrDefault(params, "decode_payload", false)
 	messageCapacity := peekMessageCapacity(len(fetched), offset, count)
 	messages := make([]jsonObject, 0, messageCapacity)
 	for index := offset; index < int64(len(fetched)) && len(messages) < count; index++ {
-		messages = append(messages, peekedMessageFromDelivery(queue, index, fetched[index]))
+		messages = append(messages, peekedMessageFromDelivery(queue, index, fetched[index], decodePayload))
 	}
 	return jsonObject{"messages": messages}, nil
 }
@@ -1257,7 +1252,7 @@ func resolveRoutingKey(params jsonObject, queue string) string {
 	return routingKey
 }
 
-func peekedMessageFromDelivery(queue string, index int64, delivery amqp.Delivery) jsonObject {
+func peekedMessageFromDelivery(queue string, index int64, delivery amqp.Delivery, decodePayload ...bool) jsonObject {
 	message := jsonObject{
 		"topic":         queue,
 		"offset":        index,
@@ -1276,7 +1271,7 @@ func peekedMessageFromDelivery(queue string, index int64, delivery amqp.Delivery
 	if !delivery.Timestamp.IsZero() {
 		message["timestamp"] = delivery.Timestamp.UnixMilli()
 	}
-	if text, ok := decodeDeliveryPayloadText(delivery.Body); ok {
+	if text, ok := decodeDeliveryPayloadText(delivery.Body, decodePayload...); ok {
 		message["payloadText"] = text
 	}
 	return message

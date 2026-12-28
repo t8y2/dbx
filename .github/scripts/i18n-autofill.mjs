@@ -1,40 +1,56 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
+import { pathToFileURL } from "node:url";
+
+// A model answer that parsed but is unusable (truncated JSON, a missing key, a
+// placeholder that drifted). Smaller batches usually fix it, so these errors are
+// worth retrying; transport/auth errors are not.
+class TranslationShapeError extends Error {}
 
 const LOCALES_DIR = "apps/desktop/src/i18n/locales";
 const SOURCE_LOCALE = "zh-CN";
-const TARGET_LOCALES = ["en", "es", "it", "ja", "ko", "pt-BR", "ru", "th", "zh-TW"];
 // `git show <ref>:<path>` needs forward slashes even on Windows, where
 // `path.join()` yields backslashes. Allow an override (CI keeps the default).
 const refPath = (path) => path.replaceAll("\\", "/");
+// Every UI locale except the zh-CN source. Keep in sync with `supportedLocales`
+// in apps/desktop/src/i18n/index.ts; i18n-autofill.test.mjs enforces it so a new
+// locale cannot silently miss autofilled keys.
 const TARGET_LABELS = {
+  az: "Azerbaijani",
   en: "English",
   es: "Spanish",
+  fr: "French",
+  id: "Indonesian",
   it: "Italian",
   ja: "Japanese",
   ko: "Korean",
+  pl: "Polish",
   "pt-BR": "Brazilian Portuguese",
   ru: "Russian",
   th: "Thai",
+  tr: "Turkish",
   "zh-TW": "Traditional Chinese used in Taiwan",
 };
+const TARGET_LOCALES = Object.keys(TARGET_LABELS);
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run") || !args.has("--write");
 const mockTranslations = args.has("--mock-translations") || process.env.I18N_MOCK_TRANSLATIONS === "1";
 const baseRef = valueArg("--base-ref") || process.env.I18N_BASE_REF || "origin/main";
+const headRef = valueArg("--head-ref");
 const apiKey = process.env.DEEPSEEK_API_KEY || "";
 const apiUrl = process.env.DEEPSEEK_API_URL || "https://api.deepseek.com/chat/completions";
 const model = process.env.DEEPSEEK_MODEL || "deepseek-v4-pro";
 
 async function main() {
   const sourcePath = localePath(SOURCE_LOCALE);
-  const baseSourceText = readBaseFile(sourcePath);
-  const headSource = parseLocaleFile(readFileSync(sourcePath, "utf8"), sourcePath);
-  const baseSource = parseLocaleFile(baseSourceText, `${baseRef}:${sourcePath}`);
+  const baseReader = localeBlobReader(baseRef);
+  const headReader = headRef ? localeBlobReader(headRef) : readWorktreeFile;
+  const headSource = parseLocaleFile(requireLocale(headReader, sourcePath), sourcePath, headReader);
+  const baseSource = parseLocaleFile(requireLocale(baseReader, sourcePath), sourcePath, headRef ? baseReader : headReader);
 
   // Only PR-new Chinese source keys are eligible for auto-fill; historical
   // locale gaps intentionally stay untouched to keep bot patches scoped.
@@ -59,10 +75,8 @@ async function main() {
 
   for (const locale of TARGET_LOCALES) {
     const path = localePath(locale);
-    if (!existsSync(path)) throw new Error(`Missing locale file: ${path}`);
-
-    const text = readFileSync(path, "utf8");
-    const parsed = parseLocaleFile(text, path);
+    const text = requireLocale(headReader, path);
+    const parsed = parseLocaleFile(text, path, headReader);
     const targetLeaves = flattenLeaves(parsed.root);
     const missingKeys = newSourceKeys.filter((key) => !targetLeaves.has(key));
 
@@ -81,8 +95,11 @@ async function main() {
       throw new Error(`${path}: expected changes for missing keys, but patch was empty`);
     }
 
-    parseLocaleFile(updated, path);
-    if (!dryRun) writeFileSync(path, updated);
+    parseLocaleFile(updated, path, headReader);
+    if (!dryRun) {
+      if (headRef) mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, updated);
+    }
     patchedFiles += 1;
     summary.updatedLocales.push({ locale, count: missingKeys.length });
   }
@@ -110,12 +127,37 @@ function localePath(locale) {
   return join(LOCALES_DIR, `${locale}.ts`);
 }
 
-function readBaseFile(path) {
-  try {
-    return execFileSync("git", ["show", `${baseRef}:${refPath(path)}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  } catch (error) {
-    throw new Error(`Unable to read ${path} from ${baseRef}: ${error.message}`);
+function readWorktreeFile(path) {
+  return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+}
+
+function requireLocale(reader, path) {
+  const text = reader(path);
+  if (text === undefined) throw new Error(`Missing locale file: ${path}`);
+  return text;
+}
+
+function localeBlobReader(ref) {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  const commit = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
+  const files = new Map();
+  for (const entry of git("ls-tree", "-rz", commit, "--", LOCALES_DIR).split("\0").filter(Boolean)) {
+    const tab = entry.indexOf("\t");
+    files.set(entry.slice(tab + 1), entry.slice(0, tab).split(" "));
   }
+  const texts = new Map();
+  return (path) => {
+    const key = posix.normalize(refPath(path));
+    if (!key.startsWith(`${LOCALES_DIR}/`) || !key.endsWith(".ts")) {
+      throw new Error(`Locale import outside ${LOCALES_DIR}: ${path}`);
+    }
+    const entry = files.get(key);
+    if (!entry) return undefined;
+    const [mode, type, oid] = entry;
+    if (mode !== "100644" || type !== "blob") throw new Error(`Not a regular locale file: ${path}`);
+    if (!texts.has(key)) texts.set(key, git("cat-file", "blob", oid));
+    return texts.get(key);
+  };
 }
 
 function writeSummary(summary) {
@@ -133,6 +175,28 @@ async function translateMissing(locale, keys, sourceLeaves) {
     throw new Error(`DEEPSEEK_API_KEY is required to translate ${keys.length} missing ${locale} i18n key(s)`);
   }
 
+  return translateKeys(locale, keys, sourceLeaves);
+}
+
+// One locale's keys in a single request, halving the batch and retrying when the
+// answer cannot be used. Long batches are what get truncated in practice (a 16-key
+// es request once came back cut mid-string), and a smaller batch is the fix that
+// does not depend on the gateway honouring a bigger max_tokens.
+async function translateKeys(locale, keys, sourceLeaves) {
+  try {
+    return await requestTranslations(locale, keys, sourceLeaves);
+  } catch (error) {
+    if (!(error instanceof TranslationShapeError) || keys.length === 1) throw error;
+
+    const splitAt = Math.ceil(keys.length / 2);
+    console.warn(`${locale}: retrying ${keys.length} key(s) as ${splitAt} + ${keys.length - splitAt} after: ${error.message.split("\n")[0]}`);
+    const head = await translateKeys(locale, keys.slice(0, splitAt), sourceLeaves);
+    const tail = await translateKeys(locale, keys.slice(splitAt), sourceLeaves);
+    return { ...head, ...tail };
+  }
+}
+
+async function requestTranslations(locale, keys, sourceLeaves) {
   const items = keys.map((key) => ({ key, source: sourceLeaves.get(key) }));
   const response = await fetch(apiUrl, {
     method: "POST",
@@ -171,18 +235,18 @@ async function translateMissing(locale, keys, sourceLeaves) {
   const data = await response.json();
   const content = data?.choices?.[0]?.message?.content;
   if (typeof content !== "string" || !content.trim()) {
-    throw new Error(`DeepSeek API returned no translation content for ${locale}`);
+    throw new TranslationShapeError(`DeepSeek API returned no translation content for ${locale}`);
   }
 
-  const parsed = parseJsonContent(content);
+  const parsed = parseJsonContent(content, locale);
   const translations = parsed.translations;
   if (!translations || typeof translations !== "object" || Array.isArray(translations)) {
-    throw new Error(`DeepSeek response for ${locale} must contain a translations object`);
+    throw new TranslationShapeError(`DeepSeek response for ${locale} must contain a translations object`);
   }
 
   for (const key of keys) {
     if (typeof translations[key] !== "string" || !translations[key].trim()) {
-      throw new Error(`DeepSeek response for ${locale} is missing translation for ${key}`);
+      throw new TranslationShapeError(`DeepSeek response for ${locale} is missing translation for ${key}`);
     }
     assertSamePlaceholders(key, sourceLeaves.get(key), translations[key], locale);
   }
@@ -190,7 +254,7 @@ async function translateMissing(locale, keys, sourceLeaves) {
   return translations;
 }
 
-function parseJsonContent(content) {
+function parseJsonContent(content, locale = "") {
   const trimmed = content.trim();
   const withoutFence = trimmed
     .replace(/^```(?:json)?\s*/i, "")
@@ -199,7 +263,8 @@ function parseJsonContent(content) {
   try {
     return JSON.parse(withoutFence);
   } catch (error) {
-    throw new Error(`Unable to parse DeepSeek JSON response: ${error.message}\n${content}`);
+    const label = locale ? `${locale}: ` : "";
+    throw new TranslationShapeError(`${label}Unable to parse DeepSeek JSON response: ${error.message}\n${content}`);
   }
 }
 
@@ -207,7 +272,7 @@ function assertSamePlaceholders(key, source, translated, locale) {
   const sourcePlaceholders = placeholders(source);
   const translatedPlaceholders = placeholders(translated);
   if (sourcePlaceholders.join("\0") !== translatedPlaceholders.join("\0")) {
-    throw new Error(`${locale}:${key} placeholder mismatch: expected [${sourcePlaceholders.join(", ")}], got [${translatedPlaceholders.join(", ")}]`);
+    throw new TranslationShapeError(`${locale}:${key} placeholder mismatch: expected [${sourcePlaceholders.join(", ")}], got [${translatedPlaceholders.join(", ")}]`);
   }
 }
 
@@ -388,10 +453,10 @@ function flattenExternalObject(name, object, path, result, externalObjects, acti
   activeExternalObjects.delete(name);
 }
 
-function parseLocaleFile(text, file) {
+function parseLocaleFile(text, file, readModule) {
   const parser = new Parser(text, file);
   const root = parser.parseLocaleRoot();
-  root.externalObjects = parseImportedObjects(text, file);
+  root.externalObjects = parseImportedObjects(text, file, readModule);
   for (const [name, object] of parseDeclaredObjects(text, file)) {
     root.externalObjects.set(name, object);
   }
@@ -413,19 +478,17 @@ function parseDeclaredObjects(text, file) {
   return result;
 }
 
-function parseImportedObjects(text, file, visited = new Set()) {
+function parseImportedObjects(text, file, readModule, visited = new Set()) {
   const result = new Map();
-  const actualFile = existsSync(file) ? file : file.slice(file.indexOf(":") + 1);
-  const resolvedFile = resolve(actualFile);
-  if (visited.has(resolvedFile)) return result;
-  visited.add(resolvedFile);
+  if (visited.has(file)) return result;
+  visited.add(file);
   const importPattern = /import\s*\{([^}]+)\}\s*from\s*["'](\.\.?\/[^"']+)["'];?/g;
 
   for (const match of text.matchAll(importPattern)) {
-    const modulePath = resolve(dirname(actualFile), `${match[2]}.ts`);
-    if (!existsSync(modulePath)) continue;
-    const moduleText = readFileSync(modulePath, "utf8");
-    for (const [name, object] of parseImportedObjects(moduleText, modulePath, visited)) {
+    const modulePath = join(dirname(file), `${match[2]}.ts`);
+    const moduleText = readModule(modulePath);
+    if (moduleText === undefined) continue;
+    for (const [name, object] of parseImportedObjects(moduleText, modulePath, readModule, visited)) {
       if (!result.has(name)) result.set(name, object);
     }
     for (const specifier of match[1].split(",")) {
@@ -639,7 +702,11 @@ class Parser {
   }
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+export { placeholders, requestTranslations, SOURCE_LOCALE, TARGET_LOCALES, translateKeys, translateMissing, TranslationShapeError };
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}

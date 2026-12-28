@@ -28,6 +28,8 @@ pub mod hbase_cmd;
 pub mod history;
 pub mod keychain;
 pub mod launch_args;
+#[cfg(target_os = "linux")]
+pub mod linux_clipboard;
 pub mod list_sql_files;
 pub mod local_backup;
 pub mod mcp;
@@ -41,6 +43,8 @@ pub mod mq_cmd;
 #[cfg(feature = "mq-admin")]
 pub mod mqtt_cmd;
 pub mod nacos_cmd;
+pub mod observability;
+pub mod oracle_datapump;
 pub mod pl_debug;
 pub mod plugin_download;
 pub mod plugin_download_file;
@@ -66,6 +70,7 @@ pub mod ssh_keys;
 pub mod ssh_prompt;
 pub mod support_info;
 pub mod system_fonts;
+pub mod tab_drag_preview;
 pub mod tab_runtime_cache;
 pub mod table_export;
 pub mod table_import;

@@ -310,6 +310,9 @@ pub struct TopicRef {
     /// from the partitioned topic list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partitioned: Option<bool>,
+    /// Kafka-only replication factor for topic creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replication_factor: Option<i16>,
     /// RocketMQ-only create hint: NORMAL / DELAY / FIFO / TRANSACTION.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message_type: Option<String>,
@@ -322,6 +325,9 @@ pub struct TopicRef {
     pub write_queue_nums: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub perm: Option<u32>,
+    /// Optional Kafka topic configuration overrides at creation time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kafka_configs: Option<HashMap<String, String>>,
 }
 
 fn default_true() -> bool {
@@ -336,11 +342,13 @@ impl Default for TopicRef {
             topic: String::new(),
             persistent: true,
             partitioned: None,
+            replication_factor: None,
             message_type: None,
             broker_name: None,
             read_queue_nums: None,
             write_queue_nums: None,
             perm: None,
+            kafka_configs: None,
         }
     }
 }
@@ -595,6 +603,18 @@ pub struct SubscriptionInfo {
     pub backlog_unavailable: Option<bool>,
 }
 
+fn deserialize_optional_host<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    Ok(raw.and_then(|value| {
+        let trimmed = value.trim();
+        let stripped = trimmed.strip_prefix('/').unwrap_or(trimmed).trim();
+        (!stripped.is_empty()).then(|| stripped.to_string())
+    }))
+}
+
 /// One Kafka topic-partition's committed and log-end offsets for a consumer group.
 /// Optional offsets distinguish unavailable data from a healthy zero lag.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -602,6 +622,10 @@ pub struct SubscriptionInfo {
 pub struct KafkaConsumerGroupPartitionLag {
     pub topic: String,
     pub partition: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_host: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_host", skip_serializing_if = "Option::is_none")]
+    pub consumer_host: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,6 +751,66 @@ mod kafka_consumer_group_snapshot_tests {
         assert_eq!(snapshot.groups[0].partitions[0].current_offset, Some(8));
         assert_eq!(snapshot.groups[0].partitions[0].end_offset, None);
         assert_eq!(snapshot.groups[0].partitions[0].lag, None);
+        assert_eq!(snapshot.groups[0].partitions[0].leader_host, None);
+        assert_eq!(snapshot.groups[0].partitions[0].consumer_host, None);
+    }
+
+    #[test]
+    fn preserves_leader_host_on_the_frontend_wire() {
+        let value = serde_json::json!({
+            "topic": "orders",
+            "partition": 0,
+            "leaderHost": "broker-0.example",
+            "lag": 12
+        });
+        let partition: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(partition.leader_host.as_deref(), Some("broker-0.example"));
+        assert_eq!(partition.consumer_host, None);
+        assert_eq!(serde_json::to_value(partition).unwrap(), value);
+    }
+
+    #[test]
+    fn preserves_and_normalizes_consumer_host_on_the_frontend_wire() {
+        let raw = serde_json::json!({
+            "topic": "orders",
+            "partition": 0,
+            "leaderHost": "192.0.2.10",
+            "consumerHost": "/10.0.0.5",
+            "lag": 4
+        });
+        let partition: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(raw).unwrap();
+        assert_eq!(partition.leader_host.as_deref(), Some("192.0.2.10"));
+        assert_eq!(partition.consumer_host.as_deref(), Some("10.0.0.5"));
+        assert_eq!(
+            serde_json::to_value(partition).unwrap(),
+            serde_json::json!({
+                "topic": "orders",
+                "partition": 0,
+                "leaderHost": "192.0.2.10",
+                "consumerHost": "10.0.0.5",
+                "lag": 4
+            })
+        );
+
+        for empty in ["", "   ", "/"] {
+            let blank: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(serde_json::json!({
+                "topic": "orders",
+                "partition": 1,
+                "consumerHost": empty
+            }))
+            .unwrap();
+            assert_eq!(blank.consumer_host, None);
+        }
+
+        // The agent serializes nulls on the wire, so an unassigned partition arrives
+        // as an explicit null rather than a missing key.
+        let explicit_null: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(serde_json::json!({
+            "topic": "orders",
+            "partition": 2,
+            "consumerHost": null
+        }))
+        .unwrap();
+        assert_eq!(explicit_null.consumer_host, None);
     }
 }
 
@@ -823,6 +907,12 @@ pub struct PeekedMessage {
     pub publish_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_time: Option<String>,
+    /// RabbitMQ exchange name the message was published to (empty string for the AMQP default exchange).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<String>,
+    /// RabbitMQ redelivered flag reported by the broker for this delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivered: Option<bool>,
     #[serde(default)]
     pub properties: HashMap<String, String>,
     #[serde(default)]
@@ -843,11 +933,14 @@ pub struct PeekMessagesResult {
     pub messages: Vec<PeekedMessage>,
     #[serde(default)]
     pub incomplete: bool,
+    /// Number of broker records scanned to assemble this result, when reported by the adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scanned_count: Option<u32>,
 }
 
 impl PeekMessagesResult {
     pub fn complete(messages: Vec<PeekedMessage>) -> Self {
-        Self { messages, incomplete: false }
+        Self { messages, incomplete: false, scanned_count: None }
     }
 }
 
@@ -868,7 +961,8 @@ pub enum PeekStartPosition {
 /// `start_position: Offset` requires a non-negative offset. When no partition
 /// is supplied, Kafka reads forward from that offset in every topic partition.
 /// `start_position: Timestamp` requires a non-negative epoch-millisecond
-/// `timestamp` and reads from the first record at or after it.
+/// `timestamp` and reads from the first record at or after it. An optional
+/// `end_timestamp` bounds that read to records at or before the given time.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeekMessagesOptions {
@@ -884,6 +978,18 @@ pub struct PeekMessagesOptions {
     /// the agent resolves the first offset at or after this time per partition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<i64>,
+    /// Epoch milliseconds; optional inclusive upper bound for
+    /// `start_position: Timestamp`. Records after this time are not returned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_timestamp: Option<i64>,
+    /// `newest` or `oldest`; only honored with `start_position: Timestamp`,
+    /// where `newest` makes the agent read backward from the end timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort_order: Option<String>,
+    /// Case-insensitive substring filter applied by Kafka across key, payload,
+    /// and headers before counting records toward the requested page limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyword: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -975,13 +1081,23 @@ fn default_backlog_quota_type() -> String {
     "destination_storage".to_string()
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetentionPolicy {
     /// Retention time in minutes. `-1` = infinite.
     pub retention_time_in_minutes: i32,
     /// Retention size in MB. `-1` = infinite.
     pub retention_size_in_mb: i32,
+    /// Whether to submit the time field. Defaults to true so existing callers keep writing both fields.
+    #[serde(default = "retention_write_default")]
+    pub write_retention_time: bool,
+    /// Whether to submit the size field. Defaults to true so existing callers keep writing both fields.
+    #[serde(default = "retention_write_default")]
+    pub write_retention_size: bool,
+}
+
+fn retention_write_default() -> bool {
+    true
 }
 
 /// Authorization actions that can be granted to a role on a namespace/topic.
@@ -1629,20 +1745,26 @@ mod tests {
 
     #[test]
     fn peek_options_round_trip_timestamp_start_position() {
-        let timestamp: super::PeekMessagesOptions =
-            serde_json::from_str(r#"{"startPosition":"timestamp","timestamp":1700000000000}"#)
-                .expect("timestamp peek options");
+        let timestamp: super::PeekMessagesOptions = serde_json::from_str(
+            r#"{"startPosition":"timestamp","timestamp":1700000000000,"endTimestamp":1700000060000,"sortOrder":"newest"}"#,
+        )
+        .expect("timestamp peek options");
         assert_eq!(timestamp.start_position, Some(super::PeekStartPosition::Timestamp));
         assert_eq!(timestamp.timestamp, Some(1_700_000_000_000));
+        assert_eq!(timestamp.end_timestamp, Some(1_700_000_060_000));
+        assert_eq!(timestamp.sort_order.as_deref(), Some("newest"));
         let json = serde_json::to_value(&timestamp).expect("serialize timestamp peek options");
         assert_eq!(json.get("startPosition").and_then(|value| value.as_str()), Some("timestamp"));
         assert_eq!(json.get("timestamp").and_then(|value| value.as_i64()), Some(1_700_000_000_000));
+        assert_eq!(json.get("endTimestamp").and_then(|value| value.as_i64()), Some(1_700_000_060_000));
+        assert_eq!(json.get("sortOrder").and_then(|value| value.as_str()), Some("newest"));
 
         // Every other start position still parses and carries no timestamp.
         let earliest: super::PeekMessagesOptions =
             serde_json::from_str(r#"{"startPosition":"earliest"}"#).expect("earliest peek options");
         assert_eq!(earliest.start_position, Some(super::PeekStartPosition::Earliest));
         assert_eq!(earliest.timestamp, None);
+        assert_eq!(earliest.sort_order, None);
 
         // Requests without a timestamp keep omitting the field, and unknown
         // start positions still fail here instead of reaching the agent.
@@ -1650,6 +1772,8 @@ mod tests {
             serde_json::from_str(r#"{"partition":1}"#).expect("legacy peek options");
         let json = serde_json::to_value(&legacy).expect("serialize legacy peek options");
         assert!(json.get("timestamp").is_none());
+        assert!(json.get("endTimestamp").is_none());
+        assert!(json.get("sortOrder").is_none());
         assert!(serde_json::from_str::<super::PeekMessagesOptions>(r#"{"startPosition":"whenever"}"#).is_err());
     }
 
@@ -1662,7 +1786,18 @@ mod tests {
         let legacy: super::PeekMessagesResult =
             serde_json::from_value(serde_json::json!({ "messages": [] })).expect("deserialize legacy peek result");
         assert!(!legacy.incomplete);
+        assert_eq!(legacy.scanned_count, None);
         assert!(legacy.messages.is_empty());
+
+        let filtered: super::PeekMessagesOptions =
+            serde_json::from_str(r#"{"startPosition":"latest","keyword":"order-9527"}"#).expect("keyword peek options");
+        assert_eq!(filtered.keyword.as_deref(), Some("order-9527"));
+        let filtered_json = serde_json::to_value(&filtered).expect("serialize keyword peek options");
+        assert_eq!(filtered_json.get("keyword").and_then(|value| value.as_str()), Some("order-9527"));
+
+        let scanned = super::PeekMessagesResult { messages: Vec::new(), incomplete: true, scanned_count: Some(500) };
+        let scanned_json = serde_json::to_value(&scanned).expect("serialize scanned peek result");
+        assert_eq!(scanned_json, serde_json::json!({ "messages": [], "incomplete": true, "scannedCount": 500 }));
     }
 
     #[test]

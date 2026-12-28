@@ -10,13 +10,18 @@ export interface SidebarRemoteSearchResult extends SidebarRegexScopeIdentity {
   children: TreeNode[];
 }
 
-const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "doris-catalog", "linked-server-root", "linked-server", "linked-server-catalog", "linked-server-schema"]);
+const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "doris-catalog", "linked-server-schema"]);
+// Linked-server branches proxy remote SQL Server instances whose catalogs and
+// schemas can be slow or unreachable. Never auto-discover them during search;
+// only traverse children already loaded in the tree (matching sidebarGlobalSearchIndex).
+const linkedContainerTypes = new Set<TreeNodeType>(["linked-server-root", "linked-server", "linked-server-catalog"]);
 
 export async function collectSidebarRemoteSearchResults(options: {
   root: TreeNode;
   connectionId: string;
   databaseScope: ReadonlySet<string> | null;
   signal: AbortSignal;
+  includeScope?: (node: TreeNode) => boolean;
   isSimpleParent: (node: TreeNode) => boolean;
   discover: (node: TreeNode) => Promise<readonly TreeNode[]>;
   search: (node: TreeNode, onProgress: (children: TreeNode[]) => void) => Promise<TreeNode[]>;
@@ -36,6 +41,7 @@ export async function collectSidebarRemoteSearchResults(options: {
   const visit = async (node: TreeNode): Promise<void> => {
     if (options.signal.aborted || isSidebarSearchPrunedDatabaseNode(node, options.databaseScope)) return;
     if (node.connectionId && node.connectionId !== options.connectionId) return;
+    if (options.includeScope && !options.includeScope(node)) return;
     if (sidebarIndexedObjectGroupTypes.has(node.type)) return;
     try {
       if (options.isSimpleParent(node) || (!node.tableName && objectTypesForGroupNode(node.type))) {
@@ -49,8 +55,13 @@ export async function collectSidebarRemoteSearchResults(options: {
         if (!options.signal.aborted && !published) publish(resultFor(node, children));
         return;
       }
+      if ((node.type === "table-vgroup" && node.vgroupKind === "databases") || linkedContainerTypes.has(node.type)) {
+        for (const child of node.children ?? []) await visit(child);
+        return;
+      }
       if (!containerTypes.has(node.type)) return;
       const children = await options.discover(node);
+      if (options.signal.aborted) return;
       for (const child of children) await visit(child);
     } catch (error) {
       if (!options.signal.aborted) options.onError(error);
@@ -62,9 +73,20 @@ export async function collectSidebarRemoteSearchResults(options: {
 
 export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: readonly SidebarRemoteSearchResult[]): TreeNode[] {
   if (!results.length) return nodes;
-  return nodes.map((node) => {
-    const children = node.children ? mergeSidebarRemoteSearchResults(node.children, results) : undefined;
-    const result = results.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
+  // IDs can repeat across catalogs. Narrow the candidates once, then keep the
+  // full scope check without scanning every searched group for every tree row.
+  const byParent = new Map<string, SidebarRemoteSearchResult[]>();
+  for (const result of results) {
+    const id = result.parentNodeId;
+    const group = byParent.get(id);
+    if (group) group.push(result);
+    else byParent.set(id, [result]);
+  }
+  return nodes.map(mergeNode);
+
+  function mergeNode(node: TreeNode): TreeNode {
+    const children = node.children?.map(mergeNode);
+    const result = byParent.get(node.id)?.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
     if (!result) return children === node.children ? node : { ...node, children };
     const merged = [...(children ?? [])];
     const identities = new Set(merged.map((child) => child.id));
@@ -75,7 +97,7 @@ export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: read
       }
     }
     return { ...node, children: merged };
-  });
+  }
 }
 
 export function removeVerifiedSidebarTriggerSearchResult(results: readonly SidebarRemoteSearchResult[], node: TreeNode): SidebarRemoteSearchResult[] {

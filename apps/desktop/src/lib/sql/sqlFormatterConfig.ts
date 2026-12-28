@@ -1,3 +1,5 @@
+import type { SqlFormatDialect } from "./sqlFormatter";
+
 export const SQL_FORMATTER_CONFIG_VERSION = 2;
 export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 
@@ -7,8 +9,8 @@ export const SQL_FORMATTER_CONFIG_FORMATTER = "sql-formatter";
 const SQL_FORMATTER_CONFIG_VERSIONS = new Set([1, 2]);
 
 const CASE_VALUES = ["preserve", "upper", "lower"] as const;
-const INDENT_STYLE_VALUES = ["standard", "tabularLeft", "tabularRight"] as const;
-const LAYOUT_STYLE_VALUES = ["dbx", "classic"] as const;
+const INDENT_STYLE_VALUES = ["standard", "tabularLeft", "tabularRight", "tabularRightFirstKeyword"] as const;
+const LAYOUT_STYLE_VALUES = ["dbx", "classic", "clauseNewline", "datagrip"] as const;
 const LOGICAL_OPERATOR_NEWLINE_VALUES = ["before", "after", "none"] as const;
 const COMMA_POSITION_VALUES = ["after", "before"] as const;
 const FROM_CLAUSE_LAYOUT_VALUES = ["newLine", "sameLine"] as const;
@@ -56,6 +58,7 @@ export interface SqlFormatterRuleSettings {
   onLogicalOperatorNewline: SqlFormatterLogicalOverride;
   expressionLogicalOperatorNewline: SqlFormatterLogicalOverride;
   newlineBeforeJoinOn: boolean;
+  alignJoinsWithFrom: boolean;
   collapseShortStatements: boolean;
   emptyLineMode: SqlFormatterEmptyLineMode;
 }
@@ -76,6 +79,7 @@ export const DEFAULT_SQL_FORMATTER_RULE_SETTINGS: SqlFormatterRuleSettings = {
   onLogicalOperatorNewline: "inherit",
   expressionLogicalOperatorNewline: "inherit",
   newlineBeforeJoinOn: false,
+  alignJoinsWithFrom: false,
   collapseShortStatements: true,
   emptyLineMode: "inherit",
 };
@@ -102,6 +106,9 @@ export interface SqlFormatterOptionSettings extends SqlFormatterRuleSettings {
   // sql-formatter itself (see sqlFormatterOptions).
   layoutStyle: SqlFormatterLayoutStyle;
   keywordCase: SqlFormatterCase;
+  // DBX-private: recases the keyword before the cursor when Space is typed.
+  // Never reaches sql-formatter (see sqlFormatterOptions).
+  autoCaseKeywordsOnSpace: boolean;
   dataTypeCase: SqlFormatterCase;
   functionCase: SqlFormatterCase;
   identifierCase: SqlFormatterCase;
@@ -133,6 +140,7 @@ export const DEFAULT_SQL_FORMATTER_SETTINGS: SqlFormatterSettings = {
   ...DEFAULT_SQL_FORMATTER_RULE_SETTINGS,
   layoutStyle: "dbx",
   keywordCase: "upper",
+  autoCaseKeywordsOnSpace: false,
   dataTypeCase: "preserve",
   functionCase: "preserve",
   identifierCase: "preserve",
@@ -160,6 +168,7 @@ const SQL_FORMATTER_OPTION_KEYS = new Set<keyof SqlFormatterOptionSettings>([
   ...(Object.keys(DEFAULT_SQL_FORMATTER_RULE_SETTINGS) as (keyof SqlFormatterRuleSettings)[]),
   "layoutStyle",
   "keywordCase",
+  "autoCaseKeywordsOnSpace",
   "dataTypeCase",
   "functionCase",
   "identifierCase",
@@ -193,10 +202,12 @@ const SQL_FORMATTER_OPTION_VALIDATORS: Record<keyof SqlFormatterOptionSettings, 
   onLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   expressionLogicalOperatorNewline: (value) => isStringChoice(value, LOGICAL_OVERRIDE_VALUES),
   newlineBeforeJoinOn: (value) => typeof value === "boolean",
+  alignJoinsWithFrom: (value) => typeof value === "boolean",
   collapseShortStatements: (value) => typeof value === "boolean",
   emptyLineMode: (value) => isStringChoice(value, EMPTY_LINE_MODE_VALUES),
   layoutStyle: (value) => isStringChoice(value, LAYOUT_STYLE_VALUES),
   keywordCase: (value) => isStringChoice(value, CASE_VALUES),
+  autoCaseKeywordsOnSpace: (value) => typeof value === "boolean",
   dataTypeCase: (value) => isStringChoice(value, CASE_VALUES),
   functionCase: (value) => isStringChoice(value, CASE_VALUES),
   identifierCase: (value) => isStringChoice(value, CASE_VALUES),
@@ -298,10 +309,12 @@ export function sqlFormatterOptionSettings(settings: unknown): SqlFormatterOptio
     onLogicalOperatorNewline: normalizeChoice(input.onLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.onLogicalOperatorNewline),
     expressionLogicalOperatorNewline: normalizeChoice(input.expressionLogicalOperatorNewline, LOGICAL_OVERRIDE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.expressionLogicalOperatorNewline),
     newlineBeforeJoinOn: normalizeBoolean(input.newlineBeforeJoinOn, DEFAULT_SQL_FORMATTER_SETTINGS.newlineBeforeJoinOn),
+    alignJoinsWithFrom: normalizeBoolean(input.alignJoinsWithFrom, DEFAULT_SQL_FORMATTER_SETTINGS.alignJoinsWithFrom),
     collapseShortStatements: normalizeBoolean(input.collapseShortStatements, DEFAULT_SQL_FORMATTER_SETTINGS.collapseShortStatements),
     emptyLineMode: normalizeChoice(input.emptyLineMode, EMPTY_LINE_MODE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.emptyLineMode),
     layoutStyle: normalizeChoice(input.layoutStyle, LAYOUT_STYLE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.layoutStyle),
     keywordCase: normalizeChoice(input.keywordCase, CASE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.keywordCase),
+    autoCaseKeywordsOnSpace: normalizeBoolean(input.autoCaseKeywordsOnSpace, DEFAULT_SQL_FORMATTER_SETTINGS.autoCaseKeywordsOnSpace),
     dataTypeCase: normalizeChoice(input.dataTypeCase, CASE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.dataTypeCase),
     functionCase: normalizeChoice(input.functionCase, CASE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.functionCase),
     identifierCase: normalizeChoice(input.identifierCase, CASE_VALUES, DEFAULT_SQL_FORMATTER_SETTINGS.identifierCase),
@@ -387,15 +400,37 @@ export function syncSqlFormatterConfigDraft(text: string, syncSettings: (setting
   return result;
 }
 
-export function sqlFormatterOptions(settings: unknown) {
+/**
+ * The one casing rule for SQL keywords DBX *generates* — completion templates,
+ * generated DML/quick actions, prefilled queries — so every surface agrees with
+ * the formatter (#17301).
+ *
+ * Generated text starts from the canonical UPPER spelling of a keyword, which is
+ * why only `lower` rewrites it: `upper` keeps the canonical spelling and
+ * `preserve` refers to text the user typed (never rewrite that), not to text DBX
+ * authors. Callers pass only keyword literals through this, never identifiers.
+ */
+export function sqlKeywordCaseText(value: string, keywordCase?: SqlFormatterCase): string {
+  return keywordCase === "lower" ? value.toLowerCase() : value.toUpperCase();
+}
+
+export function sqlFormatterOptions(settings: unknown, dialect: SqlFormatDialect = "generic") {
   const normalized = sqlFormatterOptionSettings(settings);
   const paramTypes = normalized.paramTypes ?? {};
+  const positional = paramTypes.positional ?? true;
+  const custom = [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES];
+  // sql-formatter 先匹配占位符，再匹配运算符。让 PostgreSQL 识别 ?|、?&、?# 和 ?-，
+  // 同时保留 ?-- 注释和 ?-1 减法中的位置参数
+  if (dialect === "postgres" && positional) custom.push({ regex: String.raw`\?(?![|&#]|-(?![-\d]))` });
   return {
     keywordCase: normalized.keywordCase,
     dataTypeCase: normalized.dataTypeCase,
     functionCase: normalized.functionCase,
     identifierCase: normalized.identifierCase,
-    indentStyle: normalized.indentStyle,
+    // sql-formatter itself only supports standard/tabularLeft/tabularRight.
+    // The custom "tabularRightFirstKeyword" mode is formatted by DBX's
+    // first-keyword tabular formatter (falling back to tabularRight if needed).
+    indentStyle: normalized.indentStyle === "tabularRightFirstKeyword" ? "tabularRight" : normalized.indentStyle,
     useTabs: normalized.useTabs,
     tabWidth: normalized.tabWidth,
     // sql-formatter itself only supports before/after. The custom "none"
@@ -407,9 +442,9 @@ export function sqlFormatterOptions(settings: unknown) {
     newlineBeforeSemicolon: normalized.newlineBeforeSemicolon,
     paramTypes: {
       ...paramTypes,
-      positional: paramTypes.positional ?? true,
+      positional: dialect !== "postgres" && positional,
       named: paramTypes.named ?? [":", "@"],
-      custom: [...(paramTypes.custom ?? []), ...DBX_CUSTOM_PARAM_TYPES],
+      custom,
     },
   };
 }

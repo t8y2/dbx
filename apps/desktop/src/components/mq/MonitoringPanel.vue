@@ -13,6 +13,7 @@ import { mqGetTopicStats, mqGetBacklog } from "@/lib/backend/api";
 import { extractKafkaPartitionRows, isKafkaStatsPayload, type KafkaPartitionStatsRow } from "@/lib/mq/kafkaTopicStats";
 import MessageBrowser from "./MessageBrowser.vue";
 import AutoRefreshControl from "@/components/common/AutoRefreshControl.vue";
+import KafkaTableBody from "./shared/KafkaTableBody.vue";
 
 use([CanvasRenderer, LineChart, GridComponent, LegendComponent, TooltipComponent]);
 
@@ -85,6 +86,7 @@ const messageFlowStatus = computed(() => {
 });
 
 const partitionRows = computed(() => extractPartitionRows(stats.value?.raw));
+const kafkaViewport = ref<HTMLElement>();
 const kafkaPartitionRows = computed(() => extractKafkaPartitionRows(stats.value?.raw));
 const rocketMqPartitionRows = computed(() => extractRocketMqPartitionRows(stats.value?.raw));
 const isRocketMqStats = computed(() => props.mqSystemKind === "rocketmq" && rocketMqPartitionRows.value.length > 0);
@@ -512,7 +514,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-else-if="stats && isKafkaStats" class="stats-container">
+    <div v-else-if="stats && isKafkaStats" ref="kafkaViewport" class="stats-container">
       <div class="stats-section">
         <h4>{{ t("mqMonitoring.kafkaTopicOverview") }}</h4>
         <div class="stats-grid">
@@ -585,7 +587,7 @@ onUnmounted(() => {
         <h4>{{ t("mqMonitoring.kafkaPartitionDetails") }}</h4>
         <div v-if="kafkaPartitionRows.length" class="partition-layout">
           <div class="partition-table-wrap">
-            <table class="partition-table">
+            <table :aria-rowcount="kafkaPartitionRows.length + 1" class="partition-table">
               <thead>
                 <tr>
                   <th>{{ t("mqMonitoring.tablePartition") }}</th>
@@ -598,8 +600,8 @@ onUnmounted(() => {
                   <th>{{ t("mqMonitoring.tableStatus") }}</th>
                 </tr>
               </thead>
-              <tbody>
-                <tr v-for="partition in kafkaPartitionRows" :key="partition.partition" :class="{ warning: partition.leader < 0 || (partition.replicas.length > 0 && partition.isr.length < partition.replicas.length) }">
+              <KafkaTableBody :rows="kafkaPartitionRows" :viewport="kafkaViewport" key-field="partition" :columns="8" :row-height="48" #default="{ row: partition, rowIndex }">
+                <tr :aria-rowindex="rowIndex" :class="{ warning: partition.leader < 0 || (partition.replicas.length > 0 && partition.isr.length < partition.replicas.length) }">
                   <td>{{ partition.partition }}</td>
                   <td>{{ formatNumber(partition.beginOffset) }}</td>
                   <td>{{ formatNumber(partition.endOffset) }}</td>
@@ -613,7 +615,7 @@ onUnmounted(() => {
                     </span>
                   </td>
                 </tr>
-              </tbody>
+              </KafkaTableBody>
             </table>
           </div>
         </div>
@@ -621,10 +623,11 @@ onUnmounted(() => {
       </div>
 
       <div class="stats-section">
-        <div class="monitoring-message-heading">
+        <div class="section-title-row">
+          <h4>{{ t("mqMessages.messageList") }}</h4>
           <button type="button" class="btn-sm" @click="emit('navigate-tab', { tab: 'messages', topic })">{{ t("mqMessages.queryTitle") }}</button>
         </div>
-        <MessageBrowser :connection-id="connectionId" :topic="getTopicRef()" mq-system-kind="kafka" appearance="monitoring" />
+        <MessageBrowser :connection-id="connectionId" :topic="getTopicRef()" mq-system-kind="kafka" appearance="monitoring" kafka-table />
       </div>
     </div>
 
@@ -1391,6 +1394,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   min-height: 24px;
+  box-sizing: border-box;
   padding: 3px 9px;
   border-radius: 7px;
   font-size: 12px;
@@ -1492,14 +1496,6 @@ onUnmounted(() => {
 .health-badge.unavailable {
   background: color-mix(in srgb, var(--monitor-muted) 8%, transparent);
   color: var(--monitor-muted);
-}
-
-.monitoring-message-heading {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  margin-bottom: 12px;
 }
 
 @keyframes monitor-spin {

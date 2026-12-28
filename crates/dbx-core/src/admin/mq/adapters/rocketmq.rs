@@ -1367,6 +1367,8 @@ fn peeked_message_from_agent_json(idx: usize, message: &serde_json::Value) -> Pe
         key: message.get("key").and_then(|v| v.as_str()).map(String::from),
         publish_time: message.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
         event_time: None,
+        exchange: None,
+        redelivered: None,
         properties,
         headers: message
             .get("headers")
@@ -1392,7 +1394,9 @@ mod tests {
             system_kind: MqSystemKind::RocketMq,
             admin_url: String::new(),
             auth,
+            management_auth: None,
             tls_skip_verify: false,
+            tls: None,
             pinned_version: None,
             token_signing: None,
             connect_override: None,

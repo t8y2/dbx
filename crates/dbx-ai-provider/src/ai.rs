@@ -723,6 +723,25 @@ pub struct AiConversation {
     /// [`AiConversation::assistant_mode`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_action: Option<String>,
+    /// Plugin connections the user attached to this conversation's AI runs.
+    ///
+    /// Plugin tools are scoped to these connections (plus the target when it is
+    /// itself a plugin connection); a running connection that is not listed
+    /// contributes nothing. Absent/empty for legacy records means "nothing
+    /// attached", which is the safe default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_connection_ids: Vec<String>,
+    /// Whether the user pinned this conversation to the top of the history list
+    /// (#14226).
+    ///
+    /// `pinned_at` is deliberately separate from `updated_at`: pinning must not
+    /// change which conversation counts as "most recently used" (the
+    /// `restoreLastConversation` target), and it leaves room for a future
+    /// pin-order sort. Both fields default, so legacy rows load as unpinned.
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1029,6 +1048,10 @@ pub fn uses_anthropic_messages_api(config: &AiConfig) -> bool {
         || matches!(config.provider, AiProvider::Custom) && config.api_style == AiApiStyle::AnthropicMessages
 }
 
+pub(crate) fn supports_openai_compatible_effort_levels(config: &AiConfig) -> bool {
+    matches!(config.provider, AiProvider::Custom | AiProvider::OpenaiCompatible) && !uses_anthropic_messages_api(config)
+}
+
 /// Whether the request route is derived from `api_style` (`/chat/completions`
 /// vs `/responses`) instead of an Anthropic-style `/messages` endpoint.
 ///
@@ -1213,6 +1236,7 @@ pub fn openai_stream_reasoning(event: &serde_json::Value) -> Option<&str> {
 }
 
 const MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: &str = "minimax_reasoning_details";
+const MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: &str = "minimax_reasoning_content";
 
 #[derive(Debug, Clone, Copy, Default)]
 enum MiniMaxStreamSemantics {
@@ -1342,6 +1366,7 @@ struct MiniMaxStreamState {
     semantics: MiniMaxStreamSemantics,
     content: MiniMaxTextAccumulator,
     reasoning_fallback: MiniMaxTextAccumulator,
+    reasoning_content: MiniMaxTextAccumulator,
     reasoning_details: Vec<MiniMaxReasoningDetailState>,
 }
 
@@ -1357,8 +1382,19 @@ impl MiniMaxStreamState {
             semantics,
             content: MiniMaxTextAccumulator::new(semantics),
             reasoning_fallback: MiniMaxTextAccumulator::new(semantics),
+            reasoning_content: MiniMaxTextAccumulator::new(semantics),
             reasoning_details: Vec::new(),
         }
+    }
+
+    fn process_tool_event(&mut self, event: &serde_json::Value) -> MiniMaxStreamDelta {
+        // Track Chat Completions delta.reasoning_content with the same regional
+        // stream semantics as display/details so Incremental endpoints preserve
+        // repeated tokens verbatim while Auto endpoints deduplicate cumulative snapshots.
+        if let Some(content) = event["choices"][0]["delta"]["reasoning_content"].as_str() {
+            self.reasoning_content.push(content);
+        }
+        self.process(event)
     }
 
     fn process(&mut self, event: &serde_json::Value) -> MiniMaxStreamDelta {
@@ -1397,13 +1433,12 @@ impl MiniMaxStreamState {
     }
 
     fn provider_payload(&self) -> Option<serde_json::Value> {
-        (!self.reasoning_details.is_empty()).then(|| {
-            let details =
-                self.reasoning_details.iter().map(MiniMaxReasoningDetailState::replay_value).collect::<Vec<_>>();
-            json!({
-                MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: details,
-            })
-        })
+        if self.reasoning_details.is_empty() {
+            let content = self.reasoning_content.replay_text();
+            return (!content.is_empty()).then(|| json!({ MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: content }));
+        }
+        let details = self.reasoning_details.iter().map(MiniMaxReasoningDetailState::replay_value).collect::<Vec<_>>();
+        Some(json!({ MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: details }))
     }
 }
 
@@ -1498,6 +1533,62 @@ fn decorate_chat_completion_body(body: &mut serde_json::Value, config: &AiConfig
     crate::ai_effort::apply_runtime_effort(body, config);
 }
 
+/// Only lower an output budget when the provider explicitly reports its bound.
+/// Do not infer model capabilities from model names or unrelated context errors.
+fn reduce_chat_output_limit(body: &mut serde_json::Value, error: &str) -> bool {
+    for field in ["max_completion_tokens", "max_tokens"] {
+        let Some(requested) = body[field].as_u64() else { continue };
+        let Some((_, detail)) = error.split_once(field) else { continue };
+        let detail: String = detail.chars().take(200).collect();
+        let range = detail.split_once('[').and_then(|(_, range)| range.split_once(']')).and_then(|(range, _)| {
+            let (min, max) = range.split_once(',')?;
+            let min = min.trim().parse::<u32>().ok()?;
+            let max = max.trim().parse::<u32>().ok()?;
+            (min > 0 && min <= max).then_some(max)
+        });
+        let maximum = range.or_else(|| {
+            let (_, tail) = detail.split_once("at most ")?;
+            tail.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|max| *max > 0)
+        });
+        if let Some(max) = maximum.filter(|max| u64::from(*max) < requested) {
+            body[field] = json!(max);
+            return true;
+        }
+    }
+    false
+}
+
+/// A 400 rejection has produced no output, so one retry with the reported
+/// output limit is safe for both normal completions and streaming/tool calls.
+/// Other errors keep their normal classification, redaction and retry policy.
+async fn send_chat_completion(
+    client: &reqwest::Client,
+    endpoint: &str,
+    headers: &reqwest::header::HeaderMap,
+    mut body: serde_json::Value,
+    secrets: &[String],
+) -> Result<reqwest::Response, String> {
+    for attempt in 0..2 {
+        let response = client
+            .post(endpoint)
+            .headers(headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format_request_error("AI", e))?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(response);
+        }
+        let error = stream_error(response, "API error", secrets).await;
+        if attempt == 0 && status == reqwest::StatusCode::BAD_REQUEST && reduce_chat_output_limit(&mut body, &error) {
+            continue;
+        }
+        return Err(error);
+    }
+    unreachable!()
+}
+
 /// Kimi K2.5+ models (including K2.7-Code) handle thinking flags differently
 /// and reject the OpenAI-compatible `extra_body.chat_template_kwargs` toggle.
 ///
@@ -1536,8 +1627,8 @@ fn apply_chat_completion_thinking_toggle(body: &mut serde_json::Value, config: &
     }
 
     if matches!(config.provider, AiProvider::MiniMax) {
-        // Flash is adaptive-only, even when a saved legacy toggle is off.
-        if !config.model.trim().eq_ignore_ascii_case("MiniMax-M3.1-Flash") {
+        // Adaptive-only models cannot honor a saved legacy off toggle.
+        if !crate::ai_effort::minimax_uses_adaptive_effort(&config.model) {
             body["thinking"] = json!({ "type": "disabled" });
         }
     } else if matches!(config.provider, AiProvider::Ollama) {
@@ -1824,16 +1915,6 @@ fn normalized_api_key(config: &AiConfig) -> &str {
     config.api_key.trim()
 }
 
-fn is_jalapeno_config(config: &AiConfig) -> bool {
-    if !matches!(config.provider, AiProvider::OpenaiCompatible) {
-        return false;
-    }
-    reqwest::Url::parse(config.endpoint.trim())
-        .ok()
-        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("api.jalapeno-cloud.ai")))
-        .unwrap_or(false)
-}
-
 fn validate_config(config: &AiConfig) -> Result<(), String> {
     crate::ai_effort::validate_runtime_effort(config)?;
     if is_cli_provider(&config.provider) {
@@ -1868,9 +1949,6 @@ fn validate_model_list_config(config: &AiConfig) -> Result<(), String> {
 pub fn maybe_bearer_headers(config: &AiConfig) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if is_jalapeno_config(config) {
-        headers.insert("HTTP-Referer", HeaderValue::from_static("https://dbxio.com"));
-    }
     let api_key = normalized_api_key(config);
     if !api_key.is_empty() {
         headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| e.to_string())?);
@@ -2033,7 +2111,7 @@ fn parse_dynamic_effort_capability(
             return Some(capability);
         }
     }
-    let levels = effort
+    let declared_effort = effort
         .and_then(|value| {
             value
                 .get("supported_effort_levels")
@@ -2042,9 +2120,28 @@ fn parse_dynamic_effort_capability(
                 .or_else(|| value.get("levels"))
         })
         .or_else(|| model.get("supported_effort_levels"))
-        .or_else(|| model.get("supportedEffortLevels"))
-        .and_then(serde_json::Value::as_array)?;
-    crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source)
+        .or_else(|| model.get("supportedEffortLevels"));
+    if let Some(capability) = declared_effort.and_then(serde_json::Value::as_array).and_then(|levels| {
+        crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source.clone())
+    }) {
+        return Some(capability);
+    }
+
+    let reasoning_fields =
+        ["supported_reasoning_levels", "supportedReasoningLevels", "reasoning_levels", "reasoningLevels"];
+    let declared_reasoning = [effort, Some(model)]
+        .into_iter()
+        .flatten()
+        .flat_map(|metadata| reasoning_fields.iter().filter_map(|field| metadata.get(field)));
+    declared_reasoning.filter_map(serde_json::Value::as_array).find_map(|levels| {
+        let values = levels
+            .iter()
+            .filter_map(|level| level.as_str().or_else(|| level.get("effort").and_then(serde_json::Value::as_str)));
+        crate::ai_effort::dynamic_enum_capability(
+            values.filter(|value| crate::ai_effort::valid_custom_effort(value)),
+            source.clone(),
+        )
+    })
 }
 
 fn decorate_model_capabilities(config: &AiConfig, models: &mut [AiModelInfo]) {
@@ -2373,6 +2470,17 @@ pub async fn resolve_model_effort_core(config: &AiConfig, model_id: &str) -> Res
             .unwrap_or(AiEffortCapability::Unsupported));
     }
 
+    if supports_openai_compatible_effort_levels(config) {
+        let capability = list_models_core(config)
+            .await
+            .ok()
+            .and_then(|models| models.into_iter().find(|model| model.id == model_id))
+            .and_then(|model| model.effort_capability);
+        if let Some(capability) = capability {
+            return Ok(capability);
+        }
+    }
+
     if matches!(config.provider, AiProvider::Claude) {
         let client = build_ai_http_client(config, 30)?;
         let mut url = reqwest::Url::parse(&resolve_model_list_endpoint(config)?)
@@ -2440,10 +2548,23 @@ pub async fn call_claude(client: &reqwest::Client, request: AiCompletionRequest)
         .to_string())
 }
 
-fn minimax_reasoning_details_from_tool_calls(tool_calls: &[ToolCallRef]) -> Option<serde_json::Value> {
-    tool_calls.iter().filter_map(|tool_call| tool_call.provider_payload.as_ref()).find_map(|payload| {
-        payload.get(MINIMAX_REASONING_DETAILS_PAYLOAD_KEY).filter(|details| details.is_array()).cloned()
-    })
+fn apply_minimax_tool_reasoning(item: &mut serde_json::Value, tool_calls: &[ToolCallRef]) {
+    if let Some(details) = tool_calls
+        .iter()
+        .filter_map(|call| call.provider_payload.as_ref())
+        .find_map(|payload| payload.get(MINIMAX_REASONING_DETAILS_PAYLOAD_KEY).filter(|details| details.is_array()))
+    {
+        item["reasoning_details"] = details.clone();
+        return;
+    }
+    if let Some(content) = tool_calls.iter().filter_map(|call| call.provider_payload.as_ref()).find_map(|payload| {
+        payload
+            .get(MINIMAX_REASONING_CONTENT_PAYLOAD_KEY)
+            .and_then(|text| text.as_str())
+            .filter(|text| !text.is_empty())
+    }) {
+        item["reasoning_content"] = json!(content);
+    }
 }
 
 fn build_openai_chat_messages(
@@ -2482,9 +2603,7 @@ fn build_openai_chat_messages(
                 })
                 .collect::<Vec<_>>());
             if matches!(config.provider, AiProvider::MiniMax) {
-                if let Some(reasoning_details) = minimax_reasoning_details_from_tool_calls(&message.tool_calls) {
-                    item["reasoning_details"] = reasoning_details;
-                }
+                apply_minimax_tool_reasoning(&mut item, &message.tool_calls);
             }
         }
         item
@@ -2503,19 +2622,15 @@ pub async fn call_openai_compatible(client: &reqwest::Client, request: AiComplet
     });
     decorate_chat_completion_body(&mut body_obj, &request.config, request.max_tokens);
 
-    let res = client
-        .post(resolve_endpoint(&request.config))
-        .headers(headers)
-        .json(&body_obj)
-        .send()
-        .await
-        .map_err(|e| format_request_error("AI", e))?;
-
-    let status = res.status();
+    let res = send_chat_completion(
+        client,
+        &resolve_endpoint(&request.config),
+        &headers,
+        body_obj,
+        &sensitive_values(&request.config),
+    )
+    .await?;
     let data: serde_json::Value = res.json().await.map_err(|e| format_response_body_error("AI", e))?;
-    if !status.is_success() {
-        return Err(redacted_http_detail(&data, format!("API error: {status}"), &sensitive_values(&request.config)));
-    }
 
     Ok(openai_response_text(&data))
 }
@@ -3399,6 +3514,24 @@ fn log_test_connection_result(config: &AiConfig, result: &Result<AiTestConnectio
     }
 }
 
+/// Whether the message mentions an HTTP 5xx status ("HTTP 500", "status 503",
+/// "http 502 bad gateway"). Plain string scanning keeps this crate free of a
+/// regex dependency.
+fn mentions_server_error_status(lower: &str) -> bool {
+    for marker in ["http ", "status ", "code "] {
+        let mut rest = lower;
+        while let Some(position) = rest.find(marker) {
+            let tail = &rest[position + marker.len()..];
+            let bytes = tail.as_bytes();
+            if bytes.len() >= 3 && bytes[0] == b'5' && bytes[1].is_ascii_digit() && bytes[2].is_ascii_digit() {
+                return true;
+            }
+            rest = &rest[position + marker.len()..];
+        }
+    }
+    false
+}
+
 fn classify_error(msg: &str) -> &'static str {
     // An explicit `[category]` tag wins over keyword matching: its producer
     // inspected the underlying error (e.g. `reqwest::Error::is_dns`) instead of
@@ -3446,8 +3579,18 @@ fn classify_error(msg: &str) -> &'static str {
         "tokenLimit"
     } else if lower.contains("safety filter") || lower.contains("prompt was blocked") {
         "safety"
+    } else if mentions_server_error_status(&lower) && !lower.contains("502") && !lower.contains("503") {
+        // A 5xx the network branch does not already claim (502/503 are transport
+        // shapes and stay retryable `network`) says nothing about the key or the
+        // model, so it gets its own category instead of falling through to
+        // `unknown` — #15393: "API error (HTTP 500: empty response body)" told
+        // the user nothing about where the failure came from.
+        "serverError"
     } else if lower.contains("no text")
         || lower.contains("response body was empty")
+        // The provider-side wording is "empty response body" — a different word
+        // order than the stream-side "response body was empty" (#15393).
+        || lower.contains("empty response body")
         || lower.contains("no sse data events")
         || lower.contains("without text")
     {
@@ -3970,16 +4113,7 @@ async fn stream_openai(
         let emitted = emitted.clone();
         async move {
             let mut minimax_state = MiniMaxStreamState::new(minimax_semantics);
-            let res = client
-                .post(&endpoint)
-                .headers(headers)
-                .json(&body_obj)
-                .send()
-                .await
-                .map_err(|e| format_request_error("AI", e))?;
-            if !res.status().is_success() {
-                return Err(stream_error(res, "API error", &secrets).await);
-            }
+            let res = send_chat_completion(client, &endpoint, &headers, body_obj, &secrets).await?;
 
             let mut byte_stream = res.bytes_stream();
             let mut buf = Vec::new();
@@ -4677,16 +4811,7 @@ async fn stream_openai_with_tools(
         async move {
             let mut minimax_state = MiniMaxStreamState::new(minimax_semantics);
             let mut first_tool_index = None;
-            let res = client
-                .post(&endpoint)
-                .headers(headers)
-                .json(&body)
-                .send()
-                .await
-                .map_err(|e| format_request_error("AI", e))?;
-            if !res.status().is_success() {
-                return Err(stream_error(res, "API error", &secrets).await);
-            }
+            let res = send_chat_completion(client, &endpoint, &headers, body, &secrets).await?;
 
             let mut byte_stream = res.bytes_stream();
             let mut buf = Vec::new();
@@ -4720,7 +4845,7 @@ async fn stream_openai_with_tools(
                                 }
                                 // Reasoning
                                 if is_minimax {
-                                    let delta = minimax_state.process(&event);
+                                    let delta = minimax_state.process_tool_event(&event);
                                     if let Some(reasoning) = delta.reasoning {
                                         emitted.store(true, std::sync::atomic::Ordering::Relaxed);
                                         on_event(StreamToolEvent::Chunk(AiStreamChunk {
@@ -5331,7 +5456,7 @@ mod tests {
         AiCompletionRequest, AiConfig, AiEffortCapability, AiEffortOption, AiEffortSelection, AiInlineImage, AiMessage,
         AiModelInfo, AiProvider, AiReasoningLevel, MiniMaxStreamDelta, MiniMaxStreamState, MiniMaxTextAccumulator,
         StreamToolEvent, StreamingToolCallAccumulator, ToolCallRef, AUTHORIZATION, CLAUDE_DEFAULT_SYSTEM, CONTENT_TYPE,
-        MINIMAX_REASONING_DETAILS_PAYLOAD_KEY, TEST_PROMPT,
+        MINIMAX_REASONING_CONTENT_PAYLOAD_KEY, MINIMAX_REASONING_DETAILS_PAYLOAD_KEY, TEST_PROMPT,
     };
     use super::{redacted_http_detail, sensitive_values};
 
@@ -5342,6 +5467,156 @@ mod tests {
         assert_eq!(output_limit_finish_reason("max_output_tokens"), Some("max_tokens"));
         assert_eq!(output_limit_finish_reason("stop"), None);
         assert_eq!(output_limit_finish_reason("tool_calls"), None);
+    }
+
+    #[test]
+    fn chat_output_limit_only_uses_explicit_smaller_provider_bounds() {
+        for (field, message) in [
+            ("max_tokens", "max_tokens参数非法：限制数值范围[1,131072]"),
+            ("max_completion_tokens", "max_completion_tokens must be in [1, 8192]"),
+            ("max_tokens", "max_tokens is too large. This model supports at most 4096 completion tokens."),
+        ] {
+            let mut body = serde_json::json!({field: 1_000_000, "model": "custom-model"});
+            assert!(super::reduce_chat_output_limit(&mut body, message), "{message}");
+            assert!(body[field].as_u64().unwrap() < 1_000_000);
+            assert_eq!(body["model"], "custom-model");
+            assert!(!super::reduce_chat_output_limit(&mut body, message), "must never retry an equal limit");
+        }
+        for message in [
+            "invalid max_tokens",
+            "context_length must be in [1,131072]",
+            "max_tokens must be in [131072,1]",
+            "max_tokens must be in [0,0]",
+            "max_tokens must be in [1,2000000]",
+            "max_tokens must be in [1,99999999999999999999]",
+            "max_tokens must be at least 4096",
+        ] {
+            let mut body = serde_json::json!({"max_tokens": 1_000_000});
+            assert!(!super::reduce_chat_output_limit(&mut body, message), "{message}");
+            assert_eq!(body["max_tokens"], 1_000_000);
+        }
+    }
+
+    async fn spawn_output_limit_server(
+        responses: Vec<(&'static str, &'static str, &'static str)>,
+    ) -> (String, tokio::task::JoinHandle<Vec<serde_json::Value>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for (status, content_type, response_body) in responses {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0_u8; 4096];
+                let header_end = loop {
+                    if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                        break index + 4;
+                    }
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                };
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let length = headers
+                    .lines()
+                    .find_map(|line| {
+                        let (name, value) = line.split_once(':')?;
+                        name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                while request.len() < header_end + length {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    request.extend_from_slice(&chunk[..n]);
+                }
+                bodies.push(serde_json::from_slice(&request[header_end..header_end + length]).unwrap());
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response_body}",
+                    response_body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            }
+            bodies
+        });
+        (format!("http://{address}/v1"), server)
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_recovers_completion_stream_and_agent_requests() {
+        const ERROR: &str = r#"{"error":{"message":"max_tokens参数非法：限制数值范围[1,131072]"}}"#;
+        const STREAM: &str =
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+        for kind in ["complete", "stream", "agent"] {
+            let success = if kind == "complete" {
+                ("200 OK", "application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+            } else {
+                ("200 OK", "text/event-stream", STREAM)
+            };
+            let (endpoint, server) =
+                spawn_output_limit_server(vec![("400 Bad Request", "application/json", ERROR), success]).await;
+            let mut config = test_config(AiProvider::Zhipu);
+            config.endpoint = endpoint;
+            config.api_key = "test-key".to_string();
+            config.max_retries = Some(0);
+            config.max_output_tokens = Some(1_000_000);
+            let mut request = prompt_cache_test_request(config, None);
+            request.max_tokens = Some(1_000_000);
+            let cancelled = Notify::new();
+            let output = std::sync::Mutex::new(String::new());
+            let run = async {
+                match kind {
+                    "complete" => assert_eq!(complete(&request).await.unwrap(), "ok"),
+                    "stream" => {
+                        stream("output-limit", &request, &cancelled, |chunk| {
+                            output.lock().unwrap().push_str(&chunk.delta)
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(*output.lock().unwrap(), "ok");
+                    }
+                    _ => {
+                        stream_with_tools(&request.config, &request, "output-limit", &[], &cancelled, |chunk| {
+                            output.lock().unwrap().push_str(&chunk.delta);
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(*output.lock().unwrap(), "ok");
+                    }
+                }
+                let bodies = server.await.unwrap();
+                assert_eq!(bodies.len(), 2);
+                assert_eq!(bodies[0]["max_tokens"], 1_000_000);
+                assert_eq!(bodies[1]["max_tokens"], 131_072);
+                let mut expected = bodies[0].clone();
+                expected["max_tokens"] = serde_json::json!(131_072);
+                assert_eq!(bodies[1], expected, "only the output budget may change");
+                assert_eq!(request.config.max_output_tokens, Some(1_000_000));
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), run).await.expect(kind);
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_output_limit_does_not_loop_or_retry_authentication_failures() {
+        const ERROR: &str = r#"{"error":{"message":"max_tokens参数非法：限制数值范围[1,131072] test-secret"}}"#;
+        for (status, attempts) in [("400 Bad Request", 2), ("401 Unauthorized", 1)] {
+            let (endpoint, server) =
+                spawn_output_limit_server(vec![(status, "application/json", ERROR); attempts]).await;
+            let mut config = test_config(AiProvider::OpenaiCompatible);
+            config.endpoint = endpoint;
+            config.api_key = "test-secret".to_string();
+            config.max_retries = Some(0);
+            let mut request = prompt_cache_test_request(config, None);
+            request.max_tokens = Some(1_000_000);
+            let run = async {
+                let error = complete(&request).await.unwrap_err();
+                assert!(!error.contains("test-secret"));
+                assert!(error.contains("max_tokens"));
+                assert_eq!(server.await.unwrap().len(), attempts);
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), run).await.unwrap();
+        }
     }
 
     #[test]
@@ -5572,41 +5847,43 @@ mod tests {
         (format!("http://{address}"), server)
     }
 
-    async fn spawn_model_discovery_and_stream_server() -> (String, tokio::task::JoinHandle<CapturedJsonRequest>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn read_test_http_request(socket: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
+        use tokio::io::AsyncReadExt;
 
-        async fn read_request(socket: &mut tokio::net::TcpStream) -> (String, Vec<u8>) {
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 4096];
-            let header_end = loop {
-                if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
-                    break index + 4;
-                }
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0, "request ended before headers were complete");
-                request.extend_from_slice(&chunk[..read]);
-            };
-            let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
-            let content_length = headers
-                .lines()
-                .find_map(|line| {
-                    let (name, value) = line.split_once(':')?;
-                    name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
-                })
-                .unwrap_or_default();
-            while request.len() < header_end + content_length {
-                let read = socket.read(&mut chunk).await.unwrap();
-                assert!(read > 0, "request ended before body was complete");
-                request.extend_from_slice(&chunk[..read]);
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let header_end = loop {
+            if let Some(index) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                break index + 4;
             }
-            (headers, request[header_end..header_end + content_length].to_vec())
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "request ended before headers were complete");
+            request.extend_from_slice(&chunk[..read]);
+        };
+        let headers = String::from_utf8(request[..header_end].to_vec()).unwrap();
+        let content_length = headers
+            .lines()
+            .find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or_default();
+        while request.len() < header_end + content_length {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "request ended before body was complete");
+            request.extend_from_slice(&chunk[..read]);
         }
+        (headers, request[header_end..header_end + content_length].to_vec())
+    }
+
+    async fn spawn_model_discovery_and_stream_server() -> (String, tokio::task::JoinHandle<CapturedJsonRequest>) {
+        use tokio::io::AsyncWriteExt;
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut model_socket, _) = listener.accept().await.unwrap();
-            let (model_headers, _) = read_request(&mut model_socket).await;
+            let (model_headers, _) = read_test_http_request(&mut model_socket).await;
             assert!(model_headers.starts_with("GET /v1/models "));
             let model_body = r#"{"data":[{"id":"discovered-model"}]}"#;
             let model_response = format!(
@@ -5616,7 +5893,7 @@ mod tests {
             model_socket.write_all(model_response.as_bytes()).await.unwrap();
 
             let (mut stream_socket, _) = listener.accept().await.unwrap();
-            let (stream_headers, stream_body) = read_request(&mut stream_socket).await;
+            let (stream_headers, stream_body) = read_test_http_request(&mut stream_socket).await;
             assert!(stream_headers.starts_with("POST /v1/messages "));
             let stream_response_body =
                 "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"OK\"}}\n\n";
@@ -6266,6 +6543,21 @@ mod tests {
             measure_first_stream_chunk(stream, std::time::Instant::now(), false, true, false, &[]).await.unwrap();
 
         assert_eq!(text, "OK");
+    }
+
+    #[test]
+    fn classifies_server_errors_and_empty_bodies_for_gateway_failures() {
+        // 自建网关/代理返回 5xx 且 body 为空：应指向服务端，而不是笼统的 unknown
+        assert_eq!(classify_error("API error (HTTP 500: empty response body)"), "serverError");
+        // 502/503 是传输层形态，保持既有 network 分类（可重试），不被 serverError 抢走
+        assert_eq!(classify_error("HTTP 502 Bad Gateway"), "network");
+        assert_eq!(classify_error("status 503 service unavailable"), "network");
+        // 5xx 之前的既有分类优先（429 仍是限流、504 仍是超时）
+        assert_eq!(classify_error("HTTP 429: empty response body"), "rateLimit");
+        assert_eq!(classify_error("HTTP 504: gateway timeout"), "timeout");
+        // HTTP 成功但 body 为空：emptyResponse（两种语序都要命中）
+        assert_eq!(classify_error("AI stream response body was empty after HTTP success"), "emptyResponse");
+        assert_eq!(classify_error("empty response body"), "emptyResponse");
     }
 
     #[test]
@@ -7155,22 +7447,6 @@ mod tests {
 
         config.custom_headers = HashMap::from([("X-Test".to_string(), "bad\r\nvalue".to_string())]);
         assert!(maybe_bearer_headers(&config).unwrap_err().contains("Invalid AI custom header value"));
-    }
-
-    #[test]
-    fn jalapeno_requests_include_dbx_referer() {
-        let mut config = test_config(AiProvider::OpenaiCompatible);
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-
-        let headers = maybe_bearer_headers(&config).unwrap();
-        assert_eq!(headers.get("HTTP-Referer").unwrap(), "https://dbxio.com");
-
-        config.endpoint = "https://api.jalapeno-cloud.ai.example.com/v1".to_string();
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
-
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-        config.provider = AiProvider::Custom;
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
     }
 
     #[test]
@@ -8217,7 +8493,7 @@ mod tests {
         let (endpoint, server) = spawn_json_capture_server(
             "application/json",
             r#"{"data":[
-            {"id":"MiniMax-M2.7"},{"id":"MiniMax-M3"},{"id":"MiniMax-M3.1-Flash"}
+            {"id":"MiniMax-M2.7"},{"id":"MiniMax-M3"},{"id":"MiniMax-M4"},{"id":"MiniMax-M3.1-Flash"}
         ]}"#,
         )
         .await;
@@ -8226,15 +8502,15 @@ mod tests {
         let models = list_models_core(&config).await.unwrap();
         assert_eq!(
             models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
-            ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+            ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
         );
         assert_eq!(config.model, "MiniMax-M2.7");
         assert!(server.await.unwrap().headers.starts_with("GET /v1/models "));
     }
 
     #[tokio::test]
-    async fn minimax_flash_completion_preserves_model_and_serializes_supported_effort() {
-        for model in ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "private-model"] {
+    async fn minimax_completion_preserves_model_and_serializes_supported_effort() {
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "private-model"] {
             for effort in [None, Some(AiEffortSelection::ProviderDefault)] {
                 let (endpoint, server) =
                     spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
@@ -8248,7 +8524,7 @@ mod tests {
                 assert_eq!(captured.body["model"], model);
                 assert_eq!(captured.body["reasoning_split"], true);
                 assert!(captured.body.get("reasoning_effort").is_none());
-                if model == "MiniMax-M3.1-Flash" || effort.is_some() {
+                if matches!(model, "MiniMax-M4" | "MiniMax-M3.1-Flash") || effort.is_some() {
                     assert!(captured.body.get("thinking").is_none());
                 } else {
                     assert_eq!(captured.body["thinking"]["type"], "disabled");
@@ -8256,17 +8532,193 @@ mod tests {
                 assert!(captured.body.get("service_tier").is_none());
             }
         }
-        for effort in ["low", "medium", "high", "xhigh", "max"] {
-            let (endpoint, server) =
-                spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#).await;
-            let mut request = minimax_test_request(endpoint.trim_end_matches("/messages"));
-            request.config.model = "MiniMax-M3.1-Flash".to_string();
-            request.config.runtime_effort = Some(AiEffortSelection::Enum(effort.to_string()));
-            assert_eq!(complete(&request).await.unwrap(), "ok");
-            let captured = server.await.unwrap();
-            assert_eq!(captured.body["reasoning_effort"], effort);
-            assert!(captured.body.get("thinking").is_none());
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                let (endpoint, server) =
+                    spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+                        .await;
+                let mut request = minimax_test_request(endpoint.trim_end_matches("/messages"));
+                request.config.model = model.to_string();
+                request.config.runtime_effort = Some(AiEffortSelection::Enum(effort.to_string()));
+                assert_eq!(complete(&request).await.unwrap(), "ok");
+                let captured = server.await.unwrap();
+                assert_eq!(captured.body["reasoning_effort"], effort);
+                assert!(captured.body.get("thinking").is_none());
+            }
         }
+    }
+
+    #[test]
+    fn minimax_tool_followup_replays_plain_reasoning_when_no_details_were_returned() {
+        let mut config = minimax_test_config("https://api.minimaxi.com/v1");
+        config.model = "MiniMax-M4".into();
+        let mut state = MiniMaxStreamState::new(minimax_stream_semantics(&config));
+        let mut displayed = String::new();
+        for text in ["Check", " slot", " slot"] {
+            if let Some(delta) = state
+                .process_tool_event(&serde_json::json!({"choices": [{"delta": {"reasoning_content": text}}]}))
+                .reasoning
+            {
+                displayed.push_str(&delta);
+            }
+        }
+        assert_eq!(displayed, "Check slot slot");
+        let message = AiMessage {
+            role: "assistant".into(),
+            content: String::new(),
+            images: vec![],
+            tool_call_id: None,
+            tool_calls: vec![ToolCallRef {
+                id: "call_1".into(),
+                name: "lookup_color".into(),
+                arguments: serde_json::json!({"slot": 23}),
+                provider_payload: state.provider_payload(),
+            }],
+        };
+        let messages = build_openai_chat_messages(&config, "system", std::slice::from_ref(&message));
+        assert_eq!(messages[1]["reasoning_content"], "Check slot slot");
+        assert_eq!(messages[1]["tool_calls"][0]["id"], "call_1");
+        assert!(messages[1].get("reasoning_details").is_none());
+        config.provider = AiProvider::OpenaiCompatible;
+        let messages = build_openai_chat_messages(&config, "system", &[message]);
+        assert!(messages[1].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn minimax_auto_tool_stream_deduplicates_cumulative_reasoning_content_for_replay() {
+        let mut state = MiniMaxStreamState::default();
+        let mut displayed = String::new();
+        for snapshot in ["Inspect", "Inspect schema", "Inspect schema now"] {
+            if let Some(delta) = state
+                .process_tool_event(&serde_json::json!({"choices": [{"delta": {"reasoning_content": snapshot}}]}))
+                .reasoning
+            {
+                displayed.push_str(&delta);
+            }
+        }
+        assert_eq!(displayed, "Inspect schema now");
+        assert_eq!(
+            state.provider_payload(),
+            Some(serde_json::json!({
+                MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: "Inspect schema now",
+            }))
+        );
+    }
+
+    #[tokio::test]
+    async fn minimax_tool_stream_preserves_plain_reasoning_content_for_replay() {
+        let response = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Inspect\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Inspect slot 23\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"lookup_color\",\"arguments\":\"{\\\"slot\\\":23}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let (capture_endpoint, server) = spawn_json_capture_server("text/event-stream", response).await;
+        let endpoint = capture_endpoint.trim_end_matches("/v1/messages").to_string();
+        let mut request = minimax_test_request(endpoint);
+        request.config.model = "MiniMax-M4".to_string();
+        request.config.enable_thinking = false;
+        request.config.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        request.messages.push(AiMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            images: vec![],
+            tool_call_id: None,
+            tool_calls: vec![ToolCallRef {
+                id: "previous_call".to_string(),
+                name: "lookup_color".to_string(),
+                arguments: serde_json::json!({"slot": 23}),
+                provider_payload: Some(serde_json::json!({
+                    MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: "Check slot 23"
+                })),
+            }],
+        });
+        request.messages.push(AiMessage {
+            role: "tool".to_string(),
+            content: "cobalt".to_string(),
+            images: vec![],
+            tool_call_id: Some("previous_call".to_string()),
+            tool_calls: vec![],
+        });
+        let tools = [crate::agent_events::ToolDefinition {
+            name: "lookup_color".into(),
+            description: "Lookup color".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {"slot": {"type": "integer"}}}),
+            read_only: true,
+            parallel_ok: true,
+        }];
+        let chunks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observed = chunks.clone();
+
+        let (calls, _) = stream_with_tools(
+            &request.config,
+            &request,
+            "minimax-m4-tool-test",
+            &tools,
+            &Notify::new(),
+            move |chunk| observed.lock().unwrap().push(chunk),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[0].name, "lookup_color");
+        assert_eq!(calls[0].arguments, serde_json::json!({"slot": 23}));
+        assert_eq!(
+            calls[0].provider_payload,
+            Some(serde_json::json!({
+                MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: "Inspect slot 23"
+            }))
+        );
+        assert_eq!(
+            chunks.lock().unwrap().iter().filter_map(|chunk| chunk.reasoning_delta.as_deref()).collect::<String>(),
+            "Inspect slot 23"
+        );
+
+        let captured = server.await.unwrap();
+        assert_eq!(captured.body["model"], "MiniMax-M4");
+        assert_eq!(captured.body["reasoning_effort"], "high");
+        assert!(captured.body.get("thinking").is_none());
+        assert_eq!(captured.body["messages"][2]["reasoning_content"], "Check slot 23");
+        assert!(captured.body["messages"][2].get("reasoning_details").is_none());
+    }
+
+    #[test]
+    fn minimax_tool_history_prefers_reasoning_details_over_plain_reasoning_across_calls() {
+        let details = serde_json::json!([{
+            "type": "reasoning.text",
+            "text": "Structured reasoning"
+        }]);
+        let message = AiMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            images: Vec::new(),
+            tool_call_id: None,
+            tool_calls: vec![
+                ToolCallRef {
+                    id: "call_1".to_string(),
+                    name: "list_tables".to_string(),
+                    arguments: serde_json::json!({}),
+                    provider_payload: Some(serde_json::json!({
+                        MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: "Plain reasoning"
+                    })),
+                },
+                ToolCallRef {
+                    id: "call_2".to_string(),
+                    name: "list_tables".to_string(),
+                    arguments: serde_json::json!({}),
+                    provider_payload: Some(serde_json::json!({
+                        MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: details
+                    })),
+                },
+            ],
+        };
+
+        let config = minimax_test_config("https://api.minimaxi.com/v1");
+        let messages = build_openai_chat_messages(&config, "system", &[message]);
+        assert_eq!(messages[1]["reasoning_details"], details);
+        assert!(messages[1].get("reasoning_content").is_none());
     }
 
     #[test]
@@ -8682,6 +9134,9 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
+            let (headers, body) = read_test_http_request(&mut socket).await;
+            assert!(headers.starts_with("POST /v1/chat/completions "));
+            assert!(!body.is_empty());
             let payload =
                 concat!("data: {\"choices\":[{\"delta\":{\"content\":\"done\"},", "\"finish_reason\":\"stop\"}]}\n\n");
             let response = format!(
@@ -8767,7 +9222,7 @@ mod tests {
         .await
         .expect("stream should finish after the finish_reason grace period");
 
-        assert!(result.is_ok());
+        result.expect("stream should succeed after the finish_reason grace period");
         assert!(events
             .lock()
             .unwrap()
@@ -9901,5 +10356,28 @@ mod tests {
         assert!(error.contains("without text"), "unexpected error: {error}");
         assert!(error.contains("[emptyResponse]"), "unexpected category: {error}");
         assert_eq!(requests, 3, "expected 1 attempt + 2 retries, got {requests}");
+    }
+
+    #[test]
+    fn parse_dynamic_effort_capability_reads_reasoning_levels_and_objects() {
+        let model = serde_json::json!({
+            "id": "gateway-model",
+            "supported_reasoning_levels": [
+                { "effort": "low" },
+                "medium",
+                { "effort": "high" },
+                "bad\nvalue",
+                "high"
+            ]
+        });
+        let cap = parse_dynamic_effort_capability(&model, AiCapabilitySource::ProviderApi)
+            .expect("expected reasoning levels capability");
+        match cap {
+            AiEffortCapability::Enum { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["low", "medium", "high"]);
+            }
+            other => panic!("expected Enum capability, got {other:?}"),
+        }
     }
 }

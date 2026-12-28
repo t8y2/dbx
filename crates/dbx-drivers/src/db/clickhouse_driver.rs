@@ -209,10 +209,15 @@ fn append_extra_params(url: &mut String, extra_params: Option<&str>) {
     }
 }
 
+/// The connection test sends `SELECT 1` in a POST body, as every query does. Some proxies in
+/// front of ClickHouse reset a GET query while passing the same POST (#15642).
+const CONNECTION_TEST_SQL: &str = "SELECT 1";
+
 fn build_connection_test_url(base_url: &str, extra_params: Option<&str>) -> String {
-    let mut url = format!("{}/?query=SELECT%201", base_url);
-    append_extra_params(&mut url, extra_params);
-    url
+    match extra_params.filter(|params| !params.is_empty()) {
+        Some(params) => format!("{base_url}/?{params}"),
+        None => format!("{base_url}/"),
+    }
 }
 
 #[derive(Default)]
@@ -274,14 +279,31 @@ fn parse_stream_value_array(line: &str, label: &str) -> Result<Vec<serde_json::V
 fn process_stream_buffer(
     buffer: &mut Vec<u8>,
     parser: &mut ClickHouseStreamParser,
+    exception: Option<&ClickHouseExceptionFrame>,
     on_item: &mut impl FnMut(ClickHouseQueryStreamItem) -> Result<(), String>,
 ) -> Result<(), String> {
     while let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+        if let Some(exception) = exception {
+            // This CRLF may open the exception frame even after an incomplete JSON row.
+            // Keep it unparsed until the tag can be confirmed or rejected.
+            let candidate = &buffer[newline.saturating_sub(1)..];
+            let opening = exception.opening.as_bytes();
+            if candidate.starts_with(opening) {
+                if candidate.len() > MAX_EXCEPTION_FRAME_BYTES {
+                    return Err("ClickHouse exception frame exceeds 16 KiB".to_string());
+                }
+                return exception.error(candidate).map_or(Ok(()), Err);
+            }
+            if opening.starts_with(candidate) {
+                return Ok(());
+            }
+        }
         let line_bytes: Vec<u8> = buffer.drain(..=newline).collect();
         let line_bytes = &line_bytes[..line_bytes.len().saturating_sub(1)];
-        let line =
-            std::str::from_utf8(line_bytes).map_err(|e| format!("ClickHouse stream contains invalid UTF-8: {e}"))?;
-        if let Some(item) = parser.parse_line(line)? {
+        // String 列可以存任意字节，JSONCompactEachRow* 不校验 UTF-8 就原样输出；
+        // 与 JSONCompact 一样把非法字节换成 U+FFFD，而不是让整个查询失败。
+        let line = String::from_utf8_lossy(line_bytes);
+        if let Some(item) = parser.parse_line(&line)? {
             on_item(item)?;
         }
     }
@@ -294,8 +316,8 @@ fn process_stream_remainder(
     on_item: &mut impl FnMut(ClickHouseQueryStreamItem) -> Result<(), String>,
 ) -> Result<(), String> {
     if !buffer.is_empty() {
-        let line = std::str::from_utf8(buffer).map_err(|e| format!("ClickHouse stream contains invalid UTF-8: {e}"))?;
-        if let Some(item) = parser.parse_line(line)? {
+        let line = String::from_utf8_lossy(buffer);
+        if let Some(item) = parser.parse_line(&line)? {
             on_item(item)?;
         }
         buffer.clear();
@@ -347,10 +369,20 @@ async fn ch_query_with_limit(
 
 fn is_readonly_result_limit_error(error: &str) -> bool {
     let readonly_error = error.contains("Code: 164") || error.contains("(READONLY)");
-    readonly_error
+    if readonly_error
         && ["max_result_rows", "result_overflow_mode"]
             .iter()
             .any(|setting| error.contains(&format!("Cannot modify '{setting}' setting in readonly mode")))
+    {
+        return true;
+    }
+    // A per-user setting constraint (Code 452) rejects the same server-side
+    // result-limit settings with different wording; the client-side fallback
+    // applies there too.
+    error.contains("Code: 452")
+        && ["max_result_rows", "result_overflow_mode"]
+            .iter()
+            .any(|setting| error.contains(&format!("Setting {setting} should not be changed")))
 }
 
 async fn ch_query_with_client_limit(
@@ -378,6 +410,63 @@ async fn ch_query_with_client_limit(
     Ok(ChJsonResult { rows: data.len(), meta, data })
 }
 
+// ClickHouse can send HTTP 200 before a command finishes when progress headers are enabled.
+async fn check_clickhouse_response(resp: reqwest::Response) -> Result<reqwest::Response, String> {
+    let status = resp.status();
+    let exception_code = resp
+        .headers()
+        .get("X-ClickHouse-Exception-Code")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|code| *code != 0);
+    if status.is_success() && exception_code.is_none() {
+        return Ok(resp);
+    }
+    let body = resp.text().await.unwrap_or_default();
+    let detail = if body.trim().is_empty() {
+        exception_code.map_or_else(|| status.to_string(), |code| format!("Code: {code}"))
+    } else {
+        body.trim().to_string()
+    };
+    Err(format!("ClickHouse error: {detail}"))
+}
+
+const EXCEPTION_FRAME_MARKER: &str = "\r\n__exception__\r\n";
+const MAX_EXCEPTION_FRAME_BYTES: usize = 16 * 1024;
+
+struct ClickHouseExceptionFrame {
+    tag: String,
+    opening: String,
+}
+
+impl ClickHouseExceptionFrame {
+    fn new(tag: &str) -> Option<Self> {
+        if tag.len() != 16 || !tag.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+            return None;
+        }
+        Some(Self { tag: tag.to_string(), opening: format!("{EXCEPTION_FRAME_MARKER}{tag}\r\n") })
+    }
+
+    fn from_response(response: &reqwest::Response) -> Option<Self> {
+        Self::new(response.headers().get("X-ClickHouse-Exception-Tag")?.to_str().ok()?)
+    }
+
+    fn error(&self, body: &[u8]) -> Option<String> {
+        let frame = body.strip_suffix(EXCEPTION_FRAME_MARKER.as_bytes())?;
+        let footer_start = frame.iter().rposition(|&byte| byte == b'\n')? + 1;
+        let footer = std::str::from_utf8(&frame[footer_start..]).ok()?;
+        let (length, closing_tag) = footer.split_once(' ')?;
+        if closing_tag != self.tag || !length.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        // The length includes the line feed ClickHouse appends to the message.
+        let message_start = footer_start.checked_sub(length.parse::<usize>().ok()?)?;
+        frame[..message_start].strip_suffix(self.opening.as_bytes())?;
+        let message = String::from_utf8_lossy(&frame[message_start..footer_start]);
+        Some(format!("ClickHouse error: {message}"))
+    }
+}
+
 async fn stream_query_once(
     client: &ChClient,
     database: Option<&str>,
@@ -403,11 +492,8 @@ async fn stream_query_once(
     let req = build_request(client, client.http.post(&url).body(sql.to_string()));
     let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
     log::info!("[clickhouse] stream response status={}", resp.status());
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        log::error!("[clickhouse] stream error body: {body}");
-        return Err(format!("ClickHouse error: {body}"));
-    }
+    let resp = check_clickhouse_response(resp).await?;
+    let exception = ClickHouseExceptionFrame::from_response(&resp);
 
     let mut stream = resp.bytes_stream();
     let mut buffer = Vec::new();
@@ -440,7 +526,7 @@ async fn stream_query_once(
         };
         let chunk = chunk.map_err(|e| format!("ClickHouse stream read failed: {e}"))?;
         buffer.extend_from_slice(&chunk);
-        match process_stream_buffer(&mut buffer, &mut parser, &mut emit_item) {
+        match process_stream_buffer(&mut buffer, &mut parser, exception.as_ref(), &mut emit_item) {
             Err(error) if error == CLICKHOUSE_STREAM_ROW_LIMIT_REACHED => return Ok(()),
             result => result?,
         }
@@ -461,10 +547,15 @@ pub async fn stream_query_with_max_rows(
     mut on_item: impl FnMut(ClickHouseQueryStreamItem) -> Result<(), String>,
 ) -> Result<(), String> {
     let max_rows = max_rows.map(|max_rows| max_rows.max(1));
+    let mut emitted_items = false;
+    let mut track_item = |item| {
+        emitted_items = true;
+        on_item(item)
+    };
     let result =
-        stream_query_once(client, Some(database), sql, max_rows, cancel_token.as_ref(), true, &mut on_item).await;
+        stream_query_once(client, Some(database), sql, max_rows, cancel_token.as_ref(), true, &mut track_item).await;
     match result {
-        Err(error) if max_rows.is_some() && is_readonly_result_limit_error(&error) => {
+        Err(error) if !emitted_items && max_rows.is_some() && is_readonly_result_limit_error(&error) => {
             log::warn!(
                 "[clickhouse] server-side stream limit rejected by readonly profile; retrying with client-side limit"
             );
@@ -622,18 +713,34 @@ fn limited_query_result(result: ChJsonResult, execution_time_ms: u128, max_rows:
     }
 }
 
+/// `reqwest::Error`'s `Display` only prints the failing phase plus the URL, so
+/// the actionable cause (DNS lookup, TCP connect, TLS handshake, refused
+/// connection) is only reachable through the error source chain. Dropping it
+/// made every transport failure read as the same opaque "error sending request
+/// for url" line, which is impossible to diagnose when the cause is
+/// environment-specific (firewall, VPN, unreachable proxy) (#14714).
+fn request_error_detail(error: &reqwest::Error) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let text = cause.to_string().trim().to_string();
+        if !text.is_empty() && !parts.iter().any(|part| part.contains(&text)) {
+            parts.push(text);
+        }
+        source = cause.source();
+    }
+    parts.join(": ")
+}
+
 pub async fn test_connection(client: &ChClient, timeout: Duration) -> Result<(), String> {
     let url = build_connection_test_url(&client.base_url, client.extra_params.as_deref());
-    let req = build_request(client, client.http.get(&url));
-    let resp = with_connection_timeout("ClickHouse", timeout, async {
-        req.send().await.map_err(|e| format!("ClickHouse connection failed: {e}"))
+    let req = build_request(client, client.http.post(&url).body(CONNECTION_TEST_SQL));
+    with_connection_timeout("ClickHouse", timeout, async {
+        let resp =
+            req.send().await.map_err(|e| format!("ClickHouse connection failed: {}", request_error_detail(&e)))?;
+        check_clickhouse_response(resp).await.map(|_| ())
     })
-    .await?;
-    if !resp.status().is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("ClickHouse error: {body}"));
-    }
-    Ok(())
+    .await
 }
 
 pub async fn list_databases(client: &ChClient) -> Result<Vec<DatabaseInfo>, String> {
@@ -850,11 +957,19 @@ pub async fn execute_query_with_max_rows(
     let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
 
-    // WITH can prefix INSERT as well as SELECT; successful writes return no JSON result set.
-    let is_cte_write = starts_with_executable_sql_keyword(sql, &["WITH"])
-        && classify_sql_risk_for_database(sql, DatabaseType::ClickHouse).is_ok_and(|risk| risk != SqlRisk::ReadOnly);
-    if !is_cte_write && starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH"]) {
-        let result = ch_query_with_limit(client, sql, Some(database), QueryResultLimit::Limited(row_limit + 1)).await?;
+    if starts_with_executable_sql_keyword(sql, &["SELECT", "SHOW", "DESCRIBE", "EXPLAIN", "WITH"]) {
+        // WITH can prefix INSERT, which returns an empty response. The risk
+        // fallback can also flag valid ClickHouse SELECTs (e.g. merge() with a
+        // scalar WITH alias). Stream ambiguous statements once: an empty body
+        // is valid, and result sets still get a client-side row limit.
+        let ambiguous_with = starts_with_executable_sql_keyword(sql, &["WITH"])
+            && classify_sql_risk_for_database(sql, DatabaseType::ClickHouse)
+                .is_ok_and(|risk| risk != SqlRisk::ReadOnly);
+        let result = if ambiguous_with {
+            ch_query_with_client_limit(client, sql, Some(database), row_limit + 1).await?
+        } else {
+            ch_query_with_limit(client, sql, Some(database), QueryResultLimit::Limited(row_limit + 1)).await?
+        };
         Ok(limited_query_result(result, start.elapsed().as_millis(), Some(row_limit)))
     } else {
         let url = build_query_url(
@@ -865,8 +980,27 @@ pub async fn execute_query_with_max_rows(
         );
         let req = build_request(client, client.http.post(&url).body(sql.to_string()));
         let resp = req.send().await.map_err(|e| format!("ClickHouse request failed: {e}"))?;
-        if !resp.status().is_success() {
-            let body = resp.text().await.unwrap_or_default();
+        let mut resp = check_clickhouse_response(resp).await?;
+        let exception = ClickHouseExceptionFrame::from_response(&resp);
+        let mut body = Vec::new();
+        let read_result = loop {
+            match resp.chunk().await {
+                Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        // ClickHouse may close a chunked response immediately after the exception frame.
+        if let Some(error) = exception.and_then(|frame| frame.error(&body)) {
+            return Err(error);
+        }
+        read_result.map_err(|e| format!("ClickHouse response failed: {e}"))?;
+        // Older ClickHouse versions can send a bare exception body.
+        let body = String::from_utf8_lossy(&body);
+        let body = body.trim();
+        if (body.starts_with("Code: ") && body.contains(". DB::Exception:"))
+            || body.starts_with("Poco::Exception. Code: ")
+        {
             return Err(format!("ClickHouse error: {body}"));
         }
         Ok(QueryResult {
@@ -893,7 +1027,48 @@ pub async fn execute_query_with_max_rows(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn connection_test_error_carries_the_reqwest_source_chain() {
+        // Port 1 on loopback is closed everywhere, so the request fails during
+        // TCP connect and the source chain must name the transport cause
+        // instead of the bare "error sending request for url" phase text
+        // (#14714).
+        let client =
+            ChClient::new_with_ca_cert("http://127.0.0.1:1", None, None, None, None, Duration::from_secs(2)).unwrap();
+        let error = test_connection(&client, Duration::from_secs(2)).await.expect_err("closed port must fail");
+        assert!(error.starts_with("ClickHouse connection failed:"), "got: {error}");
+        assert!(
+            error.contains("error sending request")
+                && error.len() > "ClickHouse connection failed: error sending request".len(),
+            "the transport cause must be appended, got: {error}"
+        );
+    }
+
     use super::*;
+
+    #[tokio::test]
+    async fn connection_test_sends_select_1_as_a_post_body() {
+        // The reporter's proxy reset a GET query while it passed the same query as POST (#15642).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            // Like that proxy, close a GET without an answer.
+            if request.starts_with("POST ") {
+                write_http_response(&mut socket, "200 OK", "1\n").await;
+            }
+            request
+        });
+        let client =
+            ChClient::new_with_ca_cert(&format!("http://{address}"), None, None, None, None, Duration::from_secs(2))
+                .unwrap();
+        let result = test_connection(&client, Duration::from_secs(2)).await;
+        let request = server.await.unwrap();
+        assert!(request.starts_with("POST / HTTP/1.1\r\n"), "got: {request}");
+        assert!(request.ends_with("\r\n\r\nSELECT 1"), "got: {request}");
+        result.expect("a POST connection test passes where GET is reset");
+    }
 
     async fn read_http_request<Stream: tokio::io::AsyncRead + Unpin>(socket: &mut Stream) -> String {
         use tokio::io::AsyncReadExt;
@@ -1149,6 +1324,126 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn insert_detects_clickhouse_errors_with_http_success_status() {
+        let tag = "abcdefghijklmnop";
+        let message = "Code: 1000. DB::Exception: 插入失败\nDetail: duplicate entry\n";
+        let frame = format!("\r\n__exception__\r\n{tag}\r\n{message}{} {tag}\r\n__exception__\r\n", message.len());
+        let invalid_length = frame.replace(&format!("{} {tag}", message.len()), &format!("1 {tag}"));
+        let invalid_footer = frame.strip_suffix("__exception__\r\n").unwrap();
+        for (body, exception_code, exception_tag, expected_error) in [
+            ("", Some("1000"), None, Some("Code: 1000")),
+            ("Poco::Exception. Code: 1000, e.code() = 1062, Duplicate entry", None, None, Some("Duplicate entry")),
+            ("Code: 62. DB::Exception: Syntax error", None, None, Some("Syntax error")),
+            (&frame, None, Some(tag), Some(message)),
+            (&frame, None, Some("ponmlkjihgfedcba"), None),
+            (&invalid_length, None, Some(tag), None),
+            (invalid_footer, None, Some(tag), None),
+            ("", None, Some(tag), None),
+        ] {
+            use tokio::io::AsyncWriteExt;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = body.to_owned();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await;
+                let header =
+                    exception_code.map_or_else(String::new, |code| format!("X-ClickHouse-Exception-Code: {code}\r\n"));
+                let tag_header =
+                    exception_tag.map_or_else(String::new, |tag| format!("X-ClickHouse-Exception-Tag: {tag}\r\n"));
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\n{header}{tag_header}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            });
+            let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+            let result = execute_query(&client, "default", "INSERT INTO mysql_dst VALUES (1)").await;
+            server.await.unwrap();
+            if let Some(expected) = expected_error {
+                assert!(result.unwrap_err().contains(expected));
+            } else {
+                assert!(result.unwrap().rows.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_queries_and_connection_test_reject_http_success_with_exception_header() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await;
+                socket.write_all(b"HTTP/1.1 200 OK\r\nX-ClickHouse-Exception-Code: 1000\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        });
+        let timeout = Duration::from_secs(5);
+        let client = ChClient::new(&format!("http://{address}"), None, None, timeout);
+
+        let insert = execute_query(&client, "default", "WITH 1 AS id INSERT INTO dst SELECT id").await;
+        assert_eq!(insert.unwrap_err(), "ClickHouse error: Code: 1000");
+
+        let export = stream_query_with_max_rows(&client, "default", "SELECT id FROM dst", None, None, |_| {
+            panic!("an exception response must not emit result items")
+        })
+        .await;
+        assert_eq!(export.unwrap_err(), "ClickHouse error: Code: 1000");
+
+        assert_eq!(test_connection(&client, timeout).await.unwrap_err(), "ClickHouse error: Code: 1000");
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn streamed_queries_keep_framed_errors_when_chunked_response_closes_early() {
+        use tokio::io::AsyncWriteExt;
+
+        let tag = "abcdefghijklmnop";
+        let message =
+            "Code: 164. DB::Exception: Cannot modify 'max_result_rows' setting in readonly mode. (READONLY)\n";
+        let exception = ClickHouseExceptionFrame::new(tag).unwrap();
+        let frame = format!("{}{message}{} {tag}{EXCEPTION_FRAME_MARKER}", exception.opening, message.len());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for prefix in ["", "[\"id\"]\n[\"UInt64\"]\n[1]\n"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                read_http_request(&mut socket).await;
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nX-ClickHouse-Exception-Tag: {tag}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(headers.as_bytes()).await.unwrap();
+                let payload = format!("{prefix}{frame}");
+                for chunk in payload.as_bytes().chunks(7) {
+                    socket.write_all(format!("{:x}\r\n", chunk.len()).as_bytes()).await.unwrap();
+                    socket.write_all(chunk).await.unwrap();
+                    socket.write_all(b"\r\n").await.unwrap();
+                }
+                // ClickHouse closes this response without a final chunk when it writes a frame.
+            }
+        });
+        let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+        let expected = format!("ClickHouse error: {message}");
+
+        let command = execute_query(&client, "default", "WITH 1 AS id INSERT INTO dst SELECT id").await;
+        assert_eq!(command.unwrap_err(), expected);
+
+        let mut items = Vec::new();
+        let export = stream_query_with_max_rows(&client, "default", "SELECT id FROM dst", Some(10), None, |item| {
+            items.push(item);
+            Ok(())
+        })
+        .await;
+        assert_eq!(export.unwrap_err(), expected);
+        assert!(matches!(items[0], ClickHouseQueryStreamItem::Columns { .. }));
+        assert_eq!(items[1..], [ClickHouseQueryStreamItem::Row(vec![serde_json::json!(1)])]);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn cte_insert_accepts_empty_command_response_without_result_limits() {
         let sql = "WITH a AS (SELECT 1 AS eid), b AS (SELECT 1 AS eid) \
                    INSERT INTO test123(eid) SELECT b.eid FROM a LEFT JOIN b ON a.eid = b.eid";
@@ -1212,6 +1507,39 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn scalar_with_merge_table_function_preserves_streamed_results() {
+        let sql = "WITH 'default' AS db_name, arrayDistinct([610, 611, 612]) AS target_dc_ids \
+                   SELECT target_dc_id AS eid, counts[target_dc_id] AS total \
+                   FROM (SELECT sumMap(map(toUInt64(number), toUInt64(1))) AS counts \
+                   FROM merge(db_name, '^test_table$')) ARRAY JOIN target_dc_ids AS target_dc_id";
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            write_http_response(
+                &mut socket,
+                "200 OK",
+                "[\"eid\",\"total\"]\n[\"UInt16\",\"UInt64\"]\n[610,17]\n[611,2]\n[612,0]\n",
+            )
+            .await;
+            request
+        });
+        let client = ChClient::new(&format!("http://{address}"), None, None, Duration::from_secs(5));
+        let result = execute_query_with_max_rows(&client, "default", sql, Some(1)).await.unwrap();
+        let request = server.await.unwrap();
+
+        assert_eq!(result.columns, ["eid", "total"]);
+        assert_eq!(result.column_types, ["UInt16", "UInt64"]);
+        assert_eq!(result.rows, [vec![serde_json::json!(610), serde_json::json!(17)]]);
+        assert!(result.truncated);
+        let target = request.lines().next().unwrap();
+        assert!(target.contains("default_format=JSONCompactEachRowWithNamesAndTypes"));
+        assert!(!target.contains("max_result_rows"));
+        assert!(request.ends_with(sql));
+    }
+
     #[test]
     fn query_url_for_result_sets_adds_row_limit_break_settings() {
         let url = build_query_url(
@@ -1237,6 +1565,15 @@ mod tests {
         ));
         assert!(!is_readonly_result_limit_error(
             "Code: 164. DB::Exception: Cannot modify 'max_execution_time' setting in readonly mode. (READONLY)"
+        ));
+        assert!(is_readonly_result_limit_error(
+            "Code: 452. DB::Exception: Setting result_overflow_mode should not be changed. (SETTING_CONSTRAINT_VIOLATION)"
+        ));
+        assert!(is_readonly_result_limit_error(
+            "Code: 452. DB::Exception: Setting max_result_rows should not be changed. (SETTING_CONSTRAINT_VIOLATION)"
+        ));
+        assert!(!is_readonly_result_limit_error(
+            "Code: 452. DB::Exception: Setting max_execution_time should not be changed. (SETTING_CONSTRAINT_VIOLATION)"
         ));
         assert!(!is_readonly_result_limit_error("Code: 62. DB::Exception: Syntax error near max_result_rows"));
     }
@@ -1336,7 +1673,7 @@ mod tests {
         );
         assert_eq!(
             build_connection_test_url(&client.base_url, client.extra_params.as_deref()),
-            "http://localhost:8123/?query=SELECT%201&dialect_type=ANSI&unknown_setting=1"
+            "http://localhost:8123/?dialect_type=ANSI&unknown_setting=1"
         );
         assert_eq!(
             build_query_url_with_format(
@@ -1382,7 +1719,7 @@ mod tests {
         let mut parser = ClickHouseStreamParser::default();
         let mut items = Vec::new();
 
-        process_stream_buffer(&mut buffer, &mut parser, &mut |item| {
+        process_stream_buffer(&mut buffer, &mut parser, None, &mut |item| {
             items.push(item);
             Ok(())
         })
@@ -1403,6 +1740,93 @@ mod tests {
                 },
                 ClickHouseQueryStreamItem::Row(vec![serde_json::json!(1), serde_json::json!("Ada")]),
                 ClickHouseQueryStreamItem::Row(vec![serde_json::json!(2), serde_json::json!("Linus")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn stream_exception_frame_across_chunk_boundaries_preserves_rows_and_error() {
+        let tag = "abcdefghijklmnop";
+        let exception = ClickHouseExceptionFrame::new(tag).unwrap();
+        let message = "Code: 1000. DB::Exception: 查询失败\nDetail: incomplete response\n";
+        let prefix = "[\"name\"]\n[\"String\"]\n[\"__exception__\"]\n[\"incomplete";
+        let frame = format!("{prefix}{}{message}{} {tag}{EXCEPTION_FRAME_MARKER}", exception.opening, message.len());
+        for boundary in 0..frame.len() {
+            let mut buffer = frame.as_bytes()[..boundary].to_vec();
+            let mut parser = ClickHouseStreamParser::default();
+            let mut items = Vec::new();
+            let mut on_item = |item| {
+                items.push(item);
+                Ok(())
+            };
+            process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap();
+            buffer.extend_from_slice(&frame.as_bytes()[boundary..]);
+            assert_eq!(
+                process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap_err(),
+                format!("ClickHouse error: {message}"),
+            );
+            assert!(matches!(items[0], ClickHouseQueryStreamItem::Columns { .. }));
+            assert_eq!(items[1..], [ClickHouseQueryStreamItem::Row(vec![serde_json::json!("__exception__")])]);
+        }
+    }
+
+    #[test]
+    fn tagged_stream_with_crlf_rows_finishes_without_exception() {
+        let exception = ClickHouseExceptionFrame::new("abcdefghijklmnop").unwrap();
+        let mut buffer = b"[\"id\"]\r\n[\"UInt64\"]\r\n[1]\r\n".to_vec();
+        let mut parser = ClickHouseStreamParser::default();
+        let mut items = Vec::new();
+        let mut on_item = |item| {
+            items.push(item);
+            Ok(())
+        };
+        process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap();
+        process_stream_remainder(&mut buffer, &mut parser, &mut on_item).unwrap();
+        assert_eq!(items[1..], [ClickHouseQueryStreamItem::Row(vec![serde_json::json!(1)])]);
+    }
+
+    #[test]
+    fn stream_exception_collection_enforces_the_protocol_limit() {
+        let exception = ClickHouseExceptionFrame::new("abcdefghijklmnop").unwrap();
+        let mut buffer = exception.opening.clone().into_bytes();
+        buffer.resize(MAX_EXCEPTION_FRAME_BYTES, b'a');
+        let mut parser = ClickHouseStreamParser::default();
+        let mut on_item = |_| panic!("an exception frame must not emit rows");
+        process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap();
+        buffer.push(b'a');
+        assert_eq!(
+            process_stream_buffer(&mut buffer, &mut parser, Some(&exception), &mut on_item).unwrap_err(),
+            "ClickHouse exception frame exceeds 16 KiB"
+        );
+    }
+
+    #[test]
+    fn stream_parser_replaces_invalid_utf8_in_string_values() {
+        // String 列里的 Latin-1 "café" 走整行路径，GBK "中文" 走末尾无换行的余量路径
+        let mut buffer =
+            b"[\"id\",\"name\"]\n[\"UInt64\",\"String\"]\n[1,\"caf\xe9\"]\n[2,\"\xd6\xd0\xce\xc4\"]".to_vec();
+        let mut parser = ClickHouseStreamParser::default();
+        let mut items = Vec::new();
+
+        process_stream_buffer(&mut buffer, &mut parser, None, &mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+        process_stream_remainder(&mut buffer, &mut parser, &mut |item| {
+            items.push(item);
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(
+            items[1..],
+            [
+                ClickHouseQueryStreamItem::Row(vec![serde_json::json!(1), serde_json::json!("caf\u{FFFD}")]),
+                ClickHouseQueryStreamItem::Row(vec![
+                    serde_json::json!(2),
+                    serde_json::json!("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}")
+                ]),
             ]
         );
     }

@@ -2,7 +2,7 @@ import type { ComposerTranslation } from "vue-i18n";
 import { normalizeJsonArgument } from "@dbx-app/mongo-shell";
 import { isCouchDbDatabaseType, isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 import { quoteUnquotedObjectKeys } from "@/lib/mongo/mongoShellCommand";
-import { formatMongoShellLiteral, normalizeMongoDateInput } from "@/lib/mongo/mongoDocumentValues";
+import { formatMongoShellLiteral, mongoShellDateToExtendedJson, normalizeMongoDateInput } from "@/lib/mongo/mongoDocumentValues";
 
 export type DocumentStoreKind = "mongodb" | "dynamodb" | "elasticsearch" | "meilisearch" | "solr" | "couchdb";
 export type DocumentFilterMode = "equals" | "not-equals" | "like" | "not-like" | "begins-with" | "ends-with" | "greater-than" | "greater-than-or-equal" | "less-than" | "less-than-or-equal" | "in" | "not-in" | "between" | "not-between" | "is-null" | "is-not-null";
@@ -285,6 +285,11 @@ export function documentFieldPathOptionsFromDocuments(documents: readonly Record
   return flattenDocumentFieldPathTree(documentFieldPathTreeFromDocuments(documents)).map((node) => node.path);
 }
 
+export function mongoFilterDateSamplesByPathFromDocuments(documents: readonly Record<string, unknown>[]): Map<string, unknown> {
+  const fields = flattenDocumentFieldPathTree(documentFieldPathTreeFromDocuments(documents));
+  return new Map(fields.filter((field) => inferMongoFilterValueType(field.sampleValue) === "date").map((field) => [field.path, field.sampleValue]));
+}
+
 export function elasticsearchFieldPathTreeFromFieldNames(fieldNames: readonly string[], fieldTypes: ReadonlyMap<string, string> = new Map()): DocumentFieldPathNode[] {
   const rootNodes: ElasticsearchFieldPathAccumulatorNode[] = [];
   const rootByKey = new Map<string, ElasticsearchFieldPathAccumulatorNode>();
@@ -362,12 +367,26 @@ export function documentFieldPathTreeFromDocuments(documents: readonly Record<st
   return finalizeDocumentFieldPathNodes(rootNodes);
 }
 
+export function walkDocumentFieldPaths(nodes: readonly DocumentFieldPathNode[], visit: (node: DocumentFieldPathNode, depth: number) => void, shouldDescend?: (node: DocumentFieldPathNode) => boolean): void {
+  const stack = [{ nodes, index: 0 }];
+  while (stack.length > 0) {
+    const frame = stack[stack.length - 1];
+    if (frame.index >= frame.nodes.length) {
+      stack.pop();
+      continue;
+    }
+
+    const node = frame.nodes[frame.index++];
+    visit(node, stack.length - 1);
+    if (node.children.length > 0 && (!shouldDescend || shouldDescend(node))) {
+      stack.push({ nodes: node.children, index: 0 });
+    }
+  }
+}
+
 export function flattenDocumentFieldPathTree(nodes: readonly DocumentFieldPathNode[]): DocumentFieldPathNode[] {
   const flattened: DocumentFieldPathNode[] = [];
-  for (const node of nodes) {
-    flattened.push(node);
-    flattened.push(...flattenDocumentFieldPathTree(node.children));
-  }
+  walkDocumentFieldPaths(nodes, (node) => flattened.push(node));
   return flattened;
 }
 
@@ -930,7 +949,8 @@ function parseMongoFilterValueAs(raw: string, valueType: Exclude<DocumentFilterV
       return { $oid: text };
     case "date": {
       if (/^-?\d+$/.test(text)) return { $date: { $numberLong: text } };
-      const normalized = normalizeMongoDateInput(text);
+      const shellDate = mongoShellDateToExtendedJson(text);
+      const normalized = normalizeMongoDateInput(typeof shellDate === "object" && shellDate !== null && "$date" in shellDate && typeof shellDate.$date === "string" ? shellDate.$date : text);
       if (!normalized) throw invalidMongoFilterValue(valueType, raw);
       return { $date: normalized };
     }

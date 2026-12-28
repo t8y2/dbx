@@ -1,18 +1,24 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Activity, AlertTriangle, CheckCircle2, Clock3, Cpu, Database, Eye, Gauge, HardDrive, KeyRound, Loader2, Network, Radio, RefreshCw, Server } from "@lucide/vue";
+import { Activity, AlertTriangle, CheckCircle2, Clock, Clock3, Cpu, Database, Eye, Gauge, HardDrive, KeyRound, Loader2, Network, Radio, RefreshCcw, RefreshCw, Server } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
+import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { classifyEtcdDashboardError } from "@/lib/kv/etcdDashboardError";
 import { counterMapRates, counterRate, histogramAverageMilliseconds, histogramMapAverageMilliseconds, ratePercentage } from "@/lib/kv/etcdDashboardMetrics";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
-import AutoRefreshControl from "@/components/common/AutoRefreshControl.vue";
 
 const props = defineProps<{ connectionId: string }>();
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<{ refreshSeconds?: number }>({}, "EtcdDashboard");
 const { t } = useI18n();
+const connectionStore = useConnectionStore();
+const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const connectionName = computed(() => connection.value?.name ?? "");
 const status = ref<api.KvStatusResponse | null>(null);
 const previousMetrics = ref<api.KvPrometheusMetrics | null>(null);
 const loading = ref(false);
@@ -107,6 +113,17 @@ const health = computed(() => {
   return "healthy";
 });
 
+// Server identity in the shared dashboard header style: product artwork plus a
+// "Product Version" badge. The version prefers the Prometheus-reported server
+// version, then the first reachable member's version.
+const serverIdentity = computed(() => {
+  const info = connection.value?.database_info;
+  const name = info?.productName?.trim() || "etcd";
+  const memberVersion = status.value?.members.find((member) => member.reachable)?.version || status.value?.members[0]?.version || "";
+  const versionText = metrics.value?.serverVersion || memberVersion || info?.productVersion || "";
+  return { iconType: connectionIconType(connection.value), label: serverIdentityLabel(name, versionText) };
+});
+
 function formatBytes(value: number) {
   if (!Number.isFinite(value)) return "-";
   const units = ["B", "KB", "MB", "GB", "TB"];
@@ -198,12 +215,8 @@ function refresh(): boolean {
   return true;
 }
 
-function disableAutoRefresh() {
-  refreshSeconds.value = 0;
-}
-
-function selectAutoRefreshInterval(seconds: number) {
-  refreshSeconds.value = seconds;
+function selectAutoRefreshInterval(value: unknown) {
+  refreshSeconds.value = Number(value);
 }
 
 watch(
@@ -230,26 +243,32 @@ defineExpose({ refresh });
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-background">
-    <header class="flex h-14 shrink-0 items-center gap-3 border-b px-4">
-      <h2 class="shrink-0 text-sm font-semibold">{{ t("etcd.dashboard.title") }}</h2>
-      <div class="hidden h-5 w-px bg-border sm:block" />
-      <p class="hidden truncate text-xs text-muted-foreground sm:block">{{ t("etcd.dashboard.description") }}</p>
-      <div class="flex-1" />
-      <div class="flex items-center gap-2">
-        <AutoRefreshControl
-          :enabled="refreshSeconds > 0"
-          :interval-seconds="refreshSeconds || 5"
-          :intervals="[5, 10, 30, 60]"
-          :loading="loading"
-          :label="t('redis.autoRefresh')"
-          :off-label="t('etcd.dashboard.autoRefreshOff')"
-          :refresh-label="t('etcd.dashboard.refresh')"
-          @refresh="load"
-          @disable="disableAutoRefresh"
-          @select="selectAutoRefreshInterval"
-        />
+    <!-- Header toolbar: server identity on the left, refresh controls on the right -->
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <div class="ml-auto flex items-center gap-2">
+        <Select :model-value="String(refreshSeconds)" @update:model-value="selectAutoRefreshInterval">
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">{{ t("serverDashboard.off") }}</SelectItem>
+            <SelectItem value="5">5s</SelectItem>
+            <SelectItem value="10">10s</SelectItem>
+            <SelectItem value="30">30s</SelectItem>
+            <SelectItem value="60">60s</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="load">
+          <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
+          <RefreshCcw v-else class="h-3.5 w-3.5" />
+          {{ t("etcd.dashboard.refresh") }}
+        </Button>
       </div>
-    </header>
+    </div>
 
     <div class="min-h-0 flex-1 overflow-auto p-4">
       <div v-if="unsupported" class="mx-auto mt-[12vh] max-w-2xl rounded-xl border bg-muted/20 p-6 shadow-sm">

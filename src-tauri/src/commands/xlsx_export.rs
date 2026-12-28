@@ -1,8 +1,9 @@
-use dbx_core::xlsx_export::{
-    build_xlsx_workbook_multi_with_auto_filter, build_xlsx_workbook_with_auto_filter, XlsxWorksheetData,
-};
+use dbx_core::xlsx_export::{build_xlsx_workbook_multi_with_font_family, XlsxWorksheetData};
 use serde::Deserialize;
 use serde_json::Value;
+use tauri::State;
+
+use super::table_export::TableExportTasks;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +19,8 @@ pub struct QueryResultXlsxExportRequest {
     /// data from row 3) instead of overriding the header text.
     #[serde(default)]
     pub header_comment_rows: bool,
+    #[serde(default)]
+    pub bigint_as_text: bool,
     pub rows: Vec<Vec<Value>>,
     #[serde(default)]
     pub numeric_column_right_align: bool,
@@ -28,6 +31,7 @@ pub struct QueryResultXlsxExportRequest {
     /// of falling back to the `yyyy-mm-dd hh:mm:ss` default.
     #[serde(default)]
     pub date_time_format: Option<String>,
+    pub font_family: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -39,11 +43,19 @@ pub struct QueryResultsXlsxExportRequest {
     pub auto_filter: Option<bool>,
     #[serde(default)]
     pub date_time_format: Option<String>,
+    pub font_family: Option<String>,
+    #[serde(default)]
+    pub bigint_as_text: bool,
 }
 
 #[tauri::command]
-pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> Result<(), String> {
+pub async fn export_query_result_xlsx(
+    tasks: State<'_, TableExportTasks>,
+    request: QueryResultXlsxExportRequest,
+) -> Result<(), String> {
+    let tasks = tasks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let output = tasks.stage_output(&request.file_path)?;
         let mut data = XlsxWorksheetData {
             sheet_name: request.sheet_name,
             columns: request.columns,
@@ -58,26 +70,37 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
         if !data.numeric_column_right_align {
             data.numeric_column_right_align = false;
         }
-        let workbook = build_xlsx_workbook_with_auto_filter(
-            &data,
+        let workbook = build_xlsx_workbook_multi_with_font_family(
+            &[data],
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
+            request.bigint_as_text,
+            request.font_family.as_deref(),
         )?;
-        std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
+        std::fs::write(output.path(), workbook).map_err(|err| err.to_string())?;
+        output.commit()
     })
     .await
     .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub async fn export_query_results_xlsx(request: QueryResultsXlsxExportRequest) -> Result<(), String> {
+pub async fn export_query_results_xlsx(
+    tasks: State<'_, TableExportTasks>,
+    request: QueryResultsXlsxExportRequest,
+) -> Result<(), String> {
+    let tasks = tasks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let workbook = build_xlsx_workbook_multi_with_auto_filter(
+        let output = tasks.stage_output(&request.file_path)?;
+        let workbook = build_xlsx_workbook_multi_with_font_family(
             &request.worksheets,
             request.auto_filter.unwrap_or(true),
             request.date_time_format.as_deref(),
+            request.bigint_as_text,
+            request.font_family.as_deref(),
         )?;
-        std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
+        std::fs::write(output.path(), workbook).map_err(|err| err.to_string())?;
+        output.commit()
     })
     .await
     .map_err(|err| err.to_string())?

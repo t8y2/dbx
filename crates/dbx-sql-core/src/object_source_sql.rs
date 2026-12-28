@@ -17,12 +17,13 @@ pub use oracle_trigger::{
 mod oracle_routines;
 pub use oracle_indexes::{
     extract_oracle_table_triggers, oracle_index_ddl_sources, oracle_table_created_index_identities,
-    oracle_trigger_ddl_sources, oracle_trigger_definitions_match, oracle_trigger_enabled,
-    oracle_trigger_metadata_matches, oracle_trigger_source_with_create, order_oracle_trigger_sources,
-    parse_oracle_table_ddl, rebase_oracle_table_ddl, rebase_oracle_trigger_ddl, separate_oracle_supporting_indexes,
-    separate_oracle_supporting_indexes_with_retained, split_oracle_table_ddl, split_oracle_table_ddl_with_retained,
-    OracleDdlNameMapping, OracleIndexDdlSource, OracleSupportingIndexDdl, OracleSupportingIndexIdentity,
-    OracleTableConstraintSource, OracleTableDdlParts, OracleTableDdlSource, OracleTriggerDdlSource,
+    oracle_trigger_ddl_sources, oracle_trigger_ddl_sources_with_table_owner, oracle_trigger_definitions_match,
+    oracle_trigger_enabled, oracle_trigger_metadata_matches, oracle_trigger_source_with_create,
+    order_oracle_trigger_sources, parse_oracle_table_ddl, rebase_oracle_table_ddl, rebase_oracle_trigger_ddl,
+    separate_oracle_supporting_indexes, separate_oracle_supporting_indexes_with_retained, split_oracle_table_ddl,
+    split_oracle_table_ddl_with_retained, OracleDdlNameMapping, OracleIndexDdlSource, OracleSupportingIndexDdl,
+    OracleSupportingIndexIdentity, OracleTableConstraintSource, OracleTableDdlParts, OracleTableDdlSource,
+    OracleTriggerDdlSource,
 };
 pub use oracle_routines::{
     analyze_oracle_package_body_draft, analyze_oracle_routine_draft, compact_oracle_ddl,
@@ -41,6 +42,29 @@ pub struct EditableObjectSourceSqlInput {
     pub schema: Option<String>,
     pub name: String,
     pub source: String,
+    /// Driver-reported identifier quote (e.g. `` ` `` for GaussDB MySQL-compatible mode).
+    /// When set, quoted names emitted in the editable source honor this character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewObjectSourceStatements {
+    pub statements: Vec<String>,
+    /// Object the draft's source declares. `None` when the header cannot be read; the
+    /// statements still run, but nothing then tells where the object went.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<NewObjectSourceTarget>,
+}
+
+/// Unquoted name a draft creates, with its schema only when the source qualifies it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewObjectSourceTarget {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64,6 +88,9 @@ pub struct RoutineRenameObjectSourceInput {
     pub name: String,
     pub new_name: String,
     pub source: String,
+    /// Driver-reported identifier quote (e.g. `` ` `` for GaussDB MySQL-compatible mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -174,7 +201,12 @@ pub fn build_routine_rename_object_source_statements(
     let renamed_source = if is_mysql_like(input.database_type) {
         replace_mysql_routine_declaration_name(source, &input.new_name)
     } else {
-        replace_sql_routine_declaration_name(source, input.schema.as_deref(), &input.new_name)
+        replace_sql_routine_declaration_name(
+            source,
+            input.schema.as_deref(),
+            &input.new_name,
+            input.identifier_quote.as_deref(),
+        )
     };
     let Some(renamed_source) = renamed_source else {
         return Err(format!("Cannot rewrite the {:?} name in the object source.", input.object_type));
@@ -193,7 +225,7 @@ pub fn build_routine_rename_object_source_statements(
             format!(
                 "DROP {} {};",
                 object_type_keyword(&input.object_type),
-                postgres_qualified_name(input.schema.as_deref(), &input.name)
+                postgres_qualified_name(input.schema.as_deref(), &input.name, None)
             ),
         ]);
     }
@@ -204,6 +236,7 @@ pub fn build_routine_rename_object_source_statements(
         schema: input.schema,
         name: input.name,
         source: renamed_source,
+        identifier_quote: input.identifier_quote,
     })
 }
 
@@ -516,6 +549,80 @@ pub fn build_mysql_routine_replacement_statements(
     build_executable_object_source_statements_with_mysql_validation_name(input, Some(validation_name), false)
 }
 
+/// Statements that create a brand-new object from a template draft.
+///
+/// A draft has no database object behind it: `name` is the template's placeholder
+/// (`new_procedure`), never an object the user selected. It must not reuse
+/// [`build_executable_object_source_statements`]. That sequence drops the tab's own object
+/// when the source was renamed and drops the target before creating it, and for a draft both
+/// names belong to objects the user never chose to replace. A draft only creates, so a name
+/// that is already taken fails on the server and nothing is dropped.
+pub fn build_new_object_source_statements(
+    input: EditableObjectSourceSqlInput,
+) -> Result<NewObjectSourceStatements, String> {
+    if !is_new_object_source_supported(&input) {
+        return Err(
+            "Creating a new object from a draft is supported only for MySQL procedures, functions and triggers."
+                .to_string(),
+        );
+    }
+    let source = input.source.trim();
+    // Same reading of the script as the replacement path: directives are dropped only when
+    // they wrap exactly one object definition.
+    let Some(body) = mysql_script_without_delimiter_directives(source) else {
+        return Ok(NewObjectSourceStatements::replayed(source));
+    };
+    let is_definition = if input.object_type == ObjectSourceKind::Trigger {
+        mysql_source_starts_with_create_trigger(&body)
+    } else {
+        mysql_source_starts_with_create_routine(&body)
+    };
+    if !is_definition {
+        return Ok(NewObjectSourceStatements::replayed(&body));
+    }
+    Ok(NewObjectSourceStatements {
+        target: mysql_declaration_target(&body, &input.object_type),
+        statements: vec![ensure_semicolon(&body)],
+    })
+}
+
+impl NewObjectSourceStatements {
+    /// A script that is not one object definition is replayed exactly as written.
+    fn replayed(source: &str) -> Self {
+        Self { statements: vec![ensure_semicolon(source)], target: None }
+    }
+}
+
+/// Only the objects a sidebar template can draft: MySQL routines and triggers.
+fn is_new_object_source_supported(input: &EditableObjectSourceSqlInput) -> bool {
+    is_mysql_like(input.database_type)
+        && matches!(
+            input.object_type,
+            ObjectSourceKind::Procedure | ObjectSourceKind::Function | ObjectSourceKind::Trigger
+        )
+}
+
+/// Schema and name a MySQL routine or trigger header declares, unquoted. `None` when the
+/// header is unreadable or declares a different routine kind.
+fn mysql_declaration_target(body: &str, object_type: &ObjectSourceKind) -> Option<NewObjectSourceTarget> {
+    let reference = if *object_type == ObjectSourceKind::Trigger {
+        mysql_trigger_declaration_reference(body)?
+    } else {
+        let (kind, reference) = mysql_routine_declaration_reference(body)?;
+        if kind != *object_type {
+            return None;
+        }
+        reference
+    };
+    let parts = split_mysql_qualified_routine_name(reference);
+    let (schema, name) = match parts.as_slice() {
+        [name] => (None, name),
+        [schema, name] => (Some(schema), name),
+        _ => return None,
+    };
+    Some(NewObjectSourceTarget { schema: schema.cloned(), name: name.clone() })
+}
+
 fn build_executable_object_source_statements_with_mysql_validation_name(
     input: EditableObjectSourceSqlInput,
     mysql_validation_name: Option<&str>,
@@ -572,7 +679,12 @@ fn build_executable_object_source_statements_with_mysql_validation_name(
         return Ok(vec![executable_duckdb_view_ddl(input.schema.as_deref(), &input.name, source)]);
     }
 
-    if is_postgres_like(input.database_type) && input.object_type == ObjectSourceKind::View {
+    if (is_postgres_like(input.database_type) || input.database_type == DatabaseType::SapHana)
+        && input.object_type == ObjectSourceKind::View
+    {
+        if source.is_empty() {
+            return Ok(vec![String::new()]);
+        }
         if let Some(sql) = executable_postgres_view_ddl(source) {
             return Ok(vec![sql]);
         }
@@ -582,7 +694,7 @@ fn build_executable_object_source_statements_with_mysql_validation_name(
         }
         return Ok(vec![format!(
             "CREATE OR REPLACE VIEW {} AS\n{}",
-            postgres_qualified_name(input.schema.as_deref(), &input.name),
+            postgres_qualified_name(input.schema.as_deref(), &input.name, input.identifier_quote.as_deref()),
             ensure_semicolon(source)
         )]);
     }
@@ -607,10 +719,22 @@ fn build_executable_object_source_statements_with_mysql_validation_name(
         return Ok(vec![executable_oracle_routine_ddl(source)]);
     }
 
+    if (is_oracle_like(input.database_type) || input.database_type == DatabaseType::OceanbaseOracle)
+        && input.object_type == ObjectSourceKind::Trigger
+    {
+        // Dictionary sources carry the bare `TRIGGER ...` definition without a CREATE
+        // header, which is not executable on its own (ORA-00900); rebuild the header.
+        return Ok(vec![executable_oracle_trigger_ddl(source)]);
+    }
+
     if matches!(input.database_type, DatabaseType::Informix | DatabaseType::Gbase8s)
         && input.object_type == ObjectSourceKind::View
     {
         return Ok(executable_informix_view_statements(input.schema.as_deref(), &input.name, source));
+    }
+
+    if is_mysql_like(input.database_type) && input.object_type == ObjectSourceKind::Trigger {
+        return Ok(executable_mysql_trigger_statements(&input, source));
     }
 
     if is_mysql_like(input.database_type)
@@ -684,6 +808,13 @@ pub fn fingerprint_oracle_routine_object_source(input: EditableObjectSourceSqlIn
                 Token::Whitespace(Whitespace::Space | Whitespace::Tab | Whitespace::Newline) | Token::EOF
             )
         })
+        // DBMS_METADATA.GET_DDL spells out the default `EDITIONABLE` clause, ALL_SOURCE never
+        // stores it. Comparing token text would then call an unchanged package a mismatch
+        // purely because it was read through a different catalog, which is what made a
+        // save report a definition mismatch right after committing its own DDL. Only the
+        // default is ignored: NONEDITIONABLE is a real property of the object and must keep
+        // distinguishing definitions.
+        .filter(|token| !token_unquoted_word_is(&token.token, "EDITIONABLE"))
         .collect::<Vec<_>>();
     let last_statement_token = tokens.iter().rposition(|token| {
         !matches!(
@@ -694,12 +825,15 @@ pub fn fingerprint_oracle_routine_object_source(input: EditableObjectSourceSqlIn
     if last_statement_token.is_some_and(|index| tokens[index].token == Token::SemiColon) {
         tokens.remove(last_statement_token.unwrap());
     }
+    let locator = RoutineSourceLocator::new(&input.source);
     let token_fingerprints = tokens
         .iter()
         .map(|token| {
-            let start = routine_location_to_byte_offset(&input.source, token.span.start)
+            let start = locator
+                .offset(token.span.start)
                 .ok_or_else(|| "Cannot map Oracle routine token positions to the source text.".to_string())?;
-            let end = routine_location_to_byte_offset(&input.source, token.span.end)
+            let end = locator
+                .offset(token.span.end)
                 .ok_or_else(|| "Cannot map Oracle routine token positions to the source text.".to_string())?;
             if start >= end || end > input.source.len() {
                 return Err("Oracle routine token positions overlap or exceed the source text.".to_string());
@@ -730,13 +864,13 @@ fn validate_oracle_object_source(
             token_word_is(token, keyword)
         }
     };
-    let identifier_is = |token: &Token, expected: &str| {
-        if is_type {
-            matches!(token, Token::Word(word) if if word.quote_style.is_some() { word.value == expected } else { word.value.to_ascii_uppercase() == expected })
-        } else {
-            oracle_identifier_matches(token, expected)
-        }
-    };
+    // The declaration position fixes the role of these tokens: whatever follows
+    // `PACKAGE BODY` (or the owner's period) is the object name. Oracle accepts most
+    // words sqlparser lists as keywords as unquoted names (TRY, DATA, STATUS, ...), so
+    // rejecting keyword-shaped words here refused to read back or save such objects.
+    // An unquoted name still has to equal the expected one case-insensitively, and a
+    // quoted one exactly, so no other object can pass.
+    let identifier_is = |token: &Token, expected: &str| matches!(token, Token::Word(word) if if word.quote_style.is_some() { word.value == expected } else { word.value.to_ascii_uppercase() == expected });
     let initial_tokens =
         Tokenizer::new(&OracleDialect {}, source).tokenize_with_location().map_err(|error| error.to_string())?;
     let first_significant = initial_tokens.iter().find(|token| !matches!(token.token, Token::Whitespace(_)));
@@ -1049,10 +1183,6 @@ pub fn build_oracle_type_management_trigger_source(
     build_oracle_type_management_source(input)
 }
 
-fn oracle_identifier_matches(token: &Token, expected: &str) -> bool {
-    matches!(token, Token::Word(word) if identifier_matches(word, expected))
-}
-
 fn unquoted_keyword_is(token: &Token, expected: &str) -> bool {
     matches!(token, Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
 }
@@ -1068,7 +1198,7 @@ fn unquoted_keyword_is(token: &Token, expected: &str) -> bool {
 /// statements.
 pub fn build_editable_object_source(input: EditableObjectSourceSqlInput) -> String {
     let source = input.source.clone();
-    if is_postgres_like(input.database_type)
+    if (is_postgres_like(input.database_type) || input.database_type == DatabaseType::SapHana)
         && input.object_type == ObjectSourceKind::View
         && source_starts_with_create_or_alter(&source)
     {
@@ -1085,6 +1215,16 @@ pub fn build_editable_object_source(input: EditableObjectSourceSqlInput) -> Stri
     {
         return ensure_semicolon(source.trim());
     }
+    if is_mysql_like(input.database_type) && input.object_type == ObjectSourceKind::Trigger {
+        // The editable text stays the CREATE statement; the executable form adds
+        // the DROP via build_executable_object_source_statements.
+        return ensure_semicolon(source.trim());
+    }
+    if (is_oracle_like(input.database_type) || input.database_type == DatabaseType::OceanbaseOracle)
+        && input.object_type == ObjectSourceKind::Trigger
+    {
+        return ensure_semicolon(source.trim());
+    }
     if input.database_type == DatabaseType::Mysql && input.object_type == ObjectSourceKind::View {
         // Existing view DDL opens as ALTER, while save must preserve CREATE for new views and TiDB.
         return executable_mysql_view_ddl(&source);
@@ -1097,6 +1237,9 @@ pub fn build_editable_object_source(input: EditableObjectSourceSqlInput) -> Stri
 
 pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     let source = input.source.trim();
+    if source.is_empty() {
+        return String::new();
+    }
     if input.database_type.is_some_and(is_mysql_like) {
         return display_mysql_view_ddl(source, &quote_mysql_identifier(&input.name));
     }
@@ -1108,7 +1251,7 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     } else {
         ensure_semicolon(source)
     };
-    if Regex::new(r"(?i)^(?:CREATE|ALTER)\s+").unwrap().is_match(source) {
+    if source_starts_with_create_or_alter(source) {
         return terminated_source;
     }
 
@@ -1121,7 +1264,7 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     let qualified_name = if use_backtick {
         mysql_qualified_name(input.schema.as_deref(), &input.name)
     } else {
-        postgres_qualified_name(input.schema.as_deref(), &input.name)
+        postgres_qualified_name(input.schema.as_deref(), &input.name, None)
     };
 
     if input.database_type.is_none()
@@ -1135,6 +1278,51 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     }
 
     format!("CREATE VIEW {qualified_name} AS\n{terminated_source}")
+}
+
+pub fn build_oracle_object_export_sql(input: EditableObjectSourceSqlInput) -> Result<String, String> {
+    let source = input.source.trim();
+    if source.is_empty() {
+        return Err("Object source not found".into());
+    }
+    if !matches!(input.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        return Err("Object export requires Oracle or OceanBase Oracle".into());
+    }
+    match input.object_type {
+        ObjectSourceKind::Procedure
+        | ObjectSourceKind::Function
+        | ObjectSourceKind::Package
+        | ObjectSourceKind::PackageBody => {
+            let owner = input.schema.filter(|owner| !owner.is_empty()).ok_or("Object export requires a schema")?;
+            let render = |kind, source: &str| {
+                let definition = prepare_oracle_routine_definition(OracleRoutineDefinitionInput {
+                    database_type: input.database_type,
+                    object_type: kind,
+                    source_owner: owner.clone(),
+                    target_owner: owner.clone(),
+                    name: input.name.clone(),
+                    source: source.to_string(),
+                    replace: true,
+                })?;
+                // The routine builder has already validated a single complete unit.
+                Ok::<_, String>(format!("{definition}\n/"))
+            };
+            let result = render(input.object_type.clone(), source);
+            if result.is_err() && input.object_type == ObjectSourceKind::Package {
+                let (spec, body) = split_package_spec_and_body(source);
+                if let Some(body) = body {
+                    return Ok(format!(
+                        "{}\n\n{}",
+                        render(ObjectSourceKind::Package, spec)?,
+                        render(ObjectSourceKind::PackageBody, body)?
+                    ));
+                }
+            }
+            result
+        }
+        ObjectSourceKind::Sequence | ObjectSourceKind::Synonym => Ok(ensure_oracle_ddl_terminated(source)),
+        _ => Err("Unsupported object kind for Oracle source export".into()),
+    }
 }
 
 pub fn build_export_object_source_sql(
@@ -1151,6 +1339,17 @@ pub fn build_export_object_source_sql(
     if source.is_empty() {
         return String::new();
     }
+    if is_oracle_plsql_script_target(database_type)
+        && matches!(
+            object_type,
+            ObjectSourceKind::Procedure
+                | ObjectSourceKind::Function
+                | ObjectSourceKind::Package
+                | ObjectSourceKind::PackageBody
+        )
+    {
+        return oracle_plsql_script_unit(source);
+    }
     // MySQL routine bodies, trigger bodies and event bodies may contain `;`, so the
     // exported statements need a client-side delimiter the same way `mysqldump` emits one.
     if is_mysql_like(database_type)
@@ -1163,6 +1362,19 @@ pub fn build_export_object_source_sql(
         )
     {
         return mysql_delimited_routine_source(source);
+    }
+    // T-SQL only accepts these as the first statement of a batch and a module runs to the
+    // end of its batch, so a `;` cannot separate them from the rest of an exported script.
+    if database_type == DatabaseType::SqlServer
+        && matches!(
+            object_type,
+            ObjectSourceKind::View
+                | ObjectSourceKind::Procedure
+                | ObjectSourceKind::Function
+                | ObjectSourceKind::Trigger
+        )
+    {
+        return format!("GO\n{source}\nGO");
     }
     ensure_semicolon(source)
 }
@@ -1200,7 +1412,7 @@ fn build_routine_rename_cleanup(input: &EditableObjectSourceSqlInput, source: &s
     Some(format!(
         "DROP {} IF EXISTS {}{};",
         object_type_keyword(&input.object_type),
-        postgres_qualified_name(input.schema.as_deref(), &input.name),
+        postgres_qualified_name(input.schema.as_deref(), &input.name, input.identifier_quote.as_deref()),
         declaration.signature
     ))
 }
@@ -1286,7 +1498,7 @@ fn oceanbase_sequence_edit_sql(input: &EditableObjectSourceSqlInput) -> Result<S
     }
     Ok(format!(
         "ALTER SEQUENCE {}\n  {};",
-        postgres_qualified_name(input.schema.as_deref(), &input.name),
+        postgres_qualified_name(input.schema.as_deref(), &input.name, None),
         options.join("\n  ")
     ))
 }
@@ -1400,6 +1612,23 @@ fn mysql_routine_script_delimiter(source: &str) -> &'static str {
         .unwrap_or("__DBX_DELIMITER__")
 }
 
+/// Strips MySQL client-side `DELIMITER` directives from a script that holds exactly one
+/// object definition, returning the bare DDL.
+///
+/// The sidebar's create-template starts with `DELIMITER $$` (issue #16030), but the
+/// execution chain hands the source to the server, which does not understand the
+/// directive and fails with a syntax error. Only the single-statement shape is
+/// accepted: a script with several statements has no single object to save.
+fn mysql_script_without_delimiter_directives(source: &str) -> Option<String> {
+    if !Regex::new(r"(?im)^\s*DELIMITER\b").unwrap().is_match(source) {
+        return Some(source.to_string());
+    }
+    let statements = split_sql_statements_for_database(source, DatabaseType::Mysql);
+    let bodies = statements.into_iter().filter(|statement| !statement.trim().is_empty()).collect::<Vec<_>>();
+    let [body] = bodies.as_slice() else { return None };
+    Some(body.clone())
+}
+
 fn source_starts_with_create_or_alter(source: &str) -> bool {
     let executable = &source[leading_sql_statement_start(source)..];
     Regex::new(r"(?i)^(?:CREATE|ALTER)\s+").unwrap().is_match(executable)
@@ -1466,12 +1695,83 @@ fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(&format!("{}{}", &trimmed[..statement_start], replaced));
     }
 
-    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name), ensure_semicolon(trimmed))
+    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name, None), ensure_semicolon(trimmed))
+}
+
+fn is_oracle_plsql_script_target(database_type: DatabaseType) -> bool {
+    matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
+}
+
+static STORED_PLSQL_UNIT_START: std::sync::LazyLock<Regex> =
+    std::sync::LazyLock::new(|| Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE)\b").unwrap());
+static CREATE_PLSQL_UNIT_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(
+        r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PACKAGE|PROCEDURE|FUNCTION|TYPE|TRIGGER)\b",
+    )
+    .unwrap()
+});
+static CREATE_PACKAGE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?PACKAGE\s+BODY\b").unwrap()
+});
+
+/// Split package DDL into the spec and the body it may carry.
+///
+/// Oracle's `DBMS_METADATA.GET_DDL('PACKAGE', ...)` returns the spec followed by
+/// `CREATE OR REPLACE ... PACKAGE BODY`; other sources return the spec alone. An
+/// export writes the body later than the spec, after the routines it may call.
+pub fn split_package_spec_and_body(source: &str) -> (&str, Option<&str>) {
+    let statement_start = leading_sql_statement_start(source);
+    match CREATE_PACKAGE_BODY_LINE.find_iter(source).map(|found| found.start()).find(|&start| start > statement_start) {
+        Some(body_start) => {
+            let spec = strip_standalone_trailing_slash(&source[..body_start]);
+            (spec, Some(source[body_start..].trim()))
+        }
+        None => (source, None),
+    }
+}
+
+/// Stored PL/SQL source starts at `PROCEDURE`/`FUNCTION`/`PACKAGE [BODY]` without
+/// `CREATE OR REPLACE`, and its body contains `;`, so a replayable script needs the
+/// prefix plus a `/` line that ends the unit. A source carrying several units gets a
+/// `/` between them as well.
+fn oracle_plsql_script_unit(source: &str) -> String {
+    let source = strip_standalone_trailing_slash(source);
+    let statement_start = leading_sql_statement_start(source);
+    let (leading, executable) = source.split_at(statement_start);
+    let unit = if STORED_PLSQL_UNIT_START.is_match(executable) {
+        format!("{leading}CREATE OR REPLACE {executable}")
+    } else {
+        source.to_string()
+    };
+    let mut script = String::with_capacity(unit.len() + 8);
+    let mut previous = 0;
+    for next in
+        CREATE_PLSQL_UNIT_LINE.find_iter(&unit).map(|found| found.start()).filter(|&start| start > statement_start)
+    {
+        let previous_unit = unit[previous..next].trim_end();
+        script.push_str(previous_unit);
+        script.push_str(if previous_unit.lines().last().map(str::trim) == Some("/") { "\n" } else { "\n/\n" });
+        previous = next;
+    }
+    script.push_str(unit[previous..].trim_end());
+    script.push_str("\n/");
+    script
 }
 
 fn executable_oracle_routine_ddl(source: &str) -> String {
     let trimmed = source.trim();
     if Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE(?:\s+BODY)?|TYPE(?:\s+BODY)?)\b").unwrap().is_match(trimmed) {
+        return ensure_semicolon(&format!("CREATE OR REPLACE {trimmed}"));
+    }
+    ensure_semicolon(trimmed)
+}
+
+/// Oracle-family trigger sources come back as the bare `TRIGGER ...` definition
+/// (no CREATE header), which fails with ORA-00900 when replayed; rebuild the
+/// header. A user-provided full `CREATE [DEFINER = ...] TRIGGER` passes through.
+fn executable_oracle_trigger_ddl(source: &str) -> String {
+    let trimmed = strip_standalone_trailing_slash(source);
+    if Regex::new(r"(?i)^TRIGGER\b").unwrap().is_match(trimmed) {
         return ensure_semicolon(&format!("CREATE OR REPLACE {trimmed}"));
     }
     ensure_semicolon(trimmed)
@@ -1569,14 +1869,25 @@ fn informix_view_definition(schema: Option<&str>, name: &str, source: &str) -> (
     }
 }
 
-fn postgres_qualified_name(schema: Option<&str>, name: &str) -> String {
+fn postgres_qualified_name(schema: Option<&str>, name: &str, identifier_quote: Option<&str>) -> String {
     schema
         .into_iter()
         .chain(std::iter::once(name))
         .filter(|part| !part.is_empty())
-        .map(quote_postgres_identifier)
+        .map(|part| quote_identifier_part(part, identifier_quote))
         .collect::<Vec<_>>()
         .join(".")
+}
+
+/// Quotes a single qualified-name part, honoring a driver-reported backtick
+/// identifier quote (GaussDB MySQL-compatible mode) and otherwise falling back
+/// to the PostgreSQL double quote.
+fn quote_identifier_part(value: &str, identifier_quote: Option<&str>) -> String {
+    if identifier_quote == Some("`") {
+        quote_mysql_identifier(value)
+    } else {
+        quote_postgres_identifier(value)
+    }
 }
 
 fn informix_identifier(name: &str) -> String {
@@ -1601,10 +1912,17 @@ fn executable_mysql_routine_statements(
     custom_validation_name: Option<&str>,
     drop_validation_before_create: bool,
 ) -> Vec<String> {
-    if !mysql_source_starts_with_create_routine(source) {
-        return vec![ensure_semicolon(source)];
+    // A create-template carries `DELIMITER $$`; the server cannot execute the
+    // directive, so strip it before deciding what to send. When the script holds
+    // anything other than one routine definition it is sent as-is:
+    // `mysql_script_without_delimiter_directives` already removed only the
+    // client-side directives in that case.
+    let stripped = mysql_script_without_delimiter_directives(source);
+    let Some(body) = stripped else { return vec![ensure_semicolon(source)] };
+    if !mysql_source_starts_with_create_routine(&body) {
+        return vec![ensure_semicolon(&body)];
     }
-
+    let source = body.as_str();
     let declaration = mysql_routine_declaration(source).filter(|declaration| declaration.kind == input.object_type);
     let create_name = declaration.as_ref().map(|declaration| declaration.name.as_str()).unwrap_or(&input.name);
     let is_rename =
@@ -1649,6 +1967,55 @@ fn executable_mysql_routine_statements(
 
 fn mysql_drop_routine_if_exists(object_type: ObjectSourceKind, schema: Option<&str>, name: &str) -> String {
     format!("DROP {} IF EXISTS {};", object_type_keyword(&object_type), mysql_qualified_name(schema, name))
+}
+
+fn mysql_drop_trigger_if_exists(schema: Option<&str>, name: &str) -> String {
+    format!("DROP TRIGGER IF EXISTS {};", mysql_qualified_name(schema, name))
+}
+
+fn mysql_source_starts_with_create_trigger(source: &str) -> bool {
+    Regex::new(r"(?is)^\s*CREATE\s+(?:DEFINER\s*=.+?\s+)?TRIGGER\b").unwrap().is_match(source)
+}
+
+/// The trigger name being (re)created, taken from the declaration so a rename in
+/// the source drops the right object; unquoted and unqualified.
+fn mysql_trigger_declaration_name(source: &str) -> Option<String> {
+    let reference = mysql_trigger_declaration_reference(source)?;
+    let name = reference.rsplit('.').next()?.trim().trim_matches('`');
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Name reference of a `CREATE TRIGGER` header, as written (possibly qualified and quoted).
+fn mysql_trigger_declaration_reference(source: &str) -> Option<&str> {
+    let captures = Regex::new(r"(?is)^\s*CREATE\s+(?:DEFINER\s*=.+?\s+)?TRIGGER\s+((?:`[^`]+`|[A-Za-z0-9_$]+)(?:\s*\.\s*(?:`[^`]+`|[A-Za-z0-9_$]+))?)")
+        .unwrap()
+        .captures(source)?;
+    Some(captures.get(1)?.as_str())
+}
+
+/// MySQL has no `CREATE OR REPLACE TRIGGER`: replaying the dictionary source fails
+/// with ER_TRG_ALREADY_EXISTS (1359), so a save drops the trigger before creating it.
+fn executable_mysql_trigger_statements(input: &EditableObjectSourceSqlInput, source: &str) -> Vec<String> {
+    // Same as the routine path: drop the client-side `DELIMITER` directive first.
+    let stripped = mysql_script_without_delimiter_directives(source);
+    let Some(body) = stripped else { return vec![ensure_semicolon(source)] };
+    if !mysql_source_starts_with_create_trigger(&body) {
+        return vec![ensure_semicolon(&body)];
+    }
+    let source = body.as_str();
+    let declared = mysql_trigger_declaration_name(source);
+    let create_name = declared.as_deref().unwrap_or(input.name.as_str());
+    let mut statements = Vec::with_capacity(3);
+    if !create_name.eq_ignore_ascii_case(input.name.trim()) {
+        statements.push(mysql_drop_trigger_if_exists(input.schema.as_deref(), input.name.trim()));
+    }
+    statements.push(mysql_drop_trigger_if_exists(input.schema.as_deref(), create_name));
+    statements.push(ensure_semicolon(source));
+    statements
 }
 
 fn mysql_source_starts_with_create_routine(source: &str) -> bool {
@@ -1886,21 +2253,23 @@ fn sqlserver_qualified_name(schema: Option<&str>, name: &str) -> String {
         .join(".")
 }
 
-fn unquote_postgres_identifier(value: &str) -> String {
+fn split_qualified_routine_name(value: &str) -> Vec<String> {
+    Regex::new(r#""(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*"#)
+        .unwrap()
+        .find_iter(value)
+        .map(|part| unquote_quoted_identifier(part.as_str()))
+        .collect()
+}
+
+fn unquote_quoted_identifier(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
         trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+    } else if trimmed.starts_with('`') && trimmed.ends_with('`') && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].replace("``", "`")
     } else {
         trimmed.to_string()
     }
-}
-
-fn split_qualified_routine_name(value: &str) -> Vec<String> {
-    Regex::new(r#""(?:""|[^"])+"|[A-Za-z_][\w$]*"#)
-        .unwrap()
-        .find_iter(value)
-        .map(|part| unquote_postgres_identifier(part.as_str()))
-        .collect()
 }
 
 fn unquote_mysql_identifier(value: &str) -> String {
@@ -1922,7 +2291,7 @@ fn split_mysql_qualified_routine_name(value: &str) -> Vec<String> {
 
 fn routine_declaration(source: &str) -> Option<RoutineDeclaration> {
     let re = Regex::new(
-        r#"(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(FUNCTION|PROCEDURE)\s+((?:"(?:""|[^"])+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|[A-Za-z_][\w$]*))?)\s*(\(.*?\))?"#,
+        r#"(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(FUNCTION|PROCEDURE)\s+((?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)\s*(\(.*?\))?"#,
     )
     .unwrap();
     let captures = re.captures(source)?;
@@ -1933,9 +2302,14 @@ fn routine_declaration(source: &str) -> Option<RoutineDeclaration> {
     Some(RoutineDeclaration { kind, name, signature })
 }
 
-fn replace_sql_routine_declaration_name(source: &str, schema: Option<&str>, new_name: &str) -> Option<String> {
+fn replace_sql_routine_declaration_name(
+    source: &str,
+    schema: Option<&str>,
+    new_name: &str,
+    identifier_quote: Option<&str>,
+) -> Option<String> {
     let re = Regex::new(
-        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|[A-Za-z_][\w$]*))?)"#,
+        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)"#,
     )
     .unwrap();
     let captures = re.captures(source)?;
@@ -1946,9 +2320,13 @@ fn replace_sql_routine_declaration_name(source: &str, schema: Option<&str>, new_
     let schema_name =
         schema.or_else(|| existing_parts.first().filter(|_| existing_parts.len() > 1).map(String::as_str));
     let replacement = if let Some(schema_name) = schema_name {
-        format!("{}.{}", quote_postgres_identifier(schema_name), quote_postgres_identifier(new_name))
+        format!(
+            "{}.{}",
+            quote_identifier_part(schema_name, identifier_quote),
+            quote_identifier_part(new_name, identifier_quote)
+        )
     } else {
-        quote_postgres_identifier(new_name)
+        quote_identifier_part(new_name, identifier_quote)
     };
     Some(format!("{}{}{}{}", &source[..full.start()], prefix, replacement, &source[full.end()..]))
 }
@@ -2080,21 +2458,46 @@ fn rewrite_oracle_routine_self_references(
     Ok(result)
 }
 
-fn routine_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
-    let mut line = 1;
-    let mut column = 1;
-    for (offset, character) in source.char_indices() {
-        if line == location.line && column == location.column {
-            return Some(offset);
-        }
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
+/// Maps tokenizer locations (1-based line, 1-based character column; only `\n` starts a
+/// line) to byte offsets in one source text.
+///
+/// Built once per text so that mapping every token of a source stays linear. Scanning from
+/// the start for each token made fingerprinting a 40K-character package body quadratic:
+/// comparing a saved package with its readback took about ten seconds of pure CPU.
+struct RoutineSourceLocator<'a> {
+    source: &'a str,
+    line_starts: Vec<usize>,
+}
+
+impl<'a> RoutineSourceLocator<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut line_starts = vec![0];
+        // `\n` is never part of a multi-byte UTF-8 sequence, so a byte scan is exact.
+        line_starts.extend(source.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(offset, _)| offset + 1));
+        Self { source, line_starts }
     }
-    (line == location.line && column == location.column).then_some(source.len())
+
+    fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
+        let line = usize::try_from(location.line).ok()?.checked_sub(1)?;
+        let column = usize::try_from(location.column).ok()?;
+        let start = *self.line_starts.get(line)?;
+        let mut current = 1;
+        for (offset, character) in self.source[start..].char_indices() {
+            if current == column {
+                return Some(start + offset);
+            }
+            // The newline itself is the last addressable column of its line.
+            if character == '\n' {
+                return None;
+            }
+            current += 1;
+        }
+        (current == column).then_some(self.source.len())
+    }
+}
+
+fn routine_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
+    RoutineSourceLocator::new(source).offset(location)
 }
 
 fn token_word_is(token: &Token, expected: &str) -> bool {
@@ -2132,15 +2535,21 @@ fn identifier_matches(identifier: &sqlparser::tokenizer::Word, expected: &str) -
     }
 }
 
-fn mysql_routine_declaration(source: &str) -> Option<RoutineDeclaration> {
+/// Kind and name reference of a `CREATE {PROCEDURE|FUNCTION}` header, the reference as
+/// written (possibly qualified and quoted).
+fn mysql_routine_declaration_reference(source: &str) -> Option<(ObjectSourceKind, &str)> {
     let re = Regex::new(
         r"(?is)^\s*CREATE\s+(?:DEFINER\s*=\s*(?:(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)\s*@\s*(?:`(?:``|[^`])+`|'(?:''|[^'])+'|[^\s]+)|CURRENT_USER(?:\(\))?)\s+)?(FUNCTION|PROCEDURE)\s+(?:IF\s+NOT\s+EXISTS\s+)?((?:`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)",
     )
     .unwrap();
     let captures = re.captures(source)?;
     let kind = parse_object_source_kind(captures.get(1)?.as_str())?;
-    let name_parts = split_mysql_qualified_routine_name(captures.get(2)?.as_str());
-    let name = name_parts.last()?.clone();
+    Some((kind, captures.get(2)?.as_str()))
+}
+
+fn mysql_routine_declaration(source: &str) -> Option<RoutineDeclaration> {
+    let (kind, reference) = mysql_routine_declaration_reference(source)?;
+    let name = split_mysql_qualified_routine_name(reference).pop()?;
     Some(RoutineDeclaration { kind, name, signature: String::new() })
 }
 
@@ -2191,7 +2600,7 @@ fn executable_duckdb_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(&existing_view_statement.replace(source, "CREATE OR REPLACE VIEW "));
     }
 
-    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name), ensure_semicolon(source))
+    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name, None), ensure_semicolon(source))
 }
 
 fn parse_object_source_kind(value: &str) -> Option<ObjectSourceKind> {
@@ -2228,6 +2637,165 @@ fn parse_object_source_kind(value: &str) -> Option<ObjectSourceKind> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn oracle_objects_named_like_sqlparser_keywords_validate_and_save() {
+        // TRY, DATA and STATUS are keywords to sqlparser but ordinary unquoted Oracle names;
+        // packages called like that could not be read back or saved at all.
+        let validate = |kind: ObjectSourceKind, name: &str, source: &str| {
+            validate_oracle_executable_object_source(OracleObjectSourceValidationInput {
+                database_type: DatabaseType::Oracle,
+                object_type: kind,
+                schema: Some("SCOTT".into()),
+                name: name.into(),
+                source: source.into(),
+            })
+        };
+        for name in ["try", "data", "status"] {
+            let upper = name.to_uppercase();
+            let spec = format!(
+                "PACKAGE {name} IS
+  PROCEDURE RUN(IRET OUT VARCHAR2);
+end {name};
+"
+            );
+            let body = format!(
+                "PACKAGE BODY {name} IS
+  PROCEDURE RUN(IRET OUT VARCHAR2) IS
+  BEGIN
+    IRET := '1';
+  END;
+end {name};
+"
+            );
+            assert_eq!(validate(ObjectSourceKind::Package, &upper, &spec), Ok(()), "{name} spec");
+            assert_eq!(validate(ObjectSourceKind::PackageBody, &upper, &body), Ok(()), "{name} body");
+            let prepared = prepare_oracle_routine_definition(OracleRoutineDefinitionInput {
+                database_type: DatabaseType::Oracle,
+                object_type: ObjectSourceKind::PackageBody,
+                source_owner: "SCOTT".into(),
+                target_owner: "SCOTT".into(),
+                name: upper.clone(),
+                source: format!("CREATE OR REPLACE {body}"),
+                replace: true,
+            })
+            .unwrap();
+            assert!(prepared.contains(&format!("PACKAGE BODY \"SCOTT\".\"{upper}\" IS")), "{prepared}");
+        }
+
+        // The name still has to be the selected object: another name, a quoted name that
+        // differs in case, or another owner are all refused.
+        let body = "PACKAGE BODY try IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end try;
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRX", body).is_err());
+        let quoted = "PACKAGE BODY \"try\" IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end \"try\";
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRY", quoted).is_err());
+        assert_eq!(validate(ObjectSourceKind::PackageBody, "try", quoted), Ok(()));
+        let owned = "PACKAGE BODY data.try IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end try;
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRY", owned).is_err(), "owner DATA is not SCOTT");
+    }
+
+    /// The original per-call scan, kept as the reference the locator must match exactly.
+    fn reference_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
+        let mut line = 1;
+        let mut column = 1;
+        for (offset, character) in source.char_indices() {
+            if line == location.line && column == location.column {
+                return Some(offset);
+            }
+            if character == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        (line == location.line && column == location.column).then_some(source.len())
+    }
+
+    #[test]
+    fn routine_source_locator_matches_the_reference_scan_at_every_position() {
+        // Deterministic LCG so the generated texts are reproducible without a dependency.
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let alphabet = ["a", "Z", " ", "\t", "\n", "\r", "\r\n", "é", "中", "😀", ";", "'"];
+        let mut texts = vec![String::new(), "\n".into(), "\r\n".into(), "abc".into(), "abc\n".into(), "\n\n".into()];
+        for _ in 0..300 {
+            let length = next() % 40;
+            texts.push((0..length).map(|_| alphabet[next() % alphabet.len()]).collect());
+        }
+        for text in &texts {
+            let locator = RoutineSourceLocator::new(text);
+            let lines = text.matches('\n').count() as u64 + 1;
+            let widest = text.split('\n').map(|line| line.chars().count()).max().unwrap_or(0) as u64;
+            for line in 0..=lines + 2 {
+                for column in 0..=widest + 3 {
+                    let location = sqlparser::tokenizer::Location { line, column };
+                    assert_eq!(
+                        locator.offset(location),
+                        reference_location_to_byte_offset(text, location),
+                        "text {text:?} at line {line} column {column}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn large_package_body() -> String {
+        let mut source = String::from("CREATE OR REPLACE PACKAGE BODY \"APP\".\"BIG_PKG\" AS\r\n");
+        for index in 0..400 {
+            source.push_str(&format!(
+                "  -- 过程 {index}: 注释含中文\r\n  PROCEDURE P_{index}(I_ID IN NUMBER, O_MSG OUT VARCHAR2) IS\r\n    V_NAME VARCHAR2(100) := 'n''{index}';\r\n  BEGIN\r\n    SELECT NAME INTO V_NAME FROM T_ITEM WHERE ID = I_ID AND FLAG = {index};\r\n    O_MSG := V_NAME || ' ok';\r\n  END P_{index};\r\n"
+            ));
+        }
+        source.push_str("END BIG_PKG;\r\n");
+        source
+    }
+
+    #[test]
+    fn routine_source_locator_maps_every_token_of_a_large_package_like_the_reference() {
+        let source = large_package_body();
+        assert!(source.len() > 40_000, "fixture should be at least as large as a real package body");
+        let tokens = Tokenizer::new(&OracleDialect {}, &source).tokenize_with_location().unwrap();
+        let locator = RoutineSourceLocator::new(&source);
+        // Every 7th token keeps the quadratic reference affordable in a debug test run.
+        for token in tokens.iter().step_by(7) {
+            for location in [token.span.start, token.span.end] {
+                assert_eq!(locator.offset(location), reference_location_to_byte_offset(&source, location));
+            }
+        }
+    }
+
+    #[test]
+    fn fingerprinting_a_large_package_body_is_not_quadratic() {
+        let source = large_package_body();
+        let started = std::time::Instant::now();
+        let fingerprint = fingerprint_oracle_routine_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::PackageBody,
+            schema: Some("APP".into()),
+            name: "BIG_PKG".into(),
+            source: source.clone(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(fingerprint.contains("P_399"));
+        // Scanning from the start for every token took seconds on a body this size; the
+        // linear mapping stays far below this generous bound even in debug builds.
+        assert!(elapsed < std::time::Duration::from_secs(3), "fingerprint took {elapsed:?}");
+    }
+
     fn oracle_routine_fingerprint(source: &str) -> Result<String, String> {
         fingerprint_oracle_routine_object_source(EditableObjectSourceSqlInput {
             database_type: DatabaseType::OceanbaseOracle,
@@ -2235,6 +2803,7 @@ mod tests {
             schema: Some("APP".into()),
             name: "CALLER_1".into(),
             source: source.into(),
+            identifier_quote: None,
         })
     }
 
@@ -2298,6 +2867,7 @@ mod tests {
             schema: Some("Exact Owner".to_string()),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2548,6 +3118,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "ROOT".into(),
                 source: source.into(),
+                identifier_quote: None,
             })
             .map(|(_, fingerprint)| fingerprint)
         };
@@ -2565,6 +3136,7 @@ mod tests {
             schema: schema.map(str::to_string),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2645,6 +3217,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2655,6 +3228,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         };
 
         assert_eq!(build_editable_object_source(input.clone()), expected);
@@ -2668,6 +3242,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap()
     }
@@ -2699,6 +3274,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "CREATE PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
@@ -2712,6 +3288,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
@@ -2725,6 +3302,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "fn_demo".to_string(),
             source: "CREATE FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;");
@@ -2738,6 +3316,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "fn_demo".to_string(),
             source: "CREATE OR ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;");
@@ -2793,6 +3372,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "CREATE VIEW dbo.new_view AS SELECT * FROM AppInfo".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2807,6 +3387,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "CREATE OR ALTER VIEW dbo.new_view AS SELECT * FROM AppInfo;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2821,6 +3402,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "SELECT\n  *\nFROM AppInfo".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2877,6 +3459,7 @@ mod tests {
             schema: Some("main".to_string()),
             name: "active_orders".to_string(),
             source: "CREATE VIEW active_orders AS SELECT id FROM orders WHERE active".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2891,6 +3474,7 @@ mod tests {
             schema: Some("reporting".to_string()),
             name: "active orders".to_string(),
             source: "SELECT id FROM orders WHERE active".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -2907,6 +3491,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active users".to_string(),
             source: " SELECT id, name FROM users WHERE active ".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(
@@ -2924,6 +3509,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, format!("{source};"));
@@ -2937,6 +3523,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: "CREATE VIEW public.active_users AS SELECT id, name FROM users WHERE active = true".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2955,6 +3542,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2969,6 +3557,7 @@ mod tests {
             schema: Some("dbx_issue3895_repro".to_string()),
             name: "edited_view".to_string(),
             source: "SELECT id, label FROM source_rows WHERE id >= 1".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -2985,6 +3574,7 @@ mod tests {
             schema: Some("dbx_issue3895_repro".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE VIEW dbx_issue3895_repro.edited_view AS SELECT id, label FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -2999,6 +3589,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3013,6 +3604,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE RECURSIVE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3027,6 +3619,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE TEMPORARY RECURSIVE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3045,6 +3638,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3059,6 +3653,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "-- keep this note\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3074,6 +3669,7 @@ mod tests {
             name: "edited_view".to_string(),
             source: "/* CREATE VIEW in this comment is ignored */\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows"
                 .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3092,6 +3688,7 @@ mod tests {
             name: "edited_view".to_string(),
             source: "/* outer /* nested */ comment */\nCREATE FORCE VIEW app.edited_view AS SELECT id FROM source_rows"
                 .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3111,6 +3708,7 @@ mod tests {
             source:
                 "/* level 1 /* level 2 /* level 3 */ level 2 */ level 1 */\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows"
                     .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3129,6 +3727,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3144,6 +3743,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3159,6 +3759,7 @@ mod tests {
                 schema: Some("public".to_string()),
                 name: "active users".to_string(),
                 source: " SELECT id, name FROM users WHERE active ".to_string(),
+                identifier_quote: None,
             })
             .unwrap();
             assert_eq!(
@@ -3176,6 +3777,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "SELECT id, name FROM users WHERE active = 1".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3203,6 +3805,7 @@ mod tests {
                 schema: Some("SYS".to_string()),
                 name: "DBX_VIEW_SAVE_PROBE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             };
 
             assert_eq!(build_editable_object_source(input.clone()), expected);
@@ -3228,6 +3831,7 @@ mod tests {
                 schema: Some("SYS".to_string()),
                 name: "DBX_VIEW_SAVE_PROBE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             })
             .unwrap();
 
@@ -3243,6 +3847,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "CREATE FORCE EDITIONABLE VIEW DBX_TEST.V_ACTIVE_USERS AS SELECT id FROM users".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3257,6 +3862,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "SELECT id, name FROM users WHERE active = 1".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -3348,6 +3954,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: "demo_view".to_string(),
             source: "create view \"gbasedbt\".demo_view as select id from users".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE VIEW demo_view as select id from users;");
@@ -3361,6 +3968,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: "v_orders".to_string(),
             source: "create view \"gbasedbt\".v_orders as select id from orders".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE VIEW v_orders as select id from orders;");
@@ -3439,6 +4047,67 @@ mod tests {
     }
 
     #[test]
+    fn saphana_view_ddl_and_editable_source_handle_catalog_and_modeled_views() {
+        let display_ddl = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::SapHana),
+            schema: Some("APP".to_string()),
+            name: "ACTIVE_ORDERS".to_string(),
+            source: "SELECT \"ID\" FROM \"APP\".\"ORDERS\" WHERE \"ACTIVE\" = TRUE".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(
+            display_ddl,
+            "CREATE VIEW \"APP\".\"ACTIVE_ORDERS\" AS\nSELECT \"ID\" FROM \"APP\".\"ORDERS\" WHERE \"ACTIVE\" = TRUE;"
+        );
+
+        let modeled_ddl = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::SapHana),
+            schema: Some("_SYS_BIC".to_string()),
+            name: "pkg/CALC_ORDERS".to_string(),
+            source: "   ".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(modeled_ddl, "");
+
+        let editable = build_editable_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::SapHana,
+            object_type: ObjectSourceKind::View,
+            schema: Some("APP".to_string()),
+            name: "ACTIVE_ORDERS".to_string(),
+            source: "SELECT \"ID\" FROM \"APP\".\"ORDERS\"".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(
+            editable,
+            "CREATE OR REPLACE VIEW \"APP\".\"ACTIVE_ORDERS\" AS\nSELECT \"ID\" FROM \"APP\".\"ORDERS\";"
+        );
+
+        let executable = build_executable_object_source_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::SapHana,
+            object_type: ObjectSourceKind::View,
+            schema: Some("APP".to_string()),
+            name: "ACTIVE_ORDERS".to_string(),
+            source: "CREATE VIEW \"APP\".\"ACTIVE_ORDERS\" AS SELECT \"ID\" FROM \"APP\".\"ORDERS\"".to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(
+            executable,
+            "CREATE OR REPLACE VIEW \"APP\".\"ACTIVE_ORDERS\" AS SELECT \"ID\" FROM \"APP\".\"ORDERS\";"
+        );
+
+        let empty_editable = build_editable_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::SapHana,
+            object_type: ObjectSourceKind::View,
+            schema: Some("_SYS_BIC".to_string()),
+            name: "pkg/CALC_ORDERS".to_string(),
+            source: String::new(),
+            identifier_quote: None,
+        });
+        assert_eq!(empty_editable, "");
+    }
+
+    #[test]
     fn view_ddl_uses_backtick_quote_when_identifier_quote_reports_mysql_compat() {
         let sql = build_view_ddl_sql(BuildViewDdlInput {
             database_type: Some(DatabaseType::Kingbase),
@@ -3465,6 +4134,64 @@ mod tests {
     }
 
     #[test]
+    fn gaussdb_mysql_mode_object_source_uses_connection_backtick_quotes() {
+        // GaussDB in M/B/MYSQL compatibility mode reports a backtick identifier
+        // quote through the connection. The rebuilt DDL must follow it instead of
+        // the PostgreSQL double quote (where `"` is a string literal).
+        let backtick = Some("`".to_string());
+
+        let view = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::Gaussdb),
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: backtick.clone(),
+        });
+        assert_eq!(view, "CREATE OR REPLACE VIEW `audit-schema`.`active_users` AS\nSELECT id FROM users;");
+
+        let executable = build_executable_object_source_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Gaussdb,
+            object_type: ObjectSourceKind::View,
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: backtick.clone(),
+        })
+        .unwrap();
+        assert_eq!(executable, "CREATE OR REPLACE VIEW `audit-schema`.`active_users` AS\nSELECT id FROM users;");
+
+        let renamed = build_routine_rename_object_source_statements(RoutineRenameObjectSourceInput {
+            database_type: DatabaseType::Gaussdb,
+            object_type: ObjectSourceKind::Function,
+            schema: Some("public".to_string()),
+            name: "refresh_cache".to_string(),
+            new_name: "refresh_cache v2".to_string(),
+            source:
+                "CREATE FUNCTION public.refresh_cache() RETURNS integer AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql"
+                    .to_string(),
+            identifier_quote: backtick.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            renamed,
+            vec![
+                "CREATE FUNCTION `public`.`refresh_cache v2`() RETURNS integer AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;".to_string(),
+                "DROP FUNCTION IF EXISTS `public`.`refresh_cache`();".to_string(),
+            ]
+        );
+
+        // Without a connection quote, GaussDB falls back to double quotes.
+        let plain = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::Gaussdb),
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(plain, "CREATE OR REPLACE VIEW \"audit-schema\".\"active_users\" AS\nSELECT id FROM users;");
+    }
+
+    #[test]
     fn oracle_package_source_saves_as_single_create_or_replace_statement() {
         let sql = build_executable_object_source_sql(EditableObjectSourceSqlInput {
             database_type: DatabaseType::Oracle,
@@ -3472,6 +4199,7 @@ mod tests {
             schema: Some("HR".to_string()),
             name: "PAYROLL".to_string(),
             source: "CREATE OR REPLACE PACKAGE BODY PAYROLL AS\nEND PAYROLL;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3549,6 +4277,7 @@ mod tests {
                 schema: Some("public".to_string()),
                 name: "REFRESH_CACHE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             })
             .unwrap();
 
@@ -3606,6 +4335,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("refresh_cache_v2");
@@ -3633,6 +4363,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("refresh_cache");
@@ -3666,6 +4397,7 @@ mod tests {
                 schema: Some("app".to_string()),
                 name: name.to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             };
 
             let statements = build_executable_object_source_statements(input("refresh_cache")).unwrap();
@@ -3691,6 +4423,7 @@ mod tests {
                 schema: Some("app".to_string()),
                 name: "refresh_cache".to_string(),
                 source: "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END".to_string(),
+                identifier_quote: None,
             },
             "dbx_transfer_check_0123456789abcdef",
         )
@@ -3712,6 +4445,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "active_count".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("active_count");
@@ -3737,6 +4471,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: "ALTER PROCEDURE `refresh_cache` COMMENT 'refreshes cache'".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3751,9 +4486,437 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END;");
+    }
+
+    #[test]
+    fn mysql_trigger_source_save_drops_before_create() {
+        let source = "CREATE DEFINER=`root`@`%` TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "trg_orders".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                "DROP TRIGGER IF EXISTS `shop`.`trg_orders`;".to_string(),
+                "CREATE DEFINER=`root`@`%` TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW();".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_rename_drops_the_old_trigger_too() {
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "trg_orders".to_string(),
+            source: "CREATE TRIGGER `trg_orders_v2` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()"
+                .to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                "DROP TRIGGER IF EXISTS `shop`.`trg_orders`;".to_string(),
+                "DROP TRIGGER IF EXISTS `shop`.`trg_orders_v2`;".to_string(),
+                "CREATE TRIGGER `trg_orders_v2` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW();"
+                    .to_string(),
+            ]
+        );
+    }
+
+    // The sidebar create-template (issue #16030) starts with `DELIMITER $$`. The server
+    // rejects that client directive, so the executable builder must strip it and still
+    // produce the routine replacement sequence instead of replaying the raw script.
+    #[test]
+    fn mysql_routine_template_with_delimiter_strips_the_directive() {
+        let source =
+            "DELIMITER $$\n\nCREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert!(
+            statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DELIMITER")),
+            "no statement may carry the client directive: {statements:?}"
+        );
+        assert_eq!(
+            statements.last().expect("create statement"),
+            "CREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND;"
+        );
+        // The routine replacement sequence still runs: validate under a temporary name,
+        // drop it, drop the target, then create.
+        assert!(statements.len() >= 4, "expected the replacement sequence: {statements:?}");
+    }
+
+    #[test]
+    fn mysql_trigger_template_with_delimiter_strips_the_directive() {
+        let source = "DELIMITER $$\n\nCREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND$$\n\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "new_trigger".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert!(
+            statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DELIMITER")),
+            "no statement may carry the client directive: {statements:?}"
+        );
+        assert!(statements.last().expect("create statement").starts_with("CREATE TRIGGER `shop`.`new_trigger`"));
+    }
+
+    // A script with several statements has no single object to save; it must not be
+    // silently turned into one statement with the directives dropped.
+    #[test]
+    fn mysql_multi_statement_script_keeps_its_raw_shape() {
+        let source = "DELIMITER $$\nCREATE PROCEDURE p1() BEGIN SELECT 1; END$$\nCREATE PROCEDURE p2() BEGIN SELECT 2; END$$\nDELIMITER ;";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: None,
+            name: "p1".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        // A multi-statement script cannot be narrowed to one object, so it is replayed
+        // as-is rather than silently collapsed into a single statement.
+        assert_eq!(statements, vec![source.to_string()]);
+    }
+
+    fn new_object(
+        database_type: DatabaseType,
+        object_type: &ObjectSourceKind,
+        source: &str,
+    ) -> NewObjectSourceStatements {
+        new_object_result(database_type, object_type, source).unwrap()
+    }
+
+    fn new_object_result(
+        database_type: DatabaseType,
+        object_type: &ObjectSourceKind,
+        source: &str,
+    ) -> Result<NewObjectSourceStatements, String> {
+        build_new_object_source_statements(EditableObjectSourceSqlInput {
+            database_type,
+            object_type: object_type.clone(),
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+    }
+
+    fn target(schema: Option<&str>, name: &str) -> Option<NewObjectSourceTarget> {
+        Some(NewObjectSourceTarget { schema: schema.map(str::to_string), name: name.to_string() })
+    }
+
+    fn drops_nothing(statements: &[String]) -> bool {
+        statements.iter().all(|statement| !statement.to_ascii_uppercase().contains("DROP"))
+    }
+
+    // The template exactly as the sidebar writes it: `DELIMITER $$` around one qualified
+    // routine. Nothing exists under that name yet, so creating is all there is to do.
+    #[test]
+    fn new_object_from_routine_template_only_creates() {
+        let source =
+            "DELIMITER $$\n\nCREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let result = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, source);
+
+        assert_eq!(
+            result.statements,
+            vec!["CREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+        assert!(drops_nothing(&result.statements), "{:?}", result.statements);
+        assert_eq!(result.target, target(Some("shop"), "new_procedure"));
+    }
+
+    // Reviewer scenario: the draft is renamed to a real name while the database already holds
+    // an unrelated routine under the placeholder name. The draft never selected that routine,
+    // so nothing it runs may touch it.
+    #[test]
+    fn new_object_from_renamed_draft_leaves_the_placeholder_alone() {
+        let source =
+            "DELIMITER $$\nCREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+        let draft = EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Procedure,
+            schema: Some("shop".to_string()),
+            name: "new_procedure".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        };
+
+        let result = build_new_object_source_statements(draft.clone()).unwrap();
+        assert_eq!(
+            result.statements,
+            vec!["CREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+        assert!(drops_nothing(&result.statements), "{:?}", result.statements);
+        assert_eq!(result.target, target(Some("shop"), "new_customer_report"));
+
+        // What the draft must not run. The replacement sequence reads the same source as a
+        // rename away from the placeholder and ends by dropping it.
+        let replacement = build_executable_object_source_statements(draft).unwrap();
+        assert_eq!(replacement.last().unwrap(), "DROP PROCEDURE IF EXISTS `shop`.`new_procedure`;");
+    }
+
+    // An untouched draft whose placeholder name is already taken must fail on the server
+    // instead of replacing the object that holds it.
+    #[test]
+    fn new_object_from_untouched_draft_does_not_replace_a_taken_name() {
+        for (object_type, source, expected) in [
+            (
+                ObjectSourceKind::Procedure,
+                "CREATE PROCEDURE new_procedure()\nSELECT 1",
+                "CREATE PROCEDURE new_procedure()\nSELECT 1;",
+            ),
+            (
+                ObjectSourceKind::Function,
+                "CREATE FUNCTION new_function()\nRETURNS INT\nRETURN 0",
+                "CREATE FUNCTION new_function()\nRETURNS INT\nRETURN 0;",
+            ),
+            (
+                ObjectSourceKind::Trigger,
+                "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1",
+                "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1;",
+            ),
+        ] {
+            let result = new_object(DatabaseType::Mysql, &object_type, source);
+            assert_eq!(result.statements, vec![expected.to_string()], "{object_type:?}");
+            assert!(drops_nothing(&result.statements), "{object_type:?}: {:?}", result.statements);
+        }
+
+        // The replacement sequence would have dropped that object first.
+        let replacement = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "new_trigger".to_string(),
+            source: "CREATE TRIGGER new_trigger\nBEFORE INSERT ON t\nFOR EACH ROW\nSET @x = 1".to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        assert_eq!(replacement.first().unwrap(), "DROP TRIGGER IF EXISTS `shop`.`new_trigger`;");
+    }
+
+    #[test]
+    fn new_object_from_function_and_trigger_templates() {
+        let function = new_object(DatabaseType::Mysql, &ObjectSourceKind::Function, "DELIMITER $$\nCREATE FUNCTION `shop`.`new_function`()\nRETURNS INT\nDETERMINISTIC\nBEGIN\n  RETURN 0;\nEND$$\nDELIMITER ;");
+        assert_eq!(
+            function.statements,
+            vec!["CREATE FUNCTION `shop`.`new_function`()\nRETURNS INT\nDETERMINISTIC\nBEGIN\n  RETURN 0;\nEND;"
+                .to_string()]
+        );
+        assert_eq!(function.target, target(Some("shop"), "new_function"));
+
+        let trigger = new_object(DatabaseType::Mysql, &ObjectSourceKind::Trigger, "DELIMITER $$\nCREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND$$\nDELIMITER ;");
+        assert_eq!(trigger.statements, vec!["CREATE TRIGGER `shop`.`new_trigger`\nBEFORE INSERT ON `shop`.`orders`\nFOR EACH ROW\nBEGIN\n  SET @x = 1;\nEND;".to_string()]);
+        assert_eq!(trigger.target, target(Some("shop"), "new_trigger"));
+    }
+
+    // The tab binds itself to the object the source declares, not to the template's name.
+    #[test]
+    fn new_object_target_follows_the_declaration() {
+        let unqualified = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "CREATE PROCEDURE new_procedure()\nBEGIN\n  SELECT 1;\nEND",
+        );
+        assert_eq!(unqualified.target, target(None, "new_procedure"));
+        assert_eq!(
+            unqualified.statements,
+            vec!["CREATE PROCEDURE new_procedure()\nBEGIN\n  SELECT 1;\nEND;".to_string()]
+        );
+
+        // A quoted dot is part of the name, not a qualifier.
+        let dotted = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Trigger,
+            "CREATE TRIGGER `audit.v1` BEFORE INSERT ON t FOR EACH ROW SET @x = 1",
+        );
+        assert_eq!(dotted.target, target(None, "audit.v1"));
+
+        let conditional = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "create procedure if not exists `shop`.`p`() select 1",
+        );
+        assert_eq!(conditional.target, target(Some("shop"), "p"));
+    }
+
+    // Without a readable declaration the statement still runs, but the draft cannot be bound
+    // to a name it cannot see.
+    #[test]
+    fn new_object_reports_no_target_it_cannot_read() {
+        // Declares a different routine kind than the tab.
+        let foreign_kind = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "CREATE FUNCTION `shop`.`f`() RETURNS INT RETURN 0",
+        );
+        assert_eq!(foreign_kind.target, None);
+        assert_eq!(foreign_kind.statements, vec!["CREATE FUNCTION `shop`.`f`() RETURNS INT RETURN 0;".to_string()]);
+
+        // Not a definition: replayed with the directives gone, as the replacement path does.
+        let other = new_object(
+            DatabaseType::Mysql,
+            &ObjectSourceKind::Procedure,
+            "DELIMITER $$\nDROP PROCEDURE `shop`.`p`$$\nDELIMITER ;",
+        );
+        assert_eq!(other.target, None);
+        assert_eq!(other.statements, vec!["DROP PROCEDURE `shop`.`p`;".to_string()]);
+
+        // Several statements: no single object, so the script is kept exactly as written.
+        let multi = "DELIMITER $$\nCREATE PROCEDURE p1() BEGIN SELECT 1; END$$\nCREATE PROCEDURE p2() BEGIN SELECT 2; END$$\nDELIMITER ;";
+        let script = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, multi);
+        assert_eq!(script.target, None);
+        assert_eq!(script.statements, vec![multi.to_string()]);
+    }
+
+    #[test]
+    fn new_object_is_rejected_outside_mysql_routines_and_triggers() {
+        for (database_type, object_type) in [
+            (DatabaseType::Postgres, ObjectSourceKind::Procedure),
+            (DatabaseType::SqlServer, ObjectSourceKind::Procedure),
+            (DatabaseType::Mysql, ObjectSourceKind::View),
+            (DatabaseType::Mysql, ObjectSourceKind::Event),
+        ] {
+            let error = new_object_result(database_type, &object_type, "CREATE PROCEDURE p() SELECT 1").unwrap_err();
+            assert!(
+                error.contains("only for MySQL procedures, functions and triggers"),
+                "{database_type:?} {object_type:?}: {error}"
+            );
+        }
+    }
+
+    // Every database type is classified, not only the ones the sidebar templates today.
+    #[test]
+    fn new_object_support_is_limited_to_the_mysql_family() {
+        for &database_type in DatabaseType::ALL {
+            for object_type in [
+                ObjectSourceKind::Procedure,
+                ObjectSourceKind::Function,
+                ObjectSourceKind::Trigger,
+                ObjectSourceKind::View,
+                ObjectSourceKind::Event,
+                ObjectSourceKind::Sequence,
+            ] {
+                let supported = matches!(database_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+                    && matches!(
+                        object_type,
+                        ObjectSourceKind::Procedure | ObjectSourceKind::Function | ObjectSourceKind::Trigger
+                    );
+                assert_eq!(
+                    new_object_result(database_type, &object_type, "CREATE PROCEDURE p() SELECT 1").is_ok(),
+                    supported,
+                    "{database_type:?} {object_type:?}"
+                );
+            }
+        }
+    }
+
+    // The tab binds itself to `target`, so its wire shape is part of the contract.
+    #[test]
+    fn new_object_result_serializes_target_in_camel_case() {
+        let result =
+            new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, "CREATE PROCEDURE `shop`.`p`() SELECT 1");
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::json!({ "statements": ["CREATE PROCEDURE `shop`.`p`() SELECT 1;"], "target": { "schema": "shop", "name": "p" } })
+        );
+
+        let unreadable = new_object(DatabaseType::Mysql, &ObjectSourceKind::Procedure, "DROP PROCEDURE p");
+        assert_eq!(
+            serde_json::to_value(&unreadable).unwrap(),
+            serde_json::json!({ "statements": ["DROP PROCEDURE p;"] })
+        );
+    }
+
+    #[test]
+    fn oracle_trigger_source_save_rebuilds_the_create_header() {
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("HR".to_string()),
+            name: "TRG_EMP".to_string(),
+            source: "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN :new.id := 1; END".to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec!["CREATE OR REPLACE TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN :new.id := 1; END;"
+                .to_string()]
+        );
+    }
+
+    #[test]
+    fn oracle_trigger_source_with_full_create_passes_through() {
+        let source = "CREATE OR REPLACE TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN NULL; END";
+        let statements = build_executable_object_source_statements(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("HR".to_string()),
+            name: "TRG_EMP".to_string(),
+            source: source.to_string(),
+            identifier_quote: None,
+        })
+        .unwrap();
+
+        assert_eq!(statements, vec![format!("{source};")]);
+    }
+
+    #[test]
+    fn trigger_source_opened_for_editing_keeps_the_raw_statement() {
+        let mysql = build_editable_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Mysql,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("shop".to_string()),
+            name: "trg_orders".to_string(),
+            source: "CREATE TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()"
+                .to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(
+            mysql,
+            "CREATE TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW();"
+        );
+
+        let oracle = build_editable_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::Trigger,
+            schema: Some("HR".to_string()),
+            name: "TRG_EMP".to_string(),
+            source: "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN NULL; END".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(oracle, "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN NULL; END;");
     }
 
     #[test]
@@ -3766,6 +4929,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         };
 
         let editable = build_editable_object_source(input.clone());
@@ -3783,6 +4947,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3799,6 +4964,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3817,6 +4983,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3887,6 +5054,93 @@ mod tests {
     }
 
     #[test]
+    fn oracle_plsql_export_is_a_replayable_script_unit() {
+        let cases = [
+            (
+                "stored procedure source",
+                DatabaseType::Oracle,
+                ObjectSourceKind::Procedure,
+                "PROCEDURE prc_clear_orders AS\nBEGIN\n  DELETE FROM t_order;\nEND;",
+                "CREATE OR REPLACE PROCEDURE prc_clear_orders AS\nBEGIN\n  DELETE FROM t_order;\nEND;\n/",
+            ),
+            (
+                "function source",
+                DatabaseType::Dameng,
+                ObjectSourceKind::Function,
+                "function fn_total RETURN NUMBER AS\nBEGIN\n  RETURN 1;\nEND;",
+                "CREATE OR REPLACE function fn_total RETURN NUMBER AS\nBEGIN\n  RETURN 1;\nEND;\n/",
+            ),
+            (
+                "package spec",
+                DatabaseType::OceanbaseOracle,
+                ObjectSourceKind::Package,
+                "PACKAGE pkg_order AS\n  PROCEDURE clear_all;\nEND pkg_order;",
+                "CREATE OR REPLACE PACKAGE pkg_order AS\n  PROCEDURE clear_all;\nEND pkg_order;\n/",
+            ),
+            (
+                "package body after a comment",
+                DatabaseType::Oracle,
+                ObjectSourceKind::PackageBody,
+                "-- body\nPACKAGE BODY pkg_order AS\n  PROCEDURE clear_all IS BEGIN NULL; END;\nEND pkg_order;",
+                "-- body\nCREATE OR REPLACE PACKAGE BODY pkg_order AS\n  PROCEDURE clear_all IS BEGIN NULL; END;\nEND pkg_order;\n/",
+            ),
+            (
+                "package DDL carrying the body",
+                DatabaseType::Oracle,
+                ObjectSourceKind::Package,
+                "\n  CREATE OR REPLACE EDITIONABLE PACKAGE \"HR\".\"PKG_ORDER\" AS\n  PROCEDURE clear_all;\nEND pkg_order;\nCREATE OR REPLACE EDITIONABLE PACKAGE BODY \"HR\".\"PKG_ORDER\" AS\n  PROCEDURE clear_all IS BEGIN NULL; END;\nEND pkg_order;",
+                "CREATE OR REPLACE EDITIONABLE PACKAGE \"HR\".\"PKG_ORDER\" AS\n  PROCEDURE clear_all;\nEND pkg_order;\n/\nCREATE OR REPLACE EDITIONABLE PACKAGE BODY \"HR\".\"PKG_ORDER\" AS\n  PROCEDURE clear_all IS BEGIN NULL; END;\nEND pkg_order;\n/",
+            ),
+            (
+                "package DDL already split by a slash",
+                DatabaseType::Oracle,
+                ObjectSourceKind::Package,
+                "CREATE OR REPLACE PACKAGE p AS\n  x NUMBER;\nEND p;\n/\n\nCREATE OR REPLACE PACKAGE BODY p AS\nBEGIN\n  NULL;\nEND p;\n/",
+                "CREATE OR REPLACE PACKAGE p AS\n  x NUMBER;\nEND p;\n/\nCREATE OR REPLACE PACKAGE BODY p AS\nBEGIN\n  NULL;\nEND p;\n/",
+            ),
+            (
+                "full DDL already terminated",
+                DatabaseType::Oracle,
+                ObjectSourceKind::Procedure,
+                "CREATE OR REPLACE EDITIONABLE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/",
+                "CREATE OR REPLACE EDITIONABLE PROCEDURE p AS\nBEGIN\n  NULL;\nEND;\n/",
+            ),
+        ];
+
+        for (name, database_type, object_type, source, expected) in cases {
+            assert_eq!(build_export_object_source_sql(database_type, object_type, source), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn package_ddl_splits_into_spec_and_body() {
+        let cases = [
+            (
+                "Oracle DDL carrying the body",
+                "CREATE OR REPLACE EDITIONABLE PACKAGE \"HR\".\"P\" AS\n  x NUMBER;\nEND p;\n  CREATE OR REPLACE EDITIONABLE PACKAGE BODY \"HR\".\"P\" AS\nBEGIN NULL; END p;\n",
+                "CREATE OR REPLACE EDITIONABLE PACKAGE \"HR\".\"P\" AS\n  x NUMBER;\nEND p;",
+                Some("CREATE OR REPLACE EDITIONABLE PACKAGE BODY \"HR\".\"P\" AS\nBEGIN NULL; END p;"),
+            ),
+            (
+                "slash between spec and body",
+                "CREATE OR REPLACE PACKAGE p AS\n  x NUMBER;\nEND p;\n/\nCREATE OR REPLACE PACKAGE BODY p AS\nBEGIN NULL; END p;",
+                "CREATE OR REPLACE PACKAGE p AS\n  x NUMBER;\nEND p;",
+                Some("CREATE OR REPLACE PACKAGE BODY p AS\nBEGIN NULL; END p;"),
+            ),
+            (
+                "stored spec alone mentioning the body in a comment",
+                "PACKAGE p AS\n  -- see the PACKAGE BODY for details\n  x NUMBER;\nEND p;",
+                "PACKAGE p AS\n  -- see the PACKAGE BODY for details\n  x NUMBER;\nEND p;",
+                None,
+            ),
+        ];
+
+        for (name, source, spec, body) in cases {
+            assert_eq!(split_package_spec_and_body(source), (spec, body), "{name}");
+        }
+    }
+
+    #[test]
     fn mysql_view_export_keeps_regular_statement_terminator() {
         let sql = build_export_object_source_sql(
             DatabaseType::Mysql,
@@ -3898,6 +5152,48 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_exported_modules_run_as_their_own_batches() {
+        let before = "CREATE TABLE dbo.orders (id INT);\nINSERT INTO dbo.orders (id) VALUES (1);";
+        let after = "CREATE TABLE dbo.audit_log (id INT);";
+        let cases = [
+            ("view", ObjectSourceKind::View, "CREATE VIEW dbo.v_orders AS\nSELECT id FROM dbo.orders"),
+            (
+                "procedure",
+                ObjectSourceKind::Procedure,
+                "CREATE PROCEDURE dbo.recalc AS\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND",
+            ),
+            (
+                "function",
+                ObjectSourceKind::Function,
+                "CREATE FUNCTION dbo.total() RETURNS INT AS\nBEGIN\n  RETURN 1;\nEND;",
+            ),
+            (
+                "trigger",
+                ObjectSourceKind::Trigger,
+                "CREATE TRIGGER dbo.tr_orders ON dbo.orders AFTER INSERT AS\nBEGIN\n  SELECT 1;\nEND",
+            ),
+        ];
+
+        for (name, object_type, source) in cases {
+            let exported = build_export_object_source_sql(DatabaseType::SqlServer, object_type, source);
+            let script = format!("{before}\n\n{exported}\n\n{exported}\n\n{after}\n");
+
+            assert_eq!(crate::sql::split_sql_batches(&script), vec![before, source, source, after], "{name}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_sequence_export_keeps_regular_statement_terminator() {
+        let sql = build_export_object_source_sql(
+            DatabaseType::SqlServer,
+            ObjectSourceKind::Sequence,
+            "CREATE SEQUENCE dbo.order_seq AS INT",
+        );
+
+        assert_eq!(sql, "CREATE SEQUENCE dbo.order_seq AS INT;");
+    }
+
+    #[test]
     fn sqlserver_view_source_opened_for_editing_shows_alter_view() {
         let sql = build_editable_object_source(EditableObjectSourceSqlInput {
             database_type: DatabaseType::SqlServer,
@@ -3905,6 +5201,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "v_active_users".to_string(),
             source: "CREATE VIEW dbo.v_active_users AS SELECT id, name FROM users WHERE active = 1;".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER VIEW dbo.v_active_users AS SELECT id, name FROM users WHERE active = 1;");
     }
@@ -3917,6 +5214,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "SELECT\n  *\nFROM AppInfo".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER VIEW [dbo].[new_view] AS\nSELECT\n  *\nFROM AppInfo;");
     }
@@ -3929,6 +5227,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "CREATE PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
     }
@@ -3944,6 +5243,7 @@ mod tests {
             source:
                 "CREATE OR REPLACE PROCEDURE \"SYSDBA\".\"SP_TAB_BAKSET_REMOVE_BATCH\" AS\nBEGIN\n  SELECT 1;\nEND;"
                     .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(
@@ -3964,6 +5264,7 @@ mod tests {
             name: "P_OLD".into(),
             new_name: "P_NEW".into(),
             source: "CREATE OR REPLACE PROCEDURE APP.P_OLD AS BEGIN P_OLD; END P_OLD;".into(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3985,6 +5286,7 @@ mod tests {
                 name: "P_OLD".into(),
                 new_name: "P_NEW".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe source: {source}");
         }
@@ -4003,6 +5305,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "P_OLD".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe source: {source}");
         }
@@ -4016,6 +5319,7 @@ mod tests {
             schema: Some("APP".into()),
             name: "P_NEW".into(),
             source: "CREATE PACKAGE APP.P_NEW AS PROCEDURE RUN; END P_NEW;".into(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(valid.len(), 1);
@@ -4031,6 +5335,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "P_NEW".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe package source: {source}");
         }
@@ -4044,6 +5349,7 @@ mod tests {
             schema: Some("MiXeD".into()),
             name: "Pkg".into(),
             source: source.into(),
+            identifier_quote: None,
         };
 
         assert!(build_executable_object_source_statements(input(
@@ -4110,6 +5416,7 @@ END F_REC;"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4134,6 +5441,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE OR REPLACE PROCEDURE \"F_REC\".\"F_REC\" AS BEGIN F_REC; END F_REC;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4152,6 +5460,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS BEGIN SELECT F_REC INTO N FROM T; RETURN N; END F_REC;".to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("Cannot safely determine whether F_REC"));
@@ -4167,6 +5476,7 @@ END "F_REC_2";"#
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS BEGIN RETURN F_REC_2(N - 1); END F_REC;"
                 .to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("could capture an existing reference"));
@@ -4181,6 +5491,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS FUNCTION F_REC(X NUMBER) RETURN NUMBER IS BEGIN RETURN X; END F_REC; BEGIN RETURN F_REC(N - 1); END F_REC;".to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("may shadow self-recursive calls"));
@@ -4195,6 +5506,7 @@ END "F_REC_2";"#
             name: "IF".to_string(),
             new_name: "F_IF".to_string(),
             source: "CREATE FUNCTION APP.\"IF\"(N NUMBER) RETURN NUMBER AS BEGIN IF N = 0 THEN RETURN 0; END IF; RETURN \"IF\"(N - 1); END \"IF\";".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4324,6 +5636,7 @@ END "F_REC_2";"#
             name: "DBX50_OLD_20261014_8F31".into(),
             new_name: "DBX50_NEW_20261014_8F31".into(),
             source: "CREATE OR REPLACE PROCEDURE SYS.DBX50_OLD_20261014_8F31 IS BEGIN DBX50_OLD_20261014_8F31; EXECUTE IMMEDIATE 'BEGIN DBX50_OLD_20261014_8F31; END;'; END;".into(),
+            identifier_quote: None,
         });
 
         let error = result.unwrap_err();

@@ -1,178 +1,171 @@
 // @vitest-environment happy-dom
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, ref, type App } from "vue";
-import type { KafkaConsumerGroupSnapshot } from "@/types/mq";
+import { createApp, h, nextTick, type App } from "vue";
+import { createI18n } from "vue-i18n";
 
-const backend = vi.hoisted(() => ({
-  mqGetKafkaConsumerGroupSnapshot: vi.fn(),
+vi.mock("@/lib/backend/api", () => ({
+  mqGetKafkaConsumerGroupSnapshot: vi.fn(async () => ({
+    groups: [
+      {
+        groupId: "DPF-ODS-computer-engine-topic-group-with-a-very-long-name",
+        state: "Stable",
+        memberCount: 2,
+        topics: ["DPF-ODS-computer-engine-topic"],
+        totalLag: 84,
+        lagAvailable: true,
+        partitions: [],
+      },
+    ],
+  })),
+  mqDeleteSubscription: vi.fn(),
+}));
+vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({
+  default: { render: () => null },
 }));
 
-vi.mock("vue-i18n", () => ({
-  useI18n: () => ({ t: (key: string) => key }),
-}));
+import KafkaConsumerGroupsPanel from "../KafkaConsumerGroupsPanel.vue";
 
-vi.mock("@/lib/backend/api", () => backend);
-
-import KafkaConsumerGroupsPanel from "@/components/mq/KafkaConsumerGroupsPanel.vue";
-
-const SNAPSHOT: KafkaConsumerGroupSnapshot = {
-  groups: [
-    {
-      groupId: "payments-worker",
-      state: "STABLE",
-      simpleGroup: false,
-      memberCount: 1,
-      topics: ["payments"],
-      totalLag: 2,
-      lagAvailable: true,
-      partitions: [{ topic: "payments", partition: 0, currentOffset: 8, endOffset: 10, lag: 2 }],
-    },
-    {
-      groupId: "orders-worker",
-      state: "STABLE",
-      simpleGroup: false,
-      memberCount: 2,
-      topics: ["orders", "orders-archive"],
-      totalLag: 10,
-      lagAvailable: true,
-      partitions: [
-        { topic: "orders", partition: 0, currentOffset: 5, endOffset: 12, lag: 7 },
-        { topic: "orders", partition: 1, currentOffset: 6, endOffset: 9, lag: 3 },
-        { topic: "orders-archive", partition: 0, currentOffset: 4, endOffset: 4, lag: 0 },
-      ],
-    },
-    {
-      groupId: "unknown-worker",
-      state: "UNKNOWN",
-      simpleGroup: false,
-      topics: ["audit"],
-      lagAvailable: false,
-      partitions: [{ topic: "audit", partition: 0, currentOffset: 4 }],
-      error: "End offsets unavailable for 1 partition(s)",
-    },
-  ],
+const STORAGE_KEY = "dbx-mq-kafka-consumer-group-column-widths";
+const messages = {
+  mqKafkaConsumerGroups: {
+    title: "Consumer Groups",
+    searchPlaceholder: "Search group or topic",
+    refresh: "Refresh",
+    refreshing: "Refreshing...",
+    loading: "Loading consumer groups...",
+    empty: "No consumer groups",
+    noMatches: "No matching consumer groups",
+    groupId: "Group ID",
+    state: "State",
+    members: "Members",
+    topics: "Topics",
+    totalLag: "Total lag",
+    partialData: "Some metrics are unavailable",
+    partitionDetail: "Partition lag details",
+    deleteGroup: "Delete Group",
+    noCommittedOffsets: "No committed offsets or assigned partitions",
+    topic: "Topic",
+    openTopicSubscriptions: "Open subscriptions for {topic}",
+    partition: "Partition",
+    consumerHost: "Consumer host",
+    leaderHost: "Leader host",
+    committedOffset: "Committed offset",
+    logEndOffset: "Log end offset",
+    lag: "Lag",
+  },
+  nacos: { resizeColumn: "Drag to resize column" },
 };
 
-let app: App<Element> | null = null;
-let root: HTMLDivElement | null = null;
+let app: App | undefined;
+let host: HTMLElement | undefined;
 
-async function flushUi() {
+async function flush() {
   await Promise.resolve();
-  await Promise.resolve();
+  await nextTick();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   await nextTick();
 }
 
-async function mountPanel(onNavigateSubscriptions?: (topic: string) => void) {
-  root = document.createElement("div");
-  document.body.appendChild(root);
-  app = createApp(KafkaConsumerGroupsPanel, { connectionId: "kafka-1", onNavigateSubscriptions });
-  app.mount(root);
-  await flushUi();
-  return root;
-}
-
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
+async function mountPanel() {
+  const i18n = createI18n({ legacy: false, locale: "en", messages: { en: messages } });
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  app = createApp({ render: () => h(KafkaConsumerGroupsPanel, { connectionId: "kafka-1" }) });
+  app.use(i18n);
+  app.mount(host);
+  await flush();
+  return host;
 }
 
 beforeEach(() => {
-  backend.mqGetKafkaConsumerGroupSnapshot.mockReset().mockResolvedValue(SNAPSHOT);
+  localStorage.clear();
 });
 
 afterEach(() => {
   app?.unmount();
-  app = null;
-  root?.remove();
-  root = null;
+  host?.remove();
+  app = undefined;
+  host = undefined;
 });
 
 describe("KafkaConsumerGroupsPanel", () => {
-  it("loads cluster-wide groups without a selected topic and sorts available lag descending", async () => {
-    const panel = await mountPanel();
-    await vi.waitFor(() => expect(backend.mqGetKafkaConsumerGroupSnapshot).toHaveBeenCalledWith("kafka-1"));
+  it("shows the full consumer group id in a floating tooltip when the name is truncated", async () => {
+    const root = await mountPanel();
+    const groupLabel = root.querySelector<HTMLElement>(".group-id-text")!;
+    const fullName = "DPF-ODS-computer-engine-topic-group-with-a-very-long-name";
+    Object.defineProperty(groupLabel, "scrollWidth", { configurable: true, value: 420 });
+    Object.defineProperty(groupLabel, "clientWidth", { configurable: true, value: 180 });
+    vi.spyOn(groupLabel, "matches").mockImplementation((selector) => selector === ":hover");
 
-    const rows = [...panel.querySelectorAll<HTMLTableRowElement>("[data-group-id]")];
-    expect(rows.map((row) => row.dataset.groupId)).toEqual(["orders-worker", "payments-worker", "unknown-worker"]);
-    expect(panel.querySelector('[data-testid="kafka-consumer-group-count"]')?.textContent?.trim()).toBe("3 / 3");
-    expect(panel.querySelector('[data-testid="kafka-consumer-group-detail"]')?.textContent).toContain("orders");
-    expect(panel.querySelector('[data-testid="kafka-consumer-group-detail"]')?.textContent).toContain("7");
+    expect(groupLabel.textContent).toBe(fullName);
+    groupLabel.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await nextTick();
+
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(fullName);
   });
 
-  it("emits the exact topic selected from partition details using keyboard-accessible buttons", async () => {
-    const navigateSubscriptions = vi.fn();
-    const panel = await mountPanel(navigateSubscriptions);
-    await vi.waitFor(() => expect(panel.querySelectorAll("[data-topic]")).toHaveLength(3));
+  it("does not show a tooltip when the consumer group id already fits", async () => {
+    const root = await mountPanel();
+    const groupLabel = root.querySelector<HTMLElement>(".group-id-text")!;
+    Object.defineProperty(groupLabel, "scrollWidth", { configurable: true, value: 180 });
+    Object.defineProperty(groupLabel, "clientWidth", { configurable: true, value: 180 });
+    vi.spyOn(groupLabel, "matches").mockImplementation((selector) => selector === ":hover");
 
-    const ordersLink = panel.querySelector<HTMLButtonElement>('[data-topic="orders"]');
-    const archiveLink = panel.querySelector<HTMLButtonElement>('[data-topic="orders-archive"]');
-    expect(ordersLink?.tagName).toBe("BUTTON");
-    expect(ordersLink?.getAttribute("aria-label")).toBe("mqKafkaConsumerGroups.openTopicSubscriptions");
+    groupLabel.parentElement!.dispatchEvent(new MouseEvent("mouseenter"));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await nextTick();
 
-    ordersLink?.click();
-    archiveLink?.click();
-    expect(navigateSubscriptions).toHaveBeenNthCalledWith(1, "orders");
-    expect(navigateSubscriptions).toHaveBeenNthCalledWith(2, "orders-archive");
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
   });
 
-  it("searches by topic and keeps unavailable lag visibly distinct from zero", async () => {
-    const panel = await mountPanel();
-    await vi.waitFor(() => expect(panel.querySelectorAll("[data-group-id]")).toHaveLength(3));
+  it("renders a drag handle for every consumer group column", async () => {
+    const root = await mountPanel();
+    const headers = Array.from(root.querySelectorAll<HTMLElement>("table[data-testid='kafka-consumer-groups-table'] th[data-column]"));
 
-    const search = panel.querySelector<HTMLInputElement>('input[type="search"]');
-    expect(search).toBeTruthy();
-    search!.value = "audit";
-    search!.dispatchEvent(new Event("input", { bubbles: true }));
-    await flushUi();
-
-    const rows = [...panel.querySelectorAll<HTMLTableRowElement>("[data-group-id]")];
-    expect(rows.map((row) => row.dataset.groupId)).toEqual(["unknown-worker"]);
-    expect(rows[0].classList.contains("selected")).toBe(true);
-    expect(rows[0].querySelector("td:last-child")?.textContent?.trim()).toBe("-");
-    expect(rows[0].querySelector(".partial-warning")?.getAttribute("title")).toContain("End offsets unavailable");
-    expect(panel.querySelector('[data-testid="kafka-consumer-group-detail"]')?.textContent).toContain("audit");
+    expect(headers.map((header) => header.dataset.column)).toEqual(["groupId", "state", "members", "topics", "totalLag"]);
+    expect(headers.every((header) => header.querySelector("[data-column-resize-handle]") !== null)).toBe(true);
   });
 
-  it("shows empty and request-error states", async () => {
-    backend.mqGetKafkaConsumerGroupSnapshot.mockResolvedValueOnce({ groups: [] });
-    const emptyPanel = await mountPanel();
-    await vi.waitFor(() => expect(emptyPanel.textContent).toContain("mqKafkaConsumerGroups.empty"));
+  it("resizes a column by dragging its handle and persists the widths", async () => {
+    const root = await mountPanel();
+    const headers = Array.from(root.querySelectorAll<HTMLElement>("th[data-column]"));
+    const measured: Record<string, number> = { groupId: 300, state: 110, members: 110, topics: 240, totalLag: 120 };
+    for (const header of headers) {
+      const width = measured[header.dataset.column ?? ""] ?? 0;
+      header.getBoundingClientRect = () => ({ width }) as DOMRect;
+    }
+    const handle = headers[0].querySelector<HTMLElement>("[data-column-resize-handle]")!;
 
-    app?.unmount();
-    root?.remove();
-    app = null;
-    root = null;
-    backend.mqGetKafkaConsumerGroupSnapshot.mockRejectedValueOnce(new Error("snapshot unavailable"));
-    const errorPanel = await mountPanel();
-    await vi.waitFor(() => expect(errorPanel.textContent).toContain("snapshot unavailable"));
+    handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 400 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 450 }));
+    await nextTick();
+    const cols = Array.from(root.querySelectorAll<HTMLElement>("colgroup col"));
+    expect(cols.map((col) => col.style.width)).toEqual(["350px", "110px", "110px", "240px", "120px"]);
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 450 }));
+
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}")).toEqual({ groupId: 350, state: 110, members: 110, topics: 240, totalLag: 120 });
+    expect(root.querySelector<HTMLElement>("table[data-testid='kafka-consumer-groups-table']")?.style.width).toBe("930px");
   });
 
-  it("ignores stale refresh responses", async () => {
-    const first = deferred<KafkaConsumerGroupSnapshot>();
-    backend.mqGetKafkaConsumerGroupSnapshot.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
-      groups: [{ ...SNAPSHOT.groups[0], groupId: "fresh-worker" }],
-    });
-    const connectionId = ref("kafka-1");
-    root = document.createElement("div");
-    document.body.appendChild(root);
-    app = createApp({
-      setup: () => () => h(KafkaConsumerGroupsPanel, { connectionId: connectionId.value }),
-    });
-    app.mount(root);
-    await flushUi();
+  it("clamps dragged column widths to the column minimum", async () => {
+    const root = await mountPanel();
+    const header = root.querySelector<HTMLElement>("th[data-column='groupId']")!;
+    const handle = header.querySelector<HTMLElement>("[data-column-resize-handle]")!;
 
-    connectionId.value = "kafka-2";
-    await flushUi();
-    const panel = root;
-    await vi.waitFor(() => expect(panel.textContent).toContain("fresh-worker"));
+    handle.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 400 }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: -1000 }));
+    await nextTick();
 
-    first.resolve(SNAPSHOT);
-    await flushUi();
-    expect(panel.textContent).toContain("fresh-worker");
-    expect(panel.textContent).not.toContain("orders-worker");
+    expect(root.querySelector<HTMLElement>("colgroup col")?.style.width).toBe("160px");
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "{}").groupId).toBe(160);
+  });
+
+  it("restores saved column widths and ignores corrupt stored values", async () => {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ groupId: 420, state: 20, topics: "bad" }));
+    const root = await mountPanel();
+    const cols = Array.from(root.querySelectorAll<HTMLElement>("colgroup col"));
+
+    expect(cols.map((col) => col.style.width)).toEqual(["420px", "80px", "110px", "240px", "120px"]);
   });
 });

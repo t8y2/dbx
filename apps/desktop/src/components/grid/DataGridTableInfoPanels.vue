@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { KeyRound, Loader2, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import TablePartitionsPanel from "@/components/structure/TablePartitionsPanel.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
+import { sortObjectBrowserTableColumns, type ObjectBrowserTableColumnSort, type ObjectBrowserTableColumnSortKey } from "@/lib/table/objectBrowserTableInfo";
 import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
-import type { ColumnInfo, ConstraintInfo, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TableInfoTab, TriggerInfo } from "@/types/database";
+import type { ColumnInfo, ConstraintInfo, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TableInfoTab, TriggerInfo } from "@/types/database";
 
 interface DataGridTableInfoPanelsProps {
   activeTab: TableInfoTab;
@@ -36,6 +38,9 @@ interface DataGridTableInfoPanelsProps {
   partitioning: PgTablePartitioning | null;
   partitionsLoading: boolean;
   partitionsError: string;
+  layout: DorisTableLayout | null;
+  layoutLoading: boolean;
+  layoutError: string;
   isProtectedMongoIndex: (index: IndexInfo) => boolean;
   formatColumnType: (dataType: string) => string;
 }
@@ -49,6 +54,29 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const columnSort = ref<ObjectBrowserTableColumnSort | null>(null);
+
+const sortedColumns = computed(() => sortObjectBrowserTableColumns(props.columns, columnSort.value));
+
+watch(
+  () => [props.tableName, props.tableSchema, props.database] as const,
+  () => {
+    columnSort.value = null;
+  },
+);
+
+function toggleColumnSort(key: ObjectBrowserTableColumnSortKey) {
+  columnSort.value = columnSort.value?.key === key ? (columnSort.value.direction === "asc" ? { key, direction: "desc" } : null) : { key, direction: "asc" };
+}
+
+function columnSortDirection(key: ObjectBrowserTableColumnSortKey): ObjectBrowserTableColumnSort["direction"] | undefined {
+  return columnSort.value?.key === key ? columnSort.value.direction : undefined;
+}
+
+function columnSortIndicator(key: ObjectBrowserTableColumnSortKey): string {
+  const direction = columnSortDirection(key);
+  return direction === "asc" ? "▲" : direction === "desc" ? "▼" : "↕";
+}
 
 const overviewRows = computed(() => {
   const rows: { label: string; value: string; mono?: boolean }[] = [
@@ -78,7 +106,7 @@ const overviewRows = computed(() => {
 </script>
 
 <template>
-  <div v-if="props.activeTab === 'columns'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-if="props.activeTab === 'columns'" class="table-info-columns flex-1 min-h-0 overflow-auto">
     <div v-if="props.columnsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -89,28 +117,36 @@ const overviewRows = computed(() => {
       <thead class="sticky top-0 bg-muted text-muted-foreground">
         <tr class="border-b">
           <th class="text-left text-nowrap font-medium px-3 py-2 w-8">#</th>
-          <th class="text-left text-nowrap font-medium px-3 py-2">
-            {{ t("grid.columnName") }}
+          <th class="text-left text-nowrap font-medium px-3 py-2" :aria-sort="columnSortDirection('name') === 'asc' ? 'ascending' : columnSortDirection('name') === 'desc' ? 'descending' : 'none'">
+            <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('name')">
+              {{ t("grid.columnName") }} <span class="text-[10px]">{{ columnSortIndicator("name") }}</span>
+            </button>
           </th>
-          <th class="text-left text-nowrap font-medium px-3 py-2">
-            {{ t("grid.columnType") }}
+          <th class="text-left text-nowrap font-medium px-3 py-2" :aria-sort="columnSortDirection('dataType') === 'asc' ? 'ascending' : columnSortDirection('dataType') === 'desc' ? 'descending' : 'none'">
+            <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('dataType')">
+              {{ t("grid.columnType") }} <span class="text-[10px]">{{ columnSortIndicator("dataType") }}</span>
+            </button>
           </th>
-          <th class="text-left text-nowrap font-medium px-3 py-2">
-            {{ t("grid.tableInfoNullable") }}
+          <th class="text-left text-nowrap font-medium px-3 py-2" :aria-sort="columnSortDirection('nullable') === 'asc' ? 'ascending' : columnSortDirection('nullable') === 'desc' ? 'descending' : 'none'">
+            <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('nullable')">
+              {{ t("grid.tableInfoNullable") }} <span class="text-[10px]">{{ columnSortIndicator("nullable") }}</span>
+            </button>
           </th>
-          <th class="text-left text-nowrap font-medium px-3 py-2">
-            {{ t("structureEditor.defaultValue") }}
+          <th class="text-left text-nowrap font-medium px-3 py-2" :aria-sort="columnSortDirection('defaultValue') === 'asc' ? 'ascending' : columnSortDirection('defaultValue') === 'desc' ? 'descending' : 'none'">
+            <button type="button" class="inline-flex items-center gap-1 cursor-pointer select-none" @click.stop="toggleColumnSort('defaultValue')">
+              {{ t("structureEditor.defaultValue") }} <span class="text-[10px]">{{ columnSortIndicator("defaultValue") }}</span>
+            </button>
           </th>
         </tr>
       </thead>
       <tbody>
         <tr
-          v-for="(column, index) in props.columns"
+          v-for="(column, index) in sortedColumns"
           :key="column.name"
           class="border-b cursor-pointer hover:bg-gray-200 dark:hover:bg-gray-800/30"
           role="button"
           tabindex="0"
-          :title="column.name"
+          :title="column.comment ? `${column.name}\n${column.comment}` : column.name"
           @click="emit('tableInfoColumnClick', column.name)"
           @keydown.enter.prevent="emit('scrollToTableInfoColumn', column.name)"
           @keydown.space.prevent="emit('scrollToTableInfoColumn', column.name)"
@@ -118,13 +154,15 @@ const overviewRows = computed(() => {
           <td class="px-3 py-2 text-muted-foreground w-8">
             {{ index + 1 }}
           </td>
-          <td class="cursor-text select-text px-3 py-2 font-medium">
-            <span class="inline-flex items-center gap-1.5">
-              <KeyRound v-if="column.is_primary_key" class="h-3 w-3 text-amber-500" />
-              {{ column.name }}
-            </span>
-            <div v-if="column.comment" class="mt-0.5 text-[11px] text-muted-foreground truncate">
-              {{ column.comment }}
+          <td class="table-info-column-name cursor-text select-text px-3 py-2 font-medium">
+            <div class="table-info-column-label">
+              <span class="inline-flex items-center gap-1.5">
+                <KeyRound v-if="column.is_primary_key" class="h-3 w-3 shrink-0 text-amber-500" />
+                <span class="min-w-0">{{ column.name }}</span>
+              </span>
+              <div v-if="column.comment" class="table-info-column-comment mt-0.5 truncate text-[11px] text-muted-foreground">
+                {{ column.comment }}
+              </div>
             </div>
           </td>
           <td class="px-3 py-2 font-mono text-[11px] text-muted-foreground">
@@ -148,7 +186,7 @@ const overviewRows = computed(() => {
     </table>
   </div>
 
-  <div v-else-if="props.activeTab === 'indexes'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'indexes'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.indexesLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -184,7 +222,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'foreignKeys'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'foreignKeys'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.foreignKeysLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -205,7 +243,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'triggers'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'triggers'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.triggersLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -226,7 +264,7 @@ const overviewRows = computed(() => {
     </div>
   </div>
 
-  <div v-else-if="props.activeTab === 'constraints'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'constraints'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.constraintsLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -253,7 +291,7 @@ const overviewRows = computed(() => {
       </div>
     </div>
   </div>
-  <div v-else-if="props.activeTab === 'info'" class="table-info-scroller flex-1 min-h-0 overflow-auto">
+  <div v-else-if="props.activeTab === 'info'" class="flex-1 min-h-0 overflow-auto">
     <div v-if="props.overviewLoading" class="h-full flex items-center justify-center">
       <Loader2 class="w-4 h-4 animate-spin text-muted-foreground" />
     </div>
@@ -269,39 +307,5 @@ const overviewRows = computed(() => {
   </div>
 
   <TablePartitionsPanel v-else-if="props.activeTab === 'partitions'" :partitioning="props.partitioning" :loading="props.partitionsLoading" :error="props.partitionsError" :search-query="props.searchQuery" />
+  <DorisLayoutPanel v-else-if="props.activeTab === 'layout'" :layout="props.layout" :loading="props.layoutLoading" :error="props.layoutError" :search-query="props.searchQuery" />
 </template>
-
-<style scoped>
-/* Unified scrollbar look for the Table Info panel tabs (matches structure editor). */
-.table-info-scroller::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
-}
-
-.table-info-scroller::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(82, 82, 82, 0.3);
-  background: color-mix(in oklab, var(--foreground) 30%, transparent);
-  border: 3px solid transparent;
-  background-clip: padding-box;
-  border-radius: 999px;
-}
-
-.table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(82, 82, 82, 0.48);
-  background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
-  background-clip: padding-box;
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb {
-  background: rgba(212, 212, 216, 0.3);
-}
-
-html.dbx-legacy-webview.dark .table-info-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(212, 212, 216, 0.48);
-}
-</style>

@@ -3,9 +3,13 @@ use crate::models::connection::DatabaseType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TablePaginationStrategy {
     LimitOffset,
+    // `OFFSET m LIMIT n`: the SQL-standard clause order shared by the Trino
+    // and PrestoDB engines (see `pagination_strategy`, #16800).
+    OffsetLimit,
     FetchFirst,
     Db2FetchFirst,
     SqlServerTop,
+    TeradataTop,
     IrisTop,
     InformixFirst,
     FirebirdRows,
@@ -63,6 +67,7 @@ pub fn is_schema_aware(database_type: DatabaseType) -> bool {
             | DatabaseType::Db2
             | DatabaseType::Informix
             | DatabaseType::Tdengine
+            | DatabaseType::Cnosdb
             | DatabaseType::Xugu
             | DatabaseType::Sqlite
             | DatabaseType::DuckDb
@@ -101,15 +106,30 @@ pub fn uses_synthetic_row_id(database_type: Option<DatabaseType>) -> bool {
     uses_oracle_row_id(database_type) || uses_xugu_row_id(database_type) || uses_postgres_ctid(database_type)
 }
 
-/// Oracle 系方言不支持 `INSERT ... VALUES (...), (...)` 多行语法，
+/// Oracle 系方言和 SAP HANA 不支持 `INSERT ... VALUES (...), (...)` 多行语法，
 /// 复制为 INSERT 与导出 INSERT 都需按行生成单条语句。
 pub fn uses_single_row_insert_statements(database_type: DatabaseType) -> bool {
-    matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+    matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::SapHana)
 }
 
 pub fn pagination_strategy(database_type: Option<DatabaseType>, context: PaginationContext) -> TablePaginationStrategy {
     match database_type {
         Some(DatabaseType::Jdbc) => TablePaginationStrategy::AgentMaxRows,
+        // Teradata has no `LIMIT` clause — appending one is a syntax error
+        // ("expected something between ... and the 'LIMIT' keyword", #14604) —
+        // and it has no `OFFSET` either, so a page cannot be expressed in SQL.
+        // User queries therefore take the same route as generic JDBC: the
+        // statement runs unmodified, the agent caps it with
+        // `Statement.setMaxRows()`, and later pages consume the result session
+        // up to the requested offset (#8993).
+        //
+        // Table previews and bounded reads keep `LIMIT` for now: rewriting them
+        // needs a `ROW_NUMBER() ... QUALIFY` strategy, and dropping the bound
+        // there would either re-return the same rows on page 2 or scan the whole
+        // table, so that is a separate change rather than part of this fix.
+        Some(DatabaseType::Teradata) if matches!(context, PaginationContext::UserQuery) => {
+            TablePaginationStrategy::AgentMaxRows
+        }
         Some(DatabaseType::Cassandra)
             if matches!(context, PaginationContext::TablePreview | PaginationContext::UserQuery) =>
         {
@@ -138,10 +158,37 @@ pub fn pagination_strategy(database_type: Option<DatabaseType>, context: Paginat
         Some(DatabaseType::Db2) => TablePaginationStrategy::Db2FetchFirst,
         Some(DatabaseType::SqlServer) => TablePaginationStrategy::SqlServerTop,
         Some(DatabaseType::Iris) => TablePaginationStrategy::IrisTop,
+        // Teradata's ANSI dialect has no LIMIT: it takes either `TOP n` or
+        // `SAMPLE n` (quality-dependent). TOP with an ORDER BY keeps a stable
+        // prefix, matching the previous SQL Server behaviour.
+        Some(DatabaseType::Teradata) => TablePaginationStrategy::TeradataTop,
         Some(DatabaseType::Informix | DatabaseType::Gbase8s) => TablePaginationStrategy::InformixFirst,
         Some(DatabaseType::Firebird) => TablePaginationStrategy::FirebirdRows,
         Some(DatabaseType::OceanbaseOracle) => TablePaginationStrategy::Rownum,
         Some(DatabaseType::Questdb) => TablePaginationStrategy::QuestDbLimit,
+        // Trino and PrestoDB share the standard clause order: `OFFSET` comes
+        // before the row limit, so `LIMIT n OFFSET m` is a syntax error and
+        // every table data page after the first failed (#15231). `FETCH FIRST`
+        // is not a safe replacement for the whole family: PrestoDB only
+        // learned it in 0.280, and older PrestoDB parses `FETCH` as a table
+        // alias, so even page 1 failed ("mismatched input 'FIRST'", #16800).
+        // `OFFSET m LIMIT n` is accepted by both engines on every release.
+        // User queries keep their current path: the statement is sent
+        // unchanged and later pages come from the result session.
+        Some(DatabaseType::Trino | DatabaseType::PrestoSql)
+            if matches!(context, PaginationContext::TablePreview | PaginationContext::BoundedRead) =>
+        {
+            TablePaginationStrategy::OffsetLimit
+        }
+        // H2 2.x rejects `LIMIT` in its Oracle, MSSQLServer, Derby and STRICT
+        // compatibility modes, while every mode takes `FETCH FIRST` (#17706).
+        // User queries keep the standard path, which handles their own `LIMIT`
+        // and renders the page with `row_limit_clause`.
+        Some(DatabaseType::H2)
+            if matches!(context, PaginationContext::TablePreview | PaginationContext::BoundedRead) =>
+        {
+            TablePaginationStrategy::FetchFirst
+        }
         _ => TablePaginationStrategy::LimitOffset,
     }
 }
@@ -157,6 +204,23 @@ pub(super) fn is_simple_informix_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+}
+
+/// Row limit suffix for statements that otherwise share the `LIMIT` shape.
+/// H2 needs the standard spelling, see [`pagination_strategy`] (#17706).
+pub fn row_limit_clause(database_type: Option<DatabaseType>, limit: usize, offset: Option<u64>) -> String {
+    if database_type == Some(DatabaseType::H2) {
+        let offset = offset.filter(|offset| *offset > 0).map(|offset| format!("OFFSET {offset} ROWS "));
+        return format!("{}FETCH FIRST {limit} ROWS ONLY", offset.unwrap_or_default());
+    }
+    let offset = offset.map(|offset| format!(" OFFSET {offset}"));
+    format!("LIMIT {limit}{}", offset.unwrap_or_default())
+}
+
+/// SQL Server 2000 only accepts an unparenthesized integer in SELECT TOP.
+/// Keep expression-valued TOP and DML outside this SELECT-only helper.
+pub fn sqlserver_select_top_clause(limit: usize) -> String {
+    format!("TOP {limit}")
 }
 
 pub fn firebird_rows_clause(limit: usize, offset: usize) -> String {

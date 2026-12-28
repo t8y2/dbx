@@ -64,6 +64,7 @@ fn is_spreadsheet_extractor(extractor: DataGridExtractorId) -> bool {
         | DataGridExtractorId::JsonLines
         | DataGridExtractorId::SqlInList
         | DataGridExtractorId::SqlInserts
+        | DataGridExtractorId::SqlDeletes
         | DataGridExtractorId::SqlDeletesInserts
         | DataGridExtractorId::SqlUpdates
         | DataGridExtractorId::SqlSelect
@@ -144,8 +145,10 @@ mod tests {
         DataGridExtractRequest {
             version: dbx_sql::data_grid_extractors::DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
             extractor,
+            destination: dbx_sql::data_grid_extractors::DataGridExtractDestination::Clipboard,
             database_type: None,
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             source_table_name: None,
             columns: vec![DataGridExtractColumn {
@@ -159,6 +162,9 @@ mod tests {
             rows,
             selection_kind: DataGridSelectionKind::Cells,
             options: Default::default(),
+            transposed_markdown: None,
+            spatial_columns: None,
+            spatial_values: None,
         }
     }
 
@@ -191,6 +197,7 @@ mod tests {
         for extractor in [
             DataGridExtractorId::SqlInList,
             DataGridExtractorId::SqlInserts,
+            DataGridExtractorId::SqlDeletes,
             DataGridExtractorId::SqlUpdates,
             DataGridExtractorId::SqlSelect,
             DataGridExtractorId::WhereClause,

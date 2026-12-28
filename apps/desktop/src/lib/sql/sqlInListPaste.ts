@@ -1,3 +1,5 @@
+import { sqlKeywordCaseText, type SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
+
 export const SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH = 1024 * 1024;
 export const SQL_IN_LIST_PASTE_MAX_VALUES = 10_000;
 
@@ -27,7 +29,7 @@ interface ParsedPasteValues {
 
 const SIMPLE_SLASH_LIST_VALUE_RE = /^[A-Za-z0-9_.:-]+$/;
 
-export function buildSqlInConditionFromPasteSource(source: string, keywordCase: "preserve" | "upper" | "lower" = "upper"): SqlInListPasteResult {
+export function buildSqlInConditionFromPasteSource(source: string, keywordCase: SqlFormatterCase = "upper"): SqlInListPasteResult {
   if (source.length > SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
     return { ok: false, reason: "too-large", limit: SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH };
   }
@@ -41,10 +43,9 @@ export function buildSqlInConditionFromPasteSource(source: string, keywordCase: 
   }
 
   const literals = values.map(formatSqlLiteral);
-  const inKeyword = keywordCase === "lower" ? "in" : "IN";
   return {
     ok: true,
-    sql: `${inKeyword} (${literals.join(", ")})`,
+    sql: `${sqlKeywordCaseText("IN", keywordCase)} (${literals.join(", ")})`,
     valueCount: values.length,
   };
 }
@@ -60,7 +61,7 @@ export function insertTextForSqlInCondition(condition: string, prefix: string): 
 }
 
 function parsePastedValues(source: string): ParsedPasteValues {
-  const sourceText = source.replace(/\r\n?/g, "\n").trim();
+  const sourceText = source.trim();
   const withoutInKeyword = stripLeadingInKeyword(sourceText);
   const explicitSource = withoutInKeyword.trim();
   const explicitList = explicitSource.startsWith("(") && explicitSource.endsWith(")") && hasSingleWrappingParentheses(explicitSource);
@@ -109,7 +110,7 @@ function splitPasteTokens(source: string): string[] {
       continue;
     }
 
-    if (char === "," || char === "\n" || char === "\t" || (slashIsDelimiter && char === "/")) {
+    if (char === "," || char === "\r" || char === "\n" || char === "\t" || (slashIsDelimiter && char === "/")) {
       tokens.push(current);
       current = "";
       continue;
@@ -124,7 +125,7 @@ function splitPasteTokens(source: string): string[] {
 
 function shouldSplitSlashSeparatedValues(source: string): boolean {
   const trimmed = source.trim();
-  if (!trimmed.includes("/") || /[,\n\t]/.test(trimmed)) return false;
+  if (!trimmed.includes("/") || /[,\r\n\t]/.test(trimmed)) return false;
   if (trimmed.includes("'") || trimmed.includes('"')) return false;
   if (trimmed.startsWith("/") || /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) return false;
   if (/^\d{4}\/\d{1,2}\/\d{1,2}(?:\D|$)/.test(trimmed) || /^\d{1,2}\/\d{1,2}\/\d{4}(?:\D|$)/.test(trimmed)) return false;
@@ -151,8 +152,6 @@ function normalizePastedToken(token: string): ParsedPasteValue | null {
     value = first === "'" ? value.replace(/''/g, "'") : value.replace(/""/g, '"');
   }
 
-  value = value.trim();
-  if (!value) return null;
   return { value, quoted };
 }
 

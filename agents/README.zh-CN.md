@@ -83,7 +83,10 @@ Proxy 消息使用官方 Go v5 SDK 的 RPC、签名和协议类型，并为每�
 | `dbx.agent.jdbc.pool.validationTimeoutMillis` | `DBX_AGENT_JDBC_POOL_VALIDATION_TIMEOUT_MILLIS` | `5000` |
 | `dbx.agent.jdbc.pool.idleTimeoutMillis` | `DBX_AGENT_JDBC_POOL_IDLE_TIMEOUT_MILLIS` | `120000` |
 | `dbx.agent.jdbc.pool.maxLifetimeMillis` | `DBX_AGENT_JDBC_POOL_MAX_LIFETIME_MILLIS` | `1800000` |
+| `dbx.agent.jdbc.pool.keepaliveTimeMillis` | `DBX_AGENT_JDBC_POOL_KEEPALIVE_TIME_MILLIS` | `30000` |
 | `dbx.agent.jdbc.pool.retireMillis` | `DBX_AGENT_JDBC_POOL_RETIRE_MILLIS` | `300000` |
+
+`keepaliveTimeMillis` 是 HikariCP 校验空闲连接的间隔，用于避免空闲链路被 NAT 网关或隧道静默回收。设为 `0` 可关闭保活；小于 `30000` 的正数会被提升到 `30000`（HikariCP 的下限），并且该值始终小于 `maxLifetimeMillis`；当 `maxLifetimeMillis` 为 `30000` 时保活会被关闭。
 
 HikariCP 会直接打进启用连接池的 Agent JAR。已经使用 DBX 托管 JRE 21 的安装无需重新安装或替换 JRE。
 如遇特定老驱动兼容问题，可设置 `DBX_AGENT_JDBC_POOL_ENABLED=false`，让该运行时回退到原来的“每个逻辑会话一个连接”行为。
@@ -96,6 +99,12 @@ HikariCP 会直接打进启用连接池的 Agent JAR。已经使用 DBX 托管 J
 - **Java/JDBC** —— 当某数据库只有 JDBC 驱动，或原生驱动不成熟、缺乏维护时的默认兜底方案。多数 agent 仍属此类。
 
 原生 agent 实现与 Java agent 相同的 JSON-RPC 契约和 `versions.json` 登记；它发布的是 `agent` 可执行文件而非 `agent.jar`。若同一数据库同时保留原生和 Java 源码实现，默认只发布原生产物；只有 Java 变体以独立兼容配置登记时才同时发布，例如 `oracle-legacy` / `oracle-10g`。
+
+### Windows 7 兼容性
+
+Windows 7 / Server 2008 R2 只能运行用 Go 1.20 及更早工具链编译的二进制——Go 1.21 起最低要求 Windows 10 / Server 2016。因此面向 Windows x64 发布的原生 Go agent（`hive`——同时服务 Impala 和 Kyuubi、`oracle`、`kingbase`、`xugu`、`rabbitmq`）统一用 Go 1.20.14 构建，发布流水线用 `go version -m` 断言产物确实由 go1.20.14 生成。
+
+给 Go agent 加功能时不要引入 Go 1.21+ 的语言或标准库能力（`min`/`max` 内建、`clear`、`slices`/`maps`/`cmp`、`math/rand/v2`、`log/slog` 等），第三方依赖也要挑 `go` directive ≤ 1.20 的版本。`hive-go` 的 HiveServer2 Thrift 绑定因此用上游仍声明 go 1.19 的 `github.com/beltran/gohive v1.8.0`（HS2 协议 V6），而不是声明 go 1.23 的 v2 模块。
 
 ## 构建
 

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted } from "vue";
-import { ArrowLeft, Minus, Square, Copy, X, Grip, Pin, PinOff } from "@lucide/vue";
+import { ArrowLeft, X, Grip, Pin, PinOff, Bot } from "@lucide/vue";
+import WindowControls from "@/components/layout/WindowControls.vue";
 import { useI18n } from "vue-i18n";
 import { useWindowControls } from "@/composables/useWindowControls";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -10,11 +11,13 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 defineProps<{
   title: string;
   dirty?: boolean;
+  showAiPanel?: boolean;
 }>();
 
 const emit = defineEmits<{
   return: [];
   close: [];
+  "toggle-ai": [];
   "drag-start": [position: { x: number; y: number }];
   dragging: [position: { x: number; y: number }];
   "drag-end": [position: { x: number; y: number }];
@@ -100,6 +103,18 @@ async function handleDragEnd(event: PointerEvent) {
       </button>
       <span class="min-w-0 flex-1 truncate font-medium" data-tauri-drag-region> <span v-if="dirty" class="mr-0.5">*</span>{{ title }} </span>
     </div>
+    <button
+      type="button"
+      class="mr-1 inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+      :class="{ 'bg-accent text-foreground': showAiPanel }"
+      title="AI"
+      aria-label="AI"
+      :aria-pressed="!!showAiPanel"
+      @pointerdown.stop
+      @click="emit('toggle-ai')"
+    >
+      <Bot class="h-3.5 w-3.5" />
+    </button>
     <button type="button" class="mr-1 inline-flex h-7 items-center gap-1 rounded px-2 text-muted-foreground hover:bg-accent hover:text-foreground" :title="t('tabs.returnToMainWindow')" @pointerdown.stop @click="emit('return')">
       <ArrowLeft class="h-3.5 w-3.5" />
       <span>{{ t("tabs.returnToMainWindow") }}</span>
@@ -118,11 +133,7 @@ async function handleDragEnd(event: PointerEvent) {
       <Pin v-if="isAlwaysOnTop" class="h-3.5 w-3.5 fill-current" />
       <PinOff v-else class="h-3.5 w-3.5" />
     </button>
-    <template v-if="!isMac">
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-foreground/10" :title="t('tabs.minimizeWindow')" @click="minimize"><Minus class="h-4 w-4" /></button>
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-foreground/10" :title="t('tabs.maximizeWindow')" @click="toggleMaximize"><Copy v-if="isMaximized" class="h-3.5 w-3.5" /><Square v-else class="h-3.5 w-3.5" /></button>
-      <button type="button" class="inline-flex h-10 w-10 items-center justify-center hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
-    </template>
+    <WindowControls v-if="!isMac" :is-maximized="isMaximized" class="mr-2" @minimize="minimize" @toggle-maximize="toggleMaximize" @close="emit('close')" />
     <button v-else type="button" class="mr-2 inline-flex h-7 w-7 items-center justify-center rounded hover:bg-red-500 hover:text-white" :title="t('tabs.closeWindow')" @click="emit('close')"><X class="h-4 w-4" /></button>
   </div>
 </template>

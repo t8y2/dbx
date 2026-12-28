@@ -6,6 +6,7 @@ export interface BuildRoutineExecutionSqlOptions {
   databaseType?: DatabaseType;
   schema?: string;
   routineName: string;
+  packageName?: string;
 }
 
 export type RoutineParameterMode = "IN" | "OUT" | "INOUT" | "RETURN" | "UNKNOWN";
@@ -16,6 +17,7 @@ export interface RoutineParameter {
   mode: RoutineParameterMode;
   ordinal: number;
   hasDefault?: boolean;
+  isUnnamed?: boolean;
   defaultValue?: string | null;
   nullable?: boolean | null;
 }
@@ -27,12 +29,11 @@ export interface RoutineParameterValue extends RoutineParameter {
 }
 
 export function qualifiedRoutineName(options: BuildRoutineExecutionSqlOptions): string {
-  const { databaseType, schema, routineName } = options;
+  const { databaseType, schema, packageName, routineName } = options;
   if (databaseType === "databend") return routineName;
-  if (isSchemaAware(databaseType) && schema) {
-    return `${quoteTableIdentifier(databaseType, schema)}.${quoteTableIdentifier(databaseType, routineName)}`;
-  }
-  return quoteTableIdentifier(databaseType, routineName);
+  const parts = [isSchemaAware(databaseType) ? schema : undefined, packageName].filter((part): part is string => !!part);
+  parts.push(routineName);
+  return parts.map((part) => quoteTableIdentifier(databaseType, part)).join(".");
 }
 
 export function buildProcedureExecutionSql(options: BuildRoutineExecutionSqlOptions): string {
@@ -51,6 +52,9 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
   if (options.databaseType === "xugu") {
     return buildXuguProcedureExecutionSql(routine, sortedParameters);
   }
+  if (options.databaseType === "gaussdb" || options.databaseType === "opengauss") {
+    return buildGaussProcedureExecutionSql(options.databaseType, routine, sortedParameters);
+  }
   if (options.databaseType === "oracle" || options.databaseType === "oceanbase-oracle") {
     return buildOracleProcedureExecutionSql(options.databaseType, routine, sortedParameters);
   }
@@ -63,6 +67,33 @@ export function buildProcedureExecutionSqlFromValues(options: BuildRoutineExecut
     return `CALL PROCEDURE ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
   }
   return `CALL ${routine}(${values.map((parameter) => routineArgumentSql(options.databaseType, parameter, useNamedArguments)).join(", ")});`;
+}
+
+function buildGaussProcedureExecutionSql(databaseType: "gaussdb" | "opengauss", routine: string, sortedParameters: RoutineParameterValue[]): string {
+  const args: string[] = [];
+  let omittedDefault = false;
+  for (const parameter of sortedParameters) {
+    if (parameter.mode === "RETURN") continue;
+    if (parameter.useDefault && parameter.hasDefault && acceptsRoutineInput(parameter)) {
+      omittedDefault = true;
+      continue;
+    }
+    // Once a positional default is omitted, the remaining arguments must use
+    // real parameter names; generated display names such as arg1 are not valid.
+    if (omittedDefault && parameter.isUnnamed) return "";
+    const value = gaussProcedureArgument(parameter);
+    args.push(omittedDefault ? `${quoteTableIdentifier(databaseType, parameter.name)} => ${value}` : value);
+  }
+  return `CALL ${routine}(${args.join(", ")});`;
+}
+
+function gaussProcedureArgument(parameter: RoutineParameterValue): string {
+  if (parameter.mode === "OUT") return "NULL";
+  const raw = parameter.value;
+  const value = parameter.useNull || !raw.trim() ? "NULL" : `E${quoteSqlString(raw.replaceAll("\\", "\\\\"))}`;
+  // The server's format_type output resolves array and user-defined types, and
+  // explicit casts keep overloaded CALL targets unambiguous.
+  return `CAST(${value} AS ${parameter.dataType})`;
 }
 
 function buildXuguProcedureExecutionSql(routine: string, sortedParameters: RoutineParameterValue[]): string {

@@ -1,12 +1,18 @@
 <script setup lang="ts">
+import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
+import ToolbarSettingsList from "@/components/editor/ToolbarSettingsList.vue";
+import { TOOLBAR_SETTINGS_GROUPS, toolbarGroupOrder, replaceToolbarItemOrder, mergeToolbarItemOrder, type ToolbarSettingsGroup, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
+import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX, normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { cleanupMcpHistoryRetention, loadMcpHistoryRetentionLimit, saveMcpHistoryRetentionLimit } from "@/lib/backend/api";
 import { HISTORY_RETENTION_LIMITS, useHistoryRetentionSetting } from "@/composables/useHistoryRetentionSetting";
-import { ref, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
+import { appUpdateCheckError, deriveAppUpdateStatus } from "@/composables/useAppUpdater";
+import { ref, reactive, watch, shallowRef, computed, onMounted, onUnmounted, nextTick } from "vue";
 import type { Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
+import SidebarActivationSettings from "@/components/editor/SidebarActivationSettings.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { MAX_CONNECT_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
+import { MAX_CONNECT_TIMEOUT_SECS, MAX_IDLE_DISCONNECT_SECS, MAX_KEEPALIVE_INTERVAL_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -66,6 +72,7 @@ import {
   useSettingsStore,
   AI_PROVIDER_PRESETS,
   AI_PROVIDER_PARTNER_PRESETS,
+  AI_PROVIDER_VARIANT_PRESETS,
   CC_SWITCH_PROVIDER_ID,
   AI_OUTPUT_TOKENS_MAX,
   AI_OUTPUT_TOKENS_MIN,
@@ -94,6 +101,8 @@ import {
   type DisconnectTabHandlingMode,
   type DeleteConnectionTabHandlingMode,
   type DeepLinkConnectionConfirmMode,
+  type DuplicateTabTitleMode,
+  type ConnectionTabTitleFormat,
   type DataTabReuseMode,
   type DataGridFilterEditorView,
   type DataGridToolbarLayout,
@@ -126,11 +135,14 @@ import {
   type ClickTableNavigationTarget,
   type EditorSettings,
   type WebLogoPosition,
+  type WindowControlsStyle,
   type SnippetTriggerKey,
   type SqlCompletionTriggerMode,
+  type SqlCompletionMatchMode,
   type SqlTableCompletionSchemaQualification,
   type TableHoverLookupMode,
   normalizeTabMaxWidth,
+  TAB_WRAP_ROW_LIMITS,
   SIDEBAR_INDENT_MIN,
   SIDEBAR_INDENT_MAX,
   SIDEBAR_FONT_SIZE_MIN,
@@ -138,10 +150,19 @@ import {
   SIDEBAR_DENSITIES,
   isSidebarDensity,
   type SidebarDensity,
+  SIDEBAR_CONNECTION_ICON_STYLES,
+  isSidebarConnectionIconStyle,
+  type SidebarConnectionIconStyle,
+  DATA_GRID_ROW_PADDING_MAX,
+  MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
+  MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
-import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadSqlEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
+import { getAiConfigRequiresApiKey, isAiConfigMissingRequiredApiKey } from "@/lib/ai/aiConfigCandidates";
+import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxAgentTurnsOutOfRange, normalizeMaxAgentTurns } from "@/lib/ai/maxAgentTurns";
 import type { DriverStoreTab } from "@/lib/connection/agentDriverInstallHint";
@@ -158,6 +179,7 @@ import { importClipboardApiKeyAfterConfirmation, type AiConfigDeepLinkDraft } fr
 import { clearDebugLogs as clearStoredDebugLogs, downloadDebugLogs, getDebugLogBundleText } from "@/lib/backend/debugLog";
 import {
   aiTestConnection,
+  aiListModels,
   loadCcSwitchAiConfigs,
   loadMagpieAiConfigs,
   checkMcpServerStatus,
@@ -213,6 +235,13 @@ import {
   webdavSyncTest,
   relaunchApp,
   webdavSyncUpload,
+  forgetS3SavedSecret,
+  s3SecretStatus,
+  s3SyncDownload,
+  s3SyncInspect,
+  s3SyncTest,
+  s3SyncUpload,
+  saveS3SavedSecret,
   listInstalledAgentsLocal,
   listPlugins,
   loadMcpToolCatalog,
@@ -237,7 +266,9 @@ import {
   type SyncSelection,
   type SyncSnapshotCatalog,
   type WebDavConfig,
+  type S3Config,
 } from "@/lib/backend/api";
+import type { DesktopSettings } from "@/lib/backend/tauri";
 import {
   MAX_SNIPPET_AUTO_UPLOAD_INTERVAL_MINUTES,
   normalizedSnippetAutoUploadInterval,
@@ -248,13 +279,15 @@ import {
   SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
   SNIPPET_LAST_UPLOAD_CHANGED_EVENT,
   writeSnippetAutoUploadFields,
+  readSnippetSyncSecretPreferences,
+  writeSnippetSyncSecretPreferences,
   writeSnippetLastSuccessfulUpload,
   writeSnippetAutoUploadSelection,
   writeSnippetRemoteContentHash,
   withSnippetSyncLock,
 } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import { createModifierDoubleTapShortcutController } from "@/lib/editor/modifierDoubleTapShortcut";
-import { eventToModifierOnlyShortcut, eventToShortcut } from "@/lib/editor/keyboardShortcuts";
+import { eventToModifierOnlyShortcut, eventToShortcut, tabSwitcherReverseShortcut } from "@/lib/editor/keyboardShortcuts";
 import { shortcutRecorderAction } from "@/lib/editor/shortcutRecorder";
 import {
   SHORTCUT_DEFINITIONS,
@@ -264,6 +297,8 @@ import {
   findShortcutConflict,
   isReservedShortcut,
   normalizeShortcutSettings,
+  shortcutSettingsForPreset,
+  type ShortcutPreset,
   resolveCapturedShortcutEdit,
   type ShortcutActionId,
   type ShortcutDefinition,
@@ -271,12 +306,14 @@ import {
 } from "@/lib/editor/shortcutRegistry";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { formatShortcutDisplay, normalizeShortcutSearch } from "@/lib/editor/shortcutDisplay";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { COLUMN_NAME_COPY_SEPARATOR_LABELS, COLUMN_NAME_COPY_SEPARATOR_OPTIONS, isColumnNameCopySeparator, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { normalizeSidebarHiddenTablePrefixes } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { normalizeExcludedCompletionItems } from "@/lib/editor/excludedCompletions";
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { REDIS_DATABASE_DISPLAY_LIMIT_MIN, REDIS_DATABASE_DISPLAY_LIMIT_MAX, REDIS_DATABASE_DISPLAY_LIMIT_OPTIONS } from "@/lib/redis/redisDatabaseAlias";
 import { currentStatementFrameRangeTo } from "@/lib/sql/currentStatementFrame";
+import { applySnippetRangeSelection } from "@/lib/sql/snippetRangeSelection";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { buildQueryEditorLineNumbersExtension } from "@/lib/editor/queryEditorLineNumbers";
 import { normalizeSqlFormatterSettings, type SqlFormatterSettings } from "@/lib/sql/sqlFormatterConfig";
@@ -285,7 +322,7 @@ import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSource
 import type { CcSwitchImportSkipped } from "@/types/ai";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
-import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, parseTableColumnTemplateFields, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
+import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
 import {
   isModeDependentSubstitutionDatabase,
   normalizeSqlVariableSyntaxOverrides,
@@ -308,11 +345,14 @@ import {
   buildMcpTraeConfig,
   buildMcpVsCodeConfig,
   buildMcpWorkBuddyConfig,
+  buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  mcpProfileEnv,
+  type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
-import { beginMcpStatusRequest, mcpUpdateAvailability } from "@/lib/mcp/mcpUpdateStatus";
+import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
 import { mergeMcpToolsetSelection, setMcpToolsetEnabled, setMcpToolsEnabled, setMcpCategoryEnabled, type McpCapabilityCategoryId } from "@/lib/mcp/mcpToolCatalog";
@@ -326,6 +366,7 @@ import { useToast } from "@/composables/useToast";
 import type { ConnectionConfig, InstalledPlugin, DatabaseType, SqlShortcutAction, SqlSnippet } from "@/types/database";
 import { getCcSwitchPluginStatus, isCcSwitchPluginAvailable, isMagpieImportAvailable, MAGPIE_IMPORT_MINIMUM_PLUGIN_VERSION } from "@/lib/ai/ccSwitch";
 import { uuid } from "@/lib/common/utils";
+import { MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES, mergeImportedVscodeSnippets, parseVscodeSnippetsFile, readVscodeSnippetsFile, serializeVscodeSnippetsFile, type VscodeSnippetsImportError, type VscodeSnippetsParseResult } from "@/lib/sql/vscodeSnippetsImport";
 import { DEFAULT_SQL_SHORTCUT_SELECT_LIMIT } from "@/lib/sql/sqlDialectSelectLimit";
 import {
   BUILTIN_SQL_SHORTCUT_COUNT_ID,
@@ -340,20 +381,25 @@ import {
   resolveSqlShortcutBody,
   SQL_SHORTCUT_TABLE_TOKEN,
   sqlShortcutDisplaySql,
+  sqlShortcutListDisplaySql,
   deriveSqlShortcutDatabaseTypes,
 } from "@/lib/sql/sqlShortcutActions";
 import { applySqlShortcutBodyToAllSelected, buildSqlShortcutBodiesForSave, clearSqlShortcutFormDatabaseTypes as clearSqlShortcutFormBodies, switchSqlShortcutEditingDatabaseType, toggleSqlShortcutFormDatabaseType, type SqlShortcutFormBodies } from "@/lib/sql/sqlShortcutFormBodies";
+import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlCompletion";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
 import ChangelogPanel from "@/components/settings/ChangelogPanel.vue";
+import WebLoginCaptchaSetting from "@/components/settings/WebLoginCaptchaSetting.vue";
 import SettingsTransferPanel from "@/components/settings/SettingsTransferPanel.vue";
+import McpInstallPanel from "@/components/settings/McpInstallPanel.vue";
 import McpCapabilityBrowser from "@/components/settings/McpCapabilityBrowser.vue";
 import McpPluginToolsModeSetting from "@/components/settings/McpPluginToolsModeSetting.vue";
 import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } from "@/lib/mcp/mcpDatabaseAccess";
 import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
+import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
 import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
@@ -364,11 +410,13 @@ import {
   editorSettingsDraftFromSettings,
   editorSettingsDraftPatchFromSettings,
   editorSettingsPatchFromDraft,
+  normalizeCompletionAutoActivationDelayDraft,
   normalizeQueryResultMaxRowsDraft,
   normalizeTableOpenPageSizeDraft,
   shouldConfirmEditorSettingsDialogClose,
   type EditorSettingsDraft,
   type EditorSettingsDraftKey,
+  type EditorSettingsImportPatch,
 } from "@/lib/settings/editorSettingsDraft";
 import { applyEditorSettingsDraftToRefs, type EditorSettingsDraftRefMap } from "@/lib/settings/applyEditorSettingsDraft";
 import { pickTransferableDesktopSettings, serializeSettingsTransfer, sortTransferCategories, transferCategoryForKey, type SettingsTransferCategoryId, type SettingsTransferExtras, type TransferableDesktopSettings, type TransferableDesktopSettingsKey } from "@/lib/settings/settingsTransfer";
@@ -389,26 +437,14 @@ import {
   normalizeAiConversationFontFamilyInput,
   normalizeAiConversationFontSize,
 } from "@/lib/ai/aiTypography";
-import {
-  SETTINGS_SEARCH_DEFINITIONS,
-  TOOLBAR_VISIBILITY_ITEMS,
-  createShortcutSettingsSearchDefinitions,
-  resolveSettingsCategory,
-  resolveSettingsSearchEntries,
-  searchSettings,
-  toolbarVisibilityItemLabel,
-  visibleToolbarVisibilityItems,
-  type SettingsCategory,
-  type SettingsSearchEntry,
-  type ToolbarVisibilityItem,
-} from "@/lib/settings/settingsSearch";
+import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, createShortcutSettingsSearchDefinitions, resolveSettingsCategory, resolveSettingsSearchEntries, searchSettings, visibleToolbarVisibilityItems, type SettingsCategory, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
-import LocaleFlag from "@/components/icons/LocaleFlag.vue";
 import {
   DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
   DEFAULT_WEB_DAV_REMOTE_PATH,
   MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES,
+  clearWebDavConfig,
   formatWebDavAutoUploadInterval,
   normalizedWebDavAutoUploadInterval,
   readWebDavLastSuccessfulSync,
@@ -417,6 +453,8 @@ import {
   WEB_DAV_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
   WEB_DAV_SYNC_SUCCESS_EVENT,
   readWebDavAutoUploadConfig,
+  readWebDavPasswordTargets,
+  writeWebDavPasswordTargets,
   webDavSyncTarget,
   writeWebDavAutoUploadFields,
   writeWebDavBackupSelection,
@@ -424,10 +462,24 @@ import {
   writeSyncMethod,
   type SyncMethod,
 } from "@/lib/webdav/webdavAutoUploadConfig";
+import {
+  DEFAULT_S3_OBJECT_KEY,
+  S3_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
+  S3_FIELD_STORAGE_KEYS,
+  S3_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
+  S3_SYNC_SUCCESS_EVENT,
+  readS3AutoUploadConfig,
+  readS3LastSuccessfulSync,
+  recordS3SyncSuccess,
+  s3SyncTarget,
+  writeS3AutoUploadFields,
+  writeS3BackupSelection,
+  writeS3LastUploadAt,
+} from "@/lib/s3/s3AutoUploadConfig";
 import { apiUrl, webPath } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
-import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
+import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, formatSupportInfoDesktopEnvironment, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { useMeasuredWidth } from "@/composables/useMeasuredWidth";
 import { createDelayedPreview } from "@/lib/common/delayedPreview";
@@ -601,6 +653,36 @@ const emit = defineEmits<{
 }>();
 
 const hasAnyUpdate = computed(() => Boolean(props.appUpdateAvailable || (props.driverUpdateCount || 0) > 0 || props.jdbcUpdateAvailable || props.mcpUpdateAvailable || (props.pluginUpdateCount || 0) > 0));
+/**
+ * Text for the DBX tile. "unchecked" and "failed" must not read as up to date:
+ * the tile used to claim "已是最新" whenever no verified result existed, which is
+ * what #16630 reported next to a changelog that already listed the newer release.
+ */
+const appUpdateStatus = computed(() =>
+  deriveAppUpdateStatus({
+    updateAvailable: props.appUpdateAvailable === true,
+    latestVersion: props.appUpdateVersion,
+    ignoredVersion: settingsStore.editorSettings.ignoredUpdateVersion,
+    checkFailed: Boolean(appUpdateCheckError.value),
+    // App.vue passes the checked release for both "available" and "up to date"; only
+    // a failed or never-run check leaves it empty, and that must not claim up to date.
+    hasCheckResult: Boolean(props.appUpdateVersion),
+  }),
+);
+const appUpdateStatusText = computed(() => {
+  switch (appUpdateStatus.value) {
+    case "available":
+      return props.appUpdateVersion || t("settings.updateAvailable");
+    case "ignored":
+      return t("updates.versionIgnored", { version: props.appUpdateVersion || settingsStore.editorSettings.ignoredUpdateVersion || "" });
+    case "failed":
+      return appUpdateCheckError.value;
+    case "upToDate":
+      return t("settings.upToDate");
+    default:
+      return "";
+  }
+});
 const updateCheckItemKeys = ["app", "drivers", "jdbc", "mcp", "plugins"] as const;
 type UpdateCheckItem = (typeof updateCheckItemKeys)[number];
 const updateCheckLoading = ref<Record<UpdateCheckItem, boolean>>({ app: false, drivers: false, jdbc: false, mcp: false, plugins: false });
@@ -750,6 +832,7 @@ function createEmptyTableColumnTemplateRow(): TableColumnTemplateGridRow {
 // Local edit state
 const editFontFamily = ref(settingsStore.editorSettings.fontFamily);
 const editFontSize = ref(settingsStore.editorSettings.fontSize);
+const editSqlLineHeight = ref(settingsStore.editorSettings.sqlLineHeight);
 const editAiFontFamily = ref(settingsStore.editorSettings.aiFontFamily);
 const editAiFontSize = ref<number | string>(settingsStore.editorSettings.aiFontSize);
 const aiTypographySaving = ref(false);
@@ -776,6 +859,9 @@ const editKeepExplicitTransactionInAutoCommit = ref(settingsStore.editorSettings
 // 全局连接/查询超时（秒）：与连接编辑对话框「全局」档共用同一落盘字段，查询超时 0 表示不限制（#13233）。
 const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
 const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
+const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
+const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
+const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editShortcuts = ref(normalizeShortcutSettings(settingsStore.editorSettings.shortcuts));
 function translateWithExecuteShortcut(key: string): string {
   return t(key, { shortcut: formatShortcutDisplay(editShortcuts.value.executeSql) });
@@ -786,11 +872,17 @@ const editExecuteAllOnBlankLine = ref(settingsStore.editorSettings.executeAllOnB
 const editShowExecutionTargetPicker = ref(settingsStore.editorSettings.showExecutionTargetPicker);
 const editShowStatementRunButtons = ref(settingsStore.editorSettings.showStatementRunButtons);
 const editLocateCursorOnGutterExecute = ref(settingsStore.editorSettings.locateCursorOnGutterExecute);
+const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlowQueryCompletion);
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
 const editAutoAliasTables = ref(settingsStore.editorSettings.autoAliasTables);
+const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableAlias);
+const preferredTableAliasInvalid = computed(() => Boolean(editPreferredTableAlias.value.trim()) && !normalizePreferredTableAlias(editPreferredTableAlias.value));
+const editQualifyColumnCompletions = ref(settingsStore.editorSettings.qualifyColumnCompletions);
+const editBatchColumnSelectionIncludeComments = ref(settingsStore.editorSettings.batchColumnSelectionIncludeComments);
+const editBatchColumnSelectionEnabled = ref(settingsStore.editorSettings.batchColumnSelectionEnabled);
 const editTableCompletionSchemaQualification = ref<SqlTableCompletionSchemaQualification>(settingsStore.editorSettings.tableCompletionSchemaQualification);
 const tableCompletionSchemaQualificationDescription = computed(() => {
   const key = {
@@ -801,14 +893,24 @@ const tableCompletionSchemaQualificationDescription = computed(() => {
   return t(key);
 });
 const editInsertSpaceAfterCompletion = ref(settingsStore.editorSettings.insertSpaceAfterCompletion);
+const editSnippetCompletionSingleLine = ref(settingsStore.editorSettings.snippetCompletionSingleLine);
 const editSqlServerSpaceConfirmsCompletion = ref(settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion);
 const editFunctionCompletionIncludeParams = ref(settingsStore.editorSettings.functionCompletionIncludeParams);
 const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceCompletionEnabled);
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
+const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
+const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
 const editExcludedCompletionItems = ref(settingsStore.editorSettings.excludedCompletionItems.join("\n"));
+const completionMatchModeDescription = computed(() => {
+  const key = {
+    contains: "settings.completionMatchModeContainsDescription",
+    fuzzy: "settings.completionMatchModeFuzzyDescription",
+  }[editCompletionMatchMode.value];
+  return t(key);
+});
 const completionTriggerModeDescription = computed(() => {
   const key = {
     manual: "settings.completionTriggerModeManualDescription",
@@ -820,14 +922,16 @@ const completionTriggerModeDescription = computed(() => {
 const editWordWrap = ref(settingsStore.editorSettings.wordWrap);
 const editShowWhitespace = ref(settingsStore.editorSettings.showWhitespace);
 const editDdlOpenMode = ref<EditorSettings["ddlOpenMode"]>(settingsStore.editorSettings.ddlOpenMode);
+const editDdlDisplayMode = ref<EditorSettings["ddlDisplayMode"]>(settingsStore.editorSettings.ddlDisplayMode);
 const editVimModeEnabled = ref(settingsStore.editorSettings.vimModeEnabled);
 const editCaretBrowsingEnabled = ref(settingsStore.editorSettings.caretBrowsingEnabled);
 const editDoubleClickStringSelectionMode = ref<EditorSettings["doubleClickStringSelectionMode"]>(settingsStore.editorSettings.doubleClickStringSelectionMode);
 const editAutoCloseBrackets = ref(settingsStore.editorSettings.autoCloseBrackets);
 const editRestoreSqlFromSourcePasteEnabled = ref(settingsStore.editorSettings.restoreSqlFromSourcePasteEnabled);
 const editSqlSemanticDiagnosticsMode = ref<SqlSemanticDiagnosticsMode>(settingsStore.editorSettings.sqlSemanticDiagnosticsMode);
-const editSqlSemanticDiagnosticsEnabled = ref(settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled);
+const editSqlDiagnostics = computed(() => sqlDiagnosticsPolicy(editSqlSemanticDiagnosticsMode.value));
 const editConfirmDangerousSqlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution);
+const editBlockDdlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution);
 const editContinueOnErrorOnBatch = ref(settingsStore.editorSettings.continueOnErrorOnBatch);
 const editConfirmUnsavedSqlClose = ref(settingsStore.editorSettings.confirmUnsavedSqlClose);
 const editAppCloseUnsavedTabsMode = ref<AppCloseUnsavedTabsMode>(settingsStore.editorSettings.appCloseUnsavedTabsMode);
@@ -836,15 +940,34 @@ const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorS
 const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.welcomePageMode);
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
+const editWindowControlsStyle = ref<WindowControlsStyle>(settingsStore.editorSettings.windowControlsStyle);
+const editDisconnectConnectionsOnExit = ref(settingsStore.editorSettings.disconnectConnectionsOnExit);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
+const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
+const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
+const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnRight);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
+const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
+const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
+  dmabuf_disabled: "settings.linuxFloatingFrameUnavailableDmabuf",
+  no_compositing: "settings.linuxFloatingFrameUnavailableNoCompositing",
+  env_disabled: "settings.linuxFloatingFrameUnavailableEnvDisabled",
+  unsupported_session: "settings.linuxFloatingFrameUnavailableUnsupportedSession",
+};
+const linuxFloatingFrameUnavailableHint = computed(() => {
+  if (isWeb || getPlatform() !== "linux") return null;
+  const reason = (window as unknown as { __DBX_LINUX_FLOATING_UNAVAILABLE__?: string }).__DBX_LINUX_FLOATING_UNAVAILABLE__;
+  const key = reason ? LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS[reason] : undefined;
+  return key ? t(key) : null;
+});
 const editShowTrayIcon = ref(settingsStore.desktopSettings.show_tray_icon);
 const editQuitOnClose = ref(settingsStore.desktopSettings.quit_on_close);
 const desktopCloseBehaviorResetPending = ref(false);
@@ -872,10 +995,13 @@ const editDataGridTransposeMetadataInInfoColumn = ref(settingsStore.editorSettin
 const editColorizeDataGridCellTypes = ref(settingsStore.editorSettings.colorizeDataGridCellTypes);
 const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showIndexIndicatorsInHeader);
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
+const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
 const editDataGridToolbarLayout = ref<DataGridToolbarLayout>(settingsStore.editorSettings.dataGridToolbarLayout);
 const editDataGridKeepFilterEditorExpanded = ref(settingsStore.editorSettings.dataGridKeepFilterEditorExpanded);
+const editDataGridOrderByVisible = ref(settingsStore.editorSettings.dataGridOrderByVisible);
+const editDataGridWhereRatio = ref(settingsStore.editorSettings.dataGridWhereRatio);
 const dataGridFilterViewPreviewExpanded = ref(true);
 const editDataGridTextFilterPanelHeight = ref(settingsStore.editorSettings.dataGridTextFilterPanelHeight);
 const editDefaultAutoKeepResults = ref(settingsStore.editorSettings.defaultAutoKeepResults);
@@ -885,11 +1011,19 @@ const editDefaultExplainView = ref<DefaultExplainView>(settingsStore.editorSetti
 const editDataGridAutoTransposeSingleRow = ref(settingsStore.editorSettings.dataGridAutoTransposeSingleRow);
 const editDataGridCellDetailButtonVisible = ref(settingsStore.editorSettings.dataGridCellDetailButtonVisible);
 const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dataGridCellDetailDialogDefault);
+const editDataGridSqlPreviewDialogDefault = ref(settingsStore.editorSettings.dataGridSqlPreviewDialogDefault);
 const editDataGridCrosshairHighlight = ref(settingsStore.editorSettings.dataGridCrosshairHighlight);
 const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCrosshairRowBg);
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
+const editDataGridPrimaryKeyColumnColorEnabled = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled);
+const editDataGridPrimaryKeyColumnColor = ref(settingsStore.editorSettings.dataGridPrimaryKeyColumnColor);
+const editDataGridNotNullColumnColorEnabled = ref(settingsStore.editorSettings.dataGridNotNullColumnColorEnabled);
+const editDataGridNotNullColumnColor = ref(settingsStore.editorSettings.dataGridNotNullColumnColor);
+const editDataGridRowPadding = ref(settingsStore.editorSettings.dataGridRowPadding);
+const editDataGridConnectionColors = ref(settingsStore.editorSettings.dataGridConnectionColors);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
+const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
 const editPageSize = ref(settingsStore.editorSettings.pageSize);
 const editTableOpenPageSize = ref(settingsStore.editorSettings.tableOpenPageSize);
 const editTableOpenSortMode = ref(settingsStore.editorSettings.tableOpenSortMode);
@@ -904,6 +1038,8 @@ const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculat
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
 const editModelGenerationTemplates = ref(settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template })));
+const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns);
+const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
 const editTableColumnTemplateRows = ref<TableColumnTemplateGridRow[]>(tableColumnTemplateRowsFromSettings(settingsStore.editorSettings.tableColumnTemplateFields));
 const editTableColumnTemplateDatabaseType = ref<DatabaseType>(TABLE_COLUMN_TEMPLATE_DATABASE_TYPES[0] ?? "mysql");
 const editSqlVariableSubstitutionEnabled = ref(settingsStore.editorSettings.sqlVariableSubstitutionEnabled);
@@ -912,6 +1048,10 @@ const editSqlVariableSyntaxDatabaseType = ref<DatabaseType>(SQL_VARIABLE_SYNTAX_
 
 function updateTableOpenPageSizeDraft(value: string | number) {
   editTableOpenPageSize.value = normalizeTableOpenPageSizeDraft(value);
+}
+
+function commitCompletionAutoActivationDelayInput() {
+  editCompletionAutoActivationDelayMs.value = normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value);
 }
 
 function updatePageSizeDraft(value: string | number) {
@@ -1002,7 +1142,9 @@ const editingShortcutId = ref<ShortcutActionId | null>(null);
 const modifierDoubleTapRecorder = createModifierDoubleTapShortcutController();
 watch(editingShortcutId, () => modifierDoubleTapRecorder.reset(), { flush: "sync" });
 const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation);
+const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
+const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1011,12 +1153,17 @@ const editSidebarSearchOpenedDatabasesOnly = ref(settingsStore.editorSettings.si
 const editAutoSelectActiveSidebarNode = ref(settingsStore.editorSettings.autoSelectActiveSidebarNode);
 const editSidebarPinDefaultDatabase = ref(settingsStore.editorSettings.sidebarPinDefaultDatabase);
 const editSidebarBrowseObjectsOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation);
+const editSidebarAutoExpandOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation);
+const editSidebarPreloadSqlServerLinkedServers = ref(settingsStore.editorSettings.sidebarPreloadSqlServerLinkedServers);
+const editSidebarTableDoubleClickAction = ref(settingsStore.editorSettings.sidebarTableDoubleClickAction);
 const editOpenTabsRestoreMode = ref<OpenTabsRestoreMode>(settingsStore.editorSettings.openTabsRestoreMode);
 const editAutoReloadRestoredDataTabsOnOpen = ref(settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen);
 const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsStore.editorSettings.disconnectTabHandlingMode);
 const editDeleteConnectionTabHandlingMode = ref<DeleteConnectionTabHandlingMode>(settingsStore.editorSettings.deleteConnectionTabHandlingMode);
 const editRememberConnectionDatabaseOnDelete = ref(settingsStore.editorSettings.rememberConnectionDatabaseOnDelete);
 const editDeepLinkConnectionConfirmMode = ref<DeepLinkConnectionConfirmMode>(settingsStore.editorSettings.deepLinkConnectionConfirmMode);
+const editDuplicateTabTitleMode = ref<DuplicateTabTitleMode>(settingsStore.editorSettings.duplicateTabTitleMode);
+const editConnectionTabTitleFormat = ref<ConnectionTabTitleFormat>(settingsStore.editorSettings.connectionTabTitleFormat);
 // 「记住的连接名 → 数据库」是累积数据而非偏好设置，不进弹窗草稿；这里直接读写 store，
 // 让清除操作立即生效，不受弹窗的保存/取消影响。
 const rememberedConnectionDatabaseCount = computed(() => Object.keys(settingsStore.editorSettings.rememberedConnectionDatabases).length);
@@ -1056,18 +1203,29 @@ const editRedisKeyTemplates = ref(normalizeRedisKeyTemplates(settingsStore.edito
 const editRedisDatabaseDisplayLimit = ref(settingsStore.editorSettings.redisDatabaseDisplayLimit);
 const editSidebarObjectInfoMode = ref<SidebarObjectInfoMode>(settingsStore.editorSettings.sidebarObjectInfoMode);
 const editSidebarAllowHorizontalScroll = ref(settingsStore.editorSettings.sidebarAllowHorizontalScroll);
+const editSidebarShowConnectionEndpoints = ref(settingsStore.editorSettings.sidebarShowConnectionEndpoints);
+const editSidebarShowGroupConnectionCounts = ref(settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
+const editSidebarEmacsNavigation = ref(settingsStore.editorSettings.sidebarEmacsNavigation);
+const editSidebarShowPinnedObjects = ref(settingsStore.editorSettings.sidebarShowPinnedObjects);
+const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
+const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
+const editHoverTooltipDelayMs = ref(settingsStore.editorSettings.hoverTooltipDelayMs);
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
 const editSidebarIndent = ref(settingsStore.editorSettings.sidebarIndent);
 const editSidebarFontSize = ref(settingsStore.editorSettings.sidebarFontSize);
 const editSidebarDensity = ref<SidebarDensity>(settingsStore.editorSettings.sidebarDensity);
+const editSidebarConnectionIconStyle = ref<SidebarConnectionIconStyle>(settingsStore.editorSettings.sidebarConnectionIconStyle);
 const editExportBatchSize = ref(settingsStore.editorSettings.exportBatchSize);
 const editPreferredExportPath = ref(settingsStore.editorSettings.preferredExportPath);
 const editDamengClientBinDir = ref(settingsStore.editorSettings.damengClientBinDir);
 const editAutoOpenExportFolder = ref(settingsStore.editorSettings.autoOpenExportFolder);
 const editApplyColumnFormattersOnExport = ref(settingsStore.editorSettings.applyColumnFormattersOnExport);
+const editCsvWithoutBom = ref(settingsStore.editorSettings.csvWithoutBom);
+const editCsvLongIntegerAsText = ref(settingsStore.editorSettings.csvLongIntegerAsText);
 const editCsvQuoteMode = ref<CsvQuoteMode>(settingsStore.editorSettings.csvQuoteMode);
 const editCsvNullMode = ref<CsvNullMode>(settingsStore.editorSettings.csvNullMode);
 const editQueryResultExportFileNameSource = ref<QueryResultExportFileNameSource>(settingsStore.editorSettings.queryResultExportFileNameSource);
+const editGlobalNumberGrouping = ref(settingsStore.editorSettings.globalNumberGrouping);
 const editGlobalDateTimeDisplayFormat = ref(settingsStore.editorSettings.globalDateTimeDisplayFormat);
 const editGlobalDateTimeExportFormat = ref(settingsStore.editorSettings.globalDateTimeExportFormat);
 const editGlobalDateTimeImportFormat = ref(settingsStore.editorSettings.globalDateTimeImportFormat);
@@ -1085,11 +1243,17 @@ const editQueryExportKeysetOptimizationEnabled = ref(settingsStore.editorSetting
 const editUpdateDownloadSource = ref<UpdateDownloadSource>(settingsStore.editorSettings.updateDownloadSource);
 const editUpdateChannel = ref<UpdateChannel>(settingsStore.editorSettings.updateChannel);
 const editToolbarItems = ref({ ...settingsStore.editorSettings.toolbarItems });
+const editToolbarItemOrder = ref([...settingsStore.editorSettings.toolbarItemOrder]);
+function toolbarGroupItems(group: ToolbarSettingsGroup) {
+  const keys = new Set(toolbarGroupOrder(editToolbarItemOrder.value, group));
+  return toolbarVisibilityItems.value.filter((item) => keys.has(item.key));
+}
+function toggleToolbarMenuPin(key: ToolbarMenuItemKey) {
+  const pinned = editToolbarItems.value.pinnedMenuItems;
+  editToolbarItems.value.pinnedMenuItems = pinned.includes(key) ? pinned.filter((item) => item !== key) : [...pinned, key];
+}
 // Desktop-only toolbar buttons (always-on-top) can never render in the Web build, so their switches stay out of the Web settings dialog.
 const toolbarVisibilityItems = computed(() => visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, isWeb));
-function getToolbarVisibilityItemLabel(item: ToolbarVisibilityItem): string {
-  return toolbarVisibilityItemLabel(item, t);
-}
 const systemFonts = ref<string[]>([]);
 const systemFontsLoading = ref(false);
 const systemFontsLoaded = ref(false);
@@ -1137,7 +1301,19 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
 
   return "deepLinkConnectionConfirmModeAlwaysDescription";
 });
+const duplicateTabTitleModeDescriptionKey = computed(() => {
+  switch (editDuplicateTabTitleMode.value) {
+    case "connection":
+      return "duplicateTabTitleModeConnectionDescription";
+    case "none":
+      return "duplicateTabTitleModeNoneDescription";
+  }
+
+  return "duplicateTabTitleModeOrdinalDescription";
+});
+const connectionTabTitleFormatDescriptionKey = computed(() => (editConnectionTabTitleFormat.value === "user-at-connection" ? "connectionTabTitleFormatUserAtConnectionDescription" : "connectionTabTitleFormatConnectionDescription"));
 const normalizedEditTableColumnTemplateFields = computed(() => tableColumnTemplateRowsToSettings(editTableColumnTemplateRows.value));
+const presetHiddenCommonColumnNames = computed(() => resolveHiddenCommonColumnNames({ tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value }).join("\n"));
 const visibleTableColumnTemplateRows = computed(() =>
   editTableColumnTemplateRows.value.filter((row) => {
     if (row.overrides.length === 0) return true;
@@ -1152,6 +1328,76 @@ function editableSnippet(snippet: SqlSnippet): SqlSnippet {
 
 const editSnippets = ref<SqlSnippet[]>(settingsStore.editorSettings.snippets.map(editableSnippet));
 const editSnippetTriggerKey = ref<SnippetTriggerKey>(settingsStore.editorSettings.snippetTriggerKey);
+
+// --- Snippet filter ---
+const snippetFilter = ref("");
+
+const visibleSnippets = computed(() => {
+  const query = snippetFilter.value.trim().toLocaleLowerCase();
+  if (!query) return editSnippets.value;
+  return editSnippets.value.filter((snippet) => snippet.label.toLocaleLowerCase().includes(query) || snippet.prefix.toLocaleLowerCase().includes(query) || snippet.body.toLocaleLowerCase().includes(query));
+});
+
+// --- Snippet bulk selection ---
+const selectedSnippetIds = ref<Set<string>>(new Set());
+
+const selectedSnippetCount = computed(() => editSnippets.value.reduce((count, snippet) => count + (selectedSnippetIds.value.has(snippet.id) ? 1 : 0), 0));
+// Select-all follows the current filter (it selects exactly the visible rows);
+// rows hidden by the filter keep their selection state.
+const allSnippetsSelected = computed(() => visibleSnippets.value.length > 0 && visibleSnippets.value.every((snippet) => selectedSnippetIds.value.has(snippet.id)));
+
+// Anchor for shift range selection: the last plain-clicked checkbox row. It
+// never drives rendering, so it does not need to be reactive.
+let snippetSelectionAnchorId: string | undefined;
+// Whether this click can form a range: the change handler spreads the clicked
+// row's post-toggle state across the whole span from the anchor. Nothing here
+// is preventDefault'ed — canceled checkbox clicks rebound after the render
+// falls back on WebView2, so the range logic rides the native toggle instead:
+// whatever the clicked row toggles to, the whole range follows, and the visual
+// state can never diverge from the selection set.
+let snippetRangeClickPending = false;
+
+function handleSnippetCheckboxClick(event: MouseEvent, snippet: SqlSnippet) {
+  snippetRangeClickPending = event.shiftKey && !!applySnippetRangeSelection(selectedSnippetIds.value, visibleSnippets.value, snippetSelectionAnchorId, snippet.id);
+  if (!snippetRangeClickPending) snippetSelectionAnchorId = snippet.id;
+}
+
+function handleSnippetCheckboxChange(snippet: SqlSnippet, checked: boolean) {
+  const pending = snippetRangeClickPending;
+  snippetRangeClickPending = false;
+  const next = pending ? applySnippetRangeSelection(selectedSnippetIds.value, visibleSnippets.value, snippetSelectionAnchorId, snippet.id, checked) : null;
+  if (next) {
+    // A range formed: the anchor stays put so further shift-clicks can extend
+    // other spans; the anchor row is an endpoint of this span, so its checked
+    // state unifies with the span and :checked aligns it on the next render.
+    selectedSnippetIds.value = next;
+    return;
+  }
+  // Plain toggle, or a shift-click with no usable anchor (nothing plain-clicked
+  // yet, the anchor filtered out or deleted, or the clicked row is the anchor
+  // itself)
+  const update = new Set(selectedSnippetIds.value);
+  if (checked) update.add(snippet.id);
+  else update.delete(snippet.id);
+  selectedSnippetIds.value = update;
+}
+
+function toggleAllSnippetsSelected(checked: boolean) {
+  const next = new Set(selectedSnippetIds.value);
+  for (const snippet of visibleSnippets.value) {
+    if (checked) next.add(snippet.id);
+    else next.delete(snippet.id);
+  }
+  selectedSnippetIds.value = next;
+}
+
+function deleteSelectedSnippets() {
+  const deletable = editSnippets.value.filter((snippet) => selectedSnippetIds.value.has(snippet.id));
+  if (deletable.length === 0) return;
+  if (!window.confirm(`Delete ${deletable.length} selected snippet${deletable.length === 1 ? "" : "s"}?`)) return;
+  editSnippets.value = editSnippets.value.filter((snippet) => !selectedSnippetIds.value.has(snippet.id));
+  selectedSnippetIds.value = new Set();
+}
 
 function editableSqlShortcut(action: SqlShortcutAction): SqlShortcutAction {
   const next: SqlShortcutAction = { ...action, enabled: action.enabled !== false };
@@ -1232,6 +1478,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   return {
     fontFamily: editFontFamily.value,
     fontSize: editFontSize.value,
+    sqlLineHeight: editSqlLineHeight.value,
     tableFontFamily: editTableFontFamily.value,
     uiFontFamily: editUiFontFamily.value,
     uiScale: editUiScale.value,
@@ -1245,27 +1492,39 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit.value,
     globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs.value,
     globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs.value,
+    globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs.value,
+    globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs.value,
+    globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs.value,
     executeAllOnBlankLine: editExecuteAllOnBlankLine.value,
     showExecutionTargetPicker: editShowExecutionTargetPicker.value,
     showStatementRunButtons: editShowStatementRunButtons.value,
     locateCursorOnGutterExecute: editLocateCursorOnGutterExecute.value,
+    notifySlowQueryCompletion: editNotifySlowQueryCompletion.value,
     showLineNumbers: editShowLineNumbers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
     autoAliasTables: editAutoAliasTables.value,
+    preferredTableAlias: editPreferredTableAlias.value.trim(),
+    qualifyColumnCompletions: editQualifyColumnCompletions.value,
+    batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments.value,
+    batchColumnSelectionEnabled: editBatchColumnSelectionEnabled.value,
     tableCompletionSchemaQualification: editTableCompletionSchemaQualification.value,
     insertSpaceAfterCompletion: editInsertSpaceAfterCompletion.value,
+    snippetCompletionSingleLine: editSnippetCompletionSingleLine.value,
     sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion.value,
     functionCompletionIncludeParams: editFunctionCompletionIncludeParams.value,
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
+    completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
+    completionMatchMode: editCompletionMatchMode.value,
     excludedCompletionItems: normalizeExcludedCompletionItems(editExcludedCompletionItems.value),
     wordWrap: editWordWrap.value,
     showWhitespace: editShowWhitespace.value,
     ddlOpenMode: editDdlOpenMode.value,
+    ddlDisplayMode: editDdlDisplayMode.value,
     vimModeEnabled: editVimModeEnabled.value,
     caretBrowsingEnabled: editCaretBrowsingEnabled.value,
     doubleClickStringSelectionMode: editDoubleClickStringSelectionMode.value,
@@ -1273,6 +1532,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     restoreSqlFromSourcePasteEnabled: editRestoreSqlFromSourcePasteEnabled.value,
     sqlSemanticDiagnosticsMode: editSqlSemanticDiagnosticsMode.value,
     confirmDangerousSqlExecution: editConfirmDangerousSqlExecution.value,
+    blockDdlExecution: editConfirmDangerousSqlExecution.value && editBlockDdlExecution.value,
     continueOnErrorOnBatch: editContinueOnErrorOnBatch.value,
     confirmUnsavedSqlClose: editConfirmUnsavedSqlClose.value,
     appCloseUnsavedTabsMode: editAppCloseUnsavedTabsMode.value,
@@ -1281,14 +1541,21 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     welcomePageMode: editWelcomePageMode.value,
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
+    windowControlsStyle: editWindowControlsStyle.value,
+    disconnectConnectionsOnExit: editDisconnectConnectionsOnExit.value,
     tabLayout: editTabLayout.value,
+    tabWrapMaxRows: editTabWrapMaxRows.value,
+    crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
+    queryResultsOnRight: editQueryResultsOnRight.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
     tabGroupMode: editTabGroupMode.value,
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
+    tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
     showColumnTypesInHeader: editShowColumnTypesInHeader.value,
@@ -1303,10 +1570,13 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId.value,
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
+    queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
     dataGridQuickEntry: editDataGridQuickEntry.value,
     dataGridFilterEditorView: editDataGridFilterEditorView.value,
     dataGridToolbarLayout: editDataGridToolbarLayout.value,
     dataGridKeepFilterEditorExpanded: editDataGridKeepFilterEditorExpanded.value,
+    dataGridOrderByVisible: editDataGridOrderByVisible.value,
+    dataGridWhereRatio: editDataGridWhereRatio.value,
     dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight.value,
     defaultAutoKeepResults: editDefaultAutoKeepResults.value,
     pinResultTabOnClick: editPinResultTabOnClick.value,
@@ -1315,11 +1585,19 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow.value,
     dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible.value,
     dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault.value,
+    dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault.value,
     dataGridCrosshairHighlight: editDataGridCrosshairHighlight.value,
     dataGridCrosshairRowBg: editDataGridCrosshairRowBg.value,
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
+    dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled.value,
+    dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor.value,
+    dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled.value,
+    dataGridNotNullColumnColor: editDataGridNotNullColumnColor.value,
+    dataGridRowPadding: editDataGridRowPadding.value,
+    dataGridConnectionColors: editDataGridConnectionColors.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
+    dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
@@ -1334,23 +1612,32 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     infiniteScroll: editInfiniteScroll.value,
     regexMaxMatchCount: editRegexMaxMatchCount.value,
     autoCalculateTotalRows: editAutoCalculateTotalRows.value,
+    hideCommonColumns: editHideCommonColumns.value,
+    hiddenCommonColumnNames: normalizeHiddenCommonColumnNames(editHiddenCommonColumnNames.value?.split("\n")),
     tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value,
     shortcuts: editShortcuts.value,
     sqlFormatter: normalizeSqlFormatterSettings(editSqlFormatter.value),
     sidebarActivation: editSidebarActivation.value,
+    sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
+    sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
     autoSelectActiveSidebarNode: editAutoSelectActiveSidebarNode.value,
     sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase.value,
     sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation.value,
+    sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation.value,
+    sidebarPreloadSqlServerLinkedServers: editSidebarPreloadSqlServerLinkedServers.value,
+    sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction.value,
     openTabsRestoreMode: editOpenTabsRestoreMode.value,
     autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen.value,
     disconnectTabHandlingMode: editDisconnectTabHandlingMode.value,
     deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode.value,
     rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete.value,
     deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode.value,
+    duplicateTabTitleMode: editDuplicateTabTitleMode.value,
+    connectionTabTitleFormat: editConnectionTabTitleFormat.value,
     dataTabReuseMode: editDataTabReuseMode.value,
     openDataTabsNextToActive: editOpenDataTabsNextToActive.value,
     openTablesInDetachedWindow: editOpenTablesInDetachedWindow.value,
@@ -1370,10 +1657,18 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     autoUpdatePlugins: editAutoUpdatePlugins.value,
     sidebarObjectInfoMode: editSidebarObjectInfoMode.value,
     sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll.value,
+    sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints.value,
+    sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts.value,
+    sidebarEmacsNavigation: editSidebarEmacsNavigation.value,
+    sidebarShowPinnedObjects: editSidebarShowPinnedObjects.value,
+    sidebarHoverEnabled: editSidebarHoverEnabled.value,
+    sidebarHoverDelay: editSidebarHoverDelay.value,
+    hoverTooltipDelayMs: normalizeHoverTooltipDelayMs(editHoverTooltipDelayMs.value),
     sidebarShowTooltips: editSidebarShowTooltips.value,
     sidebarIndent: editSidebarIndent.value,
     sidebarFontSize: editSidebarFontSize.value,
     sidebarDensity: editSidebarDensity.value,
+    sidebarConnectionIconStyle: editSidebarConnectionIconStyle.value,
     sidebarHiddenTablePrefixes: normalizeSidebarHiddenTablePrefixes(editSidebarHiddenTablePrefixes.value),
     sidebarCopyTableNameSeparator: editSidebarCopyTableNameSeparator.value,
     sidebarCopyTableNameIncludeSchema: editSidebarCopyTableNameIncludeSchema.value,
@@ -1384,9 +1679,12 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     damengClientBinDir: editDamengClientBinDir.value,
     autoOpenExportFolder: editAutoOpenExportFolder.value,
     applyColumnFormattersOnExport: editApplyColumnFormattersOnExport.value,
+    csvWithoutBom: editCsvWithoutBom.value,
+    csvLongIntegerAsText: editCsvLongIntegerAsText.value,
     csvQuoteMode: editCsvQuoteMode.value,
     csvNullMode: editCsvNullMode.value,
     queryResultExportFileNameSource: editQueryResultExportFileNameSource.value,
+    globalNumberGrouping: editGlobalNumberGrouping.value,
     globalDateTimeDisplayFormat: editGlobalDateTimeDisplayFormat.value,
     globalDateTimeExportFormat: editGlobalDateTimeExportFormat.value,
     globalDateTimeImportFormat: editGlobalDateTimeImportFormat.value,
@@ -1396,6 +1694,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     updateDownloadSource: editUpdateDownloadSource.value,
     updateChannel: editUpdateChannel.value,
     toolbarItems: { ...editToolbarItems.value },
+    toolbarItemOrder: [...editToolbarItemOrder.value],
     snippets: editSnippets.value,
     snippetTriggerKey: editSnippetTriggerKey.value,
     sqlShortcuts: editSqlShortcuts.value,
@@ -1413,8 +1712,8 @@ const hasEditorDraftChanges = computed(() => editorSettingsDraftChanged(currentE
 // open. Refresh untouched draft fields so both entry points stay consistent,
 // without overwriting an edit the user is actively making here.
 watch(
-  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize] as const,
-  ([pageSize, tableOpenPageSize]) => {
+  () => [settingsStore.editorSettings.pageSize, settingsStore.editorSettings.tableOpenPageSize, settingsStore.editorSettings.queryResultMaxRows] as const,
+  ([pageSize, tableOpenPageSize, queryResultMaxRows]) => {
     if (editPageSize.value === editEditorSettingsBase.value.pageSize) {
       editPageSize.value = pageSize;
       editEditorSettingsBase.value.pageSize = pageSize;
@@ -1422,6 +1721,10 @@ watch(
     if (editTableOpenPageSize.value === editEditorSettingsBase.value.tableOpenPageSize) {
       editTableOpenPageSize.value = tableOpenPageSize;
       editEditorSettingsBase.value.tableOpenPageSize = tableOpenPageSize;
+    }
+    if (editQueryResultMaxRows.value === editEditorSettingsBase.value.queryResultMaxRows) {
+      editQueryResultMaxRows.value = queryResultMaxRows;
+      editEditorSettingsBase.value.queryResultMaxRows = queryResultMaxRows;
     }
   },
 );
@@ -1637,11 +1940,140 @@ function setSnippetEnabled(id: string, enabled: boolean) {
 
 function deleteSnippet(id: string) {
   editSnippets.value = editSnippets.value.filter((s) => s.id !== id);
+  selectedSnippetIds.value.delete(id);
 }
 
 function confirmDeleteSnippet(snippet: SqlSnippet) {
   if (window.confirm(`Delete snippet "${snippet.label}"?`)) {
     deleteSnippet(snippet.id);
+  }
+}
+// --- Snippet import (VS Code snippets JSON) ---
+
+const snippetsImporting = ref(false);
+const snippetsFileInputRef = ref<HTMLInputElement | null>(null);
+
+function onImportSnippetsClick() {
+  if (snippetsImporting.value) return;
+  if (isTauriRuntime()) {
+    void importSnippetsFromDesktop();
+    return;
+  }
+  snippetsFileInputRef.value?.click();
+}
+
+async function importSnippetsFromDesktop() {
+  snippetsImporting.value = true;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "VS Code Snippets", extensions: ["json", "code-snippets"] }],
+    });
+    if (typeof selected !== "string") return;
+    const { open: openFile } = await import("@tauri-apps/plugin-fs");
+    const file = await openFile(selected, { read: true });
+    try {
+      applyImportedSnippets(await readVscodeSnippetsFile(file));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    toast(t("settings.snippetsImportReadFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsImporting.value = false;
+  }
+}
+
+async function handleSnippetsFileInputChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  // Reject oversized files before reading them into memory.
+  if (file.size > MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES) {
+    toast(translateSnippetsImportError({ code: "too-large" }), 5000);
+    return;
+  }
+  snippetsImporting.value = true;
+  try {
+    applyImportedSnippets(parseVscodeSnippetsFile(await file.text()));
+  } catch (error) {
+    toast(t("settings.snippetsImportReadFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsImporting.value = false;
+  }
+}
+
+// Import only updates the draft; the snippets tab is Apply-based, so the dirty
+// check and Apply footer pick the change up without touching the store here.
+function applyImportedSnippets(result: VscodeSnippetsParseResult) {
+  if (!result.ok) {
+    toast(translateSnippetsImportError(result.error), 5000);
+    return;
+  }
+  const merged = mergeImportedVscodeSnippets(editSnippets.value, result.value);
+  editSnippets.value = merged.snippets;
+  toast(merged.renamedCount > 0 ? t("settings.snippetsImportSuccessRenamed", { count: merged.importedCount, renamed: merged.renamedCount }) : t("settings.snippetsImportSuccess", { count: merged.importedCount }), 2500);
+}
+
+function translateSnippetsImportError(error: VscodeSnippetsImportError): string {
+  switch (error.code) {
+    case "too-large":
+      return t("settings.snippetsImportFileTooLarge", { limit: `${MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES / (1024 * 1024)} MB` });
+    case "invalid-json":
+      return t("settings.snippetsImportInvalidJson");
+    case "invalid-structure":
+      return t("settings.snippetsImportInvalidStructure");
+    case "no-valid-snippets":
+      return t("settings.snippetsImportNoValidSnippets");
+  }
+}
+
+// --- Snippet export (VS Code snippets JSON) ---
+
+const snippetsExporting = ref(false);
+
+function onExportSnippetsClick() {
+  if (snippetsExporting.value || editSnippets.value.length === 0) return;
+  if (isTauriRuntime()) {
+    void exportSnippetsToDesktop();
+    return;
+  }
+  exportSnippetsToBrowser();
+}
+
+async function exportSnippetsToDesktop() {
+  snippetsExporting.value = true;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const target = await save({
+      defaultPath: "dbx-snippets.json",
+      filters: [{ name: "VS Code Snippets", extensions: ["json", "code-snippets"] }],
+    });
+    if (typeof target !== "string") return;
+    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+    await writeTextFile(target, serializeVscodeSnippetsFile(editSnippets.value));
+    toast(t("settings.snippetsExportSuccess", { count: editSnippets.value.length }), 2500);
+  } catch (error) {
+    toast(t("settings.snippetsExportWriteFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsExporting.value = false;
+  }
+}
+
+function exportSnippetsToBrowser() {
+  try {
+    const blob = new Blob([serializeVscodeSnippetsFile(editSnippets.value)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "dbx-snippets.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    toast(t("settings.snippetsExportSuccess", { count: editSnippets.value.length }), 2500);
+  } catch (error) {
+    toast(t("settings.snippetsExportWriteFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   }
 }
 
@@ -1727,11 +2159,14 @@ const sqlShortcutFormPreviewSql = computed(() =>
       sqlByDatabaseType: sqlShortcutForm.value.sqlByDatabaseType,
     },
     sqlShortcutForm.value.kind === "select-limit" ? sqlShortcutPreviewDatabaseType.value : sqlShortcutForm.value.editingDatabaseType || undefined,
+    // Generated keywords (not the stored template) follow the formatter case, so
+    // the preview must show exactly what the action will insert (#17301).
+    settingsStore.editorSettings.sqlFormatter.keywordCase,
   ),
 );
 
 function sqlShortcutListSql(action: SqlShortcutAction): string {
-  return sqlShortcutDisplaySql(action);
+  return sqlShortcutListDisplaySql(action);
 }
 
 function sqlShortcutDatabaseTypesLabel(action: SqlShortcutAction): string {
@@ -1935,6 +2370,7 @@ const hasImportedSettingsPendingApply = ref(false);
 function syncEditorSettingsDraftFromStore() {
   editFontFamily.value = settingsStore.editorSettings.fontFamily;
   editFontSize.value = settingsStore.editorSettings.fontSize;
+  editSqlLineHeight.value = settingsStore.editorSettings.sqlLineHeight;
   editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
   editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
@@ -1951,35 +2387,47 @@ function syncEditorSettingsDraftFromStore() {
   editKeepExplicitTransactionInAutoCommit.value = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = settingsStore.editorSettings.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = settingsStore.editorSettings.showExecutionTargetPicker;
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = settingsStore.editorSettings.locateCursorOnGutterExecute;
+  editNotifySlowQueryCompletion.value = settingsStore.editorSettings.notifySlowQueryCompletion;
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
   editAutoAliasTables.value = settingsStore.editorSettings.autoAliasTables;
+  editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
+  editQualifyColumnCompletions.value = settingsStore.editorSettings.qualifyColumnCompletions;
+  editBatchColumnSelectionIncludeComments.value = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = settingsStore.editorSettings.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = settingsStore.editorSettings.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = settingsStore.editorSettings.insertSpaceAfterCompletion;
+  editSnippetCompletionSingleLine.value = settingsStore.editorSettings.snippetCompletionSingleLine;
   editSqlServerSpaceConfirmsCompletion.value = settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
   editFunctionCompletionIncludeParams.value = settingsStore.editorSettings.functionCompletionIncludeParams;
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = settingsStore.editorSettings.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = settingsStore.editorSettings.selectFirstCompletionOnOpen;
+  editCompletionAutoActivationDelayMs.value = settingsStore.editorSettings.completionAutoActivationDelayMs;
   editCompletionTriggerMode.value = settingsStore.editorSettings.completionTriggerMode;
+  editCompletionMatchMode.value = settingsStore.editorSettings.completionMatchMode;
   editExcludedCompletionItems.value = settingsStore.editorSettings.excludedCompletionItems.join("\n");
   editWordWrap.value = settingsStore.editorSettings.wordWrap;
   editShowWhitespace.value = settingsStore.editorSettings.showWhitespace;
   editDdlOpenMode.value = settingsStore.editorSettings.ddlOpenMode;
+  editDdlDisplayMode.value = settingsStore.editorSettings.ddlDisplayMode;
   editVimModeEnabled.value = settingsStore.editorSettings.vimModeEnabled;
   editCaretBrowsingEnabled.value = settingsStore.editorSettings.caretBrowsingEnabled;
   editDoubleClickStringSelectionMode.value = settingsStore.editorSettings.doubleClickStringSelectionMode;
   editAutoCloseBrackets.value = settingsStore.editorSettings.autoCloseBrackets;
   editRestoreSqlFromSourcePasteEnabled.value = settingsStore.editorSettings.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = settingsStore.editorSettings.sqlSemanticDiagnosticsMode;
-  editSqlSemanticDiagnosticsEnabled.value = settingsStore.editorSettings.sqlSemanticDiagnosticsEnabled;
   editConfirmDangerousSqlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution;
+  editBlockDdlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution;
   editContinueOnErrorOnBatch.value = settingsStore.editorSettings.continueOnErrorOnBatch;
   editConfirmUnsavedSqlClose.value = settingsStore.editorSettings.confirmUnsavedSqlClose;
   editAppCloseUnsavedTabsMode.value = settingsStore.editorSettings.appCloseUnsavedTabsMode;
@@ -1988,14 +2436,21 @@ function syncEditorSettingsDraftFromStore() {
   editWelcomePageMode.value = settingsStore.editorSettings.welcomePageMode;
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
+  editWindowControlsStyle.value = settingsStore.editorSettings.windowControlsStyle;
+  editDisconnectConnectionsOnExit.value = settingsStore.editorSettings.disconnectConnectionsOnExit;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
+  editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
+  editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
+  editQueryResultsOnRight.value = settingsStore.editorSettings.queryResultsOnRight;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
+  editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
   editShowColumnTypesInHeader.value = settingsStore.editorSettings.showColumnTypesInHeader;
@@ -2010,10 +2465,13 @@ function syncEditorSettingsDraftFromStore() {
   editActiveDataGridTypeColorSchemeId.value = settingsStore.editorSettings.activeDataGridTypeColorSchemeId;
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
+  editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
   editDataGridQuickEntry.value = settingsStore.editorSettings.dataGridQuickEntry;
   editDataGridFilterEditorView.value = settingsStore.editorSettings.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = settingsStore.editorSettings.dataGridToolbarLayout;
   editDataGridKeepFilterEditorExpanded.value = settingsStore.editorSettings.dataGridKeepFilterEditorExpanded;
+  editDataGridOrderByVisible.value = settingsStore.editorSettings.dataGridOrderByVisible;
+  editDataGridWhereRatio.value = settingsStore.editorSettings.dataGridWhereRatio;
   editDataGridTextFilterPanelHeight.value = settingsStore.editorSettings.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = settingsStore.editorSettings.defaultAutoKeepResults;
   editPinResultTabOnClick.value = settingsStore.editorSettings.pinResultTabOnClick;
@@ -2022,11 +2480,19 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridAutoTransposeSingleRow.value = settingsStore.editorSettings.dataGridAutoTransposeSingleRow;
   editDataGridCellDetailButtonVisible.value = settingsStore.editorSettings.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = settingsStore.editorSettings.dataGridCellDetailDialogDefault;
+  editDataGridSqlPreviewDialogDefault.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault;
   editDataGridCrosshairHighlight.value = settingsStore.editorSettings.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = settingsStore.editorSettings.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = settingsStore.editorSettings.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = settingsStore.editorSettings.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = settingsStore.editorSettings.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = settingsStore.editorSettings.dataGridRowPadding;
+  editDataGridConnectionColors.value = settingsStore.editorSettings.dataGridConnectionColors;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
+  editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -2041,24 +2507,33 @@ function syncEditorSettingsDraftFromStore() {
   editInfiniteScroll.value = settingsStore.editorSettings.infiniteScroll;
   editRegexMaxMatchCount.value = settingsStore.editorSettings.regexMaxMatchCount;
   editAutoCalculateTotalRows.value = settingsStore.editorSettings.autoCalculateTotalRows;
+  editHideCommonColumns.value = settingsStore.editorSettings.hideCommonColumns;
+  editHiddenCommonColumnNames.value = settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null;
   editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(settingsStore.editorSettings.tableColumnTemplateFields);
   editShortcuts.value = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   editSqlFormatter.value = normalizeSqlFormatterSettings(settingsStore.editorSettings.sqlFormatter);
   sqlFormatterConfigValid.value = true;
   editSidebarActivation.value = settingsStore.editorSettings.sidebarActivation;
+  editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
+  editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
   editAutoSelectActiveSidebarNode.value = settingsStore.editorSettings.autoSelectActiveSidebarNode;
   editSidebarPinDefaultDatabase.value = settingsStore.editorSettings.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation;
+  editSidebarAutoExpandOnDatabaseActivation.value = settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation;
+  editSidebarPreloadSqlServerLinkedServers.value = settingsStore.editorSettings.sidebarPreloadSqlServerLinkedServers;
+  editSidebarTableDoubleClickAction.value = settingsStore.editorSettings.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = settingsStore.editorSettings.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = settingsStore.editorSettings.disconnectTabHandlingMode;
   editDeleteConnectionTabHandlingMode.value = settingsStore.editorSettings.deleteConnectionTabHandlingMode;
   editRememberConnectionDatabaseOnDelete.value = settingsStore.editorSettings.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = settingsStore.editorSettings.deepLinkConnectionConfirmMode;
+  editDuplicateTabTitleMode.value = settingsStore.editorSettings.duplicateTabTitleMode;
+  editConnectionTabTitleFormat.value = settingsStore.editorSettings.connectionTabTitleFormat;
   editDataTabReuseMode.value = settingsStore.editorSettings.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = settingsStore.editorSettings.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = settingsStore.editorSettings.openTablesInDetachedWindow;
@@ -2082,18 +2557,29 @@ function syncEditorSettingsDraftFromStore() {
   editRedisDatabaseDisplayLimit.value = settingsStore.editorSettings.redisDatabaseDisplayLimit;
   editSidebarObjectInfoMode.value = settingsStore.editorSettings.sidebarObjectInfoMode;
   editSidebarAllowHorizontalScroll.value = settingsStore.editorSettings.sidebarAllowHorizontalScroll;
+  editSidebarShowConnectionEndpoints.value = settingsStore.editorSettings.sidebarShowConnectionEndpoints;
+  editSidebarShowGroupConnectionCounts.value = settingsStore.editorSettings.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = settingsStore.editorSettings.sidebarEmacsNavigation;
+  editSidebarShowPinnedObjects.value = settingsStore.editorSettings.sidebarShowPinnedObjects;
+  editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
+  editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = settingsStore.editorSettings.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
   editSidebarIndent.value = settingsStore.editorSettings.sidebarIndent;
   editSidebarFontSize.value = settingsStore.editorSettings.sidebarFontSize;
   editSidebarDensity.value = settingsStore.editorSettings.sidebarDensity;
+  editSidebarConnectionIconStyle.value = settingsStore.editorSettings.sidebarConnectionIconStyle;
   editExportBatchSize.value = settingsStore.editorSettings.exportBatchSize;
   editPreferredExportPath.value = settingsStore.editorSettings.preferredExportPath;
   editDamengClientBinDir.value = settingsStore.editorSettings.damengClientBinDir;
   editAutoOpenExportFolder.value = settingsStore.editorSettings.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = settingsStore.editorSettings.applyColumnFormattersOnExport;
+  editCsvWithoutBom.value = settingsStore.editorSettings.csvWithoutBom;
+  editCsvLongIntegerAsText.value = settingsStore.editorSettings.csvLongIntegerAsText;
   editCsvQuoteMode.value = settingsStore.editorSettings.csvQuoteMode;
   editCsvNullMode.value = settingsStore.editorSettings.csvNullMode;
   editQueryResultExportFileNameSource.value = settingsStore.editorSettings.queryResultExportFileNameSource;
+  editGlobalNumberGrouping.value = settingsStore.editorSettings.globalNumberGrouping;
   editGlobalDateTimeDisplayFormat.value = settingsStore.editorSettings.globalDateTimeDisplayFormat;
   editGlobalDateTimeExportFormat.value = settingsStore.editorSettings.globalDateTimeExportFormat;
   editGlobalDateTimeImportFormat.value = settingsStore.editorSettings.globalDateTimeImportFormat;
@@ -2103,6 +2589,7 @@ function syncEditorSettingsDraftFromStore() {
   editUpdateDownloadSource.value = settingsStore.editorSettings.updateDownloadSource;
   editUpdateChannel.value = settingsStore.editorSettings.updateChannel;
   editToolbarItems.value = { ...settingsStore.editorSettings.toolbarItems };
+  editToolbarItemOrder.value = [...settingsStore.editorSettings.toolbarItemOrder];
   editSnippets.value = settingsStore.editorSettings.snippets.map(editableSnippet);
   editSnippetTriggerKey.value = settingsStore.editorSettings.snippetTriggerKey;
   editSqlShortcuts.value = mergeDefaultSqlShortcuts(settingsStore.editorSettings.sqlShortcuts.map(editableSqlShortcut));
@@ -2125,6 +2612,7 @@ function syncEditorSettingsDraftFromStore() {
 const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontFamily: editFontFamily,
   fontSize: editFontSize,
+  sqlLineHeight: editSqlLineHeight,
   tableFontFamily: editTableFontFamily,
   uiFontFamily: editUiFontFamily,
   uiScale: editUiScale,
@@ -2138,21 +2626,29 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showExecutionTargetPicker: editShowExecutionTargetPicker,
   showStatementRunButtons: editShowStatementRunButtons,
   locateCursorOnGutterExecute: editLocateCursorOnGutterExecute,
+  notifySlowQueryCompletion: editNotifySlowQueryCompletion,
   showLineNumbers: editShowLineNumbers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
   showConnectionGroupPath: editShowConnectionGroupPath,
   autoAliasTables: editAutoAliasTables,
+  preferredTableAlias: editPreferredTableAlias,
+  qualifyColumnCompletions: editQualifyColumnCompletions,
+  batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments,
+  batchColumnSelectionEnabled: editBatchColumnSelectionEnabled,
   tableCompletionSchemaQualification: editTableCompletionSchemaQualification,
   insertSpaceAfterCompletion: editInsertSpaceAfterCompletion,
+  snippetCompletionSingleLine: editSnippetCompletionSingleLine,
   sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion,
   functionCompletionIncludeParams: editFunctionCompletionIncludeParams,
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
   sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically,
   selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen,
+  completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
   ddlOpenMode: editDdlOpenMode,
+  ddlDisplayMode: editDdlDisplayMode,
   vimModeEnabled: editVimModeEnabled,
   caretBrowsingEnabled: editCaretBrowsingEnabled,
   doubleClickStringSelectionMode: editDoubleClickStringSelectionMode,
@@ -2160,6 +2656,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   restoreSqlFromSourcePasteEnabled: editRestoreSqlFromSourcePasteEnabled,
   sqlSemanticDiagnosticsMode: editSqlSemanticDiagnosticsMode,
   confirmDangerousSqlExecution: editConfirmDangerousSqlExecution,
+  blockDdlExecution: editBlockDdlExecution,
   confirmUnsavedSqlClose: editConfirmUnsavedSqlClose,
   appCloseUnsavedTabsMode: editAppCloseUnsavedTabsMode,
   savedSqlOpenTargetMode: editSavedSqlOpenTargetMode,
@@ -2167,14 +2664,21 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   welcomePageMode: editWelcomePageMode,
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
+  windowControlsStyle: editWindowControlsStyle,
+  disconnectConnectionsOnExit: editDisconnectConnectionsOnExit,
   tabLayout: editTabLayout,
+  tabWrapMaxRows: editTabWrapMaxRows,
+  crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
+  queryResultsOnRight: editQueryResultsOnRight,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
   tabGroupMode: editTabGroupMode,
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
+  tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
   showColumnTypesInHeader: editShowColumnTypesInHeader,
@@ -2189,10 +2693,13 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId,
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
+  queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
   dataGridQuickEntry: editDataGridQuickEntry,
   dataGridFilterEditorView: editDataGridFilterEditorView,
   dataGridToolbarLayout: editDataGridToolbarLayout,
   dataGridKeepFilterEditorExpanded: editDataGridKeepFilterEditorExpanded,
+  dataGridOrderByVisible: editDataGridOrderByVisible,
+  dataGridWhereRatio: editDataGridWhereRatio,
   dataGridTextFilterPanelHeight: editDataGridTextFilterPanelHeight,
   defaultAutoKeepResults: editDefaultAutoKeepResults,
   pinResultTabOnClick: editPinResultTabOnClick,
@@ -2201,11 +2708,19 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow,
   dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible,
   dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault,
+  dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault,
   dataGridCrosshairHighlight: editDataGridCrosshairHighlight,
   dataGridCrosshairRowBg: editDataGridCrosshairRowBg,
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
+  dataGridPrimaryKeyColumnColorEnabled: editDataGridPrimaryKeyColumnColorEnabled,
+  dataGridPrimaryKeyColumnColor: editDataGridPrimaryKeyColumnColor,
+  dataGridNotNullColumnColorEnabled: editDataGridNotNullColumnColorEnabled,
+  dataGridNotNullColumnColor: editDataGridNotNullColumnColor,
+  dataGridRowPadding: editDataGridRowPadding,
+  dataGridConnectionColors: editDataGridConnectionColors,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
+  dataGridResultBackground: editDataGridResultBackground,
   pageSize: editPageSize,
   tableOpenPageSize: editTableOpenPageSize,
   tableOpenSortMode: editTableOpenSortMode,
@@ -2222,19 +2737,26 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   shortcuts: editShortcuts,
   sqlFormatter: editSqlFormatter,
   sidebarActivation: editSidebarActivation,
+  sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
+  sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
   autoSelectActiveSidebarNode: editAutoSelectActiveSidebarNode,
   sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase,
   sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation,
+  sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation,
+  sidebarPreloadSqlServerLinkedServers: editSidebarPreloadSqlServerLinkedServers,
+  sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction,
   openTabsRestoreMode: editOpenTabsRestoreMode,
   autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen,
   disconnectTabHandlingMode: editDisconnectTabHandlingMode,
   deleteConnectionTabHandlingMode: editDeleteConnectionTabHandlingMode,
   rememberConnectionDatabaseOnDelete: editRememberConnectionDatabaseOnDelete,
   deepLinkConnectionConfirmMode: editDeepLinkConnectionConfirmMode,
+  duplicateTabTitleMode: editDuplicateTabTitleMode,
+  connectionTabTitleFormat: editConnectionTabTitleFormat,
   dataTabReuseMode: editDataTabReuseMode,
   openDataTabsNextToActive: editOpenDataTabsNextToActive,
   openTablesInDetachedWindow: editOpenTablesInDetachedWindow,
@@ -2254,10 +2776,18 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   autoUpdatePlugins: editAutoUpdatePlugins,
   sidebarObjectInfoMode: editSidebarObjectInfoMode,
   sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll,
+  sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints,
+  sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts,
+  sidebarEmacsNavigation: editSidebarEmacsNavigation,
+  sidebarShowPinnedObjects: editSidebarShowPinnedObjects,
+  sidebarHoverEnabled: editSidebarHoverEnabled,
+  sidebarHoverDelay: editSidebarHoverDelay,
+  hoverTooltipDelayMs: editHoverTooltipDelayMs,
   sidebarShowTooltips: editSidebarShowTooltips,
   sidebarIndent: editSidebarIndent,
   sidebarFontSize: editSidebarFontSize,
   sidebarDensity: editSidebarDensity,
+  sidebarConnectionIconStyle: editSidebarConnectionIconStyle,
   sidebarHiddenTablePrefixes: editSidebarHiddenTablePrefixes,
   sidebarCopyTableNameSeparator: editSidebarCopyTableNameSeparator,
   sidebarCopyTableNameIncludeSchema: editSidebarCopyTableNameIncludeSchema,
@@ -2268,18 +2798,22 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   damengClientBinDir: editDamengClientBinDir,
   autoOpenExportFolder: editAutoOpenExportFolder,
   applyColumnFormattersOnExport: editApplyColumnFormattersOnExport,
+  csvWithoutBom: editCsvWithoutBom,
+  csvLongIntegerAsText: editCsvLongIntegerAsText,
   csvQuoteMode: editCsvQuoteMode,
   csvNullMode: editCsvNullMode,
   queryResultExportFileNameSource: editQueryResultExportFileNameSource,
   exportRowLimitEnabled: editExportRowLimitEnabled,
   exportRowLimit: editExportRowLimit,
   queryExportKeysetOptimizationEnabled: editQueryExportKeysetOptimizationEnabled,
+  globalNumberGrouping: editGlobalNumberGrouping,
   globalDateTimeDisplayFormat: editGlobalDateTimeDisplayFormat,
   globalDateTimeExportFormat: editGlobalDateTimeExportFormat,
   globalDateTimeImportFormat: editGlobalDateTimeImportFormat,
   updateDownloadSource: editUpdateDownloadSource,
   updateChannel: editUpdateChannel,
   toolbarItems: editToolbarItems,
+  toolbarItemOrder: editToolbarItemOrder,
   snippets: editSnippets,
   snippetTriggerKey: editSnippetTriggerKey,
   sqlShortcuts: editSqlShortcuts,
@@ -2289,11 +2823,17 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   clickTableNavigationTarget: editClickTableNavigationTarget,
   objectBrowserAutoOpenDetailPanel: editObjectBrowserAutoOpenDetailPanel,
   completionTriggerMode: editCompletionTriggerMode,
+  completionMatchMode: editCompletionMatchMode,
   excludedCompletionItems: editExcludedCompletionItems,
   defaultTransactionMode: editDefaultTransactionMode,
   keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit,
   globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs,
   globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs,
+  globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs,
+  globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs,
+  globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs,
+  hideCommonColumns: editHideCommonColumns,
+  hiddenCommonColumnNames: editHiddenCommonColumnNames,
   tableColumnTemplateFields: editTableColumnTemplateRows,
   modelGenerationTemplates: editModelGenerationTemplates,
 };
@@ -2302,6 +2842,7 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
   applyEditorSettingsDraftToRefs(draft, keys, editorSettingsDraftRefs, {
     customThemes: (value) => [...(value as CustomTheme[])],
     dataGridTypeColorSchemes: (value) => cloneDataGridTypeColorSchemes(value as DataGridTypeColorScheme[]),
+    hiddenCommonColumnNames: (value) => (value as string[] | null)?.join("\n") ?? null,
     tableColumnTemplateFields: (value) => tableColumnTemplateRowsFromSettings(value as string[]),
     modelGenerationTemplates: (value) => (value as EditorSettings["modelGenerationTemplates"]).map((template) => ({ ...template })),
     shortcuts: (value) => normalizeShortcutSettings(value as Parameters<typeof normalizeShortcutSettings>[0]),
@@ -2310,14 +2851,12 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
     excludedCompletionItems: (value) => (value as string[]).join("\n"),
     redisKeyTemplates: (value) => normalizeRedisKeyTemplates(value as string[]).join("\n"),
     toolbarItems: (value) => ({ ...(value as EditorSettings["toolbarItems"]) }),
+    toolbarItemOrder: (value) => [...(value as EditorSettings["toolbarItemOrder"])],
     snippets: (value) => (value as SqlSnippet[]).map(editableSnippet),
     sqlShortcuts: (value) => mergeDefaultSqlShortcuts((value as SqlShortcutAction[]).map(editableSqlShortcut)),
     sqlVariableSyntaxOverrides: (value) => normalizeSqlVariableSyntaxOverrides(value as EditorSettings["sqlVariableSyntaxOverrides"]),
     backgroundImage: (value) => cloneBackgroundImageDraft(value as BackgroundImageSettings),
   });
-  if (keys.includes("sqlSemanticDiagnosticsMode")) {
-    editSqlSemanticDiagnosticsEnabled.value = editSqlSemanticDiagnosticsMode.value !== "disabled";
-  }
 }
 // Sync from store when dialog opens
 watch(
@@ -2401,6 +2940,7 @@ const collapsedShortcutScopes = ref<Set<ShortcutScope>>(new Set());
 const formatterEditorShortcutIds: ShortcutActionId[] = [
   "formatSql",
   "toggleLineComment",
+  "toggleLineCommentAndAdvance",
   "find",
   "replace",
   "saveSql",
@@ -2426,6 +2966,12 @@ const formatterEditorShortcutIds: ShortcutActionId[] = [
   "unfoldAll",
 ];
 const formatterEditorShortcutDefinitions = computed(() => formatterEditorShortcutIds.map((id) => SHORTCUT_DEFINITIONS.find((definition) => definition.id === id)).filter((definition): definition is (typeof SHORTCUT_DEFINITIONS)[number] => !!definition));
+function shortcutReverseHint(definition: ShortcutDefinition): string {
+  if (definition.id !== "tabSwitcher") return "";
+  const reverse = tabSwitcherReverseShortcut(editShortcuts.value.tabSwitcher);
+  return reverse ? formatShortcutPill(reverse) : "";
+}
+
 const filteredShortcutDefinitions = computed(() => {
   const query = shortcutSearchQuery.value.trim().toLowerCase();
   if (!query) return SHORTCUT_DEFINITIONS;
@@ -2436,6 +2982,8 @@ const filteredShortcutDefinitions = computed(() => {
     const scope = t(shortcutScopeLabelKey(definition.scope));
     const shortcut = formatShortcutPill(editShortcuts.value[definition.id]);
     if (normalizeShortcutSearch(shortcut).includes(shortcutQuery)) return true;
+    const reverseShortcut = shortcutReverseHint(definition);
+    if (reverseShortcut && normalizeShortcutSearch(reverseShortcut).includes(shortcutQuery)) return true;
     return [definition.id, t(definition.labelKey), scope].some((value) => value.toLowerCase().includes(query));
   });
 });
@@ -2593,7 +3141,9 @@ const queryResultRowLimitDraftTouched = computed(
     normalizeTableOpenPageSizeDraft(editPageSize.value) !== normalizeTableOpenPageSizeDraft(editEditorSettingsBase.value.pageSize),
 );
 const hasBlockingQueryResultRowLimit = computed(() => queryResultRowLimitViolated.value && queryResultRowLimitDraftTouched.value);
-const hasApplyBlocker = computed(() => historyRetention.invalid.value || mcpHistoryRetention.invalid.value || historyRetentionSaving.value || mcpHistoryRetentionSaving.value || hasBlockingShortcutConflicts.value || hasBlockingFormatterConfig.value || hasBlockingQueryResultRowLimit.value);
+const hasApplyBlocker = computed(
+  () => historyRetention.invalid.value || mcpHistoryRetention.invalid.value || historyRetentionSaving.value || mcpHistoryRetentionSaving.value || hasBlockingShortcutConflicts.value || hasBlockingFormatterConfig.value || hasBlockingQueryResultRowLimit.value || preferredTableAliasInvalid.value,
+);
 
 async function cleanupMcpHistory() {
   if (mcpHistoryCleanupLoading.value) return;
@@ -2631,6 +3181,8 @@ async function persistSettings() {
   if (hasApplyBlocker.value) return;
   await historyRetention.save();
   await mcpHistoryRetention.save();
+  editSidebarHoverDelay.value = normalizeSidebarHoverDelay(editSidebarHoverDelay.value);
+  commitCompletionAutoActivationDelayInput();
   const editorSettingsPatch = editorSettingsPatchFromDraft(currentEditorSettingsDraft(), editEditorSettingsBase.value);
   const sidebarObjectDisplayChanged = editorSettingsPatch.sidebarObjectDisplay !== undefined && editorSettingsPatch.sidebarObjectDisplay !== settingsStore.editorSettings.sidebarObjectDisplay;
   const sidebarTablePageSizeChanged = editSidebarTablePageSize.value !== (settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE);
@@ -2642,6 +3194,8 @@ async function persistSettings() {
     // result back into the input so an out-of-range draft doesn't keep
     // reporting unsaved changes after a successful apply.
     editRedisDatabaseDisplayLimit.value = settingsStore.editorSettings.redisDatabaseDisplayLimit;
+    editConfirmDangerousSqlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution;
+    editBlockDdlExecution.value = settingsStore.editorSettings.blockDdlExecution;
     editPreferredExportPath.value = settingsStore.editorSettings.preferredExportPath;
     editDamengClientBinDir.value = settingsStore.editorSettings.damengClientBinDir;
     // 同理：落盘口径可能改写键位（跨平台默认键、保留键回退），草稿要跟着回到
@@ -2650,6 +3204,26 @@ async function persistSettings() {
     // 全局超时同样会被落盘口径截断（连接 1~300、查询 0~3600），回填避免输入框残留越界值（#13233）。
     editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+    // Propagate changed globals onto connections that inherit them, matching
+    // ConnectionDialog.persistGlobalTimeoutDrafts.
+    if (
+      editorSettingsPatch.globalConnectTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalQueryTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalWriteTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalIdleDisconnectSecs !== undefined ||
+      editorSettingsPatch.globalKeepaliveIntervalSecs !== undefined
+    ) {
+      await connectionStore.applyGlobalTimeouts({
+        connectTimeoutSecs: editorSettingsPatch.globalConnectTimeoutSecs,
+        queryTimeoutSecs: editorSettingsPatch.globalQueryTimeoutSecs,
+        writeTimeoutSecs: editorSettingsPatch.globalWriteTimeoutSecs,
+        idleDisconnectSecs: editorSettingsPatch.globalIdleDisconnectSecs,
+        keepaliveIntervalSecs: editorSettingsPatch.globalKeepaliveIntervalSecs,
+      });
+    }
   }
   if (pendingBackgroundImageCleanup) {
     const cleanupPath = pendingBackgroundImageCleanup;
@@ -2670,6 +3244,9 @@ async function persistSettings() {
     sidebar_table_page_size: editSidebarTablePageSize.value,
   });
   editMetadataCacheMaxMemoryMb.value = settingsStore.desktopSettings.metadata_cache_max_memory_mb;
+  // 同理：≤0 会被 normalizeDesktopSettings 回退默认值，回填草稿避免 hasChanges() 粘住
+  // （与 #9881 快捷键 / #13233 超时同一类）。
+  editSidebarTablePageSize.value = settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
   desktopCloseBehaviorResetPending.value = false;
   hasImportedSettingsPendingApply.value = false;
   if (sidebarObjectDisplayChanged) {
@@ -2748,40 +3325,53 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   if (tab === "editor") {
     editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+    editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
     editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
     editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
     editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
     editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
+    editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
     editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
+    editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
+    editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
+    editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+    editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
     editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
     editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
+    editSnippetCompletionSingleLine.value = DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine;
     editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
     editFunctionCompletionIncludeParams.value = DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams;
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
     editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
     editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+    editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
     editCompletionTriggerMode.value = DEFAULT_EDITOR_SETTINGS.completionTriggerMode;
+    editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
     editExcludedCompletionItems.value = DEFAULT_EDITOR_SETTINGS.excludedCompletionItems.join("\n");
     editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
     editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
     editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
+    editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
     editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
     editCaretBrowsingEnabled.value = DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled;
     editDoubleClickStringSelectionMode.value = DEFAULT_EDITOR_SETTINGS.doubleClickStringSelectionMode;
     editAutoCloseBrackets.value = DEFAULT_EDITOR_SETTINGS.autoCloseBrackets;
     editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
     editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
-    editSqlSemanticDiagnosticsEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsEnabled;
     editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
+    editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
     editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
     editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
     editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
@@ -2797,6 +3387,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSqlFormatter.value = normalizeSqlFormatterSettings(DEFAULT_EDITOR_SETTINGS.sqlFormatter);
     sqlFormatterConfigValid.value = true;
   } else if (tab === "appearance") {
+    editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
+    editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
     editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
     editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
     editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
@@ -2805,16 +3397,24 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editCustomThemes.value = [...DEFAULT_EDITOR_SETTINGS.customThemes];
     editActiveCustomThemeId.value = DEFAULT_EDITOR_SETTINGS.activeCustomThemeId;
     editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
+    editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+    editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
+    editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
+    editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
+    editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
+    editQueryResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.queryResultsOnRight;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
+    editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -2825,19 +3425,26 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   } else if (tab === "navigation") {
     editSidebarTablePageSize.value = DEFAULT_SIDEBAR_TABLE_PAGE_SIZE;
     editSidebarActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarActivation;
+    editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
+    editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
     editAutoSelectActiveSidebarNode.value = DEFAULT_EDITOR_SETTINGS.autoSelectActiveSidebarNode;
     editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
     editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
+    editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
+    editSidebarPreloadSqlServerLinkedServers.value = DEFAULT_EDITOR_SETTINGS.sidebarPreloadSqlServerLinkedServers;
+    editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
     editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
     editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
     editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
     editDeleteConnectionTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.deleteConnectionTabHandlingMode;
     editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
     editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
+    editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
+    editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
     editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
     editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
     editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -2850,6 +3457,13 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editObjectBrowserAutoOpenDetailPanel.value = DEFAULT_EDITOR_SETTINGS.objectBrowserAutoOpenDetailPanel;
     editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
     editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
+    editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
+    editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+    editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
+    editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
+    editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
+    editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+    editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
     editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
     editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
@@ -2857,7 +3471,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
     editSidebarCopyTableNameSeparator.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameSeparator;
     editSidebarCopyTableNameIncludeSchema.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameIncludeSchema;
-    editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
   } else if (tab === "data") {
     historyRetention.reset();
     mcpHistoryRetention.reset();
@@ -2875,10 +3488,13 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
+    editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
     editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
     editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
     editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
     editDataGridKeepFilterEditorExpanded.value = DEFAULT_EDITOR_SETTINGS.dataGridKeepFilterEditorExpanded;
+    editDataGridOrderByVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridOrderByVisible;
+    editDataGridWhereRatio.value = DEFAULT_EDITOR_SETTINGS.dataGridWhereRatio;
     editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
     editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
     editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
@@ -2887,11 +3503,19 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
     editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
     editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
+    editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
     editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
     editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+    editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+    editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+    editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+    editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+    editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+    editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+    editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -2907,6 +3531,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
     editDuckDbWorkerProcessIsolation.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_process_isolation;
     editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
+    editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
+    editHiddenCommonColumnNames.value = null;
     editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(DEFAULT_EDITOR_SETTINGS.tableColumnTemplateFields);
     editRedisKeyTemplates.value = normalizeRedisKeyTemplates(DEFAULT_EDITOR_SETTINGS.redisKeyTemplates).join("\n");
     editRedisDatabaseDisplayLimit.value = DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit;
@@ -2915,9 +3541,12 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
     editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
     editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
+    editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+    editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
     editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
     editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
     editQueryResultExportFileNameSource.value = DEFAULT_EDITOR_SETTINGS.queryResultExportFileNameSource;
+    editGlobalNumberGrouping.value = DEFAULT_EDITOR_SETTINGS.globalNumberGrouping;
     editGlobalDateTimeDisplayFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeDisplayFormat;
     editGlobalDateTimeExportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeExportFormat;
     editGlobalDateTimeImportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeImportFormat;
@@ -2948,6 +3577,7 @@ function resetAllDefaults() {
   editingShortcutId.value = null;
   editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
   editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+  editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
@@ -2960,33 +3590,45 @@ function resetAllDefaults() {
   editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
   editLocateCursorOnGutterExecute.value = DEFAULT_EDITOR_SETTINGS.locateCursorOnGutterExecute;
+  editNotifySlowQueryCompletion.value = DEFAULT_EDITOR_SETTINGS.notifySlowQueryCompletion;
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
   editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
+  editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
+  editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
+  editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
+  editSnippetCompletionSingleLine.value = DEFAULT_EDITOR_SETTINGS.snippetCompletionSingleLine;
   editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
   editFunctionCompletionIncludeParams.value = DEFAULT_EDITOR_SETTINGS.functionCompletionIncludeParams;
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+  editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
+  editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
   editShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.showWhitespace;
   editDdlOpenMode.value = DEFAULT_EDITOR_SETTINGS.ddlOpenMode;
+  editDdlDisplayMode.value = DEFAULT_EDITOR_SETTINGS.ddlDisplayMode;
   editVimModeEnabled.value = DEFAULT_EDITOR_SETTINGS.vimModeEnabled;
   editCaretBrowsingEnabled.value = DEFAULT_EDITOR_SETTINGS.caretBrowsingEnabled;
   editDoubleClickStringSelectionMode.value = DEFAULT_EDITOR_SETTINGS.doubleClickStringSelectionMode;
   editAutoCloseBrackets.value = DEFAULT_EDITOR_SETTINGS.autoCloseBrackets;
   editRestoreSqlFromSourcePasteEnabled.value = DEFAULT_EDITOR_SETTINGS.restoreSqlFromSourcePasteEnabled;
   editSqlSemanticDiagnosticsMode.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsMode;
-  editSqlSemanticDiagnosticsEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlSemanticDiagnosticsEnabled;
   editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
+  editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
   editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
   editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
   editSavedSqlOpenTargetMode.value = DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode;
@@ -2996,6 +3638,8 @@ function resetAllDefaults() {
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
   editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
   editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
+  editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
+  editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
@@ -3017,10 +3661,13 @@ function resetAllDefaults() {
   editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
+  editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
   editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
   editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
   editDataGridKeepFilterEditorExpanded.value = DEFAULT_EDITOR_SETTINGS.dataGridKeepFilterEditorExpanded;
+  editDataGridOrderByVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridOrderByVisible;
+  editDataGridWhereRatio.value = DEFAULT_EDITOR_SETTINGS.dataGridWhereRatio;
   editDataGridTextFilterPanelHeight.value = DEFAULT_EDITOR_SETTINGS.dataGridTextFilterPanelHeight;
   editDefaultAutoKeepResults.value = DEFAULT_EDITOR_SETTINGS.defaultAutoKeepResults;
   editPinResultTabOnClick.value = DEFAULT_EDITOR_SETTINGS.pinResultTabOnClick;
@@ -3029,11 +3676,19 @@ function resetAllDefaults() {
   editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
   editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
+  editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
   editDataGridCrosshairHighlight.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairHighlight;
   editDataGridCrosshairRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairRowBg;
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
+  editDataGridPrimaryKeyColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColorEnabled;
+  editDataGridPrimaryKeyColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
+  editDataGridNotNullColumnColorEnabled.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
+  editDataGridNotNullColumnColor.value = DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+  editDataGridRowPadding.value = DEFAULT_EDITOR_SETTINGS.dataGridRowPadding;
+  editDataGridConnectionColors.value = DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+  editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -3048,24 +3703,33 @@ function resetAllDefaults() {
   editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
   editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
   editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
+  editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
+  editHiddenCommonColumnNames.value = null;
   editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(DEFAULT_EDITOR_SETTINGS.tableColumnTemplateFields);
   editShortcuts.value = normalizeShortcutSettings(DEFAULT_EDITOR_SETTINGS.shortcuts);
   editSqlFormatter.value = normalizeSqlFormatterSettings(DEFAULT_EDITOR_SETTINGS.sqlFormatter);
   sqlFormatterConfigValid.value = true;
   editSidebarActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarActivation;
+  editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
+  editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
   editAutoSelectActiveSidebarNode.value = DEFAULT_EDITOR_SETTINGS.autoSelectActiveSidebarNode;
   editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
+  editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
+  editSidebarPreloadSqlServerLinkedServers.value = DEFAULT_EDITOR_SETTINGS.sidebarPreloadSqlServerLinkedServers;
+  editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
   editDeleteConnectionTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.deleteConnectionTabHandlingMode;
   editRememberConnectionDatabaseOnDelete.value = DEFAULT_EDITOR_SETTINGS.rememberConnectionDatabaseOnDelete;
   editDeepLinkConnectionConfirmMode.value = DEFAULT_EDITOR_SETTINGS.deepLinkConnectionConfirmMode;
+  editDuplicateTabTitleMode.value = DEFAULT_EDITOR_SETTINGS.duplicateTabTitleMode;
+  editConnectionTabTitleFormat.value = DEFAULT_EDITOR_SETTINGS.connectionTabTitleFormat;
   editDataTabReuseMode.value = DEFAULT_EDITOR_SETTINGS.dataTabReuseMode;
   editOpenDataTabsNextToActive.value = DEFAULT_EDITOR_SETTINGS.openDataTabsNextToActive;
   editOpenTablesInDetachedWindow.value = DEFAULT_EDITOR_SETTINGS.openTablesInDetachedWindow;
@@ -3083,10 +3747,18 @@ function resetAllDefaults() {
   editAutoUpdatePlugins.value = DEFAULT_EDITOR_SETTINGS.autoUpdatePlugins;
   editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
+  editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
+  editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
+  editSidebarEmacsNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarEmacsNavigation;
+  editSidebarShowPinnedObjects.value = DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects;
+  editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
+  editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
+  editHoverTooltipDelayMs.value = DEFAULT_EDITOR_SETTINGS.hoverTooltipDelayMs;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
   editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
   editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
   editSidebarDensity.value = DEFAULT_EDITOR_SETTINGS.sidebarDensity;
+  editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
   editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
   editSidebarCopyTableNameSeparator.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameSeparator;
   editSidebarCopyTableNameIncludeSchema.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameIncludeSchema;
@@ -3097,9 +3769,12 @@ function resetAllDefaults() {
   editDamengClientBinDir.value = DEFAULT_EDITOR_SETTINGS.damengClientBinDir;
   editAutoOpenExportFolder.value = DEFAULT_EDITOR_SETTINGS.autoOpenExportFolder;
   editApplyColumnFormattersOnExport.value = DEFAULT_EDITOR_SETTINGS.applyColumnFormattersOnExport;
+  editCsvWithoutBom.value = DEFAULT_EDITOR_SETTINGS.csvWithoutBom;
+  editCsvLongIntegerAsText.value = DEFAULT_EDITOR_SETTINGS.csvLongIntegerAsText;
   editCsvQuoteMode.value = DEFAULT_EDITOR_SETTINGS.csvQuoteMode;
   editCsvNullMode.value = DEFAULT_EDITOR_SETTINGS.csvNullMode;
   editQueryResultExportFileNameSource.value = DEFAULT_EDITOR_SETTINGS.queryResultExportFileNameSource;
+  editGlobalNumberGrouping.value = DEFAULT_EDITOR_SETTINGS.globalNumberGrouping;
   editGlobalDateTimeDisplayFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeDisplayFormat;
   editGlobalDateTimeExportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeExportFormat;
   editGlobalDateTimeImportFormat.value = DEFAULT_EDITOR_SETTINGS.globalDateTimeImportFormat;
@@ -3109,6 +3784,7 @@ function resetAllDefaults() {
   editUpdateDownloadSource.value = DEFAULT_EDITOR_SETTINGS.updateDownloadSource;
   editUpdateChannel.value = DEFAULT_EDITOR_SETTINGS.updateChannel;
   editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
+  editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
   editSnippets.value = DEFAULT_SQL_SNIPPETS.map((s) => ({ ...s }));
   editSnippetTriggerKey.value = DEFAULT_EDITOR_SETTINGS.snippetTriggerKey;
   editSqlShortcuts.value = DEFAULT_SQL_SHORTCUTS.map(editableSqlShortcut);
@@ -3252,6 +3928,12 @@ function onCompletionTriggerModeChange(v: any) {
   }
 }
 
+function onCompletionMatchModeChange(v: any) {
+  if (v === "contains" || v === "fuzzy") {
+    editCompletionMatchMode.value = v;
+  }
+}
+
 function onSnippetTriggerKeyChange(v: any) {
   if (v === "tab" || v === "space" || v === "both") {
     editSnippetTriggerKey.value = v;
@@ -3271,8 +3953,14 @@ function onTableHoverLookupModeChange(v: any) {
 }
 
 function onSqlSemanticDiagnosticsEnabledChange(value: boolean) {
-  editSqlSemanticDiagnosticsEnabled.value = value;
-  editSqlSemanticDiagnosticsMode.value = value ? "enabled" : "disabled";
+  editSqlSemanticDiagnosticsMode.value = sqlDiagnosticsModeForSwitch(value);
+}
+
+function onConfirmDangerousSqlExecutionChange(value: boolean) {
+  editConfirmDangerousSqlExecution.value = value;
+  if (!value) {
+    editBlockDdlExecution.value = false;
+  }
 }
 
 function onFontFamilyChange(v: any) {
@@ -3440,12 +4128,22 @@ function setDdlOpenMode(value: unknown) {
   if (value === "dialog" || value === "tab") editDdlOpenMode.value = value;
 }
 
+function setDdlDisplayMode(value: unknown) {
+  if (value === "formatted" || value === "original") editDdlDisplayMode.value = value;
+}
+
 function setDoubleClickStringSelectionMode(value: unknown) {
   if (value === "content" || value === "word") editDoubleClickStringSelectionMode.value = value;
 }
 
 function setIconTheme(value: DesktopIconTheme) {
   editIconTheme.value = value;
+}
+
+function applyShortcutPreset(preset: ShortcutPreset) {
+  cancelShortcutEdit();
+  modifierDoubleTapRecorder.reset();
+  editShortcuts.value = shortcutSettingsForPreset(preset);
 }
 
 function onShortcutChange(actionId: ShortcutActionId, value: any) {
@@ -3682,6 +4380,14 @@ function setSidebarActivation(value: "single" | "double") {
   editSidebarActivation.value = value;
 }
 
+function setSidebarColumnDoubleClickAction(value: "structure" | "query") {
+  editSidebarColumnDoubleClickAction.value = value;
+}
+
+function setSidebarTableDoubleClickAction(value: unknown) {
+  editSidebarTableDoubleClickAction.value = value === "new-tab" || value === "structure" ? value : "default";
+}
+
 // Custom AI skill root (read-only SKILL.md discovery; desktop-only, prd 09-21-public-skill-loader).
 const customSkillRootDraft = ref("");
 watch(
@@ -3741,6 +4447,7 @@ const appSupportInfoLabels = computed<AppSupportInfoLabels>(() => ({
   runtimeWeb: t("settings.supportInfoRuntimeWeb"),
   operatingSystem: t("settings.supportInfoOperatingSystem"),
   architecture: t("settings.supportInfoArchitecture"),
+  desktopEnvironment: t("settings.supportInfoDesktopEnvironment"),
   userAgent: t("settings.supportInfoUserAgent"),
   databaseTypes: t("settings.supportInfoDatabaseTypes"),
   localDriverVersions: t("settings.supportInfoLocalDriverVersions"),
@@ -3759,6 +4466,8 @@ const appSupportInfoRows = computed(() => {
       }
     }
     if (row.key === "operatingSystem") {
+      const desktop = formatSupportInfoDesktopEnvironment(info, appSupportInfoLabels.value);
+      if (desktop) details.push(desktop);
       if (info.userAgent?.trim()) details.push(`${appSupportInfoLabels.value.userAgent}: ${info.userAgent.trim()}`);
       if (info.aiProviders?.length) details.push(`${appSupportInfoLabels.value.aiProviders}: ${info.aiProviders.join(", ")}`);
     }
@@ -3801,6 +4510,7 @@ const settingsSearchActiveIndex = ref(0);
 const settingsSearchInputContainerRef = ref<HTMLElement | null>(null);
 const highlightedSettingsSearchTargetId = ref("");
 let highlightedSettingsSearchElement: HTMLElement | null = null;
+let highlightedSettingsSearchOriginalClasses: ReadonlySet<string> | null = null;
 let pendingSettingsSearchResult: SettingsSearchEntry | null = null;
 const pendingSettingsSearchNavigation = shallowRef<{ result: SettingsSearchEntry; delivered: boolean } | null>(null);
 let settingsSearchHighlightTimer: ReturnType<typeof window.setTimeout> | null = null;
@@ -3821,8 +4531,8 @@ const settingsSearchEntries = computed(() =>
     settingsSearchCategoryLabels.value,
   ),
 );
-const settingsSearchResults = computed(() => searchSettings(settingsSearchEntries.value, settingsSearchQuery.value, currentLocale(), Infinity));
 const settingsSearchActive = computed(() => Boolean(settingsSearchQuery.value.trim()));
+const settingsSearchResults = computed(() => (settingsSearchActive.value ? searchSettings(settingsSearchEntries.value, settingsSearchQuery.value, currentLocale(), Infinity) : []));
 const settingsSearchVisible = computed(() => settingsSearchOpen.value && settingsSearchActive.value);
 const settingsSearchResultGroups = computed(() => {
   const groups = new Map<SettingsCategory, { categoryLabel: string; results: (typeof settingsSearchResults.value)[number][] }>();
@@ -3843,7 +4553,15 @@ function clearSettingsSearchHighlight() {
     highlightedSettingsSearchElement.removeEventListener("animationend", settingsSearchHighlightAnimationHandler);
   }
   settingsSearchHighlightAnimationHandler = null;
-  highlightedSettingsSearchElement?.classList.remove(...settingsSearchHighlightClasses);
+  // Only strip classes the highlight itself introduced. Highlight targets are
+  // picked (see findSettingsSearchHighlightTarget) partly because they already
+  // carry classes from this list such as rounded-md; removing them blindly
+  // would delete the element's own styling and leave a square-cornered border
+  // behind after the highlight is gone.
+  for (const highlightClass of settingsSearchHighlightClasses) {
+    if (!highlightedSettingsSearchOriginalClasses?.has(highlightClass)) highlightedSettingsSearchElement?.classList.remove(highlightClass);
+  }
+  highlightedSettingsSearchOriginalClasses = null;
   highlightedSettingsSearchElement = null;
   highlightedSettingsSearchTargetId.value = "";
 }
@@ -3955,6 +4673,9 @@ function highlightSettingsSearchTarget(result: SettingsSearchEntry, searchRoot: 
   if (target === searchRoot) {
     highlightedSettingsSearchTargetId.value = result.targetId;
   }
+  // Remember the classes the target already owned so cleanup can remove only
+  // what the highlight added, never the element's original styling.
+  highlightedSettingsSearchOriginalClasses = new Set(target.classList);
   target.classList.add(...settingsSearchHighlightClasses);
   highlightedSettingsSearchElement = target;
 
@@ -3987,12 +4708,13 @@ async function selectSettingsSearchResult(result: SettingsSearchEntry) {
 }
 
 function onSettingsSearchKeydown(event: KeyboardEvent) {
-  const results = settingsSearchResults.value;
   if (event.key === "Escape") {
     event.preventDefault();
     exitSettingsSearch();
     return;
   }
+  if (!settingsSearchActive.value || !["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
+  const results = settingsSearchResults.value;
   if (!results.length) return;
   if (event.key === "ArrowDown" || event.key === "ArrowUp") {
     event.preventDefault();
@@ -4110,6 +4832,7 @@ function buildSettingsExportPayload(): string {
       // real tray/close preferences on import.
       desktopSettings: isWeb ? undefined : pickTransferableDesktopSettings(settingsStore.desktopSettings),
     },
+    isWeb ? { omitToolbarItemKeys: ["alwaysOnTop"] } : {},
   );
 }
 
@@ -4135,8 +4858,14 @@ async function buildAppliedExportPayload(): Promise<string | null> {
 // table-column template row that has no field name yet — keep their exact
 // draft state. The base snapshot is untouched so everything stays unapplied
 // until the user clicks Apply (or discards via the close flow).
-function applyImportedEditorSettings(imported: Partial<EditorSettings>) {
+function applyImportedEditorSettings(imported: EditorSettingsImportPatch) {
   const patch = editorSettingsDraftPatchFromSettings(imported);
+  if (imported.toolbarItems !== undefined) {
+    patch.toolbarItems = { ...editToolbarItems.value, ...imported.toolbarItems };
+  }
+  if (imported.toolbarItemOrder !== undefined) {
+    patch.toolbarItemOrder = mergeToolbarItemOrder(editToolbarItemOrder.value, imported.toolbarItemOrder);
+  }
   applyEditorSettingsKeysToRefs(patch as EditorSettingsDraft, Object.keys(patch) as EditorSettingsDraftKey[]);
   hasImportedSettingsPendingApply.value = true;
 }
@@ -4169,7 +4898,7 @@ function applyImportedExtras(extras: SettingsTransferExtras) {
 
 // Categories whose draft values differ from the saved base AND are covered by
 // the imported file — these draft changes will be replaced by the import.
-function getDraftConflictCategories(imported: Partial<EditorSettings>, extras?: SettingsTransferExtras): SettingsTransferCategoryId[] {
+function getDraftConflictCategories(imported: EditorSettingsImportPatch, extras?: SettingsTransferExtras): SettingsTransferCategoryId[] {
   const changedKeys = new Set(Object.keys(editorSettingsPatchFromDraft(currentEditorSettingsDraft(), editEditorSettingsBase.value)));
   const conflicts = new Set<SettingsTransferCategoryId>();
   for (const key of Object.keys(imported)) {
@@ -4192,8 +4921,13 @@ function importedDesktopKeysTouchDraft(desktop: Partial<TransferableDesktopSetti
   return false;
 }
 
-function clearDebugLogs() {
-  clearStoredDebugLogs();
+async function clearDebugLogs() {
+  try {
+    await clearStoredDebugLogs();
+  } catch (error) {
+    toast(error instanceof Error ? error.message : String(error), 5000);
+    return;
+  }
   debugLogCopied.value = false;
   debugLogDownloaded.value = false;
 }
@@ -4208,8 +4942,8 @@ async function exportDebugLogs() {
 }
 
 // ---------- MCP Server ----------
-type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `${McpConfigTab}-config`;
+type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
+type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -4223,6 +4957,7 @@ const mcpKeychainMessageError = ref(false);
 const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
 const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
+const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
@@ -4363,18 +5098,14 @@ const mcpPolicyControlsDisabled = computed(() =>
   }),
 );
 
-const mcpHttpClientConfig = computed(() => {
-  if (!mcpHttpStatus.value?.endpoint || !mcpHttpStatus.value.accessToken) return "";
-  return JSON.stringify(
-    {
-      type: "http",
-      url: mcpHttpStatus.value.endpoint,
-      headers: { Authorization: `Bearer ${mcpHttpStatus.value.accessToken}` },
-    },
-    null,
-    2,
-  );
+const mcpHttpCopiedTab = computed<McpHttpClientTab | "">(() => {
+  if (!mcpCopied.value.startsWith("http-") || !mcpCopied.value.endsWith("-config")) return "";
+  return mcpCopied.value.slice("http-".length, -"-config".length) as McpHttpClientTab;
 });
+
+function onCopyMcpHttpClientConfig(payload: { tab: McpHttpClientTab; text: string }) {
+  void copyMcpText(`http-${payload.tab}-config`, payload.text);
+}
 
 const mcpHttpDraftValidationError = computed(() => {
   const host = mcpHttpSettings.value.host.trim();
@@ -4662,7 +5393,7 @@ watch(mcpManagementTab, (tab) => {
   if (tab === "permissions") void loadMcpPluginScopeContext();
   if (tab !== "capabilities") return;
   void ensureMcpToolCatalog();
-  if (!isWeb && mcpPluginViews.value === null) void loadMcpPluginViews();
+  if (mcpPluginViews.value === null) void loadMcpPluginViews();
 });
 
 const mcpCoverageConnections = computed(() => mcpSelectableConnections.value.map((connection) => ({ id: connection.id, name: connection.name, dbType: connection.db_type })));
@@ -5178,7 +5909,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
       },
     };
   }
-  const env = mcpStatus.value?.data_dir ? { DBX_DATA_DIR: mcpStatus.value.data_dir } : undefined;
+  const env = mcpProfileEnv(mcpStatus.value);
   if (mcpStatus.value?.native_bin_path) {
     return preferMcpNativeLaunch({ command: "dbx-mcp-server", env }, mcpStatus.value.native_bin_path);
   }
@@ -5211,10 +5942,12 @@ const mcpDeepSeekHarnessRecommendedConfig = computed(() => buildMcpDeepSeekHarne
 const mcpOpenCodeRecommendedConfig = computed(() => buildMcpOpenCodeConfig(mcpLaunchConfig.value));
 const mcpPiRecommendedConfig = computed(() => buildMcpPiConfig(mcpLaunchConfig.value));
 const mcpWorkBuddyRecommendedConfig = computed(() => buildMcpWorkBuddyConfig(mcpLaunchConfig.value));
+const mcpAntigravityRecommendedConfig = computed(() => buildMcpAntigravityConfig(mcpLaunchConfig.value));
 
+const mcpWindowsVersionUnknown = computed(() => isWindows() && mcpStatus.value?.installation_source === "native" && !mcpStatus.value.current_version);
 const mcpStatusTone = computed<"ok" | "warning" | "muted">(() => {
   if (!mcpStatus.value) return "muted";
-  if (!mcpStatus.value.installed || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
+  if (!mcpStatus.value.installed || mcpWindowsVersionUnknown.value || mcpStatus.value.update_available || mcpStatus.value.error || mcpKeychainNeedsAuthorization.value) return "warning";
   return "ok";
 });
 
@@ -5223,28 +5956,15 @@ const mcpStatusLabel = computed(() => {
   if (mcpStatusError.value) return t("settings.mcpStatusError");
   if (!mcpStatus.value) return t("settings.mcpStatusUnknown");
   if (!mcpStatus.value.installed) return t("settings.mcpNotInstalled");
+  if (mcpWindowsVersionUnknown.value) return t("settings.mcpVersionUnknown");
   if (mcpStatus.value.update_available) return t("settings.mcpUpdateAvailable");
   if (mcpKeychainNeedsAuthorization.value) return t("settings.mcpKeychainBadge");
   return t("settings.mcpReady");
 });
 
-const mcpCommand = computed(() => {
-  if (!mcpStatus.value) return isWindows() ? 'powershell -NoProfile -Command "irm https://dbxio.com/install-mcp.ps1 | iex"' : "curl -fsSL https://dbxio.com/install-mcp | sh";
-  return mcpStatus.value.installed ? mcpStatus.value.update_command : mcpStatus.value.install_command;
-});
-
 const mcpUninstallCommand = computed(() => mcpStatus.value?.uninstall_command || "npm uninstall -g @dbx-app/mcp-server");
 const mcpNativeMigrationAvailable = computed(() => mcpStatus.value?.installation_source === "npm");
-const mcpInstallDisabled = computed(() => mcpInstalling.value || mcpUninstalling.value || Boolean(mcpStatus.value?.installed && !mcpStatus.value.update_available && !mcpNativeMigrationAvailable.value));
-const mcpInstallButtonLabel = computed(() => {
-  if (mcpInstalling.value) return t("settings.mcpInstalling");
-  if (mcpNativeMigrationAvailable.value) return t("settings.mcpSwitchToNativeButton");
-  if (!mcpStatus.value?.installed) return t("settings.mcpInstallButton");
-  return mcpStatus.value.update_available ? t("settings.mcpUpdateButton") : t("settings.mcpUpToDate");
-});
-
-async function refreshMcpStatus() {
-  if (mcpStatusLoading.value) return;
+const { refreshMcpStatus, refreshAfterInstall } = createMcpStatusRefresh(async () => {
   mcpStatusLoading.value = true;
   mcpStatusError.value = "";
   const requestId = beginMcpStatusRequest();
@@ -5262,7 +5982,7 @@ async function refreshMcpStatus() {
     mcpStatusLoading.value = false;
   }
   await refreshMcpKeychainAccess();
-}
+});
 
 // macOS only: an MCP client launches dbx-mcp in the background, where Keychain cannot prompt.
 // A missing or stale authorization therefore surfaces only as an opaque tool error in the client.
@@ -5316,22 +6036,26 @@ async function installMcp() {
   mcpInstallMessage.value = "";
   mcpInstallError.value = false;
   try {
-    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer() : await installMcpServer();
+    const target = windowsMcpTarget(mcpStatus.value);
+    const result = mcpNativeMigrationAvailable.value || !mcpStatus.value?.installed ? await installNativeMcpServer(target) : await installMcpServer(target);
     mcpInstallMessage.value = result;
     mcpInstallError.value = false;
-    // 安装成功后刷新状态
-    await refreshMcpStatus();
+    await refreshAfterInstall();
+    if (target && (mcpStatusError.value || !verifiedNativeTarget(mcpStatus.value, target))) {
+      throw new Error(t("settings.mcpVersionMismatch", { target, actual: mcpStatusError.value ? t("settings.mcpVersionUnknown") : (mcpStatus.value?.current_version ?? t("settings.mcpVersionUnknown")) }));
+    }
     notifyComponentUpdatesChanged();
   } catch (e: any) {
-    mcpInstallMessage.value = e?.message || String(e);
+    const reason = e?.message || String(e);
+    mcpInstallMessage.value = isWindows() ? `${t("settings.mcpInstallFailed")} · ${reason}` : reason;
     mcpInstallError.value = true;
   } finally {
     mcpInstalling.value = false;
-    // 3秒后清除消息
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -5350,10 +6074,11 @@ async function uninstallMcp() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -5372,10 +6097,11 @@ async function uninstallNpmMcpFallback() {
     mcpInstallError.value = true;
   } finally {
     mcpUninstalling.value = false;
-    window.setTimeout(() => {
-      mcpInstallMessage.value = "";
-      mcpInstallError.value = false;
-    }, 3000);
+    if (!isWindows())
+      window.setTimeout(() => {
+        mcpInstallMessage.value = "";
+        mcpInstallError.value = false;
+      }, 3000);
   }
 }
 
@@ -5401,7 +6127,27 @@ const webdavAutoUploadIntervalHint = computed(() => {
   const key = formatted.approximate ? "settings.syncAutoUploadScheduleHintApproximate" : "settings.syncAutoUploadScheduleHint";
   return t(key, { interval: formatted.interval });
 });
-const webdavBusy = ref<"" | "test" | "upload" | "download">("");
+const webdavBusy = ref<"" | "test" | "upload" | "download" | "clear">("");
+const webdavPasswordTargets = reactive(new Map<string, WebDavConfig>());
+function setWebDavPasswordTarget(config: WebDavConfig) {
+  const target = { ...config, password: undefined };
+  webdavPasswordTargets.set(webDavSyncTarget(target), target);
+  writeWebDavPasswordTargets([...webdavPasswordTargets.values()]);
+}
+function deleteWebDavPasswordTarget(config: WebDavConfig) {
+  webdavPasswordTargets.delete(webDavSyncTarget(config));
+  writeWebDavPasswordTargets([...webdavPasswordTargets.values()]);
+}
+for (const target of readWebDavPasswordTargets()) {
+  webdavPasswordTargets.set(webDavSyncTarget(target), target);
+}
+{
+  const initialWebDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (initialWebDavConfig?.endpoint.trim()) {
+    const target = { ...initialWebDavConfig, password: undefined };
+    webdavPasswordTargets.set(webDavSyncTarget(target), target);
+  }
+}
 const webdavMessage = ref("");
 const webdavError = ref(false);
 const webdavLastSuccessfulSyncAt = ref<string | null>(null);
@@ -5409,6 +6155,35 @@ const webdavLastSuccessfulSyncText = computed(() => {
   if (!webdavLastSuccessfulSyncAt.value) return t("settings.syncNeverSuccessful");
   return new Date(webdavLastSuccessfulSyncAt.value).toLocaleString(locale.value);
 });
+const s3Endpoint = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.endpoint) || "");
+const s3Region = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.region) || "");
+const s3Bucket = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.bucket) || "");
+const s3AccessKeyId = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.accessKeyId) || "");
+const s3SecretAccessKey = ref("");
+const s3RememberSecret = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.rememberSecret) === "true");
+const s3HasSavedSecret = ref(false);
+const s3ObjectKey = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.objectKey) || DEFAULT_S3_OBJECT_KEY);
+const s3ForcePathStyle = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.forcePathStyle) === "true");
+const s3AutoUploadEnabled = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.autoUploadEnabled) === "true");
+const s3AutoUploadIntervalMinutes = ref(Number(localStorage.getItem(S3_FIELD_STORAGE_KEYS.autoUploadIntervalMinutes) || String(DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES)));
+const s3AutoUploadIntervalHint = computed(() => {
+  const formatted = formatWebDavAutoUploadInterval(s3AutoUploadIntervalMinutes.value, locale.value, {
+    minute: t("settings.syncAutoUploadUnitMinute"),
+    hour: t("settings.syncAutoUploadUnitHour"),
+    day: t("settings.syncAutoUploadUnitDay"),
+  });
+  const key = formatted.approximate ? "settings.syncAutoUploadScheduleHintApproximate" : "settings.syncAutoUploadScheduleHint";
+  return t(key, { interval: formatted.interval });
+});
+const s3Busy = ref<"" | "test" | "upload" | "download">("");
+const s3Message = ref("");
+const s3Error = ref(false);
+const s3LastSuccessfulSyncAt = ref<string | null>(null);
+const s3LastSuccessfulSyncText = computed(() => {
+  if (!s3LastSuccessfulSyncAt.value) return t("settings.syncNeverSuccessful");
+  return new Date(s3LastSuccessfulSyncAt.value).toLocaleString(locale.value);
+});
+const s3Ready = computed(() => !!s3Bucket.value.trim() && !!s3AccessKeyId.value.trim() && !s3Busy.value);
 const localBackupSecretsPassphrase = ref("");
 const localBackupBusy = ref<"" | "export" | "import">("");
 const localBackupMessage = ref("");
@@ -5447,8 +6222,9 @@ const snippetAutoUploadIntervalHint = computed(() => {
   return t("settings.syncAutoUploadScheduleHint", { interval: formatted.interval });
 });
 const snippetSecretsPassphrase = ref("");
-const snippetIncludeSecrets = ref(false);
-const snippetRestoreSecrets = ref(false);
+const initialSnippetSecretPreferences = readSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value);
+const snippetIncludeSecrets = ref(initialSnippetSecretPreferences.includeSecrets);
+const snippetRestoreSecrets = ref(initialSnippetSecretPreferences.restoreSecrets);
 const snippetBusy = ref<"" | "test" | "upload" | "download" | "migrate" | "cleanup">("");
 const snippetMessage = ref("");
 const snippetError = ref(false);
@@ -5487,6 +6263,20 @@ onMounted(() => window.addEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refre
 onUnmounted(() => window.removeEventListener(SNIPPET_LAST_UPLOAD_CHANGED_EVENT, refreshSnippetLastUploadTime));
 
 const webdavReady = computed(() => !!webdavEndpoint.value.trim() && !webdavBusy.value);
+const webdavHasConfig = computed(
+  () =>
+    !!webdavEndpoint.value.trim() ||
+    !!webdavUsername.value.trim() ||
+    !!webdavPassword.value ||
+    !!webdavUserAgent.value.trim() ||
+    (!!webdavRemotePath.value.trim() && webdavRemotePath.value.trim() !== DEFAULT_WEB_DAV_REMOTE_PATH) ||
+    webdavRememberPassword.value ||
+    webdavHasSavedPassword.value ||
+    webdavPasswordTargets.size > 0 ||
+    webdavAutoUploadEnabled.value ||
+    webdavAutoUploadIntervalMinutes.value !== DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES ||
+    !!webdavLastSuccessfulSyncAt.value,
+);
 const localBackupCanIncludeSecrets = computed(() => !!localBackupSecretsPassphrase.value.trim());
 const snippetReady = computed(() => !snippetSyncSettingsLoading.value && !snippetBusy.value && (snippetProvider.value !== "gitlab" || (!snippetInstanceError.value && snippetInstanceUrl.value === activeSnippetInstanceUrl.value)) && (!!snippetToken.value.trim() || snippetHasSavedToken.value));
 const snippetUploadReady = computed(() => snippetReady.value && (!!snippetPassphrase.value.trim() || snippetHasSavedPassphrase.value));
@@ -5618,7 +6408,7 @@ function commitSnippetInstance() {
   if (snippetInstanceUrl.value === activeSnippetInstanceUrl.value) return;
   activeSnippetInstanceUrl.value = snippetInstanceUrl.value;
   localStorage.setItem("dbx-gitlab-instance-url", activeSnippetInstanceUrl.value);
-  syncSnippetAutoUploadPreference();
+  syncSnippetPreferences();
   window.dispatchEvent(new Event(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
   snippetRememberToken.value = localStorage.getItem(snippetPreferenceKey()) === "true";
   snippetRememberPassphrase.value = localStorage.getItem(snippetPassphrasePreferenceKey()) === "true";
@@ -5702,10 +6492,13 @@ async function clearSnippetSavedPassphrase() {
   }
 }
 
-function syncSnippetAutoUploadPreference() {
+function syncSnippetPreferences() {
   const config = readSnippetAutoUploadConfig();
   snippetAutoUploadEnabled.value = config.enabled;
   snippetAutoUploadIntervalMinutes.value = config.intervalMinutes;
+  const secretPreferences = readSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value);
+  snippetIncludeSecrets.value = secretPreferences.includeSecrets;
+  snippetRestoreSecrets.value = secretPreferences.restoreSecrets;
 }
 
 async function runSnippetAction(kind: "test" | "upload" | "download" | "migrate" | "cleanup", action: () => Promise<string>, persistCurrentSnippetId = true) {
@@ -5861,9 +6654,15 @@ async function refreshWebDavPasswordStatus() {
     return;
   }
   try {
-    const status = await webdavPasswordStatus(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    const status = await webdavPasswordStatus(accountConfig);
     webdavHasSavedPassword.value = status.hasSavedPassword;
-    if (status.hasSavedPassword) webdavRememberPassword.value = true;
+    if (status.hasSavedPassword) {
+      webdavRememberPassword.value = true;
+      setWebDavPasswordTarget(accountConfig);
+    } else {
+      deleteWebDavPasswordTarget(accountConfig);
+    }
   } catch {
     webdavHasSavedPassword.value = false;
   }
@@ -5872,13 +6671,17 @@ async function refreshWebDavPasswordStatus() {
 async function applyWebDavPasswordPreference() {
   const password = webdavPassword.value;
   if (webdavRememberPassword.value && password) {
-    await saveWebdavSavedPassword(currentWebDavAccountConfig(), password);
+    const accountConfig = currentWebDavAccountConfig();
+    await saveWebdavSavedPassword(accountConfig, password);
     webdavHasSavedPassword.value = true;
+    setWebDavPasswordTarget(accountConfig);
     return;
   }
   if (!webdavRememberPassword.value && webdavHasSavedPassword.value) {
-    await forgetWebdavSavedPassword(currentWebDavAccountConfig());
+    const accountConfig = currentWebDavAccountConfig();
+    await forgetWebdavSavedPassword(accountConfig);
     webdavHasSavedPassword.value = false;
+    deleteWebDavPasswordTarget(accountConfig);
   }
 }
 
@@ -5916,6 +6719,66 @@ async function clearWebDavSyncSecretsPassphrase() {
   }
 }
 
+async function clearWebDavSavedPassword() {
+  const accountConfig = currentWebDavAccountConfig();
+  try {
+    await forgetWebdavSavedPassword(accountConfig);
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavPassword.value = "";
+    deleteWebDavPasswordTarget(accountConfig);
+  } catch (e: any) {
+    setWebDavResult(e?.message || String(e), true);
+  }
+}
+
+async function clearWebDavSettings() {
+  if (webdavBusy.value) return;
+  webdavBusy.value = "clear";
+  webdavMessage.value = "";
+  webdavError.value = false;
+  let passwordError: string | null = null;
+  try {
+    const hadSavedPassword = webdavHasSavedPassword.value || webdavPasswordTargets.size > 0;
+    const candidates = [...webdavPasswordTargets.values(), readWebDavAutoUploadConfig().webDavConfig, webdavEndpoint.value.trim() ? currentWebDavAccountConfig() : null].filter((cfg): cfg is WebDavConfig => !!cfg?.endpoint.trim());
+    const seen = new Set<string>();
+    for (const cfg of candidates) {
+      const key = webDavSyncTarget(cfg);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const accountConfig = { ...cfg, password: undefined };
+      try {
+        await forgetWebdavSavedPassword(accountConfig);
+        deleteWebDavPasswordTarget(accountConfig);
+      } catch (e: any) {
+        if (hadSavedPassword) {
+          setWebDavPasswordTarget(accountConfig);
+          passwordError = e?.message || String(e);
+        }
+      }
+    }
+    if (passwordError) {
+      setWebDavResult(passwordError, true);
+      return;
+    }
+    webdavEndpoint.value = "";
+    webdavUsername.value = "";
+    webdavPassword.value = "";
+    webdavRememberPassword.value = false;
+    webdavHasSavedPassword.value = false;
+    webdavRemotePath.value = DEFAULT_WEB_DAV_REMOTE_PATH;
+    webdavUserAgent.value = "";
+    webdavAutoUploadEnabled.value = false;
+    webdavAutoUploadIntervalMinutes.value = DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES;
+    webdavLastSuccessfulSyncAt.value = null;
+    await nextTick();
+    clearWebDavConfig();
+    setWebDavResult(t("settings.syncWebDavCleared"));
+  } finally {
+    webdavBusy.value = "";
+  }
+}
+
 async function testWebDav() {
   await runWebDavAction("test", async () => {
     await webdavSyncTest(currentWebDavConfig());
@@ -5935,6 +6798,122 @@ async function uploadWebDavSnapshot() {
 async function downloadWebDavSnapshot() {
   await runWebDavAction("download", async () => {
     syncSelectionCatalog.value = await webdavSyncInspect(currentWebDavConfig(), webdavSecretsPassphrase.value || undefined);
+    syncSelectionMode.value = "restore";
+    syncSelectionOpen.value = true;
+    return "";
+  });
+}
+
+function currentS3Config(): S3Config {
+  return {
+    endpoint: s3Endpoint.value.trim() || undefined,
+    region: s3Region.value.trim() || undefined,
+    bucket: s3Bucket.value.trim(),
+    accessKeyId: s3AccessKeyId.value.trim(),
+    secretAccessKey: s3SecretAccessKey.value || undefined,
+    objectKey: s3ObjectKey.value.trim() || DEFAULT_S3_OBJECT_KEY,
+    forcePathStyle: s3ForcePathStyle.value,
+  };
+}
+
+function currentS3AccountConfig(): S3Config {
+  return { ...currentS3Config(), secretAccessKey: undefined };
+}
+
+function refreshS3LastSuccessfulSync() {
+  s3LastSuccessfulSyncAt.value = readS3LastSuccessfulSync(currentS3Config());
+}
+
+function onS3SyncStatusStorage(event: StorageEvent) {
+  if (event.key === null || event.key === S3_LAST_SUCCESSFUL_SYNC_STORAGE_KEY) refreshS3LastSuccessfulSync();
+}
+
+function rememberS3Fields() {
+  writeS3AutoUploadFields(currentS3Config(), {
+    enabled: s3AutoUploadEnabled.value,
+    intervalMinutes: s3AutoUploadIntervalMinutes.value,
+  });
+  window.dispatchEvent(new Event(S3_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
+}
+
+function setS3Result(message: string, error = false) {
+  s3Message.value = message;
+  s3Error.value = error;
+}
+
+async function runS3Action(kind: "test" | "upload" | "download", action: () => Promise<string>) {
+  s3Busy.value = kind;
+  s3Message.value = "";
+  s3Error.value = false;
+  try {
+    rememberS3Fields();
+    await applyS3SecretPreference();
+    await applyWebDavSyncSecretsPreference();
+    setS3Result(await action());
+  } catch (e: any) {
+    setS3Result(e?.message || String(e), true);
+  } finally {
+    s3Busy.value = "";
+  }
+}
+
+async function refreshS3SecretStatus() {
+  if (!s3AccessKeyId.value.trim()) {
+    s3HasSavedSecret.value = false;
+    return;
+  }
+  try {
+    const status = await s3SecretStatus(currentS3AccountConfig());
+    s3HasSavedSecret.value = status.hasSavedSecret;
+    if (status.hasSavedSecret) s3RememberSecret.value = true;
+  } catch {
+    s3HasSavedSecret.value = false;
+  }
+}
+
+async function applyS3SecretPreference() {
+  const secret = s3SecretAccessKey.value;
+  if (s3RememberSecret.value && secret) {
+    await saveS3SavedSecret(currentS3AccountConfig(), secret);
+    s3HasSavedSecret.value = true;
+    return;
+  }
+  if (!s3RememberSecret.value && s3HasSavedSecret.value) {
+    await forgetS3SavedSecret(currentS3AccountConfig());
+    s3HasSavedSecret.value = false;
+  }
+}
+
+async function clearS3SavedSecret() {
+  try {
+    s3RememberSecret.value = false;
+    await forgetS3SavedSecret(currentS3AccountConfig());
+    s3HasSavedSecret.value = false;
+    s3SecretAccessKey.value = "";
+  } catch (e: any) {
+    setS3Result(e?.message || String(e), true);
+  }
+}
+
+async function testS3() {
+  await runS3Action("test", async () => {
+    await s3SyncTest(currentS3Config());
+    return t("settings.syncS3TestSuccess");
+  });
+}
+
+async function uploadS3Snapshot() {
+  await runS3Action("upload", async () => {
+    syncSelectionCatalog.value = await cloudSyncLocalCatalog(settingsStore.editorSettings);
+    syncSelectionMode.value = "upload";
+    syncSelectionOpen.value = true;
+    return "";
+  });
+}
+
+async function downloadS3Snapshot() {
+  await runS3Action("download", async () => {
+    syncSelectionCatalog.value = await s3SyncInspect(currentS3Config(), webdavSecretsPassphrase.value || undefined);
     syncSelectionMode.value = "restore";
     syncSelectionOpen.value = true;
     return "";
@@ -6024,6 +7003,11 @@ async function chooseLocalBackupImport() {
   });
 }
 
+async function applySyncedDesktopSettings(settings: DesktopSettings) {
+  await settingsStore.updateDesktopSettings(settings);
+  if (settings.app_theme_mode) setThemeMode(settings.app_theme_mode, { persist: false });
+}
+
 async function confirmSyncSelection(selection: SyncSelection) {
   if (syncMethodTab.value === "local") {
     await nextTick();
@@ -6039,7 +7023,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
       if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-      await settingsStore.updateDesktopSettings(result.desktopSettings);
+      await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
       await tunnelProfileStore.refresh();
@@ -6072,7 +7056,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
       persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
       if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-      await settingsStore.updateDesktopSettings(result.desktopSettings);
+      await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
       await tunnelProfileStore.refresh();
@@ -6080,6 +7064,40 @@ async function confirmSyncSelection(selection: SyncSelection) {
       let message = t("settings.syncSnippetDownloadSuccess", { bytes: result.summary.bytes, id: result.summary.snippetId });
       if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsSkipped")}`;
       if (result.applySummary.secretsApplied) message += ` ${t("settings.syncSecretsApplied")}`;
+      return message;
+    });
+    return;
+  }
+
+  if (syncMethodTab.value === "s3") {
+    webdavSyncSecrets.value = selection.includeSecrets;
+    const secretsPassphrase = selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined;
+    if (syncSelectionMode.value === "upload") {
+      await runS3Action("upload", async () => {
+        const config = currentS3Config();
+        const summary = await s3SyncUpload(config, settingsStore.editorSettings, secretsPassphrase, selection.includeSecrets, selection);
+        recordS3SyncSuccess(config);
+        writeS3BackupSelection(selection);
+        const currentConfig = readS3AutoUploadConfig();
+        const isCurrent = Boolean(currentConfig.enabled && currentConfig.s3Config && s3SyncTarget(currentConfig.s3Config) === s3SyncTarget(config));
+        writeS3LastUploadAt(config, Date.now(), isCurrent);
+        return t("settings.syncS3UploadSuccess", { bytes: summary.bytes, bucket: summary.bucket, key: summary.objectKey });
+      });
+      return;
+    }
+    await runS3Action("download", async () => {
+      const config = currentS3Config();
+      const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
+      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await applySyncedDesktopSettings(result.desktopSettings);
+      await connectionStore.initFromDisk();
+      await savedSqlStore.reloadFromStorage();
+      await tunnelProfileStore.refresh();
+      await settingsStore.reloadAiConfigs();
+      recordS3SyncSuccess(config);
+      const message = t("settings.syncS3DownloadSuccess", { bytes: result.summary.bytes, bucket: result.summary.bucket, key: result.summary.objectKey });
+      if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) return `${message} ${t("settings.syncSecretsSkipped")}`;
+      if (result.applySummary.secretsApplied) return `${message} ${t("settings.syncSecretsApplied")}`;
       return message;
     });
     return;
@@ -6104,7 +7122,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
     if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
-    await settingsStore.updateDesktopSettings(result.desktopSettings);
+    await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();
     await tunnelProfileStore.refresh();
@@ -6128,6 +7146,8 @@ async function scrollToInitialSettingsSection() {
   await nextTick();
   if (props.initialSection === "welcome-page-settings") {
     await revealSettingsSearchTarget({ id: "appearance-welcome-page", category: "appearance", title: t("settings.welcomePage"), description: t("settings.welcomePageDescription"), categoryLabel: t("settings.appearanceTab"), targetId: "welcome-page-settings" });
+  } else if (props.initialSection === "editor-block-ddl-execution") {
+    await revealSettingsSearchTarget({ id: "editor-block-ddl-execution", category: "editor", title: t("settings.blockDdlExecution"), description: t("settings.blockDdlExecutionDescription"), categoryLabel: t("settings.editorTab"), targetId: "editor-block-ddl-execution" });
   } else if (props.initialSection === "tableColumnTemplates") {
     tableColumnTemplateSectionRef.value?.scrollIntoView({
       block: "center",
@@ -6202,8 +7222,10 @@ watch(
       snippetToken.value = "";
       snippetPassphrase.value = "";
       webdavSecretsPassphrase.value = "";
-      syncSnippetAutoUploadPreference();
+      s3SecretAccessKey.value = "";
+      syncSnippetPreferences();
       await refreshWebDavPasswordStatus();
+      await refreshS3SecretStatus();
       await refreshWebDavSyncSecretsStatus();
       await refreshSnippetTokenStatus();
       await refreshSnippetPassphraseStatus();
@@ -6260,12 +7282,26 @@ watch([webdavEndpoint, webdavUsername], () => {
   void refreshWebDavPasswordStatus();
 });
 watch([webdavEndpoint, webdavUsername, webdavRemotePath], refreshWebDavLastSuccessfulSync);
+watch([webdavEndpoint, webdavUsername, webdavRemotePath, webdavUserAgent], () => {
+  rememberWebDavFields();
+});
 watch(webdavRememberPassword, (val) => {
   localStorage.setItem("dbx-webdav-remember-password", String(val));
 });
 watch([webdavAutoUploadEnabled, webdavAutoUploadIntervalMinutes], () => {
   webdavAutoUploadIntervalMinutes.value = normalizedWebDavAutoUploadInterval(webdavAutoUploadIntervalMinutes.value);
   rememberWebDavFields();
+});
+watch([s3Endpoint, s3AccessKeyId], () => {
+  void refreshS3SecretStatus();
+});
+watch([s3Endpoint, s3Region, s3Bucket, s3AccessKeyId, s3ObjectKey, s3ForcePathStyle], refreshS3LastSuccessfulSync);
+watch(s3RememberSecret, (val) => {
+  localStorage.setItem(S3_FIELD_STORAGE_KEYS.rememberSecret, String(val));
+});
+watch([s3AutoUploadEnabled, s3AutoUploadIntervalMinutes], () => {
+  s3AutoUploadIntervalMinutes.value = normalizedWebDavAutoUploadInterval(s3AutoUploadIntervalMinutes.value);
+  rememberS3Fields();
 });
 watch(snippetRememberToken, async (remember) => {
   localStorage.setItem(snippetPreferenceKey(), String(remember));
@@ -6303,6 +7339,9 @@ watch(snippetRememberPassphrase, async (remember) => {
     }
   }
 });
+watch([snippetIncludeSecrets, snippetRestoreSecrets], () => {
+  writeSnippetSyncSecretPreferences(snippetProvider.value, activeSnippetInstanceUrl.value, { includeSecrets: snippetIncludeSecrets.value, restoreSecrets: snippetRestoreSecrets.value });
+});
 watch([snippetAutoUploadEnabled, snippetAutoUploadIntervalMinutes], () => {
   snippetAutoUploadIntervalMinutes.value = normalizedSnippetAutoUploadInterval(snippetAutoUploadIntervalMinutes.value);
   const persisted = readSnippetAutoUploadConfig();
@@ -6325,7 +7364,7 @@ watch(snippetProvider, (provider) => {
   void refreshSnippetTokenStatus();
   void refreshSnippetPassphraseStatus();
   void refreshSnippetSyncSettings(provider);
-  syncSnippetAutoUploadPreference();
+  syncSnippetPreferences();
   window.dispatchEvent(new Event(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
 });
 
@@ -6375,8 +7414,8 @@ watch(
 );
 
 onMounted(() => {
-  syncSnippetAutoUploadPreference();
-  window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetAutoUploadPreference);
+  syncSnippetPreferences();
+  window.addEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
   window.addEventListener("blur", modifierDoubleTapRecorder.reset);
   document.addEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.addEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -6387,8 +7426,12 @@ onMounted(() => {
   window.addEventListener("blur", onShortcutRecordingWindowBlur);
   window.addEventListener(WEB_DAV_SYNC_SUCCESS_EVENT, refreshWebDavLastSuccessfulSync);
   window.addEventListener("storage", onWebDavSyncStatusStorage);
+  window.addEventListener(S3_SYNC_SUCCESS_EVENT, refreshS3LastSuccessfulSync);
+  window.addEventListener("storage", onS3SyncStatusStorage);
   refreshWebDavLastSuccessfulSync();
+  refreshS3LastSuccessfulSync();
   void refreshWebDavPasswordStatus();
+  void refreshS3SecretStatus();
   if (!isWeb) void refreshCcSwitchPluginAvailability();
   checkLayoutDescTruncation();
   initTruncationObservers();
@@ -6396,7 +7439,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  window.removeEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetAutoUploadPreference);
+  window.removeEventListener(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT, syncSnippetPreferences);
   window.removeEventListener("blur", modifierDoubleTapRecorder.reset);
   document.removeEventListener("visibilitychange", modifierDoubleTapRecorder.reset);
   window.removeEventListener("pointerdown", modifierDoubleTapRecorder.cancel, true);
@@ -6405,6 +7448,8 @@ onUnmounted(() => {
   window.removeEventListener("blur", onShortcutRecordingWindowBlur);
   window.removeEventListener(WEB_DAV_SYNC_SUCCESS_EVENT, refreshWebDavLastSuccessfulSync);
   window.removeEventListener("storage", onWebDavSyncStatusStorage);
+  window.removeEventListener(S3_SYNC_SUCCESS_EVENT, refreshS3LastSuccessfulSync);
+  window.removeEventListener("storage", onS3SyncStatusStorage);
   modifierDoubleTapRecorder.reset();
   clearThemePaletteOptionPreview();
   clearUiFontOptionPreview();
@@ -6772,7 +7817,13 @@ const aiCcSwitchPluginStatusText = computed(() => {
 const CLI_AI_PROVIDERS = new Set<AiProvider>(["claude-code-cli", "codex-cli", "opencode-cli", "pi-agent-cli", "cursor-cli", "grok-cli", "codebuddy-cli", "qoder-cli"]);
 const OPENCODE_CONTROL_ENV = new Set(["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG"]);
 const CURSOR_CONTROL_ENV = new Set(["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"]);
-const builtinAiProviderOptions = computed(() => Object.values(AI_PROVIDER_PRESETS).filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider)));
+// Variant presets (same provider, different endpoint) sit right after their provider.
+const builtinAiProviderOptions = computed(() =>
+  Object.values(AI_PROVIDER_PRESETS)
+    .filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider))
+    .flatMap((provider) => [provider, ...AI_PROVIDER_VARIANT_PRESETS.filter((variant) => variant.provider === provider.provider)])
+    .map((provider) => ({ ...provider, presetId: "id" in provider && typeof provider.id === "string" ? provider.id : provider.provider })),
+);
 const partnerAiProviderOptions = computed(() => AI_PROVIDER_PARTNER_PRESETS.filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider)));
 
 async function refreshCcSwitchPluginAvailability() {
@@ -6862,6 +7913,9 @@ const aiEditApiKey = ref("");
 const aiEditAuthMethod = ref<AiAuthMethod>("api-key");
 const aiEditEndpoint = ref("");
 const aiEditModel = ref("");
+const aiEditModelOptions = ref<string[]>([]);
+const aiEditModelCatalogStatus = ref<"idle" | "loading" | "ready" | "error">("idle");
+let aiEditModelRequestId = 0;
 const aiEditLegacyModels = ref<AiConfiguredModel[]>([]);
 const aiEditApiStyle = ref<AiApiStyle>("completions");
 const aiEditCustomHeaderRows = ref<AiHeaderRow[]>([]);
@@ -6902,24 +7956,7 @@ const aiTestError = ref("");
 const aiTestLatency = ref<number | null>(null);
 const aiTestErrorCopied = ref(false);
 let aiTestRequestId = 0;
-const aiTestErrorCategoryKeys: Record<string, string> = {
-  auth: "ai.testErrorAuth",
-  modelNotFound: "ai.testErrorModelNotFound",
-  rateLimit: "ai.testErrorRateLimit",
-  timeout: "ai.testErrorTimeout",
-  tokenLimit: "ai.testErrorTokenLimit",
-  safety: "ai.testErrorSafety",
-  emptyResponse: "ai.testErrorEmptyResponse",
-  modelDiscoveryUnsupported: "ai.modelListUnsupported",
-  network: "ai.testErrorNetwork",
-  unknown: "ai.testErrorUnknown",
-};
-const aiTestErrorPresentation = computed(() => {
-  const match = aiTestError.value.match(/^\[([^\]]+)]\s*(.*)$/s);
-  if (!match) return { summary: "", detail: aiTestError.value };
-  const key = aiTestErrorCategoryKeys[match[1]];
-  return key ? { summary: t(key), detail: match[2] } : { summary: "", detail: aiTestError.value };
-});
+const aiTestErrorPresentation = computed(() => aiTestErrorPresentationOf(aiTestError.value, (key) => t(key)));
 const aiTestErrorDisplay = computed(() => [aiTestErrorPresentation.value.summary, aiTestErrorPresentation.value.detail].filter(Boolean).join(" "));
 const aiIsCodexCli = computed(() => aiEditProvider.value === "codex-cli");
 const aiIsClaudeCodeCli = computed(() => aiEditProvider.value === "claude-code-cli");
@@ -6997,7 +8034,7 @@ const aiEditCliEnvRows = computed(() => {
 watch(aiIsCliProvider, (isCliProvider) => {
   if (isCliProvider) void ensureCliMcpStatus();
 });
-const aiRequiresApiKey = computed(() => selectedAiProviderPreset.value.requiresApiKey);
+const aiRequiresApiKey = computed(() => getAiConfigRequiresApiKey(aiEditProvider.value, aiEditEndpoint.value));
 const aiUsesConfigurableAnthropicAuth = computed(() => aiEditProvider.value === "claude" || aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiUsesCompatibleAnthropicApi = computed(() => aiEditProvider.value === "anthropic-compatible" || (aiEditProvider.value === "custom" && aiAnthropicMessagesMode.value));
 const aiSupportsAuthMethod = computed(() => aiUsesConfigurableAnthropicAuth.value);
@@ -7183,6 +8220,28 @@ function currentAiEditConfig() {
   };
 }
 
+watch([settingsVisible, activeSettingsTab, aiConfigListMode, aiEditConfigId, () => JSON.stringify({ ...currentAiEditConfig(), model: "" })], () => {
+  aiEditModelRequestId += 1;
+  aiEditModelOptions.value = [];
+  aiEditModelCatalogStatus.value = "idle";
+});
+
+async function aiOpenDefaultModelPicker(open: boolean) {
+  if (!open || aiEditModelCatalogStatus.value === "loading" || aiEditModelCatalogStatus.value === "ready") return;
+  if (!aiEditEndpoint.value.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value) || aiHeadersValidationError.value) return;
+
+  const requestId = ++aiEditModelRequestId;
+  aiEditModelCatalogStatus.value = "loading";
+  try {
+    const models = await aiListModels(currentAiEditConfig());
+    if (requestId !== aiEditModelRequestId) return;
+    aiEditModelOptions.value = [...new Set(models.map((model) => model.id.trim()).filter(Boolean))];
+    aiEditModelCatalogStatus.value = "ready";
+  } catch {
+    if (requestId === aiEditModelRequestId) aiEditModelCatalogStatus.value = "error";
+  }
+}
+
 function syncAiEditState() {
   aiTestRequestId += 1;
   aiTesting.value = false;
@@ -7233,6 +8292,7 @@ function aiEnterEditMode(configId?: string) {
   syncAiEditState();
   aiConfigListMode.value = "edit";
   aiEditConfigId.value = configId || null;
+  // 进入编辑即丢弃该行的列表测试结果：编辑期间结果必然过时，保存后需重测（#15467 评审）。
 
   if (configId) {
     const config = settingsStore.aiConfigs.find((c) => c.id === configId);
@@ -7368,6 +8428,10 @@ async function aiSaveConfig() {
   }
   if (aiHeadersValidationError.value) {
     toast(aiHeadersValidationError.value, 3000);
+    return;
+  }
+  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
 
@@ -7616,10 +8680,26 @@ async function aiTestConn() {
   } catch (e: any) {
     if (requestId !== aiTestRequestId || !isAiConnectionTestConfigCurrent(config, currentAiEditConfig())) return;
     aiTestResult.value = "error";
-    aiTestError.value = translateBackendError(t, e);
+    aiTestError.value = aiTestErrorText(e);
   } finally {
     if (requestId === aiTestRequestId) aiTesting.value = false;
   }
+}
+
+/**
+ * Renders a failed connection test.
+ *
+ * The provider tags its failures with a `[category]` prefix (auth, rateLimit,
+ * serverError, …) so the user can tell *what to check*; the raw text alone
+ * ("API error (HTTP 500: empty response body)") says nothing about whether the
+ * key, the endpoint or the gateway is at fault (#15393). Structured backend
+ * errors keep their existing translation.
+ */
+function aiTestErrorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const categorized = aiTestErrorPresentationOf(raw, (key) => t(key));
+  if (categorized.summary) return `${categorized.summary}\n${categorized.detail}`;
+  return translateBackendError(t, error);
 }
 
 async function copyAiTestError() {
@@ -7677,6 +8757,7 @@ const previewSettings = computed<{
 const previewFontStyle = computed<Record<string, string>>(() => ({
   [EDITOR_FONT_SIZE_CSS_VAR]: `${editFontSize.value}px`,
   [EDITOR_FONT_FAMILY_CSS_VAR]: editFontFamily.value,
+  [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: String(editSqlLineHeight.value),
 }));
 
 const previewSqlNormal = `SELECT u.id, u.name
@@ -7716,11 +8797,11 @@ let previewRunHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 let buildPreviewRunGutterExtension: () => import("@codemirror/state").Extension = () => [];
 
 function currentPreviewSql(): string {
-  return editSqlSemanticDiagnosticsEnabled.value ? previewSqlWithSyntaxError : previewSqlNormal;
+  return editSqlDiagnostics.value.full ? previewSqlWithSyntaxError : previewSqlNormal;
 }
 
 function previewDiagnosticsForSql(sql: string): PreviewSqlDiagnostic[] {
-  if (!editSqlSemanticDiagnosticsEnabled.value) return [];
+  if (!editSqlDiagnostics.value.full) return [];
   const from = sql.indexOf("FOM");
   return from >= 0 ? [{ from, to: from + 3, message: "Syntax error: expected FROM" }] : [];
 }
@@ -7834,7 +8915,7 @@ watch(
     const currentPreviewStatementFrameComp = currentStatementFrameComp;
     const currentEditorViewModule = editorViewModule;
 
-    const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+    const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
     if (
       previewView.value !== currentPreviewView ||
       fontThemeComp !== currentFontThemeComp ||
@@ -7860,11 +8941,9 @@ watch(
   { deep: true },
 );
 
-watch([editFontFamily, editFontSize], () => {
-  previewView.value?.requestMeasure();
-});
+watch([editFontFamily, editFontSize, editSqlLineHeight], () => previewView.value?.requestMeasure(), { flush: "post" });
 
-watch(editSqlSemanticDiagnosticsEnabled, () => {
+watch(editSqlSemanticDiagnosticsMode, () => {
   updatePreviewSqlDiagnostics();
 });
 
@@ -7941,7 +9020,7 @@ watch(previewRef, async (el) => {
   previewSqlDiagnostics = previewDiagnosticsForSql(currentPreviewSql());
 
   const ss = previewSettings.value;
-  const themeExt = await loadEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
+  const themeExt = await loadSqlEditorTheme(ss.theme, ss.appAppearance, ss.customColors, ss.appPalette);
   if (!previewInitialized || previewRef.value !== previewHost) return;
   const previewBasicSetup = (basicSetup as readonly import("@codemirror/state").Extension[]).slice(2);
   const diagnosticTheme = EditorView.baseTheme({
@@ -8083,7 +9162,7 @@ onUnmounted(() => {
               <Input
                 data-settings-global-search
                 v-model="settingsSearchQuery"
-                type="text"
+                type="search"
                 autocomplete="off"
                 role="combobox"
                 :aria-label="t('settings.searchSettings')"
@@ -8106,7 +9185,7 @@ onUnmounted(() => {
               <div class="settings-editor-live-preview-surface rounded-md border max-w-full" :class="editTheme === 'vscode-light' || editTheme === 'duotone-light' || editTheme === 'xcode' ? 'border-border' : 'border-border/50'">
                 <div ref="previewRef" :style="{ minWidth: '100%', ...previewFontStyle }" />
               </div>
-              <p v-if="editSqlSemanticDiagnosticsEnabled" class="text-xs text-muted-foreground">
+              <p v-if="editSqlDiagnostics.full" class="text-xs text-muted-foreground">
                 {{ t("settings.previewSyntaxErrorHint") }}
               </p>
             </div>
@@ -8156,7 +9235,7 @@ onUnmounted(() => {
                     :model-value="editFontFamily"
                     :options="systemFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -8227,6 +9306,14 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div data-settings-search-id="editor-line-height" :class="['space-y-2', settingsSearchTargetClass('editor-line-height')]">
+                <div class="flex items-center justify-between">
+                  <Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label>
+                  <span class="text-xs text-muted-foreground tabular-nums">{{ editSqlLineHeight }}×</span>
+                </div>
+                <input id="sql-editor-line-height" v-model.number="editSqlLineHeight" type="range" :min="MIN_SQL_EDITOR_LINE_HEIGHT" :max="MAX_SQL_EDITOR_LINE_HEIGHT" step="0.1" class="w-full accent-primary" />
+              </div>
+
               <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" data-editor-preview-controls>
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
                   <div class="flex min-w-0 items-center gap-1">
@@ -8265,7 +9352,7 @@ onUnmounted(() => {
                       {{ t("settings.sqlSemanticDiagnosticsEnabledDescription") }}
                     </HelpTooltip>
                   </div>
-                  <Switch id="editor-sql-semantic-diagnostics" :model-value="editSqlSemanticDiagnosticsEnabled" size="sm" @update:model-value="onSqlSemanticDiagnosticsEnabledChange" />
+                  <Switch id="editor-sql-semantic-diagnostics" :model-value="editSqlDiagnostics.active" size="sm" @update:model-value="onSqlSemanticDiagnosticsEnabledChange" />
                 </div>
 
                 <div class="settings-item flex min-w-0 items-center justify-between gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
@@ -8379,12 +9466,12 @@ onUnmounted(() => {
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
+                    <Label for="editor-notify-slow-query-completion">{{ t("settings.notifySlowQueryCompletion") }}</Label>
                     <p class="text-xs text-muted-foreground">
-                      {{ t("settings.confirmDangerousSqlExecutionDescription") }}
+                      {{ t("settings.notifySlowQueryCompletionDescription") }}
                     </p>
                   </div>
-                  <Switch id="editor-confirm-dangerous-sql" v-model="editConfirmDangerousSqlExecution" class="mt-0.5" />
+                  <Switch id="editor-notify-slow-query-completion" v-model="editNotifySlowQueryCompletion" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -8418,6 +9505,36 @@ onUnmounted(() => {
                   </div>
                   <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
                 </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalWriteTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalIdleDisconnectHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalKeepaliveIntervalHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
               </div>
 
               <Separator />
@@ -8438,6 +9555,24 @@ onUnmounted(() => {
                       <SelectItem value="manual">{{ t("settings.completionTriggerModeManual") }}</SelectItem>
                       <SelectItem value="require-prefix">{{ t("settings.completionTriggerModeRequirePrefix") }}</SelectItem>
                       <SelectItem value="positional">{{ t("settings.completionTriggerModePositional") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-start justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" data-editor-completion-match-mode>
+                  <div class="min-w-0 space-y-1">
+                    <Label>{{ t("settings.completionMatchMode") }}</Label>
+                    <p class="text-xs leading-tight text-muted-foreground">
+                      {{ completionMatchModeDescription }}
+                    </p>
+                  </div>
+                  <Select :model-value="editCompletionMatchMode" @update:model-value="onCompletionMatchModeChange">
+                    <SelectTrigger class="h-8 w-44 shrink-0">
+                      <SelectValue :placeholder="t('settings.completionMatchMode')" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="contains">{{ t("settings.completionMatchModeContains") }}</SelectItem>
+                      <SelectItem value="fuzzy">{{ t("settings.completionMatchModeFuzzy") }}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -8463,6 +9598,25 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-select-first-completion-on-open" v-model="editSelectFirstCompletionOnOpen" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-completion-auto-activation-delay">{{ t("settings.completionAutoActivationDelay") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.completionAutoActivationDelayDescription") }}
+                    </p>
+                  </div>
+                  <Input
+                    id="editor-completion-auto-activation-delay"
+                    type="number"
+                    inputmode="numeric"
+                    class="h-7 w-24 px-2 text-left text-xs tabular-nums"
+                    :min="MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS"
+                    :max="MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS"
+                    v-model="editCompletionAutoActivationDelayMs"
+                    @blur="commitCompletionAutoActivationDelayInput"
+                  />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -8493,6 +9647,16 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-insert-space-after-completion" v-model="editInsertSpaceAfterCompletion" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-snippet-completion-single-line">{{ t("settings.snippetCompletionSingleLine") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.snippetCompletionSingleLineDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-snippet-completion-single-line" v-model="editSnippetCompletionSingleLine" class="mt-0.5" />
                 </div>
 
                 <div v-if="showSqlServerSpaceConfirmsCompletion" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -8543,6 +9707,41 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-auto-alias-tables" v-model="editAutoAliasTables" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex flex-wrap items-start justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <Label for="editor-preferred-table-alias">{{ t("settings.preferredTableAlias") }}</Label>
+                    <p id="editor-preferred-table-alias-help" class="text-xs text-muted-foreground">{{ t("settings.preferredTableAliasDescription") }}</p>
+                    <p v-if="preferredTableAliasInvalid" id="editor-preferred-table-alias-error" class="text-xs text-destructive">{{ t("settings.preferredTableAliasInvalid") }}</p>
+                  </div>
+                  <Input id="editor-preferred-table-alias" v-model="editPreferredTableAlias" :aria-invalid="preferredTableAliasInvalid" :aria-describedby="preferredTableAliasInvalid ? 'editor-preferred-table-alias-error' : 'editor-preferred-table-alias-help'" class="h-8 w-36" placeholder="T" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-qualify-column-completions">{{ t("settings.qualifyColumnCompletions") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.qualifyColumnCompletionsDescription") }}</p>
+                  </div>
+                  <Switch id="editor-qualify-column-completions" v-model="editQualifyColumnCompletions" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-batch-column-selection" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-batch-column-selection-enabled">{{ t("settings.batchColumnSelectionEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.batchColumnSelectionEnabledDescription") }}</p>
+                  </div>
+                  <Switch id="editor-batch-column-selection-enabled" v-model="editBatchColumnSelectionEnabled" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-batch-column-selection-include-comments">{{ t("settings.batchColumnSelectionIncludeComments") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.batchColumnSelectionIncludeCommentsDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-batch-column-selection-include-comments" v-model="editBatchColumnSelectionIncludeComments" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-start justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" data-editor-table-completion-schema-qualification>
@@ -8620,6 +9819,22 @@ onUnmounted(() => {
                     <SelectContent>
                       <SelectItem value="dialog">{{ t("settings.ddlOpenModeDialog") }}</SelectItem>
                       <SelectItem value="tab">{{ t("settings.ddlOpenModeTab") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-ddl-display-mode">{{ t("settings.ddlDisplayMode") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.ddlDisplayModeDescription") }}</p>
+                  </div>
+                  <Select :model-value="editDdlDisplayMode" @update:model-value="setDdlDisplayMode">
+                    <SelectTrigger id="editor-ddl-display-mode" class="h-8 min-w-36 max-w-[13rem] shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="formatted">{{ t("settings.ddlDisplayModeFormatted") }}</SelectItem>
+                      <SelectItem value="original">{{ t("settings.ddlDisplayModeOriginal") }}</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -8752,6 +9967,38 @@ onUnmounted(() => {
                           <SelectItem value="keep-drafts">{{ t("settings.appCloseUnsavedTabsModeKeepDrafts") }}</SelectItem>
                         </SelectContent>
                       </Select>
+                    </div>
+                  </div>
+                </div>
+
+                <div data-editor-dangerous-operations-guard data-settings-search-id="editor-block-ddl-execution" class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2">
+                  <div class="flex min-w-0 items-start justify-between gap-4">
+                    <div class="min-w-0 space-y-1">
+                      <Label for="editor-confirm-dangerous-sql">{{ t("settings.confirmDangerousSqlExecution") }}</Label>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.confirmDangerousSqlExecutionDescription") }}
+                      </p>
+                    </div>
+                    <Switch id="editor-confirm-dangerous-sql" :model-value="editConfirmDangerousSqlExecution" class="mt-0.5 shrink-0" @update:model-value="onConfirmDangerousSqlExecutionChange" />
+                  </div>
+
+                  <div v-if="editConfirmDangerousSqlExecution" class="mt-3 border-t border-border/60 pt-3">
+                    <div data-editor-block-ddl-execution class="-mx-1.5 -my-1 flex min-w-0 items-start justify-between gap-4 rounded-md px-1.5 py-1">
+                      <div class="min-w-0 space-y-1.5">
+                        <div class="flex items-center gap-1.5">
+                          <Label for="editor-block-ddl-execution">{{ t("settings.blockDdlExecution") }}</Label>
+                          <HelpTooltip :label="t('settings.blockDdlExecution')">
+                            {{ t("settings.blockDdlExecutionScopeHint") }}
+                          </HelpTooltip>
+                        </div>
+                        <p class="text-xs leading-relaxed text-muted-foreground">
+                          {{ t("settings.blockDdlExecutionDescription") }}
+                        </p>
+                        <p v-if="editBlockDdlExecution" class="rounded border border-amber-500/25 bg-amber-500/[0.06] px-2.5 py-1.5 text-xs leading-relaxed text-muted-foreground" data-editor-block-ddl-scope-hint>
+                          {{ t("settings.blockDdlExecutionScopeHint") }}
+                        </p>
+                      </div>
+                      <Switch id="editor-block-ddl-execution" v-model="editBlockDdlExecution" class="mt-0.5 shrink-0" />
                     </div>
                   </div>
                 </div>
@@ -8957,20 +10204,14 @@ onUnmounted(() => {
                     <Label class="whitespace-normal leading-tight">{{ t("settings.languageTitle") }}</Label>
                   </div>
                   <Select :model-value="currentLocale()" @update:model-value="onLocaleChange" @update:open="onLocaleOpenChange">
-                    <SelectTrigger class="h-8 w-full gap-0.5 px-0.5" :aria-label="t('settings.languageTitle')">
+                    <SelectTrigger class="h-8 w-full gap-1" :aria-label="t('settings.languageTitle')">
                       <SelectValue>
-                        <span v-if="selectedLocaleOption" class="flex min-w-0 items-center gap-0.5">
-                          <LocaleFlag :option="selectedLocaleOption" />
-                          <span class="truncate">{{ selectedLocaleOption.label }}</span>
-                        </span>
+                        <span v-if="selectedLocaleOption" class="truncate">{{ selectedLocaleOption.label }}</span>
                       </SelectValue>
                     </SelectTrigger>
                     <SelectContent class="w-[150px]" @pointerleave="restoreLocaleOptionPreview">
                       <SelectItem v-for="locale in LOCALE_OPTIONS" :key="locale.value" :value="locale.value" :text-value="locale.label" @pointerenter="scheduleLocaleOptionPreview(locale.value)" @focus="previewLocaleOption(locale.value)">
-                        <div class="flex items-center gap-1">
-                          <LocaleFlag :option="locale" />
-                          <span>{{ locale.label }}</span>
-                        </div>
+                        {{ locale.label }}
                       </SelectItem>
                     </SelectContent>
                   </Select>
@@ -9068,7 +10309,7 @@ onUnmounted(() => {
                     :model-value="editUiFontFamily"
                     :options="uiFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -9115,7 +10356,7 @@ onUnmounted(() => {
                     :model-value="editTableFontFamily"
                     :options="tableFontOptions"
                     :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
+                    :search-placeholder="t('settings.searchFontStack')"
                     :empty-text="t('settings.noFontsFound')"
                     :loading-text="t('settings.loadingFonts')"
                     allow-custom
@@ -9251,6 +10492,23 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+                <div v-if="editTabLayout === 'wrap'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="tab-wrap-max-rows">{{ t("settings.tabWrapMaxRows") }}</Label>
+                  <Select :model-value="String(editTabWrapMaxRows)" @update:model-value="editTabWrapMaxRows = Number($event)">
+                    <SelectTrigger id="tab-wrap-max-rows" class="w-32"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem v-for="rows in TAB_WRAP_ROW_LIMITS" :key="rows" :value="String(rows)">{{ rows || t("settings.tabMaxWidthUnlimited") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="min-w-0 space-y-1">
+                  <Label for="cross-window-tab-drag-preview">{{ t("settings.crossWindowTabDragPreview") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.crossWindowTabDragPreviewDescription") }}</p>
+                </div>
+                <Switch id="cross-window-tab-drag-preview" v-model="editCrossWindowTabDragPreviewEnabled" />
               </div>
 
               <div class="settings-item rounded-md border bg-muted/20 px-3 py-2">
@@ -9282,7 +10540,14 @@ onUnmounted(() => {
               </div>
 
               <div class="settings-appearance-group">
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-5">
+                <div data-settings-search-id="query-results-placement" :class="settingsSearchTargetClass('query-results-placement')" class="flex min-w-0 items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-1">
+                    <Label for="query-results-on-right">{{ t("settings.queryResultsOnRight") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.queryResultsOnRightDescription") }}</p>
+                  </div>
+                  <Switch id="query-results-on-right" v-model="editQueryResultsOnRight" class="mt-0.5" />
+                </div>
+                <div class="grid grid-cols-1 gap-4 border-t pt-4 sm:grid-cols-2 xl:grid-cols-3">
                   <div class="space-y-2">
                     <Label>{{ t("settings.tabPlacement") }}</Label>
                     <Select :model-value="editTabPlacement" @update:model-value="setTabPlacement($event as TabPlacement)">
@@ -9325,7 +10590,19 @@ onUnmounted(() => {
                       <SelectContent>
                         <SelectItem value="manual">{{ t("settings.tabSortManual") }}</SelectItem>
                         <SelectItem value="created-asc">{{ t("settings.tabSortCreated") }}</SelectItem>
+                        <SelectItem value="recent-desc">{{ t("settings.tabSortRecent") }}</SelectItem>
                         <SelectItem value="title-asc">{{ t("settings.tabSortTitle") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-2">
+                    <Label>{{ t("settings.tabDoubleClickAction") }}</Label>
+                    <Select v-model="editTabDoubleClickAction">
+                      <SelectTrigger class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="default">{{ t("settings.tabDoubleClickActionDefault") }}</SelectItem>
+                        <SelectItem value="close">{{ t("settings.tabDoubleClickActionClose") }}</SelectItem>
+                        <SelectItem value="none">{{ t("settings.tabDoubleClickActionNone") }}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -9343,18 +10620,35 @@ onUnmounted(() => {
                     </Select>
                   </div>
                 </div>
-                <div class="space-y-1 text-xs text-muted-foreground">
-                  <p>{{ t("settings.tabPlacementDescription") }}</p>
-                  <p>{{ t("settings.tabOrganizationDescription") }}</p>
-                  <p>{{ t("settings.tabGroupRowsDescription") }}</p>
-                  <p>{{ t("settings.tabMaxWidthDescription") }}</p>
+                <div v-if="editTabGroupRows === 'two-row' && (editTabGroupMode === 'connection' || editTabGroupMode === 'sidebar') && (editTabPlacement === 'top' || editTabPlacement === 'bottom')" class="settings-item flex items-center justify-between gap-4">
+                  <Label for="tab-group-follows-sidebar">{{ t("settings.tabGroupFollowsSidebar") }}</Label>
+                  <Switch id="tab-group-follows-sidebar" v-model="editTabGroupFollowsSidebar" />
                 </div>
+              </div>
+
+              <div v-if="!isWeb && !isMacOS()" data-settings-search-id="appearance-window-controls-style" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-window-controls-style')]">
+                <div class="space-y-1">
+                  <Label for="window-controls-style">{{ t("settings.windowControlsStyle") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.windowControlsStyleDescription") }}</p>
+                </div>
+                <Select :model-value="editWindowControlsStyle" @update:model-value="editWindowControlsStyle = $event as WindowControlsStyle">
+                  <SelectTrigger id="window-controls-style" class="h-8 w-44 shrink-0">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="native">{{ t("settings.windowControlsStyleNative") }}</SelectItem>
+                    <SelectItem value="traffic-lights">{{ t("settings.windowControlsStyleTrafficLights") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
                   <Label for="linux-floating-frame">{{ t("settings.linuxFloatingFrame") }}</Label>
                   <p class="text-xs text-muted-foreground">{{ t("settings.linuxFloatingFrameDescription") }}</p>
+                  <p v-if="linuxFloatingFrameUnavailableHint" role="status" aria-live="polite" class="border-l-2 border-amber-500 pl-2 text-xs text-amber-700 dark:text-amber-300">
+                    {{ linuxFloatingFrameUnavailableHint }}
+                  </p>
                 </div>
                 <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
               </div>
@@ -9377,6 +10671,16 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <Switch id="quit-on-close" v-model="editQuitOnClose" />
+              </div>
+
+              <div v-if="!isWeb" data-settings-search-id="appearance-disconnect-on-exit" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-disconnect-on-exit')]">
+                <div class="space-y-1">
+                  <Label for="disconnect-connections-on-exit">{{ t("settings.disconnectConnectionsOnExit") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.disconnectConnectionsOnExitDescription") }}
+                  </p>
+                </div>
+                <Switch id="disconnect-connections-on-exit" v-model="editDisconnectConnectionsOnExit" />
               </div>
 
               <Separator />
@@ -9448,6 +10752,32 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+              </div>
+
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="sidebar-connection-icon-style">{{ t("settings.sidebarConnectionIconStyle") }}</Label>
+                  <p class="text-xs text-muted-foreground">
+                    {{ t("settings.sidebarConnectionIconStyleDescription") }}
+                  </p>
+                </div>
+                <Select
+                  :model-value="editSidebarConnectionIconStyle"
+                  @update:model-value="
+                    (value) => {
+                      if (isSidebarConnectionIconStyle(value)) editSidebarConnectionIconStyle = value;
+                    }
+                  "
+                >
+                  <SelectTrigger id="sidebar-connection-icon-style" class="h-8 w-36 shrink-0 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper" align="end">
+                    <SelectItem v-for="style in SIDEBAR_CONNECTION_ICON_STYLES" :key="style" :value="style">
+                      {{ t(`settings.sidebarConnectionIconStyle_${style}`) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div v-if="!isWeb" class="settings-appearance-group" data-background-image-settings>
@@ -9535,41 +10865,27 @@ onUnmounted(() => {
                   </div>
                   <Switch id="exclusive-right-sidebar-panels" v-model="editToolbarItems.exclusiveRightSidebarPanels" />
                 </div>
-                <div class="grid grid-cols-3 gap-2 mt-2">
-                  <div v-for="item in toolbarVisibilityItems" :key="item.key" class="flex items-center gap-2">
-                    <Switch :id="`toolbar-${item.key}`" :model-value="(editToolbarItems as any)[item.key]" @update:model-value="(v: boolean) => ((editToolbarItems as any)[item.key] = v)" />
-                    <Label :for="`toolbar-${item.key}`" class="text-sm cursor-pointer">{{ getToolbarVisibilityItemLabel(item) }}</Label>
+                <p class="mt-2 text-xs text-muted-foreground">{{ t("settings.toolbarOrderHint") }}</p>
+                <div class="mt-2 grid gap-3 sm:grid-cols-2">
+                  <div v-for="group in TOOLBAR_SETTINGS_GROUPS" :key="group" class="min-w-0 space-y-1.5">
+                    <h4 class="text-xs font-medium">{{ t(`settings.toolbarGroup_${group}`) }}</h4>
+                    <ToolbarSettingsList
+                      :group="group"
+                      :items="toolbarGroupItems(group)"
+                      :order="toolbarGroupOrder(editToolbarItemOrder, group)"
+                      :visibility="editToolbarItems"
+                      :pinned-menu-items="editToolbarItems.pinnedMenuItems"
+                      @toggle="(key: ToolbarItemKey, visible: boolean) => (editToolbarItems[key] = visible)"
+                      @toggle-pin="toggleToolbarMenuPin"
+                      @reorder="(keys: ToolbarItemKey[]) => (editToolbarItemOrder = replaceToolbarItemOrder(editToolbarItemOrder, keys))"
+                    />
                   </div>
                 </div>
               </div>
             </section>
 
             <section v-else-if="activeSettingsTab === 'navigation'" data-settings-search-id="navigation" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('navigation')]">
-              <div class="space-y-2">
-                <Label>{{ t("settings.sidebarActivation") }}</Label>
-                <div class="grid grid-cols-2 gap-2">
-                  <Button type="button" variant="outline" class="h-auto justify-start border p-3" :class="editSidebarActivation === 'single' ? 'dbx-choice-selected' : ''" @click="setSidebarActivation('single')">
-                    <div class="text-left">
-                      <div class="text-sm font-medium">
-                        {{ t("settings.sidebarActivationSingle") }}
-                      </div>
-                      <div class="text-xs text-muted-foreground">
-                        {{ t("settings.sidebarActivationSingleDescription") }}
-                      </div>
-                    </div>
-                  </Button>
-                  <Button type="button" variant="outline" class="h-auto justify-start border p-3" :class="editSidebarActivation === 'double' ? 'dbx-choice-selected' : ''" @click="setSidebarActivation('double')">
-                    <div class="text-left">
-                      <div class="text-sm font-medium">
-                        {{ t("settings.sidebarActivationDouble") }}
-                      </div>
-                      <div class="text-xs text-muted-foreground">
-                        {{ t("settings.sidebarActivationDoubleDescription") }}
-                      </div>
-                    </div>
-                  </Button>
-                </div>
-              </div>
+              <SidebarActivationSettings :activation="editSidebarActivation" :column-action="editSidebarColumnDoubleClickAction" @update:activation="setSidebarActivation" @update:column-action="setSidebarColumnDoubleClickAction" />
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
                   <Label for="sidebar-browse-objects-on-database-activation">{{ t("settings.sidebarBrowseObjectsOnDatabaseActivation") }}</Label>
@@ -9578,6 +10894,42 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-browse-objects-on-database-activation" v-model="editSidebarBrowseObjectsOnDatabaseActivation" />
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-auto-expand-on-database-activation">{{ t("settings.sidebarAutoExpandOnDatabaseActivation") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarAutoExpandOnDatabaseActivation')">
+                    {{ t("settings.sidebarAutoExpandOnDatabaseActivationDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-auto-expand-on-database-activation" v-model="editSidebarAutoExpandOnDatabaseActivation" :disabled="!editSidebarBrowseObjectsOnDatabaseActivation" />
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-preload-sqlserver-linked-servers">{{ t("settings.sidebarPreloadSqlServerLinkedServers") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarPreloadSqlServerLinkedServers')">
+                    {{ t("settings.sidebarPreloadSqlServerLinkedServersDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-preload-sqlserver-linked-servers" v-model="editSidebarPreloadSqlServerLinkedServers" />
+              </div>
+              <div class="settings-item flex flex-col gap-2 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-table-double-click-action">{{ t("settings.sidebarTableDoubleClickAction") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarTableDoubleClickAction')">
+                    {{ t("settings.sidebarTableDoubleClickActionDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-fit max-w-full self-start min-h-8 py-1.5 whitespace-normal text-left data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{{ t("settings.sidebarTableDoubleClickDefault") }}</SelectItem>
+                    <SelectItem value="new-tab">{{ t("settings.sidebarTableDoubleClickNewTab") }}</SelectItem>
+                    <SelectItem value="structure">{{ t("settings.sidebarTableDoubleClickStructure") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
@@ -9701,6 +11053,10 @@ onUnmounted(() => {
                   </Button>
                 </div>
               </div>
+              <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>
+                <Switch id="sidebar-simple-hide-indexes" v-model="editSidebarSimpleHideIndexes" />
+              </div>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
                   <Label>{{ t("settings.routineSourceOpenMode") }}</Label>
@@ -9730,12 +11086,21 @@ onUnmounted(() => {
               <div class="grid gap-3 md:grid-cols-2">
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-click-table-navigation-ddl">{{ t("settings.clickTableNavigationTarget") }}</Label>
+                    <Label for="editor-click-table-navigation-target">{{ t("settings.clickTableNavigationTarget") }}</Label>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.clickTableNavigationTargetDescription") }}
                     </p>
                   </div>
-                  <Switch id="editor-click-table-navigation-ddl" :model-value="editClickTableNavigationTarget === 'ddl'" @update:model-value="editClickTableNavigationTarget = $event ? 'ddl' : 'data'" class="mt-0.5" />
+                  <Select v-model="editClickTableNavigationTarget">
+                    <SelectTrigger id="editor-click-table-navigation-target" class="h-8 w-40 max-w-[50%] shrink-0 px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
+                      <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -9801,6 +11166,15 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-pin-default-database" v-model="editSidebarPinDefaultDatabase" />
+              </div>
+              <div data-settings-search-id="sidebar-show-pinned-objects" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-show-pinned-objects')]">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-show-pinned-objects">{{ t("settings.sidebarShowPinnedObjects") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarShowPinnedObjects')">
+                    {{ t("settings.sidebarShowPinnedObjectsDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-show-pinned-objects" v-model="editSidebarShowPinnedObjects" />
               </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
@@ -9927,6 +11301,47 @@ onUnmounted(() => {
               </div>
               <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
+                  <Label for="duplicate-tab-title-mode">{{ t("settings.duplicateTabTitleMode") }}</Label>
+                  <HelpTooltip :label="t('settings.duplicateTabTitleMode')">
+                    {{ t("settings.duplicateTabTitleModeDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editDuplicateTabTitleMode" @update:model-value="(value) => (editDuplicateTabTitleMode = value as DuplicateTabTitleMode)">
+                  <SelectTrigger id="duplicate-tab-title-mode" class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="ordinal">{{ t("settings.duplicateTabTitleModeOrdinal") }}</SelectItem>
+                    <SelectItem value="connection">{{ t("settings.duplicateTabTitleModeConnection") }}</SelectItem>
+                    <SelectItem value="none">{{ t("settings.duplicateTabTitleModeNone") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-muted-foreground">
+                  {{ t(`settings.${duplicateTabTitleModeDescriptionKey}`) }}
+                </p>
+              </div>
+              <div data-settings-search-id="connection-tab-title-format" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('connection-tab-title-format')]">
+                <div class="flex items-center gap-2">
+                  <Label for="connection-tab-title-format">{{ t("settings.connectionTabTitleFormat") }}</Label>
+                  <HelpTooltip :label="t('settings.connectionTabTitleFormat')">
+                    {{ t("settings.connectionTabTitleFormatDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Select :model-value="editConnectionTabTitleFormat" @update:model-value="(value) => (editConnectionTabTitleFormat = value as ConnectionTabTitleFormat)">
+                  <SelectTrigger id="connection-tab-title-format" class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="connection">{{ t("settings.connectionTabTitleFormatConnection") }}</SelectItem>
+                    <SelectItem value="user-at-connection">{{ t("settings.connectionTabTitleFormatUserAtConnection") }}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <p class="text-xs text-muted-foreground">
+                  {{ t(`settings.${connectionTabTitleFormatDescriptionKey}`) }}
+                </p>
+              </div>
+              <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
                   <Label for="sidebar-object-info-mode">{{ t("settings.sidebarObjectInfoMode") }}</Label>
                   <HelpTooltip :label="t('settings.sidebarObjectInfoMode')">
                     {{ t("settings.sidebarObjectInfoModeDescription") }}
@@ -9959,6 +11374,62 @@ onUnmounted(() => {
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
+                  <Label for="sidebar-show-connection-endpoints">
+                    {{ t("settings.sidebarShowConnectionEndpoints") }}
+                  </Label>
+                  <HelpTooltip :label="t('settings.sidebarShowConnectionEndpoints')">
+                    {{ t("settings.sidebarShowConnectionEndpointsDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-show-connection-endpoints" v-model="editSidebarShowConnectionEndpoints" />
+              </div>
+              <div data-settings-search-id="sidebar-show-group-connection-counts" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-show-group-connection-counts')]">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-show-group-connection-counts">{{ t("settings.sidebarShowGroupConnectionCounts") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarShowGroupConnectionCounts')">
+                    {{ t("settings.sidebarShowGroupConnectionCountsDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-show-group-connection-counts" v-model="editSidebarShowGroupConnectionCounts" />
+              </div>
+              <div data-settings-search-id="sidebar-emacs-navigation" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-emacs-navigation')]">
+                <div class="space-y-1">
+                  <Label for="sidebar-emacs-navigation">{{ t("settings.sidebarEmacsNavigation") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarEmacsNavigationDescription") }}</p>
+                </div>
+                <Switch id="sidebar-emacs-navigation" v-model="editSidebarEmacsNavigation" />
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="sidebar-hover-enabled">{{ t("settings.sidebarHoverEnabled") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarHoverEnabledDescription") }}</p>
+                </div>
+                <Switch id="sidebar-hover-enabled" v-model="editSidebarHoverEnabled" />
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="sidebar-hover-delay">{{ t("settings.sidebarHoverDelay") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarHoverDelayDescription") }}</p>
+                </div>
+                <Input
+                  id="sidebar-hover-delay"
+                  type="number"
+                  class="w-24 text-right"
+                  :disabled="!editSidebarHoverEnabled"
+                  :min="SIDEBAR_HOVER_DELAY_MIN"
+                  :max="SIDEBAR_HOVER_DELAY_MAX"
+                  :step="50"
+                  :model-value="editSidebarHoverDelay"
+                  @update:model-value="
+                    (value: string | number) => {
+                      const n = typeof value === 'string' ? Number(value) : value;
+                      if (Number.isFinite(n)) editSidebarHoverDelay = n;
+                    }
+                  "
+                />
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center gap-2">
                   <Label for="sidebar-show-tooltips">
                     {{ t("settings.sidebarShowTooltips") }}
                   </Label>
@@ -9967,6 +11438,27 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-show-tooltips" v-model="editSidebarShowTooltips" />
+              </div>
+              <div data-settings-search-id="navigation-hover-tooltip-delay" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('navigation-hover-tooltip-delay')]">
+                <div class="space-y-1">
+                  <Label for="hover-tooltip-delay">{{ t("settings.hoverTooltipDelay") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.hoverTooltipDelayDescription") }}</p>
+                </div>
+                <Input
+                  id="hover-tooltip-delay"
+                  type="number"
+                  class="w-24 text-right"
+                  :min="HOVER_TOOLTIP_DELAY_MIN"
+                  :max="HOVER_TOOLTIP_DELAY_MAX"
+                  :step="100"
+                  :model-value="editHoverTooltipDelayMs"
+                  @update:model-value="
+                    (value: string | number) => {
+                      const n = typeof value === 'string' ? Number(value) : value;
+                      if (Number.isFinite(n)) editHoverTooltipDelayMs = n;
+                    }
+                  "
+                />
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
@@ -10231,6 +11723,41 @@ onUnmounted(() => {
                     </div>
                     <Switch id="data-grid-keep-filter-editor-expanded" v-model="editDataGridKeepFilterEditorExpanded" />
                   </div>
+                  <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-background px-3 py-2">
+                    <div class="space-y-1">
+                      <Label for="data-grid-order-by-visible">{{ t("settings.dataGridOrderByVisible") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("settings.dataGridOrderByVisibleDescription") }}</p>
+                    </div>
+                    <Switch id="data-grid-order-by-visible" v-model="editDataGridOrderByVisible" />
+                  </div>
+                  <div v-if="editDataGridOrderByVisible" class="settings-item space-y-2 rounded-md border bg-background px-3 py-2">
+                    <div class="flex items-center justify-between">
+                      <div class="space-y-1">
+                        <Label for="data-grid-where-ratio">{{ t("settings.dataGridWhereRatio") }}</Label>
+                        <p class="text-xs text-muted-foreground">{{ t("settings.dataGridWhereRatioDescription") }}</p>
+                      </div>
+                      <span class="text-xs text-muted-foreground tabular-nums shrink-0 font-medium"> WHERE {{ Math.round(editDataGridWhereRatio * 100) }}% : ORDER BY {{ Math.round((1 - editDataGridWhereRatio) * 100) }}% </span>
+                    </div>
+                    <input id="data-grid-where-ratio" type="range" min="20" max="85" step="1" :value="Math.round(editDataGridWhereRatio * 100)" @input="editDataGridWhereRatio = Number(($event.target as HTMLInputElement).value) / 100" class="w-full accent-primary cursor-pointer" />
+                    <div class="relative flex items-center justify-between text-xs text-muted-foreground select-none pt-0.5">
+                      <div class="absolute inset-x-0 top-1/2 -translate-y-1/2 border-b border-dashed border-muted-foreground/25 pointer-events-none" />
+                      <button type="button" class="relative z-10 bg-background pr-1.5 hover:text-primary hover:underline cursor-pointer transition-colors" :class="Math.round(editDataGridWhereRatio * 100) === 20 ? 'text-primary font-medium' : ''" @click="editDataGridWhereRatio = 0.2">
+                        20% : 80%
+                      </button>
+                      <button
+                        type="button"
+                        class="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 z-10 bg-background px-1.5 hover:text-primary hover:underline cursor-pointer transition-colors whitespace-nowrap"
+                        style="left: 46.15%"
+                        :class="Math.round(editDataGridWhereRatio * 100) === 50 ? 'text-primary font-medium' : ''"
+                        @click="editDataGridWhereRatio = 0.5"
+                      >
+                        50% : 50%
+                      </button>
+                      <button type="button" class="relative z-10 bg-background pl-1.5 hover:text-primary hover:underline cursor-pointer transition-colors" :class="Math.round(editDataGridWhereRatio * 100) === 85 ? 'text-primary font-medium' : ''" @click="editDataGridWhereRatio = 0.85">
+                        85% : 15%
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
                 <div v-if="dataGridFilterViewPreviewExpanded" class="pointer-events-none select-none overflow-hidden border-t bg-background" data-data-grid-filter-view-preview>
@@ -10240,11 +11767,11 @@ onUnmounted(() => {
                         <Filter class="h-3 w-3" />
                       </span>
                     </div>
-                    <div class="flex min-w-0 flex-1 items-center gap-1.5 border-r px-2">
+                    <div class="flex min-w-0 items-center gap-1.5 px-2" :class="editDataGridOrderByVisible ? 'border-r' : 'flex-1'" :style="editDataGridOrderByVisible ? { flex: `0 0 ${editDataGridWhereRatio * 100}%` } : undefined">
                       <span class="shrink-0 text-muted-foreground">WHERE</span>
                       <code class="truncate text-foreground">status = 'ACTIVE'</code>
                     </div>
-                    <div class="flex min-w-0 flex-1 items-center gap-1.5 px-2">
+                    <div v-if="editDataGridOrderByVisible" class="flex min-w-0 flex-1 items-center gap-1.5 px-2">
                       <span class="shrink-0 text-muted-foreground">ORDER BY</span>
                       <code class="truncate text-foreground">id</code>
                     </div>
@@ -10623,6 +12150,13 @@ onUnmounted(() => {
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
+                    <Label for="query-result-header-click-filter">{{ t("settings.queryResultHeaderClickOpensFilter") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.queryResultHeaderClickOpensFilterDescription") }}</p>
+                  </div>
+                  <Switch id="query-result-header-click-filter" v-model="editQueryResultHeaderClickOpensFilter" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
                     <Label for="data-grid-quick-entry">
                       {{ t("settings.dataGridQuickEntry") }}
                     </Label>
@@ -10665,6 +12199,17 @@ onUnmounted(() => {
                   </div>
                   <Switch id="data-grid-cell-detail-dialog-default" v-model="editDataGridCellDetailDialogDefault" />
                 </div>
+                <div data-settings-search-id="data-data-grid-sql-preview-dialog-default" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-sql-preview-dialog-default">
+                      {{ t("settings.dataGridSqlPreviewDialogDefault") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridSqlPreviewDialogDefaultDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="data-grid-sql-preview-dialog-default" v-model="editDataGridSqlPreviewDialogDefault" />
+                </div>
                 <div data-settings-search-id="data-grid-crosshair" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-crosshair-highlight">
@@ -10706,6 +12251,70 @@ onUnmounted(() => {
                     <Switch id="data-grid-crosshair-highlight" v-model="editDataGridCrosshairHighlight" />
                   </div>
                 </div>
+                <div data-settings-search-id="data-grid-structural-column-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-primary-key-column-color-enabled">
+                      {{ t("settings.dataGridStructuralColumnColors") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridStructuralColumnColorsDescription") }}
+                    </p>
+                  </div>
+                  <div class="flex flex-col items-end gap-2">
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-primary-key-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridPrimaryKeyColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridPrimaryKeyColumnColorEnabled"
+                        id="data-grid-primary-key-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridPrimaryKeyColumnColor || '#eab308'"
+                        @input="editDataGridPrimaryKeyColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridPrimaryKeyColumnColorEnabled && editDataGridPrimaryKeyColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridPrimaryKeyColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-primary-key-column-color-enabled" v-model="editDataGridPrimaryKeyColumnColorEnabled" />
+                    </div>
+                    <div class="flex items-center gap-2.5">
+                      <Label for="data-grid-not-null-column-color-enabled" class="text-xs text-muted-foreground">{{ t("settings.dataGridNotNullColumnColor") }}</Label>
+                      <input
+                        v-if="editDataGridNotNullColumnColorEnabled"
+                        id="data-grid-not-null-column-color"
+                        type="color"
+                        class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                        :value="editDataGridNotNullColumnColor || '#6b7280'"
+                        @input="editDataGridNotNullColumnColor = ($event.target as HTMLInputElement).value"
+                      />
+                      <Button v-if="editDataGridNotNullColumnColorEnabled && editDataGridNotNullColumnColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridNotNullColumnColor = ''">
+                        {{ t("settings.reset") }}
+                      </Button>
+                      <Switch id="data-grid-not-null-column-color-enabled" v-model="editDataGridNotNullColumnColorEnabled" />
+                    </div>
+                  </div>
+                </div>
+                <div data-settings-search-id="data-grid-row-padding" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-row-padding">{{ t("settings.dataGridRowPadding") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridRowPaddingDescription") }}</p>
+                  </div>
+                  <Select v-model="editDataGridRowPadding">
+                    <SelectTrigger id="data-grid-row-padding" class="h-8 w-32 shrink-0">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="auto">{{ t("common.default") }}</SelectItem>
+                      <SelectItem v-for="index in DATA_GRID_ROW_PADDING_MAX + 1" :key="index" :value="index - 1">{{ index - 1 }} px</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div data-settings-search-id="data-grid-connection-colors" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-connection-colors">{{ t("settings.dataGridConnectionColors") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.dataGridConnectionColorsDescription") }}</p>
+                  </div>
+                  <Switch id="data-grid-connection-colors" v-model="editDataGridConnectionColors" />
+                </div>
                 <div data-settings-search-id="data-grid-striped-rows" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-striped-rows">
@@ -10730,6 +12339,21 @@ onUnmounted(() => {
                       </Button>
                     </div>
                     <Switch id="data-grid-striped-rows" v-model="editDataGridStripedRows" />
+                  </div>
+                </div>
+                <div data-settings-search-id="data-grid-result-background" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="data-grid-result-background">{{ t("settings.dataGridResultBackground") }}</Label>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      id="data-grid-result-background"
+                      type="color"
+                      class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                      :value="editDataGridResultBackground || (isDark ? '#131416' : '#ffffff')"
+                      @input="editDataGridResultBackground = ($event.target as HTMLInputElement).value"
+                    />
+                    <Button v-if="editDataGridResultBackground" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridResultBackground = ''">
+                      {{ t("settings.reset") }}
+                    </Button>
                   </div>
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -10802,6 +12426,14 @@ onUnmounted(() => {
 
                 <Separator />
               </template>
+
+              <div data-settings-search-id="global-number-grouping" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" :class="settingsSearchTargetClass('global-number-grouping')">
+                <div class="min-w-0 space-y-1">
+                  <Label for="global-number-grouping">{{ t("settings.globalNumberGrouping") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.globalNumberGroupingDescription") }}</p>
+                </div>
+                <Switch id="global-number-grouping" v-model="editGlobalNumberGrouping" />
+              </div>
 
               <div class="space-y-3">
                 <div class="text-sm font-medium text-muted-foreground">
@@ -10913,6 +12545,17 @@ onUnmounted(() => {
               <div class="space-y-3">
                 <div class="text-sm font-medium text-muted-foreground">
                   {{ t("settings.exportSection") }}
+                </div>
+                <div class="flex items-center justify-between gap-4">
+                  <Label for="csv-without-bom">{{ t("settings.csvWithoutBom") }}</Label>
+                  <Switch id="csv-without-bom" v-model="editCsvWithoutBom" />
+                </div>
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0 space-y-0.5">
+                    <Label for="csv-long-integer-as-text">{{ t("settings.csvLongIntegerAsText") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.csvLongIntegerAsTextDescription") }}</p>
+                  </div>
+                  <Switch id="csv-long-integer-as-text" v-model="editCsvLongIntegerAsText" />
                 </div>
                 <div class="flex items-start justify-between gap-4">
                   <div class="min-w-0 space-y-0.5">
@@ -11112,6 +12755,22 @@ onUnmounted(() => {
                 <div class="text-sm font-medium text-muted-foreground">
                   {{ t("settings.tableStructureSection") }}
                 </div>
+                <div data-settings-search-id="hide-common-columns" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('hide-common-columns')]">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <Label for="hide-common-columns">{{ t("structureEditor.hideCommonColumns") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("structureEditor.hideCommonColumnsDescription") }}</p>
+                    </div>
+                    <Switch id="hide-common-columns" v-model="editHideCommonColumns" size="sm" />
+                  </div>
+                  <div v-if="editHideCommonColumns" class="space-y-2">
+                    <Label for="hidden-common-column-names">{{ t("structureEditor.commonColumnFilterList") }}</Label>
+                    <textarea id="hidden-common-column-names" :value="editHiddenCommonColumnNames ?? presetHiddenCommonColumnNames" rows="4" class="w-full rounded-md border bg-background px-2 py-1 text-sm" @input="editHiddenCommonColumnNames = ($event.target as HTMLTextAreaElement).value" />
+                    <Button type="button" variant="outline" size="sm" @click="editHiddenCommonColumnNames = null">
+                      {{ t("structureEditor.resetCommonColumnFilter") }}
+                    </Button>
+                  </div>
+                </div>
                 <div ref="tableColumnTemplateSectionRef" data-settings-search-id="table-column-templates" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('table-column-templates')]">
                   <div class="flex items-start justify-between gap-3">
                     <div class="space-y-1">
@@ -11221,6 +12880,19 @@ onUnmounted(() => {
                   <Search class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input v-model="shortcutSearchQuery" autocomplete="off" :placeholder="t('settings.shortcutSearchPlaceholder')" class="h-9 pl-9 text-sm" />
                 </div>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button type="button" variant="outline" size="sm" class="h-9 shrink-0">
+                      {{ t("settings.shortcutPresets") }}
+                      <ChevronDown class="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem @select="applyShortcutPreset('dbx')">DBX · {{ t("common.default") }}</DropdownMenuItem>
+                    <DropdownMenuItem @select="applyShortcutPreset('jetbrains')">JetBrains</DropdownMenuItem>
+                    <DropdownMenuItem @select="applyShortcutPreset('eclipse')">Eclipse</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <!-- #11787：VS Code 式键盘录入。data-shortcut-recorder 只在录入态渲染：
                      App.vue 的两个 capture 阶段全局快捷键处理器按「焦点元素是否带该属性」
                      决定让路，非录入态焦点停在这个按钮上的行为与普通按钮一致。 -->
@@ -11325,6 +12997,9 @@ onUnmounted(() => {
                               </span>
                             </LightTooltip>
                           </div>
+                          <p v-if="shortcutReverseHint(definition)" class="mt-1 truncate text-[11px] text-muted-foreground" data-shortcut-reverse-hint>
+                            {{ t("settings.shortcutTabSwitcherReverseHint", { shortcut: shortcutReverseHint(definition) }) }}
+                          </p>
                         </div>
                         <div class="settings-shortcut-actions min-w-0 text-right">
                           <div class="settings-shortcut-controls flex items-center justify-end gap-1.5">
@@ -11474,10 +13149,26 @@ onUnmounted(() => {
                 <p class="text-sm text-muted-foreground">
                   {{ t("settings.snippetsDescription") }}
                 </p>
-                <Button variant="outline" size="sm" @click="openAddSnippetDialog">
-                  <Plus class="mr-2 h-4 w-4" />
-                  {{ t("settings.snippetsAdd") }}
-                </Button>
+                <div class="flex shrink-0 items-center gap-2">
+                  <Button v-if="selectedSnippetCount > 0" variant="outline" size="sm" @click="deleteSelectedSnippets">
+                    <Trash2 class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsDeleteSelected", { count: selectedSnippetCount }) }}
+                  </Button>
+                  <Button variant="outline" size="sm" :disabled="snippetsImporting" @click="onImportSnippetsClick">
+                    <Loader2 v-if="snippetsImporting" class="mr-2 h-4 w-4 animate-spin" />
+                    <Upload v-else class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsImport") }}
+                  </Button>
+                  <Button variant="outline" size="sm" :disabled="snippetsExporting || editSnippets.length === 0" @click="onExportSnippetsClick">
+                    <Loader2 v-if="snippetsExporting" class="mr-2 h-4 w-4 animate-spin" />
+                    <Download v-else class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsExport") }}
+                  </Button>
+                  <Button variant="outline" size="sm" @click="openAddSnippetDialog">
+                    <Plus class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsAdd") }}
+                  </Button>
+                </div>
               </div>
 
               <div data-settings-search-id="snippet-trigger-key" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('snippet-trigger-key')]">
@@ -11508,10 +13199,26 @@ WHERE t.del_flag = 0
 LIMIT 100;</pre>
               </div>
 
+              <div class="flex items-center gap-2">
+                <div class="relative w-full max-w-sm">
+                  <Search class="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                  <Input v-model="snippetFilter" :placeholder="t('settings.snippetsFilterPlaceholder')" class="pl-8" autocomplete="off" spellcheck="false" />
+                </div>
+                <p v-if="snippetFilter.trim()" class="whitespace-nowrap text-xs text-muted-foreground">
+                  {{ t("settings.snippetsFilterCount", { shown: visibleSnippets.length, total: editSnippets.length }) }}
+                </p>
+                <Button v-if="snippetFilter" variant="ghost" size="sm" class="h-7 shrink-0 px-2" :aria-label="t('settings.snippetsFilterClear')" @click="snippetFilter = ''">
+                  <X class="h-3.5 w-3.5" />
+                </Button>
+              </div>
+
               <div class="overflow-x-auto rounded-md border">
-                <table class="w-full min-w-[720px] text-sm">
+                <table class="w-full min-w-[760px] text-sm">
                   <thead>
                     <tr class="border-b bg-muted/50">
+                      <th class="px-3 py-2 w-10">
+                        <input type="checkbox" class="h-3.5 w-3.5 accent-primary" :checked="allSnippetsSelected" :aria-label="t('settings.snippetsSelectAll')" @change="toggleAllSnippetsSelected(($event.target as HTMLInputElement).checked)" />
+                      </th>
                       <th class="px-3 py-2 text-left font-medium whitespace-nowrap">
                         {{ t("settings.snippetsLabel") }}
                       </th>
@@ -11528,7 +13235,22 @@ LIMIT 100;</pre>
                     </tr>
                   </thead>
                   <tbody>
-                    <tr v-for="snippet in editSnippets" :key="snippet.id" class="border-b last:border-b-0 hover:bg-muted/30" :class="snippet.enabled === false ? 'text-muted-foreground' : ''">
+                    <tr v-if="visibleSnippets.length === 0" class="hover:bg-muted/30">
+                      <td colspan="6" class="px-3 py-8 text-center text-sm text-muted-foreground">
+                        {{ t("settings.snippetsFilterNoMatch") }}
+                      </td>
+                    </tr>
+                    <tr v-for="snippet in visibleSnippets" :key="snippet.id" class="border-b last:border-b-0 hover:bg-muted/30" :class="snippet.enabled === false ? 'text-muted-foreground' : ''">
+                      <td class="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          class="h-3.5 w-3.5 accent-primary"
+                          :checked="selectedSnippetIds.has(snippet.id)"
+                          :aria-label="t('settings.snippetsSelectSnippet')"
+                          @click="handleSnippetCheckboxClick($event, snippet)"
+                          @change="handleSnippetCheckboxChange(snippet, ($event.target as HTMLInputElement).checked)"
+                        />
+                      </td>
                       <td class="px-3 py-2">{{ snippet.label }}</td>
                       <td class="px-3 py-2">
                         <Badge variant="outline" class="h-5 rounded-md px-1.5 text-[11px] font-mono text-muted-foreground">
@@ -11560,6 +13282,7 @@ LIMIT 100;</pre>
                   </tbody>
                 </table>
               </div>
+              <input ref="snippetsFileInputRef" type="file" accept=".json,.code-snippets,application/json" class="hidden" @change="handleSnippetsFileInputChange" />
             </section>
 
             <section v-else-if="activeSettingsTab === 'backups'" data-settings-search-id="backups" :class="['py-2', settingsSearchTargetClass('backups')]">
@@ -11568,10 +13291,11 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList v-if="!isWeb" class="grid w-full grid-cols-3">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
-                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
-                  <TabsTrigger value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
+                  <TabsTrigger value="s3">S3</TabsTrigger>
+                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="webdav" data-settings-search-id="sync-webdav" :class="['mt-5 space-y-5', settingsSearchTargetClass('sync-webdav')]">
@@ -11606,12 +13330,7 @@ LIMIT 100;</pre>
                           type="button"
                           class="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
                           :title="t('settings.syncClearSavedPassword')"
-                          @click="
-                            webdavRememberPassword = false;
-                            forgetWebdavSavedPassword(currentWebDavAccountConfig());
-                            webdavHasSavedPassword = false;
-                            webdavPassword = '';
-                          "
+                          @click="clearWebDavSavedPassword"
                         >
                           <X class="size-3.5" />
                         </button>
@@ -11668,7 +13387,12 @@ LIMIT 100;</pre>
                   <div v-if="webdavMessage" class="text-xs" :class="webdavError ? 'text-destructive' : 'text-green-600 dark:text-green-400'">
                     {{ webdavMessage }}
                   </div>
-                  <div class="flex flex-wrap justify-end gap-2">
+                  <div class="flex flex-wrap items-center justify-end gap-2">
+                    <Button variant="outline" size="sm" class="mr-auto" :disabled="!!webdavBusy || !webdavHasConfig" @click="clearWebDavSettings">
+                      <Loader2 v-if="webdavBusy === 'clear'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Trash2 v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncClearConfig") }}
+                    </Button>
                     <Button variant="outline" size="sm" :disabled="!webdavReady" @click="testWebDav">
                       <Loader2 v-if="webdavBusy === 'test'" class="mr-1 h-3 w-3 animate-spin" />
                       {{ t("settings.syncTest") }}
@@ -11680,6 +13404,129 @@ LIMIT 100;</pre>
                     </Button>
                     <Button size="sm" :disabled="!webdavReady" @click="uploadWebDavSnapshot">
                       <Loader2 v-if="webdavBusy === 'upload'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Upload v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncUpload") }}
+                    </Button>
+                  </div>
+                </TabsContent>
+
+                <TabsContent value="s3" data-settings-search-id="sync-s3" :class="['mt-5 space-y-5', settingsSearchTargetClass('sync-s3')]">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2 text-sm font-medium">
+                      <Cloud class="h-4 w-4 text-muted-foreground" />
+                      {{ t("settings.syncS3Title") }}
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.syncS3Description") }}
+                    </p>
+                    <p v-if="isWeb" class="text-xs text-muted-foreground">
+                      {{ t("settings.syncS3WebDescription") }}
+                    </p>
+                  </div>
+
+                  <div class="grid gap-4 md:grid-cols-2">
+                    <div class="space-y-2 md:col-span-2">
+                      <Label for="s3-endpoint">{{ t("settings.syncS3Endpoint") }}</Label>
+                      <Input id="s3-endpoint" v-model="s3Endpoint" autocomplete="off" placeholder="https://s3.us-east-1.amazonaws.com" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3EndpointDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-region">{{ t("settings.syncS3Region") }}</Label>
+                      <Input id="s3-region" v-model="s3Region" autocomplete="off" placeholder="us-east-1" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3RegionDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-bucket">{{ t("settings.syncS3Bucket") }}</Label>
+                      <Input id="s3-bucket" v-model="s3Bucket" autocomplete="off" />
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-access-key-id">{{ t("settings.syncS3AccessKeyId") }}</Label>
+                      <Input id="s3-access-key-id" v-model="s3AccessKeyId" autocomplete="off" spellcheck="false" />
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-secret-access-key">{{ t("settings.syncS3SecretAccessKey") }}</Label>
+                      <div class="relative">
+                        <PasswordInput id="s3-secret-access-key" v-model="s3SecretAccessKey" :placeholder="s3HasSavedSecret ? '••••••••' : ''" :disabled="s3HasSavedSecret" :show-toggle="!s3HasSavedSecret" autocomplete="off" />
+                        <button
+                          v-if="s3HasSavedSecret"
+                          type="button"
+                          class="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                          :title="t('settings.syncClearSavedPassword')"
+                          @click="clearS3SavedSecret"
+                        >
+                          <X class="size-3.5" />
+                        </button>
+                      </div>
+                      <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                        <label class="flex items-center gap-2">
+                          <input v-model="s3RememberSecret" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span>
+                            {{ t("settings.syncS3RememberSecret") }}
+                            <span v-if="s3HasSavedSecret">{{ t("settings.syncSavedPassword") }}</span>
+                          </span>
+                        </label>
+                        <HelpTooltip :label="t('settings.syncS3RememberSecret')">
+                          {{ t("settings.syncS3RememberSecretDescription") }}
+                        </HelpTooltip>
+                      </div>
+                    </div>
+                    <div class="space-y-2 md:col-span-2">
+                      <Label for="s3-object-key">{{ t("settings.syncS3ObjectKey") }}</Label>
+                      <Input id="s3-object-key" v-model="s3ObjectKey" autocomplete="off" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3ObjectKeyDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-1 md:col-span-2">
+                      <label class="flex items-center gap-2 text-xs">
+                        <input id="s3-force-path-style" v-model="s3ForcePathStyle" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                        <span class="font-medium">{{ t("settings.syncS3ForcePathStyle") }}</span>
+                      </label>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3ForcePathStyleDescription") }}
+                      </p>
+                    </div>
+                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                      <label class="flex items-center gap-2 text-xs">
+                        <input v-model="s3AutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                        <span class="font-medium">{{ t("settings.syncAutoUpload") }}</span>
+                      </label>
+                      <div class="flex items-center gap-2">
+                        <Label for="s3-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadInterval") }}</Label>
+                        <Input id="s3-auto-upload-interval" v-model.number="s3AutoUploadIntervalMinutes" type="number" min="1" :max="MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!s3AutoUploadEnabled" />
+                        <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
+                      </div>
+                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                        {{ s3AutoUploadIntervalHint }}
+                      </p>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncAutoUploadDescription") }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p class="text-xs text-muted-foreground" aria-live="polite">
+                    {{ t("settings.syncLastSuccessful", { time: s3LastSuccessfulSyncText }) }}
+                  </p>
+                  <div v-if="s3Message" class="text-xs" :class="s3Error ? 'text-destructive' : 'text-green-600 dark:text-green-400'">
+                    {{ s3Message }}
+                  </div>
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <Button variant="outline" size="sm" :disabled="!s3Ready" @click="testS3">
+                      <Loader2 v-if="s3Busy === 'test'" class="mr-1 h-3 w-3 animate-spin" />
+                      {{ t("settings.syncTest") }}
+                    </Button>
+                    <Button variant="outline" size="sm" :disabled="!s3Ready" @click="downloadS3Snapshot">
+                      <Loader2 v-if="s3Busy === 'download'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Download v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncDownload") }}
+                    </Button>
+                    <Button size="sm" :disabled="!s3Ready" @click="uploadS3Snapshot">
+                      <Loader2 v-if="s3Busy === 'upload'" class="mr-1 h-3 w-3 animate-spin" />
                       <Upload v-else class="mr-1 h-3 w-3" />
                       {{ t("settings.syncUpload") }}
                     </Button>
@@ -11918,7 +13765,7 @@ LIMIT 100;</pre>
                 v-model:open="syncSelectionOpen"
                 :mode="syncSelectionMode"
                 :catalog="syncSelectionCatalog"
-                :default-include-secrets="syncMethodTab === 'snippet' ? snippetIncludeSecrets : syncMethodTab === 'local' ? localBackupCanIncludeSecrets : webdavSyncSecrets"
+                :default-include-secrets="syncMethodTab === 'snippet' ? (syncSelectionMode === 'restore' ? snippetRestoreSecrets : snippetIncludeSecrets) : syncMethodTab === 'local' ? localBackupCanIncludeSecrets : webdavSyncSecrets"
                 :secrets-passphrase-available="syncMethodTab !== 'local' || localBackupCanIncludeSecrets"
                 :show-local-export-path="syncMethodTab === 'local' && syncSelectionMode === 'upload'"
                 :local-export-path="localBackupPath"
@@ -12448,7 +14295,7 @@ LIMIT 100;</pre>
                         <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
                           <SelectGroup class="min-w-0">
                             <SelectLabel>{{ t("ai.builtinProviders") }}</SelectLabel>
-                            <SelectItem v-for="provider in builtinAiProviderOptions" :key="provider.provider" :value="provider.provider">
+                            <SelectItem v-for="provider in builtinAiProviderOptions" :key="provider.presetId" :value="provider.presetId">
                               <span class="flex w-full min-w-0 items-center gap-2">
                                 <AiProviderLogo :provider="provider.provider" :label="provider.label" :icon-slug="provider.iconSlug" :icon-path="provider.iconPath" />
                                 <span class="truncate">{{ provider.label }}</span>
@@ -12737,8 +14584,25 @@ LIMIT 100;</pre>
 
                 <!-- Default Model -->
                 <div v-if="!aiIsCcSwitchProvider && !aiIsCliProvider" class="grid grid-cols-3 items-center gap-3">
-                  <Label class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
-                  <Input v-model="aiEditModel" autocomplete="off" class="col-span-2 h-8 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                  <Label for="ai-default-model" class="text-right text-xs">{{ t("ai.defaultModel") }}</Label>
+                  <div class="col-span-2 flex min-w-0 gap-2">
+                    <Input id="ai-default-model" v-model="aiEditModel" autocomplete="off" class="h-8 min-w-0 flex-1 text-xs" :placeholder="t('ai.manualModelPlaceholder')" />
+                    <SearchableSelect
+                      v-model="aiEditModel"
+                      :options="aiEditModelOptions"
+                      :placeholder="t('ai.selectModel')"
+                      :search-placeholder="t('ai.searchModels')"
+                      :empty-text="aiEditModelCatalogStatus === 'error' ? t('ai.modelLoadFailed') : t(aiEditModelOptions.length ? 'ai.noModelMatch' : 'ai.noModels')"
+                      :loading="aiEditModelCatalogStatus === 'loading'"
+                      :loading-text="t('ai.loadingModels')"
+                      :disabled="!aiEditEndpoint.trim() || isAiConfigMissingRequiredApiKey(aiEditApiKey, aiRequiresApiKey) || !!aiHeadersValidationError"
+                      trigger-class="h-8 w-auto shrink-0 text-xs"
+                      list-class="w-72 max-w-[calc(100vw-2rem)]"
+                      @update:open="aiOpenDefaultModelPicker"
+                    >
+                      <template #trigger-label>{{ t("ai.selectModel") }}</template>
+                    </SearchableSelect>
+                  </div>
                 </div>
 
                 <!-- Context Window -->
@@ -12902,6 +14766,7 @@ LIMIT 100;</pre>
                                   <Button type="button" size="sm" :disabled="webMcpSaving || (webMcpEnabledDraft && !mcpHttpList(webMcpAllowedHostsText).length)" @click="saveWebMcpSettings">{{ t("settings.mcpHttpWebSave") }}</Button>
                                 </div>
                               </template>
+                              <McpHttpClientConfigPanel v-if="webMcpHttpStatus.enabled && webMcpEndpoint" v-model:tab="mcpHttpConfigTab" :endpoint="webMcpEndpoint" :access-token="webMcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             </template>
                             <Button v-if="!webMcpHttpStatus || webMcpHttpStatus.deploymentManaged" type="button" variant="outline" size="sm" :disabled="mcpHttpLoading" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                           </div>
@@ -13035,20 +14900,7 @@ LIMIT 100;</pre>
                               </div>
                               <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpTokenHintPrefix") }}<code>Authorization: Bearer</code>{{ t("settings.mcpHttpTokenHintSuffix") }}</p>
                             </div>
-                            <details v-if="mcpHttpClientConfig" class="rounded border bg-muted/20 p-3 text-xs">
-                              <summary class="cursor-pointer font-medium">{{ t("settings.mcpHttpClientConfigTitle") }}</summary>
-                              <div class="mt-3 space-y-2">
-                                <div class="flex justify-end">
-                                  <Button type="button" variant="outline" size="sm" :title="t('common.copy')" @click="copyMcpText('http-config', mcpHttpClientConfig)">
-                                    <CheckCircle2 v-if="mcpCopied === 'http-config'" class="mr-1 h-3.5 w-3.5 text-green-500" />
-                                    <Copy v-else class="mr-1 h-3.5 w-3.5" />
-                                    {{ t("common.copy") }}
-                                  </Button>
-                                </div>
-                                <pre class="max-h-48 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpClientConfig }}</pre>
-                                <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpClientConfigHint") }}</p>
-                              </div>
-                            </details>
+                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             <details v-if="mcpHttpStatus.recentLogs.length" class="text-xs">
                               <summary class="cursor-pointer text-muted-foreground">{{ t("settings.mcpHttpLogsTitle") }}</summary>
                               <pre class="mt-2 max-h-40 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpStatus.recentLogs.join("\n") }}</pre>
@@ -13085,7 +14937,7 @@ LIMIT 100;</pre>
                               {{ t("settings.mcpCurrent") }}
                             </div>
                             <div class="mt-2 font-mono text-sm">
-                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : t("settings.mcpVersionMissing") }}
+                              {{ mcpStatus?.current_version ? `v${mcpStatus.current_version}` : mcpWindowsVersionUnknown ? t("settings.mcpVersionUnknown") : t("settings.mcpVersionMissing") }}
                             </div>
                           </div>
                           <div class="rounded-md border p-3">
@@ -13117,35 +14969,18 @@ LIMIT 100;</pre>
                           </div>
                         </div>
 
-                        <div v-if="!isWeb" class="space-y-2">
-                          <Label>{{ mcpStatus?.installed && !mcpNativeMigrationAvailable ? t("settings.mcpUpdateCommand") : t("settings.mcpInstallCommand") }}</Label>
-                          <p v-if="mcpNativeMigrationAvailable" class="rounded-md border border-blue-500/30 bg-blue-500/5 px-3 py-2 text-xs text-blue-700 dark:text-blue-300">
-                            {{ t("settings.mcpNativeMigrationHint") }}
-                          </p>
-                          <div class="flex min-w-0 items-center gap-2">
-                            <div class="min-w-0 flex-1 overflow-x-auto rounded-md border bg-background px-3 py-2 font-mono text-xs whitespace-nowrap">
-                              {{ mcpCommand }}
-                            </div>
-                            <Button type="button" variant="outline" size="icon" :title="t('common.copy')" @click="copyMcpText('install', mcpCommand)">
-                              <CheckCircle2 v-if="mcpCopied === 'install'" class="h-4 w-4 text-green-500" />
-                              <Copy v-else class="h-4 w-4" />
-                            </Button>
-                            <Button type="button" variant="default" :disabled="mcpInstallDisabled" @click="installMcp">
-                              <Loader2 v-if="mcpInstalling" class="mr-2 h-4 w-4 animate-spin" />
-                              <CheckCircle2 v-if="!mcpInstalling && mcpStatus?.installed && !mcpStatus?.update_available && !mcpNativeMigrationAvailable" class="mr-2 h-4 w-4" />
-                              {{ mcpInstallButtonLabel }}
-                            </Button>
-                          </div>
-                          <div
-                            v-if="mcpInstallMessage"
-                            :class="[
-                              'text-xs px-3 py-2 rounded-md border',
-                              mcpInstallError ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/30 dark:text-red-300 dark:border-red-800' : 'bg-green-50 text-green-700 border-green-200 dark:bg-green-950/30 dark:text-green-300 dark:border-green-800',
-                            ]"
-                          >
-                            {{ mcpInstallMessage }}
-                          </div>
-                        </div>
+                        <McpInstallPanel
+                          v-if="!isWeb"
+                          :mcp-status="mcpStatus"
+                          :busy="mcpUninstalling || mcpStatusLoading"
+                          :mcp-installing="mcpInstalling"
+                          :mcp-install-message="mcpInstallMessage"
+                          :mcp-install-error="mcpInstallError"
+                          :mcp-copied="mcpCopied"
+                          @install="installMcp"
+                          @dismiss="mcpInstallMessage = ''"
+                          @copy="copyMcpText"
+                        />
 
                         <div v-if="!isWeb && mcpStatus?.installed" class="space-y-2">
                           <Label>{{ t("settings.mcpUninstallCommand") }}</Label>
@@ -13198,7 +15033,6 @@ LIMIT 100;</pre>
                     :plugins-loading="mcpPluginViewsLoading"
                     :plugins-error="mcpPluginViewsError"
                     :pending-plugin-ids="[...mcpPluginSavingIds]"
-                    :show-plugins="!isWeb"
                     :save-plugin="persistMcpPluginGrant"
                     @set:toolset="onMcpToolsetAllowedChange"
                     @set:tool="onMcpToolAllowedChange"
@@ -13207,7 +15041,7 @@ LIMIT 100;</pre>
                     @refresh:plugins="loadMcpPluginViews"
                   >
                     <template #plugin-warning>
-                      <div v-if="!isWeb && mcpPluginToolsBlockedByAllowlist" class="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200" data-mcp-plugin-allowlist-blocked>
+                      <div v-if="mcpPluginToolsBlockedByAllowlist" class="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs text-amber-800 dark:text-amber-200" data-mcp-plugin-allowlist-blocked>
                         <AlertTriangle class="size-3.5 shrink-0" />
                         <div class="min-w-0 flex-1 space-y-1">
                           <p>{{ t("settings.mcpPluginAllowlistBlocked") }}</p>
@@ -13322,6 +15156,7 @@ LIMIT 100;</pre>
                         <TabsTrigger value="cherry-studio" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Cherry Studio</TabsTrigger>
                         <TabsTrigger value="qoder" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Qoder</TabsTrigger>
                         <TabsTrigger value="workbuddy" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">WorkBuddy</TabsTrigger>
+                        <TabsTrigger value="antigravity" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Antigravity</TabsTrigger>
                       </TabsList>
 
                       <TabsContent value="claude" class="m-0">
@@ -13528,6 +15363,21 @@ LIMIT 100;</pre>
                           </div>
                         </div>
                       </TabsContent>
+
+                      <TabsContent value="antigravity" class="m-0">
+                        <div class="space-y-2">
+                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                            {{ t("settings.mcpAntigravityConfigPath") }}
+                          </div>
+                          <div class="relative rounded-md border bg-background p-3">
+                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpAntigravityRecommendedConfig }}</code></pre>
+                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('antigravity-config', mcpAntigravityRecommendedConfig)">
+                              <CheckCircle2 v-if="mcpCopied === 'antigravity-config'" class="h-3.5 w-3.5 text-green-500" />
+                              <Copy v-else class="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </div>
+                      </TabsContent>
                     </Tabs>
                   </div>
 
@@ -13568,7 +15418,7 @@ LIMIT 100;</pre>
                       <div class="font-medium">{{ t("settings.updateClient") }}</div>
                       <div class="flex items-center gap-1.5" :class="updateCheckLoading.app ? 'text-muted-foreground' : props.appUpdateAvailable ? 'text-primary' : 'text-muted-foreground'">
                         <Loader2 v-if="updateCheckLoading.app" class="h-3 w-3 animate-spin" />
-                        <span>{{ updateCheckLoading.app ? t("updates.checking") : props.appUpdateAvailable ? props.appUpdateVersion || t("settings.updateAvailable") : t("settings.upToDate") }}</span>
+                        <span>{{ updateCheckLoading.app ? t("updates.checking") : appUpdateStatusText }}</span>
                       </div>
                     </button>
                     <div class="flex shrink-0 items-center gap-2">
@@ -13677,6 +15527,10 @@ LIMIT 100;</pre>
               </div>
 
               <div class="border-t border-border/60 pt-5 space-y-3">
+                <WebLoginCaptchaSetting />
+              </div>
+
+              <div class="border-t border-border/60 pt-5 space-y-3">
                 <Label class="text-base">{{ t("auth.logout") }}</Label>
                 <p class="text-sm text-muted-foreground">
                   {{ t("auth.logoutDescription") }}
@@ -13776,7 +15630,7 @@ LIMIT 100;</pre>
               </div>
 
               <div class="grid gap-3 sm:grid-cols-3">
-                <button type="button" class="rounded-lg border p-4 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="openExternalUrl('https://qm.qq.com/cgi-bin/qm/qr?k=&group_code=1087880322')">
+                <button type="button" class="rounded-lg border p-4 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="openExternalUrl('https://qm.qq.com/cgi-bin/qm/qr?k=&group_code=244975070')">
                   <div class="flex items-center gap-2 text-sm font-medium">
                     <img
                       src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIGhlaWdodD0iODYiIHdpZHRoPSI4NiIgdmlld0JveD0iMCAwIDEyMCAxNDUiPjxwYXRoIGZpbGw9IiNmYWFiMDciIGQ9Ik02MC41MDMgMTQyLjIzN2MtMTIuNTMzIDAtMjQuMDM4LTQuMTk1LTMxLjQ0NS0xMC40Ni0zLjc2MiAxLjEyNC04LjU3NCAyLjkzMi0xMS42MSA1LjE3NS0yLjYgMS45MTgtMi4yNzUgMy44NzQtMS44MDcgNC42NjMgMi4wNTYgMy40NyAzNS4yNzMgMi4yMTYgNDQuODYyIDEuMTM2em0wIDBjMTIuNTM1IDAgMjQuMDM5LTQuMTk1IDMxLjQ0Ny0xMC40NiAzLjc2IDEuMTI0IDguNTczIDIuOTMyIDExLjYxIDUuMTc1IDIuNTk4IDEuOTE4IDIuMjc0IDMuODc0IDEuODA1IDQuNjYzLTIuMDU2IDMuNDctMzUuMjcyIDIuMjE2LTQ0Ljg2MiAxLjEzNnptMCAwIi8+PHBhdGggZD0iTTYwLjU3NiA2Ny4xMTljMjAuNjk4LS4xNCAzNy4yODYtNC4xNDcgNDIuOTA3LTUuNjgzIDEuMzQtLjM2NyAyLjA1Ni0xLjAyNCAyLjA1Ni0xLjAyNC4wMDUtLjE4OS4wODUtMy4zNy4wODUtNS4wMUMxMDUuNjI0IDI3Ljc2OCA5Mi41OC4wMDEgNjAuNSAwIDI4LjQyLjAwMSAxNS4zNzUgMjcuNzY5IDE1LjM3NSA1NS40MDFjMCAxLjY0Mi4wOCA0LjgyMi4wODYgNS4wMSAwIDAgLjU4My42MTUgMS42NS45MTMgNS4xOSAxLjQ0NCAyMi4wOSA1LjY1IDQzLjMxMiA1Ljc5NXptNTYuMjQ1IDIzLjAyYy0xLjI4My00LjEyOS0zLjAzNC04Ljk0NC00LjgwOC0xMy41NjggMCAwLTEuMDItLjEyNi0xLjUzNy4wMjMtMTUuOTEzIDQuNjIzLTM1LjIwMiA3LjU3LTQ5LjkgNy4zOTJoLS4xNTNjLTE0LjYxNi4xNzUtMzMuNzc0LTIuNzM3LTQ5LjYzNC03LjMxNS0uNjA2LS4xNzUtMS44MDItLjEtMS44MDItLjEtMS43NzQgNC42MjQtMy41MjUgOS40NC00LjgwOCAxMy41NjgtNi4xMTkgMTkuNjktNC4xMzYgMjcuODM4LTIuNjI3IDI4LjAyIDMuMjM5LjM5MiAxMi42MDYtMTQuODIxIDEyLjYwNi0xNC44MjEgMCAxNS40NTkgMTMuOTU3IDM5LjE5NSA0NS45MTggMzkuNDEzaC44NDhjMzEuOTYtLjIxOCA0NS45MTctMjMuOTU0IDQ1LjkxNy0zOS40MTMgMCAwIDkuMzY4IDE1LjIxMyAxMi42MDcgMTQuODIyIDEuNTA4LS4xODMgMy40OTEtOC4zMzItMi42MjctMjguMDIxIi8+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTQ5LjA4NSA0MC44MjRjLTQuMzUyLjE5Ny04LjA3LTQuNzYtOC4zMDQtMTEuMDYzLS4yMzYtNi4zMDUgMy4wOTgtMTEuNTc2IDcuNDUtMTEuNzczIDQuMzQ3LS4xOTUgOC4wNjQgNC43NiA4LjMgMTEuMDY1LjIzOCA2LjMwNi0zLjA5NyAxMS41NzctNy40NDYgMTEuNzcxbTMxLjEzMy0xMS4wNjNjLS4yMzMgNi4zMDItMy45NTEgMTEuMjYtOC4zMDMgMTEuMDYzLTQuMzUtLjE5NS03LjY4NC01LjQ2NS03LjQ0Ni0xMS43Ny4yMzYtNi4zMDUgMy45NTItMTEuMjYgOC4zLTExLjA2NiA0LjM1Mi4xOTcgNy42ODYgNS40NjggNy40NDkgMTEuNzczIi8+PHBhdGggZmlsbD0iI2ZhYWIwNyIgZD0iTTg3Ljk1MiA0OS43MjVDODYuNzkgNDcuMTUgNzUuMDc3IDQ0LjI4IDYwLjU3OCA0NC4yOGgtLjE1NmMtMTQuNSAwLTI2LjIxMiAyLjg3LTI3LjM3NSA1LjQ0NmEuODYzLjg2MyAwIDAwLS4wODUuMzY3Ljg4Ljg4IDAgMDAuMTYuNDk2Yy45OCAxLjQyNyAxMy45ODUgOC40ODcgMjcuMyA4LjQ4N2guMTU2YzEzLjMxNCAwIDI2LjMxOS03LjA1OCAyNy4yOTktOC40ODdhLjg3My44NzMgMCAwMC4xNi0uNDk4Ljg1Ni44NTYgMCAwMC0uMDg1LS4zNjUiLz48cGF0aCBkPSJNNTQuNDM0IDI5Ljg1NGMuMTk5IDIuNDktMS4xNjcgNC43MDItMy4wNDYgNC45NDMtMS44ODMuMjQyLTMuNTY4LTEuNTgtMy43NjgtNC4wNy0uMTk3LTIuNDkyIDEuMTY3LTQuNzA0IDMuMDQzLTQuOTQ0IDEuODg2LS4yNDQgMy41NzQgMS41OCAzLjc3MSA0LjA3bTExLjk1Ni44MzNjLjM4NS0uNjg5IDMuMDA0LTQuMzEyIDguNDI3LTIuOTkzIDEuNDI1LjM0NyAyLjA4NC44NTcgMi4yMjMgMS4wNTcuMjA1LjI5Ni4yNjIuNzE4LjA1MyAxLjI4Ni0uNDEyIDEuMTI2LTEuMjYzIDEuMDk1LTEuNzM0Ljg3NS0uMzA1LS4xNDItNC4wODItMi42Ni03LjU2MiAxLjA5Ny0uMjQuMjU3LS42NjguMzQ2LTEuMDczLjA0LS40MDctLjMwOC0uNTc0LS45My0uMzM0LTEuMzYyIi8+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTYwLjU3NiA4My4wOGgtLjE1M2MtOS45OTYuMTItMjIuMTE2LTEuMjA0LTMzLjg1NC0zLjUxOC0xLjAwNCA1LjgxOC0xLjYxIDEzLjEzMi0xLjA5IDIxLjg1MyAxLjMxNiAyMi4wNDMgMTQuNDA3IDM1LjkgMzQuNjE0IDM2LjFoLjgyYzIwLjIwOC0uMiAzMy4yOTgtMTQuMDU3IDM0LjYxNi0zNi4xLjUyLTguNzIzLS4wODctMTYuMDM1LTEuMDkyLTIxLjg1NC0xMS43MzkgMi4zMTUtMjMuODYyIDMuNjQtMzMuODYgMy41MTgiLz48cGF0aCBmaWxsPSIjZWIxOTIzIiBkPSJNMzIuMTAyIDgxLjIzNXYyMS42OTNzOS45MzcgMi4wMDQgMTkuODkzLjYxNlY4My41MzVjLTYuMzA3LS4zNTctMTMuMTA5LTEuMTUyLTE5Ljg5My0yLjMiLz48cGF0aCBmaWxsPSIjZWIxOTIzIiBkPSJNMTA1LjUzOSA2MC40MTJzLTE5LjMzIDYuMTAyLTQ0Ljk2MyA2LjI3NWgtLjE1M2MtMjUuNTkxLS4xNzItNDQuODk2LTYuMjU1LTQ0Ljk2Mi02LjI3NUw4Ljk4NyA3Ni41N2MxNi4xOTMgNC44ODIgMzYuMjYxIDguMDI4IDUxLjQzNiA3Ljg0NWguMTUzYzE1LjE3NS4xODMgMzUuMjQyLTIuOTYzIDUxLjQzNy03Ljg0NXptMCAwIi8+PC9zdmc+"
@@ -13786,7 +15640,7 @@ LIMIT 100;</pre>
                     {{ t("settings.qqGroup") }}
                     <ExternalLink class="ml-auto h-3.5 w-3.5 text-muted-foreground" />
                   </div>
-                  <div class="mt-1 font-mono text-base">1087880322</div>
+                  <div class="mt-1 font-mono text-base">244975070</div>
                 </button>
                 <button type="button" class="rounded-lg border p-4 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" @click="openExternalUrl('https://discord.gg/W7NyVDRt6a')">
                   <div class="flex items-center gap-2 text-sm font-medium">
@@ -14098,7 +15952,7 @@ LIMIT 100;</pre>
           <template v-if="sqlShortcutFormIsBuiltin && sqlShortcutForm.kind === 'select-limit'">
             <div class="flex flex-col gap-1.5">
               <Label for="sql-shortcut-limit">{{ t("settings.sqlShortcutsLimit") }}</Label>
-              <Input id="sql-shortcut-limit" type="number" min="1" max="100000" v-model.number="sqlShortcutForm.limit" class="w-32" />
+              <Input id="sql-shortcut-limit" type="number" min="1" max="2147483647" v-model.number="sqlShortcutForm.limit" class="w-32" />
             </div>
             <div class="flex flex-col gap-1.5">
               <div class="flex items-center justify-between gap-2">
@@ -14119,10 +15973,11 @@ LIMIT 100;</pre>
             </div>
           </template>
 
-          <!-- Built-in count: read-only SQL -->
+          <!-- Built-in count: read-only SQL, rendered through the same preview
+               so its keywords follow the formatter case like the inserted body -->
           <div v-else-if="sqlShortcutFormIsBuiltin" class="flex flex-col gap-1.5">
             <Label>{{ t("settings.sqlShortcutsSql") }}</Label>
-            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutForm.sql }}</pre>
+            <pre class="overflow-x-auto whitespace-pre-wrap rounded-md border bg-muted/30 px-3 py-2 font-mono text-xs leading-relaxed">{{ sqlShortcutFormPreviewSql }}</pre>
             <p class="text-xs text-muted-foreground">
               {{ t("settings.sqlShortcutsVariableHint", { token: SQL_SHORTCUT_TABLE_TOKEN }) }}
             </p>
@@ -14202,14 +16057,14 @@ LIMIT 100;</pre>
     <!-- AI Config Delete Confirmation -->
     <DangerConfirmDialog v-model:open="aiDeleteConfirmOpen" :title="t('ai.deleteConfigTitle')" :message="t('ai.deleteConfigConfirm')" :confirm-label="t('common.delete')" @confirm="aiConfirmDeleteConfig" />
     <Dialog :open="aiImportDialogOpen" @update:open="(open) => !open && closeAiImportDialog()">
-      <DialogContent class="max-h-[min(82vh,760px)] sm:max-w-[680px]">
-        <DialogHeader>
+      <DialogContent class="flex max-h-[min(82vh,760px)] flex-col sm:max-w-[680px]">
+        <DialogHeader class="shrink-0">
           <DialogTitle>{{ t("ai.aiImportSelectTitle", { source: aiImportMeta?.sourceName ?? "" }) }}</DialogTitle>
           <p class="text-sm text-muted-foreground">{{ t("ai.aiImportSelectDescription") }}</p>
           <p class="text-xs text-muted-foreground">{{ t("ai.aiImportSourceContentsNote") }}</p>
           <p v-if="aiImportMeta?.sourceName === 'Magpie'" class="text-xs text-muted-foreground">{{ t("ai.aiImportMagpieDefaultModelNote") }}</p>
         </DialogHeader>
-        <div class="flex items-center justify-between gap-3 border-b pb-3">
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b pb-3">
           <div class="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" :disabled="aiImportRefreshing || aiImportSaving" @click="refreshAiImportSources">
               <RefreshCw class="mr-1.5 h-3.5 w-3.5" :class="{ 'animate-spin': aiImportRefreshing }" />
@@ -14221,10 +16076,10 @@ LIMIT 100;</pre>
           </div>
           <span class="text-xs text-muted-foreground">{{ t("ai.aiImportSelectedCount", { count: aiImportSelectedCount }) }}</span>
         </div>
-        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="min-h-0 overflow-y-auto py-8 text-center text-sm text-muted-foreground">
           {{ t("ai.aiImportNoEntries") }}
         </div>
-        <div v-else class="max-h-[48vh] space-y-2 overflow-y-auto pr-1">
+        <div v-else class="min-h-0 space-y-2 overflow-y-auto pr-1">
           <div
             v-for="draft in aiImportDrafts"
             :key="draft.config.id"
@@ -14275,7 +16130,7 @@ LIMIT 100;</pre>
             </div>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter class="shrink-0">
           <Button type="button" variant="outline" :disabled="aiImportSaving || aiImportRefreshing" @click="closeAiImportDialog">{{ t("common.cancel") }}</Button>
           <Button type="button" :disabled="aiImportSaving || aiImportRefreshing || aiImportSelectedCount === 0" @click="confirmAiImportSelection">
             <Loader2 v-if="aiImportSaving" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
@@ -14306,6 +16161,14 @@ LIMIT 100;</pre>
 </template>
 
 <style>
+/* The settings search is a search field, so WebKit draws its own cancel
+   button and decoration glyph; the dialog already renders its own search icon
+   and clear button, so hide the native ones to avoid doubling them. */
+[data-settings-global-search]::-webkit-search-cancel-button,
+[data-settings-global-search]::-webkit-search-decoration {
+  display: none;
+}
+
 @media (min-width: 1024px) {
   .settings-layout {
     flex-direction: row !important;

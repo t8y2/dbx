@@ -144,6 +144,10 @@ public abstract class ConfiguredJdbcAgent extends AbstractJdbcAgent {
             foreignKeys = Collections.emptyList();
         }
 
+        return renderTableDdl(schema, table, indexes, foreignKeys);
+    }
+
+    protected String renderTableDdl(String schema, String table, List<IndexInfo> indexes, List<ForeignKeyInfo> foreignKeys) {
         String tableComment = null;
         try {
             tableComment = getTableComment(schema, table);
@@ -153,8 +157,13 @@ public abstract class ConfiguredJdbcAgent extends AbstractJdbcAgent {
 
         return DdlBuilder.buildTableDdl(
             schema, table, getColumns(schema, table), indexes, foreignKeys,
-            Collections.emptyList(), false, includeColumnCommentsInTableDdl(), tableComment
+            Collections.emptyList(), false, includeColumnCommentsInTableDdl(), tableComment,
+            defaultBeforeNotNullInTableDdl()
         );
+    }
+
+    protected boolean defaultBeforeNotNullInTableDdl() {
+        return false;
     }
 
     protected boolean includeColumnCommentsInTableDdl() {

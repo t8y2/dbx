@@ -1,5 +1,7 @@
 // Message queue admin types, matching dbx-core/src/mq/types.rs
 
+import type { KafkaTlsConfig } from "@/lib/connection/kafkaTlsOptions";
+
 export type MqSystemKind = "pulsar" | "kafka" | "rocketmq" | "rabbitmq";
 
 export interface MqCapabilities {
@@ -67,7 +69,10 @@ export interface MqAdminConfig {
   systemKind: MqSystemKind;
   adminUrl: string;
   auth?: MqAuth;
+  /** RabbitMQ only. Omit to share AMQP credentials with the management API. */
+  managementAuth?: { username: string; password: string };
   tlsSkipVerify?: boolean;
+  tls?: KafkaTlsConfig;
   pinnedVersion?: string;
   tokenSigning?: MqTokenSigningConfig;
   extra?: unknown;
@@ -142,12 +147,16 @@ export interface TopicRef {
   topic: string;
   persistent: boolean;
   partitioned?: boolean;
+  /** Kafka replication factor for topic creation. */
+  replicationFactor?: number;
   /** RocketMQ create hint: NORMAL / DELAY / FIFO / TRANSACTION */
   messageType?: string;
   brokerName?: string;
   readQueueNums?: number;
   writeQueueNums?: number;
   perm?: number;
+  /** Optional Kafka topic configuration overrides at creation time. */
+  kafkaConfigs?: Record<string, string>;
 }
 
 export type RocketMqTopicMessageType = "NORMAL" | "DELAY" | "FIFO" | "TRANSACTION" | "UNSPECIFIED" | "RETRY" | "DLQ" | "SYSTEM";
@@ -251,6 +260,8 @@ export interface SubscriptionInfo {
 export interface KafkaConsumerGroupPartitionLag {
   topic: string;
   partition: number;
+  leaderHost?: string | null;
+  consumerHost?: string | null;
   currentOffset?: number;
   endOffset?: number;
   lag?: number;
@@ -327,6 +338,12 @@ export interface BacklogStats {
   partitions?: PartitionBacklog[];
 }
 
+export interface KafkaBrokerConfig {
+  configs: Record<string, { value: string | null; source: string; isSensitive: boolean; isReadOnly: boolean; isDefault: boolean }>;
+  configSupported?: boolean;
+  unsupportedReason?: string;
+}
+
 export interface ClusterInfo {
   clusterId?: string;
   brokerCount: number;
@@ -351,6 +368,8 @@ export interface PeekedMessage {
   key?: string;
   publishTime?: string;
   eventTime?: string;
+  exchange?: string;
+  redelivered?: boolean;
   properties: Record<string, string>;
   headers: Record<string, string>;
   payloadBase64: string;
@@ -361,6 +380,8 @@ export interface PeekMessagesResult {
   messages: PeekedMessage[];
   /** True when the broker could not finish the requested snapshot before its limit. */
   incomplete: boolean;
+  /** Number of broker records scanned to produce this result, when reported by the adapter. */
+  scannedCount?: number;
 }
 
 export interface PeekMessagesOptions {
@@ -368,6 +389,12 @@ export interface PeekMessagesOptions {
   startPosition?: "latest" | "earliest" | "offset" | "timestamp";
   /** Epoch milliseconds; Kafka resolves the first record batch at or after this time per partition. */
   timestamp?: number;
+  /** Epoch milliseconds; optional inclusive upper bound for a timestamp read. */
+  endTimestamp?: number;
+  /** 仅 timestamp 窗口模式生效：newest 让 agent 从截止时间一侧倒序回扫读取。 */
+  sortOrder?: string;
+  /** Kafka only. Case-insensitive substring filter applied server-side across key, payload, and headers. */
+  keyword?: string;
   partition?: number;
   offset?: number;
 }
@@ -401,6 +428,10 @@ export interface BacklogQuota {
 export interface RetentionPolicy {
   retentionTimeInMinutes: number;
   retentionSizeInMb: number;
+  /** Kafka 专用：仅当用户改过保留时间才下发，避免未修改字段被覆盖。 */
+  writeRetentionTime?: boolean;
+  /** Kafka 专用：仅当用户改过保留大小才下发。 */
+  writeRetentionSize?: boolean;
 }
 
 export type AuthAction = "produce" | "consume" | "functions" | "sources" | "sinks" | "packages";

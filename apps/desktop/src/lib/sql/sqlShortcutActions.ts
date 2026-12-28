@@ -1,6 +1,8 @@
 import { canonicalShortcutKey } from "@/lib/editor/shortcutDisplay";
 import { formatShortcut, SHORTCUT_DEFINITIONS, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
+import { MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { buildSelectStarWithLimitSql, DEFAULT_SQL_SHORTCUT_SELECT_LIMIT } from "@/lib/sql/sqlDialectSelectLimit";
+import { sqlKeywordCaseText, type SqlFormatterCase } from "@/lib/sql/sqlFormatterConfig";
 import type { DatabaseType, SqlShortcutAction, SqlShortcutKind } from "@/types/database";
 import { DATABASE_TYPES } from "@/types/generated/databaseTypes";
 
@@ -10,6 +12,16 @@ export const BUILTIN_SQL_SHORTCUT_SELECT_LIMIT_ID = "builtin-select-limit";
 export const BUILTIN_SQL_SHORTCUT_COUNT_ID = "builtin-count";
 
 const DATABASE_TYPE_SET = new Set<string>(DATABASE_TYPES);
+
+/**
+ * Built-in "Count rows" body; DBX authors it, so its keywords follow the
+ * formatter's keyword case at render time (#17301). The stored default stays
+ * canonical so settings lists and exports keep one byte-stable template.
+ */
+function buildCountShortcutSql(keywordCase?: SqlFormatterCase): string {
+  const keyword = (value: string) => sqlKeywordCaseText(value, keywordCase);
+  return `${keyword("SELECT")} COUNT(*) ${keyword("AS")} row_count ${keyword("FROM")} ${SQL_SHORTCUT_TABLE_TOKEN}`;
+}
 
 /** Built-in quick actions shipped with empty / missing settings. */
 export const DEFAULT_SQL_SHORTCUTS: SqlShortcutAction[] = [
@@ -26,7 +38,7 @@ export const DEFAULT_SQL_SHORTCUTS: SqlShortcutAction[] = [
     id: BUILTIN_SQL_SHORTCUT_COUNT_ID,
     label: "Count rows",
     shortcut: "Mod+Shift+2",
-    sql: `SELECT COUNT(*) AS row_count FROM ${SQL_SHORTCUT_TABLE_TOKEN}`,
+    sql: buildCountShortcutSql(),
     enabled: true,
   },
 ];
@@ -49,7 +61,9 @@ export function resolveSqlShortcutTemplate(template: string, selectedTable: stri
 export function normalizeSqlShortcutLimit(value: unknown, fallback = DEFAULT_SQL_SHORTCUT_SELECT_LIMIT): number {
   const n = typeof value === "number" ? value : typeof value === "string" ? Number(value) : NaN;
   if (!Number.isFinite(n) || n < 1) return fallback;
-  return Math.min(Math.floor(n), 100_000);
+  // Same ceiling as queryResultMaxRows: silently clamping a configured 200000 down to
+  // 100000 made the generated LIMIT ignore the user's setting (#14149).
+  return Math.min(Math.floor(n), MAX_QUERY_RESULT_MAX_ROWS);
 }
 
 export function normalizeSqlShortcutKind(value: unknown): SqlShortcutKind {
@@ -144,19 +158,38 @@ export function resolveSqlShortcutForDatabase(actions: readonly SqlShortcutActio
   return matches[0];
 }
 
-export function buildSqlShortcutExecutionSql(action: SqlShortcutAction, selectedTable: string, databaseType?: DatabaseType): string {
+export function buildSqlShortcutExecutionSql(action: SqlShortcutAction, selectedTable: string, databaseType?: DatabaseType, keywordCase?: SqlFormatterCase): string {
   const table = selectedTable.trim();
   if (normalizeSqlShortcutKind(action.kind) === "select-limit") {
-    return buildSelectStarWithLimitSql(table, normalizeSqlShortcutLimit(action.limit), databaseType);
+    return buildSelectStarWithLimitSql(table, normalizeSqlShortcutLimit(action.limit), databaseType, keywordCase);
   }
-  return resolveSqlShortcutTemplate(resolveSqlShortcutBody(action, databaseType), table);
+  // Only DBX-owned bodies are re-cased: a custom template is the user's own SQL
+  // and must come out exactly as written.
+  const body = action.id === BUILTIN_SQL_SHORTCUT_COUNT_ID ? buildCountShortcutSql(keywordCase) : resolveSqlShortcutBody(action, databaseType);
+  return resolveSqlShortcutTemplate(body, table);
 }
 
-export function sqlShortcutDisplaySql(action: SqlShortcutAction, databaseType?: DatabaseType): string {
+export function sqlShortcutDisplaySql(action: SqlShortcutAction, databaseType?: DatabaseType, keywordCase?: SqlFormatterCase): string {
   if (normalizeSqlShortcutKind(action.kind) === "select-limit") {
-    return buildSelectStarWithLimitSql(SQL_SHORTCUT_TABLE_TOKEN, normalizeSqlShortcutLimit(action.limit), databaseType);
+    return buildSelectStarWithLimitSql(SQL_SHORTCUT_TABLE_TOKEN, normalizeSqlShortcutLimit(action.limit), databaseType, keywordCase);
   }
-  return resolveSqlShortcutBody(action, databaseType);
+  return action.id === BUILTIN_SQL_SHORTCUT_COUNT_ID ? buildCountShortcutSql(keywordCase) : resolveSqlShortcutBody(action, databaseType);
+}
+
+/**
+ * SQL shown in the settings table. A scoped action keeps its edited body under
+ * `sqlByDatabaseType[db]` while `sql` stays the fallback default, so without a
+ * database type the column would keep showing the stale default after an edit
+ * (issue #17163). Resolve against the first scoped database that has an edited
+ * body, so editing any scoped database (not only the first) updates the column.
+ */
+export function sqlShortcutListDisplaySql(action: SqlShortcutAction): string {
+  const scoped = action.databaseTypes ?? [];
+  const databaseWithBody = scoped.find((db) => {
+    const body = action.sqlByDatabaseType?.[db];
+    return body != null && body !== "";
+  });
+  return sqlShortcutDisplaySql(action, databaseWithBody ?? scoped[0]);
 }
 
 export function findSqlShortcutConflicts(actions: readonly SqlShortcutAction[], fixedShortcuts: ShortcutSettings, platform = globalThis.navigator?.platform || ""): string[] {

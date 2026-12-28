@@ -38,7 +38,9 @@ pub fn object_metadata_cache_prefix(connection_id: &str, database: &str) -> Stri
 
 /// Conservative cache policy, separate from SQL authorization. A failed DDL
 /// attempt may already have committed, so callers apply this even on errors.
-pub(crate) fn sql_may_change_object_metadata(sql: &str, db_type: Option<DatabaseType>) -> bool {
+/// Also used by MCP backends to decide when to notify a running desktop UI
+/// that its in-memory metadata/DDL caches are stale.
+pub fn sql_may_change_object_metadata(sql: &str, db_type: Option<DatabaseType>) -> bool {
     let statements = match db_type {
         Some(db_type) => crate::sql::split_sql_statements_for_database(sql, db_type),
         None => crate::sql::split_sql_statements(sql),
@@ -62,6 +64,17 @@ pub(crate) fn sql_may_change_object_metadata(sql: &str, db_type: Option<Database
             None => crate::sql::starts_with_executable_sql_keyword(statement, &keywords),
         }
     })
+}
+
+pub(super) async fn invalidate_for_statements(
+    storage: &Storage,
+    connection_id: &str,
+    statements: &[String],
+    db_type: Option<DatabaseType>,
+) {
+    if statements.iter().any(|sql| sql_may_change_object_metadata(sql, db_type)) {
+        invalidate_connection_object_cache(storage, connection_id).await;
+    }
 }
 
 /// Connection scope also covers qualified cross-database DDL and session USE.

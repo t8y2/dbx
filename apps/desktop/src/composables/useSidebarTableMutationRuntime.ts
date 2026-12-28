@@ -1,4 +1,4 @@
-import { computed, type ShallowRef } from "vue";
+import { computed, type Ref, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -10,25 +10,34 @@ import {
   buildEmptyTableSql,
   buildMysqlAutoIncrementSql,
   buildTruncateTableSql,
+  buildMysqlTableMaintenanceSql,
   buildVacuumTableSql,
+  summarizeMysqlTableMaintenanceResult,
   supportsDropTableCascade,
   supportsMysqlAutoIncrement,
+  supportsMysqlTableMaintenance,
   supportsTruncateTableCascade,
   type MysqlAutoIncrementSqlOptions,
+  type MysqlTableMaintenanceOperation,
   type TableAdminSqlOptions,
   type VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import { isSqlServerLinkedNode } from "@/lib/database/sqlServerLinkedServers";
 import { connectionTableSqlSchema } from "@/lib/database/jdbcDialect";
-import { isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
+import { isQueryConnectionInterruption } from "@/lib/connection/connectionHealth";
+import { isConnectionTimeoutErrorMessage, isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
-import { normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
+import { GENERIC_TRANSPORT_FAILURE_MESSAGE, LEGACY_BACKEND_ERROR_CODE, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
 import { recordTableMutationHistory, type TableMutationHistoryStore } from "@/lib/history/tableMutationHistory";
+import { createSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
+import { canPrepareSidebarTableMutation, collectSidebarTablePartitionScope } from "@/lib/sidebar/sidebarDangerDialog";
 import {
+  pendingSidebarTableMutations,
   sidebarDangerTarget,
   sidebarDangerRunningExecutionId,
   sidebarDangerRunningCancel,
+  sidebarDangerRunningDismiss,
   showDropTableConfirm,
   showEmptyTableConfirm,
   showMysqlAutoIncrementConfirm,
@@ -49,6 +58,17 @@ import {
   vacuumTableExecuting,
 } from "@/components/sidebar/sidebarTreeDialogState";
 
+// The preview refs are shared across sidebar hosts and also supply the SQL
+// for confirmation. An older request must never overwrite a newer table's SQL.
+let latestTablePreview = 0;
+
+async function refreshTablePreview(preview: Ref<string>, build: () => Promise<string>) {
+  const request = ++latestTablePreview;
+  preview.value = "";
+  const sql = await build().catch(() => "");
+  if (request === latestTablePreview) preview.value = sql;
+}
+
 interface SidebarTableMutationRuntimeOptions {
   activeNode: ShallowRef<TreeNode>;
   releaseActiveNodeReference: (nodeIds: readonly string[]) => void;
@@ -56,8 +76,8 @@ interface SidebarTableMutationRuntimeOptions {
   currentDatabaseType: () => DatabaseType | undefined;
   databaseTypeForNode: (node: TreeNode) => DatabaseType | undefined;
   executeWithProductionGuard: (node: Pick<TreeNode, "connectionId" | "database" | "schema">, sql: string, options?: { database?: string; schema?: string; executionId?: string; isCancelledBeforeDispatch?: () => boolean; markDispatched?: () => void }) => Promise<unknown>;
-  closeDroppedTableObjectTabsForNode: (node: TreeNode) => void;
-  refreshMutatedTableDataTabsForNode: (node: TreeNode) => Promise<void>;
+  closeDroppedTableObjectTabsForNode: (node: TreeNode, options?: { skipPendingChanges?: boolean }) => void;
+  refreshMutatedTableDataTabsForNode: (node: TreeNode, options?: { skipPendingChanges?: boolean }) => Promise<void>;
   historyStore?: TableMutationHistoryStore;
 }
 
@@ -71,6 +91,10 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   const supportsVacuum = computed(() => {
     const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
     return activeNode.value.type === "table" && !connectionIsEffectivelyReadOnly(config) && supportsTableVacuum(currentDatabaseType());
+  });
+  const supportsMysqlTableMaintenanceAction = computed(() => {
+    const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
+    return isTableNotView.value && !connectionIsEffectivelyReadOnly(config) && supportsMysqlTableMaintenance(config);
   });
   const canDropTableCascade = computed(() => activeNode.value.type === "table" && supportsDropTableCascade(currentDatabaseType()));
   const canTruncateTableCascade = computed(() => activeNode.value.type === "table" && supportsTruncateTableCascade(currentDatabaseType()));
@@ -87,6 +111,8 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       identifierQuote: connectionStore.connectionIdentifierQuote?.(activeNode.value.connectionId),
     };
     if (optionsOverride?.cascade) result.cascade = true;
+    // PostgreSQL needs `DROP FOREIGN TABLE` for relkind = 'f' (#14717).
+    if (activeNode.value.tableType?.toUpperCase() === "FOREIGN TABLE") result.foreignTable = true;
     return result;
   }
 
@@ -99,6 +125,8 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
     };
     if (optionsOverride?.cascade) result.cascade = true;
+    // PostgreSQL needs `DROP FOREIGN TABLE` for relkind = 'f' (#14717).
+    if (node.tableType?.toUpperCase() === "FOREIGN TABLE") result.foreignTable = true;
     return result;
   }
 
@@ -110,19 +138,16 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     return tableAdminSqlOptions({ cascade: canTruncateTableCascade.value && truncateTableCascade.value });
   }
 
-  async function refreshDropTablePreviewSql() {
-    dropTablePreviewSql.value = "";
-    dropTablePreviewSql.value = await buildDropTableSql(dropTableSqlOptions()).catch(() => "");
+  function refreshDropTablePreviewSql() {
+    return refreshTablePreview(dropTablePreviewSql, () => buildDropTableSql(dropTableSqlOptions()));
   }
 
-  async function refreshEmptyTablePreviewSql() {
-    emptyTablePreviewSql.value = "";
-    emptyTablePreviewSql.value = await buildEmptyTableSql(tableAdminSqlOptions()).catch(() => "");
+  function refreshEmptyTablePreviewSql() {
+    return refreshTablePreview(emptyTablePreviewSql, () => buildEmptyTableSql(tableAdminSqlOptions()));
   }
 
-  async function refreshTruncateTablePreviewSql() {
-    truncateTablePreviewSql.value = "";
-    truncateTablePreviewSql.value = await buildTruncateTableSql(truncateTableSqlOptions()).catch(() => "");
+  function refreshTruncateTablePreviewSql() {
+    return refreshTablePreview(truncateTablePreviewSql, () => buildTruncateTableSql(truncateTableSqlOptions()));
   }
 
   function mysqlAutoIncrementSqlOptionsForNode(node: TreeNode): MysqlAutoIncrementSqlOptions {
@@ -153,6 +178,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function mysqlAutoIncrement() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     if (!supportsMysqlAutoIncrementAction.value) return;
     mysqlAutoIncrementValue.value = "1";
     mysqlAutoIncrementPreviewKey.value = "";
@@ -174,7 +200,27 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       toast(t("contextMenu.mysqlAutoIncrementSuccess", { name: node.label, value: mysqlAutoIncrementValue.value }), 3000);
       await options.refreshMutatedTableDataTabsForNode(node);
     } catch (error: any) {
-      toast(t("contextMenu.tableOperationFailed", { message: error?.message || String(error) }), 5000);
+      toast(t("contextMenu.tableOperationFailed", { message: error?.message || String(error) }), { persistent: true });
+    }
+  }
+
+  async function mysqlTableMaintenance(operation: MysqlTableMaintenanceOperation) {
+    if (!supportsMysqlTableMaintenanceAction.value) return;
+    const node = activeNode.value;
+    if (!node.connectionId || !node.database) return;
+    try {
+      await connectionStore.ensureConnected(node.connectionId);
+      const sql = buildMysqlTableMaintenanceSql(operation, node.label);
+      const result = await options.executeWithProductionGuard(node, sql, { database: node.database, schema: node.schema });
+      if (result === undefined) return;
+      const summary = summarizeMysqlTableMaintenanceResult(result as Parameters<typeof summarizeMysqlTableMaintenanceResult>[0]);
+      if (!summary.ok) {
+        toast(t("contextMenu.tableOperationFailed", { message: summary.message }), { persistent: true });
+        return;
+      }
+      toast(t(`contextMenu.mysqlTableMaintenance.${operation}Success`, { name: node.label, message: summary.message }), 3000);
+    } catch (error: any) {
+      toast(t("contextMenu.tableOperationFailed", { message: error?.message || String(error) }), { persistent: true });
     }
   }
 
@@ -185,6 +231,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       tableName: node.label,
       full,
       analyze,
+      identifierQuote: connectionStore.connectionIdentifierQuote?.(node.connectionId),
     };
   }
 
@@ -207,6 +254,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function vacuumTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     if (!supportsVacuum.value) return;
     vacuumTableFull.value = false;
     vacuumTableAnalyze.value = false;
@@ -230,7 +278,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       toast(t("contextMenu.vacuumTableSuccess", { name: node.label }), 3000);
       return true;
     } catch (error: any) {
-      toast(t("contextMenu.tableOperationFailed", { message: error?.message || String(error) }), 5000);
+      toast(t("contextMenu.tableOperationFailed", { message: error?.message || String(error) }), { persistent: true });
       return false;
     } finally {
       vacuumTableExecuting.value = false;
@@ -242,6 +290,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function dropTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     dropTableCascade.value = false;
     void refreshDropTablePreviewSql();
     showDropTableConfirm.value = true;
@@ -335,20 +384,47 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   const DANGER_OPERATION_CANCELLED_BEFORE_DISPATCH_MESSAGE = "Operation cancelled before it was sent to the database.";
+  const INDETERMINATE_WRITE_ERROR_KEYS = new Set(["backendErrors.jdbc.operationTimedOut", "backendErrors.jdbc.operationCanceled", "backendErrors.jdbc.connectionInterrupted", "backendErrors.jdbc.runtimeReplaced", "backendErrors.jdbc.protocolFailed", "backendErrors.jdbc.contractInvalid"]);
+  const LEGACY_ENVELOPE_ERROR_CODES = new Set([LEGACY_BACKEND_ERROR_CODE, "DBX-JDBC-9001"]);
+  const PRE_DISPATCH_CONNECTION_ERROR_RE = /\b(?:connection refused|connection not found|connection config not found|not connected|no route to host|failed to lookup address|name or service not known|dns error)\b/i;
+  const TRANSPORT_FAILURE_ERROR_RE =
+    /\b(?:failed to fetch|load failed|networkerror|network error|fetch failed|error sending request for url|error decoding response body|error reading a body from connection|connection closed before message completed|socket hang up|econnreset|epipe|etimedout|502 bad gateway|504 gateway timeout|transport error)\b|net::err_/i;
+  const LEGACY_CANCEL_ERROR_RE = /\b(?:canceling|cancelling|canceled|cancelled)\b[\s\S]{0,60}\b(?:statement|query|operation|execution)\b|\b(?:statement|query|operation|execution)\b[\s\S]{0,60}\b(?:canceling|cancelling|canceled|cancelled|interrupted|aborted)\b|\buser requested cancel\b/i;
+
+  function hasIndeterminateWriteOutcome(error: unknown, message: string, backendError: BackendError | undefined, neverStarted: boolean): boolean {
+    if (neverStarted || backendError?.operationOutcome === "not_started") return false;
+    if (backendError?.code === "DBX-JDBC-4001" || backendError?.diagnostics?.category === "sql") return false;
+    if (isQueryTimeoutErrorMessage(message, backendError)) return true;
+    if (backendError?.operationOutcome === "unknown" && INDETERMINATE_WRITE_ERROR_KEYS.has(backendError.messageKey)) return true;
+    if (!isConnectionTimeoutErrorMessage(message, backendError) && !PRE_DISPATCH_CONNECTION_ERROR_RE.test(message)) {
+      if (isQueryConnectionInterruption(error, backendError)) return true;
+      if (error instanceof DOMException && error.name === "AbortError") return true;
+      if (message === GENERIC_TRANSPORT_FAILURE_MESSAGE || TRANSPORT_FAILURE_ERROR_RE.test(message)) return true;
+    }
+    return (!backendError || LEGACY_ENVELOPE_ERROR_CODES.has(backendError.code)) && LEGACY_CANCEL_ERROR_RE.test(message);
+  }
 
   interface DangerRunningExecution {
     executionId: string;
     isCancelledBeforeDispatch: () => boolean;
     markDispatched: () => void;
+    markQueryCompleted: () => void;
+    markReconciliationRequired: () => void;
+    clearPendingMutation: () => void;
+    wasDismissed: () => boolean;
     wasCancelled: () => boolean;
     cancelConfirmed: () => boolean;
     waitForCancelConfirmation: () => Promise<boolean>;
     markHandedOff: () => void;
   }
 
-  function beginDangerRunningExecution(nodeLabel: string): DangerRunningExecution {
+  function beginDangerRunningExecution(node: TreeNode): DangerRunningExecution {
     const executionId = uuid();
+    const target = createSidebarActionTarget(node);
+    const nodeLabel = node.label;
     let dispatched = false;
+    let dispatchedPartitionScope: { ancestors: readonly ReturnType<typeof createSidebarActionTarget>[]; descendants: readonly ReturnType<typeof createSidebarActionTarget>[] } = { ancestors: [], descendants: [] };
+    let dismissed = false;
     let cancelledByUser = false;
     let cancelConfirmedFlag = false;
     let cancelConfirmationPromise: Promise<boolean> | null = null;
@@ -357,15 +433,25 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     // confirmed cancel — see markHandedOff below.
     let handedOff = false;
 
-    // Shared by both the immediate (raced) outcome and a later-arriving
-    // retry result so a confirmed cancel is finalized exactly once, however
-    // late it arrives.
+    // Dismissal releases only this dialog. The original query still owns
+    // its result, history and tree updates, even after a new dialog opens.
+    function dismiss() {
+      if (sidebarDangerRunningExecutionId.value !== executionId) return;
+      dismissed = true;
+      toast(t("contextMenu.tableOperationOutcomeUnknown", { name: nodeLabel }), 6000);
+      endDangerRunningExecution(executionId);
+    }
+
+    function dismissCompleted() {
+      if (sidebarDangerRunningExecutionId.value !== executionId) return;
+      dismissed = true;
+      endDangerRunningExecution(executionId);
+    }
+
     function finalizeConfirmedCancel() {
       cancelConfirmedFlag = true;
-      if (handedOff && sidebarDangerRunningExecutionId.value === executionId) {
-        toast(t("contextMenu.tableOperationCancelled", { name: nodeLabel }), 3000);
-        endDangerRunningExecution();
-      }
+      // cancelQuery acknowledges a signal, not the outcome of a timed-out write.
+      if (handedOff) dismiss();
     }
 
     sidebarDangerRunningExecutionId.value = executionId;
@@ -423,78 +509,104 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
       isCancelledBeforeDispatch: () => cancelledByUser && !dispatched,
       markDispatched: () => {
         dispatched = true;
+        const scope = collectSidebarTablePartitionScope(target, connectionStore.treeNodes);
+        dispatchedPartitionScope = {
+          ancestors: scope.ancestors.map(createSidebarActionTarget),
+          descendants: scope.descendants.map(createSidebarActionTarget),
+        };
+        pendingSidebarTableMutations.set(executionId, { target, ...dispatchedPartitionScope, phase: "running" });
+        // Keep setup and the production-safety prompt guarded until dispatch.
+        if (sidebarDangerRunningExecutionId.value === executionId) sidebarDangerRunningDismiss.value = dismiss;
       },
+      markQueryCompleted: () => {
+        pendingSidebarTableMutations.delete(executionId);
+        // Once the database query itself has completed, closing during post-query
+        // work (history recording / grid refresh) must never report an unknown outcome.
+        if (sidebarDangerRunningExecutionId.value === executionId) {
+          sidebarDangerRunningCancel.value = null;
+          sidebarDangerRunningDismiss.value = dismissCompleted;
+        }
+      },
+      markReconciliationRequired: () => {
+        // Indeterminate write outcomes (timeout, unknown cancellation, connection
+        // interruption) may still be running server-side without a settlement callback;
+        // retain an explicit reconciliation guard instead of dropping protection or deadlocking.
+        if (dispatched) pendingSidebarTableMutations.set(executionId, { target, ...dispatchedPartitionScope, phase: "reconcile" });
+      },
+      clearPendingMutation: () => {
+        pendingSidebarTableMutations.delete(executionId);
+      },
+      wasDismissed: () => dismissed,
       wasCancelled: () => cancelledByUser,
       cancelConfirmed: () => cancelConfirmedFlag,
       waitForCancelConfirmation: () => cancelConfirmationPromise ?? Promise.resolve(cancelConfirmedFlag),
       markHandedOff: () => {
         handedOff = true;
+        // A cancel acknowledgement may have arrived while saving history.
+        if (cancelConfirmedFlag) dismiss();
       },
     };
   }
 
-  function endDangerRunningExecution() {
+  function endDangerRunningExecution(executionId: string) {
+    if (sidebarDangerRunningExecutionId.value !== executionId) return;
     sidebarDangerRunningExecutionId.value = "";
     sidebarDangerRunningCancel.value = null;
+    sidebarDangerRunningDismiss.value = null;
   }
 
-  function toastDangerOperationError(name: string, message: string, wasCancelled: boolean, cancelConfirmed: boolean, backendError?: BackendError) {
-    if (cancelConfirmed) {
+  function toastDangerOperationError(name: string, message: string, options: { wasCancelled: boolean; cancelAcknowledged: boolean; neverStarted: boolean; backendError?: BackendError }) {
+    const { wasCancelled, cancelAcknowledged, neverStarted, backendError } = options;
+    if (cancelAcknowledged && neverStarted) {
       toast(t("contextMenu.tableOperationCancelled", { name }), 3000);
+    } else if (wasCancelled && cancelAcknowledged) {
+      toast(t("contextMenu.tableOperationOutcomeUnknown", { name }), 6000);
     } else if (wasCancelled) {
-      toast(t("contextMenu.tableOperationCancelUnconfirmed", { name, message }), 8000);
+      toast(t("contextMenu.tableOperationCancelUnconfirmed", { name, message }), { persistent: true });
     } else if (isQueryTimeoutErrorMessage(message, backendError)) {
-      toast(t("contextMenu.tableOperationTimedOut", { name, message }), 8000);
+      toast(t("contextMenu.tableOperationTimedOut", { name, message }), { persistent: true });
     } else {
-      toast(t("contextMenu.tableOperationFailed", { message }), 5000);
+      toast(t("contextMenu.tableOperationFailed", { message }), { persistent: true });
     }
+  }
+
+  interface DangerOperationSuccessContext {
+    dismissed: boolean;
   }
 
   interface DangerOperationConfig {
     node: TreeNode;
     buildSql: () => string | Promise<string>;
-    onSuccess: (node: TreeNode) => void | Promise<void>;
+    onSuccess: (node: TreeNode, context: DangerOperationSuccessContext) => void | Promise<void>;
+    afterSuccess?: (node: TreeNode, context: DangerOperationSuccessContext) => void | Promise<void>;
   }
 
   async function runDangerOperation(config: DangerOperationConfig) {
-    const { node, buildSql, onSuccess } = config;
+    const { node, buildSql, onSuccess, afterSuccess } = config;
     if (!node.connectionId || node.database == null) return;
-    const { executionId, isCancelledBeforeDispatch, markDispatched, wasCancelled, cancelConfirmed, waitForCancelConfirmation, markHandedOff } = beginDangerRunningExecution(node.label);
+    const { executionId, isCancelledBeforeDispatch, markDispatched, markQueryCompleted, markReconciliationRequired, clearPendingMutation, wasDismissed, wasCancelled, cancelConfirmed, waitForCancelConfirmation, markHandedOff } = beginDangerRunningExecution(node);
     const start = Date.now();
     let executedSql = "";
-    let successRecorded = false;
+    let executed: unknown;
     try {
       await connectionStore.ensureConnected(node.connectionId);
       const sql = await buildSql();
       executedSql = sql;
       if (isCancelledBeforeDispatch()) throw new Error(DANGER_OPERATION_CANCELLED_BEFORE_DISPATCH_MESSAGE);
-      const executed = await options.executeWithProductionGuard(node, sql, { database: node.database, schema: node.schema, executionId, isCancelledBeforeDispatch, markDispatched });
-      if (executed === undefined) {
-        // The user declined the production-safety confirmation: the SQL was
-        // never sent, so this must not be reported as a successful operation.
-        endDangerRunningExecution();
-        return;
-      }
-      if (options.historyStore) {
-        await recordTableMutationHistory(options.historyStore, {
-          connectionId: node.connectionId,
-          connectionName: connectionStore.getConfig(node.connectionId)?.name,
-          database: node.database,
-          sql,
-          elapsedMs: Date.now() - start,
-          success: true,
-          target: node.label,
-        }).catch((err) => console.warn("[DBX] failed to record table mutation history", err));
-        successRecorded = true;
-      }
-      await onSuccess(node);
-      endDangerRunningExecution();
+      executed = await options.executeWithProductionGuard(node, sql, { database: node.database, schema: node.schema, executionId, isCancelledBeforeDispatch, markDispatched });
     } catch (error: any) {
       const message = error?.message || String(error);
       const backendError = normalizeBackendError(error) ?? undefined;
+      const timedOut = isQueryTimeoutErrorMessage(message, backendError);
       const cancellationWasRequested = wasCancelled();
       const cancellationWasConfirmed = cancelConfirmed() || (cancellationWasRequested && (await waitForCancelConfirmation()));
-      if (executedSql && !successRecorded && options.historyStore && !cancellationWasRequested && !cancellationWasConfirmed && !isCancelledBeforeDispatch()) {
+      const neverStarted = isCancelledBeforeDispatch() || backendError?.operationOutcome === "not_started";
+      if (hasIndeterminateWriteOutcome(error, message, backendError, neverStarted)) {
+        markReconciliationRequired();
+      } else {
+        clearPendingMutation();
+      }
+      if (executedSql && options.historyStore && !cancellationWasRequested && !cancellationWasConfirmed && !isCancelledBeforeDispatch()) {
         await recordTableMutationHistory(options.historyStore, {
           connectionId: node.connectionId,
           connectionName: connectionStore.getConfig(node.connectionId)?.name,
@@ -506,11 +618,49 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
           target: node.label,
         }).catch((err) => console.warn("[DBX] failed to record table mutation history", err));
       }
-      toastDangerOperationError(node.label, message, cancellationWasRequested, cancellationWasConfirmed, backendError);
-      if (cancellationWasConfirmed || !isQueryTimeoutErrorMessage(message, backendError)) {
-        endDangerRunningExecution();
+      toastDangerOperationError(node.label, message, {
+        wasCancelled: cancellationWasRequested,
+        cancelAcknowledged: cancellationWasConfirmed,
+        neverStarted,
+        backendError,
+      });
+      if (cancellationWasConfirmed || !sidebarDangerRunningDismiss.value || !timedOut) {
+        endDangerRunningExecution(executionId);
       } else {
         markHandedOff();
+      }
+      return;
+    }
+
+    markQueryCompleted();
+    if (executed === undefined) {
+      // The user declined the production-safety confirmation: the SQL was
+      // never sent, so this must not be reported as a successful operation.
+      endDangerRunningExecution(executionId);
+      return;
+    }
+
+    if (options.historyStore) {
+      await recordTableMutationHistory(options.historyStore, {
+        connectionId: node.connectionId,
+        connectionName: connectionStore.getConfig(node.connectionId)?.name,
+        database: node.database,
+        sql: executedSql,
+        elapsedMs: Date.now() - start,
+        success: true,
+        target: node.label,
+      }).catch((err) => console.warn("[DBX] failed to record table mutation history", err));
+    }
+
+    await onSuccess(node, { dismissed: wasDismissed() });
+    // Close the confirmation modal before post-mutation grid refreshes settle so
+    // a slow refresh cannot trap the dialog or overwrite the success feedback.
+    endDangerRunningExecution(executionId);
+    if (afterSuccess) {
+      try {
+        await afterSuccess(node, { dismissed: wasDismissed() });
+      } catch (err) {
+        console.warn("[DBX] post-mutation refresh failed", err);
       }
     }
   }
@@ -520,9 +670,13 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     await runDangerOperation({
       node,
       buildSql: () => dropTablePreviewSql.value || buildDropTableSql(tableAdminSqlOptionsForNode(node, { cascade: dropTableCascade.value && supportsDropTableCascade(databaseTypeForNode(node)) })),
-      onSuccess: (node) => {
+      onSuccess: (node, { dismissed }) => {
         toast(t("contextMenu.dropTableSuccess", { name: node.label }), 3000);
-        options.closeDroppedTableObjectTabsForNode(node);
+        if (dismissed) {
+          options.closeDroppedTableObjectTabsForNode(node, { skipPendingChanges: true });
+        } else {
+          options.closeDroppedTableObjectTabsForNode(node);
+        }
         connectionStore.removeTreeNode(node.id);
         options.releaseActiveNodeReference([node.id]);
       },
@@ -530,6 +684,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
   }
 
   function emptyTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     void refreshEmptyTablePreviewSql();
     showEmptyTableConfirm.value = true;
   }
@@ -539,15 +694,18 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     await runDangerOperation({
       node,
       buildSql: () => emptyTablePreviewSql.value || buildEmptyTableSql(tableAdminSqlOptionsForNode(node)),
-      onSuccess: async (node) => {
+      onSuccess: (node) => {
         const messageKey = databaseTypeForNode(node) === "clickhouse" ? "contextMenu.emptyTableSubmitted" : "contextMenu.emptyTableSuccess";
         toast(t(messageKey, { name: node.label }), 3000);
-        await options.refreshMutatedTableDataTabsForNode(node);
+      },
+      afterSuccess: async (node) => {
+        await options.refreshMutatedTableDataTabsForNode(node, { skipPendingChanges: true });
       },
     });
   }
 
   function truncateTable() {
+    if (!canPrepareSidebarTableMutation(activeNode.value)) return;
     truncateTableCascade.value = false;
     void refreshTruncateTablePreviewSql();
     showTruncateTableConfirm.value = true;
@@ -558,9 +716,11 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     await runDangerOperation({
       node,
       buildSql: () => truncateTablePreviewSql.value || buildTruncateTableSql(tableAdminSqlOptionsForNode(node, { cascade: truncateTableCascade.value && supportsTruncateTableCascade(databaseTypeForNode(node)) })),
-      onSuccess: async (node) => {
+      onSuccess: (node) => {
         toast(t("contextMenu.truncateTableSuccess", { name: node.label }), 3000);
-        await options.refreshMutatedTableDataTabsForNode(node);
+      },
+      afterSuccess: async (node) => {
+        await options.refreshMutatedTableDataTabsForNode(node, { skipPendingChanges: true });
       },
     });
   }
@@ -572,6 +732,7 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     canDropTableCascade,
     canTruncateTableCascade,
     supportsMysqlAutoIncrement: supportsMysqlAutoIncrementAction,
+    supportsMysqlTableMaintenance: supportsMysqlTableMaintenanceAction,
     refreshDropTablePreviewSql,
     refreshTruncateTablePreviewSql,
     dropTable,
@@ -587,5 +748,6 @@ export function useSidebarTableMutationRuntime(options: SidebarTableMutationRunt
     mysqlAutoIncrement,
     refreshMysqlAutoIncrementPreviewSql,
     confirmMysqlAutoIncrement,
+    mysqlTableMaintenance,
   };
 }

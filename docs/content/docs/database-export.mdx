@@ -70,6 +70,8 @@ All-database export is serial orchestration of independent logical exports. It i
 
 When enabled, DBX writes database-adapted `DROP TABLE IF EXISTS` statements before the matching `CREATE TABLE`. Running the script can delete target data, so review this option carefully.
 
+For PostgreSQL, the same option also replaces exported materialized views and exported views that depend on the tables being replaced. The script cleans up these views and tables in a single statement. If anything outside that set still depends on them, PostgreSQL rejects the cleanup and preserves the existing objects. Run the restore with stop-on-error enabled (for `psql`, use `-v ON_ERROR_STOP=1`). To replace a table with dependent views, include those views in the same export, including their schemas when applicable. With the option off, an existing materialized view can cause a duplicate-object error during restore.
+
 ### MySQL Create Database
 
 MySQL exports can add `CREATE DATABASE IF NOT EXISTS` and `USE` at the beginning. The importing account needs appropriate privileges. The option is off by default to avoid unexpected database creation or context switching.
@@ -77,6 +79,10 @@ MySQL exports can add `CREATE DATABASE IF NOT EXISTS` and `USE` at the beginning
 ### MySQL Auto-Increment Start
 
 By default, table-level `AUTO_INCREMENT=N` is preserved. Omit Auto Increment removes only that table option; it does not remove the column's `AUTO_INCREMENT` attribute. This is useful when a fresh environment should choose its own starting sequence value.
+
+### MySQL Table Name Prefix
+
+MySQL-family data inserts qualify every table with its source database (`db.table`). **Omit database prefix in table names** drops that qualifier from the generated `INSERT` statements. Without a `USE` preamble the rows go to whatever database the replay session selects; when the export also writes a `USE` statement, that line still switches the context back to the source database, so targeting a different database requires editing or removing it. The switch applies to MySQL-family data inserts only (MySQL, GoldenDB, Doris, StarRocks), shows when data export is enabled, and is off by default.
 
 ## Data Writing and Consistency
 

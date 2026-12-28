@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from "vue";
-import { GitBranch, Gauge, Loader2, PlugZap, Upload } from "@lucide/vue";
+import { Archive, ChevronDown, GitBranch, Gauge, Loader2, PlugZap } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import * as api from "@/lib/backend/api";
 import { createFrontendPluginRegistry, type PluginContributionEntry } from "@/lib/plugins/frontendPlugin";
@@ -26,7 +27,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   selectExplain: [];
   selectProfile: [];
-  exportArchive: [];
+  exportArchive: [compact?: boolean];
   openResultView: [pluginId: string, contributionId: string, label: string];
 }>();
 
@@ -102,10 +103,21 @@ void refreshInstalledPlugins();
         @click="emit('exportArchive')"
       >
         <Loader2 v-if="archiveExporting" class="block h-3.5 w-3.5 self-center animate-spin" />
-        <Upload v-else class="block h-3.5 w-3.5 self-center" />
+        <Archive v-else class="block h-3.5 w-3.5 self-center" />
         <span v-if="!compact" class="inline-flex h-4 items-center leading-none">{{ t("tabs.exportResultArchive") }}</span>
       </Button>
     </LightTooltip>
+    <DropdownMenu v-if="canExportArchive">
+      <DropdownMenuTrigger as-child>
+        <Button variant="ghost" size="sm" class="-ml-1 h-5 w-4 shrink-0 px-0" :disabled="archiveExporting" :aria-label="t('tabs.exportCompactArchive')" :title="t('tabs.exportCompactArchive')">
+          <ChevronDown class="size-3" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem @select="emit('exportArchive')">{{ t("tabs.exportResultArchive") }}</DropdownMenuItem>
+        <DropdownMenuItem @select="emit('exportArchive', true)">{{ t("tabs.exportCompactArchive") }}</DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
     <LightTooltip v-for="view in visibleResultViews" :key="view.plugin.manifest.id + ':' + view.contribution.id" :text="t('pluginPlatform.openResultView', { label: view.contribution.label })" :disabled="!compact" side="bottom" :delay="0" :close-delay="0" nowrap>
       <Button
         variant="ghost"

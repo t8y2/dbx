@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::io::{BufRead, BufWriter, Write};
+use std::io::{BufRead, BufWriter, Read, Seek, Write};
 use std::pin::Pin;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -11,27 +11,34 @@ use tokio_util::sync::CancellationToken;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 
-use crate::connection::task_client_session_id;
+use crate::connection::{task_client_session_id, PoolKind};
 use crate::data_grid_sql::{extra_is_auto_generated, DataGridPrimaryKeyMode};
 use crate::models::connection::DatabaseType;
 use crate::mysql_ddl_normalize::DdlNormalizeOptions;
 use crate::object_source_sql::build_export_object_source_sql;
 use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
-use crate::sql_dialect::{qualified_table_name, uses_single_row_insert_statements};
+use crate::sql_dialect::{qualified_table_name, row_limit_clause, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
-    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
-    is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote, quote_identifier,
-    quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
+    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
+    is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra, is_postgres_vector_type,
+    keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
+    quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
+use dbx_sql::value_literals::{is_postgres_bytea_hex_payload, strip_postgres_bytea_hex_prefix};
 
 static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashSet::new()));
 
 pub const EXPORT_CANCELLED_ERROR: &str = "Export cancelled";
 const EXPORT_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+// This sentinel is written only to temporary PostgreSQL/openGauss schema files. The NUL
+// bytes keep it distinct from user SQL comments, literals, and DDL text that the phase
+// combiner must preserve.
+const DATABASE_EXPORT_TABLE_BOUNDARY_MARKER: &str = "\0DBX table export boundary\0";
+const POSTGRES_EXPORT_NAMED_TABLE_MARKER: &str = "\0DBX named table export boundary\0";
 
 /// MySQL scripts written by the exporter are always UTF-8: values are decoded off the
 /// wire and reformatted into Rust strings before they are written, so the file encoding
@@ -78,6 +85,8 @@ pub enum DatabaseExportOutputCompression {
     Gzip,
     /// Navicat `.nb3` backup archive (MySQL and PostgreSQL only).
     Nb3,
+    /// ZIP archive with independently named SQL parts in replay order.
+    ZipByTable,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +135,12 @@ pub struct DatabaseExportRequest {
     pub file_path: String,
     #[serde(default)]
     pub selected_tables: Vec<String>,
+    /// Objects picked in the object browser ("export selected"). `Some` limits the
+    /// export to these objects, matched by type and name (and signature for
+    /// overloaded routines), and takes precedence over `selected_tables`; an empty
+    /// list is rejected instead of meaning the whole schema (#13940).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_objects: Option<Vec<DatabaseExportSelectedObject>>,
     #[serde(default)]
     pub excluded_tables: Vec<String>,
     pub include_structure: bool,
@@ -180,6 +195,161 @@ pub struct DatabaseExportRequest {
     /// is its own compressed container.
     #[serde(default)]
     pub split_max_mb: Option<u32>,
+    /// Cap every exported table at this many data rows (#14750). `None` keeps
+    /// the unlimited behavior; zero is rejected before any read starts. The cap
+    /// applies per table and never turns a table short of `N` into an error.
+    #[serde(default)]
+    pub row_limit_per_table: Option<u64>,
+    /// Sort column for the per-table row cap (review on #14799): rows are read in
+    /// `ORDER BY {column} {ASC|DESC}` order, so the cap takes the first/last `N`
+    /// rows by that column (e.g. `updated_at` descending = the latest N rows).
+    /// `None` or blank keeps the default read order; only effective together with
+    /// `row_limit_per_table`. Tables without this column fall back to the default
+    /// read order with a comment in the dump.
+    #[serde(default)]
+    pub row_limit_sort_column: Option<String>,
+    /// Direction for `row_limit_sort_column`: `true` = descending, so the cap
+    /// keeps the newest rows by that column.
+    #[serde(default)]
+    pub row_limit_sort_descending: bool,
+}
+
+/// One object picked in the object browser for "export selected".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DatabaseExportSelectedObject {
+    /// Object browser type such as `TABLE`, `VIEW`, `PROCEDURE`, `FUNCTION`,
+    /// `SEQUENCE`, `PACKAGE` or `PACKAGE_BODY`.
+    pub object_type: String,
+    pub name: String,
+    /// Routine argument signature, for engines that list overloads separately.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum DatabaseExportObjectKind {
+    /// Tables and views, which share one namespace in every engine that lists both.
+    Relation,
+    Sequence,
+    Procedure,
+    Function,
+    Package,
+    PackageBody,
+}
+
+impl DatabaseExportObjectKind {
+    fn from_object_type(object_type: &str) -> Option<Self> {
+        let object_type = object_type.trim().to_uppercase();
+        match object_type.as_str() {
+            "PACKAGE" => Some(Self::Package),
+            "PACKAGE BODY" | "PACKAGE_BODY" => Some(Self::PackageBody),
+            "SEQUENCE" => Some(Self::Sequence),
+            _ if object_type.contains("PROCEDURE") => Some(Self::Procedure),
+            _ if object_type.contains("FUNCTION") => Some(Self::Function),
+            _ if object_type.contains("TABLE") || object_type.contains("VIEW") => Some(Self::Relation),
+            _ => None,
+        }
+    }
+}
+
+/// Which objects of the schema a database export covers.
+enum DatabaseExportSelection {
+    WholeSchema,
+    /// `selected_tables`: names only. They match tables and views, plus standalone
+    /// sequences, which share the table namespace; routines and packages are not
+    /// matched because a routine may have the same name as a table.
+    TableNames(HashSet<String>),
+    /// `selected_objects`, matched by kind. A routine picked with a signature only
+    /// matches that overload.
+    Objects {
+        names: HashSet<(DatabaseExportObjectKind, String)>,
+        signatures: HashSet<(DatabaseExportObjectKind, String, String)>,
+    },
+}
+
+impl DatabaseExportSelection {
+    fn from_request(request: &DatabaseExportRequest) -> Self {
+        if let Some(objects) = &request.selected_objects {
+            let mut names = HashSet::new();
+            let mut signatures = HashSet::new();
+            for object in objects {
+                let Some(kind) = DatabaseExportObjectKind::from_object_type(&object.object_type) else {
+                    continue;
+                };
+                match object.signature.as_deref().map(str::trim) {
+                    Some(signature)
+                        if matches!(kind, DatabaseExportObjectKind::Procedure | DatabaseExportObjectKind::Function) =>
+                    {
+                        signatures.insert((kind, object.name.clone(), signature.to_string()));
+                    }
+                    _ => {
+                        names.insert((kind, object.name.clone()));
+                    }
+                }
+                // A package is exported with its body so the spec does not replay alone.
+                if kind == DatabaseExportObjectKind::Package {
+                    names.insert((DatabaseExportObjectKind::PackageBody, object.name.clone()));
+                }
+            }
+            return Self::Objects { names, signatures };
+        }
+        if request.selected_tables.is_empty() {
+            Self::WholeSchema
+        } else {
+            Self::TableNames(request.selected_tables.iter().cloned().collect())
+        }
+    }
+
+    fn includes_relation(&self, name: &str) -> bool {
+        match self {
+            Self::WholeSchema => true,
+            Self::TableNames(names) => names.contains(name),
+            Self::Objects { names, .. } => names.contains(&(DatabaseExportObjectKind::Relation, name.to_string())),
+        }
+    }
+
+    /// Picked sequence names for an object browser selection; `None` otherwise.
+    fn sequence_names(&self) -> Option<HashSet<String>> {
+        match self {
+            Self::Objects { names, .. } => Some(
+                names
+                    .iter()
+                    .filter(|(kind, _)| *kind == DatabaseExportObjectKind::Sequence)
+                    .map(|(_, name)| name.clone())
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    /// Selected table and view names; empty for a whole-schema export.
+    fn relation_names(&self) -> Vec<String> {
+        match self {
+            Self::WholeSchema => Vec::new(),
+            Self::TableNames(names) => names.iter().cloned().collect(),
+            Self::Objects { names, .. } => names
+                .iter()
+                .filter(|(kind, _)| *kind == DatabaseExportObjectKind::Relation)
+                .map(|(_, name)| name.clone())
+                .collect(),
+        }
+    }
+
+    fn includes_object(&self, kind: DatabaseExportObjectKind, object: &crate::types::ObjectInfo) -> bool {
+        match self {
+            Self::WholeSchema => true,
+            Self::TableNames(names) => kind == DatabaseExportObjectKind::Sequence && names.contains(&object.name),
+            Self::Objects { names, signatures } => {
+                names.contains(&(kind, object.name.clone()))
+                    || signatures.contains(&(
+                        kind,
+                        object.name.clone(),
+                        object.signature.as_deref().unwrap_or_default().trim().to_string(),
+                    ))
+            }
+        }
+    }
 }
 
 enum DatabaseExportWriter {
@@ -190,6 +360,12 @@ enum DatabaseExportWriter {
 }
 
 impl DatabaseExportWriter {
+    fn begin_named_sql_part(&mut self, title: &str) {
+        if let Self::SplitZip(writer) = self {
+            writer.begin_named_sql_part(title);
+        }
+    }
+
     fn write_sql_unit(&mut self, unit: &[u8]) -> std::io::Result<()> {
         match self {
             Self::Plain(writer) => writer.write_all(unit),
@@ -247,10 +423,14 @@ struct DatabaseExportObjectCounts {
     tables: usize,
     views: usize,
     sequences: usize,
+    /// Standalone sequences, collected only when they are exported.
+    standalone_sequences: usize,
     extensions: usize,
     enums: usize,
     procedures: usize,
     functions: usize,
+    /// Package specs and bodies, collected only when they are exported.
+    packages: usize,
     triggers: usize,
     events: usize,
 }
@@ -259,16 +439,28 @@ fn exports_database_tables(request: &DatabaseExportRequest) -> bool {
     request.include_structure || request.include_data
 }
 
-fn exports_database_routines(request: &DatabaseExportRequest) -> bool {
-    // Routine export is schema-wide, so an explicit table selection must not
-    // add unrelated procedures or functions to either execution or progress.
-    exports_schema_wide_objects(request)
+fn exports_whole_schema(request: &DatabaseExportRequest) -> bool {
+    request.selected_objects.is_none() && request.selected_tables.is_empty()
 }
 
-/// Schema-wide objects (routines, triggers, events) are exported as a whole. An explicit
+/// Routines are exported for the whole schema or for an object browser selection,
+/// which carries their types. A table-name selection adds none, so a table never
+/// pulls in a routine of the same name (#13940).
+fn exports_database_routines(request: &DatabaseExportRequest) -> bool {
+    request.include_objects && (request.selected_objects.is_some() || request.selected_tables.is_empty())
+}
+
+/// Packages are exported for engines whose package source replays as PL/SQL
+/// units terminated by a `/` line (see `build_export_object_source_sql`).
+fn exports_package_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    exports_database_routines(request)
+        && matches!(db_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng)
+}
+
+/// Schema-wide objects (MySQL triggers and events) are exported as a whole. An explicit
 /// table selection must not add unrelated objects to either execution or progress.
 fn exports_schema_wide_objects(request: &DatabaseExportRequest) -> bool {
-    request.include_objects && request.selected_tables.is_empty()
+    request.include_objects && exports_whole_schema(request)
 }
 
 /// MySQL lists triggers and events as schema-wide objects (see
@@ -279,10 +471,26 @@ fn exports_mysql_trigger_objects(db_type: DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Mysql)
 }
 
-/// Standalone sequences (Oracle, Kingbase, Vastbase) are exported before tables so the DDL
+/// Standalone sequences are exported before tables so the DDL
 /// and default expressions replay properly.
 fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
-    if !matches!(db_type, DatabaseType::Oracle | DatabaseType::Kingbase | DatabaseType::Vastbase) {
+    if db_type == DatabaseType::Sundb {
+        return if exports_whole_schema(request) {
+            request.include_objects || request.include_structure
+        } else {
+            request.include_objects
+                && request.selected_objects.as_ref().is_some_and(|objects| {
+                    objects.iter().any(|object| {
+                        DatabaseExportObjectKind::from_object_type(&object.object_type)
+                            == Some(DatabaseExportObjectKind::Sequence)
+                    })
+                })
+        };
+    }
+    if !matches!(
+        db_type,
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Kingbase | DatabaseType::Vastbase
+    ) {
         return false;
     }
     if request.include_objects {
@@ -292,7 +500,7 @@ fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type:
 }
 
 fn exports_oracle_sequence_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
-    matches!(db_type, DatabaseType::Oracle) && request.include_structure && request.selected_tables.is_empty()
+    matches!(db_type, DatabaseType::Oracle) && request.include_structure && exports_whole_schema(request)
 }
 
 /// Oracle backs every identity column with a system-named `ISEQ$$_<object id>` sequence.
@@ -302,6 +510,27 @@ fn is_oracle_identity_sequence(name: &str) -> bool {
     name.starts_with("ISEQ$$_")
 }
 
+fn database_export_list_object_types(
+    db_type: DatabaseType,
+    collects_routines: bool,
+    collects_schema_wide_objects: bool,
+    collects_standalone_sequences: bool,
+    collects_packages: bool,
+) -> Option<Vec<String>> {
+    // PostgreSQL/openGauss export tables/views via `list_tables_core` and sequences via
+    // `list_postgres_export_sequences`. Passing `None` forces an unneeded 3-way UNION ALL
+    // over `pg_class` (including `pg_stat_file`/`pg_relation_filepath`) and `pg_type`.
+    if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
+        && collects_routines
+        && !(collects_schema_wide_objects && exports_mysql_trigger_objects(db_type))
+        && !collects_standalone_sequences
+        && !collects_packages
+    {
+        return Some(vec!["PROCEDURE".to_string(), "FUNCTION".to_string()]);
+    }
+    None
+}
+
 fn database_export_total_objects(request: &DatabaseExportRequest, counts: &DatabaseExportObjectCounts) -> usize {
     let mut total = 0;
     if exports_database_tables(request) {
@@ -309,7 +538,12 @@ fn database_export_total_objects(request: &DatabaseExportRequest, counts: &Datab
     }
     if request.include_structure {
         total += counts.sequences + counts.extensions + counts.enums;
+    } else if request.include_objects && (exports_whole_schema(request) || request.selected_objects.is_some()) {
+        // Standalone PostgreSQL sequences exported without table structure
+        // (whole-schema objects export or object browser selection).
+        total += counts.sequences;
     }
+    total += counts.standalone_sequences + counts.packages;
     if request.include_objects {
         total += counts.views;
     }
@@ -366,6 +600,45 @@ async fn list_mysql_export_view_dependencies(
     Ok(mysql_view_dependencies_from_rows(&result.rows))
 }
 
+/// Views and materialized views reference relations through their rewrite rules, so
+/// `pg_depend` rows of the rule name every relation a view reads (#14178). The rule
+/// also depends on its own view, which is excluded.
+const POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL: &str = "SELECT DISTINCT src.relname, tgt.relname \
+     FROM pg_catalog.pg_depend dep \
+     JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid \
+     JOIN pg_catalog.pg_class src ON src.oid = rewrite.ev_class \
+     JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace \
+     JOIN pg_catalog.pg_class tgt ON tgt.oid = dep.refobjid \
+     JOIN pg_catalog.pg_namespace tgt_ns ON tgt_ns.oid = tgt.relnamespace \
+     WHERE dep.classid = 'pg_catalog.pg_rewrite'::regclass \
+       AND dep.refclassid = 'pg_catalog.pg_class'::regclass \
+       AND src.relkind IN ('v', 'm') \
+       AND src.oid <> tgt.oid \
+       AND src_ns.nspname = $1 \
+       AND tgt_ns.nspname = $1 \
+     ORDER BY 1, 2";
+
+async fn list_postgres_export_view_dependencies(
+    state: &crate::connection::AppState,
+    pool_key: &str,
+    schema: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let pool = {
+        let pool_handle = state.pool_handle(pool_key).await;
+        match pool_handle.as_ref() {
+            Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
+            _ => return Ok(Vec::new()),
+        }
+    };
+    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    let rows = client
+        .query(POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL, &[&schema])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
+    Ok(rows.into_iter().map(|row| (row.get::<_, String>(0), row.get::<_, String>(1))).collect())
+}
+
 fn sort_export_views_by_dependencies<'a>(
     views: &[&'a crate::types::TableInfo],
     dependencies: &[(String, String)],
@@ -374,6 +647,142 @@ fn sort_export_views_by_dependencies<'a>(
     let sorted_names = crate::transfer::sort_table_names_by_dependencies(&names, dependencies, true);
     let views_by_name = views.iter().map(|view| (view.name.as_str(), *view)).collect::<HashMap<_, _>>();
     sorted_names.iter().filter_map(|name| views_by_name.get(name.as_str()).copied()).collect()
+}
+
+/// Find views that read any selected table or materialized view, including
+/// dependencies through other views and schemas.
+const POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL: &str = "WITH RECURSIVE seeds(relid) AS ( \
+       SELECT to_regclass(ref_name) FROM unnest($1::text[]) AS ref_name \
+       WHERE to_regclass(ref_name) IS NOT NULL \
+     ), dependents(view_oid) AS ( \
+       SELECT DISTINCT rewrite.ev_class \
+       FROM pg_catalog.pg_depend dep \
+       JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid \
+       WHERE dep.classid = 'pg_catalog.pg_rewrite'::regclass \
+         AND dep.refclassid = 'pg_catalog.pg_class'::regclass \
+         AND dep.refobjid IN (SELECT relid FROM seeds) \
+       UNION \
+       SELECT DISTINCT rewrite.ev_class \
+       FROM dependents \
+       JOIN pg_catalog.pg_depend dep ON dep.classid = 'pg_catalog.pg_rewrite'::regclass \
+         AND dep.refclassid = 'pg_catalog.pg_class'::regclass \
+         AND dep.refobjid = dependents.view_oid \
+       JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid \
+     ) \
+     SELECT DISTINCT src_ns.nspname, src.relname \
+     FROM dependents \
+     JOIN pg_catalog.pg_class src ON src.oid = dependents.view_oid \
+     JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace \
+     WHERE src.relkind IN ('v', 'm') \
+     ORDER BY src_ns.nspname, src.relname";
+
+async fn list_postgres_export_dependent_views(
+    state: &crate::connection::AppState,
+    request: &DatabaseExportRequest,
+    relation_refs: &[String],
+) -> Result<HashSet<PostgresExportRelation>, String> {
+    let session_id = database_export_client_session_id(&request.export_id);
+    let pool_key = Box::pin(state.get_or_create_pool_for_session(
+        &request.connection_id,
+        Some(&request.database),
+        Some(&session_id),
+    ))
+    .await?;
+    let pool = {
+        let pool_handle = state.pool_handle(&pool_key).await;
+        match pool_handle.as_ref() {
+            Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
+            _ => return Err("PostgreSQL pool unavailable while listing export dependencies".to_string()),
+        }
+    };
+    let client = pool.get().await.map_err(|error| error.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    let rows = client.query(POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, &[&relation_refs]).await.map_err(|error| {
+        format!("listing dependent views: {}", crate::db::postgres::pg_error_to_string_plain(error))
+    })?;
+    Ok(rows
+        .into_iter()
+        .map(|row| PostgresExportRelation { schema: row.get::<_, String>(0), name: row.get::<_, String>(1) })
+        .collect())
+}
+
+/// One statement makes the cleanup atomic, including on an autocommit client.
+/// Inspect the target's dependencies and drop only views with a definition in the
+/// export. A single multi-table drop handles foreign keys within the drop set.
+fn postgres_restore_cleanup_sql(tables: &[String], views: &[(String, bool, bool)]) -> Option<String> {
+    if tables.is_empty() && views.is_empty() {
+        return None;
+    }
+    let literal = |value: &str| format!("E'{}'", value.replace('\\', "\\\\").replace('\'', "''"));
+    let table_names = tables.iter().map(|name| literal(name)).collect::<Vec<_>>().join(", ");
+    let view_candidates = views
+        .iter()
+        .map(|(name, materialized, replace)| {
+            let kind = if *materialized { "MATERIALIZED VIEW" } else { "VIEW" };
+            let drop_sql = literal(&format!("DROP {kind} IF EXISTS {name} RESTRICT"));
+            format!("({}, {drop_sql}, {replace})", literal(name))
+        })
+        .collect::<Vec<_>>()
+        .join(",\n        ");
+    let load_pending = if views.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"    WITH RECURSIVE candidates(relation_name, statement, replace_view) AS (
+        VALUES {view_candidates}
+    ), seeds(relation_name) AS (
+        SELECT unnest(ARRAY[{table_names}]::text[])
+        UNION ALL
+        SELECT relation_name FROM candidates WHERE replace_view
+    ), dependents(view_oid) AS (
+        SELECT pg_catalog.to_regclass(relation_name)::oid FROM seeds
+        UNION
+        SELECT rewrite.ev_class
+        FROM dependents
+        JOIN pg_catalog.pg_depend dep ON dep.refobjid = dependents.view_oid
+            AND dep.classid = 'pg_catalog.pg_rewrite'::regclass
+            AND dep.refclassid = 'pg_catalog.pg_class'::regclass
+        JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid AND rewrite.rulename = '_RETURN'
+        JOIN pg_catalog.pg_class view_class ON view_class.oid = rewrite.ev_class AND view_class.relkind IN ('v', 'm')
+    )
+    SELECT ARRAY(SELECT statement FROM candidates
+        WHERE replace_view OR pg_catalog.to_regclass(relation_name)::oid IN (SELECT view_oid FROM dependents))
+      INTO pending;
+"#
+        )
+    };
+    let mut body = format!(
+        r#"
+DECLARE
+    pending text[] := ARRAY[]::text[];
+    deferred text[];
+    drop_sql text;
+BEGIN
+{load_pending}    WHILE cardinality(pending) > 0 LOOP
+        deferred := ARRAY[]::text[];
+        FOREACH drop_sql IN ARRAY pending LOOP
+            BEGIN
+                EXECUTE drop_sql;
+            EXCEPTION WHEN dependent_objects_still_exist THEN
+                deferred := array_append(deferred, drop_sql);
+            END;
+        END LOOP;
+        IF cardinality(deferred) = cardinality(pending) THEN
+            EXECUTE deferred[1];
+        END IF;
+        pending := deferred;
+    END LOOP;
+"#
+    );
+    if !tables.is_empty() {
+        body.push_str(&format!("    DROP TABLE IF EXISTS {} RESTRICT;\n", tables.join(", ")));
+    }
+    body.push_str("END;\n");
+    let mut tag = "$dbx_cleanup$".to_string();
+    while body.contains(&tag) {
+        tag.insert(tag.len() - 1, '_');
+    }
+    Some(format!("-- Clean up exported PostgreSQL objects atomically. Stop the restore if this statement fails.\nDO {tag}{body}{tag};\n"))
 }
 
 fn mysql_database_export_preamble(database: &str, charset: Option<&str>, collation: Option<&str>) -> String {
@@ -652,9 +1061,27 @@ pub fn format_export_sql_literal(value: &Value) -> String {
     format_export_sql_literal_for_database(value, None)
 }
 
-fn format_standard_sql_literal(value: &Value, database_type: Option<DatabaseType>) -> String {
+/// Scalar literal for the "Standard SQL" INSERT dialect.
+///
+/// Like [`standard_export_identifier`], it only leaves ANSI spelling where the
+/// MySQL family cannot replay it (#16578). Those sources already get backtick
+/// identifiers, so the script is MySQL-only anyway: a quoted `'1'` overflows a
+/// `BIT(1)` column, an unescaped `\` is read as an escape and silently
+/// changes the stored text, and a quoted `'0x00ff'` stores six text bytes
+/// instead of the binary value (#17329).
+fn format_standard_sql_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> String {
     if value.is_null() {
         return "NULL".to_string();
+    }
+    if database_type == Some(DatabaseType::Mysql) && column_type.is_some_and(is_mysql_bit_type) {
+        return format_mysql_bit_literal(value);
+    }
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
     }
     if let Some(number) = value.as_number() {
         return number.to_string();
@@ -672,6 +1099,9 @@ fn format_standard_sql_literal(value: &Value, database_type: Option<DatabaseType
     }
 
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    if is_mysql_compatible_export_literal_target(database_type) {
+        return quote_mysql_compatible_export_sql_string(&text);
+    }
     quote_standard_export_sql_string(&text)
 }
 
@@ -719,16 +1149,15 @@ fn format_export_sql_literal_typed(
     if let Some(literal) = format_xugu_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
-    if is_mysql_compatible_export_literal_target(database_type) {
-        if column_type.is_some_and(is_mysql_binary_export_type) {
-            if let Some(literal) = format_mysql_binary_export_literal(value) {
-                return literal;
-            }
-        }
-        if column_type.is_some_and(is_export_numeric_type) {
-            if let Some(literal) = format_export_numeric_literal(value) {
-                return literal;
-            }
+    if let Some(literal) = format_sqlserver_spatial_export_literal(value, database_type, column_type) {
+        return literal;
+    }
+    if let Some(literal) = format_mysql_binary_export_column_literal(value, database_type, column_type) {
+        return literal;
+    }
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_export_numeric_type) {
+        if let Some(literal) = format_export_numeric_literal(value) {
+            return literal;
         }
     }
     if is_sqlserver_binary_export_column(database_type, column_type) {
@@ -760,10 +1189,9 @@ fn format_postgres_bytea_export_literal(value: &Value) -> String {
         return "NULL".to_string();
     }
     if let Some(text) = value.as_str() {
-        if let Some(hex) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
-            if hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return format!("decode('{hex}','hex')");
-            }
+        // The text protocol returns PostgreSQL's own \x prefix instead of DBX's 0x.
+        if let Some(hex) = strip_postgres_bytea_hex_prefix(text).filter(|hex| is_postgres_bytea_hex_payload(hex)) {
+            return format!("decode('{hex}','hex')");
         }
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
@@ -870,8 +1298,8 @@ fn is_sqlserver_binary_export_column(database_type: Option<DatabaseType>, column
 /// `timestamp`/`rowversion` counters and computed columns both reject supplied
 /// values ("Cannot insert an explicit value into a timestamp column" / "Cannot
 /// insert a value into the computed column"), so INSERT scripts (grid copy, SQL
-/// export) must omit them, the same way tsvector columns are omitted for
-/// PostgreSQL (issue #10764).
+/// export) must omit them, the same way generated columns are omitted for
+/// PostgreSQL and MySQL (issue #10764).
 fn is_sqlserver_non_insertable_export_column(
     database_type: Option<DatabaseType>,
     column_type: Option<&str>,
@@ -922,8 +1350,22 @@ fn quote_export_sql_string_for_database(text: &str, database_type: Option<Databa
         Some(DatabaseType::ClickHouse | DatabaseType::Snowflake) => {
             quote_backslash_escaped_export_sql_string(text, SubControlEscape::Hex)
         }
+        // TDengine also interprets `\` escape sequences in string literals
+        // (verified against 3.4.2.8: `SELECT LENGTH('a\\b')` is 3), so `\` must
+        // double for the export→import round trip (#15456). Its escape table is
+        // smaller than MySQL's — `\0`, `\b`, `\f`, `\Z` and `\xhh` are not
+        // spelled there — so other control bytes stay raw instead of borrowing
+        // the MySQL spellings.
+        Some(DatabaseType::Tdengine) => quote_tdengine_export_sql_string(text),
         _ => quote_standard_export_sql_string(text),
     }
+}
+
+/// TDengine string quoting: `\` doubles (TDengine parses backslash escapes in
+/// single-quoted literals) and `'` doubles as usual; every other byte stays
+/// raw (#15456).
+fn quote_tdengine_export_sql_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 fn quote_dameng_export_sql_string(text: &str) -> String {
@@ -1316,6 +1758,58 @@ pub(crate) fn is_geometry_spatial_column_type(column_type: &str) -> bool {
     matches!(base, "geometry" | "geography")
 }
 
+// PostgreSQL database export streams carry only values, not the spatial
+// metadata used by grid exports. Preserve PostGIS's canonical HEXEWKB text
+// behind a marker so normal query decoding cannot turn it into display WKT.
+const POSTGRES_SPATIAL_EXPORT_PREFIX: &str = "DBX_PG_EWKB:";
+
+fn is_postgres_spatial_export_type(column_type: &str) -> bool {
+    // Catalog array types may include a scalar typmod before the array suffix.
+    // Their text representation is an array literal, not a single HEXEWKB value.
+    if column_type.trim_end().ends_with("[]") {
+        return false;
+    }
+    let mut quoted = false;
+    let mut start = 0;
+    let mut end = column_type.len();
+    for (index, ch) in column_type.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            '.' if !quoted => start = index + 1,
+            '(' if !quoted => {
+                end = index;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let name = column_type[start..end].trim();
+    if let Some(name) = name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) {
+        matches!(name, "geometry" | "geography")
+    } else {
+        name.eq_ignore_ascii_case("geometry") || name.eq_ignore_ascii_case("geography")
+    }
+}
+
+fn postgres_spatial_export_hex<'a>(
+    value: &'a Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Result<Option<&'a str>, String> {
+    if database_type != Some(DatabaseType::Postgres) || !column_type.is_some_and(is_postgres_spatial_export_type) {
+        return Ok(None);
+    }
+    let Some(hex) = value.as_str().and_then(|text| text.strip_prefix(POSTGRES_SPATIAL_EXPORT_PREFIX)) else {
+        return Ok(None);
+    };
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Invalid PostgreSQL spatial export value: expected hexadecimal EWKB".to_string());
+    }
+    // Do not use the display WKB decoder to validate/re-encode: PostGIS also
+    // supports curves and surfaces that the preview decoder does not support.
+    Ok(Some(hex))
+}
+
 /// Xugu returns spatial values as readable WKT/EWKT text. Plain WKT is
 /// accepted by the server, but it cannot carry a non-zero SRID; database
 /// exports therefore select EWKT and replay it through the Xugu constructor.
@@ -1352,6 +1846,76 @@ fn format_xugu_spatial_export_literal_with_srid(
     // Xugu accepts a plain WKT string for both GEOMETRY and GEOGRAPHY. Keep
     // that form for SRID 0/legacy values rather than inventing a constructor.
     Some(quote_standard_export_sql_string(&text))
+}
+
+pub(crate) fn is_sqlserver_spatial_export_type(column_type: &str) -> Option<&'static str> {
+    let lower = column_type.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    let base = lower.split(['(', ':', ' ', '\t', '\n']).next().unwrap_or("").trim();
+    let base = base.split('.').next_back().unwrap_or(base).trim_matches(['[', ']']).trim();
+    if base == "geometry" {
+        Some("geometry")
+    } else if base == "geography" {
+        Some("geography")
+    } else {
+        None
+    }
+}
+
+/// SQL Server exposes spatial columns as `geometry` and `geography`. T-SQL
+/// rejects inserting plain string literals into spatial columns (`Operand type
+/// clash: varchar is incompatible with geometry`). Database exports and INSERT
+/// scripts construct spatial instances via `geometry::STGeomFromText(wkt, srid)`
+/// or `geography::STGeomFromText(wkt, srid)`. Default SRID is 0 for geometry
+/// and 4326 for geography.
+pub(crate) fn format_sqlserver_spatial_export_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    format_sqlserver_spatial_export_literal_with_srid(value, database_type, column_type, None)
+}
+
+fn format_sqlserver_spatial_export_literal_with_srid(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+    spatial_srid: Option<u32>,
+) -> Option<String> {
+    if database_type != Some(DatabaseType::SqlServer) {
+        return None;
+    }
+    let kind = column_type.and_then(is_sqlserver_spatial_export_type)?;
+    if value.is_null() {
+        return Some("NULL".to_string());
+    }
+    let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    let trimmed = text.trim();
+    if trimmed.to_ascii_lowercase().starts_with("geometry::") || trimmed.to_ascii_lowercase().starts_with("geography::")
+    {
+        return Some(trimmed.to_string());
+    }
+    let (wkt, marker_srid) = extract_sqlserver_spatial_wkt_and_srid(trimmed);
+    let effective_srid = marker_srid
+        .or(spatial_srid)
+        .filter(|&srid| srid != 0 || kind != "geography")
+        .unwrap_or(if kind == "geography" { 4326 } else { 0 });
+    Some(format!("{kind}::STGeomFromText({}, {effective_srid})", quote_standard_export_sql_string(wkt)))
+}
+
+fn extract_sqlserver_spatial_wkt_and_srid(text: &str) -> (&str, Option<u32>) {
+    let trimmed = text.trim();
+    if trimmed.len() > 5 && trimmed[..5].eq_ignore_ascii_case("srid=") {
+        if let Some((srid_part, wkt_part)) = trimmed[5..].split_once(';') {
+            if let Ok(srid) = srid_part.trim().parse::<u32>() {
+                if srid > 0 {
+                    return (wkt_part.trim(), Some(srid));
+                } else {
+                    return (wkt_part.trim(), None);
+                }
+            }
+        }
+    }
+    (trimmed, None)
 }
 
 /// PostgreSQL's geometry text input treats a plain WKT literal as SRID 0,
@@ -1423,6 +1987,25 @@ fn decode_mysql_spatial_export_wkb(hex: &str) -> Option<Vec<u8>> {
     hex.as_bytes().chunks_exact(2).map(|pair| Some((nibble(pair[0])? << 4) | nibble(pair[1])?)).collect()
 }
 
+/// MySQL-family binary columns arrive from the drivers as `0x` hex text.
+/// Emit the family-wide `X'...'` literal: MySQL and GoldenDB accept it, while
+/// StarRocks and Doris parse only this binary literal form (`0x...` lexes as an
+/// identifier there). One spelling also covers legacy profile connections whose
+/// export options still report `DatabaseType::Mysql` for a Doris/StarRocks
+/// server. The column-type guard keeps text columns that merely start with `0x`
+/// quoted (#2614, #17329).
+fn format_mysql_binary_export_column_literal(
+    value: &Value,
+    database_type: Option<DatabaseType>,
+    column_type: Option<&str>,
+) -> Option<String> {
+    if is_mysql_compatible_export_literal_target(database_type) && column_type.is_some_and(is_mysql_binary_export_type)
+    {
+        return format_mysql_binary_export_literal(value);
+    }
+    None
+}
+
 fn format_mysql_binary_export_literal(value: &Value) -> Option<String> {
     match value {
         Value::Null => Some("NULL".to_string()),
@@ -1434,13 +2017,18 @@ fn format_mysql_binary_export_literal(value: &Value) -> Option<String> {
 fn format_mysql_binary_export_literal_text(text: &str) -> Option<String> {
     let trimmed = text.trim();
     let hex = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X"))?;
-    if hex.chars().all(|ch| ch.is_ascii_hexdigit()) {
-        // DBX exposes MySQL binary cells as 0x-prefixed hex text. Keep it as a
-        // MySQL hex literal so exported INSERT statements round-trip bytes.
-        Some(if hex.is_empty() { "X''".to_string() } else { format!("0x{hex}") })
-    } else {
-        None
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
     }
+    // Driver values always have an even number of hex digits; an odd count is
+    // padded the way MySQL treats 0xabc as 0x0abc so X'...' stays parseable.
+    Some(if hex.is_empty() {
+        "X''".to_string()
+    } else if hex.len() % 2 == 1 {
+        format!("X'0{hex}'")
+    } else {
+        format!("X'{hex}'")
+    })
 }
 
 fn is_export_numeric_type(column_type: &str) -> bool {
@@ -1481,7 +2069,15 @@ fn export_column_type<'a>(
     spatial_columns: &HashMap<usize, Option<u32>>,
 ) -> Option<&'a str> {
     column_types.get(index).and_then(|value| value.as_deref()).filter(|value| !value.trim().is_empty()).or_else(|| {
-        (database_type == Some(DatabaseType::Xugu) && spatial_columns.contains_key(&index)).then_some("GEOMETRY")
+        if spatial_columns.contains_key(&index) {
+            match database_type {
+                Some(DatabaseType::Xugu) => Some("GEOMETRY"),
+                Some(DatabaseType::SqlServer) => Some("geometry"),
+                _ => None,
+            }
+        } else {
+            None
+        }
     })
 }
 
@@ -1493,6 +2089,11 @@ fn format_export_sql_literal_typed_with_spatial(
     spatial_srid: Option<u32>,
 ) -> String {
     if let Some(literal) = format_xugu_spatial_export_literal_with_srid(value, database_type, column_type, spatial_srid)
+    {
+        return literal;
+    }
+    if let Some(literal) =
+        format_sqlserver_spatial_export_literal_with_srid(value, database_type, column_type, spatial_srid)
     {
         return literal;
     }
@@ -1593,9 +2194,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         );
     }
     if insert_columns.is_empty() {
-        // Only fail when the exclusion itself removed the last insertable column;
-        // emptiness caused by other omission rules (e.g. generated columns) keeps
-        // the silent empty result.
+        // Explicitly excluding every writable column remains an error.
         let had_insertable_without_exclusion = options.columns.iter().enumerate().any(|(index, column)| {
             let column_type = export_column_type(&options.column_types, index, options.database_type, &spatial_columns);
             is_export_insert_column(
@@ -1607,6 +2206,11 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         });
         if had_insertable_without_exclusion {
             return Err("No insertable columns remain after excluding columns from the export.".to_string());
+        }
+        if options.database_type == Some(DatabaseType::Postgres)
+            && options.column_extras.iter().any(|extra| is_postgres_generated_column_extra(extra.as_deref()))
+        {
+            return Ok(vec![format!("INSERT INTO {table} DEFAULT VALUES;"); options.rows.len()]);
         }
         return Ok(Vec::new());
     }
@@ -1627,12 +2231,10 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         .map(|(_, column, _)| {
             if insert_dialect == SqlInsertDialect::Standard {
                 standard_export_identifier(options.database_type, column, options.identifier_quote.as_deref())
+            } else if options.database_type == Some(DatabaseType::SapHana) {
+                crate::sql_dialect::quote_saphana_insert_identifier(column)
             } else {
-                crate::sql_dialect::quote_table_data_identifier(
-                    options.database_type,
-                    column,
-                    options.identifier_quote.as_deref(),
-                )
+                export_data_identifier(options.database_type, column, options.identifier_quote.as_deref())
             }
         })
         .collect::<Vec<_>>()
@@ -1651,7 +2253,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
     // the "one INSERT per row" output of the single-row insert mode.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && insert_columns.iter().any(|(index, _, _)| {
             is_postgres_generated_always_identity_extra(
                 options.column_extras.get(*index).and_then(|value| value.as_deref()),
@@ -1724,8 +2326,13 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
             } else {
                 value
             };
-            let literal = if insert_dialect == SqlInsertDialect::Standard {
-                format_standard_sql_literal(value, options.database_type)
+            let literal = if let Some(hex) = postgres_spatial_export_hex(value, options.database_type, column_type)? {
+                // PostGIS accepts canonical HEXEWKB for both geometry and
+                // geography. A literal also works in Standard SQL mode and
+                // does not depend on the extension's schema/search_path.
+                quote_standard_export_sql_string(hex)
+            } else if insert_dialect == SqlInsertDialect::Standard {
+                format_standard_sql_literal(value, options.database_type, column_type)
             } else if let Some(literal) =
                 crate::data_grid_sql::format_oracle_lob_export_literal(value, options.database_type, column_type)?
             {
@@ -1986,16 +2593,6 @@ mod sql_export_projection_tests {
     }
 }
 
-fn is_postgres_tsvector_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
-    database_type == Some(DatabaseType::Postgres)
-        && column_type
-            .map(|column_type| {
-                let normalized = column_type.trim().trim_matches('"').to_ascii_lowercase();
-                normalized == "tsvector" || normalized.ends_with(".tsvector")
-            })
-            .unwrap_or(false)
-}
-
 fn is_export_insert_column(
     database_type: Option<DatabaseType>,
     column: &str,
@@ -2003,9 +2600,10 @@ fn is_export_insert_column(
     column_extra: Option<&str>,
 ) -> bool {
     !is_internal_export_column(database_type, column)
-        && !is_postgres_tsvector_export_column(database_type, column_type)
         && !is_sqlserver_non_insertable_export_column(database_type, column_type, column_extra)
+        && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -2060,7 +2658,6 @@ pub fn build_database_sql_export(options: BuildDatabaseSqlExportOptions) -> Resu
             );
             lines.push(format!("-- Structure for {}", table.display_name));
             lines.push(ddl);
-            lines.push(String::new());
         }
 
         lines.push(format!("-- Data for {}", table.display_name));
@@ -2114,15 +2711,54 @@ pub fn build_database_sql_export(options: BuildDatabaseSqlExportOptions) -> Resu
 /// identifiers for every engine that already accepts them (SQL Server, PostgreSQL
 /// family, Oracle, …). It only deviates to the source engine's native quoting for
 /// the backtick family (MySQL, Hive family, Neo4j/Nebula, …) where a double quote
-/// is a string literal and ANSI output cannot be replayed at all (#12158). This
-/// keeps the fix's blast radius on exactly the engines that were broken.
+/// is a string literal and ANSI output cannot be replayed at all (#12158), and for
+/// a PostgreSQL-family connection whose server reports a backtick identifier quote
+/// (GaussDB MySQL-compatible mode): there the double quote is a string literal too,
+/// so the connection's own quote character keeps the exported statements replayable.
+/// This keeps the fix's blast radius on exactly the engines that were broken.
+pub(super) fn export_data_identifier(
+    database_type: Option<DatabaseType>,
+    name: &str,
+    identifier_quote: Option<&str>,
+) -> String {
+    if let (Some(db_type @ (DatabaseType::OpenGauss | DatabaseType::Postgres)), Some(_)) =
+        (database_type, identifier_quote)
+    {
+        return quote_identifier_with_explicit_quote(name, &db_type, identifier_quote);
+    }
+    crate::sql_dialect::quote_table_data_identifier(database_type, name, identifier_quote)
+}
+
+pub(super) fn export_data_table(
+    database_type: Option<DatabaseType>,
+    schema: Option<&str>,
+    table: &str,
+    identifier_quote: Option<&str>,
+) -> String {
+    if let (Some(db_type @ (DatabaseType::OpenGauss | DatabaseType::Postgres)), Some(_)) =
+        (database_type, identifier_quote)
+    {
+        return qualified_table_with_explicit_quote(
+            table,
+            schema.unwrap_or_default(),
+            &db_type,
+            None,
+            identifier_quote,
+        );
+    }
+    crate::sql_dialect::table_data_qualified_table_name(database_type, schema, table, identifier_quote)
+}
+
 fn standard_export_identifier(
     database_type: Option<DatabaseType>,
     name: &str,
     identifier_quote: Option<&str>,
 ) -> String {
-    if crate::sql_dialect::uses_backtick_identifier_quoting(database_type) {
-        crate::sql_dialect::quote_table_data_identifier(database_type, name, identifier_quote)
+    if crate::sql_dialect::uses_backtick_identifier_quoting(database_type)
+        || (identifier_quote.is_some()
+            && matches!(database_type, Some(DatabaseType::Gaussdb | DatabaseType::OpenGauss | DatabaseType::Postgres)))
+    {
+        export_data_identifier(database_type, name, identifier_quote)
     } else {
         crate::sql_dialect::quote_table_identifier(None, name)
     }
@@ -2140,12 +2776,25 @@ fn export_qualified_table_name(
         let table_name = table_name
             .filter(|name| !name.trim().is_empty())
             .ok_or_else(|| "tableName is required for Standard SQL INSERT output".to_string())?;
+        if matches!(database_type, Some(DatabaseType::OpenGauss | DatabaseType::Postgres)) && identifier_quote.is_some()
+        {
+            return Ok(export_data_table(database_type, schema, table_name, identifier_quote));
+        }
         let table = standard_export_identifier(database_type, table_name, identifier_quote);
         return Ok(schema
             .map(str::trim)
             .filter(|schema| !schema.is_empty())
             .map(|schema| format!("{}.{}", standard_export_identifier(database_type, schema, identifier_quote), table))
             .unwrap_or(table));
+    }
+    if database_type == Some(DatabaseType::SapHana) {
+        if let Some(name) = qualified_name.filter(|name| !name.trim().is_empty()) {
+            return Ok(crate::sql_dialect::unquote_optional_saphana_qualified_name(name));
+        }
+        let table_name = table_name
+            .filter(|name| !name.trim().is_empty())
+            .ok_or_else(|| "tableName is required when qualifiedTableName is not provided".to_string())?;
+        return Ok(crate::sql_dialect::qualified_saphana_insert_table_name(schema, table_name));
     }
     if let Some(name) = qualified_name.filter(|name| !name.trim().is_empty()) {
         return Ok(name.to_string());
@@ -2154,12 +2803,7 @@ fn export_qualified_table_name(
         .filter(|name| !name.trim().is_empty())
         .ok_or_else(|| "tableName is required when qualifiedTableName is not provided".to_string())?;
     if crate::sql_dialect::uses_connection_identifier_quote(database_type, identifier_quote) {
-        return Ok(crate::sql_dialect::table_data_qualified_table_name(
-            database_type,
-            schema,
-            table_name,
-            identifier_quote,
-        ));
+        return Ok(export_data_table(database_type, schema, table_name, identifier_quote));
     }
     Ok(qualified_table_name(database_type, schema, table_name))
 }
@@ -2306,18 +2950,23 @@ fn split_postgres_export_table_ddl(ddl: &str, database_type: DatabaseType) -> (S
     (table_statements.join("\n"), index_statements, trigger_statements)
 }
 
-/// PostgreSQL database export: split inline `FOREIGN KEY` constraints out of a
-/// relation's `CREATE TABLE` and return them as deferred
+fn defers_export_inline_foreign_keys(db_type: DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Postgres | DatabaseType::Dameng)
+}
+
+/// PostgreSQL & Dameng database export: split inline `FOREIGN KEY` constraints
+/// out of a relation's `CREATE TABLE` and return them as deferred
 /// `ALTER TABLE ... ADD CONSTRAINT ...` statements.
 ///
-/// Inline foreign keys tie the script's replay to table creation order. The
-/// exporter sorts tables by dependency, but a foreign key cycle can never
+/// Inline foreign keys tie the script's replay to table creation and row
+/// insertion order. The exporter sorts tables by dependency, but a foreign key
+/// cycle (or self-referencing rows emitted out of hierarchy order) can never
 /// satisfy that order, so a backup that inlines its foreign keys cannot be
-/// restored (`ERROR: relation ... does not exist` — issue #10575). Emitting
-/// the constraints after every table and row exists (pg_dump's post-data
-/// position) removes the ordering requirement entirely.
-fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
-    let fallback_qualified = crate::transfer::qualified_table(table, schema, &DatabaseType::Postgres, None);
+/// restored (`ERROR: relation ... does not exist` — issue #10575, Dameng
+/// `被引用表[...]不存在` — issue #17256). Emitting the constraints after every
+/// table and row exists removes the ordering requirement entirely.
+fn extract_deferred_foreign_keys(ddl: &str, schema: &str, table: &str, db_type: DatabaseType) -> (String, Vec<String>) {
+    let fallback_qualified = crate::transfer::qualified_table(table, schema, &db_type, None);
     let mut statements = Vec::new();
     let mut deferred = Vec::new();
     for range in crate::db::ddl_scan::top_level_statement_ranges(ddl) {
@@ -2325,14 +2974,15 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
         if statement.is_empty() {
             continue;
         }
-        let (stripped, removed) = crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement);
+        let (stripped, removed) =
+            crate::transfer::strip_inline_foreign_key_constraint_lines_collecting(statement, &db_type);
         if !removed.is_empty() {
             // Qualify the ALTER from the statement's own relation name: whole-
             // database exports leave `schema` empty and rely on each statement
             // to carry its schema, so a mismatch here would fail the replay.
             let qualified = crate::db::ddl_scan::parse_create_table_relation(statement)
                 .map(|(statement_schema, statement_table)| {
-                    crate::transfer::qualified_table(&statement_table, &statement_schema, &DatabaseType::Postgres, None)
+                    crate::transfer::qualified_table(&statement_table, &statement_schema, &db_type, None)
                 })
                 .unwrap_or_else(|| fallback_qualified.clone());
             for clause in removed {
@@ -2342,6 +2992,11 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
         statements.push(stripped);
     }
     (statements.join("\n"), deferred)
+}
+
+#[cfg(test)]
+fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) -> (String, Vec<String>) {
+    extract_deferred_foreign_keys(ddl, schema, table, DatabaseType::Postgres)
 }
 
 fn postgres_sequence_qualified_name(schema: &str, sequence_name: &str) -> String {
@@ -2436,6 +3091,74 @@ fn generate_postgres_sequence_setval_sql(sequence: &PostgresExportSequence, sche
     }
 }
 
+fn generate_postgres_data_only_sequence_setval_sql(
+    sequence: &PostgresExportSequence,
+    schema: &str,
+    identifier_quote: Option<&str>,
+) -> Option<String> {
+    if sequence.cycle {
+        return None;
+    }
+    let owner_table_name = sequence.owner_table.as_deref()?;
+    let owner_column = sequence.owner_column.as_deref()?;
+    let canonical_owner_table =
+        crate::transfer::qualified_table(owner_table_name, schema, &DatabaseType::Postgres, None);
+    let owner_table = crate::transfer::qualified_table_with_explicit_quote(
+        owner_table_name,
+        schema,
+        &DatabaseType::Postgres,
+        None,
+        identifier_quote,
+    );
+    let column =
+        crate::transfer::quote_identifier_with_explicit_quote(owner_column, &DatabaseType::Postgres, identifier_quote);
+    let (aggregate, extreme, comparison) =
+        if sequence.increment.trim().starts_with('-') { ("MIN", "LEAST", "<") } else { ("MAX", "GREATEST", ">") };
+    let restored_value = match sequence.last_value.as_deref().and_then(|value| value.trim().parse::<i64>().ok()) {
+        Some(last_value) => format!("{extreme}({aggregate}(restored_row.{column}), {last_value})"),
+        None => format!("{aggregate}(restored_row.{column})"),
+    };
+    let table_literal = quote_postgres_string_literal(&canonical_owner_table);
+    let column_literal = quote_postgres_string_literal(owner_column);
+
+    // Restore into the sequence actually bound to the destination column. Data-only
+    // restores may run with insert-only permissions or against an independently created table.
+    let body = format!(
+        "DECLARE
+    target regclass := pg_catalog.pg_get_serial_sequence({table_literal}, {column_literal});
+    current_value bigint;
+    current_called boolean;
+    restored_value bigint;
+    parameters record;
+BEGIN
+    IF target IS NULL
+       OR NOT pg_catalog.has_column_privilege({table_literal}, {column_literal}, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'SELECT')
+       OR NOT pg_catalog.has_sequence_privilege(target, 'UPDATE') THEN
+        RETURN;
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute
+        WHERE attrelid = {table_literal}::regclass AND attname = {column_literal}
+          AND atttypid IN ('smallint'::regtype, 'integer'::regtype, 'bigint'::regtype)
+    ) THEN
+        RETURN;
+    END IF;
+    SELECT * INTO parameters FROM pg_catalog.pg_sequence_parameters(target);
+    IF parameters.cycle_option OR NOT (parameters.increment {comparison} 0) THEN
+        RETURN;
+    END IF;
+    EXECUTE pg_catalog.format('SELECT last_value, is_called FROM %s', target) INTO current_value, current_called;
+    SELECT {restored_value} INTO restored_value FROM {owner_table} AS restored_row;
+    IF restored_value BETWEEN parameters.minimum_value AND parameters.maximum_value
+       AND (restored_value {comparison} current_value OR (restored_value = current_value AND NOT current_called)) THEN
+        PERFORM pg_catalog.setval(target, restored_value, true);
+    END IF;
+END;"
+    );
+    Some(format!("DO {}", quote_postgres_string_literal(&body)))
+}
+
 fn generate_postgres_extension_ddl(extension: &PostgresExportExtension) -> String {
     // Match pg_dump: omit VERSION so the target installation selects its
     // default compatible version, while preserving the source schema.
@@ -2503,7 +3226,10 @@ async fn list_postgres_export_enums(
     };
     let client = pool.get().await.map_err(|e| e.to_string())?;
     let client = crate::db::postgres::PostgresTextClient::new(&client);
-    let rows = client.query(POSTGRES_EXPORT_ENUMS_SQL, &[&schema]).await.map_err(|e| e.to_string())?;
+    let rows = client
+        .query(POSTGRES_EXPORT_ENUMS_SQL, &[&schema])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
     rows.into_iter()
         .map(|row| {
             let name: String = row.get(0);
@@ -2520,29 +3246,29 @@ fn is_postgres_extension_member_routine(object: &crate::types::ObjectInfo, membe
 }
 
 const POSTGRES_EXPORT_SEQUENCES_SQL: &str = "SELECT c.relname, \
-      COALESCE(format_type(s.seqtypid, NULL), 'bigint'), \
+      COALESCE(pg_catalog.format_type(s.seqtypid, NULL), 'bigint'), \
       COALESCE(s.seqstart::text, '1'), \
       COALESCE(s.seqmin::text, '1'), \
       COALESCE(s.seqmax::text, '9223372036854775807'), \
       COALESCE(s.seqincrement::text, '1'), \
       COALESCE(s.seqcycle, false), \
       COALESCE(s.seqcache::text, '1'), \
-      t.relname, \
-      a.attname, \
-      COALESCE(d.deptype = 'i', false) OR \
-      COALESCE(a.atttypid IN (20, 21, 23) AND \
-        pg_get_expr(ad.adbin, ad.adrelid) = format('nextval(%L::regclass)', c.oid::regclass::text), false) \
-     FROM pg_class c \
-     JOIN pg_namespace n ON n.oid = c.relnamespace \
-     LEFT JOIN pg_sequence s ON s.seqrelid = c.oid \
-     LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass \
+      CASE WHEN tn.oid IS NOT NULL THEN t.relname END, \
+      CASE WHEN tn.oid IS NOT NULL THEN a.attname END, \
+      COALESCE(tn.oid IS NOT NULL AND d.deptype = 'i', false) OR \
+      COALESCE(tn.oid IS NOT NULL AND a.atttypid IN (20, 21, 23) AND \
+        pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) = pg_catalog.format('nextval(%L::regclass)', c.oid::regclass::text), false) \
+     FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     LEFT JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid \
+     LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_class'::regclass \
        AND d.objid = c.oid \
-       AND d.refclassid = 'pg_class'::regclass \
+       AND d.refclassid = 'pg_catalog.pg_class'::regclass \
        AND d.deptype IN ('a', 'i') \
-     LEFT JOIN pg_class t ON t.oid = d.refobjid \
-     LEFT JOIN pg_namespace tn ON tn.oid = t.relnamespace AND tn.nspname = n.nspname \
-     LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
-     LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
+     LEFT JOIN pg_catalog.pg_class t ON t.oid = d.refobjid \
+     LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace AND tn.nspname = n.nspname \
+     LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
+     LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
      WHERE c.relkind = 'S' AND n.nspname = $1 \
      ORDER BY c.relname";
 
@@ -2559,22 +3285,30 @@ const POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL: &str = "SELECT c.relname, \
       '1', \
       false, \
       '1', \
-      t.relname, \
-      a.attname, \
-      COALESCE(a.atttypid IN (20, 21, 23) AND \
-        pg_get_expr(ad.adbin, ad.adrelid) = format('nextval(%L::regclass)', c.oid::regclass::text), false) \
-     FROM pg_class c \
-     JOIN pg_namespace n ON n.oid = c.relnamespace \
-     LEFT JOIN pg_depend d ON d.classid = 'pg_class'::regclass \
+      CASE WHEN tn.oid IS NOT NULL THEN t.relname END, \
+      CASE WHEN tn.oid IS NOT NULL THEN a.attname END, \
+      COALESCE(tn.oid IS NOT NULL AND a.atttypid IN (20, 21, 23) AND \
+        pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) = pg_catalog.format('nextval(%L::regclass)', c.oid::regclass::text), false) \
+     FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_class'::regclass \
        AND d.objid = c.oid \
-       AND d.refclassid = 'pg_class'::regclass \
+       AND d.refclassid = 'pg_catalog.pg_class'::regclass \
        AND d.deptype IN ('a', 'i') \
-     LEFT JOIN pg_class t ON t.oid = d.refobjid \
-     LEFT JOIN pg_namespace tn ON tn.oid = t.relnamespace AND tn.nspname = n.nspname \
-     LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
-     LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
+     LEFT JOIN pg_catalog.pg_class t ON t.oid = d.refobjid \
+     LEFT JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace AND tn.nspname = n.nspname \
+     LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid \
+     LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum \
      WHERE c.relkind = 'S' AND n.nspname = $1 \
      ORDER BY c.relname";
+
+const POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL: &str = "SELECT c.relname, \
+      CASE WHEN pg_catalog.has_sequence_privilege(c.oid, 'SELECT,USAGE') \
+        THEN pg_catalog.pg_sequence_last_value(c.oid)::text \
+      END \
+     FROM pg_catalog.pg_class c \
+     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+     WHERE c.relkind = 'S' AND n.nspname = $1";
 
 #[derive(Debug)]
 struct PostgresExportSequenceParameters {
@@ -2622,13 +3356,66 @@ async fn postgres_export_sequence_parameters_legacy(
     }))
 }
 
+/// Reads a sequence's current value directly from the sequence relation.
+/// Works on both PostgreSQL 10+ (where sequence relations expose
+/// `(last_value, log_cnt, is_called)`) and distributed forks such as
+/// Postgres-XL where `pg_sequence_last_value()` may fail on coordinators.
+async fn postgres_export_sequence_last_value_direct(
+    client: &crate::db::postgres::PostgresTextClient<'_>,
+    schema: &str,
+    sequence: &str,
+) -> Result<Option<String>, crate::db::postgres::PostgresQueryError> {
+    let qualified = format!(
+        "{}.{}",
+        quote_identifier(schema, &DatabaseType::Postgres),
+        quote_identifier(sequence, &DatabaseType::Postgres)
+    );
+    let sql = format!("SELECT CASE WHEN is_called THEN last_value::text END FROM {qualified}");
+    let rows = client.query(sql.as_str(), &[]).await?;
+    Ok(rows.first().and_then(|row| row.get::<_, Option<String>>(0)))
+}
+
+/// Table-owned sequences follow their table structure. Standalone sequences are exported
+/// with the whole schema's objects (even without table structure), or, for an object
+/// browser selection (`selected_sequences`), only when picked; a table-name selection
+/// never adds them.
+fn exports_postgres_sequence(
+    name: &str,
+    owner_table: Option<&str>,
+    selected_tables: &HashSet<&str>,
+    excluded_tables: &HashSet<&str>,
+    include_owned_sequences: bool,
+    include_objects: bool,
+    selected_sequences: Option<&HashSet<String>>,
+) -> bool {
+    match owner_table {
+        Some(owner_table) => {
+            include_owned_sequences
+                && !excluded_tables.contains(owner_table)
+                && ((selected_tables.is_empty() && selected_sequences.is_none())
+                    || selected_tables.contains(owner_table))
+        }
+        None => {
+            include_objects
+                && match selected_sequences {
+                    Some(sequences) => sequences.contains(name),
+                    None => selected_tables.is_empty(),
+                }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn list_postgres_export_sequences(
     state: &crate::connection::AppState,
     pool_key: &str,
     schema: &str,
     selected_tables: &[String],
+    selected_sequences: Option<&HashSet<String>>,
     excluded_tables: &[String],
+    include_owned_sequences: bool,
     include_objects: bool,
+    include_all_standalone_sequences: bool,
     fail_on_error: bool,
 ) -> Result<Vec<PostgresExportSequence>, String> {
     let pool = {
@@ -2639,22 +3426,22 @@ async fn list_postgres_export_sequences(
         }
     };
     let client = pool.get().await.map_err(|e| e.to_string())?;
-    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    let text_client = crate::db::postgres::PostgresTextClient::new(&client);
     // PostgreSQL 10+ keeps sequence parameters in `pg_sequence`; older servers
     // have neither that catalog nor `pg_sequence_last_value()`, so the compat
     // tier lists sequences (and owners) without it and reads each sequence
     // relation directly afterwards.
-    let (rows, legacy_parameters) = match client.query(POSTGRES_EXPORT_SEQUENCES_SQL, &[&schema]).await {
+    let (rows, legacy_parameters) = match text_client.query(POSTGRES_EXPORT_SEQUENCES_SQL, &[&schema]).await {
         Ok(rows) => (rows, false),
-        Err(primary_error) => match client.query(POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, &[&schema]).await {
+        Err(primary_error) => match text_client.query(POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, &[&schema]).await {
             Ok(rows) => {
                 log::debug!(
                     "[postgres][database-export:sequences-compat-used] pg_sequence catalog unavailable ({}); reading sequence parameters from each sequence relation",
-                    primary_error
+                    crate::db::postgres::pg_error_to_string_plain(primary_error)
                 );
                 (rows, true)
             }
-            Err(_) => return Err(primary_error.to_string()),
+            Err(_) => return Err(crate::db::postgres::pg_error_to_string_plain(primary_error)),
         },
     };
 
@@ -2677,11 +3464,17 @@ async fn list_postgres_export_sequences(
             created_by_table: row.get::<_, bool>(10),
         })
         .filter(|sequence| {
-            sequence.owner_table.as_deref().is_none_or(|owner_table| !excluded.contains(owner_table))
-                && (selected.is_empty()
-                    || sequence.owner_table.as_deref().is_some_and(|owner_table| selected.contains(owner_table)))
+            (include_all_standalone_sequences && sequence.owner_table.is_none())
+                || exports_postgres_sequence(
+                    &sequence.name,
+                    sequence.owner_table.as_deref(),
+                    &selected,
+                    &excluded,
+                    include_owned_sequences,
+                    include_objects,
+                    selected_sequences,
+                )
         })
-        .filter(|sequence| sequence.owner_table.is_some() || (include_objects && selected.is_empty()))
         .collect::<Vec<_>>();
 
     if sequences.is_empty() {
@@ -2701,26 +3494,28 @@ async fn list_postgres_export_sequences(
                     sequence.last_value = parameters.last_value;
                 }
                 Ok(None) => {}
-                Err(error) => log::debug!(
-                    "[postgres][database-export:sequences-compat-read-failed] sequence={} schema={} error={}",
-                    sequence.name,
+                Err(legacy_error) => match postgres_export_sequence_last_value_direct(
+                    &text_client,
                     schema,
-                    error
-                ),
+                    &sequence.name,
+                )
+                .await
+                {
+                    Ok(last_value) => sequence.last_value = last_value,
+                    Err(direct_error) => log::debug!(
+                        "[postgres][database-export:sequences-compat-read-failed] sequence={} schema={} legacy_error={} direct_error={}",
+                        sequence.name,
+                        schema,
+                        crate::db::postgres::pg_error_to_string_plain(legacy_error),
+                        crate::db::postgres::pg_error_to_string_plain(direct_error),
+                    ),
+                },
             }
         }
         return Ok(sequences);
     }
 
-    let last_values = client
-        .query(
-            "SELECT c.relname, pg_sequence_last_value(c.oid)::text \
-             FROM pg_class c \
-             JOIN pg_namespace n ON n.oid = c.relnamespace \
-             WHERE c.relkind = 'S' AND n.nspname = $1",
-            &[&schema],
-        )
-        .await;
+    let last_values = text_client.query(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL, &[&schema]).await;
     match last_values {
         Ok(rows) => {
             for row in rows {
@@ -2731,8 +3526,31 @@ async fn list_postgres_export_sequences(
                 }
             }
         }
-        Err(error) if fail_on_error => return Err(error.to_string()),
-        Err(_) => {}
+        Err(batch_error) => {
+            let batch_error = crate::db::postgres::pg_error_to_string_plain(batch_error);
+            log::debug!(
+                "[postgres][database-export:sequences-last-value-fallback] schema={} batch_error={batch_error}",
+                schema
+            );
+            for sequence in sequences.iter_mut() {
+                match postgres_export_sequence_last_value_direct(&text_client, schema, &sequence.name).await {
+                    Ok(last_value) => sequence.last_value = last_value,
+                    Err(direct_error) if fail_on_error => {
+                        return Err(format!(
+                            "{batch_error}; direct sequence read failed for {}: {}",
+                            sequence.name,
+                            crate::db::postgres::pg_error_to_string_plain(direct_error)
+                        ));
+                    }
+                    Err(direct_error) => log::debug!(
+                        "[postgres][database-export:sequences-last-value-direct-failed] sequence={} schema={} error={}",
+                        sequence.name,
+                        schema,
+                        crate::db::postgres::pg_error_to_string_plain(direct_error),
+                    ),
+                }
+            }
+        }
     }
 
     Ok(sequences)
@@ -2801,6 +3619,7 @@ async fn get_export_table_ddl_isolated(
     schema: String,
     table: String,
     client_session_id: String,
+    separately_exported_or_excluded_tables: Option<Arc<[String]>>,
 ) -> Result<String, String> {
     let task = tokio::spawn(async move {
         crate::schema::get_table_relation_export_ddl_core_for_session(
@@ -2809,8 +3628,8 @@ async fn get_export_table_ddl_isolated(
             &database,
             &schema,
             &table,
-            None,
             Some(&client_session_id),
+            separately_exported_or_excluded_tables.as_deref(),
         )
         .await
     });
@@ -2881,6 +3700,36 @@ where
     }
 }
 
+// Catalog visibility alone does not grant access to a schema (#14272).
+// Use the same effective privileges during worker discovery and snapshot
+// discovery, including ownership, role membership, and grants to PUBLIC.
+const POSTGRES_BACKUP_SCHEMAS_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
+     WHERE n.nspname NOT IN ('information_schema', 'pg_catalog', 'pg_toast') \
+     AND n.nspname NOT LIKE 'pg_toast_temp_%' \
+     AND n.nspname NOT LIKE 'pg_temp_%' \
+     AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') ORDER BY n.nspname";
+
+pub(crate) async fn list_database_backup_schemas_core(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    database: &str,
+) -> Result<Vec<String>, String> {
+    let db_type = state
+        .configs
+        .read()
+        .await
+        .get(connection_id)
+        .map(|config| config.db_type)
+        .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
+    if !matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+        return Ok(vec![database.to_string()]);
+    }
+    let result =
+        crate::query::execute_sql_statement(state, connection_id, database, POSTGRES_BACKUP_SCHEMAS_SQL, None, None)
+            .await?;
+    Ok(result.rows.into_iter().filter_map(|row| row.into_iter().next()?.as_str().map(str::to_string)).collect())
+}
+
 pub async fn begin_database_backup_snapshot_core(
     state: &crate::connection::AppState,
     connection_id: &str,
@@ -2947,10 +3796,6 @@ pub async fn begin_database_backup_snapshot_core_for_export(
     };
 
     let schemas_result = if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
-        const POSTGRES_BACKUP_SCHEMAS_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_namespace n \
-             WHERE n.nspname NOT IN ('information_schema', 'pg_catalog', 'pg_toast') \
-             AND n.nspname NOT LIKE 'pg_toast_temp_%' \
-             AND n.nspname NOT LIKE 'pg_temp_%' ORDER BY n.nspname";
         let operation = crate::query::execute_in_manual_transaction(
             state,
             &session_id,
@@ -2962,26 +3807,28 @@ pub async fn begin_database_backup_snapshot_core_for_export(
         let results = match export_id {
             Some(export_id) => await_export_operation(export_id, Box::pin(operation)).await,
             None => operation.await,
-        }?;
-        Ok(results
-            .into_iter()
-            .next()
-            .map(|result| {
-                result
-                    .rows
-                    .into_iter()
-                    .filter_map(|row| row.into_iter().next())
-                    .filter_map(|value| value.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default())
+        };
+        results.map(|results| {
+            results
+                .into_iter()
+                .next()
+                .map(|result| {
+                    result
+                        .rows
+                        .into_iter()
+                        .filter_map(|row| row.into_iter().next())
+                        .filter_map(|value| value.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
     } else {
         Ok(vec![database.to_string()])
     };
     let schemas = match schemas_result {
         Ok(schemas) => schemas,
         Err(error) => {
-            let _ = crate::query::rollback_manual_transaction(state, &session_id).await;
+            crate::query::discard_failed_postgres_snapshot(state, &session_id).await;
             return Err(error);
         }
     };
@@ -3062,6 +3909,24 @@ fn record_export_error<W: Write>(
     }
 }
 
+fn postgres_view_comments_or_definition<W: Write>(
+    result: Result<String, String>,
+    definition: String,
+    view: &str,
+    file: &mut W,
+    fail_on_error: bool,
+    errors: &mut LenientExportErrors,
+) -> Result<String, String> {
+    match result {
+        Ok(ddl) => Ok(ddl),
+        Err(error) if error == EXPORT_CANCELLED_ERROR => Err(error),
+        Err(error) => {
+            record_export_error(file, fail_on_error, format!("reading comments for view {view}: {error}"), errors)?;
+            Ok(definition)
+        }
+    }
+}
+
 fn mysql_spatial_export_marker_expression(column: &str) -> String {
     let quoted = quote_identifier(column, &DatabaseType::Mysql);
     format!(
@@ -3069,7 +3934,12 @@ fn mysql_spatial_export_marker_expression(column: &str) -> String {
     )
 }
 
-fn database_export_select_list(columns: &[String], column_types: &[Option<String>], db_type: &DatabaseType) -> String {
+fn database_export_select_list(
+    columns: &[String],
+    column_types: &[Option<String>],
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+) -> String {
     columns
         .iter()
         .enumerate()
@@ -3078,6 +3948,19 @@ fn database_export_select_list(columns: &[String], column_types: &[Option<String
                 && column_types.get(index).and_then(|value| value.as_deref()).is_some_and(is_mysql_spatial_export_type)
             {
                 mysql_spatial_export_marker_expression(column)
+            } else if *db_type == DatabaseType::Postgres
+                && column_types
+                    .get(index)
+                    .and_then(|value| value.as_deref())
+                    .is_some_and(is_postgres_spatial_export_type)
+            {
+                let quoted = quote_identifier_with_explicit_quote(column, db_type, identifier_quote);
+                // PostGIS's text output is HEXEWKB, including SRID and Z/M.
+                // The text cast needs no extension function or type lookup.
+                // Do not alias this expression to the source column: ORDER BY
+                // would then sort the hex text instead of the spatial key used
+                // by WHERE. Export writers use catalog names and positional rows.
+                format!("'{POSTGRES_SPATIAL_EXPORT_PREFIX}' || {quoted}::text")
             } else if *db_type == DatabaseType::Xugu
                 && column_types
                     .get(index)
@@ -3087,7 +3970,7 @@ fn database_export_select_list(columns: &[String], column_types: &[Option<String
                 let quoted = quote_identifier(column, db_type);
                 format!("ST_AsEWKT({quoted}) AS {quoted}")
             } else {
-                quote_identifier(column, db_type)
+                quote_identifier_with_explicit_quote(column, db_type, identifier_quote)
             }
         })
         .collect::<Vec<_>>()
@@ -3101,7 +3984,7 @@ pub(crate) fn replace_database_export_select_list(
     db_type: &DatabaseType,
 ) -> String {
     let original = columns.iter().map(|column| quote_identifier(column, db_type)).collect::<Vec<_>>().join(", ");
-    let replacement = database_export_select_list(columns, column_types, db_type);
+    let replacement = database_export_select_list(columns, column_types, db_type, None);
     if replacement == original {
         return sql;
     }
@@ -3121,10 +4004,163 @@ fn database_export_select_sql(
     table: &str,
     schema: &str,
     db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
 ) -> String {
-    let columns = database_export_select_list(columns, column_types, db_type);
-    let table = crate::transfer::qualified_table(table, schema, db_type, None);
+    let columns = database_export_select_list(columns, column_types, db_type, identifier_quote);
+    let table = qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote);
     format!("SELECT {columns} FROM {table}")
+}
+
+/// How many of this table's rows the export still owes under the request's
+/// per-table row cap (#14750): `None` keeps the unlimited behavior, `Some(0)`
+/// means the cap is already satisfied and no further read may start.
+///
+/// The budget resets for every table, and every reader (paged loop, snapshot
+/// stream, query `max_rows`) must clamp its own batch against the same value so
+/// the written row count can never exceed the cap, whatever the engine returns.
+fn remaining_rows_under_limit(row_limit: Option<u64>, exported: u64) -> Option<usize> {
+    row_limit.map(|limit| limit.saturating_sub(exported).min(usize::MAX as u64) as usize)
+}
+
+/// Appends an optional sort order and a server-side row cap to the export's
+/// self-generated snapshot SELECT. The statement is always a plain
+/// `SELECT ... FROM ...` built by [`database_export_select_sql`], and the
+/// snapshot path only streams MySQL / PostgreSQL manual transactions (the other
+/// transaction kinds are rejected before any SQL runs), so both clauses are
+/// valid for every engine that reaches it. Combined with the batch-budget guard
+/// this bounds the query result, the written rows, and — with the sort column —
+/// keeps the capped rows in the requested order.
+fn append_snapshot_order_and_limit(sql: &str, order_by: Option<&str>, remaining: usize) -> String {
+    let order = order_by.map(|value| format!(" ORDER BY {value}")).unwrap_or_default();
+    format!("{sql}{order} LIMIT {remaining}")
+}
+
+/// Builds the `ORDER BY` expression for a sorted capped read (review on
+/// #14799): the requested sort column first, then primary-key columns that are
+/// not already in the order as ascending tiebreakers. Without the tiebreaker a
+/// tie at the cap boundary lets each run keep different rows, so the primary
+/// key turns the sort into a total order wherever the table has one; a sort
+/// column that is itself the whole key already orders uniquely and needs no
+/// tiebreaker.
+fn sorted_cap_order_expression(
+    sort_column: &str,
+    descending: bool,
+    primary_keys: &[String],
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+) -> String {
+    let direction = if descending { "DESC" } else { "ASC" };
+    let quote = |name| quote_identifier_with_explicit_quote(name, db_type, identifier_quote);
+    let mut expression = format!("{} {direction}", quote(sort_column));
+    for key in primary_keys {
+        if !key.eq_ignore_ascii_case(sort_column) {
+            expression.push_str(&format!(", {} ASC", quote(key)));
+        }
+    }
+    expression
+}
+
+fn matched_row_limit_sort_column(request: &DatabaseExportRequest, columns: &[String]) -> Option<String> {
+    request
+        .row_limit_per_table
+        .is_some()
+        .then_some(request.row_limit_sort_column.as_deref())
+        .flatten()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|name| columns.iter().find(|column| column.eq_ignore_ascii_case(name)).cloned())
+}
+
+fn native_stream_order_expression(
+    sort_column: Option<&str>,
+    descending: bool,
+    primary_keys: &[String],
+    has_complete_primary_key: bool,
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+) -> Option<String> {
+    if let Some(column) = sort_column {
+        return Some(sorted_cap_order_expression(column, descending, primary_keys, db_type, identifier_quote));
+    }
+    if has_complete_primary_key && !primary_keys.is_empty() {
+        return Some(
+            primary_keys
+                .iter()
+                .map(|pk| format!("{} ASC", quote_identifier_with_explicit_quote(pk, db_type, identifier_quote)))
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+    }
+    None
+}
+
+fn snapshot_capped_select_sql(
+    base_sql: &str,
+    sort_column: Option<&str>,
+    descending: bool,
+    primary_keys: &[String],
+    has_complete_primary_key: bool,
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+    remaining: usize,
+) -> String {
+    let order = native_stream_order_expression(
+        sort_column,
+        descending,
+        primary_keys,
+        has_complete_primary_key,
+        db_type,
+        identifier_quote,
+    );
+    append_snapshot_order_and_limit(base_sql, order.as_deref(), remaining)
+}
+
+fn normalize_native_stream_result(result: Result<bool, String>, table_name: &str) -> Result<(), String> {
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) => {
+            Err(format!("Native stream connection for table {table_name} became unavailable before streaming started"))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn database_export_stream_sql(sql: &str, db_type: &DatabaseType, row_limit: Option<usize>) -> (String, bool) {
+    let Some(limit) = row_limit else {
+        return (sql.to_string(), false);
+    };
+    match db_type {
+        DatabaseType::SqlServer => sql
+            .strip_prefix("SELECT ")
+            .map(|rest| (format!("SELECT TOP ({limit}) {rest}"), true))
+            .unwrap_or_else(|| (sql.to_string(), false)),
+        _ => (format!("{sql} {}", row_limit_clause(Some(*db_type), limit, None)), true),
+    }
+}
+
+fn database_export_driver_row_limit(stream_limit: Option<usize>, server_bounded: bool) -> Option<usize> {
+    if server_bounded {
+        None
+    } else {
+        stream_limit
+    }
+}
+
+fn write_row_limit_sort_fallback_comment<W: Write>(
+    file: &mut W,
+    request: &DatabaseExportRequest,
+    table: &str,
+    matched_sort_column: Option<&str>,
+) -> Result<(), String> {
+    if request.row_limit_per_table.is_none() || matched_sort_column.is_some() {
+        return Ok(());
+    }
+    let Some(requested) = request.row_limit_sort_column.as_deref().map(str::trim).filter(|value| !value.is_empty())
+    else {
+        return Ok(());
+    };
+    writeln!(file, "-- Table {table}: sort column '{requested}' not found; the row cap follows the default read order")
+        .map_err(|error| format!("Failed to write file: {error}"))
 }
 
 #[cfg(test)]
@@ -3148,6 +4184,7 @@ fn write_database_export_rows<W: Write>(
         table,
         schema,
         db_type,
+        None,
         insert_dialect,
         SqlInsertMode::default(),
         false,
@@ -3173,6 +4210,7 @@ fn write_database_export_rows_with_mode<W: Write>(
     table: &str,
     schema: &str,
     db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
     insert_dialect: SqlInsertDialect,
     insert_mode: SqlInsertMode,
     preserve_original_language: bool,
@@ -3208,15 +4246,15 @@ fn write_database_export_rows_with_mode<W: Write>(
         })
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    if insert_indices.is_empty() {
+    if insert_indices.is_empty() && *db_type != DatabaseType::Postgres {
         return Ok(());
     }
     let filtered_columns;
     let filtered_column_types;
     let filtered_column_extras;
     let filtered_rows;
-    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.len()
-        == columns.len()
+    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.is_empty()
+        || insert_indices.len() == columns.len()
     {
         (columns, column_types, column_extras, rows)
     } else {
@@ -3245,27 +4283,13 @@ fn write_database_export_rows_with_mode<W: Write>(
     // Rebuild with an empty schema instead of stripping the rendered name:
     // MySQL-family targets never carry a schema prefix, so a table whose own
     // name contains a dot must not be split at that dot (#13601).
-    let qualified_table_name = if omit_database_qualifier && supports_database_qualifier_omission(db_type) {
-        crate::transfer::qualified_table(table, "", db_type, None)
-    } else {
-        crate::transfer::qualified_table(table, schema, db_type, None)
-    };
-    // Batch database exports do not currently thread a per-connection identifier
-    // quote through BuildDatabaseSqlExportOptions; Kingbase MySQL-compat users
-    // should fall back to the single-table export path which carries the quote.
+    let schema = if omit_database_qualifier && supports_database_qualifier_omission(db_type) { "" } else { schema };
+    let qualified_table_name = qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote);
     let statements = build_export_insert_statements_excluding_with_dialect(
         BuildExportInsertStatementsOptions {
             database_type: Some(*db_type),
-            identifier_quote: None,
-            // Standard dialect re-derives `db`.`table` from the schema, so the
-            // flag also has to blank it there — but only for engines that own
-            // the flag; a persisted `true` must not strip a PostgreSQL schema
-            // (#13601).
-            schema: if omit_database_qualifier && supports_database_qualifier_omission(db_type) {
-                None
-            } else {
-                (!schema.is_empty()).then(|| schema.to_string())
-            },
+            identifier_quote: identifier_quote.map(str::to_owned),
+            schema: (!schema.is_empty()).then(|| schema.to_string()),
             table_name: Some(table.to_string()),
             qualified_table_name: Some(qualified_table_name),
             columns: insert_columns.to_vec(),
@@ -3281,7 +4305,7 @@ fn write_database_export_rows_with_mode<W: Write>(
         insert_dialect,
     )?;
     for statement in statements {
-        writeln!(file, "{statement}\n").map_err(|error| format!("Failed to write file: {error}"))?;
+        writeln!(file, "{statement}").map_err(|error| format!("Failed to write file: {error}"))?;
     }
     Ok(())
 }
@@ -3341,12 +4365,19 @@ const EXPORT_DESTINATION_IDENTITY_MAGIC: &[u8; 5] = b"DBXEI";
 const EXPORT_DESTINATION_IDENTITY_VERSION: u8 = 1;
 const EXPORT_DESTINATION_IDENTITY_DEVICE_KIND: u8 = 1;
 const EXPORT_DESTINATION_IDENTITY_VOLUME_UUID_KIND: u8 = 2;
+const EXPORT_DESTINATION_IDENTITY_NETWORK_MOUNT_SOURCE_KIND: u8 = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExportDestinationIdentity {
     Device(u64),
     PersistentVolumeUuid([u8; 16]),
     LegacyDevice(u64),
+    /// Network filesystems whose device identity changes on every remount
+    /// (rclone, sshfs, NFS, CIFS/SMB). The stable identifier is the **mount
+    /// source string** from `/proc/mounts` (the remote the path is mounted
+    /// from), so a same-source remount is accepted while a different storage
+    /// mounted at the same path is still refused (#14018).
+    NetworkMountSource(String),
 }
 
 impl ExportDestinationIdentity {
@@ -3362,6 +4393,12 @@ impl ExportDestinationIdentity {
             Self::PersistentVolumeUuid(uuid) => {
                 encoded.push(EXPORT_DESTINATION_IDENTITY_VOLUME_UUID_KIND);
                 encoded.extend_from_slice(uuid);
+            }
+            Self::NetworkMountSource(source) => {
+                encoded.push(EXPORT_DESTINATION_IDENTITY_NETWORK_MOUNT_SOURCE_KIND);
+                let bytes = source.as_bytes();
+                encoded.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                encoded.extend_from_slice(bytes);
             }
             Self::LegacyDevice(_) => unreachable!("legacy identities are decoded for migration, never written"),
         }
@@ -3391,6 +4428,18 @@ impl ExportDestinationIdentity {
             EXPORT_DESTINATION_IDENTITY_VOLUME_UUID_KIND => <[u8; 16]>::try_from(payload)
                 .map(|bytes| Some(Self::PersistentVolumeUuid(bytes)))
                 .map_err(|_| "Stored database export destination volume UUID has an invalid length".to_string()),
+            EXPORT_DESTINATION_IDENTITY_NETWORK_MOUNT_SOURCE_KIND => {
+                let Some((length, source)) = payload.split_at_checked(4) else {
+                    return Err("Stored database export destination mount source is truncated".to_string());
+                };
+                let length = u32::from_le_bytes([length[0], length[1], length[2], length[3]]);
+                if source.len() != length as usize {
+                    return Err("Stored database export destination mount source has an invalid length".to_string());
+                }
+                let source = std::str::from_utf8(source)
+                    .map_err(|_| "Stored database export destination mount source is not valid UTF-8".to_string())?;
+                Ok(Some(Self::NetworkMountSource(source.to_string())))
+            }
             _ => Err("Stored database export destination identity has an unknown kind".to_string()),
         }
     }
@@ -3402,6 +4451,11 @@ impl ExportDestinationIdentity {
             | (Self::Device(expected), Self::LegacyDevice(actual))
             | (Self::LegacyDevice(expected), Self::LegacyDevice(actual)) => expected == actual,
             (Self::PersistentVolumeUuid(expected), Self::PersistentVolumeUuid(actual)) => expected == actual,
+            // The mount source (e.g. `rclone://remote:path`, `nas:/export`)
+            // identifies the backing storage, not the transient device number:
+            // the same source remounted keeps it, a different storage mounted
+            // at the same path changes it (#14018).
+            (Self::NetworkMountSource(expected), Self::NetworkMountSource(actual)) => expected == actual,
             _ => false,
         }
     }
@@ -3456,7 +4510,8 @@ pub async fn verify_export_destination_identity(
         .transpose()?
         .flatten();
     if recorded.as_ref().is_some_and(|identity| {
-        recorded_export_destination_identity_mismatch(identity, export_destination_identity_for_path(dir).as_ref())
+        let current = export_destination_identity_for_path(dir);
+        recorded_export_destination_identity_mismatch(identity, current.as_ref())
     }) {
         return Err(format!("Backup directory now resolves to a different filesystem: {}", dir.display()));
     }
@@ -3577,6 +4632,9 @@ async fn ensure_export_destination_dir(
             // keeps failing closed.
             let parent_identity = dir.parent().and_then(export_destination_identity_for_path);
             let same_filesystem = recorded_identity.flatten().is_some_and(|recorded| {
+                // The leaf itself is missing, so the remount check runs against
+                // the parent path — the closest surviving witness of the
+                // filesystem the leaf was recorded on.
                 !recorded_export_destination_identity_mismatch(&recorded, parent_identity.as_ref())
             });
             if !same_filesystem {
@@ -3617,11 +4675,168 @@ fn recorded_export_destination_identity_mismatch(
     export_destination_identity_mismatch(Some(recorded), current)
 }
 
-/// Whether a destination's identity, checked once via [`ensure_export_destination_dir`]
-/// and then again against the file dbx actually opened, indicates the mount
-/// changed in between. An unknown expected identity has nothing to compare,
-/// but once an expected identity is known, failing to identify the opened
-/// handle must fail closed rather than allowing an unverified write.
+/// Pure predicate over Linux `statfs` `f_type` magic numbers: the network
+/// filesystem family whose device identity changes on every remount (issue
+/// #14018). Everything else — ext4, btrfs, xfs, tmpfs, overlay, … — keeps the
+/// strict identity check.
+#[cfg(any(target_os = "linux", test))]
+fn linux_f_type_is_network_filesystem(f_type: i64) -> bool {
+    matches!(
+        f_type as u64,
+        0x65735546 // FUSE_SUPER_MAGIC: rclone, sshfs, s3fs, …
+            | 0x00006969 // NFS_SUPER_MAGIC
+            | 0xFF534D42 // CIFS_MAGIC_NUMBER
+            | 0xFE534D42 // SMB2_MAGIC_NUMBER
+            | 0x0000517B // SMB_SUPER_MAGIC
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn linux_f_type_for_path(path: &std::path::Path) -> Option<i64> {
+    let text = path.to_str()?;
+    let Ok(c_path) = std::ffi::CString::new(text) else { return None };
+    let mut buf: nix::libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c_path` is a NUL-terminated string owned by this call and `buf`
+    // is a fully-initialized statfs buffer the kernel fills in.
+    let result = unsafe { nix::libc::statfs(c_path.as_ptr(), &mut buf) };
+    if result != 0 {
+        return None;
+    }
+    Some(buf.f_type as i64)
+}
+
+/// `statfs` on the opened descriptor, so the check describes the file the
+/// writer actually holds rather than the path it was opened from.
+#[cfg(target_os = "linux")]
+fn linux_f_type_for_file(file: &std::fs::File) -> Option<i64> {
+    use std::os::fd::AsRawFd;
+    let mut buf: nix::libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` keeps the descriptor valid for the duration of the call
+    // and `buf` is a fully-initialized statfs buffer the kernel fills in.
+    let result = unsafe { nix::libc::fstatfs(file.as_raw_fd(), &mut buf) };
+    if result != 0 {
+        return None;
+    }
+    Some(buf.f_type as i64)
+}
+
+/// Reads `/proc/mounts` and returns the source of the mount entry that
+/// contains `path` (the longest matching mount point wins, so nested mounts
+/// resolve to their own entry). `/proc/mounts` escapes spaces as `\040` and
+/// tabs as `\011`; both are decoded before matching.
+#[cfg(target_os = "linux")]
+fn linux_mount_source_for_path(path: &std::path::Path) -> Option<String> {
+    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+    linux_mount_source_from_proc(path, &mounts)
+}
+
+/// Identity of a network-mounted file derived from its device
+/// (`/proc/self/mountinfo` exposes each mount's `major:minor`), not from the
+/// path the writer was given. It therefore agrees with the directory-side
+/// [`ExportDestinationIdentity::NetworkMountSource`] and still fails closed when
+/// the device is no longer a mounted source.
+#[cfg(any(target_os = "linux", test))]
+fn linux_network_file_identity_from_mountinfo(
+    major: u32,
+    minor: u32,
+    mountinfo: &str,
+) -> Option<ExportDestinationIdentity> {
+    let source = linux_mount_source_from_mountinfo(major, minor, mountinfo)?;
+    Some(ExportDestinationIdentity::NetworkMountSource(source))
+}
+
+/// Pure parsing half of [`linux_mount_source_for_device`]: maps `major:minor`
+/// to the source field of the matching `/proc/self/mountinfo` line. Multiple
+/// entries for the same device are accepted only when they agree on the source;
+/// otherwise the identity is treated as unknown and the caller fails closed.
+#[cfg(any(target_os = "linux", test))]
+fn linux_mount_source_from_mountinfo(major: u32, minor: u32, mountinfo: &str) -> Option<String> {
+    let mut found: Option<String> = None;
+    for line in mountinfo.lines() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let Some((entry_major, entry_minor)) = fields.get(2).and_then(|field| parse_major_minor(field)) else {
+            continue;
+        };
+        if entry_major != major || entry_minor != minor {
+            continue;
+        }
+        let Some(separator) = fields.iter().position(|field| *field == "-") else {
+            continue;
+        };
+        let Some(source) = fields.get(separator + 2) else {
+            continue;
+        };
+        let source = decode_proc_mounts_field(source);
+        match found.as_deref() {
+            None => found = Some(source),
+            Some(existing) if existing != source => return None,
+            Some(_) => {}
+        }
+    }
+    found
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_major_minor(field: &str) -> Option<(u32, u32)> {
+    let (major, minor) = field.split_once(':')?;
+    Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// Pure parsing half of [`linux_mount_source_for_path`], split out so tests can
+/// feed synthetic `/proc/mounts` content without a Linux filesystem.
+#[cfg(any(target_os = "linux", test))]
+fn linux_mount_source_from_proc(path: &std::path::Path, mounts: &str) -> Option<String> {
+    let mut best: Option<(usize, String)> = None;
+    for line in mounts.lines() {
+        let mut fields = line.split(' ');
+        let (Some(source), Some(mount_point)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        let mount_point = decode_proc_mounts_field(mount_point);
+        if source.is_empty() || mount_point.is_empty() {
+            continue;
+        }
+        if path.starts_with(&mount_point) {
+            // Count path components, not slashes: `/` and `/backup` both
+            // contain one slash, so a slash count let the root entry win over
+            // a first-level mount (#14018 review). `>=` keeps the later entry
+            // for the same mount point, which is the visible overmount.
+            let depth = std::path::Path::new(&mount_point).components().count();
+            if best.as_ref().is_none_or(|(best_depth, _)| depth >= *best_depth) {
+                best = Some((depth, source.to_string()));
+            }
+        }
+    }
+    best.map(|(_, source)| source)
+}
+
+/// Decodes the octal escapes (`\040` space, `\011` tab, `\012` newline,
+/// `\134` backslash) that `/proc/mounts` uses inside its source and
+/// mount-point fields. Works on bytes so the rest of a UTF-8 path is copied
+/// verbatim.
+#[cfg(any(target_os = "linux", test))]
+fn decode_proc_mounts_field(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 3 < bytes.len() {
+            let digits = &bytes[i + 1..i + 4];
+            if digits.iter().all(|digit| (b'0'..=b'7').contains(digit)) {
+                let value = digits.iter().fold(0u16, |acc, digit| acc * 8 + u16::from(digit - b'0'));
+                if let Ok(value) = u8::try_from(value) {
+                    decoded.push(value);
+                    i += 4;
+                    continue;
+                }
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 fn export_destination_identity_mismatch(
     expected: Option<&ExportDestinationIdentity>,
     actual: Option<&ExportDestinationIdentity>,
@@ -3631,11 +4846,39 @@ fn export_destination_identity_mismatch(
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn export_destination_identity_for_path(dir: &std::path::Path) -> Option<ExportDestinationIdentity> {
+    // On Linux, network filesystems (FUSE/NFS/CIFS/SMB) get a fresh device
+    // identity on every remount, so their stable identifier is the mount
+    // source string from /proc/mounts instead of st_dev (#14018).
+    #[cfg(target_os = "linux")]
+    if let Some(f_type) = linux_f_type_for_path(dir) {
+        if linux_f_type_is_network_filesystem(f_type) {
+            let source = linux_mount_source_for_path(dir)?;
+            return Some(ExportDestinationIdentity::NetworkMountSource(source));
+        }
+    }
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(dir).ok().map(|metadata| ExportDestinationIdentity::Device(metadata.dev()))
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+/// Identity of the **opened file**. On Linux this must agree with
+/// [`export_destination_identity_for_path`]: network mounts are identified by
+/// their mount source, local files by their device (#14018 review round 4).
+#[cfg(target_os = "linux")]
+fn export_destination_identity_for_file(file: &std::fs::File) -> Option<ExportDestinationIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let device = file.metadata().ok()?.dev();
+    let f_type = linux_f_type_for_file(file)?;
+    if !linux_f_type_is_network_filesystem(f_type) {
+        return Some(ExportDestinationIdentity::Device(device));
+    }
+    let dev = device as nix::libc::dev_t;
+    let major = nix::libc::major(dev);
+    let minor = nix::libc::minor(dev);
+    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    linux_network_file_identity_from_mountinfo(major, minor, &mountinfo)
+}
+
+#[cfg(all(unix, not(target_os = "macos"), not(target_os = "linux")))]
 fn export_destination_identity_for_file(file: &std::fs::File) -> Option<ExportDestinationIdentity> {
     use std::os::unix::fs::MetadataExt;
     file.metadata().ok().map(|metadata| ExportDestinationIdentity::Device(metadata.dev()))
@@ -3768,6 +5011,15 @@ pub async fn export_database_sql_core(
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
+    if request.selected_objects.as_ref().is_some_and(Vec::is_empty) {
+        return Err("No objects are selected for export".to_string());
+    }
+    if request.row_limit_per_table == Some(0) {
+        // A zero cap would export nothing while looking like a successful limit;
+        // the dialog never sends it, so refuse it as caller error before opening
+        // the destination file (#14750).
+        return Err("row_limit_per_table must be a positive number of rows".to_string());
+    }
     crate::query::mysql_data_charset_policy::reject_operation(
         state,
         &request.connection_id,
@@ -3781,15 +5033,25 @@ pub async fn export_database_sql_core(
         .get(&request.connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
+    if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        if request.split_max_mb.is_some() {
+            return Err("Choose either size-based splitting or table-based splitting".to_string());
+        }
+        if request.schema.trim().is_empty() && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+            return Err("Choose one schema to split SQL by table".to_string());
+        }
+    }
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
-    let result =
-        if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) && request.schema.trim().is_empty() {
-            Box::pin(export_postgres_all_schemas_sql_core(state, request, &on_progress)).await
-        } else {
-            Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
-        };
+    let result = if (matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
+        && request.schema.trim().is_empty())
+        || postgres_restore_cleanup_requested(db_type, request)
+    {
+        Box::pin(export_postgres_schemas_sql_core(state, request, db_type, &on_progress)).await
+    } else {
+        Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
+    };
     let metadata_session_id = database_export_client_session_id(&request.export_id);
     if let Err(error) =
         state.close_metadata_session_pool(&request.connection_id, Some(&request.database), &metadata_session_id).await
@@ -3852,16 +5114,22 @@ async fn create_database_export_writer(
     if let Some(parent) = export_destination_parent_dir(&request.file_path) {
         expected_destination_identity = ensure_export_destination_dir(state, parent).await?;
     }
-    if let Some(max_mb) = request.split_max_mb {
-        let zip_path = std::path::Path::new(&request.file_path);
+    let zip_path = std::path::Path::new(&request.file_path);
+    let zip_writer = if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        Some(crate::export_split_zip::SplitZipExportWriter::create_by_table(zip_path, request.prevent_overwrite)?)
+    } else if let Some(max_mb) = request.split_max_mb {
         let stem = zip_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("export");
-        let writer = crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
+        Some(crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
             zip_path,
             max_mb,
             stem,
             "sql",
             request.prevent_overwrite,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    if let Some(writer) = zip_writer {
         let opened_destination_identity =
             std::fs::File::open(&request.file_path).ok().as_ref().and_then(export_destination_identity_for_file);
         if export_destination_identity_mismatch(
@@ -3933,6 +5201,7 @@ async fn create_database_export_writer(
     }
     Ok(match request.output_compression {
         DatabaseExportOutputCompression::None => DatabaseExportWriter::Plain(BufWriter::new(file)),
+        DatabaseExportOutputCompression::ZipByTable => unreachable!("ZIP was opened above"),
         DatabaseExportOutputCompression::Gzip => {
             DatabaseExportWriter::Gzip(Box::new(GzEncoder::new(BufWriter::new(file), Compression::default())))
         }
@@ -3953,6 +5222,261 @@ async fn create_database_export_writer(
     })
 }
 
+// Phase records are created at the existing emission boundaries, never reconstructed
+// by parsing SQL. Table data stays in the pre-view spool; only view identities and
+// byte ranges are retained in memory across schemas.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PostgresExportRelation {
+    schema: String,
+    name: String,
+}
+
+impl PostgresExportRelation {
+    fn qualified(&self) -> String {
+        crate::transfer::qualified_table(&self.name, &self.schema, &DatabaseType::Postgres, None)
+    }
+}
+
+struct PostgresExportView {
+    relation: PostgresExportRelation,
+    kind: ObjectSourceKind,
+    offset: u64,
+    length: u64,
+}
+
+struct PostgresSchemaExportPhases {
+    tail_path: std::path::PathBuf,
+    view_path: std::path::PathBuf,
+    view_spool: Option<BufWriter<std::fs::File>>,
+    view_bytes: u64,
+    views: Vec<PostgresExportView>,
+    table_structures: Vec<PostgresExportRelation>,
+}
+
+impl PostgresSchemaExportPhases {
+    fn new(directory: &std::path::Path, schema_index: usize) -> Result<Self, String> {
+        let view_path = directory.join(format!("schema-{schema_index}-views.sql"));
+        let view_spool =
+            BufWriter::new(std::fs::File::create(&view_path).map_err(|e| format!("Failed to create view spool: {e}"))?);
+        Ok(Self {
+            tail_path: directory.join(format!("schema-{schema_index}-tail.sql")),
+            view_path,
+            view_spool: Some(view_spool),
+            view_bytes: 0,
+            views: Vec::new(),
+            table_structures: Vec::new(),
+        })
+    }
+
+    fn push_view(&mut self, schema: &str, view: &crate::types::TableInfo, source: &str) -> Result<(), String> {
+        let sql = format!("{source}\n");
+        self.view_spool
+            .as_mut()
+            .expect("collecting view spool")
+            .write_all(sql.as_bytes())
+            .map_err(|e| format!("Failed to write view spool: {e}"))?;
+        self.views.push(PostgresExportView {
+            relation: PostgresExportRelation { schema: schema.to_string(), name: view.name.clone() },
+            kind: if view.table_type.contains("MATERIALIZED") {
+                ObjectSourceKind::MaterializedView
+            } else {
+                ObjectSourceKind::View
+            },
+            offset: self.view_bytes,
+            length: sql.len() as u64,
+        });
+        self.view_bytes += sql.len() as u64;
+        Ok(())
+    }
+}
+
+const POSTGRES_ALL_SCHEMA_VIEW_DEPENDENCIES_SQL: &str =
+    "SELECT DISTINCT src_ns.nspname, src.relname, tgt_ns.nspname, tgt.relname \
+     FROM pg_catalog.pg_depend dep \
+     JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid \
+     JOIN pg_catalog.pg_class src ON src.oid = rewrite.ev_class \
+     JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace \
+     JOIN pg_catalog.pg_class tgt ON tgt.oid = dep.refobjid \
+     JOIN pg_catalog.pg_namespace tgt_ns ON tgt_ns.oid = tgt.relnamespace \
+     WHERE dep.classid = 'pg_catalog.pg_rewrite'::regclass \
+       AND dep.refclassid = 'pg_catalog.pg_class'::regclass \
+       AND src.relkind IN ('v', 'm') \
+       AND src.oid <> tgt.oid \
+       AND src_ns.nspname = ANY($1) \
+       AND tgt_ns.nspname = ANY($1) \
+     ORDER BY 1, 2, 3, 4";
+
+type PostgresExportViewDependency = (PostgresExportRelation, PostgresExportRelation);
+
+async fn list_postgres_all_schema_view_dependencies(
+    state: &crate::connection::AppState,
+    request: &DatabaseExportRequest,
+    schemas: &[String],
+) -> Result<Vec<PostgresExportViewDependency>, String> {
+    let client_session_id = database_export_client_session_id(&request.export_id);
+    let pool_key = state
+        .get_or_create_pool_for_session(&request.connection_id, Some(&request.database), Some(&client_session_id))
+        .await?;
+    let pool = match state.pool_handle(&pool_key).await {
+        Some(crate::connection::PoolKind::Postgres(pool)) => pool,
+        _ => return Err("PostgreSQL view dependency lookup requires a PostgreSQL pool".to_string()),
+    };
+    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    let rows = client
+        .query(POSTGRES_ALL_SCHEMA_VIEW_DEPENDENCIES_SQL, &[&schemas])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            (
+                PostgresExportRelation { schema: row.get(0), name: row.get(1) },
+                PostgresExportRelation { schema: row.get(2), name: row.get(3) },
+            )
+        })
+        .collect())
+}
+
+fn sort_postgres_all_schema_views(
+    views: &[PostgresExportRelation],
+    dependencies: &[PostgresExportViewDependency],
+) -> Result<Vec<usize>, String> {
+    let indices: HashMap<_, _> = views.iter().enumerate().map(|(index, relation)| (relation, index)).collect();
+    if indices.len() != views.len() {
+        return Err("Duplicate PostgreSQL view identities in export".to_string());
+    }
+    // Assigned IDs are lossless even for identifiers containing dots/quotes. Only
+    // actually exported views are nodes; tables are ready and omitted objects stay omitted.
+    let names: Vec<_> = (0..views.len()).map(|index| index.to_string()).collect();
+    let mut edges: Vec<_> = dependencies
+        .iter()
+        .filter_map(|(dependent, dependency)| {
+            let child = *indices.get(dependent)?;
+            let parent = *indices.get(dependency)?;
+            (child != parent).then_some((child, parent))
+        })
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let named_edges: Vec<_> =
+        edges.iter().map(|(child, parent)| (names[*child].clone(), names[*parent].clone())).collect();
+    let order = crate::transfer::sort_table_names_by_dependencies(&names, &named_edges, true);
+    let order: Vec<usize> = order.iter().map(|name| name.parse().expect("assigned numeric view ID")).collect();
+    let mut positions = vec![0; views.len()];
+    for (position, index) in order.iter().enumerate() {
+        positions[*index] = position;
+    }
+    // The shared sorter deliberately appends cycle leftovers. Do not silently
+    // present that fallback as a valid dependency order for an executable dump.
+    if edges.iter().any(|(child, parent)| positions[*parent] >= positions[*child]) {
+        return Err("Cannot order exported PostgreSQL views: cyclic dependencies".to_string());
+    }
+    Ok(order)
+}
+
+/// Preserve the old schema-block layout unless it already places an included
+/// referenced relation after its dependent view. Otherwise moving every routine
+/// to the tail would break valid earlier-schema function -> later table/view cases.
+fn postgres_export_requires_global_view_phase(
+    schemas: &[String],
+    views: &[PostgresExportRelation],
+    table_structures: &[PostgresExportRelation],
+    dependencies: &[PostgresExportViewDependency],
+) -> bool {
+    let schema_positions: HashMap<_, _> = schemas.iter().enumerate().map(|(index, schema)| (schema, index)).collect();
+    let selected_views: HashSet<_> = views.iter().collect();
+    let included_relations: HashSet<_> = views.iter().chain(table_structures).collect();
+    dependencies.iter().any(|(dependent, dependency)| {
+        selected_views.contains(dependent)
+            && included_relations.contains(dependency)
+            && matches!((schema_positions.get(&dependent.schema), schema_positions.get(&dependency.schema)),
+                (Some(child), Some(parent)) if parent > child)
+    })
+}
+
+enum PostgresExportPhase<'a> {
+    Schema(&'a str, &'a str),
+    View(&'a PostgresSchemaExportPhases, &'a PostgresExportView),
+    Tail(&'a std::path::Path),
+}
+
+fn postgres_view_order_or_fallback<W: Write>(
+    order: Result<Vec<usize>, String>,
+    view_count: usize,
+    file: &mut W,
+    fail_on_error: bool,
+    errors: &mut LenientExportErrors,
+) -> Result<Vec<usize>, String> {
+    match order {
+        Ok(order) => Ok(order),
+        Err(error) if error == EXPORT_CANCELLED_ERROR => Err(error),
+        Err(error) => {
+            // Match the single-schema lenient policy: discovery order is a
+            // fallback, visibly annotated and counted, not a valid topology.
+            record_export_error(
+                file,
+                fail_on_error,
+                format!("resolving global view dependency order: {error}"),
+                errors,
+            )?;
+            Ok((0..view_count).collect())
+        }
+    }
+}
+
+fn copy_postgres_export_phase<W: Write>(
+    source: &mut dyn BufRead,
+    destination: &mut W,
+    export_id: &str,
+) -> Result<(), String> {
+    copy_postgres_export_phase_with_parts(source, destination, export_id, |_, _| {})
+}
+
+fn copy_postgres_export_phase_with_parts<W: Write>(
+    source: &mut dyn BufRead,
+    destination: &mut W,
+    export_id: &str,
+    mut begin_table: impl FnMut(&mut W, &str),
+) -> Result<(), String> {
+    let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Postgres));
+    let mut chunk = String::new();
+    loop {
+        if is_export_cancelled_now(export_id) {
+            return Err(EXPORT_CANCELLED_ERROR.to_string());
+        }
+        chunk.clear();
+        if source.read_line(&mut chunk).map_err(|e| format!("Failed to read export phase: {e}"))? == 0 {
+            break;
+        }
+        if let Some(name) = chunk.trim_end().strip_prefix(POSTGRES_EXPORT_NAMED_TABLE_MARKER) {
+            let name = serde_json::from_str::<String>(name)
+                .map_err(|error| format!("Invalid named table boundary in export phase: {error}"))?;
+            begin_table(destination, &name);
+            continue;
+        }
+        if chunk.trim() == DATABASE_EXPORT_TABLE_BOUNDARY_MARKER {
+            destination.write_all(b"\n").map_err(|e| format!("Failed to write export phase: {e}"))?;
+            continue;
+        }
+        for statement in splitter.push_chunk(&chunk) {
+            if is_export_cancelled_now(export_id) {
+                return Err(EXPORT_CANCELLED_ERROR.to_string());
+            }
+            // Keep statement boundaries intact for split/compressed writers. This
+            // parses existing SQL solely for output units, not to recover phases.
+            writeln!(destination, "{statement};").map_err(|e| format!("Failed to write export phase: {e}"))?;
+        }
+    }
+    for statement in splitter.finish() {
+        if is_export_cancelled_now(export_id) {
+            return Err(EXPORT_CANCELLED_ERROR.to_string());
+        }
+        writeln!(destination, "{statement};").map_err(|e| format!("Failed to write export phase: {e}"))?;
+    }
+    Ok(())
+}
+
 fn postgres_export_schema_names(schemas: Vec<String>) -> Vec<String> {
     let mut seen = HashSet::new();
     schemas
@@ -3963,8 +5487,8 @@ fn postgres_export_schema_names(schemas: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-fn postgres_create_schema_sql(schema: &str) -> String {
-    format!("CREATE SCHEMA IF NOT EXISTS {};", quote_identifier(schema, &DatabaseType::Postgres))
+fn postgres_create_schema_sql(schema: &str, db_type: &DatabaseType, identifier_quote: Option<&str>) -> String {
+    format!("CREATE SCHEMA IF NOT EXISTS {};", quote_identifier_with_explicit_quote(schema, db_type, identifier_quote))
 }
 
 fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &mut W) -> std::io::Result<()> {
@@ -3976,6 +5500,10 @@ fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &m
         if bytes_read == 0 {
             break;
         }
+        if chunk.trim() == DATABASE_EXPORT_TABLE_BOUNDARY_MARKER {
+            destination.write_all(b"\n")?;
+            continue;
+        }
         for statement in splitter.push_chunk(&chunk) {
             destination.write_all(format!("{statement};\n").as_bytes())?;
         }
@@ -3986,14 +5514,26 @@ fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &m
     Ok(())
 }
 
-async fn export_postgres_all_schemas_sql_core(
+fn postgres_restore_cleanup_requested(db_type: DatabaseType, request: &DatabaseExportRequest) -> bool {
+    db_type == DatabaseType::Postgres && request.include_structure && request.drop_table_if_exists
+}
+
+async fn export_postgres_schemas_sql_core(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
+    db_type: DatabaseType,
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
-    let schemas = postgres_export_schema_names(
-        crate::schema::list_schemas_core(state, &request.connection_id, &request.database).await?,
-    );
+    let all_schemas = request.schema.trim().is_empty();
+    let restore_cleanup = postgres_restore_cleanup_requested(db_type, request);
+    let collect_phases = db_type == DatabaseType::Postgres && (request.include_objects || restore_cleanup);
+    let schemas = if all_schemas {
+        postgres_export_schema_names(
+            crate::schema::list_schemas_core(state, &request.connection_id, &request.database).await?,
+        )
+    } else {
+        vec![request.schema.clone()]
+    };
     if schemas.is_empty() {
         return Err(format!("No exportable schemas found in database '{}'.", request.database));
     }
@@ -4011,6 +5551,7 @@ async fn export_postgres_all_schemas_sql_core(
         tempfile::tempdir().map_err(|error| format!("Failed to create temporary export directory: {error}"))?;
     let result = async {
         let mut schema_outputs = Vec::with_capacity(schemas.len());
+        let mut database_quote = None;
         let mut rows_exported = 0_u64;
         let mut error_count = 0_u64;
         let mut error_summary = None;
@@ -4041,7 +5582,20 @@ async fn export_postgres_all_schemas_sql_core(
                 on_progress(progress);
             };
 
-            Box::pin(export_database_sql_core_inner(state, &schema_request, child_progress)).await?;
+            let mut phases = if collect_phases {
+                Some(PostgresSchemaExportPhases::new(temp_dir.path(), schema_index)?)
+            } else {
+                None
+            };
+            Box::pin(export_database_sql_core_inner_with_phases(
+                state,
+                &schema_request,
+                child_progress,
+                phases.as_mut(),
+                true,
+                &mut database_quote,
+            ))
+            .await?;
             let terminal = terminal.lock().expect("export terminal mutex poisoned").clone();
             if terminal.as_ref().is_some_and(|progress| matches!(progress.status, ExportStatus::Cancelled)) {
                 return Err(EXPORT_CANCELLED_ERROR.to_string());
@@ -4059,31 +5613,190 @@ async fn export_postgres_all_schemas_sql_core(
                     });
                 }
             }
-            schema_outputs.push((schema_name.clone(), schema_request.file_path));
+            schema_outputs.push((schema_name.clone(), schema_request.file_path, phases));
         }
 
+        let view_records: Vec<_> = schema_outputs
+            .iter()
+            .filter_map(|(_, _, phases)| phases.as_ref())
+            .flat_map(|phases| phases.views.iter().map(move |view| (phases, view)))
+            .collect();
+        let view_relations: Vec<_> = view_records.iter().map(|(_, view)| view.relation.clone()).collect();
+        let table_structures: Vec<_> = schema_outputs
+            .iter()
+            .filter_map(|(_, _, phases)| phases.as_ref())
+            .flat_map(|phases| phases.table_structures.iter().cloned())
+            .collect();
+        let cleanup_sql = if restore_cleanup {
+            let tables: Vec<_> = table_structures.iter().map(PostgresExportRelation::qualified).collect();
+            let mut seeds = tables.clone();
+            seeds.extend(
+                view_records
+                    .iter()
+                    .filter(|(_, view)| matches!(view.kind, ObjectSourceKind::MaterializedView))
+                    .map(|(_, view)| view.relation.qualified()),
+            );
+            let dependents = if seeds.is_empty() || view_records.is_empty() {
+                HashSet::new()
+            } else {
+                await_export_operation(
+                    &request.export_id,
+                    Box::pin(list_postgres_export_dependent_views(state, request, &seeds)),
+                )
+                .await?
+            };
+            let views: Vec<_> = view_records
+                .iter()
+                .map(|(_, view)| {
+                    let materialized = matches!(view.kind, ObjectSourceKind::MaterializedView);
+                    let replace = materialized || dependents.contains(&view.relation);
+                    (view.relation.qualified(), materialized, replace)
+                })
+                .collect();
+            postgres_restore_cleanup_sql(&tables, &views)
+        } else {
+            None
+        };
+        // Even one view may read a table in a later schema. Data-only/omitted
+        // relations are absent from table_structures and cannot trigger reordering.
+        let dependencies = if !view_records.is_empty() && schemas.len() > 1 {
+            await_export_operation(
+                &request.export_id,
+                Box::pin(list_postgres_all_schema_view_dependencies(state, request, &schemas)),
+            )
+            .await
+        } else {
+            Ok(Vec::new())
+        };
+        let requires_global_phase = dependencies.as_ref().is_ok_and(|dependencies| {
+            postgres_export_requires_global_view_phase(&schemas, &view_relations, &table_structures, dependencies)
+        });
+        let view_order =
+            dependencies.and_then(|dependencies| sort_postgres_all_schema_views(&view_relations, &dependencies));
+        // Unknown/invalid metadata in lenient mode must not introduce a new
+        // reordering. Each schema's collected views already have the old local sort.
+        let use_global_phase = requires_global_phase && view_order.is_ok();
+        if is_export_cancelled_now(&request.export_id) {
+            return Err(EXPORT_CANCELLED_ERROR.to_string());
+        }
+        if let Err(error) = &view_order {
+            if error == EXPORT_CANCELLED_ERROR || request.fail_on_error {
+                return Err(error.clone());
+            }
+        }
         let mut file = create_database_export_writer(state, request).await?;
         let timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
         writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))
-            .map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
-        for schema_name in &schemas {
-            writeln!(file, "{}", postgres_create_schema_sql(schema_name))
+        if all_schemas {
+            writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))
                 .map_err(|e| format!("Failed to write file: {e}"))?;
+            for schema_name in &schemas {
+                writeln!(file, "{}", postgres_create_schema_sql(schema_name, &db_type, database_quote.as_deref()))
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
+            }
         }
         writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+        if let Some(sql) = cleanup_sql {
+            file.write_sql_unit(sql.as_bytes()).map_err(|e| format!("Failed to write PostgreSQL cleanup: {e}"))?;
+        }
 
-        for (schema_name, path) in schema_outputs {
-            writeln!(file, "-- Schema export: {schema_name}").map_err(|e| format!("Failed to write file: {e}"))?;
-            let mut source = std::io::BufReader::new(
-                std::fs::File::open(path).map_err(|e| format!("Failed to read temporary schema export: {e}"))?,
-            );
-            combine_schema_sql_export(&mut source, &mut file)
-                .map_err(|e| format!("Failed to combine schema export: {e}"))?;
-            writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+        let mut ordering_errors = LenientExportErrors::default();
+        let order = postgres_view_order_or_fallback(
+            view_order,
+            view_records.len(),
+            &mut file,
+            request.fail_on_error,
+            &mut ordering_errors,
+        )?;
+        error_count += ordering_errors.count as u64;
+        if let Some(message) = ordering_errors.first {
+            error_summary = Some(match error_summary.take() {
+                Some(existing) => format!("{existing}; {message}"),
+                None => message,
+            });
+        }
+        let mut output_phases = Vec::new();
+        for (schema_name, path, phases) in &schema_outputs {
+            output_phases.push(PostgresExportPhase::Schema(schema_name, path));
+            if !use_global_phase {
+                if let Some(phases) = phases {
+                    output_phases.extend(phases.views.iter().map(|view| PostgresExportPhase::View(phases, view)));
+                    output_phases.push(PostgresExportPhase::Tail(&phases.tail_path));
+                }
+            }
+        }
+        if use_global_phase {
+            output_phases.extend(order.iter().map(|index| {
+                let (phases, view) = view_records[*index];
+                PostgresExportPhase::View(phases, view)
+            }));
+            output_phases.extend(schema_outputs.iter().filter_map(|(_, _, phases)| {
+                phases.as_ref().map(|phases| PostgresExportPhase::Tail(phases.tail_path.as_path()))
+            }));
+        }
+        let mut view_position = 0;
+        for phase in output_phases {
+            if is_export_cancelled_now(&request.export_id) {
+                return Err(EXPORT_CANCELLED_ERROR.to_string());
+            }
+            match phase {
+                PostgresExportPhase::Schema(schema_name, path) => {
+                    writeln!(file, "-- Schema export: {schema_name}")
+                        .map_err(|e| format!("Failed to write file: {e}"))?;
+                    let mut source = std::io::BufReader::new(
+                        std::fs::File::open(path)
+                            .map_err(|e| format!("Failed to read temporary schema export: {e}"))?,
+                    );
+                    if collect_phases {
+                        copy_postgres_export_phase_with_parts(
+                            &mut source,
+                            &mut file,
+                            &request.export_id,
+                            DatabaseExportWriter::begin_named_sql_part,
+                        )?;
+                        file.begin_named_sql_part("postamble");
+                    } else {
+                        combine_schema_sql_export(&mut source, &mut file)
+                            .map_err(|e| format!("Failed to combine schema export: {e}"))?;
+                    }
+                    writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+                }
+                PostgresExportPhase::View(phases, view) => {
+                    let kind = if matches!(view.kind, ObjectSourceKind::MaterializedView) {
+                        "materialized view"
+                    } else {
+                        "view"
+                    };
+                    emit_database_export_running(
+                        &on_progress,
+                        &request.export_id,
+                        format!("{kind}: {}.{}", view.relation.schema, view.relation.name),
+                        view_position,
+                        view_records.len(),
+                        rows_exported,
+                        false,
+                    );
+                    let mut source = std::fs::File::open(&phases.view_path)
+                        .map_err(|e| format!("Failed to read view spool: {e}"))?;
+                    source
+                        .seek(std::io::SeekFrom::Start(view.offset))
+                        .map_err(|e| format!("Failed to seek view spool: {e}"))?;
+                    let mut source = std::io::BufReader::new(source.take(view.length));
+                    copy_postgres_export_phase(&mut source, &mut file, &request.export_id)?;
+                    view_position += 1;
+                }
+                PostgresExportPhase::Tail(path) => {
+                    let mut source = std::io::BufReader::new(
+                        std::fs::File::open(path).map_err(|e| format!("Failed to read export tail: {e}"))?,
+                    );
+                    copy_postgres_export_phase(&mut source, &mut file, &request.export_id)?;
+                }
+            }
+        }
+        if is_export_cancelled_now(&request.export_id) {
+            return Err(EXPORT_CANCELLED_ERROR.to_string());
         }
         file.finish(&export_source_file_name(&request.file_path))?;
         on_progress(ExportProgress {
@@ -4110,6 +5823,35 @@ async fn export_database_sql_core_inner(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
+) -> Result<(), String> {
+    let mut database_quote = None;
+    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None, false, &mut database_quote))
+        .await
+}
+
+async fn database_export_identifier_quote(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<Option<String>, String> {
+    // 金仓的兼容模式由实际导出连接决定，建连时驱动已缓存标识符引号
+    if *db_type == DatabaseType::Kingbase {
+        return Ok(match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
+            _ => None,
+        });
+    }
+    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
+}
+
+async fn export_database_sql_core_inner_with_phases(
+    state: &Arc<crate::connection::AppState>,
+    request: &DatabaseExportRequest,
+    on_progress: impl Fn(ExportProgress) + Sync,
+    mut phases: Option<&mut PostgresSchemaExportPhases>,
+    preserve_table_boundaries: bool,
+    database_quote: &mut Option<String>,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
         Some(crate::query::keep_manual_transaction_alive(state, snapshot_session_id).await?)
@@ -4138,6 +5880,12 @@ async fn export_database_sql_core_inner(
         Some(&client_session_id),
     ))
     .await?;
+
+    // All schemas in a dump use the compatibility mode of this database.
+    if database_quote.is_none() {
+        *database_quote = database_export_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
+    }
+    let identifier_quote = database_quote.as_deref();
 
     // 3. List tables
     let all_tables = Box::pin(crate::schema::list_tables_core(
@@ -4258,21 +6006,25 @@ async fn export_database_sql_core_inner(
         .into_iter()
         .filter(|table| !postgres_extension_members.relation_names.contains(&table.name))
         .collect::<Vec<_>>();
+    let selection = DatabaseExportSelection::from_request(request);
     let mut tables: Vec<_> = all_tables
         .iter()
         .filter(|t| !t.table_type.contains("VIEW"))
-        .filter(|t| request.selected_tables.is_empty() || request.selected_tables.contains(&t.name))
+        .filter(|t| selection.includes_relation(&t.name))
         .collect();
     let mut views: Vec<_> = all_tables
         .iter()
         .filter(|t| t.table_type.contains("VIEW"))
-        .filter(|t| {
-            if !request.include_objects {
-                return false;
-            }
-            request.selected_tables.is_empty() || request.selected_tables.contains(&t.name)
-        })
+        .filter(|t| request.include_objects && selection.includes_relation(&t.name))
         .collect();
+    if db_type == DatabaseType::Tdengine {
+        // TDengine child tables are declared with `USING <stable> TAGS (...)`, so the
+        // super table DDL has to be written before the DDL of its children.
+        let (stables, children): (Vec<_>, Vec<_>) = tables.into_iter().partition(|table| {
+            crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table.table_type.as_str()))
+        });
+        tables = stables.into_iter().chain(children).collect();
+    }
     if request.include_objects && db_type == DatabaseType::Mysql && views.len() > 1 {
         match list_mysql_export_view_dependencies(state, &request.connection_id, &request.database, &client_session_id)
             .await
@@ -4286,16 +6038,56 @@ async fn export_database_sql_core_inner(
             }
         }
     }
-    let postgres_sequences = if request.include_structure && matches!(db_type, DatabaseType::Postgres) {
+    if request.include_objects && db_type == DatabaseType::Postgres && views.len() > 1 {
+        match await_export_operation(
+            &request.export_id,
+            Box::pin(list_postgres_export_view_dependencies(state, &pool_key, &request.schema)),
+        )
+        .await
+        {
+            Ok(dependencies) => views = sort_export_views_by_dependencies(&views, &dependencies),
+            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+            Err(e) => {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("resolving view dependency order: {e}"),
+                    &mut lenient_errors,
+                )?;
+            }
+        }
+    }
+    // Table data also needs the positions of its owned sequences, but only
+    // structure exports should create or alter the sequences themselves.
+    let restores_data_only_sequences = request.include_data && !request.include_structure;
+    let selected_sequence_names = selection.sequence_names();
+    let sequence_owner_tables = if restores_data_only_sequences {
+        tables.iter().map(|table| table.name.clone()).collect()
+    } else if request.include_structure {
+        selection.relation_names()
+    } else {
+        Vec::new()
+    };
+    let lists_table_sequences =
+        (request.include_structure && exports_whole_schema(request)) || !sequence_owner_tables.is_empty();
+    let lists_standalone_sequences = request.include_objects && exports_whole_schema(request);
+    let lists_picked_sequences =
+        request.include_objects && selected_sequence_names.as_ref().is_some_and(|names| !names.is_empty());
+    let postgres_sequences = if matches!(db_type, DatabaseType::Postgres)
+        && (lists_table_sequences || lists_standalone_sequences || lists_picked_sequences)
+    {
         match await_export_operation(
             &request.export_id,
             Box::pin(list_postgres_export_sequences(
                 state,
                 &pool_key,
                 &request.schema,
-                &request.selected_tables,
+                &sequence_owner_tables,
+                selected_sequence_names.as_ref(),
                 &request.excluded_tables,
+                lists_table_sequences,
                 request.include_objects,
+                lists_standalone_sequences,
                 request.fail_on_error,
             )),
         )
@@ -4317,12 +6109,8 @@ async fn export_database_sql_core_inner(
         Vec::new()
     };
 
-    // Sort tables by foreign key dependency so referenced (parent) tables are
-    // exported before referencing (child) tables. MySQL exports always emit
-    // `SET FOREIGN_KEY_CHECKS = 0`, so both the generated DDL and any INSERTs
-    // already tolerate child-before-parent ordering; reordering away from the
-    // alphabetical listing there only makes the output look shuffled to users
-    // without providing any correctness benefit.
+    // Keep parent tables first for engines that restore inline foreign keys.
+    // PostgreSQL cleanup is grouped separately and its foreign keys are deferred.
     if tables.len() > 1 && db_type != DatabaseType::Mysql {
         let table_names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
         match crate::transfer::sort_tables_by_fk_dependency(
@@ -4351,10 +6139,16 @@ async fn export_database_sql_core_inner(
     let mut triggers: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut events: Vec<crate::types::ObjectInfo> = Vec::new();
     let mut standalone_sequences: Vec<crate::types::ObjectInfo> = Vec::new();
+    let mut packages: Vec<crate::types::ObjectInfo> = Vec::new();
+    let mut package_bodies: Vec<crate::types::ObjectInfo> = Vec::new();
+    let collects_routines = exports_database_routines(request);
     let collects_schema_wide_objects = exports_schema_wide_objects(request);
     let collects_standalone_sequences = exports_standalone_sequence_objects(request, db_type);
+    let collects_packages = exports_package_objects(request, db_type);
 
-    if collects_schema_wide_objects || collects_standalone_sequences {
+    let collects_sundb_sequences = collects_standalone_sequences && db_type == DatabaseType::Sundb;
+    if collects_sundb_sequences {
+        let kinds = ["SEQUENCE".to_string()];
         match crate::schema::list_objects_core(
             state,
             &request.connection_id,
@@ -4363,7 +6157,43 @@ async fn export_database_sql_core_inner(
             None,
             None,
             None,
+            Some(&kinds),
             None,
+        )
+        .await
+        {
+            Ok(objects) => standalone_sequences = objects,
+            Err(error) => record_export_error(
+                &mut file,
+                request.fail_on_error,
+                format!("listing SUNDB sequences: {error}"),
+                &mut lenient_errors,
+            )?,
+        }
+    }
+
+    let collects_mysql_schema_objects = collects_schema_wide_objects && exports_mysql_trigger_objects(db_type);
+    if collects_routines
+        || collects_mysql_schema_objects
+        || (collects_standalone_sequences && !collects_sundb_sequences)
+        || collects_packages
+    {
+        let object_types = database_export_list_object_types(
+            db_type,
+            collects_routines,
+            collects_schema_wide_objects,
+            collects_standalone_sequences && !collects_sundb_sequences,
+            collects_packages,
+        );
+        match crate::schema::list_objects_core(
+            state,
+            &request.connection_id,
+            &request.database,
+            &request.schema,
+            None,
+            None,
+            None,
+            object_types.as_deref(),
             None,
         )
         .await
@@ -4375,34 +6205,54 @@ async fn export_database_sql_core_inner(
                         continue;
                     }
                     if ot == "SEQUENCE" {
-                        if collects_standalone_sequences && !is_oracle_identity_sequence(&obj.name) {
+                        if collects_standalone_sequences
+                            && !collects_sundb_sequences
+                            && !is_oracle_identity_sequence(&obj.name)
+                        {
                             standalone_sequences.push(obj.clone());
                         }
                         continue;
                     }
-                    if !collects_schema_wide_objects {
+                    if ot == "PACKAGE" || ot == "PACKAGE_BODY" || ot == "PACKAGE BODY" {
+                        if collects_packages {
+                            if ot == "PACKAGE" {
+                                packages.push(obj.clone())
+                            } else {
+                                package_bodies.push(obj.clone())
+                            }
+                        }
                         continue;
                     }
-                    if ot.contains("PROCEDURE") {
+                    if collects_routines && ot.contains("PROCEDURE") {
                         procedures.push(obj.clone());
-                    } else if ot.contains("FUNCTION") {
+                    } else if collects_routines && ot.contains("FUNCTION") {
                         functions.push(obj.clone());
-                    } else if exports_mysql_trigger_objects(db_type) && ot.contains("TRIGGER") {
+                    } else if collects_mysql_schema_objects && ot.contains("TRIGGER") {
                         triggers.push(obj.clone());
-                    } else if exports_mysql_trigger_objects(db_type) && ot.contains("EVENT") {
+                    } else if collects_mysql_schema_objects && ot.contains("EVENT") {
                         events.push(obj.clone());
                     }
                 }
             }
-            Err(error) if request.fail_on_error => return Err(format!("Failed to list database objects: {error}")),
-            Err(_) => {}
+            Err(error) => {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("listing database objects: {error}"),
+                    &mut lenient_errors,
+                )?;
+            }
         }
     }
 
-    if !request.selected_tables.is_empty() {
-        standalone_sequences.retain(|s| request.selected_tables.contains(&s.name));
-        procedures.retain(|p| request.selected_tables.contains(&p.name));
-        functions.retain(|f| request.selected_tables.contains(&f.name));
+    for (kind, objects) in [
+        (DatabaseExportObjectKind::Sequence, &mut standalone_sequences),
+        (DatabaseExportObjectKind::Procedure, &mut procedures),
+        (DatabaseExportObjectKind::Function, &mut functions),
+        (DatabaseExportObjectKind::Package, &mut packages),
+        (DatabaseExportObjectKind::PackageBody, &mut package_bodies),
+    ] {
+        objects.retain(|object| selection.includes_object(kind, object));
     }
 
     // A determinate total must describe the same object categories guarded by
@@ -4412,12 +6262,18 @@ async fn export_database_sql_core_inner(
         &DatabaseExportObjectCounts {
             tables: tables.len(),
             views: views.len(),
-            sequences: postgres_sequences.iter().filter(|sequence| !sequence.created_by_table).count()
-                + standalone_sequences.len(),
+            sequences: postgres_sequences
+                .iter()
+                .filter(|sequence| {
+                    !sequence.created_by_table && (request.include_structure || sequence.owner_table.is_none())
+                })
+                .count(),
+            standalone_sequences: standalone_sequences.len(),
             extensions: postgres_extensions.len(),
             enums: postgres_enums.len(),
             procedures: procedures.len(),
             functions: functions.len(),
+            packages: packages.len() + package_bodies.len(),
             triggers: triggers.len(),
             events: events.len(),
         },
@@ -4427,9 +6283,9 @@ async fn export_database_sql_core_inner(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
-    // PostgreSQL foreign keys collected from table DDL while writing structure,
-    // emitted at the end of the file (see `extract_postgres_deferred_foreign_keys`).
-    let mut deferred_postgres_foreign_keys: Vec<String> = Vec::new();
+    // Inline foreign keys collected from table DDL while writing structure,
+    // emitted at the end of the file (see `extract_deferred_foreign_keys`).
+    let mut deferred_foreign_keys: Vec<String> = Vec::new();
     // total_objects is known later for the write phase; preparing updates stay
     // presence-only so the UI does not show a counter that later resets.
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
@@ -4471,6 +6327,10 @@ async fn export_database_sql_core_inner(
         Err(_) => None,
     };
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
+    let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
+        && request.include_structure
+        && !exports_whole_schema(request))
+    .then(|| tables.iter().map(|table| table.name.clone()).chain(request.excluded_tables.iter().cloned()).collect());
     let concurrent_prefetch_is_safe =
         metadata_prefetch_capacity > 1 && concurrent_metadata_prefetch_allowed(metadata_prefetch_pool.as_ref());
     if concurrent_prefetch_is_safe
@@ -4483,6 +6343,7 @@ async fn export_database_sql_core_inner(
             tables.iter().enumerate().map(|(index, table_info)| (index, table_info.name.clone())).collect();
         let mut prefetch_stream = futures::stream::iter(prefetch_targets.into_iter().map(|(index, table_name)| {
             let client_session_id = client_session_id.clone();
+            let separately_exported_or_excluded_tables = separately_exported_or_excluded_tables.clone();
             Box::pin(async move {
                 if is_export_cancelled_now(&request.export_id) {
                     return (index, PrefetchedTableMetadata { ddl: None, columns: None });
@@ -4498,6 +6359,7 @@ async fn export_database_sql_core_inner(
                                 request.schema.clone(),
                                 table_name.clone(),
                                 client_session_id.clone(),
+                                separately_exported_or_excluded_tables,
                             )),
                         )
                         .await,
@@ -4594,7 +6456,8 @@ async fn export_database_sql_core_inner(
             total_rows_exported,
             false,
         );
-        writeln!(file, "{}\n", generate_postgres_enum_ddl(enum_type))
+        let enum_ddl = generate_postgres_enum_ddl(enum_type);
+        writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&enum_ddl, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
@@ -4614,7 +6477,8 @@ async fn export_database_sql_core_inner(
             false,
         );
 
-        writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, &request.schema))
+        let seq_ddl = generate_postgres_sequence_create_ddl(sequence, &request.schema);
+        writeln!(file, "{};\n", crate::transfer::opengauss::quote_postgres_ddl(&seq_ddl, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
         object_index += 1;
     }
@@ -4647,13 +6511,14 @@ async fn export_database_sql_core_inner(
         .await
         {
             Ok(obj_source) => {
-                let source = build_database_export_object_source_sql(
+                let source = build_database_export_object_source_sql_with_quote(
                     db_type,
                     &ObjectSourceKind::Sequence,
                     &sequence.name,
                     &obj_source.source,
                     &request.schema,
                     request.drop_table_if_exists,
+                    identifier_quote,
                 );
                 if !source.is_empty() {
                     writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
@@ -4672,6 +6537,14 @@ async fn export_database_sql_core_inner(
     }
 
     for (table_index, table_info) in tables.iter().enumerate().filter(|_| exports_database_tables(request)) {
+        if table_index > 0 {
+            if preserve_table_boundaries && phases.is_none() {
+                writeln!(file, "{DATABASE_EXPORT_TABLE_BOUNDARY_MARKER}")
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
+            }
+            writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+        }
+
         // Check cancellation
         if is_export_cancelled(&request.export_id).await {
             emit_database_export_cancelled(
@@ -4686,6 +6559,12 @@ async fn export_database_sql_core_inner(
         }
 
         let table_name = &table_info.name;
+        if preserve_table_boundaries && phases.is_some() {
+            let encoded_name = serde_json::to_string(table_name).map_err(|error| error.to_string())?;
+            writeln!(file, "{POSTGRES_EXPORT_NAMED_TABLE_MARKER}{encoded_name}")
+                .map_err(|error| format!("Failed to write table boundary: {error}"))?;
+        }
+        file.begin_named_sql_part(table_name);
 
         // Emit Running progress
         on_progress(ExportProgress {
@@ -4706,8 +6585,8 @@ async fn export_database_sql_core_inner(
 
         // Export structure
         if request.include_structure {
-            if request.drop_table_if_exists {
-                writeln!(file, "{}\n", drop_table_if_exists_sql(table_name, &request.schema, &db_type))
+            if request.drop_table_if_exists && db_type != DatabaseType::Postgres {
+                writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
             for sequence in postgres_sequences.iter().filter(|sequence| {
@@ -4727,7 +6606,8 @@ async fn export_database_sql_core_inner(
                     error_summary: None,
                 });
 
-                writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, &request.schema))
+                let seq_ddl = generate_postgres_sequence_create_ddl(sequence, &request.schema);
+                writeln!(file, "{};", crate::transfer::opengauss::quote_postgres_ddl(&seq_ddl, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
                 object_index += 1;
             }
@@ -4747,6 +6627,7 @@ async fn export_database_sql_core_inner(
                             request.schema.clone(),
                             table_name.clone(),
                             client_session_id.clone(),
+                            separately_exported_or_excluded_tables.clone(),
                         )),
                     )
                     .await
@@ -4762,11 +6643,11 @@ async fn export_database_sql_core_inner(
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy
-                    // the dependency graph's order (cycles included).
-                    let ddl = if db_type == DatabaseType::Postgres {
+                    // the dependency graph's order (cycles and self-FK data included).
+                    let ddl = if defers_export_inline_foreign_keys(db_type) {
                         let (stripped, deferred) =
-                            extract_postgres_deferred_foreign_keys(&ddl, &request.schema, table_name);
-                        deferred_postgres_foreign_keys.extend(deferred);
+                            extract_deferred_foreign_keys(&ddl, &request.schema, table_name, db_type);
+                        deferred_foreign_keys.extend(deferred);
                         stripped
                     } else {
                         ddl
@@ -4776,7 +6657,20 @@ async fn export_database_sql_core_inner(
                         Some(db_type),
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
-                    writeln!(file, "{ddl}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                    // pg_get_tabledef can be supplemented with PG-style COMMENT statements.
+                    // 金仓驱动已按兼容模式生成 DDL，不能将双引号字符串当作 PG 标识符改写
+                    let pg_quote = identifier_quote
+                        .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
+                    let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
+                    writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
+                    if let Some(phases) = phases.as_deref_mut() {
+                        if !ddl.trim().is_empty() {
+                            phases.table_structures.push(PostgresExportRelation {
+                                schema: request.schema.clone(),
+                                name: table_name.clone(),
+                            });
+                        }
+                    }
                 }
                 Err(e) => {
                     record_export_error(
@@ -4790,7 +6684,12 @@ async fn export_database_sql_core_inner(
         }
 
         // Export data
-        if request.include_data {
+        // A TDengine super table only carries the shared schema and tags; its rows
+        // belong to the child tables, which are exported individually.
+        if request.include_data
+            && !(db_type == DatabaseType::Tdengine
+                && crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table_info.table_type.as_str())))
+        {
             // Get columns
             let columns_result = match prefetched_table_metadata
                 .get_mut(table_index)
@@ -4829,9 +6728,30 @@ async fn export_database_sql_core_inner(
                     continue;
                 }
             };
-            let col_names = columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
-            let col_types = columns.iter().map(|c| Some(c.data_type.clone())).collect::<Vec<_>>();
-            let col_extras = columns.iter().map(|c| c.extra.clone()).collect::<Vec<_>>();
+            // TDengine keeps tags on the child table and restores them from the
+            // `CREATE TABLE ... USING ... TAGS` DDL, so a tag column must not be part
+            // of the INSERT column list (#14976).
+            let export_columns: Vec<_> = columns
+                .iter()
+                .filter(|column| {
+                    !(db_type == DatabaseType::Tdengine
+                        && crate::tdengine_export_sql::is_tdengine_tag_column(
+                            column.comment.as_deref(),
+                            column.extra.as_deref(),
+                        ))
+                })
+                .collect();
+            let col_names = export_columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+            let col_types = export_columns.iter().map(|c| Some(c.data_type.clone())).collect::<Vec<_>>();
+            let col_extras = export_columns.iter().map(|c| c.extra.clone()).collect::<Vec<_>>();
+            // Primary-key columns that actually appear in the SELECT list: the
+            // sorted capped read (#14799 review) ties its ORDER BY off with them.
+            // Keyset pagination validates its own cursor columns separately below.
+            let primary_keys_in_select = columns
+                .iter()
+                .filter(|column| column.is_primary_key && col_names.iter().any(|name| name == &column.name))
+                .map(|column| column.name.clone())
+                .collect::<Vec<_>>();
 
             if table_ddl_text.is_none()
                 && db_type == DatabaseType::Dameng
@@ -4848,6 +6768,7 @@ async fn export_database_sql_core_inner(
                         request.schema.clone(),
                         table_name.clone(),
                         client_session_id.clone(),
+                        None,
                     )),
                 )
                 .await
@@ -4857,8 +6778,57 @@ async fn export_database_sql_core_inner(
             }
 
             if !col_names.is_empty() {
+                let primary_keys = columns
+                    .iter()
+                    .filter(|column| column.is_primary_key)
+                    .map(|column| column.name.clone())
+                    .collect::<Vec<_>>();
+                let primary_key_indices = primary_keys
+                    .iter()
+                    .filter_map(|primary_key| col_names.iter().position(|column| column == primary_key))
+                    .collect::<Vec<_>>();
+                let has_complete_primary_key =
+                    !primary_keys.is_empty() && primary_key_indices.len() == primary_keys.len();
+
                 if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
-                    let sql = database_export_select_sql(&col_names, &col_types, table_name, &request.schema, &db_type);
+                    // #14750: cap the self-generated snapshot SELECT so the engine stops
+                    // sending rows at the limit instead of streaming the whole table to
+                    // satisfy connection reuse. The batch guard below is the correctness
+                    // backstop; this clause keeps the server-side work bounded too.
+                    let mut table_exported_rows = 0_u64;
+                    // Review on #14799: a sort column orders the capped snapshot read
+                    // the same way the paged path does (latest N rows by `updated_at`,
+                    // ...). MySQL and PostgreSQL manual transactions both take a
+                    // trailing `ORDER BY ... LIMIT n` on this self-generated SELECT.
+                    let snapshot_sort_column = matched_row_limit_sort_column(request, &col_names);
+                    let mut sql = database_export_select_sql(
+                        &col_names,
+                        &col_types,
+                        table_name,
+                        &request.schema,
+                        &db_type,
+                        identifier_quote,
+                    );
+                    if let Some(remaining) =
+                        remaining_rows_under_limit(request.row_limit_per_table, table_exported_rows)
+                    {
+                        write_row_limit_sort_fallback_comment(
+                            &mut file,
+                            request,
+                            table_name,
+                            snapshot_sort_column.as_deref(),
+                        )?;
+                        sql = snapshot_capped_select_sql(
+                            &sql,
+                            snapshot_sort_column.as_deref(),
+                            request.row_limit_sort_descending,
+                            &primary_keys_in_select,
+                            has_complete_primary_key,
+                            &db_type,
+                            identifier_quote,
+                            remaining,
+                        );
+                    }
                     let cancel_token = CancellationToken::new();
                     await_export_stream_operation(
                         &request.export_id,
@@ -4875,22 +6845,34 @@ async fn export_database_sql_core_inner(
                                 if snapshot_batch_cancelled(&db_type, &request.export_id) {
                                     return Err(EXPORT_CANCELLED_ERROR.to_string());
                                 }
+                                // #14750: the per-table cap is a normal completion, not an error or a
+                                // cancellation — write only the rows still owed and let the stream end
+                                // naturally, so the snapshot session keeps its transaction/cleanup
+                                // semantics instead of rolling back.
+                                let writable =
+                                    remaining_rows_under_limit(request.row_limit_per_table, table_exported_rows)
+                                        .map_or(rows.len(), |remaining| remaining.min(rows.len()));
+                                if writable == 0 {
+                                    return Ok(());
+                                }
                                 write_database_export_rows_with_mode(
                                     &mut file,
-                                    &rows,
+                                    &rows[..writable],
                                     &col_names,
                                     &col_types,
                                     &col_extras,
                                     table_name,
                                     &request.schema,
                                     &db_type,
+                                    identifier_quote,
                                     request.insert_dialect,
                                     request.insert_mode,
                                     request.preserve_original_language,
                                     table_ddl_text.as_deref(),
                                     request.omit_database_qualifier,
                                 )?;
-                                total_rows_exported += rows.len() as u64;
+                                total_rows_exported += writable as u64;
+                                table_exported_rows += writable as u64;
                                 on_progress(ExportProgress {
                                     export_id: request.export_id.clone(),
                                     current_object: table_name.clone(),
@@ -4914,74 +6896,165 @@ async fn export_database_sql_core_inner(
                     // table scan before the real read and does not improve correctness. Progress reports
                     // exported rows while total_rows remains indeterminate.
                     let total_rows = None;
-                    let primary_keys = columns
-                        .iter()
-                        .filter(|column| column.is_primary_key)
-                        .map(|column| column.name.clone())
-                        .collect::<Vec<_>>();
-                    let primary_key_indices = primary_keys
-                        .iter()
-                        .filter_map(|primary_key| col_names.iter().position(|column| column == primary_key))
-                        .collect::<Vec<_>>();
-                    let use_keyset = !primary_keys.is_empty() && primary_key_indices.len() == primary_keys.len();
+                    // Review on #14799: an optional sort column orders the capped read,
+                    // so the cap keeps the first/last N rows by that column (e.g.
+                    // `updated_at` descending = the latest N rows). Keyset pagination
+                    // walks the primary-key cursor, so a sorted read switches to the
+                    // OFFSET paging path with the sorted order expression.
+                    let sort_column = matched_row_limit_sort_column(request, &col_names);
+                    let use_keyset = sort_column.is_none() && has_complete_primary_key;
                     let mut last_primary_key_values = Vec::new();
                     let mut offset = 0_u64;
+                    // #14750: per-table read/write budget under the request's row cap.
+                    // `None` (no limit) keeps the loop byte-identical to before.
+                    let mut table_exported_rows = 0_u64;
+                    // A requested sort column that this table does not have cannot order
+                    // the read; fall back to the default read order and say so in the
+                    // dump instead of silently returning different rows each run.
+                    if table_exported_rows == 0 && remaining_rows_under_limit(request.row_limit_per_table, 0).is_some()
+                    {
+                        write_row_limit_sort_fallback_comment(&mut file, request, table_name, sort_column.as_deref())?;
+                    }
 
-                    loop {
-                        if is_export_cancelled(&request.export_id).await {
-                            emit_database_export_cancelled(
-                                &on_progress,
-                                &request.export_id,
-                                table_name.clone(),
-                                object_index,
-                                total_objects,
-                                total_rows_exported,
-                            );
-                            return Ok(());
+                    // Native drivers can keep one ordered result stream open. This avoids
+                    // re-running an OFFSET query for every batch, which is unstable for
+                    // tied sort values and can duplicate or skip rows. Resolve the pool
+                    // handle once so a concurrent pool removal cannot turn into a silent
+                    // `Ok(false)` empty export.
+                    let native_pool = match state.pool_handle(&pool_key).await {
+                        Some(pool @ (PoolKind::Mysql(..) | PoolKind::Postgres(_) | PoolKind::SqlServer(_))) => {
+                            Some(pool)
                         }
-
-                        let sql = if use_keyset {
-                            let sql = keyset_pagination_sql_with_identifier_quote(
-                                &col_names,
-                                table_name,
-                                &request.schema,
-                                &db_type,
-                                &primary_keys,
-                                &last_primary_key_values,
-                                batch_size,
-                                None,
-                            );
-                            replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
-                        } else {
-                            let sql = crate::transfer::pagination_sql(
-                                &col_names,
-                                table_name,
-                                &request.schema,
-                                &db_type,
-                                offset,
-                                batch_size,
-                            );
-                            replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
-                        };
-                        let options = database_export_query_options(
-                            state,
-                            &request.connection_id,
-                            &client_session_id,
-                            Some(batch_size),
-                        )
-                        .await;
-                        let result = match crate::query::execute_sql_statement_with_options(
-                            state,
-                            &request.connection_id,
-                            &request.database,
-                            &sql,
-                            Some(&request.schema),
-                            None,
-                            options,
-                        )
-                        .await
-                        {
-                            Ok(result) => result,
+                        _ => None,
+                    };
+                    if let Some(native_pool) = native_pool {
+                        let mut sql = database_export_select_sql(
+                            &col_names,
+                            &col_types,
+                            table_name,
+                            &request.schema,
+                            &db_type,
+                            identifier_quote,
+                        );
+                        if let Some(order) = native_stream_order_expression(
+                            sort_column.as_deref(),
+                            request.row_limit_sort_descending,
+                            &primary_keys_in_select,
+                            has_complete_primary_key,
+                            &db_type,
+                            identifier_quote,
+                        ) {
+                            sql.push_str(&format!(" ORDER BY {order}"));
+                        }
+                        let cancel_token = CancellationToken::new();
+                        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                        let cancel_watcher = tokio::spawn(crate::data::table_export::start_export_cancel_watcher(
+                            request.export_id.clone(),
+                            cancelled.clone(),
+                            cancel_token.clone(),
+                        ));
+                        let mut batch = Vec::with_capacity(batch_size);
+                        let stream_limit =
+                            request.row_limit_per_table.map(|limit| limit.min(usize::MAX as u64) as usize);
+                        let (stream_sql, server_bounded) = database_export_stream_sql(&sql, &db_type, stream_limit);
+                        let driver_row_limit = database_export_driver_row_limit(stream_limit, server_bounded);
+                        let stream_result = crate::data::table_export::stream_native_table_rows_on_pool(
+                            &native_pool,
+                            &db_type,
+                            &stream_sql,
+                            driver_row_limit,
+                            &cancelled,
+                            cancel_token.clone(),
+                            |row| {
+                                if is_export_cancelled_now(&request.export_id) {
+                                    cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    cancel_token.cancel();
+                                    return Err(EXPORT_CANCELLED_ERROR.to_string());
+                                }
+                                if remaining_rows_under_limit(
+                                    request.row_limit_per_table,
+                                    table_exported_rows + batch.len() as u64,
+                                ) == Some(0)
+                                {
+                                    return Ok(());
+                                }
+                                batch.push(row.to_vec());
+                                if batch.len() >= batch_size {
+                                    write_database_export_rows_with_mode(
+                                        &mut file,
+                                        &batch,
+                                        &col_names,
+                                        &col_types,
+                                        &col_extras,
+                                        table_name,
+                                        &request.schema,
+                                        &db_type,
+                                        identifier_quote,
+                                        request.insert_dialect,
+                                        request.insert_mode,
+                                        request.preserve_original_language,
+                                        table_ddl_text.as_deref(),
+                                        request.omit_database_qualifier,
+                                    )?;
+                                    total_rows_exported += batch.len() as u64;
+                                    table_exported_rows += batch.len() as u64;
+                                    on_progress(ExportProgress {
+                                        export_id: request.export_id.clone(),
+                                        current_object: table_name.clone(),
+                                        object_index,
+                                        total_objects,
+                                        rows_exported: total_rows_exported,
+                                        total_rows: None,
+                                        status: ExportStatus::Running,
+                                        error: None,
+                                        preparing: false,
+                                        error_count: 0,
+                                        error_summary: None,
+                                    });
+                                    batch.clear();
+                                }
+                                Ok(())
+                            },
+                        );
+                        let stream_result =
+                            await_export_stream_operation(&request.export_id, &cancel_token, stream_result).await;
+                        cancel_watcher.abort();
+                        match normalize_native_stream_result(stream_result, table_name) {
+                            Ok(()) => {
+                                if !batch.is_empty() {
+                                    write_database_export_rows_with_mode(
+                                        &mut file,
+                                        &batch,
+                                        &col_names,
+                                        &col_types,
+                                        &col_extras,
+                                        table_name,
+                                        &request.schema,
+                                        &db_type,
+                                        identifier_quote,
+                                        request.insert_dialect,
+                                        request.insert_mode,
+                                        request.preserve_original_language,
+                                        table_ddl_text.as_deref(),
+                                        request.omit_database_qualifier,
+                                    )?;
+                                    total_rows_exported += batch.len() as u64;
+                                }
+                                on_progress(ExportProgress {
+                                    export_id: request.export_id.clone(),
+                                    current_object: table_name.clone(),
+                                    object_index,
+                                    total_objects,
+                                    rows_exported: total_rows_exported,
+                                    total_rows: None,
+                                    status: ExportStatus::Running,
+                                    error: None,
+                                    preparing: false,
+                                    error_count: 0,
+                                    error_summary: None,
+                                });
+                            }
+                            Err(error) if error == EXPORT_CANCELLED_ERROR => return Err(error),
                             Err(error) => {
                                 record_export_error(
                                     &mut file,
@@ -4989,52 +7062,177 @@ async fn export_database_sql_core_inner(
                                     format!("exporting data for table {table_name}: {error}"),
                                     &mut lenient_errors,
                                 )?;
+                            }
+                        }
+                    } else {
+                        loop {
+                            if is_export_cancelled(&request.export_id).await {
+                                emit_database_export_cancelled(
+                                    &on_progress,
+                                    &request.export_id,
+                                    table_name.clone(),
+                                    object_index,
+                                    total_objects,
+                                    total_rows_exported,
+                                );
+                                return Ok(());
+                            }
+                            // #14750: `None` means no cap — every page keeps the full
+                            // batch size exactly as before. `Some(0)` means the cap is
+                            // already satisfied, which is a normal completion for this
+                            // table (not an error or a cancellation).
+                            let remaining =
+                                remaining_rows_under_limit(request.row_limit_per_table, table_exported_rows);
+                            if remaining == Some(0) {
                                 break;
                             }
-                        };
-                        let row_count = result.rows.len();
-                        if row_count == 0 {
-                            break;
-                        }
-                        write_database_export_rows_with_mode(
-                            &mut file,
-                            &result.rows,
-                            &col_names,
-                            &col_types,
-                            &col_extras,
-                            table_name,
-                            &request.schema,
-                            &db_type,
-                            request.insert_dialect,
-                            request.insert_mode,
-                            request.preserve_original_language,
-                            table_ddl_text.as_deref(),
-                            request.omit_database_qualifier,
-                        )?;
-                        total_rows_exported += row_count as u64;
-                        if use_keyset {
-                            if let Some(last_row) = result.rows.last() {
-                                last_primary_key_values =
-                                    primary_key_indices.iter().map(|&index| last_row[index].clone()).collect();
+                            // Never ask the engine for more rows than the cap still owes.
+                            let page_size = remaining.map_or(batch_size, |remaining| remaining.min(batch_size));
+
+                            let sql = if use_keyset {
+                                let sql = keyset_pagination_sql_with_identifier_quote(
+                                    &col_names,
+                                    table_name,
+                                    &request.schema,
+                                    &db_type,
+                                    &primary_keys,
+                                    &last_primary_key_values,
+                                    page_size,
+                                    identifier_quote,
+                                );
+                                replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
+                            } else if sort_column.is_some() || identifier_quote.is_some() {
+                                // Sorted read (#14799 review): every dialect gets a real
+                                // ORDER BY through the shared filter/order pagination
+                                // builder (Oracle rownum wrap, SQL Server ROW_NUMBER,
+                                // Dameng OFFSET/FETCH, generic LIMIT/OFFSET ...). The
+                                // primary key ties the order off so page boundaries and
+                                // the cap stay deterministic.
+                                let order = sort_column.as_deref().map(|column| {
+                                    sorted_cap_order_expression(
+                                        column,
+                                        request.row_limit_sort_descending,
+                                        &primary_keys_in_select,
+                                        &db_type,
+                                        identifier_quote,
+                                    )
+                                });
+                                let sql = crate::transfer::pagination_sql_with_filter_order_and_identifier_quote(
+                                    &col_names,
+                                    table_name,
+                                    &request.schema,
+                                    &db_type,
+                                    offset,
+                                    page_size,
+                                    None,
+                                    order.as_deref(),
+                                    &[],
+                                    identifier_quote,
+                                );
+                                replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
+                            } else {
+                                let sql = crate::transfer::pagination_sql(
+                                    &col_names,
+                                    table_name,
+                                    &request.schema,
+                                    &db_type,
+                                    offset,
+                                    page_size,
+                                );
+                                replace_database_export_select_list(sql, &col_names, &col_types, &db_type)
+                            };
+                            let options = database_export_query_options(
+                                state,
+                                &request.connection_id,
+                                &client_session_id,
+                                Some(page_size),
+                            )
+                            .await;
+                            let result = match crate::query::execute_sql_statement_with_options(
+                                state,
+                                &request.connection_id,
+                                &request.database,
+                                &sql,
+                                Some(&request.schema),
+                                None,
+                                options,
+                            )
+                            .await
+                            {
+                                Ok(result) => result,
+                                Err(error) => {
+                                    record_export_error(
+                                        &mut file,
+                                        request.fail_on_error,
+                                        format!("exporting data for table {table_name}: {error}"),
+                                        &mut lenient_errors,
+                                    )?;
+                                    break;
+                                }
+                            };
+                            let row_count = result.rows.len();
+                            if row_count == 0 {
+                                break;
                             }
-                        } else {
-                            offset += row_count as u64;
-                        }
-                        on_progress(ExportProgress {
-                            export_id: request.export_id.clone(),
-                            current_object: table_name.clone(),
-                            object_index,
-                            total_objects,
-                            rows_exported: total_rows_exported,
-                            total_rows,
-                            status: ExportStatus::Running,
-                            error: None,
-                            preparing: false,
-                            error_count: 0,
-                            error_summary: None,
-                        });
-                        if row_count < batch_size {
-                            break;
+                            // Defensive backstop: the query already asked for `page_size` rows,
+                            // but a driver that ignores the row cap must not push the file past it.
+                            let writable = remaining.map_or(row_count, |remaining| remaining.min(row_count));
+                            write_database_export_rows_with_mode(
+                                &mut file,
+                                &result.rows[..writable],
+                                &col_names,
+                                &col_types,
+                                &col_extras,
+                                table_name,
+                                &request.schema,
+                                &db_type,
+                                identifier_quote,
+                                request.insert_dialect,
+                                request.insert_mode,
+                                request.preserve_original_language,
+                                table_ddl_text.as_deref(),
+                                request.omit_database_qualifier,
+                            )?;
+                            total_rows_exported += writable as u64;
+                            table_exported_rows += writable as u64;
+                            // Stop paging once the page was short or the cap is now
+                            // satisfied; the cursor update below only matters for a
+                            // page that will actually be followed by another read.
+                            let page_is_full = row_count == page_size;
+                            let cap_reached = remaining.is_some_and(|remaining| writable >= remaining);
+                            if page_is_full && !cap_reached && use_keyset {
+                                if let Some(last_row) = result.rows.last() {
+                                    last_primary_key_values = primary_key_indices
+                                        .iter()
+                                        .map(|&index| {
+                                            let value = &last_row[index];
+                                            let column_type = col_types.get(index).and_then(|value| value.as_deref());
+                                            // Keep the internal marker out of the next WHERE boundary.
+                                            // A spatial key compares using the original canonical value.
+                                            Ok(postgres_spatial_export_hex(value, Some(db_type), column_type)?
+                                                .map_or_else(|| value.clone(), |hex| Value::String(hex.to_string())))
+                                        })
+                                        .collect::<Result<Vec<_>, String>>()?;
+                                }
+                            } else if page_is_full && !cap_reached {
+                                offset += row_count as u64;
+                            }
+                            on_progress(ExportProgress {
+                                export_id: request.export_id.clone(),
+                                current_object: table_name.clone(),
+                                object_index,
+                                total_objects,
+                                rows_exported: total_rows_exported,
+                                total_rows,
+                                status: ExportStatus::Running,
+                                error: None,
+                                preparing: false,
+                                error_count: 0,
+                                error_summary: None,
+                            });
+                            if !page_is_full || cap_reached {
+                                break;
+                            }
                         }
                     }
                 }
@@ -5044,17 +7242,34 @@ async fn export_database_sql_core_inner(
         object_index += 1;
     }
 
-    if request.include_structure && !postgres_sequences.is_empty() {
+    file.begin_named_sql_part("postamble");
+    if request.include_structure {
         for sequence in &postgres_sequences {
             if let Some(sql) = generate_postgres_sequence_post_table_ddl(sequence, &request.schema) {
-                writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
+                writeln!(file, "{};\n", crate::transfer::opengauss::quote_postgres_ddl(&sql, identifier_quote))
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
             }
         }
-        for sequence in &postgres_sequences {
-            if let Some(sql) = generate_postgres_sequence_setval_sql(sequence, &request.schema) {
-                writeln!(file, "{};\n", sql).map_err(|e| format!("Failed to write file: {e}"))?;
-            }
+    }
+    for sequence in &postgres_sequences {
+        let sql = if restores_data_only_sequences && sequence.owner_table.is_some() {
+            generate_postgres_data_only_sequence_setval_sql(sequence, &request.schema, identifier_quote)
+        } else {
+            generate_postgres_sequence_setval_sql(sequence, &request.schema)
+        };
+        if let Some(sql) = sql {
+            writeln!(file, "{};\n", crate::transfer::opengauss::quote_postgres_ddl(&sql, identifier_quote))
+                .map_err(|e| format!("Failed to write file: {e}"))?;
         }
+    }
+
+    // Only whole-database PostgreSQL exports opt into phase collection. The pre-view
+    // stream is already complete; all remaining ordinary writes belong to the tail.
+    if let Some(phases) = phases.as_deref_mut() {
+        file.finish(&export_source_file_name(&request.file_path))?;
+        let mut tail_request = request.clone();
+        tail_request.file_path = phases.tail_path.display().to_string();
+        file = create_database_export_writer(state, &tail_request).await?;
     }
 
     // Export views (if include_objects)
@@ -5093,16 +7308,50 @@ async fn export_database_sql_core_inner(
             .await
             {
                 Ok(obj_source) => {
-                    let source = build_database_export_object_source_sql(
+                    let source = build_database_export_object_source_sql_with_quote(
                         db_type,
                         &ObjectSourceKind::View,
                         view_name,
                         &obj_source.source,
                         &request.schema,
                         request.drop_table_if_exists,
+                        identifier_quote,
                     );
+                    let source = if db_type == DatabaseType::Postgres && !source.is_empty() {
+                        let result = await_export_operation(
+                            &request.export_id,
+                            Box::pin(crate::schema::enrich_postgres_view_ddl_with_comments(
+                                state,
+                                &request.connection_id,
+                                &request.database,
+                                &request.schema,
+                                view_name,
+                                &source,
+                                None,
+                            )),
+                        )
+                        .await;
+                        let source = postgres_view_comments_or_definition(
+                            result,
+                            source,
+                            view_name,
+                            &mut file,
+                            request.fail_on_error,
+                            &mut lenient_errors,
+                        )?;
+                        crate::transfer::opengauss::quote_postgres_ddl(&source, identifier_quote).into_owned()
+                    } else {
+                        source
+                    };
+                    if is_export_cancelled(&request.export_id).await {
+                        return Err("Export cancelled".to_string());
+                    }
                     if !source.is_empty() {
-                        writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                        if let Some(phases) = phases.as_deref_mut() {
+                            phases.push_view(&request.schema, view_info, &source)?;
+                        } else {
+                            writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                        }
                     }
                 }
                 Err(e) => {
@@ -5118,17 +7367,27 @@ async fn export_database_sql_core_inner(
             object_index += 1;
         }
 
-        // Export procedures
-        for procedure in &procedures {
+        // Package specs go first because standalone routines may call into them;
+        // package bodies go last because they may call standalone routines.
+        let routine_objects = packages
+            .iter()
+            .map(|object| (object, ObjectSourceKind::Package, "package"))
+            .chain(procedures.iter().map(|object| (object, ObjectSourceKind::Procedure, "procedure")))
+            .chain(functions.iter().map(|object| (object, ObjectSourceKind::Function, "function")))
+            .chain(package_bodies.iter().map(|object| (object, ObjectSourceKind::PackageBody, "package body")));
+        // Oracle's package DDL also carries the body; it is held back for the body's slot
+        // instead of being written with the spec or fetched a second time.
+        let mut deferred_package_bodies: HashMap<String, String> = HashMap::new();
+        for (routine, object_type, kind_label) in routine_objects {
             if is_export_cancelled(&request.export_id).await {
                 return Err("Export cancelled".to_string());
             }
 
-            let proc_name = &procedure.name;
+            let routine_name = &routine.name;
 
             on_progress(ExportProgress {
                 export_id: request.export_id.clone(),
-                current_object: proc_name.clone(),
+                current_object: routine_name.clone(),
                 object_index,
                 total_objects,
                 rows_exported: total_rows_exported,
@@ -5140,26 +7399,45 @@ async fn export_database_sql_core_inner(
                 error_summary: None,
             });
 
-            match crate::schema::get_object_source_core(
-                state,
-                &request.connection_id,
-                &request.database,
-                &request.schema,
-                proc_name,
-                crate::db::ObjectSourceKind::Procedure,
-                procedure.signature.as_deref(),
-                None,
-            )
-            .await
-            {
-                Ok(obj_source) => {
-                    let source = build_database_export_object_source_sql(
+            let deferred_body = if object_type == ObjectSourceKind::PackageBody {
+                deferred_package_bodies.remove(routine_name)
+            } else {
+                None
+            };
+            let routine_source = match deferred_body {
+                Some(body) => Ok(body),
+                None => crate::schema::get_object_source_core(
+                    state,
+                    &request.connection_id,
+                    &request.database,
+                    &request.schema,
+                    routine_name,
+                    object_type.clone(),
+                    routine.signature.as_deref(),
+                    None,
+                )
+                .await
+                .map(|obj_source| obj_source.source),
+            };
+            match routine_source {
+                Ok(routine_source) => {
+                    let routine_source = if object_type == ObjectSourceKind::Package {
+                        let (spec, body) = crate::object_source_sql::split_package_spec_and_body(&routine_source);
+                        if let Some(body) = body {
+                            deferred_package_bodies.insert(routine_name.clone(), body.to_string());
+                        }
+                        spec.to_string()
+                    } else {
+                        routine_source
+                    };
+                    let source = build_database_export_object_source_sql_with_quote(
                         db_type,
-                        &ObjectSourceKind::Procedure,
-                        proc_name,
-                        &obj_source.source,
+                        &object_type,
+                        routine_name,
+                        &routine_source,
                         &request.schema,
                         request.drop_table_if_exists,
+                        identifier_quote,
                     );
                     if !source.is_empty() {
                         writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
@@ -5169,7 +7447,7 @@ async fn export_database_sql_core_inner(
                     record_export_error(
                         &mut file,
                         request.fail_on_error,
-                        format!("exporting procedure {proc_name}: {e}"),
+                        format!("exporting {kind_label} {routine_name}: {e}"),
                         &mut lenient_errors,
                     )?;
                 }
@@ -5177,65 +7455,22 @@ async fn export_database_sql_core_inner(
 
             object_index += 1;
         }
-
-        // Export functions
-        for function in &functions {
-            if is_export_cancelled(&request.export_id).await {
-                return Err("Export cancelled".to_string());
-            }
-
-            let func_name = &function.name;
-
-            on_progress(ExportProgress {
-                export_id: request.export_id.clone(),
-                current_object: func_name.clone(),
-                object_index,
-                total_objects,
-                rows_exported: total_rows_exported,
-                total_rows: None,
-                status: ExportStatus::Running,
-                error: None,
-                preparing: false,
-                error_count: 0,
-                error_summary: None,
-            });
-
-            match crate::schema::get_object_source_core(
-                state,
-                &request.connection_id,
-                &request.database,
+        // A body that arrived with its spec but has no listed slot of its own is still written.
+        let mut unlisted_package_bodies: Vec<_> = deferred_package_bodies.into_iter().collect();
+        unlisted_package_bodies.sort();
+        for (name, body) in unlisted_package_bodies {
+            let source = build_database_export_object_source_sql_with_quote(
+                db_type,
+                &ObjectSourceKind::PackageBody,
+                &name,
+                &body,
                 &request.schema,
-                func_name,
-                crate::db::ObjectSourceKind::Function,
-                function.signature.as_deref(),
-                None,
-            )
-            .await
-            {
-                Ok(obj_source) => {
-                    let source = build_database_export_object_source_sql(
-                        db_type,
-                        &ObjectSourceKind::Function,
-                        func_name,
-                        &obj_source.source,
-                        &request.schema,
-                        request.drop_table_if_exists,
-                    );
-                    if !source.is_empty() {
-                        writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
-                    }
-                }
-                Err(e) => {
-                    record_export_error(
-                        &mut file,
-                        request.fail_on_error,
-                        format!("exporting function {func_name}: {e}"),
-                        &mut lenient_errors,
-                    )?;
-                }
+                request.drop_table_if_exists,
+                identifier_quote,
+            );
+            if !source.is_empty() {
+                writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
             }
-
-            object_index += 1;
         }
 
         // Export triggers and events after routines: a trigger body may call a routine,
@@ -5279,13 +7514,14 @@ async fn export_database_sql_core_inner(
             .await
             {
                 Ok(obj_source) => {
-                    let source = build_database_export_object_source_sql(
+                    let source = build_database_export_object_source_sql_with_quote(
                         db_type,
                         &object_type,
                         object_name,
                         &obj_source.source,
                         &request.schema,
                         request.drop_table_if_exists,
+                        identifier_quote,
                     );
                     if !source.is_empty() {
                         writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
@@ -5311,17 +7547,20 @@ async fn export_database_sql_core_inner(
     // them part of table structure, but write them only after routines so the
     // resulting script is executable in file order.
     for index in deferred_postgres_indexes {
-        writeln!(file, "{index}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+        writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&index, identifier_quote))
+            .map_err(|e| format!("Failed to write file: {e}"))?;
     }
     for trigger in deferred_postgres_triggers {
-        writeln!(file, "{trigger}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+        writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&trigger, identifier_quote))
+            .map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
-    // PostgreSQL foreign keys come after every table and row exists, so the
-    // script replays into an empty database no matter what order (or cycle)
-    // the schema's foreign key graph has (issue #10575).
-    for statement in deferred_postgres_foreign_keys {
-        writeln!(file, "{statement}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+    // Deferred foreign keys (PostgreSQL & Dameng) come after every table and
+    // row exists, so the script replays into an empty database no matter what
+    // order (or cycle) the schema's foreign key graph has (issues #10575, #17256).
+    for statement in deferred_foreign_keys {
+        writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&statement, identifier_quote))
+            .map_err(|e| format!("Failed to write file: {e}"))?;
     }
 
     // For MySQL: re-enable foreign key checks
@@ -5330,6 +7569,11 @@ async fn export_database_sql_core_inner(
     }
 
     file.finish(&export_source_file_name(&request.file_path))?;
+    if let Some(phases) = phases {
+        if let Some(mut spool) = phases.view_spool.take() {
+            spool.flush().map_err(|e| format!("Failed to finalize view spool: {e}"))?;
+        }
+    }
 
     // Emit Done progress
     on_progress(ExportProgress {
@@ -5363,9 +7607,16 @@ fn filter_export_table_infos(
         .collect()
 }
 
-fn drop_table_if_exists_sql(table_name: &str, schema: &str, db_type: &DatabaseType) -> String {
-    let cascade = if db_type == &DatabaseType::Postgres { " CASCADE" } else { "" };
-    format!("DROP TABLE IF EXISTS {}{};", crate::transfer::qualified_table(table_name, schema, db_type, None), cascade)
+fn drop_table_if_exists_sql(
+    table_name: &str,
+    schema: &str,
+    db_type: &DatabaseType,
+    identifier_quote: Option<&str>,
+) -> String {
+    format!(
+        "DROP TABLE IF EXISTS {};",
+        qualified_table_with_explicit_quote(table_name, schema, db_type, None, identifier_quote)
+    )
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -5375,6 +7626,7 @@ fn drop_table_if_exists_sql(table_name: &str, schema: &str, db_type: &DatabaseTy
 /// 目标库只有 `root`@`localhost`），导入时 MySQL 会因 definer 校验失败而拒绝创建对象
 /// （#12322）。因此这里与复制/传输路径保持一致，先剥离 definer 再写出；`SQL SECURITY
 /// DEFINER` 保留，导入后的 definer 即为执行导入的用户，与 Navicat 导出的行为一致。
+#[cfg(test)]
 fn build_database_export_object_source_sql(
     database_type: DatabaseType,
     object_type: &ObjectSourceKind,
@@ -5382,6 +7634,48 @@ fn build_database_export_object_source_sql(
     source: &str,
     schema: &str,
     drop_if_exists: bool,
+) -> String {
+    build_database_export_object_source_sql_with_quote(
+        database_type,
+        object_type,
+        object_name,
+        source,
+        schema,
+        drop_if_exists,
+        None,
+    )
+}
+
+fn build_database_export_object_source_sql_with_quote(
+    database_type: DatabaseType,
+    object_type: &ObjectSourceKind,
+    object_name: &str,
+    source: &str,
+    schema: &str,
+    drop_if_exists: bool,
+    identifier_quote: Option<&str>,
+) -> String {
+    // SQL Server 的 GO 批次包裹由 dbx-sql-core 的 build_export_object_source_sql 统一完成
+    // （#14295），这里不能再包一层，否则会输出 `GO\nGO ... GO\nGO`。
+    build_database_export_object_source_sql_unwrapped(
+        database_type,
+        object_type,
+        object_name,
+        source,
+        schema,
+        drop_if_exists,
+        identifier_quote,
+    )
+}
+
+fn build_database_export_object_source_sql_unwrapped(
+    database_type: DatabaseType,
+    object_type: &ObjectSourceKind,
+    object_name: &str,
+    source: &str,
+    schema: &str,
+    drop_if_exists: bool,
+    identifier_quote: Option<&str>,
 ) -> String {
     let wrapped_source;
     let source = if matches!(object_type, ObjectSourceKind::View | ObjectSourceKind::MaterializedView)
@@ -5392,7 +7686,7 @@ fn build_database_export_object_source_sql(
             schema: Some(schema.to_string()),
             name: object_name.to_string(),
             source: source.to_string(),
-            identifier_quote: None,
+            identifier_quote: identifier_quote.map(str::to_owned),
         });
         &wrapped_source
     } else {
@@ -5414,6 +7708,17 @@ fn build_database_export_object_source_sql(
     // 所以放宽到整个 MySQL 系是安全的，能顺带覆盖 Doris/StarRocks 等同族方言。
     let source = if crate::data::transfer::is_mysql_family_target(&database_type) {
         crate::data::transfer::strip_mysql_definer(&source)
+    } else if matches!(database_type, DatabaseType::OpenGauss | DatabaseType::Postgres)
+        && identifier_quote == Some("`")
+        && matches!(
+            object_type,
+            ObjectSourceKind::View | ObjectSourceKind::MaterializedView | ObjectSourceKind::Sequence
+        )
+    {
+        // Only synthesized/deparsed PG-quoted objects (views, matviews, sequences)
+        // need identifier requoting; native B-mode procedures/functions/triggers
+        // can legally contain double-quoted string literals such as `SET status = "active"`.
+        crate::transfer::opengauss::quote_postgres_ddl(&source, identifier_quote).into_owned()
     } else {
         source
     };
@@ -5450,37 +7755,46 @@ fn strip_agent_sequence_owned_by(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
+        append_snapshot_order_and_limit, begin_database_backup_snapshot_core_for_export,
+        build_database_export_object_source_sql, build_database_export_object_source_sql_with_quote,
+        build_database_sql_export, build_export_insert_statements, build_export_insert_statements_excluding,
+        build_export_insert_statements_excluding_with_dialect, build_export_object_source_sql, build_export_sql_insert,
+        create_database_export_writer, database_export_driver_row_limit, database_export_query_options_for_timeout,
+        database_export_select_sql, database_export_stream_sql, database_export_total_objects,
+        decode_unicode_escapes_for_export, drop_table_if_exists_sql, ensure_export_destination_dir,
+        export_destination_identity_mismatch, extract_postgres_deferred_foreign_keys, filter_export_table_infos,
+        format_export_sql_literal, format_export_table_ddl, format_mysql_spatial_export_literal,
+        format_postgres_spatial_export_literal_with_srid, format_sqlserver_spatial_export_literal,
+        format_standard_sql_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
+        generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
+        generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
+        is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
+        linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, matched_row_limit_sort_column,
+        mysql_database_export_preamble, mysql_view_dependencies_from_rows, mysql_view_dependencies_sql,
+        native_stream_order_expression, normalize_export_table_ddl, normalize_native_stream_result,
+        postgres_restore_cleanup_sql, record_export_destination_identity, record_export_error,
+        remaining_rows_under_limit, replace_database_export_select_list, snapshot_capped_select_sql,
+        sort_export_views_by_dependencies, sorted_cap_order_expression, split_postgres_export_table_ddl,
+        write_database_export_rows, write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment,
+        BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions,
+        DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions,
+        ExportDestinationIdentity, ExportedTableSql, PostgresExportEnum, PostgresExportExtension,
+        PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
+        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
+        POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL,
+        POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL,
+    };
+    use super::{
         await_export_operation, await_export_stream_operation, clear_export_cancelled, combine_schema_sql_export,
         concurrent_metadata_prefetch_allowed, database_export_metadata_prefetch_concurrency,
         emit_database_export_cancelled, metadata_prefetch_concurrency, metadata_prefetch_pool_capacity,
         postgres_create_schema_sql, postgres_export_schema_names, set_export_cancelled, snapshot_batch_cancelled,
-        ExportStatus, EXPORT_CANCELLED_ERROR,
-    };
-    use super::{
-        build_database_export_object_source_sql, build_database_sql_export, build_export_insert_statements,
-        build_export_insert_statements_excluding, build_export_object_source_sql, build_export_sql_insert,
-        create_database_export_writer, database_export_query_options_for_timeout, database_export_select_sql,
-        database_export_total_objects, decode_unicode_escapes_for_export, drop_table_if_exists_sql,
-        ensure_export_destination_dir, export_destination_identity_mismatch, extract_postgres_deferred_foreign_keys,
-        filter_export_table_infos, format_export_sql_literal, format_export_table_ddl,
-        format_mysql_spatial_export_literal, format_postgres_spatial_export_literal_with_srid,
-        format_xugu_spatial_export_literal, generate_postgres_enum_ddl, generate_postgres_extension_ddl,
-        generate_postgres_sequence_create_ddl, generate_postgres_sequence_post_table_ddl,
-        generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl, is_postgres_extension_member_routine,
-        mysql_database_export_preamble, mysql_view_dependencies_from_rows, mysql_view_dependencies_sql,
-        normalize_export_table_ddl, record_export_destination_identity, record_export_error,
-        replace_database_export_select_list, sort_export_views_by_dependencies, split_postgres_export_table_ddl,
-        write_database_export_rows, write_database_export_rows_with_mode, BuildDatabaseSqlExportOptions,
-        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
-        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportedTableSql, PostgresExportEnum,
-        PostgresExportExtension, PostgresExportSequence, PostgresExtensionMembers, SqlInsertDialect, SqlInsertMode,
-        DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL,
-        POSTGRES_EXPORT_SEQUENCES_SQL,
+        ExportStatus, EXPORT_CANCELLED_ERROR, EXPORT_DESTINATION_IDENTITY_NETWORK_MOUNT_SOURCE_KIND,
     };
     use super::{ExportProgress, LenientExportErrors};
-    use crate::connection::AppState;
+    use crate::connection::{AppState, PoolKind};
     use crate::data::transfer::strip_mysql_definer;
-    use crate::models::connection::DatabaseType;
+    use crate::models::connection::{ConnectionConfig, DatabaseType};
     use crate::types::SpatialColumn;
     use crate::types::{ObjectInfo, ObjectSourceKind, TableInfo};
     use serde_json::{json, Value};
@@ -5490,6 +7804,538 @@ mod tests {
         Arc, Mutex,
     };
     use tokio_util::sync::CancellationToken;
+
+    #[test]
+    fn row_limit_budget_keeps_unlimited_and_rejects_zero_requests() {
+        // No cap: the paged loop and the snapshot stream must behave exactly as before.
+        assert_eq!(remaining_rows_under_limit(None, 0), None);
+        assert_eq!(remaining_rows_under_limit(None, u64::MAX), None);
+        // A satisfied cap owes zero further rows; readers stop instead of paging on.
+        assert_eq!(remaining_rows_under_limit(Some(500), 500), Some(0));
+        assert_eq!(remaining_rows_under_limit(Some(500), 499), Some(1));
+        // Overshoot (a driver that ignored the cap) never grows the budget again.
+        assert_eq!(remaining_rows_under_limit(Some(500), 700), Some(0));
+    }
+
+    #[test]
+    fn snapshot_row_limit_appends_a_trailing_clause() {
+        let sql = database_export_select_sql(
+            &["id".to_string()],
+            &[Some("INT".to_string())],
+            "orders",
+            "sales",
+            &DatabaseType::Mysql,
+            None,
+        );
+        assert_eq!(append_snapshot_order_and_limit(&sql, None, 100), format!("{sql} LIMIT 100"));
+        // Review on #14799: a sort column orders the capped snapshot read before
+        // the limit, so the cap keeps the first/last N rows by that column.
+        assert_eq!(
+            append_snapshot_order_and_limit(&sql, Some("\"id\" DESC"), 100),
+            format!("{sql} ORDER BY \"id\" DESC LIMIT 100")
+        );
+    }
+
+    #[test]
+    fn missing_row_limit_sort_column_writes_a_fallback_comment() {
+        let mut request = export_request(true, true, true, Vec::new());
+        request.row_limit_per_table = Some(10);
+        request.row_limit_sort_column = Some("created_at".to_string());
+
+        let mut output = Vec::new();
+        write_row_limit_sort_fallback_comment(&mut output, &request, "orders", None).unwrap();
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            "-- Table orders: sort column 'created_at' not found; the row cap follows the default read order\n"
+        );
+
+        let mut output = Vec::new();
+        write_row_limit_sort_fallback_comment(&mut output, &request, "orders", Some("created_at")).unwrap();
+        assert!(output.is_empty(), "a matched sort column must not emit a fallback comment");
+    }
+
+    #[test]
+    fn sorted_cap_order_expression_tiebreaks_with_primary_keys() {
+        // A sort column that is the whole primary key already orders uniquely.
+        assert_eq!(
+            sorted_cap_order_expression("id", true, &["id".to_string()], &DatabaseType::Mysql, None),
+            "`id` DESC"
+        );
+        // A non-key sort column gets the key as an ascending tiebreaker, so a tie
+        // at the cap boundary keeps the same rows on every run.
+        assert_eq!(
+            sorted_cap_order_expression("updated_at", false, &["id".to_string()], &DatabaseType::Mysql, None),
+            "`updated_at` ASC, `id` ASC"
+        );
+        // Composite keys contribute only the parts the sort column does not cover.
+        assert_eq!(
+            sorted_cap_order_expression(
+                "id",
+                true,
+                &["tenant".to_string(), "id".to_string()],
+                &DatabaseType::Mysql,
+                None
+            ),
+            "`id` DESC, `tenant` ASC"
+        );
+        // No key: the sort column alone; ties fall back to the engine order and
+        // the dialog warns about run-to-run differences.
+        assert_eq!(
+            sorted_cap_order_expression("created_at", true, &[], &DatabaseType::Mysql, None),
+            "`created_at` DESC"
+        );
+        // Postgres quotes with double quotes; the tiebreak rule is dialect-agnostic.
+        assert_eq!(
+            sorted_cap_order_expression("updated_at", true, &["id".to_string()], &DatabaseType::Postgres, None),
+            "\"updated_at\" DESC, \"id\" ASC"
+        );
+    }
+
+    #[test]
+    fn row_limit_sort_column_is_gated_by_row_limit_and_column_presence() {
+        let mut request = export_request(true, true, true, Vec::new());
+        request.row_limit_sort_column = Some("updated_at".to_string());
+        let columns = vec!["id".to_string(), "updated_at".to_string()];
+
+        assert_eq!(matched_row_limit_sort_column(&request, &columns), None);
+        request.row_limit_per_table = Some(100);
+        assert_eq!(matched_row_limit_sort_column(&request, &columns), Some("updated_at".to_string()));
+        request.row_limit_sort_column = Some("missing".to_string());
+        assert_eq!(matched_row_limit_sort_column(&request, &columns), None);
+    }
+
+    #[test]
+    fn native_stream_sql_pushes_limits_for_supported_dialects() {
+        let mysql = "SELECT id FROM items ORDER BY grp ASC";
+        assert_eq!(
+            database_export_stream_sql(mysql, &DatabaseType::Mysql, Some(500)),
+            ("SELECT id FROM items ORDER BY grp ASC LIMIT 500".to_string(), true)
+        );
+        assert_eq!(
+            database_export_stream_sql(mysql, &DatabaseType::Postgres, Some(500)),
+            ("SELECT id FROM items ORDER BY grp ASC LIMIT 500".to_string(), true)
+        );
+        let sqlserver = "SELECT id FROM items ORDER BY grp DESC";
+        assert_eq!(
+            database_export_stream_sql(sqlserver, &DatabaseType::SqlServer, Some(500)),
+            ("SELECT TOP (500) id FROM items ORDER BY grp DESC".to_string(), true)
+        );
+        assert_eq!(database_export_stream_sql(mysql, &DatabaseType::Mysql, None), (mysql.to_string(), false));
+        assert_eq!(
+            database_export_stream_sql("select id from items", &DatabaseType::SqlServer, Some(500)),
+            ("select id from items".to_string(), false)
+        );
+        assert_eq!(database_export_driver_row_limit(Some(500), true), None);
+        assert_eq!(database_export_driver_row_limit(Some(500), false), Some(500));
+    }
+
+    #[test]
+    fn native_stream_order_expression_preserves_primary_key_order_without_sort_column() {
+        let composite_pk = vec!["tenant_id".to_string(), "id".to_string()];
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::Mysql, None),
+            Some("`tenant_id` ASC, `id` ASC".to_string())
+        );
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::Postgres, None),
+            Some("\"tenant_id\" ASC, \"id\" ASC".to_string())
+        );
+        assert_eq!(
+            native_stream_order_expression(None, false, &composite_pk, true, &DatabaseType::SqlServer, None),
+            Some("[tenant_id] ASC, [id] ASC".to_string())
+        );
+        assert_eq!(native_stream_order_expression(None, false, &composite_pk, false, &DatabaseType::Mysql, None), None);
+        assert_eq!(native_stream_order_expression(None, false, &[], true, &DatabaseType::Mysql, None), None);
+        assert_eq!(
+            native_stream_order_expression(Some("grp"), true, &composite_pk, false, &DatabaseType::Mysql, None),
+            Some("`grp` DESC, `tenant_id` ASC, `id` ASC".to_string())
+        );
+    }
+
+    #[test]
+    fn snapshot_capped_select_sql_preserves_composite_primary_key_order_when_sort_column_omitted_or_missing() {
+        let base_pg = "SELECT \"tenant_id\", \"id\", \"label\" FROM \"public\".\"items\"";
+        let base_mysql = "SELECT `tenant_id`, `id`, `label` FROM `items`";
+        let columns = vec!["tenant_id".to_string(), "id".to_string(), "label".to_string()];
+        let composite_pk = vec!["tenant_id".to_string(), "id".to_string()];
+
+        // Omitted sort column still orders by composite primary key before LIMIT.
+        let mut omitted = export_request(false, true, false, Vec::new());
+        omitted.row_limit_per_table = Some(2);
+        omitted.row_limit_sort_column = None;
+        let matched = matched_row_limit_sort_column(&omitted, &columns);
+        assert_eq!(matched, None);
+        assert_eq!(
+            snapshot_capped_select_sql(base_pg, matched.as_deref(), false, &composite_pk, true, &DatabaseType::Postgres, None, 2),
+            "SELECT \"tenant_id\", \"id\", \"label\" FROM \"public\".\"items\" ORDER BY \"tenant_id\" ASC, \"id\" ASC LIMIT 2"
+        );
+        assert_eq!(
+            snapshot_capped_select_sql(
+                base_mysql,
+                matched.as_deref(),
+                false,
+                &composite_pk,
+                true,
+                &DatabaseType::Mysql,
+                None,
+                2
+            ),
+            "SELECT `tenant_id`, `id`, `label` FROM `items` ORDER BY `tenant_id` ASC, `id` ASC LIMIT 2"
+        );
+
+        // Missing sort column falls back to the same composite primary key order and emits fallback comment.
+        let mut missing = export_request(false, true, false, Vec::new());
+        missing.row_limit_per_table = Some(2);
+        missing.row_limit_sort_column = Some("nonexistent".to_string());
+        let matched_missing = matched_row_limit_sort_column(&missing, &columns);
+        assert_eq!(matched_missing, None);
+        let mut comment = Vec::new();
+        write_row_limit_sort_fallback_comment(&mut comment, &missing, "items", matched_missing.as_deref()).unwrap();
+        assert!(String::from_utf8(comment).unwrap().contains("sort column 'nonexistent' not found"));
+        assert_eq!(
+            snapshot_capped_select_sql(
+                base_pg,
+                matched_missing.as_deref(),
+                false,
+                &composite_pk,
+                true,
+                &DatabaseType::Postgres,
+                None,
+                2,
+            ),
+            "SELECT \"tenant_id\", \"id\", \"label\" FROM \"public\".\"items\" ORDER BY \"tenant_id\" ASC, \"id\" ASC LIMIT 2"
+        );
+    }
+
+    fn mock_postgres_connection_config(id: &str, database: &str) -> ConnectionConfig {
+        serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "db_type": "postgres",
+            "host": "127.0.0.1",
+            "port": 5432,
+            "username": "postgres",
+            "password": "",
+            "database": database,
+            "save_password": true
+        }))
+        .expect("mock postgres connection config")
+    }
+
+    struct SchemaQueryPause {
+        started: tokio::sync::oneshot::Sender<()>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    }
+
+    struct MockPostgresExportConnect {
+        pause_schema_query: Arc<tokio::sync::Mutex<Option<SchemaQueryPause>>>,
+    }
+
+    impl deadpool_postgres::Connect for MockPostgresExportConnect {
+        fn connect(
+            &self,
+            config: &tokio_postgres::Config,
+        ) -> futures::future::BoxFuture<
+            '_,
+            Result<(tokio_postgres::Client, tokio::task::JoinHandle<()>), tokio_postgres::Error>,
+        > {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            let mut config = config.clone();
+            config.user("test").ssl_mode(tokio_postgres::config::SslMode::Disable);
+            let pause_schema_query = Arc::clone(&self.pause_schema_query);
+            Box::pin(async move {
+                let (client_socket, mut server_socket) = tokio::io::duplex(8192);
+                tokio::spawn(async move {
+                    let Ok(startup_length) = server_socket.read_u32().await else {
+                        return;
+                    };
+                    let mut startup = vec![0; startup_length.saturating_sub(4) as usize];
+                    if server_socket.read_exact(&mut startup).await.is_err() {
+                        return;
+                    }
+                    if server_socket.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I").await.is_err() {
+                        return;
+                    }
+                    let mut statement = String::new();
+                    while let Ok(message_type) = server_socket.read_u8().await {
+                        let Ok(length) = server_socket.read_u32().await else {
+                            break;
+                        };
+                        let mut payload = vec![0; length.saturating_sub(4) as usize];
+                        if server_socket.read_exact(&mut payload).await.is_err() {
+                            break;
+                        }
+                        let (response_type, response) = match message_type {
+                            b'P' => {
+                                if let Some(parsed) = payload
+                                    .split(|byte| *byte == 0)
+                                    .nth(1)
+                                    .and_then(|sql_bytes| String::from_utf8(sql_bytes.to_vec()).ok())
+                                {
+                                    statement = parsed;
+                                }
+                                (b'1', Vec::new())
+                            }
+                            b'B' => (b'2', Vec::new()),
+                            b'D' => {
+                                if payload.first() == Some(&b'S')
+                                    && server_socket.write_all(b"t\0\0\0\x06\0\0").await.is_err()
+                                {
+                                    break;
+                                }
+                                (b'n', Vec::new())
+                            }
+                            b'E' => {
+                                let pause_slot = if statement.contains("pg_catalog.pg_namespace") {
+                                    pause_schema_query.lock().await.take()
+                                } else {
+                                    None
+                                };
+                                if let Some(pause) = pause_slot {
+                                    let _ = pause.started.send(());
+                                    let _ = pause.release.await;
+                                }
+                                let tag = if statement.starts_with("BEGIN") {
+                                    "BEGIN"
+                                } else if statement.starts_with("ROLLBACK") {
+                                    "ROLLBACK"
+                                } else {
+                                    "SELECT 0"
+                                };
+                                (b'C', format!("{tag}\0").into_bytes())
+                            }
+                            b'Q' => {
+                                if server_socket.write_all(b"C\0\0\0\x0dSELECT 0\0").await.is_err() {
+                                    break;
+                                }
+                                (b'Z', vec![b'I'])
+                            }
+                            b'S' => (b'Z', vec![b'I']),
+                            b'C' => (b'3', Vec::new()),
+                            b'X' => break,
+                            _ => break,
+                        };
+                        if server_socket.write_u8(response_type).await.is_err()
+                            || server_socket.write_u32((response.len() + 4) as u32).await.is_err()
+                            || server_socket.write_all(&response).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                let (client, connection) = config.connect_raw(client_socket, tokio_postgres::NoTls).await?;
+                let task = tokio::spawn(async move {
+                    let _ = connection.await;
+                });
+                Ok((client, task))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn postgres_snapshot_cancel_during_schema_discovery_removes_transaction_session() {
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(scratch_dir.path()).await;
+        let config = mock_postgres_connection_config("pg-snap-cancel", "testdb");
+        state.configs.write().await.insert(config.id.clone(), config.clone());
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let (_release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let manager = deadpool_postgres::Manager::from_connect(
+            tokio_postgres::Config::new(),
+            MockPostgresExportConnect {
+                pause_schema_query: Arc::new(tokio::sync::Mutex::new(Some(SchemaQueryPause {
+                    started: started_tx,
+                    release: release_rx,
+                }))),
+            },
+            deadpool_postgres::ManagerConfig::default(),
+        );
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(1).build().unwrap();
+        state
+            .insert_connection_pool("pg-snap-cancel:testdb".to_string(), PoolKind::Postgres(pool.clone()), &config)
+            .await
+            .unwrap();
+
+        let export_id = format!("pg-snap-cancel-{}", uuid::Uuid::new_v4());
+        clear_export_cancelled(&export_id).await;
+        let state = Arc::new(state);
+        let task_state = Arc::clone(&state);
+        let task_export_id = export_id.clone();
+        let task = tokio::spawn(async move {
+            begin_database_backup_snapshot_core_for_export(
+                &task_state,
+                "pg-snap-cancel",
+                "testdb",
+                Some(&task_export_id),
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), started_rx)
+            .await
+            .expect("schema discovery query should start")
+            .expect("schema discovery signal");
+        assert_eq!(
+            state.transaction_sessions.read().await.len(),
+            1,
+            "BEGIN should have registered the snapshot transaction session before schema discovery"
+        );
+
+        set_export_cancelled(&export_id).await;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("cancelled snapshot init should finish promptly")
+            .expect("snapshot init task should not panic");
+        assert_eq!(result.unwrap_err(), EXPORT_CANCELLED_ERROR);
+        assert!(
+            state.transaction_sessions.read().await.is_empty(),
+            "cancelling PostgreSQL schema discovery must immediately remove the transaction session"
+        );
+        assert_eq!(pool.status().size, 0, "a stalled connection must not be recycled");
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let next = pool.get().await.expect("replacement connection");
+            next.execute_typed("SELECT 1", &[]).await.expect("replacement query");
+        })
+        .await
+        .expect("a new query must not queue behind the stalled schema discovery");
+        clear_export_cancelled(&export_id).await;
+    }
+
+    #[tokio::test]
+    async fn removed_native_stream_pool_never_reports_successful_empty_export() {
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(scratch_dir.path()).await;
+        let config = mock_postgres_connection_config("pg-pool-race", "testdb");
+        state.configs.write().await.insert(config.id.clone(), config.clone());
+
+        let manager = deadpool_postgres::Manager::from_connect(
+            tokio_postgres::Config::new(),
+            MockPostgresExportConnect { pause_schema_query: Arc::new(tokio::sync::Mutex::new(None)) },
+            deadpool_postgres::ManagerConfig::default(),
+        );
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(2).build().unwrap();
+        let pool_key = "pg-pool-race:testdb".to_string();
+        state.insert_connection_pool(pool_key.clone(), PoolKind::Postgres(pool), &config).await.unwrap();
+
+        let captured_pool = state.pool_handle(&pool_key).await.expect("pool exists before removal");
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let cancel_token = CancellationToken::new();
+
+        let attached_result = crate::data::table_export::stream_native_table_rows_on_pool(
+            &captured_pool,
+            &DatabaseType::Postgres,
+            "SELECT \"id\" FROM \"public\".\"items\"",
+            None,
+            &cancelled,
+            cancel_token.clone(),
+            |_| Ok(()),
+        )
+        .await;
+        assert_eq!(attached_result, Ok(true), "streaming on the captured pool handle succeeds while attached");
+
+        assert!(state.detach_pool_by_key(&pool_key, false).await, "pool should detach cleanly");
+        assert!(state.pool_handle(&pool_key).await.is_none());
+        if let PoolKind::Postgres(ref pg_pool) = captured_pool {
+            // `detach_pool_by_key` closes the detached pool asynchronously; close it here
+            // deterministically so the assertion below does not race the background task.
+            pg_pool.close();
+        }
+
+        let missing_lookup = crate::data::table_export::stream_native_table_rows(
+            &state,
+            &pool_key,
+            &DatabaseType::Postgres,
+            "SELECT \"id\" FROM \"public\".\"items\"",
+            None,
+            &cancelled,
+            cancel_token.clone(),
+            |_| Ok(()),
+        )
+        .await;
+        assert_eq!(missing_lookup, Ok(false), "a second lookup after pool removal returns Ok(false)");
+
+        let normalized = normalize_native_stream_result(missing_lookup, "items");
+        assert!(normalized.is_err(), "Ok(false) must never be treated as a successful empty table export");
+
+        let mut strict_output = Vec::new();
+        let mut strict_errors = LenientExportErrors::default();
+        assert!(
+            record_export_error(&mut strict_output, true, normalized.clone().unwrap_err(), &mut strict_errors).is_err(),
+            "fail_on_error=true must abort the export when the native stream pool disappears"
+        );
+
+        let mut lenient_output = Vec::new();
+        let mut lenient_errors = LenientExportErrors::default();
+        record_export_error(&mut lenient_output, false, normalized.unwrap_err(), &mut lenient_errors).unwrap();
+        assert_eq!(lenient_errors.count, 1);
+        assert_eq!(
+            String::from_utf8(lenient_output).unwrap(),
+            "-- ERROR Native stream connection for table items became unavailable before streaming started\n"
+        );
+
+        let detached_handle_result = crate::data::table_export::stream_native_table_rows_on_pool(
+            &captured_pool,
+            &DatabaseType::Postgres,
+            "SELECT \"id\" FROM \"public\".\"items\"",
+            None,
+            &cancelled,
+            cancel_token,
+            |_| Ok(()),
+        )
+        .await;
+        assert!(
+            detached_handle_result.is_err(),
+            "streaming on a detached/closed pool handle must return an error instead of Ok(false): {detached_handle_result:?}"
+        );
+        assert!(
+            normalize_native_stream_result(detached_handle_result, "items").is_err(),
+            "normalized detached pool stream must surface an error rather than a successful empty table"
+        );
+    }
+
+    #[tokio::test]
+    async fn row_limit_per_table_zero_is_rejected_without_touching_the_destination() {
+        // Zero would export nothing while looking like a successful "limit";
+        // refuse it up front as caller error (#14750).
+        let scratch_dir = std::env::temp_dir().join(format!("dbx-row-limit-zero-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch_dir).expect("scratch dir");
+        let request = DatabaseExportRequest {
+            export_id: "row-limit-zero".to_string(),
+            connection_id: "missing-connection".to_string(),
+            database: "db".to_string(),
+            schema: String::new(),
+            file_path: scratch_dir.join("should-not-exist.sql").to_string_lossy().into_owned(),
+            selected_tables: Vec::new(),
+            selected_objects: None,
+            excluded_tables: Vec::new(),
+            include_structure: false,
+            include_data: true,
+            include_objects: false,
+            include_create_database: false,
+            drop_table_if_exists: false,
+            omit_database_qualifier: false,
+            omit_auto_increment: false,
+            preserve_original_language: false,
+            fail_on_error: false,
+            prevent_overwrite: false,
+            output_compression: Default::default(),
+            insert_dialect: Default::default(),
+            insert_mode: Default::default(),
+            snapshot_session_id: None,
+            batch_size: 100,
+            split_max_mb: None,
+            row_limit_per_table: Some(0),
+            row_limit_sort_column: None,
+            row_limit_sort_descending: false,
+        };
+        let state = Arc::new(test_app_state(&scratch_dir).await);
+        let error = crate::data::database_export::export_database_sql_core(&state, &request, |_| {}).await;
+        assert!(error.is_err(), "a zero row limit must be rejected");
+        assert!(error.unwrap_err().contains("row_limit_per_table"), "error should name the field");
+        assert!(!std::path::Path::new(&request.file_path).exists(), "no destination file may be created");
+    }
 
     #[test]
     fn database_export_query_options_preserve_connection_timeout() {
@@ -5528,6 +8374,46 @@ mod tests {
             .expect("cancellation task should not panic");
         assert_eq!(result, Err(EXPORT_CANCELLED_ERROR.to_string()));
         clear_export_cancelled(&export_id).await;
+    }
+
+    #[tokio::test]
+    async fn postgres_pending_comment_query_cancel_is_never_a_lenient_error() {
+        for strict in [true, false] {
+            let export_id = format!("cancel-view-comments-{}", uuid::Uuid::new_v4());
+            let task_export_id = export_id.clone();
+            let (started, pending) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(async move {
+                let result = await_export_operation(
+                    &task_export_id,
+                    Box::pin(async move {
+                        started.send(()).unwrap();
+                        std::future::pending::<Result<String, String>>().await
+                    }),
+                )
+                .await;
+                let mut file = Vec::new();
+                let mut errors = LenientExportErrors::default();
+                let result = super::postgres_view_comments_or_definition(
+                    result,
+                    "CREATE VIEW v AS SELECT 1;".into(),
+                    "v",
+                    &mut file,
+                    strict,
+                    &mut errors,
+                );
+                (result, file, errors.count)
+            });
+            pending.await.unwrap();
+            set_export_cancelled(&export_id).await;
+            let (result, file, errors) = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+                .await
+                .expect("pending comment query must cancel promptly")
+                .unwrap();
+            clear_export_cancelled(&export_id).await;
+            assert_eq!(result, Err(EXPORT_CANCELLED_ERROR.to_string()));
+            assert!(file.is_empty(), "cancellation must not write an ERROR marker or definition");
+            assert_eq!(errors, 0, "cancellation is not an incomplete metadata export");
+        }
     }
 
     #[tokio::test]
@@ -5666,6 +8552,7 @@ mod tests {
             schema: "public".to_string(),
             file_path: "export.sql".to_string(),
             selected_tables,
+            selected_objects: None,
             excluded_tables: Vec::new(),
             include_structure,
             include_data,
@@ -5682,6 +8569,9 @@ mod tests {
             snapshot_session_id: None,
             batch_size: 1000,
             split_max_mb: None,
+            row_limit_per_table: None,
+            row_limit_sort_column: None,
+            row_limit_sort_descending: false,
             preserve_original_language: false,
         }
     }
@@ -5760,6 +8650,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn backup_writers_write_after_the_destination_identity_check() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(test_app_state(directory.path()).await);
+        for (name, split_max_mb) in [("plain.sql", None), ("split.sql", Some(1))] {
+            let path = directory.path().join(name);
+            let mut request = export_request(true, true, true, Vec::new());
+            request.file_path = path.to_string_lossy().into_owned();
+            request.split_max_mb = split_max_mb;
+
+            let mut writer = create_database_export_writer(&state, &request).await.expect("writer");
+            writer.write_all(b"SELECT 1;\n").unwrap();
+            writer.finish(name).unwrap();
+
+            assert!(path.is_file(), "{name} should exist after a successful write");
+        }
+    }
+
+    #[tokio::test]
     async fn backup_writer_does_not_overwrite_an_existing_file() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("existing.sql");
@@ -5790,12 +8698,13 @@ mod tests {
             functions: 1,
             triggers: 2,
             events: 1,
+            ..Default::default()
         };
 
         let cases = [
             ("structure", export_request(true, false, false, Vec::new()), 6),
             ("data", export_request(false, true, false, Vec::new()), 2),
-            ("objects", export_request(false, false, true, Vec::new()), 6),
+            ("objects", export_request(false, false, true, Vec::new()), 8),
             ("all", export_request(true, true, true, Vec::new()), 12),
             ("nothing", export_request(false, false, false, Vec::new()), 0),
         ];
@@ -5818,9 +8727,9 @@ mod tests {
     }
 
     #[test]
-    fn export_progress_total_excludes_schema_routines_for_selected_tables() {
-        // Counts are already filtered to the selected table/view set before
-        // workload calculation; schema-wide routines remain intentionally out.
+    fn export_progress_total_counts_selected_routines_but_not_schema_wide_objects() {
+        // Counts are already filtered to the selection before workload
+        // calculation, so selected routines count while triggers/events stay out.
         let counts = DatabaseExportObjectCounts {
             tables: 1,
             views: 1,
@@ -5831,10 +8740,342 @@ mod tests {
             functions: 5,
             triggers: 2,
             events: 3,
+            ..Default::default()
         };
-        let request = export_request(true, true, true, vec!["users".to_string(), "active_users".to_string()]);
+        let mut request = object_selection_request(vec![
+            selected_object("TABLE", "users", None),
+            selected_object("FUNCTION", "refresh_cache", None),
+        ]);
+        request.include_structure = true;
+        request.include_data = true;
+        assert_eq!(database_export_total_objects(&request, &counts), 14);
 
-        assert_eq!(database_export_total_objects(&request, &counts), 5);
+        // A table-name selection collects no routines, so none are counted either.
+        let table_names = export_request(true, true, true, vec!["users".to_string()]);
+        assert_eq!(database_export_total_objects(&table_names, &counts), 5);
+    }
+
+    #[test]
+    fn export_progress_total_counts_collected_standalone_sequences_and_packages() {
+        // These lists are only filled when their objects are exported, so they always
+        // count, including the objects-only export that used to report 10/7 (#13940).
+        let counts = DatabaseExportObjectCounts {
+            views: 2,
+            standalone_sequences: 3,
+            procedures: 3,
+            functions: 2,
+            packages: 4,
+            ..Default::default()
+        };
+
+        assert_eq!(database_export_total_objects(&export_request(false, false, true, Vec::new()), &counts), 14);
+    }
+
+    fn selected_object(object_type: &str, name: &str, signature: Option<&str>) -> super::DatabaseExportSelectedObject {
+        super::DatabaseExportSelectedObject {
+            object_type: object_type.to_string(),
+            name: name.to_string(),
+            signature: signature.map(str::to_string),
+        }
+    }
+
+    fn object_selection_request(objects: Vec<super::DatabaseExportSelectedObject>) -> DatabaseExportRequest {
+        let mut request = export_request(false, false, true, Vec::new());
+        request.selected_objects = Some(objects);
+        request
+    }
+
+    fn routine_object(object_type: &str, name: &str, signature: Option<&str>) -> ObjectInfo {
+        ObjectInfo {
+            object_type: object_type.to_string(),
+            signature: signature.map(str::to_string),
+            ..routine(name, "")
+        }
+    }
+
+    #[test]
+    fn routines_and_packages_follow_include_objects_and_typed_selections() {
+        use super::{exports_database_routines, exports_package_objects};
+
+        let picked = || vec![selected_object("PROCEDURE", "PRC_CLEAR_ORDERS", None)];
+        let cases = [
+            (
+                "objects only, object browser selection",
+                DatabaseType::Oracle,
+                object_selection_request(picked()),
+                true,
+                true,
+            ),
+            (
+                "objects only, whole schema",
+                DatabaseType::Oracle,
+                export_request(false, false, true, Vec::new()),
+                true,
+                true,
+            ),
+            // Table names carry no type, so they must not pull in routines of the same name.
+            (
+                "table name selection",
+                DatabaseType::Oracle,
+                export_request(true, true, true, vec!["ORDERS".to_string()]),
+                false,
+                false,
+            ),
+            ("structure only", DatabaseType::Oracle, export_request(true, false, false, Vec::new()), false, false),
+            ("oceanbase oracle", DatabaseType::OceanbaseOracle, object_selection_request(picked()), true, true),
+            ("dameng", DatabaseType::Dameng, object_selection_request(picked()), true, true),
+            ("postgres has no packages", DatabaseType::Postgres, object_selection_request(picked()), true, false),
+        ];
+        for (name, db_type, request, routines, packages) in cases {
+            assert_eq!(exports_database_routines(&request), routines, "{name}");
+            assert_eq!(exports_package_objects(&request, db_type), packages, "{name}");
+        }
+    }
+
+    #[test]
+    fn selections_match_objects_by_type_name_and_signature() {
+        use super::{DatabaseExportObjectKind as Kind, DatabaseExportSelection};
+
+        let orders_table = selected_object("TABLE", "orders", None);
+        let orders_function = selected_object("FUNCTION", "orders", Some("integer"));
+        let cases = [
+            (
+                "a table does not select a function of the same name",
+                object_selection_request(vec![orders_table.clone()]),
+                Kind::Function,
+                routine_object("FUNCTION", "orders", Some("integer")),
+                false,
+            ),
+            (
+                "a function does not select a procedure of the same name",
+                object_selection_request(vec![selected_object("FUNCTION", "sync", None)]),
+                Kind::Procedure,
+                routine_object("PROCEDURE", "sync", None),
+                false,
+            ),
+            (
+                "a picked overload selects that overload",
+                object_selection_request(vec![orders_function.clone()]),
+                Kind::Function,
+                routine_object("FUNCTION", "orders", Some(" integer ")),
+                true,
+            ),
+            (
+                "a picked overload does not select another one",
+                object_selection_request(vec![orders_function.clone()]),
+                Kind::Function,
+                routine_object("FUNCTION", "orders", Some("integer, text")),
+                false,
+            ),
+            (
+                "a routine picked without a signature selects every overload",
+                object_selection_request(vec![selected_object("PROCEDURE", "PRC_CLEAR_ORDERS", None)]),
+                Kind::Procedure,
+                routine_object("PROCEDURE", "PRC_CLEAR_ORDERS", Some("p_days NUMBER")),
+                true,
+            ),
+            (
+                "a package selects its body",
+                object_selection_request(vec![selected_object("PACKAGE", "PKG_ORDER", None)]),
+                Kind::PackageBody,
+                routine_object("PACKAGE BODY", "PKG_ORDER", None),
+                true,
+            ),
+            (
+                "a package body does not select its spec",
+                object_selection_request(vec![selected_object("PACKAGE_BODY", "PKG_ORDER", None)]),
+                Kind::Package,
+                routine_object("PACKAGE", "PKG_ORDER", None),
+                false,
+            ),
+            (
+                "a sequence is matched as a sequence",
+                object_selection_request(vec![selected_object("SEQUENCE", "SEQ_ORDER", None)]),
+                Kind::Sequence,
+                routine_object("SEQUENCE", "SEQ_ORDER", None),
+                true,
+            ),
+            (
+                "table names do not select a routine of the same name",
+                export_request(true, true, true, vec!["orders".to_string()]),
+                Kind::Function,
+                routine_object("FUNCTION", "orders", None),
+                false,
+            ),
+            (
+                "table names still select a standalone sequence",
+                export_request(true, false, true, vec!["SEQ_ORDER".to_string()]),
+                Kind::Sequence,
+                routine_object("SEQUENCE", "SEQ_ORDER", None),
+                true,
+            ),
+            (
+                "the whole schema selects everything",
+                export_request(false, false, true, Vec::new()),
+                Kind::Function,
+                routine_object("FUNCTION", "orders", None),
+                true,
+            ),
+        ];
+        for (name, request, kind, object, expected) in cases {
+            assert_eq!(
+                DatabaseExportSelection::from_request(&request).includes_object(kind, &object),
+                expected,
+                "{name}"
+            );
+        }
+
+        let functions_only = DatabaseExportSelection::from_request(&object_selection_request(vec![orders_function]));
+        assert!(!functions_only.includes_relation("orders"), "a function does not select a table of the same name");
+        assert!(functions_only.relation_names().is_empty());
+        let tables_and_views = DatabaseExportSelection::from_request(&object_selection_request(vec![
+            orders_table,
+            selected_object("VIEW", "v_orders", None),
+            selected_object("MATERIALIZED_VIEW", "mv_orders", None),
+        ]));
+        for relation in ["orders", "v_orders", "mv_orders"] {
+            assert!(tables_and_views.includes_relation(relation), "{relation}");
+        }
+    }
+
+    #[test]
+    fn postgres_sequences_follow_their_table_or_an_object_browser_pick() {
+        use super::exports_postgres_sequence;
+        use std::collections::HashSet;
+
+        let none = HashSet::new();
+        let orders = HashSet::from(["orders"]);
+        let picked = HashSet::from(["invoice_seq".to_string()]);
+        let nothing_picked = HashSet::new();
+        let cases = [
+            ("whole schema, owned", "orders_id_seq", Some("orders"), &none, true, None, true),
+            ("whole schema, standalone", "invoice_seq", None, &none, true, None, true),
+            ("whole schema without objects, standalone", "invoice_seq", None, &none, false, None, false),
+            ("table names, owned by a picked table", "orders_id_seq", Some("orders"), &orders, true, None, true),
+            ("table names, standalone", "invoice_seq", None, &orders, true, None, false),
+            ("object pick, standalone", "invoice_seq", None, &none, true, Some(&picked), true),
+            ("object pick, other standalone", "other_seq", None, &none, true, Some(&picked), false),
+            ("object pick without objects", "invoice_seq", None, &none, false, Some(&picked), false),
+            (
+                "object pick, owned by an unpicked table",
+                "orders_id_seq",
+                Some("orders"),
+                &none,
+                true,
+                Some(&picked),
+                false,
+            ),
+            (
+                "object pick, owned by a picked table",
+                "orders_id_seq",
+                Some("orders"),
+                &orders,
+                true,
+                Some(&nothing_picked),
+                true,
+            ),
+        ];
+        for (name, sequence, owner, selected_tables, include_objects, selected_sequences, expected) in cases {
+            assert_eq!(
+                exports_postgres_sequence(
+                    sequence,
+                    owner,
+                    selected_tables,
+                    &none,
+                    true,
+                    include_objects,
+                    selected_sequences,
+                ),
+                expected,
+                "{name}"
+            );
+        }
+
+        // Objects-only exports skip owned sequences. Data-only exports opt in
+        // to owned sequences for the tables whose rows are actually exported.
+        let without_structure_cases = [
+            ("objects only whole schema, standalone", "invoice_seq", None, &none, true, None, true),
+            ("objects only whole schema, owned", "orders_id_seq", Some("orders"), &none, true, None, false),
+            ("objects only table selection, standalone", "invoice_seq", None, &orders, true, None, false),
+            ("objects only table selection, owned", "orders_id_seq", Some("orders"), &orders, true, None, false),
+            ("objects only object pick, standalone", "invoice_seq", None, &none, true, Some(&picked), true),
+            ("without structure or objects, standalone", "invoice_seq", None, &none, false, None, false),
+        ];
+        for (name, sequence, owner, selected_tables, include_objects, selected_sequences, expected) in
+            without_structure_cases
+        {
+            assert_eq!(
+                exports_postgres_sequence(
+                    sequence,
+                    owner,
+                    selected_tables,
+                    &none,
+                    false,
+                    include_objects,
+                    selected_sequences,
+                ),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn database_export_list_object_types_narrows_postgres_to_routines() {
+        use super::database_export_list_object_types;
+
+        assert_eq!(
+            database_export_list_object_types(DatabaseType::Postgres, true, true, false, false),
+            Some(vec!["PROCEDURE".to_string(), "FUNCTION".to_string()])
+        );
+        assert_eq!(
+            database_export_list_object_types(DatabaseType::OpenGauss, true, true, false, false),
+            Some(vec!["PROCEDURE".to_string(), "FUNCTION".to_string()])
+        );
+        // MySQL needs triggers/events, Oracle needs packages/sequences, Kingbase needs sequences.
+        assert_eq!(database_export_list_object_types(DatabaseType::Mysql, true, true, false, false), None);
+        assert_eq!(database_export_list_object_types(DatabaseType::Oracle, true, true, true, true), None);
+        assert_eq!(database_export_list_object_types(DatabaseType::Kingbase, true, true, true, false), None);
+    }
+
+    #[test]
+    fn object_selections_never_fall_back_to_the_whole_schema() {
+        use super::{exports_oracle_sequence_objects, exports_schema_wide_objects, exports_whole_schema};
+
+        let mut request = object_selection_request(vec![selected_object("FUNCTION", "orders", None)]);
+        request.include_structure = true;
+        assert!(!exports_whole_schema(&request));
+        assert!(!exports_schema_wide_objects(&request));
+        assert!(!exports_oracle_sequence_objects(&request, DatabaseType::Oracle));
+
+        let empty: DatabaseExportRequest = serde_json::from_value(json!({
+            "exportId": "export-1",
+            "connectionId": "connection-1",
+            "database": "app",
+            "schema": "public",
+            "filePath": "app.sql",
+            "selectedObjects": [],
+            "includeStructure": false,
+            "includeData": false,
+            "includeObjects": true,
+            "batchSize": 1000
+        }))
+        .expect("deserialize an empty object selection");
+        assert_eq!(empty.selected_objects, Some(Vec::new()));
+        assert!(!exports_whole_schema(&empty), "an empty selection is not the whole schema");
+    }
+
+    #[tokio::test]
+    async fn empty_object_selection_is_rejected_before_exporting() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(test_app_state(directory.path()).await);
+        let mut request = object_selection_request(Vec::new());
+        request.file_path = directory.path().join("empty.sql").to_string_lossy().into_owned();
+
+        let error = super::export_database_sql_core(&state, &request, |_| {}).await.unwrap_err();
+
+        assert_eq!(error, "No objects are selected for export");
+        assert!(!directory.path().join("empty.sql").exists());
     }
 
     #[test]
@@ -5864,7 +9105,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_sequences_are_exported_for_oracle_kingbase_vastbase() {
+    fn standalone_sequence_export_follows_the_selected_scope() {
         use super::exports_standalone_sequence_objects;
 
         let cases = [
@@ -5873,6 +9114,32 @@ mod tests {
             ("vastbase include objects", DatabaseType::Vastbase, export_request(false, false, true, Vec::new()), true),
             ("oracle include objects", DatabaseType::Oracle, export_request(false, false, true, Vec::new()), true),
             ("oracle structure only", DatabaseType::Oracle, export_request(true, false, false, Vec::new()), true),
+            (
+                "oceanbase oracle include objects",
+                DatabaseType::OceanbaseOracle,
+                export_request(false, false, true, Vec::new()),
+                true,
+            ),
+            (
+                "oceanbase oracle selected sequence",
+                DatabaseType::OceanbaseOracle,
+                object_selection_request(vec![selected_object("SEQUENCE", "ORDER_SEQ", None)]),
+                true,
+            ),
+            (
+                "oceanbase oracle structure only",
+                DatabaseType::OceanbaseOracle,
+                export_request(true, false, false, Vec::new()),
+                false,
+            ),
+            ("sundb structure only", DatabaseType::Sundb, export_request(true, false, false, Vec::new()), true),
+            ("sundb data only", DatabaseType::Sundb, export_request(false, true, false, Vec::new()), false),
+            (
+                "sundb selected table",
+                DatabaseType::Sundb,
+                export_request(true, false, false, vec!["ORDERS".to_string()]),
+                false,
+            ),
             ("postgres include objects", DatabaseType::Postgres, export_request(false, false, true, Vec::new()), false),
             ("mysql include objects", DatabaseType::Mysql, export_request(false, false, true, Vec::new()), false),
         ];
@@ -6036,6 +9303,68 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_export_wraps_batch_scoped_objects_with_go() {
+        let cases = [
+            (ObjectSourceKind::View, "CREATE VIEW [dbo].[v] AS SELECT 1;"),
+            (ObjectSourceKind::Procedure, "CREATE PROCEDURE [dbo].[p] AS SELECT 1;"),
+            (ObjectSourceKind::Function, "CREATE FUNCTION [dbo].[f]() RETURNS INT AS BEGIN RETURN 1 END;"),
+            (ObjectSourceKind::Trigger, "CREATE TRIGGER [dbo].[trg] ON [dbo].[orders] AFTER INSERT AS SELECT 1;"),
+        ];
+        for (kind, source) in cases {
+            let ddl =
+                build_database_export_object_source_sql(DatabaseType::SqlServer, &kind, "obj", source, "dbo", false);
+            assert_eq!(ddl, format!("GO\n{source}\nGO"), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_export_keeps_non_batch_scoped_objects_unchanged() {
+        let source = "CREATE SEQUENCE [dbo].[s] START WITH 1;";
+        let ddl = build_database_export_object_source_sql(
+            DatabaseType::SqlServer,
+            &ObjectSourceKind::Sequence,
+            "s",
+            source,
+            "dbo",
+            false,
+        );
+        assert_eq!(ddl, source);
+    }
+
+    #[test]
+    fn sqlserver_export_batches_place_each_create_first() {
+        let view = build_database_export_object_source_sql(
+            DatabaseType::SqlServer,
+            &ObjectSourceKind::View,
+            "v",
+            "CREATE VIEW [dbo].[v] AS SELECT 1;",
+            "dbo",
+            false,
+        );
+        let trigger = build_database_export_object_source_sql(
+            DatabaseType::SqlServer,
+            &ObjectSourceKind::Trigger,
+            "trg",
+            "CREATE TRIGGER [dbo].[trg] ON [dbo].[orders] AFTER INSERT AS SELECT 1;",
+            "dbo",
+            false,
+        );
+        let script = format!(
+            "CREATE TABLE [dbo].[orders] ([id] int);\nINSERT INTO [dbo].[orders] VALUES (1);\n{view}\n{trigger}\n"
+        );
+
+        let batches = crate::sql::split_sql_batches(&script);
+        assert!(
+            batches.iter().any(|batch| batch.trim_start().starts_with("CREATE VIEW [dbo].[v]")),
+            "view must start its own batch: {batches:?}"
+        );
+        assert!(
+            batches.iter().any(|batch| batch.trim_start().starts_with("CREATE TRIGGER [dbo].[trg]")),
+            "trigger must start its own batch: {batches:?}"
+        );
+    }
+
+    #[test]
     fn postgres_extension_ddl_uses_target_default_version_and_source_schema() {
         let extension = PostgresExportExtension { name: "pg_trgm".to_string(), schema: "addons".to_string() };
 
@@ -6076,7 +9405,10 @@ mod tests {
 
     #[test]
     fn postgres_all_schema_export_creates_quoted_schema_if_missing() {
-        assert_eq!(postgres_create_schema_sql("tenant\"data"), "CREATE SCHEMA IF NOT EXISTS \"tenant\"\"data\";");
+        assert_eq!(
+            postgres_create_schema_sql("tenant\"data", &DatabaseType::Postgres, None),
+            "CREATE SCHEMA IF NOT EXISTS \"tenant\"\"data\";"
+        );
     }
 
     #[test]
@@ -6218,6 +9550,100 @@ mod tests {
     }
 
     #[test]
+    fn postgres_export_defers_foreign_keys_after_standard_and_escape_strings() {
+        for literal in [r"'\'", r"E'it\'s, (here);'"] {
+            let ddl = format!(
+                r#"CREATE TABLE "s"."t" (
+  id int PRIMARY KEY,
+  pid int,
+  path text DEFAULT {literal},
+  FOREIGN KEY (pid) REFERENCES "s"."t"(id)
+);
+COMMENT ON TABLE "s"."t" IS 'kept';"#
+            );
+            let (stripped, deferred) = extract_postgres_deferred_foreign_keys(&ddl, "s", "t");
+            assert!(stripped.contains(&format!("path text DEFAULT {literal}\n);")), "{stripped}");
+            assert!(stripped.ends_with(r#"COMMENT ON TABLE "s"."t" IS 'kept';"#));
+            assert_eq!(deferred, [r#"ALTER TABLE "s"."t" ADD FOREIGN KEY (pid) REFERENCES "s"."t"(id);"#]);
+        }
+    }
+
+    #[test]
+    fn dameng_export_defers_inline_foreign_keys_preserving_storage_comments_and_indexes() {
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Dameng));
+        assert!(super::defers_export_inline_foreign_keys(DatabaseType::Postgres));
+        assert!(!super::defers_export_inline_foreign_keys(DatabaseType::Mysql));
+
+        let ddl = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"EXECUTION_ID_\" NVARCHAR2(64),\n",
+            "\"PROCESS_INSTANCE_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\"),\n",
+            "CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;\n",
+            "COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';\n",
+            "CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"
+        );
+
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(ddl, "SECRECY_DB2", "ACT_RU_DEADLETTER_JOB", DatabaseType::Dameng);
+
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("COMMENT ON TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" IS 'deadletter jobs';"),
+            "stripped: {stripped}"
+        );
+        assert!(
+            stripped.contains("CREATE INDEX \"SECRECY_DB2\".\"ACT_IDX_DJOB_CORRELATION_ID\" ON \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" (\"CORRELATION_ID_\");"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_EXECUTION\" FOREIGN KEY(\"EXECUTION_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_DEADLETTER_JOB\" ADD CONSTRAINT \"ACT_FK_DJOB_PROC_INST\" FOREIGN KEY(\"PROCESS_INSTANCE_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\");".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn dameng_export_defers_unnamed_and_self_referencing_foreign_keys_and_leaves_plain_tables_intact() {
+        let plain = "CREATE TABLE \"SECRECY_DB2\".\"ACT_RE_DEPLOYMENT\"\n(\n\"ID_\" NVARCHAR2(64) NOT NULL,\nNOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;";
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(plain, "SECRECY_DB2", "ACT_RE_DEPLOYMENT", DatabaseType::Dameng);
+        assert_eq!(stripped, plain);
+        assert!(deferred.is_empty());
+
+        let self_ref = concat!(
+            "CREATE TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"\n",
+            "(\n",
+            "\"ID_\" NVARCHAR2(64) NOT NULL,\n",
+            "\"PARENT_ID_\" NVARCHAR2(64),\n",
+            "NOT CLUSTER PRIMARY KEY(\"ID_\"),\n",
+            "FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"
+        );
+        let (stripped, deferred) =
+            super::extract_deferred_foreign_keys(self_ref, "", "ACT_RU_EXECUTION", DatabaseType::Dameng);
+        assert!(!stripped.contains("FOREIGN KEY"), "stripped: {stripped}");
+        assert!(
+            stripped.contains("NOT CLUSTER PRIMARY KEY(\"ID_\")) STORAGE(ON \"MAIN\", CLUSTERBTR) ;"),
+            "stripped: {stripped}"
+        );
+        assert_eq!(
+            deferred,
+            vec![
+                "ALTER TABLE \"SECRECY_DB2\".\"ACT_RU_EXECUTION\" ADD FOREIGN KEY(\"PARENT_ID_\") REFERENCES \"SECRECY_DB2\".\"ACT_RU_EXECUTION\"(\"ID_\") ON DELETE CASCADE;".to_string()
+            ]
+        );
+    }
+
+    #[test]
     fn concurrent_prefetch_only_allowed_for_multi_connection_pools() {
         use crate::connection::PoolKind;
 
@@ -6342,6 +9768,172 @@ mod tests {
         assert_eq!(sorted.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), vec!["z_view", "a_view"]);
     }
 
+    fn postgres_view_relation(schema: &str, name: &str) -> super::PostgresExportRelation {
+        super::PostgresExportRelation { schema: schema.to_string(), name: name.to_string() }
+    }
+
+    #[test]
+    fn postgres_all_schema_view_order_follows_objects_not_schema_blocks() {
+        let views = vec![
+            postgres_view_relation("a", "last"),
+            postgres_view_relation("z", "middle"),
+            postgres_view_relation("a", "first"),
+        ];
+        let dependencies = vec![(views[0].clone(), views[1].clone()), (views[1].clone(), views[2].clone())];
+        assert_eq!(super::sort_postgres_all_schema_views(&views, &dependencies).unwrap(), vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn postgres_all_schema_view_order_preserves_qualified_identity_and_selection() {
+        let views = vec![
+            postgres_view_relation("a.b", "c"),
+            postgres_view_relation("a", "b.c"),
+            postgres_view_relation("a", "same"),
+            postgres_view_relation("z", "same"),
+            postgres_view_relation("Quoted\"Schema", "Case.Sensitive"),
+        ];
+        let mut dependencies = vec![
+            (views[0].clone(), views[1].clone()),
+            (views[2].clone(), views[3].clone()),
+            (views[2].clone(), views[3].clone()), // duplicate edge
+            (views[4].clone(), views[4].clone()), // rewrite rule's own relation
+            (views[4].clone(), postgres_view_relation("outside", "omitted")),
+            (postgres_view_relation("outside", "unselected"), views[0].clone()),
+        ];
+        let order = super::sort_postgres_all_schema_views(&views, &dependencies).unwrap();
+        assert_eq!(order, vec![1, 3, 4, 0, 2]);
+        dependencies.reverse();
+        assert_eq!(super::sort_postgres_all_schema_views(&views, &dependencies).unwrap(), order);
+        assert_eq!(super::sort_postgres_all_schema_views(&views, &[]).unwrap(), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn postgres_all_schema_view_order_rejects_cycles_and_duplicate_nodes() {
+        let views = vec![postgres_view_relation("a", "v"), postgres_view_relation("z", "v")];
+        let cycle = vec![(views[0].clone(), views[1].clone()), (views[1].clone(), views[0].clone())];
+        assert!(super::sort_postgres_all_schema_views(&views, &cycle).unwrap_err().contains("cyclic"));
+        assert!(super::sort_postgres_all_schema_views(&[views[0].clone(), views[0].clone()], &[]).is_err());
+    }
+
+    #[test]
+    fn postgres_all_schema_layout_preserves_valid_schema_blocks() {
+        let schemas = vec!["a".to_string(), "z".to_string()];
+        let views = vec![postgres_view_relation("a", "base"), postgres_view_relation("z", "report")];
+        let tables = vec![postgres_view_relation("z", "items")];
+        // No relation edges: a.function -> z.table DEFAULT / z.view must retain
+        // a's tail before z's prefix/views. Function edges are deliberately not modeled.
+        assert!(!super::postgres_export_requires_global_view_phase(&schemas, &views, &tables, &[]));
+        // A forward cross-schema relation edge does not justify disturbing that layout.
+        let forward = vec![(views[1].clone(), views[0].clone())];
+        assert!(!super::postgres_export_requires_global_view_phase(&schemas, &views, &tables, &forward));
+        let local = vec![(views[1].clone(), tables[0].clone())];
+        assert!(!super::postgres_export_requires_global_view_phase(&schemas, &views, &tables, &local));
+    }
+
+    #[test]
+    fn postgres_all_schema_layout_reorders_backward_included_view_or_table_edges() {
+        let schemas = vec!["a".to_string(), "z".to_string()];
+        let views = vec![postgres_view_relation("a", "report"), postgres_view_relation("z", "base")];
+        let tables = vec![postgres_view_relation("z", "items")];
+        let backward_view = vec![(views[0].clone(), views[1].clone())];
+        assert!(super::postgres_export_requires_global_view_phase(&schemas, &views, &tables, &backward_view));
+        let backward_table = vec![(views[0].clone(), tables[0].clone())];
+        assert!(
+            super::postgres_export_requires_global_view_phase(&schemas, &views[..1], &tables, &backward_table),
+            "even a single exported view can require a later table structure"
+        );
+    }
+
+    #[test]
+    fn postgres_all_schema_layout_ignores_omitted_and_data_only_relations() {
+        let schemas = vec!["a".to_string(), "z".to_string()];
+        let views = vec![postgres_view_relation("a", "report")];
+        let later_table = postgres_view_relation("z", "items");
+        let dependencies = vec![(views[0].clone(), later_table.clone())];
+        // An excluded/extension-owned/failed-DDL/data-only table is not a created
+        // relation. Moving schema blocks cannot supply its missing structure.
+        assert!(!super::postgres_export_requires_global_view_phase(&schemas, &views, &[], &dependencies));
+        let omitted_view = vec![(postgres_view_relation("a", "unselected"), later_table.clone())];
+        assert!(!super::postgres_export_requires_global_view_phase(&schemas, &views, &[later_table], &omitted_view));
+    }
+
+    #[test]
+    fn postgres_all_schema_view_order_failure_policy_is_explicit() {
+        let mut file = Vec::new();
+        let mut errors = LenientExportErrors::default();
+        let failure = "catalog lookup failed".to_string();
+        assert!(super::postgres_view_order_or_fallback(Err(failure.clone()), 2, &mut file, true, &mut errors).is_err());
+        assert!(file.is_empty());
+        assert_eq!(errors.count, 0);
+        assert_eq!(
+            super::postgres_view_order_or_fallback(Err(failure), 2, &mut file, false, &mut errors).unwrap(),
+            vec![0, 1]
+        );
+        assert_eq!(errors.count, 1);
+        assert!(String::from_utf8(file.clone())
+            .unwrap()
+            .contains("-- ERROR resolving global view dependency order: catalog lookup failed"));
+        let before = file.clone();
+        assert_eq!(
+            super::postgres_view_order_or_fallback(
+                Err(super::EXPORT_CANCELLED_ERROR.to_string()),
+                2,
+                &mut file,
+                false,
+                &mut errors
+            )
+            .unwrap_err(),
+            super::EXPORT_CANCELLED_ERROR
+        );
+        assert_eq!(file, before, "cancellation is never converted into a lenient success");
+        assert_eq!(errors.count, 1);
+    }
+
+    #[test]
+    fn postgres_all_schema_view_spool_keeps_exact_ddl_ranges() {
+        use std::io::Seek;
+        let dir = tempfile::tempdir().unwrap();
+        let mut phases = super::PostgresSchemaExportPhases::new(dir.path(), 0).unwrap();
+        let sources = [
+            "CREATE VIEW \"a.b\".\"c\" AS SELECT 'x;y' AS value;",
+            "CREATE MATERIALIZED VIEW a.\"b.c\" AS SELECT 42 AS value;",
+        ];
+        phases.push_view("a.b", &table("c", "VIEW"), sources[0]).unwrap();
+        phases.push_view("a", &table("b.c", "MATERIALIZED VIEW"), sources[1]).unwrap();
+        phases.view_spool.take().unwrap().flush().unwrap();
+        assert!(matches!(phases.views[1].kind, ObjectSourceKind::MaterializedView));
+        let mut output = Vec::new();
+        for index in [1, 0] {
+            let view = &phases.views[index];
+            let mut file = std::fs::File::open(&phases.view_path).unwrap();
+            file.seek(std::io::SeekFrom::Start(view.offset)).unwrap();
+            let mut source = std::io::BufReader::new(file.take(view.length));
+            super::copy_postgres_export_phase(&mut source, &mut output, "view-spool-unit").unwrap();
+        }
+        assert_eq!(String::from_utf8(output).unwrap(), format!("{}\n{}\n", sources[1], sources[0]));
+    }
+
+    #[tokio::test]
+    async fn postgres_all_schema_phase_copy_observes_cancellation() {
+        let export_id = uuid::Uuid::new_v4().to_string();
+        super::set_export_cancelled(&export_id).await;
+        let mut source = std::io::Cursor::new("CREATE TABLE a.t (id int);\n");
+        let mut output = Vec::new();
+        let result = super::copy_postgres_export_phase(&mut source, &mut output, &export_id);
+        super::clear_export_cancelled(&export_id).await;
+        assert_eq!(result.unwrap_err(), super::EXPORT_CANCELLED_ERROR);
+        assert!(output.is_empty());
+    }
+
+    #[test]
+    fn postgres_view_dependency_query_reads_view_and_materialized_view_rules_in_one_schema() {
+        let sql = POSTGRES_EXPORT_VIEW_DEPENDENCIES_SQL;
+        assert!(sql.contains("dep.classid = 'pg_catalog.pg_rewrite'::regclass"), "{sql}");
+        assert!(sql.contains("src.relkind IN ('v', 'm')"), "{sql}");
+        assert!(sql.contains("src.oid <> tgt.oid"), "{sql}");
+        assert!(sql.contains("src_ns.nspname = $1") && sql.contains("tgt_ns.nspname = $1"), "{sql}");
+    }
+
     #[test]
     fn mysql_view_dependency_metadata_is_escaped_and_parsed() {
         let sql = mysql_view_dependencies_sql("prod'o");
@@ -6368,16 +9960,69 @@ mod tests {
 
     #[test]
     fn builds_drop_table_if_exists_with_qualified_mysql_name() {
-        let sql = drop_table_if_exists_sql("users", "app", &DatabaseType::Mysql);
+        let sql = drop_table_if_exists_sql("users", "app", &DatabaseType::Mysql, None);
 
         assert_eq!(sql, "DROP TABLE IF EXISTS `users`;");
     }
 
     #[test]
-    fn builds_drop_table_if_exists_without_empty_schema() {
-        let sql = drop_table_if_exists_sql("users", "", &DatabaseType::Postgres);
+    fn postgres_cleanup_is_one_statement_with_restrict_and_grouped_tables() {
+        let sql = postgres_restore_cleanup_sql(
+            &[r#""public"."children""#.to_string(), r#""public"."parents""#.to_string()],
+            &[(r#""public"."it's $dbx_cleanup$""#.to_string(), false, true)],
+        )
+        .unwrap();
+        assert!(sql.contains("it''s $dbx_cleanup$"));
+        assert!(sql.contains("DO $dbx_cleanup_$"));
+        assert!(sql.contains(r#"DROP TABLE IF EXISTS "public"."children", "public"."parents" RESTRICT;"#));
+        assert!(!sql.contains("CASCADE"));
+        let mut splitter = super::SqlStatementSplitter::with_options(super::SqlParsingOptions::for_database_type(
+            DatabaseType::Postgres,
+        ));
+        let mut statements = splitter.push_chunk(&sql);
+        statements.extend(splitter.finish());
+        assert_eq!(statements.len(), 1);
+        assert!(postgres_restore_cleanup_sql(&[], &[]).is_none());
+    }
 
-        assert_eq!(sql, "DROP TABLE IF EXISTS \"users\" CASCADE;");
+    #[test]
+    fn postgres_dependent_view_lookup_walks_view_to_view_dependencies() {
+        // A view that reads another view inherits the table dependency; a single
+        // pg_depend hop would leave it out of the source cleanup candidates.
+        let sql = POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL;
+        assert!(sql.contains("WITH RECURSIVE"), "{sql}");
+        assert!(sql.contains("dep.refobjid = dependents.view_oid"), "{sql}");
+        assert!(sql.contains("src.relkind IN ('v', 'm')"), "{sql}");
+    }
+
+    #[test]
+    fn postgres_materialized_view_definition_does_not_include_a_drop() {
+        let source = "CREATE MATERIALIZED VIEW public.user_rollup AS SELECT 1";
+        for drop_if_exists in [false, true] {
+            let sql = build_database_export_object_source_sql(
+                DatabaseType::Postgres,
+                &ObjectSourceKind::View,
+                "user_rollup",
+                source,
+                "public",
+                drop_if_exists,
+            );
+            assert_eq!(sql, format!("{source};"));
+        }
+    }
+
+    #[test]
+    fn plain_postgres_view_export_keeps_create_or_replace() {
+        let sql = build_database_export_object_source_sql(
+            DatabaseType::Postgres,
+            &ObjectSourceKind::View,
+            "active_users",
+            "CREATE OR REPLACE VIEW public.active_users AS SELECT 1",
+            "public",
+            true,
+        );
+
+        assert_eq!(sql, "CREATE OR REPLACE VIEW public.active_users AS SELECT 1;");
     }
 
     #[test]
@@ -6505,6 +10150,7 @@ mod tests {
             "places",
             "app",
             &DatabaseType::Mysql,
+            None,
         );
 
         assert_eq!(
@@ -6538,6 +10184,114 @@ mod tests {
     }
 
     #[test]
+    fn postgres_spatial_export_type_preserves_quoted_identifier_boundaries() {
+        for data_type in
+            ["geometry", "GEOGRAPHY(Point,4326)", "spatial.geometry", "\"spatial.schema(1)\".\"geometry\"(PointZ,4326)"]
+        {
+            assert!(super::is_postgres_spatial_export_type(data_type), "{data_type}");
+        }
+        for data_type in [
+            "text",
+            "geometry[]",
+            "geometry(Point,4326)[]",
+            "geography(Point,4326)[]",
+            "\"spatial\".\"geometry\"(PointZ,4326)[]",
+            "\"fake.geometry\"",
+            "spatial.\"fake.geometry\"",
+            "\"GEOMETRY\"",
+        ] {
+            assert!(!super::is_postgres_spatial_export_type(data_type), "{data_type}");
+        }
+    }
+
+    #[test]
+    fn postgres_spatial_database_export_preserves_canonical_ewkb_in_both_dialects() {
+        let hex = "0101000020E6100000000000000000F03F0000000000000040";
+        for dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
+            let mut output = Vec::new();
+            super::write_database_export_rows_with_mode(
+                &mut output,
+                &[vec![json!(format!("DBX_PG_EWKB:{hex}")), Value::Null, json!("DBX_PG_EWKB:not geometry")]],
+                &["shape".into(), "location".into(), "label".into()],
+                &[Some("geometry(Point,4326)".into()), Some("geography".into()), Some("text".into())],
+                &[],
+                "places",
+                "public",
+                &DatabaseType::Postgres,
+                None,
+                dialect,
+                Default::default(),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            let output = String::from_utf8(output).unwrap();
+            assert!(output.contains(&format!("VALUES ('{hex}', NULL, 'DBX_PG_EWKB:not geometry');")), "{output}");
+        }
+    }
+
+    #[test]
+    fn postgres_spatial_database_export_rejects_corrupt_internal_values() {
+        for value in ["DBX_PG_EWKB:", "DBX_PG_EWKB:0", "DBX_PG_EWKB:xx", "DBX_PG_EWKB:00');--"] {
+            let mut output = Vec::new();
+            let error = write_database_export_rows(
+                &mut output,
+                &[vec![json!(value)]],
+                &["shape".into()],
+                &[Some("geometry".into())],
+                &[],
+                "places",
+                "public",
+                &DatabaseType::Postgres,
+                SqlInsertDialect::Source,
+            )
+            .unwrap_err();
+            assert!(error.contains("expected hexadecimal EWKB"));
+            assert!(output.is_empty());
+        }
+        let marker = json!("DBX_PG_EWKB:0101000000000000000000F03F0000000000000040");
+        for (db, column_type) in [
+            (Some(DatabaseType::Mysql), Some("geometry")),
+            (Some(DatabaseType::Xugu), Some("geometry")),
+            (Some(DatabaseType::Postgres), Some("text")),
+            (Some(DatabaseType::Postgres), Some("geometry(Point,4326)[]")),
+            (Some(DatabaseType::Postgres), Some("geography(Point,4326)[]")),
+            (Some(DatabaseType::Postgres), None),
+            (None, Some("geometry")),
+        ] {
+            assert!(super::postgres_spatial_export_hex(&marker, db, column_type).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn postgres_spatial_export_projection_handles_qualified_types_and_quoted_identifiers() {
+        let columns = vec!["id".into(), "shape\"quoted".into(), "location".into(), "label".into()];
+        let types = vec![
+            Some("int".into()),
+            Some("\"spatial\".\"geometry\"(PointZ,4326)".into()),
+            Some("spatial.geography".into()),
+            Some("text".into()),
+        ];
+        let sql = database_export_select_sql(&columns, &types, "places", "public", &DatabaseType::Postgres, None);
+        assert_eq!(sql, "SELECT \"id\", 'DBX_PG_EWKB:' || \"shape\"\"quoted\"::text, 'DBX_PG_EWKB:' || \"location\"::text, \"label\" FROM \"public\".\"places\"");
+        let paged = crate::transfer::keyset_pagination_sql_with_identifier_quote(
+            &columns,
+            "places",
+            "public",
+            &DatabaseType::Postgres,
+            &["id".into()],
+            &[json!(7)],
+            2,
+            None,
+        );
+        let rewritten = replace_database_export_select_list(paged, &columns, &types, &DatabaseType::Postgres);
+        assert!(rewritten.contains("WHERE \"id\" > 7"), "{rewritten}");
+        assert!(rewritten.contains("ORDER BY \"id\" ASC LIMIT 2"), "{rewritten}");
+        assert!(rewritten.contains("'DBX_PG_EWKB:' || \"location\"::text"));
+    }
+
+    #[test]
     fn xugu_spatial_export_selects_ewkt_to_preserve_srid() {
         let sql = database_export_select_sql(
             &["id".to_string(), "shape".to_string(), "location".to_string(), "name".to_string()],
@@ -6550,6 +10304,7 @@ mod tests {
             "places",
             "app",
             &DatabaseType::Xugu,
+            None,
         );
 
         assert_eq!(
@@ -6615,6 +10370,179 @@ mod tests {
                 r#"INSERT INTO "app"."places" ("shape") VALUES (ST_GeomFromEWKT('SRID=3857;POINT(1 2)'));"#.to_string()
             ]
         );
+    }
+
+    #[test]
+    fn sqlserver_spatial_export_literal_formatting() {
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("geometry")
+            ),
+            Some("geometry::STGeomFromText('POINT (1 2)', 0)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("geography")
+            ),
+            Some("geography::STGeomFromText('POINT (1 2)', 4326)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("SRID=3857;POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("geometry")
+            ),
+            Some("geometry::STGeomFromText('POINT (1 2)', 3857)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("SRID=4326;POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("geography")
+            ),
+            Some("geography::STGeomFromText('POINT (1 2)', 4326)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("geometry::STGeomFromText('POINT (1 2)', 0)"),
+                Some(DatabaseType::SqlServer),
+                Some("geometry")
+            ),
+            Some("geometry::STGeomFromText('POINT (1 2)', 0)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(&Value::Null, Some(DatabaseType::SqlServer), Some("geometry")),
+            Some("NULL".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("[sys].[geometry]")
+            ),
+            Some("geometry::STGeomFromText('POINT (1 2)', 0)".to_string())
+        );
+        assert_eq!(
+            format_sqlserver_spatial_export_literal(
+                &json!("POINT (1 2)"),
+                Some(DatabaseType::SqlServer),
+                Some("sys.geography")
+            ),
+            Some("geography::STGeomFromText('POINT (1 2)', 4326)".to_string())
+        );
+        assert!(format_sqlserver_spatial_export_literal(
+            &json!("POINT (1 2)"),
+            Some(DatabaseType::SqlServer),
+            Some("varchar")
+        )
+        .is_none());
+        assert!(format_sqlserver_spatial_export_literal(
+            &json!("POINT (1 2)"),
+            Some(DatabaseType::Postgres),
+            Some("geometry")
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn sqlserver_spatial_export_with_real_driver_mixed_srid() {
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::SqlServer),
+            identifier_quote: None,
+            schema: Some("dbo".to_string()),
+            table_name: Some("spatial_data".to_string()),
+            qualified_table_name: None,
+            columns: vec!["geom".to_string(), "geog".to_string()],
+            column_types: vec![Some("geometry".to_string()), Some("geography".to_string())],
+            column_extras: vec![None, None],
+            spatial_columns: vec![
+                SpatialColumn { column_index: 0, srid: Some(0) },
+                SpatialColumn { column_index: 1, srid: Some(4326) },
+            ],
+            // Real driver result shape: rows contain plain WKT without SRID prefix,
+            // while spatial_values holds per-cell SRIDs.
+            spatial_values: vec![
+                vec![Some(3857), Some(4326)],
+                vec![Some(2154), Some(4269)],
+                vec![None, None], // column fallback: 0 for geometry, 4326 for geography
+            ],
+            rows: vec![
+                vec![json!("POINT (1 2)"), json!("POINT (10 20)")],
+                vec![json!("POINT (3 4)"), json!("POINT (30 40)")],
+                vec![json!("POINT (5 6)"), json!("POINT (50 60)")],
+            ],
+            batch_size: None,
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                "INSERT INTO [dbo].[spatial_data] ([geom], [geog]) VALUES\n(geometry::STGeomFromText('POINT (1 2)', 3857), geography::STGeomFromText('POINT (10 20)', 4326)),\n(geometry::STGeomFromText('POINT (3 4)', 2154), geography::STGeomFromText('POINT (30 40)', 4269)),\n(geometry::STGeomFromText('POINT (5 6)', 0), geography::STGeomFromText('POINT (50 60)', 4326));".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlserver_spatial_metadata_recovers_missing_type_and_cell_srid() {
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::SqlServer),
+            identifier_quote: None,
+            schema: Some("dbo".to_string()),
+            table_name: Some("places".to_string()),
+            qualified_table_name: None,
+            columns: vec!["geom".to_string(), "geog".to_string(), "untyped_geom".to_string()],
+            column_types: vec![Some("geometry".to_string()), Some("geography".to_string()), None],
+            column_extras: vec![None, None, None],
+            spatial_columns: vec![
+                SpatialColumn { column_index: 0, srid: Some(0) },
+                SpatialColumn { column_index: 1, srid: Some(4326) },
+                SpatialColumn { column_index: 2, srid: Some(3857) },
+            ],
+            spatial_values: vec![vec![Some(0), Some(4326), Some(3857)]],
+            rows: vec![vec![json!("POINT (1 2)"), json!("POINT (3 4)"), json!("POINT (5 6)")]],
+            batch_size: None,
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                r#"INSERT INTO [dbo].[places] ([geom], [geog], [untyped_geom]) VALUES (geometry::STGeomFromText('POINT (1 2)', 0), geography::STGeomFromText('POINT (3 4)', 4326), geometry::STGeomFromText('POINT (5 6)', 3857));"#.to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn sqlserver_spatial_standard_insert_dialect_keeps_plain_literal() {
+        let statements = build_export_insert_statements_excluding_with_dialect(
+            BuildExportInsertStatementsOptions {
+                database_type: Some(DatabaseType::SqlServer),
+                identifier_quote: None,
+                schema: Some("dbo".to_string()),
+                table_name: Some("places".to_string()),
+                qualified_table_name: None,
+                columns: vec!["geom".to_string()],
+                column_types: vec![Some("geometry".to_string())],
+                column_extras: vec![None],
+                spatial_columns: vec![SpatialColumn { column_index: 0, srid: Some(0) }],
+                spatial_values: vec![vec![Some(0)]],
+                rows: vec![vec![json!("POINT (1 2)")]],
+                batch_size: None,
+                preserve_original_language: false,
+            },
+            &[],
+            SqlInsertDialect::Standard,
+        )
+        .unwrap();
+
+        assert_eq!(statements, vec![r#"INSERT INTO "dbo"."places" ("geom") VALUES ('POINT (1 2)');"#.to_string()]);
     }
 
     #[test]
@@ -6867,6 +10795,42 @@ mod tests {
                 "backslash-escaping dialect {database_type:?} must double backslashes"
             );
         }
+    }
+
+    #[test]
+    fn tdengine_export_escapes_backslashes_and_quotes() {
+        // #15456: TDengine parses `\` escape sequences inside single-quoted
+        // literals, so a stored `\\` exported verbatim round-trips as a single
+        // `\` — silent data corruption. The export must double `\` for
+        // TDengine (identifier quoting is backtick per dialect).
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Tdengine),
+            identifier_quote: None,
+            schema: None,
+            table_name: Some("gw1".to_string()),
+            qualified_table_name: None,
+            columns: vec!["json_desc".to_string()],
+            column_types: vec![Some("VARCHAR(1000)".to_string())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(r#"{"a":"x\\y"}"#)], vec![json!(r"C:\new\it's")], vec![json!("中文\\日文")]],
+            // batch_size 是「每条 INSERT 最多行数」而不是语句条数；置 1 让每行
+            // 独立成句，便于逐字面量断言（多行合并由既有批量路径覆盖）。
+            batch_size: Some(1),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                r#"INSERT INTO `gw1` (`json_desc`) VALUES ('{"a":"x\\\\y"}');"#,
+                r"INSERT INTO `gw1` (`json_desc`) VALUES ('C:\\new\\it''s');",
+                r"INSERT INTO `gw1` (`json_desc`) VALUES ('中文\\日文');",
+            ],
+            "TDengine must double backslashes so the re-import keeps the stored bytes"
+        );
     }
 
     #[test]
@@ -7208,6 +11172,33 @@ mod tests {
     }
 
     #[test]
+    fn postgres_bytea_export_decodes_text_protocol_hex_values() {
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            schema: Some("public".to_string()),
+            table_name: Some("attachments".to_string()),
+            qualified_table_name: None,
+            columns: vec!["payload".to_string(), "odd_hex".to_string(), "plain_text".to_string()],
+            column_types: vec![Some("bytea".to_string()), Some("bytea".to_string()), Some("text".to_string())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(r"\x48656c6c6f"), json!(r"\xabc"), json!(r"\x48656c6c6f")]],
+            batch_size: Some(10),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                r#"INSERT INTO "public"."attachments" ("payload", "odd_hex", "plain_text") VALUES (decode('48656c6c6f','hex'), E'\\xabc', E'\\x48656c6c6f');"#
+            ]
+        );
+    }
+
+    #[test]
     fn postgres_bytea_export_quotes_invalid_or_non_string_values() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Postgres),
@@ -7291,6 +11282,187 @@ mod tests {
                 r#"INSERT INTO "public"."events" ("payload") VALUES (E'{"text":"say \\"hi\\"","path":"C:\\\\tmp","quote":"O''Hara"}');"#
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn kingbase_database_export_uses_the_selected_pools_identifier_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path()).await;
+        let db_type = DatabaseType::Kingbase;
+        let columns = ["a`b".to_string()];
+        let table = "config_info_aggr";
+        let schema = "nacos_config";
+        for (pool_key, quote, qualified, column) in [
+            ("mysql", Some("`"), "`nacos_config`.`config_info_aggr`", "`a``b`"),
+            ("postgres", Some("\""), r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+            ("unknown", None, r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+        ] {
+            let mut client = crate::db::agent_driver::AgentDriverClient::test_stub();
+            client.set_identifier_quote(quote.map(str::to_owned));
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(pool_key.to_string(), PoolKind::agent(client));
+                })
+                .await;
+            let resolved = super::database_export_identifier_quote(&state, "kb", pool_key, &db_type).await.unwrap();
+            let sql = crate::transfer::keyset_pagination_sql_with_identifier_quote(
+                &columns,
+                table,
+                schema,
+                &db_type,
+                &columns,
+                &[],
+                10,
+                resolved.as_deref(),
+            );
+            assert!(sql.starts_with(&format!("SELECT {column} FROM {qualified} ORDER BY {column} ASC ")), "{sql}");
+
+            let mut file = Vec::new();
+            write_database_export_rows_with_mode(
+                &mut file,
+                &[vec![json!(1)]],
+                &columns,
+                &[Some("int".into())],
+                &[None],
+                table,
+                schema,
+                &db_type,
+                resolved.as_deref(),
+                SqlInsertDialect::Source,
+                SqlInsertMode::default(),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(file).unwrap(), format!("INSERT INTO {qualified} ({column}) VALUES (1);\n"));
+        }
+    }
+
+    #[test]
+    fn opengauss_b_database_export_quotes_stream_and_insert_identifiers() {
+        let db_type = DatabaseType::OpenGauss;
+        let columns = ["value`name".to_string()];
+        let types = [Some("text".to_string())];
+        let table = "order.items";
+        let schema = "My Schema";
+        assert_eq!(postgres_create_schema_sql(schema, &db_type, Some("`")), "CREATE SCHEMA IF NOT EXISTS `My Schema`;");
+        assert_eq!(
+            drop_table_if_exists_sql(table, schema, &db_type, Some("`")),
+            "DROP TABLE IF EXISTS `My Schema`.`order.items`;"
+        );
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                db_type,
+                &ObjectSourceKind::View,
+                "active`users",
+                "SELECT 1",
+                schema,
+                false,
+                Some("`"),
+            ),
+            "CREATE OR REPLACE VIEW `My Schema`.`active``users` AS\nSELECT 1;"
+        );
+        let full_view = r#"CREATE OR REPLACE VIEW "My Schema"."MixedView" AS SELECT "Id", '"keep"' FROM "My Schema"."Order.Items";"#;
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                db_type,
+                &ObjectSourceKind::View,
+                "MixedView",
+                full_view,
+                schema,
+                false,
+                Some("`"),
+            ),
+            r#"CREATE OR REPLACE VIEW `My Schema`.`MixedView` AS SELECT `Id`, '"keep"' FROM `My Schema`.`Order.Items`;"#
+        );
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                db_type,
+                &ObjectSourceKind::View,
+                "MixedView",
+                full_view,
+                schema,
+                false,
+                Some("\""),
+            ),
+            full_view
+        );
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                DatabaseType::Postgres,
+                &ObjectSourceKind::View,
+                "MixedView",
+                full_view,
+                schema,
+                false,
+                Some("`"),
+            ),
+            r#"CREATE OR REPLACE VIEW `My Schema`.`MixedView` AS SELECT `Id`, '"keep"' FROM `My Schema`.`Order.Items`;"#
+        );
+        // Native B-mode procedures can use double quotes for string literals in unquoted bodies.
+        let b_mode_procedure = "CREATE OR REPLACE PROCEDURE `My Schema`.`mark_active`()\nBEGIN\n    UPDATE `My Schema`.`Orders` SET `status` = \"active\";\nEND;";
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                db_type,
+                &ObjectSourceKind::Procedure,
+                "mark_active",
+                b_mode_procedure,
+                schema,
+                false,
+                Some("`"),
+            ),
+            b_mode_procedure
+        );
+        assert_eq!(
+            build_database_export_object_source_sql_with_quote(
+                DatabaseType::Postgres,
+                &ObjectSourceKind::Procedure,
+                "mark_active",
+                b_mode_procedure,
+                schema,
+                false,
+                Some("`"),
+            ),
+            b_mode_procedure
+        );
+        assert_eq!(
+            database_export_select_sql(&columns, &types, table, schema, &db_type, Some("\"")),
+            r#"SELECT "value`name" FROM "My Schema"."order.items""#
+        );
+        assert_eq!(
+            database_export_select_sql(&columns, &types, table, schema, &db_type, Some("`")),
+            "SELECT `value``name` FROM `My Schema`.`order.items`"
+        );
+        assert_eq!(
+            native_stream_order_expression(Some("value`name"), true, &["Key".into()], true, &db_type, Some("`"))
+                .as_deref(),
+            Some("`value``name` DESC, `Key` ASC")
+        );
+        for dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
+            let mut file = Vec::new();
+            write_database_export_rows_with_mode(
+                &mut file,
+                &[vec![json!(r#""public""#)]],
+                &columns,
+                &types,
+                &[None],
+                table,
+                schema,
+                &db_type,
+                Some("`"),
+                dialect,
+                SqlInsertMode::default(),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(
+                String::from_utf8(file).unwrap(),
+                "INSERT INTO `My Schema`.`order.items` (`value``name`) VALUES ('\"public\"');\n"
+            );
+        }
     }
 
     #[test]
@@ -7996,7 +12168,7 @@ mod tests {
         assert_eq!(
             statements,
             vec![
-                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, 0x68656c6c6f, '0x68656c6c6f'),\n(2, X'', '1');"
+                "INSERT INTO `t_test_01` (`id`, `f_blob`, `note`) VALUES\n(1, X'68656c6c6f', '0x68656c6c6f'),\n(2, X'', '1');"
             ]
         );
     }
@@ -8164,7 +12336,7 @@ mod tests {
     }
 
     #[test]
-    fn postgres_tsvector_columns_are_omitted_from_sql_insert_export() {
+    fn postgres_tsvector_columns_are_preserved_when_not_generated() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
@@ -8173,16 +12345,131 @@ mod tests {
             qualified_table_name: None,
             columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
             column_types: vec![Some("integer".to_string()), Some("text".to_string()), Some("tsvector".to_string())],
-            column_extras: Vec::new(),
+            column_extras: vec![None, None, None],
             spatial_columns: Vec::new(),
             spatial_values: Vec::new(),
-            rows: vec![vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            rows: vec![
+                vec![json!(1), json!("Hello"), json!("'hello':1A")],
+                vec![json!(2), json!("Escaped"), json!("'back\\\\slash':3B 'o''clock':1,2A")],
+                vec![json!(3), json!("Empty"), json!("")],
+                vec![json!(4), json!("Missing"), Value::Null],
+            ],
             batch_size: Some(10),
             preserve_original_language: false,
         })
         .unwrap();
 
-        assert_eq!(statements, vec!["INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');"]);
+        assert_eq!(
+            statements,
+            vec![
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES\n\
+                 (1, 'Hello', '''hello'':1A'),\n\
+                 (2, 'Escaped', E'''back\\\\\\\\slash'':3B ''o''''clock'':1,2A'),\n\
+                 (3, 'Empty', ''),\n\
+                 (4, 'Missing', NULL);"
+            ]
+        );
+
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &[vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            &["id".to_string(), "title".to_string(), "search_vector".to_string()],
+            &[Some("integer".to_string()), Some("text".to_string()), Some("tsvector".to_string())],
+            &[],
+            "articles",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES (1, 'Hello', '''hello'':1A');\n"
+        );
+    }
+
+    #[test]
+    fn postgres_generated_columns_are_omitted_from_sql_insert_export_while_identity_stays() {
+        let columns =
+            vec!["id".to_string(), "title".to_string(), "search_vector".to_string(), "title_upper".to_string()];
+        let column_types = vec![
+            Some("integer".to_string()),
+            Some("text".to_string()),
+            Some("tsvector".to_string()),
+            Some("text".to_string()),
+        ];
+        let column_extras = vec![
+            Some("generated always as identity".to_string()),
+            None,
+            Some("generated always as (to_tsvector('simple', title)) stored".to_string()),
+            Some("generated always as (upper(title)) virtual".to_string()),
+        ];
+        let rows = vec![vec![json!(1), json!("Hello"), json!("'hello':1"), json!("HELLO")]];
+
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            schema: Some("public".to_string()),
+            table_name: Some("articles".to_string()),
+            qualified_table_name: None,
+            columns: columns.clone(),
+            column_types: column_types.clone(),
+            column_extras: column_extras.clone(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: rows.clone(),
+            batch_size: Some(10),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\") OVERRIDING SYSTEM VALUE VALUES (1, 'Hello');"
+            ]
+        );
+
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &rows,
+            &columns,
+            &column_types,
+            &column_extras,
+            "articles",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"articles\" (\"id\", \"title\") OVERRIDING SYSTEM VALUE VALUES (1, 'Hello');\n"
+        );
+    }
+
+    #[test]
+    fn postgres_generated_only_table_preserves_every_row_in_sql_dump() {
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &[vec![json!(1)], vec![json!(1)]],
+            &["computed".to_string()],
+            &[Some("integer".to_string())],
+            &[Some("generated always as (1) stored".to_string())],
+            "generated_only",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"generated_only\" DEFAULT VALUES;\n".repeat(2)
+        );
     }
 
     #[test]
@@ -8367,6 +12654,246 @@ mod tests {
     }
 
     #[test]
+    fn standard_sql_insert_gaussdb_mysql_mode_uses_connection_backtick_quotes() {
+        // GaussDB in M/B/MYSQL compatibility mode reports a backtick identifier
+        // quote through the connection; the Standard SQL exports must use it
+        // instead of double quotes (which are string literals there).
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "gaussdb",
+            "identifierQuote": "`",
+            "insertDialect": "standard",
+            "schema": "app",
+            "tableName": "order items",
+            "columns": ["id", "select", "full`name"],
+            "rows": [
+                [1, "x", "y"],
+                [2, "z", "w"]
+            ],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+        assert_eq!(
+            sql,
+            "INSERT INTO app.`order items` (id, `select`, `full``name`) VALUES\n(1, 'x', 'y'),\n(2, 'z', 'w');"
+        );
+
+        // Without a connection quote the ANSI double quote is kept.
+        let plain: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "gaussdb",
+            "insertDialect": "standard",
+            "schema": "app",
+            "tableName": "order items",
+            "columns": ["id", "select"],
+            "rows": [[1, "x"]],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let plain_sql = build_export_sql_insert(plain).expect("build Standard SQL INSERT");
+        assert_eq!(plain_sql, "INSERT INTO \"app\".\"order items\" (\"id\", \"select\") VALUES (1, 'x');");
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_writes_bit_literals_and_escapes_backslashes() {
+        // #16578: MySQL replays Standard SQL INSERT output (it already gets
+        // backtick identifiers), so BIT values need `b'...'` and backslashes
+        // must be escaped. The driver reads BIT(1) as "0"/"1" and wider BIT
+        // columns as a bit string.
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "mysql",
+            "insertDialect": "standard",
+            "tableName": "flags",
+            "columns": ["id", "b1", "b8", "s"],
+            "columnTypes": ["int", "bit(1)", "bit(8)", "varchar(200)"],
+            "rows": [
+                [1, "1", "00000101", "C:\\path\\to\\file"],
+                [2, "0", "11111111", "it's a \\n literal"],
+                [3, null, "10000000", "line1\nline2 \\ end"]
+            ],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+        assert_eq!(
+            sql,
+            r"INSERT INTO `flags` (`id`, `b1`, `b8`, `s`) VALUES
+(1, b'1', b'00000101', 'C:\\path\\to\\file'),
+(2, b'0', b'11111111', 'it''s a \\n literal'),
+(3, NULL, b'10000000', 'line1\nline2 \\ end');"
+        );
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_writes_binary_hex_literals() {
+        // #17329: MySQL binary columns arrive as 0x hex strings. Quoting them
+        // stores the text bytes (or overflows BINARY(n)), while text columns
+        // that merely start with 0x must stay quoted.
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
+        let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+            "databaseType": "mysql",
+            "insertDialect": "standard",
+            "tableName": "binary_values",
+            "columns": ["id", "raw_bytes", "hash_bytes", "empty_blob", "nullable_blob", "plain_text"],
+            "columnTypes": ["int", "longblob", "binary(32)", "varbinary(16)", "blob", "varchar(16)"],
+            "rows": [
+                [1, "0x00ff", format!("0x{hash_digits}"), "0x", null, "0x00ff"],
+                [2, null, "0x", "0xdeadbeef", "0x01", "plain"]
+            ],
+            "batchSize": 10
+        }))
+        .expect("deserialize Standard SQL INSERT payload");
+
+        let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+        assert_eq!(
+            sql,
+            format!(
+                "INSERT INTO `binary_values` (`id`, `raw_bytes`, `hash_bytes`, `empty_blob`, `nullable_blob`, `plain_text`) VALUES\n(1, X'00ff', {hash_literal}, X'', NULL, '0x00ff'),\n(2, NULL, X'', X'deadbeef', X'01', 'plain');"
+            )
+        );
+    }
+
+    #[test]
+    fn mysql_family_binary_columns_export_with_x_binary_literals_in_both_dialects() {
+        // StarRocks and Doris only parse X'...' binary literals (0x... lexes as
+        // an identifier), and legacy db_type=mysql profile connections resolve
+        // to Mysql in export options, so every MySQL-family target uses the
+        // same X'...' spelling in both INSERT dialects.
+        for database_type in ["mysql", "doris", "starrocks", "goldendb"] {
+            for dialect in ["source", "standard"] {
+                let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+                    "databaseType": database_type,
+                    "insertDialect": dialect,
+                    "tableName": "t",
+                    "columns": ["payload", "label"],
+                    "columnTypes": ["varbinary(16)", "varchar(16)"],
+                    "rows": [["0x00ff", "0x00ff"]],
+                    "batchSize": 10
+                }))
+                .expect("deserialize SQL INSERT payload");
+
+                let sql = build_export_sql_insert(options).expect("build SQL INSERT");
+
+                assert!(sql.ends_with("VALUES (X'00ff', '0x00ff');"), "{database_type}/{dialect}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn mysql_family_database_export_keeps_binary_literals_in_both_dialects() {
+        let hash_digits = "ab".repeat(32);
+        let hash_literal = format!("X'{hash_digits}'");
+        for database_type in [DatabaseType::Mysql, DatabaseType::Doris, DatabaseType::StarRocks, DatabaseType::Goldendb]
+        {
+            for insert_dialect in [SqlInsertDialect::Source, SqlInsertDialect::Standard] {
+                let sql = build_database_sql_export(BuildDatabaseSqlExportOptions {
+                    database_name: "dbx17329".to_string(),
+                    exported_at: Some("2026-12-17T00:00:00.000Z".to_string()),
+                    tables: vec![ExportedTableSql {
+                        display_name: "demo_binary".to_string(),
+                        database_type: Some(database_type),
+                        identifier_quote: None,
+                        schema: None,
+                        table_name: Some("demo_binary".to_string()),
+                        qualified_table_name: None,
+                        ddl: None,
+                        columns: vec![
+                            "id".to_string(),
+                            "raw_bytes".to_string(),
+                            "hash_bytes".to_string(),
+                            "plain_text".to_string(),
+                        ],
+                        column_types: vec![
+                            Some("int".to_string()),
+                            Some("varbinary(16)".to_string()),
+                            Some("binary(32)".to_string()),
+                            Some("varchar(16)".to_string()),
+                        ],
+                        column_extras: Vec::new(),
+                        spatial_columns: Vec::new(),
+                        spatial_values: Vec::new(),
+                        rows: vec![
+                            vec![json!(1), json!("0x00fe"), json!(format!("0x{hash_digits}")), json!("0x00ff")],
+                            vec![json!(2), json!("0x"), Value::Null, json!("plain")],
+                        ],
+                        truncated: false,
+                    }],
+                    row_limit_per_table: None,
+                    insert_batch_size: None,
+                    insert_dialect,
+                    connection_id: None,
+                    database: None,
+                    schema: None,
+                    omit_auto_increment: false,
+                    omit_database_qualifier: false,
+                    preserve_original_language: false,
+                })
+                .expect("build database export");
+
+                assert!(
+                    sql.contains(&format!("(1, X'00fe', {hash_literal}, '0x00ff')")),
+                    "{database_type:?}/{insert_dialect:?}: {sql}"
+                );
+                assert!(sql.contains("(2, X'', NULL, 'plain')"), "{database_type:?}/{insert_dialect:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_binary_column_without_hex_keeps_quoted_fallback() {
+        // Matches the Source dialect: malformed binary-column values keep the
+        // existing quoted fallback instead of emitting invalid binary syntax.
+        assert_eq!(format_standard_sql_literal(&json!("0xzz"), Some(DatabaseType::Mysql), Some("blob")), "'0xzz'");
+    }
+
+    #[test]
+    fn standard_sql_insert_binary_guards_text_unknown_types_and_other_targets() {
+        assert_eq!(
+            format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Postgres), Some("bytea")),
+            "'0x00ff'"
+        );
+        assert_eq!(format_standard_sql_literal(&json!("0x00ff"), Some(DatabaseType::Mysql), None), "'0x00ff'");
+        assert_eq!(
+            format_standard_sql_literal(&json!("0X00FF"), Some(DatabaseType::Mysql), Some("varbinary(16)")),
+            "X'00FF'"
+        );
+        assert_eq!(
+            format_standard_sql_literal(&json!("0xabc"), Some(DatabaseType::StarRocks), Some("varbinary(16)")),
+            "X'0abc'"
+        );
+        assert_eq!(
+            format_standard_sql_literal(&json!("0x12'34"), Some(DatabaseType::Mysql), Some("blob")),
+            "'0x12''34'"
+        );
+    }
+
+    #[test]
+    fn standard_sql_insert_mysql_compatible_targets_escape_backslashes() {
+        for database_type in ["doris", "starrocks", "goldendb"] {
+            let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
+                "databaseType": database_type,
+                "insertDialect": "standard",
+                "tableName": "t",
+                "columns": ["s"],
+                "columnTypes": ["varchar(32)"],
+                "rows": [["C:\\tmp"]],
+                "batchSize": 10
+            }))
+            .expect("deserialize Standard SQL INSERT payload");
+
+            let sql = build_export_sql_insert(options).expect("build Standard SQL INSERT");
+
+            assert!(sql.ends_with(r"VALUES ('C:\\tmp');"), "{database_type}: {sql}");
+        }
+    }
+
+    #[test]
     fn standard_sql_insert_keeps_requested_batch_mode_for_oracle_sources() {
         let options: BuildExportSqlInsertOptions = serde_json::from_value(json!({
             "databaseType": "oracle",
@@ -8478,7 +13005,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `orders` (`id`, `quantity`, `created_at`) VALUES (7, 2, '2026-07-30 08:00:00');\n\n"
+            "INSERT INTO `orders` (`id`, `quantity`, `created_at`) VALUES (7, 2, '2026-07-30 08:00:00');\n"
         );
     }
 
@@ -8504,7 +13031,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"dbo\".\"event]log\" (\"enabled\", \"path\") VALUES (TRUE, 'C:\\exports\\O''Hara');\n\n"
+            "INSERT INTO \"dbo\".\"event]log\" (\"enabled\", \"path\") VALUES (TRUE, 'C:\\exports\\O''Hara');\n"
         );
     }
 
@@ -8525,6 +13052,7 @@ mod tests {
             "order.items",
             "app",
             &DatabaseType::Mysql,
+            None,
             SqlInsertDialect::Standard,
             SqlInsertMode::default(),
             false,
@@ -8534,12 +13062,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `order.items` (`id`) VALUES (1);
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO `order.items` (`id`) VALUES (1);\n");
     }
 
     #[test]
@@ -8560,6 +13083,7 @@ mod tests {
             "order.items",
             "app",
             &DatabaseType::Mysql,
+            None,
             SqlInsertDialect::Source,
             SqlInsertMode::default(),
             false,
@@ -8590,6 +13114,7 @@ mod tests {
             "users",
             "app",
             &DatabaseType::Postgres,
+            None,
             SqlInsertDialect::Standard,
             SqlInsertMode::default(),
             false,
@@ -8599,12 +13124,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"app\".\"users\" (\"id\") VALUES (1);
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO \"app\".\"users\" (\"id\") VALUES (1);\n");
     }
 
     #[test]
@@ -8624,6 +13144,7 @@ mod tests {
             "users",
             "app",
             &DatabaseType::Mysql,
+            None,
             SqlInsertDialect::Standard,
             SqlInsertMode::default(),
             false,
@@ -8633,12 +13154,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\n");
     }
 
     #[test]
@@ -8663,7 +13179,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `app`.`users` (`id`, `name`) VALUES (1, 'Ada');\n\n"
+            "INSERT INTO `app`.`users` (`id`, `name`) VALUES (1, 'Ada');\n"
         );
     }
 
@@ -8682,6 +13198,7 @@ mod tests {
             "users",
             "app",
             &DatabaseType::Mysql,
+            None,
             SqlInsertDialect::Source,
             SqlInsertMode::Single,
             false,
@@ -8693,7 +13210,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\n\nINSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');\n\n"
+            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\nINSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');\n"
         );
     }
 
@@ -8717,10 +13234,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"dbo\".\"sync_state\" (\"id\") VALUES (7);\n\n"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO \"dbo\".\"sync_state\" (\"id\") VALUES (7);\n");
     }
 
     #[test]
@@ -8860,9 +13374,26 @@ mod tests {
     }
 
     #[test]
+    fn postgres_spool_readers_keep_table_groups_without_leaking_the_boundary_marker() {
+        let first = "CREATE TABLE sales.orders (id int);\nINSERT INTO sales.orders VALUES (1);\n";
+        let second = "CREATE TABLE archive.orders (id int);\nINSERT INTO archive.orders VALUES (2);\n";
+        let spool = format!("{first}{}\n\n{second}", super::DATABASE_EXPORT_TABLE_BOUNDARY_MARKER);
+        let expected = format!("{first}\n{second}");
+
+        let mut output = Vec::new();
+        combine_schema_sql_export(&mut std::io::Cursor::new(&spool), &mut output).unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+
+        let mut output = Vec::new();
+        super::copy_postgres_export_phase(&mut std::io::Cursor::new(&spool), &mut output, "table-boundary-unit")
+            .unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+    }
+
+    #[test]
     fn all_schemas_combine_keeps_split_part_boundaries_statement_safe() {
         // Mirror of the per-schema temporary files that
-        // `export_postgres_all_schemas_sql_core` combines: whole SQL
+        // `export_postgres_schemas_sql_core` combines: whole SQL
         // statements, one per line, each newline-terminated.
         let directory = tempfile::tempdir().unwrap();
         let schema_path = directory.path().join("schema-0.sql");
@@ -8923,6 +13454,135 @@ mod tests {
         assert_eq!(combined.matches("INSERT INTO").count(), 20);
     }
 
+    fn postgres_phase_writer_fixture() -> (Vec<String>, Vec<String>) {
+        let mut prefix = vec!["CREATE TABLE z.items (id integer, body text);".to_string()];
+        let payload = "x".repeat(120_000);
+        for id in 0..12 {
+            prefix.push(format!("INSERT INTO z.items VALUES ({id}, '{payload};still one literal');"));
+        }
+        let views = vec![
+            "CREATE VIEW z.base AS SELECT id, body FROM z.items;".to_string(),
+            "CREATE VIEW a.report AS SELECT id, body FROM z.base WHERE body <> ';';".to_string(),
+            "COMMENT ON VIEW a.report IS E' 中文; O''Reilly \\n \\\\path ';".to_string(),
+            "COMMENT ON COLUMN a.report.body IS E' \\t\\n ';".to_string(),
+        ];
+        let tail = vec![
+            "CREATE FUNCTION a.answer() RETURNS integer AS $body$\nBEGIN\n  PERFORM 1;\n  RETURN 42;\nEND\n$body$ LANGUAGE plpgsql;".to_string(),
+            "CREATE INDEX item_id ON z.items (id);".to_string(),
+        ];
+        let phases = [&prefix, &views, &tail].iter().map(|units| format!("{}\n", units.join("\n"))).collect();
+        let units = prefix.into_iter().chain(views).chain(tail).collect();
+        (phases, units)
+    }
+
+    #[test]
+    fn postgres_phase_copy_split_zip_preserves_prefix_view_tail_units() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("phases.zip");
+        let split = crate::export_split_zip::SplitZipExportWriter::create(
+            &path,
+            crate::export_split_zip::MIN_SPLIT_PART_MAX_MB,
+            "phases",
+            "sql",
+        )
+        .unwrap();
+        let mut writer = DatabaseExportWriter::SplitZip(Box::new(split));
+        let (phases, units) = postgres_phase_writer_fixture();
+        for phase in &phases {
+            let mut source = std::io::Cursor::new(phase.as_bytes());
+            super::copy_postgres_export_phase(&mut source, &mut writer, "phase-split-writer-unit").unwrap();
+        }
+        writer.finish("phases.sql").unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(path).unwrap()).unwrap();
+        let mut parts = Vec::new();
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).unwrap();
+            if entry.name().ends_with(".sql") {
+                let mut contents = String::new();
+                entry.read_to_string(&mut contents).unwrap();
+                parts.push((entry.name().to_string(), contents));
+            }
+        }
+        parts.sort_by(|left, right| left.0.cmp(&right.0));
+        assert!(parts.len() > 1, "must exercise actual split-part rotation");
+        let combined = parts.iter().map(|(_, contents)| contents.as_str()).collect::<String>();
+        assert_eq!(combined, phases.concat(), "all phases retain their complete SQL and order");
+        for unit in units {
+            assert_eq!(
+                parts.iter().filter(|(_, contents)| contents.contains(&unit)).count(),
+                1,
+                "each statement, including the dollar-quoted routine, stays whole in one part"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_phase_copy_gzip_preserves_prefix_view_tail_units() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("phases.sql.gz");
+        let mut writer = DatabaseExportWriter::Gzip(Box::new(flate2::write::GzEncoder::new(
+            std::io::BufWriter::new(std::fs::File::create(&path).unwrap()),
+            flate2::Compression::default(),
+        )));
+        let (phases, _) = postgres_phase_writer_fixture();
+        for phase in &phases {
+            let mut source = std::io::Cursor::new(phase.as_bytes());
+            super::copy_postgres_export_phase(&mut source, &mut writer, "phase-gzip-writer-unit").unwrap();
+        }
+        writer.finish("phases.sql").unwrap();
+        let mut decoded = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(path).unwrap()).read_to_string(&mut decoded).unwrap();
+        assert_eq!(decoded, phases.concat(), "gzip round-trip preserves all SQL units and phase order");
+    }
+
+    #[tokio::test]
+    async fn postgres_phase_copy_stops_after_first_unit_when_writer_cancels() {
+        struct CancellingWriter {
+            export_id: String,
+            units: Vec<String>,
+        }
+        impl Write for CancellingWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                panic!("SQL units must use write_fmt");
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn write_fmt(&mut self, arguments: std::fmt::Arguments<'_>) -> std::io::Result<()> {
+                let unit = std::fmt::format(arguments);
+                self.units.push(unit);
+                super::EXPORT_CANCELLED.write().unwrap().insert(self.export_id.clone());
+                Ok(())
+            }
+        }
+        for sql in ["SELECT 1;\nSELECT 2;\n", "SELECT 1; SELECT 2;\n", "SELECT 1; SELECT 2"] {
+            let export_id = uuid::Uuid::new_v4().to_string();
+            let mut writer = CancellingWriter { export_id: export_id.clone(), units: Vec::new() };
+            let mut source = std::io::Cursor::new(sql);
+            let result = super::copy_postgres_export_phase(&mut source, &mut writer, &export_id);
+            super::clear_export_cancelled(&export_id).await;
+            assert_eq!(result.unwrap_err(), super::EXPORT_CANCELLED_ERROR);
+            assert_eq!(writer.units, vec!["SELECT 1;\n"], "must not write the second SQL unit for input {sql:?}");
+        }
+    }
+
+    #[test]
+    fn postgres_phase_copy_propagates_destination_failure() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("injected phase destination failure"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut source = std::io::Cursor::new("CREATE VIEW a.v AS SELECT 1;\n");
+        let error =
+            super::copy_postgres_export_phase(&mut source, &mut FailingWriter, "phase-write-failure-unit").unwrap_err();
+        assert!(error.contains("Failed to write export phase") && error.contains("injected phase destination failure"));
+    }
+
     #[test]
     fn postgres_identity_export_preserves_explicit_values_in_each_batch() {
         for (extra, overrides) in [
@@ -8957,6 +13617,23 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn kingbase_identity_export_preserves_explicit_values_like_postgres() {
+        // #17542: KingbaseES accepts OVERRIDING SYSTEM VALUE for GENERATED
+        // ALWAYS identity columns, so an exported Kingbase INSERT carries it.
+        let options = serde_json::from_value(json!({
+            "databaseType": "kingbase", "schema": "public", "tableName": "users",
+            "columns": ["id", "double_id", "name"], "columnTypes": ["bigint", "bigint", "text"],
+            "columnExtras": ["generated always as identity", "GENERATED ALWAYS AS (id * 2) STORED", null],
+            "rows": [[42, 84, "Ada"]]
+        }))
+        .unwrap();
+        assert_eq!(
+            build_export_sql_insert(options).unwrap(),
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") OVERRIDING SYSTEM VALUE VALUES (42, 'Ada');"
+        );
     }
 
     #[test]
@@ -9039,6 +13716,7 @@ mod tests {
             "USERS",
             "SYSDBA",
             &DatabaseType::Dameng,
+            None,
             SqlInsertDialect::Source,
             SqlInsertMode::Single,
             false,
@@ -9050,7 +13728,7 @@ mod tests {
 
         let content = std::fs::read_to_string(path).unwrap();
         assert!(!content.contains("IDENTITY_INSERT"));
-        assert_eq!(content, "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n\n");
+        assert_eq!(content, "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n");
     }
 
     #[test]
@@ -9138,7 +13816,6 @@ mod tests {
                 String::new(),
                 "-- Structure for users".to_string(),
                 "CREATE TABLE `users` (`id` int);".to_string(),
-                String::new(),
                 "-- Data for users".to_string(),
                 format!("-- Exported rows: 1 (truncated at {DATABASE_EXPORT_ROW_LIMIT})"),
                 "INSERT INTO `users` (`id`) VALUES (1);".to_string(),
@@ -9291,6 +13968,15 @@ mod tests {
         for fallback in ["'1'", "'9223372036854775807'", "false"] {
             assert!(POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL.contains(fallback));
         }
+        // Cross-schema owners must not hide sequences in the exported schema.
+        for sql in [POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL] {
+            assert!(sql.contains("CASE WHEN tn.oid IS NOT NULL THEN t.relname END"), "missing owner guard in {sql}");
+            assert!(sql.contains("CASE WHEN tn.oid IS NOT NULL THEN a.attname END"), "missing column guard in {sql}");
+            assert!(sql.contains("FROM pg_catalog.pg_class c"), "missing pg_catalog qualifier in {sql}");
+        }
+        // Unreadable sequences must not abort last_value retrieval for the whole schema.
+        assert!(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL.contains("pg_catalog.has_sequence_privilege"));
+        assert!(POSTGRES_EXPORT_SEQUENCE_LAST_VALUES_SQL.contains("pg_catalog.pg_sequence_last_value(c.oid)"));
     }
 
     fn postgres_sequence(name: &str) -> PostgresExportSequence {
@@ -9308,6 +13994,65 @@ mod tests {
             owner_column: Some("id".to_string()),
             created_by_table: false,
         }
+    }
+
+    #[test]
+    fn postgres_data_only_sequences_follow_included_tables() {
+        use std::collections::HashSet;
+        let included = HashSet::from(["permissions", "excluded"]);
+        let excluded = HashSet::from(["excluded"]);
+        for (owner, expected) in
+            [(Some("permissions"), true), (Some("excluded"), false), (Some("other"), false), (None, false)]
+        {
+            assert_eq!(
+                super::exports_postgres_sequence("seq", owner, &included, &excluded, true, false, None),
+                expected,
+                "{owner:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn postgres_data_only_sequence_restore_checks_permissions_direction_and_bounds() {
+        use super::generate_postgres_data_only_sequence_setval_sql as restore;
+        let mut sequence = postgres_sequence("source_id_seq");
+        let sql = restore(&sequence, "public", None).unwrap();
+        // PostgreSQL before 9.4 requires a nonempty SELECT list.
+        assert!(sql.contains("SELECT 1 FROM pg_catalog.pg_attribute"));
+        assert!(sql.contains("pg_catalog.pg_get_serial_sequence("));
+        assert!(!sql.contains("source_id_seq"));
+        assert!(sql.contains("pg_catalog.has_column_privilege("));
+        assert!(sql.contains("pg_catalog.has_sequence_privilege(target, ''UPDATE'')"));
+        assert!(sql.contains("parameters.cycle_option OR NOT (parameters.increment > 0)"));
+        assert!(sql.contains("GREATEST(MAX(restored_row.\"id\"), 42)"));
+        assert!(sql.contains("restored_value BETWEEN parameters.minimum_value AND parameters.maximum_value"));
+        assert!(
+            sql.contains("restored_value > current_value OR (restored_value = current_value AND NOT current_called)")
+        );
+
+        sequence.increment = "-1".into();
+        sequence.last_value = Some("-42".into());
+        let descending = restore(&sequence, "public", None).unwrap();
+        assert!(descending.contains("LEAST(MIN(restored_row.\"id\"), -42)"));
+        assert!(descending.contains("parameters.increment < 0"));
+        assert!(descending.contains("restored_value < current_value"));
+        sequence.cycle = true;
+        assert!(restore(&sequence, "public", None).is_none());
+        sequence.cycle = false;
+        sequence.owner_column = None;
+        assert!(restore(&sequence, "public", None).is_none());
+    }
+
+    #[test]
+    fn opengauss_b_data_only_sequence_restore_quotes_inner_do_table_and_column_with_backticks() {
+        let mut sequence = postgres_sequence("Orders_OrderId_seq");
+        sequence.owner_table = Some("Orders".into());
+        sequence.owner_column = Some("OrderId".into());
+        let sql = super::generate_postgres_data_only_sequence_setval_sql(&sequence, "public", Some("`")).unwrap();
+        assert!(sql.contains("GREATEST(MAX(restored_row.`OrderId`), 42)"), "{sql}");
+        assert!(sql.contains("FROM `public`.`Orders` AS restored_row;"), "{sql}");
+        assert!(!sql.contains("restored_row.\"OrderId\""), "{sql}");
+        assert!(!sql.contains("FROM \"public\".\"Orders\""), "{sql}");
     }
 
     #[test]
@@ -9449,6 +14194,239 @@ mod tests {
     // that is temporarily gone at write time would be silently recreated on
     // the local root filesystem, and the backup would "succeed" while writing
     // to the wrong disk.
+
+    // #14018: the remount relaxation only applies to the network filesystem
+    // family whose device identity changes on every mount. Parameterized over
+    // the full magic set plus out-of-family members so the polarity is locked
+    // by assertions, not comments.
+    #[test]
+    fn linux_f_type_is_network_filesystem_covers_exactly_the_remount_family() {
+        for f_type in [0x65735546i64, 0x6969, 0xFF534D42, 0xFE534D42, 0x517B] {
+            assert!(linux_f_type_is_network_filesystem(f_type), "f_type {f_type:#x} must relax");
+        }
+        for f_type in [0xEF53i64, 0x9123683E, 0x58465342, 0x01021994, 0x794C7630, 0x0, -1] {
+            assert!(!linux_f_type_is_network_filesystem(f_type), "f_type {f_type:#x} must keep the strict check");
+        }
+    }
+
+    // #14018 review round 2: the network-filesystem identity is the mount
+    // source string, so same-source remounts are accepted while different
+    // storages mounted at the same path are refused. These four cases are the
+    // ones the review asked to distinguish; they run on the identity values
+    // because a real FUSE mount cannot be reproduced in the test sandbox.
+    #[test]
+    fn network_mount_source_identity_distinguishes_the_four_review_scenarios() {
+        let nas_a = ExportDestinationIdentity::NetworkMountSource("rclone://remote:backup".to_string());
+        let nas_b = ExportDestinationIdentity::NetworkMountSource("nas-b:/export".to_string());
+
+        // 同源重挂载（same-source remount）
+        assert!(nas_a.matches(&ExportDestinationIdentity::NetworkMountSource("rclone://remote:backup".to_string())));
+        // 异源同类型替换（different storage mounted at the same path）
+        assert!(!nas_a.matches(&nas_b));
+        // 挂载消失：current is None, the strict mismatch keeps failing closed
+        assert!(export_destination_identity_mismatch(Some(&nas_a), None));
+        // 不同身份类型（device vs network mount）也视为不匹配
+        assert!(export_destination_identity_mismatch(Some(&nas_a), Some(&ExportDestinationIdentity::Device(4242))));
+    }
+
+    #[test]
+    fn network_mount_source_identity_encodes_and_decodes_round_trip() {
+        let source = "rclone://remote:backup";
+        let encoded = ExportDestinationIdentity::NetworkMountSource(source.to_string()).encode();
+        assert_eq!(encoded[6], EXPORT_DESTINATION_IDENTITY_NETWORK_MOUNT_SOURCE_KIND);
+        assert_eq!(
+            ExportDestinationIdentity::decode(&encoded).unwrap(),
+            Some(ExportDestinationIdentity::NetworkMountSource(source.to_string()))
+        );
+
+        // The length prefix is part of the wire format: a truncated payload
+        // must be rejected instead of silently producing a shorter source.
+        let mut truncated = encoded.clone();
+        truncated.pop();
+        assert!(ExportDestinationIdentity::decode(&truncated).is_err());
+        let mut inflated = encoded.clone();
+        inflated.push(b'x');
+        assert!(ExportDestinationIdentity::decode(&inflated).is_err());
+    }
+
+    #[test]
+    fn linux_f_type_classifies_network_filesystems() {
+        for f_type in [0x65735546u64, 0x6969, 0xFF534D42, 0xFE534D42, 0x517B] {
+            assert!(linux_f_type_is_network_filesystem(f_type as i64), "0x{f_type:x} should be network");
+        }
+        // Local filesystems keep the strict device check.
+        for f_type in [0xEF53u64, 0x58465342, 0x9123683E, 0x01021994, 0x794C7630] {
+            assert!(!linux_f_type_is_network_filesystem(f_type as i64), "0x{f_type:x} should be local");
+        }
+    }
+
+    // Linux 执行级用例：/proc/mounts 解析（最长前缀、八进制转义、无匹配）
+    #[test]
+    fn linux_mount_source_for_path_prefers_the_deepest_mount_point() {
+        let mounts =
+            "proc /proc proc rw 0 0\n/dev/sda1 / ext4 rw 0 0\nrclone://remote:backup /mnt/backup fuse.rclone rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/mnt/backup/data"), mounts).as_deref(),
+            Some("rclone://remote:backup")
+        );
+        assert_eq!(linux_mount_source_from_proc(std::path::Path::new("/mnt"), mounts).as_deref(), Some("/dev/sda1"));
+        // The root mount covers every absolute path without a dedicated entry,
+        // and `/mnt/backup2` must not match the `/mnt/backup` entry because
+        // matching is component-wise.
+        assert_eq!(linux_mount_source_from_proc(std::path::Path::new("/opt"), mounts).as_deref(), Some("/dev/sda1"));
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/mnt/backup2"), mounts).as_deref(),
+            Some("/dev/sda1")
+        );
+        // Without a root entry nothing matches.
+        assert_eq!(linux_mount_source_from_proc(std::path::Path::new("/opt"), "proc /proc proc rw 0 0\n"), None);
+        // A first-level mount has the same slash count as `/`; component depth
+        // must still prefer it (#14018 review round 4).
+        let mounts = "/dev/root / ext4 rw 0 0\nnas-a:/export /backup nfs rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/backup/db"), mounts).as_deref(),
+            Some("nas-a:/export")
+        );
+    }
+
+    #[test]
+    fn linux_mount_source_for_path_prefers_the_visible_overmount() {
+        let mounts = "/dev/root / ext4 rw 0 0\nnas-a:/export /backup nfs rw 0 0\nnas-b:/export /backup nfs rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/backup/db"), mounts).as_deref(),
+            Some("nas-b:/export")
+        );
+    }
+
+    #[test]
+    fn linux_mount_source_for_path_decodes_octal_escapes() {
+        // Rust has no octal escapes: the source literal needs `\\040` so the
+        // parser sees the same `\040` text the kernel writes to /proc/mounts.
+        let mounts = "usbhd /mnt/backup\\040drive vfat rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/mnt/backup drive"), mounts).as_deref(),
+            Some("usbhd")
+        );
+        let mounts = "nas:/export /mnt/back\\134slash nfs rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/mnt/back\\slash"), mounts).as_deref(),
+            Some("nas:/export")
+        );
+        // Non-ASCII bytes are not escaped by the kernel and must survive
+        // decoding unchanged.
+        let mounts = "nas:/数据 /mnt/备份 nfs rw 0 0\n";
+        assert_eq!(
+            linux_mount_source_from_proc(std::path::Path::new("/mnt/备份/db"), mounts).as_deref(),
+            Some("nas:/数据")
+        );
+    }
+
+    #[test]
+    fn linux_mount_source_from_mountinfo_maps_device_to_source() {
+        let mountinfo = "21 1 0:20 / / rw,relatime - ext4 /dev/root rw\n\
+                         36 21 0:45 / /backup rw,relatime - nfs4 nas-a:/export rw\n";
+        assert_eq!(linux_mount_source_from_mountinfo(0, 20, mountinfo).as_deref(), Some("/dev/root"));
+        assert_eq!(linux_mount_source_from_mountinfo(0, 45, mountinfo).as_deref(), Some("nas-a:/export"));
+        // The unmounted device is no longer listed: the identity is unknown.
+        assert_eq!(linux_mount_source_from_mountinfo(0, 99, mountinfo), None);
+    }
+
+    #[test]
+    fn linux_mount_source_from_mountinfo_decodes_escapes_and_rejects_ambiguous_devices() {
+        let mountinfo = "36 21 0:45 / /mnt/back\\040drive rw - nfs4 nas\\040share:/export rw\n";
+        assert_eq!(linux_mount_source_from_mountinfo(0, 45, mountinfo).as_deref(), Some("nas share:/export"));
+        // Two mounts sharing one device but reporting different sources cannot
+        // prove which storage the handle belongs to: fail closed.
+        let ambiguous = "36 21 0:45 / /a rw - nfs4 nas-a:/export rw\n\
+                         37 21 0:45 / /b rw - nfs4 nas-b:/export rw\n";
+        assert_eq!(linux_mount_source_from_mountinfo(0, 45, ambiguous), None);
+        // Malformed devices are skipped rather than treated as a match.
+        let malformed = "36 21 nope / /backup rw - nfs4 nas-a:/export rw\n";
+        assert_eq!(linux_mount_source_from_mountinfo(0, 45, malformed), None);
+    }
+
+    #[test]
+    fn linux_network_file_identity_agrees_with_the_directory_identity() {
+        let mounts = "/dev/root / ext4 rw 0 0\nnas-a:/export /backup nfs rw 0 0\n";
+        let mountinfo = "21 1 0:20 / / rw,relatime - ext4 /dev/root rw\n\
+                         36 21 0:45 / /backup rw,relatime - nfs4 nas-a:/export rw\n";
+        let directory = linux_mount_source_from_proc(std::path::Path::new("/backup/db"), mounts)
+            .map(ExportDestinationIdentity::NetworkMountSource)
+            .expect("directory identity");
+        let file = linux_network_file_identity_from_mountinfo(0, 45, mountinfo).expect("file identity");
+        assert!(directory.matches(&file));
+        assert!(!ExportDestinationIdentity::NetworkMountSource("nas-b:/export".to_string()).matches(&file));
+
+        // Same source remounted under a new device keeps matching.
+        let remounted = "36 21 0:47 / /backup rw,relatime - nfs4 nas-a:/export rw\n";
+        let remounted_file = linux_network_file_identity_from_mountinfo(0, 47, remounted).expect("remounted identity");
+        assert!(directory.matches(&remounted_file));
+
+        // The mount disappeared: the opened file's device has no entry, so the
+        // current identity is unknown and the shared predicate fails closed.
+        let unmounted = linux_network_file_identity_from_mountinfo(0, 46, mountinfo);
+        assert!(unmounted.is_none());
+        assert!(export_destination_identity_mismatch(Some(&directory), unmounted.as_ref()));
+    }
+
+    #[test]
+    fn export_destination_identity_agrees_for_path_and_open_file() {
+        let scratch = std::env::temp_dir().join(format!("dbx-export-identity-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let file_path = scratch.join("backup.sql");
+        std::fs::write(&file_path, b"x").unwrap();
+        let file = std::fs::File::open(&file_path).unwrap();
+
+        let directory_identity = super::export_destination_identity_for_path(&scratch);
+        let file_identity = super::export_destination_identity_for_file(&file);
+
+        assert!(directory_identity.is_some());
+        assert_eq!(directory_identity, file_identity);
+
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    // #14007 review: `omit_database_qualifier` only strips the `db.` qualifier
+    // from the generated INSERT statements — it must not touch anything else
+    // (in particular a `USE` preamble written by the export preamble stays
+    // authoritative), and it applies to MySQL-family tables only.
+    #[tokio::test]
+    async fn omit_database_qualifier_strips_only_insert_qualifiers() {
+        let sql = build_database_sql_export(BuildDatabaseSqlExportOptions {
+            database_name: "shop".to_string(),
+            exported_at: None,
+            tables: vec![ExportedTableSql {
+                display_name: "orders".to_string(),
+                database_type: Some(DatabaseType::Mysql),
+                identifier_quote: Some("`".to_string()),
+                schema: None,
+                table_name: Some("orders".to_string()),
+                qualified_table_name: Some("`shop`.`orders`".to_string()),
+                ddl: Some("CREATE TABLE `orders` (`id` INT);".to_string()),
+                columns: vec!["id".to_string()],
+                column_types: vec![Some("int".to_string())],
+                column_extras: Vec::new(),
+                spatial_columns: Vec::new(),
+                spatial_values: Vec::new(),
+                rows: vec![vec![json!(1)]],
+                truncated: false,
+            }],
+            row_limit_per_table: None,
+            insert_batch_size: None,
+            insert_dialect: SqlInsertDialect::Source,
+            connection_id: None,
+            database: Some("shop".to_string()),
+            schema: None,
+            omit_auto_increment: false,
+            omit_database_qualifier: true,
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert!(sql.contains("INSERT INTO `orders`"), "INSERT loses the db. qualifier: {sql}");
+        assert!(!sql.contains("`shop`.`orders`"), "no qualified INSERT target may remain: {sql}");
+        assert!(sql.contains("CREATE TABLE `orders`"), "DDL keeps its original form: {sql}");
+    }
 
     #[tokio::test]
     async fn ensure_export_destination_dir_creates_a_never_before_seen_local_directory() {
@@ -9625,6 +14603,7 @@ mod tests {
             super::ExportDestinationIdentity::LegacyDevice(_) => {
                 unreachable!("freshly resolved identities are never legacy values")
             }
+            other => other,
         };
         state
             .storage
@@ -9811,5 +14790,68 @@ mod tests {
         })
         .unwrap();
         assert_eq!(statements, vec!["INSERT INTO `audit-schema`.`events` (`id`, `event_type`) VALUES (1, 'login');"]);
+    }
+
+    #[test]
+    fn saphana_source_dialect_export_insert_omits_safe_quotes_while_standard_keeps_ansi_quotes() {
+        let base_options = || BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::SapHana),
+            identifier_quote: None,
+            schema: Some("APP".to_string()),
+            table_name: Some("USERS".to_string()),
+            qualified_table_name: None,
+            columns: vec![
+                "MANDT".to_string(),
+                "ID".to_string(),
+                "MixedCase".to_string(),
+                "lower_col".to_string(),
+                "ORDER".to_string(),
+                "/BIC/COL".to_string(),
+                "A\"B".to_string(),
+            ],
+            column_types: vec![None; 7],
+            column_extras: vec![None; 7],
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![
+                vec![json!("100"), json!(1), json!("Ada"), json!("a"), json!("o"), json!("s"), json!("q")],
+                vec![json!("100"), json!(2), json!("Linus"), json!("b"), json!("p"), json!("t"), json!("r")],
+            ],
+            batch_size: Some(100),
+            preserve_original_language: false,
+        };
+
+        let source_statements =
+            build_export_insert_statements_excluding_with_dialect(base_options(), &[], SqlInsertDialect::Source)
+                .unwrap();
+        assert_eq!(
+            source_statements,
+            vec![
+                "INSERT INTO APP.USERS (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 1, 'Ada', 'a', 'o', 's', 'q');",
+                "INSERT INTO APP.USERS (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 2, 'Linus', 'b', 'p', 't', 'r');",
+            ]
+        );
+
+        let mut pre_qualified = base_options();
+        pre_qualified.qualified_table_name = Some("\"APP\".\"MixedTable\"".to_string());
+        let pre_qualified_statements =
+            build_export_insert_statements_excluding_with_dialect(pre_qualified, &[], SqlInsertDialect::Source)
+                .unwrap();
+        assert_eq!(
+            pre_qualified_statements[0],
+            "INSERT INTO APP.\"MixedTable\" (MANDT, ID, \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES ('100', 1, 'Ada', 'a', 'o', 's', 'q');"
+        );
+
+        let standard_statements =
+            build_export_insert_statements_excluding_with_dialect(base_options(), &[], SqlInsertDialect::Standard)
+                .unwrap();
+        assert_eq!(
+            standard_statements,
+            vec![concat!(
+                "INSERT INTO \"APP\".\"USERS\" (\"MANDT\", \"ID\", \"MixedCase\", \"lower_col\", \"ORDER\", \"/BIC/COL\", \"A\"\"B\") VALUES\n",
+                "('100', 1, 'Ada', 'a', 'o', 's', 'q'),\n",
+                "('100', 2, 'Linus', 'b', 'p', 't', 'r');"
+            )]
+        );
     }
 }

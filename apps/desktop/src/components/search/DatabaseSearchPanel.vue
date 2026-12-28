@@ -1,13 +1,14 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, useId, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
-import { AlertCircle, Loader2, Search, Square, Table2 } from "@lucide/vue";
+import { AlertCircle, ChevronDown, Loader2, Search, Square, Table2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import TableMultiSelect from "@/components/diff/TableMultiSelect.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import * as api from "@/lib/backend/api";
 import { buildDatabaseSearchSql, buildSearchResultWhere, findMatchedSearchColumns } from "@/lib/database/databaseSearch";
@@ -15,11 +16,14 @@ import { databaseSearchBatchRange, databaseSearchNextBatchSize } from "@/lib/dat
 import { fetchDatabaseSearchColumns, findSearchColumns, type DatabaseSearchColumnLite, type SearchColumnsByTable } from "@/lib/database/databaseSearchColumns";
 import { nextProbeChunkEnd, probeTables } from "@/lib/database/databaseSearchProbe";
 import { supportsBulkDatabaseSearch } from "@/lib/database/databaseSearchCapabilities";
-import type { ColumnInfo, DatabaseSearchResultItem, DatabaseSearchScope, DatabaseSearchTableTask, DatabaseSearchTabState, DatabaseType, TableInfo } from "@/types/database";
-import { buildDatabaseStructureSearchSql, effectiveDatabaseSearchScope, runDatabaseStructureSearch, structureHitPreview, supportsDatabaseStructureSearchFromManifest } from "@/lib/database/databaseStructureSearch";
+import type { ColumnInfo, DatabaseSearchResultItem, DatabaseSearchScope, DatabaseSearchTableTask, DatabaseSearchTabState, DatabaseSourceFilter, DatabaseType, TableInfo } from "@/types/database";
+import { buildDatabaseStructureSearchSql, effectiveDatabaseSearchScope, runDatabaseStructureSearch, runObjectMetadataStructureSearch, structureHitPreview, supportsDatabaseStructureSearchFromManifest } from "@/lib/database/databaseStructureSearch";
 import { usesDocumentStructureSearch, usesSqlCatalogStructureSearch } from "@/lib/database/databaseStructureSearchCapabilities";
+import { buildSqlServerSourceSearchSql, mapSqlServerSourceRows, supportsSqlServerSourceSearch } from "@/lib/database/sqlServerSourceSearch";
+import { isQueryExecutionErrorResult, queryResultFailure } from "@/lib/query/queryResultError";
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
+import { isViewTableType } from "@/lib/table/tableEditing";
 
 const props = withDefaults(
   defineProps<{
@@ -51,6 +55,14 @@ const keywordInputRef = ref<any>(null);
 
 const keyword = ref(props.initialState?.keyword ?? "");
 const searchScope = ref<DatabaseSearchScope>(props.initialState?.searchScope ?? "data");
+const sourceFilter = ref<DatabaseSourceFilter>(props.initialState?.sourceFilter ?? "ALL");
+const selectedObjects = ref<string[]>(props.initialState?.selectedObjects ?? []);
+const scopePickerOpen = ref(false);
+const scopePickerId = useId();
+const scopeObjects = ref<DatabaseSearchTableTask[]>([]);
+const loadingScopeObjects = ref(false);
+const scopeLoadError = ref("");
+let scopeLoadId = 0;
 const perTableLimit = ref(props.initialState?.perTableLimit ?? 20);
 const running = ref(false);
 const cancelled = ref(false);
@@ -71,10 +83,15 @@ let runId = 0;
 
 const connection = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
 const scopeLabel = computed(() => [connection.value?.name, props.database, props.schema].filter(Boolean).join(" / "));
-const canSearch = computed(() => Boolean(props.connectionId && props.database && keyword.value.trim() && !running.value));
+const sourceSearchAvailable = computed(() => supportsSqlServerSourceSearch(connection.value?.db_type, connection.value?.driver_profile));
+const canSearch = computed(() => Boolean(props.connectionId && props.database && keyword.value.trim() && !running.value && (searchScope.value !== "source" || sourceSearchAvailable.value)));
 const structureSearchAvailable = computed(() => supportsDatabaseStructureSearchFromManifest(connection.value?.db_type, connection.value?.driver_profile));
 const effectiveSearchScope = computed(() => effectiveDatabaseSearchScope(searchScope.value, connection.value?.db_type, connection.value?.driver_profile));
+const isSourceMode = computed(() => effectiveSearchScope.value === "source");
 const isStructureMode = computed(() => effectiveSearchScope.value === "structure");
+const scopeObjectKeys = computed(() => scopeObjects.value.map(searchObjectKey));
+const scopeObjectKinds = computed(() => new Map(scopeObjects.value.map((task) => [searchObjectKey(task), isViewTableType(task.table.table_type) ? ("VIEW" as const) : ("TABLE" as const)])));
+const scopeObjectLabels = computed(() => Object.fromEntries(scopeObjects.value.map((task) => [searchObjectKey(task), `${task.schema ? `${task.schema}.` : ""}${task.table.name}`])));
 const progressLabel = computed(() => t("databaseSearch.progress", { done: progressDone.value, total: progressTotal.value }));
 const remainingTableCount = computed(() => Math.max(0, tableTasks.value.length - nextTableIndex.value));
 const nextBatchSize = computed(() => databaseSearchNextBatchSize(nextTableIndex.value, tableTasks.value.length));
@@ -84,6 +101,8 @@ function getCurrentState(): DatabaseSearchTabState {
   return {
     keyword: keyword.value,
     searchScope: searchScope.value,
+    sourceFilter: sourceFilter.value,
+    selectedObjects: selectedObjects.value,
     perTableLimit: perTableLimit.value,
     results: results.value,
     tableErrors: tableErrors.value,
@@ -101,7 +120,7 @@ function emitState() {
   emit("update:state", getCurrentState());
 }
 
-watch([keyword, searchScope, perTableLimit], () => {
+watch([keyword, searchScope, sourceFilter, selectedObjects, perTableLimit], () => {
   emitState();
 });
 
@@ -111,6 +130,8 @@ watch(
     if (!incoming || running.value) return;
     if (incoming.keyword !== undefined && incoming.keyword !== keyword.value) keyword.value = incoming.keyword;
     if (incoming.searchScope !== undefined && incoming.searchScope !== searchScope.value) searchScope.value = incoming.searchScope;
+    if (incoming.sourceFilter !== undefined) sourceFilter.value = incoming.sourceFilter;
+    if (incoming.selectedObjects && incoming.selectedObjects !== selectedObjects.value) selectedObjects.value = incoming.selectedObjects;
     if (incoming.perTableLimit !== undefined && incoming.perTableLimit !== perTableLimit.value) perTableLimit.value = incoming.perTableLimit;
     if (incoming.results) results.value = [...incoming.results];
     if (incoming.tableErrors) tableErrors.value = [...incoming.tableErrors];
@@ -144,8 +165,7 @@ function resetSearchState() {
 }
 
 function isSearchableTable(table: TableInfo): boolean {
-  const type = table.table_type.toUpperCase();
-  return type.includes("TABLE") && !type.includes("VIEW");
+  return table.table_type.toUpperCase().includes("TABLE") && !isViewTableType(table.table_type);
 }
 
 function filterSearchSchemas(schemas: string[]): string[] {
@@ -180,25 +200,58 @@ function rowPreview(columns: string[], row: unknown[], matchedColumns: string[])
     .join(" · ");
 }
 
-async function listSearchTables(): Promise<DatabaseSearchTableTask[]> {
+function searchObjectKey(task: DatabaseSearchTableTask): string {
+  return JSON.stringify([task.schema ?? "", task.table.name]);
+}
+
+async function listSearchTables(includeViews = false, shouldAbort?: () => boolean): Promise<DatabaseSearchTableTask[]> {
   if (!connection.value || !props.connectionId || !props.database) return [];
   const databaseType = connection.value.db_type;
   const schemaNames = props.schema ? [props.schema] : isSchemaAware(databaseType) ? filterSearchSchemas(await api.listSchemas(props.connectionId, props.database)) : [props.database];
 
   const tasks: DatabaseSearchTableTask[] = [];
   for (const schema of schemaNames) {
-    const tables = await api.listTables(props.connectionId, props.database, schema);
-    for (const table of tables.filter(isSearchableTable)) {
-      tasks.push({ schema, table });
+    if (shouldAbort?.()) break;
+    const tables = includeViews ? await api.listTables(props.connectionId, props.database, schema, undefined, undefined, undefined, ["TABLE", "VIEW", "MATERIALIZED_VIEW"]) : await api.listTables(props.connectionId, props.database, schema);
+    for (const table of tables) {
+      if (!isSearchableTable(table) && !(includeViews && isViewTableType(table.table_type))) continue;
+      tasks.push({ schema: includeViews ? table.schema || schema : schema, table });
     }
   }
 
   return tasks;
 }
 
+async function loadScopeObjects() {
+  const loadId = ++scopeLoadId;
+  loadingScopeObjects.value = true;
+  scopeLoadError.value = "";
+  try {
+    await connectionStore.ensureConnected(props.connectionId);
+    if (loadId !== scopeLoadId) return;
+    const tasks = await listSearchTables(true, () => loadId !== scopeLoadId);
+    if (loadId === scopeLoadId) scopeObjects.value = tasks;
+  } catch (error) {
+    if (loadId === scopeLoadId) scopeLoadError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (loadId === scopeLoadId) loadingScopeObjects.value = false;
+  }
+}
+
+watch(scopePickerOpen, (open) => {
+  if (open) void loadScopeObjects();
+  else scopeLoadId++;
+});
+
 async function startSearch() {
   if (!canSearch.value || !connection.value) return;
   const currentRun = ++runId;
+  const objectKeys = new Set(selectedObjects.value);
+  // Keep the original scope across awaits. A profile change must neither start
+  // a table scan nor publish a stale source result or error.
+  const sourceRequest = searchScope.value === "source";
+  const shouldAbort = () => currentRun !== runId || cancelled.value || (sourceRequest && !isSourceMode.value);
+  scopePickerOpen.value = false;
   resetSearchState();
   running.value = true;
   loadingTables.value = true;
@@ -208,31 +261,53 @@ async function startSearch() {
 
   try {
     await connectionStore.ensureConnected(props.connectionId);
-    if (isStructureMode.value) {
-      const databaseType = connection.value.db_type;
-      let useStructurePath = usesDocumentStructureSearch(databaseType);
-      if (!useStructurePath && usesSqlCatalogStructureSearch(databaseType)) {
-        const catalogSql = await buildDatabaseStructureSearchSql({
-          databaseType,
-          driverProfile: connection.value.driver_profile,
-          database: props.database,
-          schema: props.schema,
-          term: activeKeyword.value,
-          limit: activePerTableLimit.value,
-        });
-        useStructurePath = Boolean(catalogSql?.sql);
-      }
-      if (useStructurePath) {
-        await runStructureSearch(currentRun);
+    if (shouldAbort()) return;
+    if (sourceRequest) {
+      loadingTables.value = false;
+      const sql = buildSqlServerSourceSearchSql(activeKeyword.value, sourceFilter.value, activePerTableLimit.value, props.schema);
+      const executionId = makeExecutionId();
+      currentExecutionId.value = executionId;
+      const result = await api.executeQuery(props.connectionId, props.database, sql, undefined, executionId);
+      if (shouldAbort()) return;
+      if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
+      results.value = mapSqlServerSourceRows(result.columns, result.rows);
+      return;
+    }
+    if (objectKeys.size) {
+      const tasks = (await listSearchTables(true, shouldAbort)).filter((task) => objectKeys.has(searchObjectKey(task)));
+      if (shouldAbort()) return;
+      if (isStructureMode.value) {
+        await runStructureSearch(currentRun, tasks);
         return;
       }
+      tableTasks.value = tasks;
+    } else {
+      if (isStructureMode.value) {
+        const databaseType = connection.value.db_type;
+        let useStructurePath = usesDocumentStructureSearch(databaseType);
+        if (!useStructurePath && usesSqlCatalogStructureSearch(databaseType)) {
+          const catalogSql = await buildDatabaseStructureSearchSql({
+            databaseType,
+            driverProfile: connection.value.driver_profile,
+            database: props.database,
+            schema: props.schema,
+            term: activeKeyword.value,
+            limit: activePerTableLimit.value,
+          });
+          useStructurePath = Boolean(catalogSql?.sql);
+        }
+        if (useStructurePath) {
+          await runStructureSearch(currentRun);
+          return;
+        }
+      }
+      tableTasks.value = await listSearchTables(false, shouldAbort);
     }
-    tableTasks.value = await listSearchTables();
     if (currentRun !== runId || cancelled.value) return;
     progressTotal.value = tableTasks.value.length;
     loadingTables.value = false;
     emitState();
-    await loadBulkColumns(currentRun);
+    if (!objectKeys.size) await loadBulkColumns(currentRun);
     if (currentRun !== runId || cancelled.value) return;
     // 首轮默认扫完全部表：仍按 DATABASE_SEARCH_TABLE_BATCH_SIZE 分批推进，
     // 批间让出事件循环，保证进度实时刷新且“停止”按钮可响应。
@@ -243,7 +318,7 @@ async function startSearch() {
       }
     }
   } catch (error: any) {
-    if (currentRun === runId && !cancelled.value) {
+    if (!shouldAbort()) {
       generalError.value = error?.message || String(error);
       emitState();
     }
@@ -282,7 +357,7 @@ async function continueSearch(scanAllRemaining: boolean) {
   }
 }
 
-async function runStructureSearch(currentRun: number) {
+async function runStructureSearch(currentRun: number, selectedTasks?: DatabaseSearchTableTask[]) {
   const databaseType = connection.value!.db_type;
   progressTotal.value = 1;
   progressDone.value = 0;
@@ -291,18 +366,20 @@ async function runStructureSearch(currentRun: number) {
   const executionId = makeExecutionId();
   currentExecutionId.value = executionId;
   try {
-    const schemaNames = props.schema ? [props.schema] : isSchemaAware(databaseType) ? filterSearchSchemas(await api.listSchemas(props.connectionId, props.database)) : [undefined];
+    const schemaNames = selectedTasks ? [...new Set(selectedTasks.map((task) => task.schema))] : props.schema ? [props.schema] : isSchemaAware(databaseType) ? filterSearchSchemas(await api.listSchemas(props.connectionId, props.database)) : [undefined];
     const limit = Math.min(5000, Math.max(1, activePerTableLimit.value * 10));
     const merged: DatabaseSearchResultItem[] = [];
     const tableTypeByName = new Map<string, string>();
     for (const schema of schemaNames) {
       if (currentRun !== runId || cancelled.value) return;
       const resolvedSchema = schema ?? props.database;
-      const catalogTables = await api.listTables(props.connectionId, props.database, resolvedSchema);
+      const catalogTables = selectedTasks ? selectedTasks.filter((task) => task.schema === schema).map((task) => task.table) : await api.listTables(props.connectionId, props.database, resolvedSchema);
+      tableTypeByName.clear();
       for (const table of catalogTables) {
         tableTypeByName.set(table.name, table.table_type);
       }
-      const hits = await runDatabaseStructureSearch({
+      const searchStructure = selectedTasks ? runObjectMetadataStructureSearch : runDatabaseStructureSearch;
+      const hits = await searchStructure({
         connectionId: props.connectionId,
         databaseType,
         driverProfile: connection.value?.driver_profile,
@@ -313,6 +390,7 @@ async function runStructureSearch(currentRun: number) {
         executionId,
         shouldAbort: () => currentRun !== runId || cancelled.value,
         listTables: async (taskSchema) => {
+          if (selectedTasks) return catalogTables;
           const listSchema = taskSchema || props.database;
           const tables = await api.listTables(props.connectionId, props.database, listSchema);
           return tables.filter(isSearchableTable);
@@ -544,6 +622,7 @@ function openResult(item: DatabaseSearchResultItem) {
     whereInput: item.whereInput,
     columnName: item.columnName,
     searchScope: item.searchScope ?? "data",
+    sourceKind: item.sourceKind,
   });
 }
 
@@ -561,6 +640,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  scopeLoadId++;
   if (running.value) {
     void stopSearch();
   }
@@ -596,12 +676,12 @@ defineExpose({
 
     <!-- Main search container -->
     <div :class="['min-h-0 flex-1 flex flex-col overflow-y-auto space-y-4', inDialog ? '' : 'p-5']">
-      <div class="grid gap-3 md:grid-cols-[1fr_9rem_auto] shrink-0">
+      <div class="grid shrink-0 gap-3" :class="isSourceMode ? 'md:grid-cols-[minmax(0,1fr)_auto_9rem_6rem_auto]' : 'md:grid-cols-[1fr_9rem_auto]'">
         <div class="space-y-1.5">
           <Label class="text-xs">{{ t("databaseSearch.keyword") }}</Label>
-          <Input ref="keywordInputRef" v-model="keyword" class="h-9" :placeholder="t('databaseSearch.keywordPlaceholder')" :disabled="running" @keydown.enter.prevent="startSearch" />
+          <Input ref="keywordInputRef" v-model="keyword" class="h-9" :placeholder="isSourceMode ? t('databaseSearch.keyword') : t('databaseSearch.keywordPlaceholder')" :disabled="running" @keydown.enter.prevent="startSearch" />
         </div>
-        <div v-if="structureSearchAvailable" class="space-y-1.5">
+        <div v-if="structureSearchAvailable || searchScope === 'source'" class="space-y-1.5">
           <Label class="text-xs">{{ t("databaseSearch.scope") }}</Label>
           <Select v-model="searchScope" :disabled="running">
             <SelectTrigger class="h-9">
@@ -609,13 +689,28 @@ defineExpose({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="data">{{ t("databaseSearch.scopeData") }}</SelectItem>
-              <SelectItem value="structure">{{ t("databaseSearch.scopeStructure") }}</SelectItem>
+              <SelectItem v-if="structureSearchAvailable" value="structure">{{ t("databaseSearch.scopeStructure") }}</SelectItem>
+              <SelectItem v-if="sourceSearchAvailable || searchScope === 'source'" value="source" :disabled="!sourceSearchAvailable">{{ t("objects.source") }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div v-if="isSourceMode" class="space-y-1.5">
+          <Label class="text-xs">{{ t("objects.type") }}</Label>
+          <Select v-model="sourceFilter" :disabled="running">
+            <SelectTrigger class="h-9 w-full" :aria-label="t('objects.type')">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">{{ t("objects.all") }}</SelectItem>
+              <SelectItem value="PROCEDURE">{{ t("objects.procedure") }}</SelectItem>
+              <SelectItem value="VIEW">{{ t("objects.view") }}</SelectItem>
+              <SelectItem value="FUNCTION">{{ t("objects.function") }}</SelectItem>
             </SelectContent>
           </Select>
         </div>
         <div class="space-y-1.5">
-          <Label class="text-xs">{{ isStructureMode ? t("databaseSearch.limitStructure") : t("databaseSearch.limitPerTable") }}</Label>
-          <Input v-model.number="perTableLimit" class="h-9" type="number" min="1" :max="isStructureMode ? 500 : 100" :disabled="running" />
+          <Label class="text-xs">{{ isStructureMode || isSourceMode ? t("databaseSearch.limitStructure") : t("databaseSearch.limitPerTable") }}</Label>
+          <Input v-model.number="perTableLimit" class="h-9" type="number" min="1" :max="isStructureMode || isSourceMode ? 500 : 100" :disabled="running" />
         </div>
         <div class="flex items-end gap-2">
           <Button class="h-9" :disabled="!canSearch" @click="startSearch">
@@ -630,11 +725,29 @@ defineExpose({
         </div>
       </div>
 
-      <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground shrink-0">
+      <div v-if="!isSourceMode" class="shrink-0 space-y-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <Button variant="outline" size="sm" :aria-expanded="scopePickerOpen" :aria-controls="scopePickerId" :disabled="running || !props.connectionId || !props.database" @click="scopePickerOpen = !scopePickerOpen">
+            <Table2 class="h-4 w-4" />
+            {{ selectedObjects.length ? t("databaseSearch.selectedObjects", { count: selectedObjects.length }) : t("databaseSearch.chooseObjects") }}
+            <ChevronDown class="h-3.5 w-3.5 text-muted-foreground" :class="{ 'rotate-180': scopePickerOpen }" />
+          </Button>
+          <Button v-if="selectedObjects.length" variant="ghost" size="sm" :disabled="running" @click="selectedObjects = []">{{ t("databaseSearch.resetObjectScope") }}</Button>
+        </div>
+        <div v-show="scopePickerOpen" :id="scopePickerId" data-database-search-objects>
+          <template v-if="scopePickerOpen">
+            <p v-if="loadingScopeObjects" role="status" class="p-2 text-xs text-muted-foreground">{{ t("databaseSearch.loadingTables") }}</p>
+            <p v-else-if="scopeLoadError" role="alert" class="p-2 text-xs text-destructive">{{ scopeLoadError }}</p>
+            <TableMultiSelect v-else v-model="selectedObjects" :tables="scopeObjectKeys" :kind-for-item="(key) => scopeObjectKinds.get(key) ?? 'TABLE'" :labels="scopeObjectLabels" :title="t('databaseSearch.chooseObjects')" expanded :disabled="running" />
+          </template>
+        </div>
+      </div>
+
+      <div v-if="!isSourceMode" class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground shrink-0">
         {{ isStructureMode ? t("databaseSearch.hintStructure") : t("databaseSearch.hint") }}
       </div>
 
-      <div v-if="running || progressTotal" class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground shrink-0">
+      <div v-if="!isSourceMode && (running || progressTotal)" class="flex flex-wrap items-center gap-3 text-xs text-muted-foreground shrink-0">
         <span class="tabular-nums">{{ loadingTables ? t("databaseSearch.loadingTables") : isStructureMode ? t("databaseSearch.progressStructure") : progressLabel }}</span>
         <span class="tabular-nums">{{ t("databaseSearch.resultCount", { count: results.length }) }}</span>
         <div v-if="canContinueSearch && !isStructureMode" class="ml-auto flex flex-wrap items-center gap-2">
@@ -652,7 +765,7 @@ defineExpose({
         <span>{{ generalError }}</span>
       </div>
 
-      <div :class="['space-y-2 flex flex-col', inDialog ? '' : 'flex-1 min-h-0']">
+      <div :class="['space-y-2 flex flex-col', inDialog ? '' : 'flex-1 min-h-28']">
         <div class="flex items-center justify-between shrink-0">
           <div class="text-sm font-medium">{{ t("databaseSearch.results") }}</div>
           <Badge variant="outline">{{ results.length }}</Badge>
@@ -663,11 +776,12 @@ defineExpose({
             <div class="min-w-0 flex-1">
               <div class="flex min-w-0 flex-wrap items-center gap-2">
                 <span class="truncate font-medium">{{ item.schema ? `${item.schema}.${item.tableName}` : item.tableName }}</span>
+                <Badge v-if="item.sourceKind" variant="secondary">{{ t(`objects.${item.sourceKind.toLowerCase()}`) }}</Badge>
                 <Badge v-for="column in item.matchedColumns" :key="column" variant="secondary">{{ column }}</Badge>
               </div>
-              <div class="mt-1 truncate text-xs text-muted-foreground">{{ item.preview }}</div>
+              <div class="mt-1 text-xs text-muted-foreground" :class="item.sourceKind ? 'break-all font-mono' : 'truncate'">{{ item.preview }}</div>
             </div>
-            <span class="shrink-0 text-xs text-primary font-medium">{{ t("databaseSearch.openResult") }}</span>
+            <span class="shrink-0 text-xs text-primary font-medium">{{ item.sourceKind ? t("contextMenu.viewSource") : t("databaseSearch.openResult") }}</span>
           </button>
         </div>
         <div v-else class="rounded-md border border-dashed py-10 text-center text-sm text-muted-foreground">

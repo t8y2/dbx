@@ -68,16 +68,42 @@ export function parseSqlErrorLocation(message: string): SqlErrorLocation | null 
   return null;
 }
 
+/**
+ * Convert a 1-based line/column counted in Unicode scalar values into a UTF-16
+ * offset. Lines beyond the text are clamped to its end (the position is always
+ * relative to `text`, so this only guards malformed/edge input).
+ */
+export function scalarPositionToUtf16Offset(text: string, line: number, column: number): number {
+  // Stay independent of the tab/store graph so parser workers can use this
+  // conversion. Scan only through the requested column, without a scalar array.
+  let offset = 0;
+  for (let current = 1; current < line; current++) {
+    const newline = text.indexOf("\n", offset);
+    if (newline < 0) return text.length;
+    offset = newline + 1;
+  }
+  for (let current = 1; current < column && offset < text.length && text[offset] !== "\n"; current++) {
+    offset += text.codePointAt(offset)! > 0xffff ? 2 : 1;
+  }
+  return offset;
+}
+
 export function lineColumnToOffset(sql: string, location: SqlErrorLocation): number | null {
-  const lines = sql.split(/\r?\n/);
-  if (location.line < 0 || location.line >= lines.length) return null;
+  if (location.line < 0) return null;
 
   let offset = 0;
   for (let index = 0; index < location.line; index++) {
-    offset += lines[index].length + 1;
+    const nextNewline = sql.indexOf("\n", offset);
+    if (nextNewline === -1) return null;
+    offset = nextNewline + 1;
   }
 
-  return Math.min(offset + location.column, offset + lines[location.line].length);
+  const nextNewline = sql.indexOf("\n", offset);
+  const rawLineEnd = nextNewline === -1 ? sql.length : nextNewline;
+  const lineEnd = rawLineEnd > offset && sql.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd;
+  const lineLength = lineEnd - offset;
+
+  return Math.min(offset + Math.max(0, location.column), offset + lineLength);
 }
 
 function oracleInvalidIdentifierRange(sql: string, message: string, position: number): SqlErrorRange | null {
@@ -115,6 +141,10 @@ function oracleInvalidIdentifierRange(sql: string, message: string, position: nu
 export type SqlErrorMessagePosition = { kind: "location"; location: SqlErrorLocation } | { kind: "offset"; offset: number };
 
 const ORACLE_AGENT_POSITION_PATTERN = /\berror\s+occur(?:red)?\s+at\s+position\s*:\s*(\d+)\b/i;
+// PostgreSQL-compatible servers, including KingbaseES, report a 1-based
+// character cursor as `Position: N` in the diagnostic fields. JDBC/native
+// adapters may expose that field as message text instead of a typed envelope.
+const SQL_POSITION_FIELD_PATTERN = /(?:^|[\r\n])\s*(?:position|位置)\s*:\s*(\d+)\b/im;
 
 /**
  * Parse the position carried by a driver error message.
@@ -129,10 +159,18 @@ export function sqlErrorMessagePosition(message: string): SqlErrorMessagePositio
 
   // Oracle Agent reports a zero-based absolute offset into the statement text.
   const positionMatch = ORACLE_AGENT_POSITION_PATTERN.exec(message);
-  if (!positionMatch?.[1]) return null;
-  const offset = Number.parseInt(positionMatch[1], 10);
-  if (!Number.isSafeInteger(offset) || offset < 0) return null;
-  return { kind: "offset", offset };
+  if (positionMatch?.[1]) {
+    const offset = Number.parseInt(positionMatch[1], 10);
+    if (Number.isSafeInteger(offset) && offset >= 0) return { kind: "offset", offset };
+  }
+
+  // PostgreSQL's Position field is a 1-based character cursor. Convert it to
+  // the zero-based scalar offset used by the editor diagnostics.
+  const sqlPositionMatch = SQL_POSITION_FIELD_PATTERN.exec(message);
+  if (!sqlPositionMatch?.[1]) return null;
+  const cursor = Number.parseInt(sqlPositionMatch[1], 10);
+  if (!Number.isSafeInteger(cursor) || cursor < 1) return null;
+  return { kind: "offset", offset: cursor - 1 };
 }
 
 function oracleMissingObjectRange(sql: string, offset: number): SqlErrorRange | null {

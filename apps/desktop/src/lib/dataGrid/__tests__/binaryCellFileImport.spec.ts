@@ -21,6 +21,9 @@ describe("binary cell file import", () => {
     expect(canImportBinaryCellFile("postgres", "bytea")).toBe(true);
     expect(canImportBinaryCellFile("mysql", "longblob")).toBe(true);
     expect(canImportBinaryCellFile("mysql", "varbinary(255)")).toBe(true);
+    expect(canImportBinaryCellFile("oracle", "BLOB")).toBe(true);
+    for (const type of ["RAW(16)", "CLOB", "BFILE", "BLOB[]"]) expect(canImportBinaryCellFile("oracle", type)).toBe(false);
+    expect(canImportBinaryCellFile("oceanbase-oracle", "BLOB")).toBe(true);
     expect(canImportBinaryCellFile("postgres", "text")).toBe(false);
     expect(canImportBinaryCellFile("sqlserver", "varbinary(max)")).toBe(false);
     expect(canImportBinaryCellFile("sqlite", "blob")).toBe(false);

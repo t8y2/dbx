@@ -1,5 +1,6 @@
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, tokenIsIdentifier, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt } from "@/lib/sql/sqlBracedParameter";
 
 export interface InsertValueHint {
   /** Document offset where the inlay widget is inserted (before the value expression). */
@@ -119,12 +120,10 @@ function parseColumnList(tokens: readonly SqlSemanticToken[], openIndex: number)
     if (item.text === ")" && item.depth === open.depth) {
       return { columns, nextIndex: index + 1 };
     }
-    if (tokenIsIdentifier(item) && item.depth === open.depth + 1) {
-      columns.push(unquoteSqlSemanticIdentifier(item));
-      index += 1;
-      continue;
-    }
-    index += 1;
+    // A qualified target like orders.id occupies one position in each row.
+    const column = item.depth === open.depth + 1 ? readQualifiedName(tokens, index) : null;
+    if (column) columns.push(column.name);
+    index = column?.nextIndex ?? index + 1;
   }
   return { columns, nextIndex: index };
 }
@@ -292,7 +291,24 @@ function selectProjectionAlias(tokens: readonly SqlSemanticToken[], to: number, 
   return introducesAlias ? unquoteSqlSemanticIdentifier(last) : undefined;
 }
 
-function parseInsertClause(tokens: readonly SqlSemanticToken[], span: SqlSemanticSpan): InsertValuesClause | null {
+/** Retokenize only the INSERT's value expressions, never its relation/column names. */
+function insertHintExpressionTokens(sql: string, tokens: readonly SqlSemanticToken[], sourceIndex: number, selectSource: boolean, dialectId: string): SqlSemanticToken[] {
+  const first = tokens[sourceIndex]!;
+  let endIndex = sourceIndex + 1;
+  for (; endIndex < tokens.length; endIndex += 1) {
+    const item = tokens[endIndex]!;
+    if (item.depth < first.depth) break;
+    if (selectSource ? isSelectClauseBoundary(item, first.depth) : item.depth === first.depth && item.kind === "word" && ["returning", "on", "select"].includes(item.normalized)) break;
+  }
+  const last = tokens[endIndex - 1]!;
+  return significantTokens(tokenizeSqlSemantic(sql.slice(first.span.start, last.span.end), dialectId, { fullwidthParenthesesAsDelimiters: true })).map((item) => ({
+    ...item,
+    span: { start: item.span.start + first.span.start, end: item.span.end + first.span.start },
+    depth: item.depth + first.depth,
+  }));
+}
+
+function parseInsertClause(sql: string, tokens: readonly SqlSemanticToken[], span: SqlSemanticSpan, dialectId: string): InsertValuesClause | null {
   const insertIndex = findWordIndex(tokens, "insert");
   if (insertIndex < 0) return null;
   const intoIndex = findWordIndex(tokens, "into", insertIndex + 1);
@@ -309,6 +325,14 @@ function parseInsertClause(tokens: readonly SqlSemanticToken[], span: SqlSemanti
     const hintList = parseColumnList(tokens, index + 1);
     if (!hintList) return null;
     index = hintList.nextIndex;
+  }
+
+  // A partition spec sits between the target table and its column list:
+  // Hive `PARTITION (dt = '...')` static partitions and MySQL partition selection.
+  if (tokens[index]?.normalized === "partition" && tokens[index + 1]?.text === "(") {
+    const closeIndex = findClosingParenIndex(tokens, index + 1);
+    if (closeIndex < 0) return null;
+    index = closeIndex + 1;
   }
 
   // Optional alias between table and column list / VALUES / SELECT
@@ -333,7 +357,16 @@ function parseInsertClause(tokens: readonly SqlSemanticToken[], span: SqlSemanti
   const selectIndex = findInsertSourceSelectIndex(tokens, index, sourceDepth);
   if (valuesIndex < 0 && selectIndex < 0) return null;
 
-  const rows = selectIndex >= 0 && (valuesIndex < 0 || selectIndex < valuesIndex) ? [selectProjectionStarts(tokens, selectIndex)] : parseValuesRows(tokens, valuesIndex);
+  const selectSource = selectIndex >= 0 && (valuesIndex < 0 || selectIndex < valuesIndex);
+  let rows = selectSource ? [selectProjectionStarts(tokens, selectIndex)] : parseValuesRows(tokens, valuesIndex);
+  // Preserve #10104's IME tolerance without changing MySQL identifier parsing.
+  // A valid INSERT already has matching counts, so its names remain untouched.
+  // Only adopt the local retry when it restores every explicit target column.
+  if (dialectId === "mysql" && columns?.length && rows.some((row) => row.length !== columns.length) && /[（）]/u.test(sql.slice(span.start, span.end))) {
+    const hintTokens = insertHintExpressionTokens(sql, tokens, selectSource ? selectIndex : valuesIndex, selectSource, dialectId);
+    const hintRows = selectSource ? [selectProjectionStarts(hintTokens, 0)] : parseValuesRows(hintTokens, 0);
+    if (hintRows.length === rows.length && hintRows.every((row) => row.length === columns.length)) rows = hintRows;
+  }
   if (rows.length === 0) return null;
   if (rows[0]?.length === 0) return null;
 
@@ -398,8 +431,8 @@ function shiftClause(clause: InsertValuesClause, offset: number): InsertValuesCl
  * live `EditorState` is available (i.e. for every real user keystroke in the editor).
  *
  * `dialectId` defaults to "mysql" (matching semantic/tokens.ts's tokenizeSqlSemantic default) and
- * only affects how `#` is treated -- see stepLexState. Callers that know the active SQL dialect
- * should pass it through so window boundaries agree with tokenizeSqlSemantic's own tokenization.
+ * controls comments and fullwidth identifier characters -- see stepLexState. Callers that know
+ * the active SQL dialect should pass it through so window boundaries agree with the tokenizer.
  */
 const STATEMENT_LOOKBACK = 32 * 1024;
 const STATEMENT_LOOKAHEAD = 32 * 1024;
@@ -419,11 +452,11 @@ function isLexStateClean(state: LexState): boolean {
 
 /**
  * Advances `state` past the token starting at `sql[index]` and returns the next index.
- * `dialectId` only affects `#`: MySQL-family dialects treat it as a line-comment starter, but
+ * `dialectId` controls `#`: MySQL-family dialects treat it as a line-comment starter, but
  * PostgreSQL (and dialects that don't special-case it) use `#`/`#>`/`#>>`/`#-` as operators --
  * see the matching dialect check in semantic/tokens.ts's tokenizeSqlSemantic.
  */
-function stepLexState(sql: string, index: number, state: LexState, dialectId: string): number {
+function stepLexState(sql: string, index: number, state: LexState, dialectId: string, allowMyBatisPlaceholders: boolean): number {
   const ch = sql[index] ?? "";
   const next = sql[index + 1] ?? "";
 
@@ -462,7 +495,11 @@ function stepLexState(sql: string, index: number, state: LexState, dialectId: st
     state.inLineComment = true;
     return index + 2;
   }
-  if (ch === "#" && dialectId === "mysql") {
+  if (ch === "#" && (dialectId === "mysql" || dialectId === "doris")) {
+    if (allowMyBatisPlaceholders && next === "{") {
+      const parameter = readSqlBracedParameterAt(sql, index, MYBATIS_BRACED_PARAMETER_OPTIONS);
+      if (parameter) return parameter.end;
+    }
     state.inLineComment = true;
     return index + 1;
   }
@@ -486,12 +523,13 @@ function stepLexState(sql: string, index: number, state: LexState, dialectId: st
     }
     return index + 1;
   }
-  // Match tokenizeSqlSemantic: fullwidth （） update nesting the same as ASCII ().
-  if (ch === "(" || ch === "\uFF08") {
+  // MySQL's （） are identifier characters, including when unpaired (#14111).
+  // Match the semantic tokenizer; INSERT expression hint tolerance stays local.
+  if (ch === "(" || (dialectId !== "mysql" && ch === "\uFF08")) {
     state.depth += 1;
     return index + ch.length;
   }
-  if (ch === ")" || ch === "\uFF09") {
+  if (ch === ")" || (dialectId !== "mysql" && ch === "\uFF09")) {
     state.depth = Math.max(0, state.depth - 1);
     return index + ch.length;
   }
@@ -504,7 +542,7 @@ function stepLexState(sql: string, index: number, state: LexState, dialectId: st
  * of `initialState` when given (for resuming a previous scan without re-walking the prefix it
  * already covered), otherwise from a known-clean state.
  */
-function scanStatementBoundaries(sql: string, from: number, searchEndFrom: number, hardStop: number, trackStart: boolean, dialectId: string, initialState?: LexState): { start: number; startFound: boolean; end: number; endFound: boolean; finalState: LexState } {
+function scanStatementBoundaries(sql: string, from: number, searchEndFrom: number, hardStop: number, trackStart: boolean, dialectId: string, allowMyBatisPlaceholders: boolean, initialState?: LexState): { start: number; startFound: boolean; end: number; endFound: boolean; finalState: LexState } {
   const state: LexState = initialState ? { ...initialState } : { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
   let start = from;
   let startFound = false;
@@ -524,7 +562,7 @@ function scanStatementBoundaries(sql: string, from: number, searchEndFrom: numbe
         startFound = true;
       }
     }
-    index = stepLexState(sql, index, state, dialectId);
+    index = stepLexState(sql, index, state, dialectId, allowMyBatisPlaceholders);
   }
 
   return { start, startFound, end, endFound, finalState: state };
@@ -534,26 +572,26 @@ function scanStatementBoundaries(sql: string, from: number, searchEndFrom: numbe
  * Finds the nearest top-level statement boundary at or before `pos`. Best-effort, not a proof --
  * see the "IMPORTANT" note in the module comment above for the known false-positive case.
  */
-function resolveStatementStart(sql: string, pos: number, dialectId: string): number {
+function resolveStatementStart(sql: string, pos: number, dialectId: string, allowMyBatisPlaceholders: boolean): number {
   let lookback = STATEMENT_LOOKBACK;
   let previousCandidate: number | null = null;
 
   for (let attempt = 0; attempt < MAX_STATEMENT_START_WIDENINGS; attempt += 1) {
     const scanFrom = Math.max(0, pos - lookback);
-    const result = scanStatementBoundaries(sql, scanFrom, pos, pos, true, dialectId);
+    const result = scanStatementBoundaries(sql, scanFrom, pos, pos, true, dialectId, allowMyBatisPlaceholders);
     if (scanFrom === 0) return result.start;
     if (result.startFound && result.start === previousCandidate) return result.start;
     previousCandidate = result.startFound ? result.start : null;
     lookback *= 2;
   }
   // Widening did not converge; ground at the true document start, where clean state is guaranteed.
-  return scanStatementBoundaries(sql, 0, pos, pos, true, dialectId).start;
+  return scanStatementBoundaries(sql, 0, pos, pos, true, dialectId, allowMyBatisPlaceholders).start;
 }
 
-function computeSqlStatementWindow(sql: string, from: number, to: number, dialectId: string): TextRange {
+function computeSqlStatementWindow(sql: string, from: number, to: number, dialectId: string, allowMyBatisPlaceholders: boolean): TextRange {
   const safeFrom = Math.max(0, Math.min(from, sql.length));
   const safeTo = Math.max(safeFrom, Math.min(to, sql.length));
-  const start = resolveStatementStart(sql, safeFrom, dialectId);
+  const start = resolveStatementStart(sql, safeFrom, dialectId, allowMyBatisPlaceholders);
 
   // The forward end-search has no "unproven starting state" problem like resolveStatementStart --
   // it scans continuously from `start`, which is already verified clean, so it never needs to
@@ -565,12 +603,12 @@ function computeSqlStatementWindow(sql: string, from: number, to: number, dialec
   // that's actually larger than the lookahead pays for (and gets) a correct, wider one.
   let lookahead = STATEMENT_LOOKAHEAD;
   let hardStop = Math.min(sql.length, safeTo + lookahead);
-  let result = scanStatementBoundaries(sql, start, safeTo, hardStop, false, dialectId);
+  let result = scanStatementBoundaries(sql, start, safeTo, hardStop, false, dialectId, allowMyBatisPlaceholders);
   while (!result.endFound && hardStop < sql.length) {
     const resumeFrom = hardStop;
     lookahead *= 2;
     hardStop = Math.min(sql.length, safeTo + lookahead);
-    result = scanStatementBoundaries(sql, resumeFrom, safeTo, hardStop, false, dialectId, result.finalState);
+    result = scanStatementBoundaries(sql, resumeFrom, safeTo, hardStop, false, dialectId, allowMyBatisPlaceholders, result.finalState);
   }
 
   // result.end is always <= hardStop by construction (scanStatementBoundaries only reports an
@@ -584,6 +622,7 @@ interface StatementWindowMemo {
   from: number;
   to: number;
   dialectId: string;
+  allowMyBatisPlaceholders: boolean;
   result: TextRange;
 }
 
@@ -647,12 +686,12 @@ export function findEnclosingDollarQuoteStartInText(doc: SqlTextSlice, position:
   return openTag !== null ? openPos : null;
 }
 
-export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql"): TextRange {
-  if (statementWindowMemo && statementWindowMemo.sql === sql && statementWindowMemo.from === from && statementWindowMemo.to === to && statementWindowMemo.dialectId === dialectId) {
+export function expandToSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", allowMyBatisPlaceholders = false): TextRange {
+  if (statementWindowMemo && statementWindowMemo.sql === sql && statementWindowMemo.from === from && statementWindowMemo.to === to && statementWindowMemo.dialectId === dialectId && statementWindowMemo.allowMyBatisPlaceholders === allowMyBatisPlaceholders) {
     return statementWindowMemo.result;
   }
-  const result = computeSqlStatementWindow(sql, from, to, dialectId);
-  statementWindowMemo = { sql, from, to, dialectId, result };
+  const result = computeSqlStatementWindow(sql, from, to, dialectId, allowMyBatisPlaceholders);
+  statementWindowMemo = { sql, from, to, dialectId, allowMyBatisPlaceholders, result };
   return result;
 }
 
@@ -669,12 +708,12 @@ export const BOUNDED_STATEMENT_WINDOW_PADDING = 32 * 1024;
  * Callers that decide behaviour from the window (execution, completion) must keep using
  * `expandToSqlStatementWindow`.
  */
-export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING): TextRange {
+export function expandToBoundedSqlStatementWindow(sql: string, from: number, to: number, dialectId = "mysql", padding = BOUNDED_STATEMENT_WINDOW_PADDING, allowMyBatisPlaceholders = false): TextRange {
   const safeFrom = Math.max(0, Math.min(from, sql.length));
   const safeTo = Math.max(safeFrom, Math.min(to, sql.length));
   let sliceFrom = Math.max(0, safeFrom - padding);
   const sliceTo = Math.min(sql.length, safeTo + padding);
-  if (sliceFrom === 0 && sliceTo === sql.length) return expandToSqlStatementWindow(sql, from, to, dialectId);
+  if (sliceFrom === 0 && sliceTo === sql.length) return expandToSqlStatementWindow(sql, from, to, dialectId, allowMyBatisPlaceholders);
 
   if (sliceFrom > 0) {
     // Start on a line boundary so the slice does not open in the middle of a token.
@@ -689,7 +728,7 @@ export function expandToBoundedSqlStatementWindow(sql: string, from: number, to:
     }
   }
 
-  const window = expandToSqlStatementWindow(sql.slice(sliceFrom, sliceTo), safeFrom - sliceFrom, safeTo - sliceFrom, dialectId);
+  const window = expandToSqlStatementWindow(sql.slice(sliceFrom, sliceTo), safeFrom - sliceFrom, safeTo - sliceFrom, dialectId, allowMyBatisPlaceholders);
   return { from: window.from + sliceFrom, to: window.to + sliceFrom };
 }
 
@@ -767,7 +806,7 @@ export function parseInsertValuesClauses(sql: string, dialectId = "mysql"): Inse
   const clauses: InsertValuesClause[] = [];
   for (const { tokens } of statementTokenGroups(sql, allTokens)) {
     for (const statement of splitInsertStatements(tokens)) {
-      const clause = parseInsertClause(statement.tokens, statement.span);
+      const clause = parseInsertClause(sql, statement.tokens, statement.span, dialectId);
       if (clause) clauses.push(clause);
     }
   }
@@ -820,7 +859,7 @@ export function parseInsertValueHintsAtCursor(sql: string, cursor: number, optio
   const tokens = tokenizeSqlSemantic(sql);
   const span = findActiveSqlStatementSpan(sql, tokens, cursor);
   const statementTokens = significantTokens(tokensInSpan(tokens, span));
-  const clause = parseInsertClause(statementTokens, span);
+  const clause = parseInsertClause(sql, statementTokens, span, "mysql");
   if (!clause) return [];
   return buildInsertValueHints([clause], options);
 }

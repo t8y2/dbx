@@ -81,7 +81,7 @@ function mongoExtendedJsonDateValue(value: unknown): string | number | undefined
   return Object.keys(canonical).length === 1 && typeof canonical.$numberLong === "string" ? canonical.$numberLong : undefined;
 }
 
-export function mongoDocumentGridColumnTypes(documents: readonly Record<string, unknown>[], columns: readonly string[]): string[] {
+export function mongoDocumentGridColumnTypes(documents: readonly Record<string, unknown>[], columns: readonly string[], mode: "all" | "datesOnly" = "all"): string[] {
   return columns.map((column) => {
     let inferredType: string | undefined;
     for (const document of documents) {
@@ -92,6 +92,7 @@ export function mongoDocumentGridColumnTypes(documents: readonly Record<string, 
         inferredType = "datetime";
         continue;
       }
+      if (mode === "datesOnly") return "";
       const numericType = mongoDocumentNumericValueType(value);
       if (!numericType || inferredType === "datetime") return "";
       inferredType = inferredType && inferredType !== numericType ? "number" : numericType;
@@ -279,6 +280,22 @@ export function mongoDocumentRelaxedExtendedJson(value: unknown): unknown {
   return value;
 }
 
+export const MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH = 256 * 1024;
+
+export function formatMongoPageJson(documents: Iterable<unknown>, limit = Infinity): string {
+  const parts = ["["];
+  let length = 1;
+  for (const document of documents) {
+    const json = JSON.stringify(document, null, 2);
+    if (json === undefined) continue;
+    const part = `${parts.length > 1 ? ",\n" : "\n"}${json.replace(/^/gm, "  ")}`;
+    parts.push(part.slice(0, limit - length));
+    length += part.length;
+    if (length >= limit) return parts.join("");
+  }
+  return parts.length > 1 ? `${parts.join("")}\n]`.slice(0, limit) : "[]";
+}
+
 /**
  * Maps BSON values into the flat collection-grid representation.  The grid
  * needs an internal sentinel for an explicit BSON null because an empty cell
@@ -296,7 +313,7 @@ function mongoDocumentGridEscapedString(value: unknown): string | undefined {
   return typeof value === "string" && value.startsWith(MONGO_DOCUMENT_GRID_ESCAPED_STRING_PREFIX) ? value.slice(MONGO_DOCUMENT_GRID_ESCAPED_STRING_PREFIX.length) : undefined;
 }
 
-function mongoDocumentGridJson(value: unknown): string | undefined {
+export function mongoDocumentGridJson(value: unknown): string | undefined {
   return typeof value === "string" && value.startsWith(MONGO_DOCUMENT_GRID_JSON_PREFIX) ? value.slice(MONGO_DOCUMENT_GRID_JSON_PREFIX.length) : undefined;
 }
 
@@ -342,19 +359,31 @@ function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterCon
   return mongoDocumentDisplayText(value);
 }
 
+// Cells in the same date column share a timezone. Cache only the latest validation.
+let lastDisplayTimeZone: { name: string; valid: boolean } | undefined;
+
 function validMongoDisplayTimeZone(timeZone: string | undefined): boolean {
   if (!timeZone) return true;
+  if (lastDisplayTimeZone?.name === timeZone) return lastDisplayTimeZone.valid;
+  let valid = true;
   try {
-    new Intl.DateTimeFormat("en", { timeZone }).format(0);
-    return true;
+    new Intl.DateTimeFormat("en", { timeZone });
   } catch {
-    return false;
+    valid = false;
   }
+  lastDisplayTimeZone = { name: timeZone, valid };
+  return valid;
 }
 
 function formatMongoDocumentDates(value: unknown, formatter: MongoDateTimeFormatter): { value: unknown; changed: boolean } {
   const date = mongoExtendedJsonDateValue(value);
-  if (date !== undefined) return { value: applyColumnFormatter(date, formatter), changed: true };
+  if (date !== undefined) {
+    // Canonical Extended JSON stores dates as epoch milliseconds, even near
+    // the epoch where generic timestamp detection would infer seconds.
+    const epochMilliseconds = typeof date === "number" || /^-?\d+$/.test(date);
+    const dateFormatter = formatter.unit === "auto" && epochMilliseconds ? { ...formatter, unit: "milliseconds" as const } : formatter;
+    return { value: applyColumnFormatter(date, dateFormatter), changed: true };
+  }
   if (Array.isArray(value)) {
     let changed = false;
     const items = value.map((item) => {
@@ -406,7 +435,23 @@ function parseMongoExistingFieldInputValue(raw: Exclude<MongoInputValue, null>, 
   }
   const typedNumber = mongoTypedNumberInputValue(raw, mongoDocumentNumericValueType(originalValue));
   if (typedNumber !== undefined) return typedNumber;
-  return parseMongoDocumentInputValue(raw);
+  if (typeof raw === "string" && originalValue && typeof originalValue === "object" && !Array.isArray(originalValue)) {
+    const object = originalValue as Record<string, unknown>;
+    if (Object.keys(object).length === 1) {
+      if (typeof object.$oid === "string" && MONGO_OBJECT_ID_PATTERN.test(raw.trim())) return { $oid: raw.trim() };
+      if ("$date" in object) {
+        const date = normalizeMongoDateInput(raw);
+        if (date) return { $date: date };
+      }
+    }
+  }
+  const parsed = parseMongoDocumentInputValue(raw);
+  // Replacing a whole structured cell must not silently save malformed JSON
+  // as BSON text. An explicitly quoted JSON string still permits a type change.
+  if (originalValue && typeof originalValue === "object" && !mongoDocumentNumericValueType(originalValue) && typeof raw === "string" && parsed === raw) {
+    throw new Error("Invalid MongoDB value. Enter valid JSON or a BSON literal; quote a string value explicitly.");
+  }
+  return parsed;
 }
 
 const MONGO_DECIMAL_INPUT_PATTERN = /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
@@ -681,16 +726,24 @@ export function buildMongoCopyDocumentFromOriginal(original: unknown, row: Mongo
   return document;
 }
 
-export function formatMongoShellLiteral(value: unknown): string {
+export function formatMongoShellLiteral(value: unknown, options?: { pretty?: boolean }): string {
+  return renderMongoShellLiteral(value, options?.pretty === true, 0);
+}
+
+function renderMongoShellLiteral(value: unknown, pretty: boolean, depth: number): string {
   if (value === null || value === undefined) return "null";
   if (typeof value === "number" || typeof value === "boolean") return String(value);
   if (typeof value === "string") return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(formatMongoShellLiteral).join(",")}]`;
+  if (Array.isArray(value)) {
+    const items = value.map((item) => renderMongoShellLiteral(item, pretty, depth + 1));
+    return `[${joinMongoShellLiteralItems(items, pretty, depth)}]`;
+  }
   if (typeof value === "object") {
     const object = value as Record<string, unknown>;
     const keys = Object.keys(object);
-    if (keys.length === 1 && typeof object.$date === "string") {
-      return `ISODate(${JSON.stringify(object.$date)})`;
+    if (keys.length === 1 && "$date" in object && (pretty || typeof object.$date === "string")) {
+      const formattedDate = mongoShellDateWrapperDisplayText(object.$date);
+      if (formattedDate !== undefined && (typeof object.$date === "string" || !/^ISODate\("[+-]/.test(formattedDate))) return formattedDate;
     }
     if (keys.length === 1 && typeof object.$oid === "string" && MONGO_OBJECT_ID_PATTERN.test(object.$oid)) {
       return `ObjectId(${JSON.stringify(object.$oid)})`;
@@ -701,15 +754,49 @@ export function formatMongoShellLiteral(value: unknown): string {
     if ((keys.length === 1 && MONGO_EXTENDED_JSON_VALUE_KEYS.has(keys[0] ?? "")) || (keys.length === 2 && keys.includes("$code") && keys.includes("$scope"))) {
       return `EJSON.deserialize(${JSON.stringify(object)})`;
     }
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${formatMongoShellLiteral(object[key])}`).join(",")}}`;
+    const separator = pretty ? ": " : ":";
+    const items = keys.map((key) => `${JSON.stringify(key)}${separator}${renderMongoShellLiteral(object[key], pretty, depth + 1)}`);
+    return `{${joinMongoShellLiteralItems(items, pretty, depth)}}`;
   }
   return JSON.stringify(String(value));
+}
+
+function joinMongoShellLiteralItems(items: string[], pretty: boolean, depth: number): string {
+  if (!pretty || items.length === 0) return items.join(",");
+  const indent = "  ".repeat(depth);
+  return `\n${indent}  ${items.join(`,\n${indent}  `)}\n${indent}`;
 }
 
 export function serializeMongoDocumentId(value: unknown): string {
   if (typeof value === "string") return `__dbx_mongo_string_id__${JSON.stringify(value)}`;
   if (isMongoExtendedJsonId(value)) return JSON.stringify(value);
   return String(value);
+}
+
+function hasReorderedMongoIdKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(hasReorderedMongoIdKeys);
+  if (!value || typeof value !== "object") return false;
+  // JavaScript enumerates array-index keys in numeric order, which can change BSON equality.
+  return Object.entries(value).some(([key, nested]) => (String(Number(key) >>> 0) === key && key !== "4294967295") || hasReorderedMongoIdKeys(nested));
+}
+
+export type MongoDeleteId = string | { bsonDocument: Record<string, unknown> };
+
+function isEmbeddedMongoId(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && !Object.keys(value).some((key) => key.startsWith("$"));
+}
+
+export function serializeMongoDeleteId(value: unknown, canonicalId: unknown): MongoDeleteId {
+  if (isEmbeddedMongoId(canonicalId)) {
+    if (hasReorderedMongoIdKeys(canonicalId)) throw new Error("Cannot preserve the MongoDB document ID's field order.");
+    return { bsonDocument: canonicalId };
+  }
+  if (isEmbeddedMongoId(value)) throw new Error("Cannot delete a MongoDB document without its canonical BSON ID.");
+  return serializeMongoDocumentId(value);
+}
+
+export function formatMongoDeleteIdCondition(value: unknown, deleteId?: MongoDeleteId): string {
+  return deleteId && typeof deleteId !== "string" ? `{$eq: ${formatMongoShellLiteral(deleteId.bsonDocument)}}` : formatMongoShellLiteral(value);
 }
 
 export function mongoDocumentIdForGrid(value: unknown): MongoInputValue {

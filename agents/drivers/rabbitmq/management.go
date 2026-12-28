@@ -107,8 +107,11 @@ func managementRequestOnce(baseURL string, connection jsonObject, method, path s
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Authorization", basicAuthHeader(
-		credentialOrGuest(connection, "username"), credentialOrGuest(connection, "password")))
+	username, password, err := managementCredentials(connection)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", basicAuthHeader(username, password))
 	if body != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}
@@ -448,6 +451,21 @@ func configuredManagementPort(connection jsonObject, tlsEnabled bool) (int, bool
 		return defaultManagementTLSPort, false
 	}
 	return defaultManagementPort, false
+}
+
+// Only legacy connections share AMQP's guest defaults. A missing management
+// secret must never cause the business account to be sent to the HTTP server.
+func managementCredentials(connection jsonObject) (string, string, error) {
+	if _, separate := connection["management_auth"]; !separate {
+		return credentialOrGuest(connection, "username"), credentialOrGuest(connection, "password"), nil
+	}
+	auth := objectOrNil(connection, "management_auth")
+	username, _ := auth["username"].(string)
+	password, _ := auth["password"].(string)
+	if strings.TrimSpace(username) == "" || password == "" {
+		return "", "", errors.New("RabbitMQ Management API username and password are required")
+	}
+	return username, password, nil
 }
 
 func credentialOrGuest(connection jsonObject, key string) string {

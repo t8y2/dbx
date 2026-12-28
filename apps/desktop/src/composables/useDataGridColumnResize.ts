@@ -1,5 +1,5 @@
 import { ref, shallowRef, computed, watch, type ComputedRef, type Ref } from "vue";
-import { calculateDataGridColumnWidth, DATA_GRID_AUTO_FIT_VALUE_TEXT_LIMIT, DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH, COLUMN_WIDTH_DENSITY_PRESETS, sampleDataGridColumnValues } from "@/lib/dataGrid/dataGridColumnWidth";
+import { calculateDataGridColumnWidth, DATA_GRID_AUTO_FIT_VALUE_TEXT_LIMIT, DATA_GRID_COL_AUTO_FIT_MAX_WIDTH, DATA_GRID_COL_MIN_WIDTH, COLUMN_WIDTH_DENSITY_PRESETS, isDataGridExplicitColumnWidth, sampleDataGridColumnValues } from "@/lib/dataGrid/dataGridColumnWidth";
 import { createDataGridColumnMeasurementSignature, loadDataGridColumnWidthState, removeDataGridColumnWidthState, saveDataGridColumnWidthState } from "@/lib/dataGrid/dataGridColumnWidthState";
 import type { ColumnWidthDensity, DataGridColumnWidthMode } from "@/stores/settingsStore";
 
@@ -39,16 +39,19 @@ export interface UseDataGridColumnResizeOptions {
   compactColumnHeaderActions: ComputedRef<boolean>;
   columnIndexIndicators?: ComputedRef<readonly boolean[]>;
   cacheKey?: ComputedRef<string | undefined>;
+  resultKey?: ComputedRef<string | undefined>;
   columnStructureSignature: ComputedRef<string>;
   measureHeaderText?: (text: string) => number | undefined;
+  measureHeaderMetadata?: (column: string, actualColumnIndex: number | undefined) => number | undefined;
   headerMeasurementKey?: Ref<unknown>;
+  valueWidthScale?: ComputedRef<number>;
   rowNumberWidth?: Ref<number> | ComputedRef<number>;
   viewportWidth?: Ref<number> | ComputedRef<number>;
   displayValue?: (value: CellValue, columnIndex: number) => CellValue;
 }
 
 export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions) {
-  const { columns, sourceRows, columnIndexes, density, compactColumnHeaderActions, measureHeaderText } = options;
+  const { columns, sourceRows, columnIndexes, density, compactColumnHeaderActions, measureHeaderText, measureHeaderMetadata } = options;
 
   const columnWidths = ref<number[]>([]);
   let isResizing = false;
@@ -62,6 +65,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
   function columnWidthStateIdentity() {
     return {
       cacheKey: options.cacheKey?.value,
+      resultKey: options.resultKey?.value,
       structureSignature: options.columnStructureSignature.value,
       measurementSignature: createDataGridColumnMeasurementSignature(density.value, compactColumnHeaderActions.value, options.headerMeasurementKey?.value),
     };
@@ -88,6 +92,8 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       density: density.value,
       compactColumnHeaderActions: compactColumnHeaderActions.value,
       headerTextWidth: measureHeaderText?.(colName),
+      headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
+      valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
     });
   }
@@ -244,6 +250,8 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
       compactColumnHeaderActions: compactColumnHeaderActions.value,
       includeValues: true,
       headerTextWidth: measureHeaderText?.(colName),
+      headerMetadataWidth: measureHeaderMetadata?.(colName, columnIndexes.value[colIdx]),
+      valueWidthScale: options.valueWidthScale?.value,
       hasIndexIndicator: options.columnIndexIndicators?.value[colIdx] ?? false,
     });
   }
@@ -280,6 +288,27 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
   function resetColumnWidths() {
     removeDataGridColumnWidthState(options.cacheKey?.value);
     initColumnWidths(true);
+  }
+
+  function setColumnWidths(indexes: readonly number[], width: number) {
+    if (!isDataGridExplicitColumnWidth(width) || columnWidths.value.length !== columnIndexes.value.length) return;
+    const targets = new Set(indexes);
+    const manual = new Set(manualColumnIndexes.value);
+    const fitted = new Set(autoFittedColumnIndexes.value);
+    const widths = columnWidths.value.slice();
+    let matched = false;
+    columnIndexes.value.forEach((actualIndex, visibleIndex) => {
+      if (!targets.has(actualIndex)) return;
+      widths[visibleIndex] = width;
+      manual.add(actualIndex);
+      fitted.delete(actualIndex);
+      matched = true;
+    });
+    if (!matched) return;
+    columnWidths.value = widths;
+    manualColumnIndexes.value = manual;
+    autoFittedColumnIndexes.value = fitted;
+    persistColumnWidths();
   }
 
   const resolvedRowNumberWidth = computed(() => options.rowNumberWidth?.value ?? DATA_GRID_ROW_NUM_WIDTH);
@@ -323,7 +352,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
     () => columnIndexes.value.join("\0"),
     () => initColumnWidths(),
   );
-  watch([() => options.cacheKey?.value, options.columnStructureSignature], () => {
+  watch([() => options.cacheKey?.value, () => options.resultKey?.value, options.columnStructureSignature], () => {
     columnWidths.value = [];
     previousColumnIndexes = [];
     manualColumnIndexes.value = new Set();
@@ -369,6 +398,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
     onResizeStart,
     autoFitColumn,
     autoFitAllColumns,
+    setColumnWidths,
     resetColumnWidths,
     hasUserSizedColumns,
     renderedColumnWidths,

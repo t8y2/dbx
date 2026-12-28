@@ -93,6 +93,35 @@ test.each(["PROCEDURE", "FUNCTION"])("remote fallback finds %s past the first pa
   });
 });
 
+test("remote fallback projects consecutive cached pages once and still streams fresh pages", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    const rows = ["a", "b", "c", "d", "e"].map((name) => ({ name, object_type: "PROCEDURE", schema: "public" }));
+    listObjectsMock.mockImplementation(async (_connection, _database, _schema, _types, _query, limit, offset) => rows.slice(offset, offset + limit));
+    await store.searchSidebarObjects(group, "target", controller.signal);
+    rows.splice(3);
+    const snapshots: string[][] = [];
+    const pending = store.searchSidebarObjects(group, "target", controller.signal, (children) => snapshots.push(children.map((child) => child.label)));
+    expect(snapshots).toEqual([["a", "b", "c", "d", "e"]]);
+    expect((await pending).map((child) => child.label)).toEqual(["a", "b", "c"]);
+    expect(snapshots.slice(1)).toEqual([
+      ["a", "b"],
+      ["a", "b", "c"],
+    ]);
+    expect(listObjectsMock.mock.calls.map((call) => call[6])).toEqual([0, 2, 4, 0, 2]);
+  });
+});
+
+test("cancelling on the cached snapshot skips revalidation, including an empty cache hit", async () => {
+  await withRemoteSearchFixture(async (store, group, controller) => {
+    listObjectsMock.mockResolvedValue([]);
+    await store.searchSidebarObjects(group, "missing", controller.signal);
+    const progress = vi.fn(() => controller.abort());
+    expect(await store.searchSidebarObjects(group, "missing", controller.signal, progress)).toEqual([]);
+    expect(progress).toHaveBeenCalledWith([]);
+    expect(listObjectsMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 test("remote fallback publishes a cached first page before loading a missing page", async () => {
   await withRemoteSearchFixture(async (store, group) => {
     const firstPage = ["Photos", "Photos_Album"].map((name) => ({ name, object_type: "PROCEDURE", schema: "public" }));
@@ -282,8 +311,11 @@ function connectionNodeWithTableGroups(...databases: string[]): { root: TreeNode
   return { root, groups };
 }
 
-function indexEnvelope(entries: Array<{ name: string; tableType: string }>, cachedAt = Date.now()) {
+function indexEnvelope(entries: Array<{ name: string; tableType: string; schema?: string }>, cachedAt = Date.now()) {
   return encodeSchemaTreeCache<TreeNode[]>([], cachedAt, {
+    // Version 4 keeps schema-less scopes unattributed (the stamped database
+    // name duplicated flat-engine tables in the search merge).
+    version: 4,
     complete: true,
     indexedAt: new Date(cachedAt).toISOString(),
     entries,
@@ -673,7 +705,9 @@ test("global and per-database searches share one build, then reuse memory and pe
     store.connectedIds.add("conn-1");
     const { root, groups } = connectionNodeWithTableGroups("app");
     store.treeNodes.push(root);
-    const rows = Array.from({ length: 501 }, (_, index) => ({ name: `table_${index}`, table_type: "TABLE" }));
+    // Indexed rows carry the schema that owns them, so a `schema.table` query can be
+    // answered from the persisted index without falling back to `parent_schema`.
+    const rows = Array.from({ length: 501 }, (_, index) => ({ name: `table_${index}`, table_type: "TABLE", schema: "public" }));
     listTablesMock.mockImplementation(async (_connectionId: string, _database: string, _schema: string, _filter: unknown, limit: number, offset: number) => rows.slice(offset, offset + limit));
     const global = store.ensureSidebarTableSearchIndex(groups.app.id, "t", undefined, { connectedOnly: true });
     const local = store.ensureSidebarTableSearchIndex(groups.app.id, "table");
@@ -725,7 +759,7 @@ test("keeps a completed index in memory when persistence is unavailable", async 
     store.addEphemeralConnection(conn("conn-1"));
     const { root, groups } = connectionNodeWithTableGroups("app");
     store.treeNodes.push(root);
-    const rows = [{ name: "orders", table_type: "TABLE" }];
+    const rows = [{ name: "orders", table_type: "TABLE", schema: "public" }];
     listTablesMock.mockResolvedValue(rows);
     saveSchemaCacheMock.mockRejectedValue(new Error("disk full"));
     expect(await store.ensureSidebarTableSearchIndex(groups.app.id, "ord")).toEqual(rows);
@@ -766,7 +800,7 @@ test("refresh invalidates a first build before it has registered a persisted sco
     const { root, groups } = connectionNodeWithTableGroups("app");
     store.treeNodes.push(root);
     let finishOld!: (rows: Array<{ name: string; table_type: string }>) => void;
-    const fresh = [{ name: "renamed_orders", table_type: "TABLE" }];
+    const fresh = [{ name: "renamed_orders", table_type: "TABLE", schema: "public" }];
     listTablesMock
       .mockImplementationOnce(
         () =>

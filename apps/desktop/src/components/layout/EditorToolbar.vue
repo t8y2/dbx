@@ -8,7 +8,6 @@ import {
   CirclePlay,
   Loader2,
   Square,
-  Database,
   Check,
   Table2,
   AlignLeft,
@@ -25,7 +24,6 @@ import {
   FoldVertical,
   UnfoldVertical,
   SpellCheck2,
-  Layers,
   MoreHorizontal,
   BetweenVerticalStart,
   Eye,
@@ -33,6 +31,7 @@ import {
   RefreshCw,
   UserRound,
   Copy,
+  MessageSquareText,
 } from "@lucide/vue";
 import { supportsInsertValueHints } from "@/lib/sql/insertValueHints";
 import { Button } from "@/components/ui/button";
@@ -41,17 +40,19 @@ import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMe
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
 import ConnectionDetailContent from "@/components/connection/ConnectionDetailContent.vue";
+import ConnectionGroupPath from "@/components/connection/ConnectionGroupPath.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
+import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { catalogDatabaseOptionsKey, databaseAfterCatalogChange, normalizedQueryTabCatalog, queryCatalogSelectorVisible, selectedQueryCatalogName, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSchemaOptions } from "@/composables/useSchemaOptions";
-import { connectionIconType } from "@/lib/connection/connectionPresentation";
-import { formatDatabaseLabel, isDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { canClearDefaultDatabase, formatDatabaseLabel, isDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { isSingleDatabase, supportsClearableQuerySchema, supportsSqlInListPaste, supportsTransaction as supportsTransactionFeature } from "@/lib/database/databaseCapabilities";
 import { supportsQueryExecution } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsDorisFamilyCatalogCapable } from "@/lib/database/databaseFeatureSupport";
@@ -60,6 +61,9 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { formatShortcutDisplay, formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
+import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
+import { resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
+import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useToast } from "@/composables/useToast";
@@ -68,6 +72,7 @@ import type { MongoQueryLanguage } from "@/lib/mongo/mongoSql";
 import { isObjectDependencySection } from "@/lib/database/objectDependencyDetails";
 import { connectionDetailRows } from "@/lib/connection/connectionDetailRows";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 
 const props = defineProps<{
   activeTab: QueryTab;
@@ -116,9 +121,13 @@ const emit = defineEmits<{
   formatSql: [];
   compressSql: [];
   foldAll: [];
+  toggleLineComment: [];
   unfoldAll: [];
   toggleSqlKeywordCase: [];
   saveSql: [tabId: string];
+  saveObjectSourceLocal: [tabId: string, replaceRoutine?: boolean];
+  saveObjectSourceToLibrary: [tabId: string];
+  saveRoutineToDatabase: [tabId: string];
   "change-encoding": [value: NonNullable<QueryTab["externalSqlEncoding"]>];
   openSql: [];
   importResultArchive: [];
@@ -144,11 +153,22 @@ const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
+const connectionHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS));
 const showMongoSqlToggle = computed(() => props.activeConnection?.db_type === "mongodb" && props.activeTab.mode === "query");
 const mongoQueryLanguage = computed(() => props.activeTab.mongoQueryLanguage ?? "shell");
 
 function setMongoQueryLanguage(language: MongoQueryLanguage) {
   queryStore.setMongoQueryLanguage(props.activeTab.id, language);
+}
+
+async function copyDatabaseName(database: string) {
+  if (!database) return;
+  try {
+    await copyToClipboard(database);
+    toast(t("connection.copied"));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
 }
 
 async function copyGeneratedMongoShell() {
@@ -157,11 +177,12 @@ async function copyGeneratedMongoShell() {
   await copyToClipboard(shell);
   toast(t("toolbar.mongoShellCopied"));
 }
-const { databaseOptions, loadingDatabaseOptions, loadDatabaseOptions, catalogOptions, loadingCatalogOptions, loadCatalogOptions, catalogDatabaseOptions, loadingCatalogDatabaseOptions, loadCatalogDatabaseOptions } = useDatabaseOptions();
+const { databaseOptions, loadingDatabaseOptions, loadDatabaseOptions, catalogOptions, loadingCatalogOptions, loadCatalogOptions, catalogDatabaseOptions, loadingCatalogDatabaseOptions, loadCatalogDatabaseOptions } = useDatabaseOptions({ activate: false });
 const { loadSchemaOptions, getSchemaOptionsForDb, isLoadingSchemas, isSchemaAware } = useSchemaOptions();
 
 const toolbarRootRef = ref<HTMLElement | null>(null);
 const toolbarActionsRef = ref<HTMLElement | null>(null);
+const toolbarSelectorsRef = ref<HTMLElement | null>(null);
 const toolbarTier = ref<EditorToolbarTier>(0);
 // Available width when the current tier was condensed into; anchors the
 // step-down hysteresis so a static narrow layout cannot oscillate.
@@ -177,9 +198,10 @@ function measureToolbarTier() {
     return;
   }
   const availableWidth = root.clientWidth;
-  // Use the stable full-row coordinate space, including the right controls.
-  // Tier-dependent helpers must not appear to grow the pane when they hide.
-  const contentWidth = element.scrollWidth + availableWidth - element.clientWidth;
+  // A selector's helper buttons can exhaust its own space before the row
+  // overflows. Condense at that point so the picker retains its trigger.
+  const selectorOverflow = Array.from(toolbarSelectorsRef.value?.children ?? []).reduce((overflow, selector) => overflow + Math.max(0, selector.scrollWidth - selector.clientWidth), 0);
+  const contentWidth = Math.max(root.scrollWidth, availableWidth + selectorOverflow);
   const next = resolveNextEditorToolbarTier({
     tier: toolbarTier.value,
     availableWidth,
@@ -213,10 +235,12 @@ watch(toolbarTier, () => {
   void nextTick(scheduleToolbarMeasurement);
 });
 
-// The visible control set also changes with connection type and transaction
-// state; re-measure when those do.
+// The visible control set also changes with the active tab (query/data/object
+// pages, renamed/titled tabs and different transaction contexts), connection
+// type and transaction state; re-measure when those do. Switching tabs with the
+// same connection previously left the expanded tier in place until a resize.
 watch(
-  () => [props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
+  () => [props.activeTab.id, props.activeTab.mode, props.activeConnection?.id, props.activeConnection?.db_type, props.txnSessionId, props.activeTab.isExecuting, props.activeTab.isExplaining] as const,
   () => {
     void nextTick(scheduleToolbarMeasurement);
   },
@@ -279,10 +303,10 @@ const activeConnectionValue = computed(() => props.activeConnection?.id || "");
 const activeConnectionDetailRows = computed(() => (props.activeConnection ? connectionDetailRows(props.activeConnection, t) : []));
 const activeConnectionGroupPath = computed(() => {
   const connection = props.activeConnection;
-  if (!connection) return "";
-  return findConnectionGroupPath(connectionStore.sidebarLayout, connection.id)?.join(" / ") || "";
+  if (!connection) return [];
+  return findConnectionGroupPath(connectionStore.sidebarLayout, connection.id) ?? [];
 });
-const visibleConnectionGroupPath = computed(() => (settingsStore.editorSettings.showConnectionGroupPath ? activeConnectionGroupPath.value : ""));
+const visibleConnectionGroupPath = computed(() => (settingsStore.editorSettings.showConnectionGroupPath ? activeConnectionGroupPath.value.join("/") : ""));
 const activeSchemaValue = computed(() => props.activeTab.schema || "");
 // Salesforce identity badge. A Salesforce tab talks to one live org and every grid
 // save is a real REST write, so the signed-in user stays visible next to the
@@ -344,20 +368,27 @@ const supportsExPaste = computed(() => supportsSqlInListPaste(props.activeConnec
 const supportsTransaction = computed(() => supportsTransactionFeature(props.activeConnection?.db_type));
 const hasDefaultDatabaseOption = computed(() => activeDatabaseOptions.value.includes(""));
 const schemaDatabaseKey = computed(() => props.activeTab.database || (isSingleDb.value ? "_" : ""));
+const objectSourceTarget = computed(() => resolveObjectSourceTabTarget(props.activeTab));
+const isObjectSourceTab = computed(() => !!objectSourceTarget.value);
+// A draft has no persisted source to reload until the first save.
+const canRefreshObjectSource = computed(() => (!!props.activeTab.objectSource && !props.activeTab.objectSource.draft) || !!props.activeTab.sourceLoad);
+const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
+const isEditableObjectSourceTab = computed(() => !!props.activeTab.objectSource);
+const isReadOnlyObjectSourceDbSave = computed(() => isEditableObjectSourceTab.value && connectionIsEffectivelyReadOnly(props.activeConnection));
 const saveTooltip = computed(() => {
+  if (isReadOnlyObjectSourceDbSave.value) return `${t("objects.writeToDatabase")} (${t("connection.readOnlyBadge")})`;
   let label = t("toolbar.saveSql");
-  if (props.activeTab.objectSource) label = t("objects.saveSource");
+  if (props.activeTab.objectSource) label = t("objects.writeToDatabase");
   else if (props.activeTab.externalSqlPath) label = t("toolbar.saveSqlFile");
   return formatShortcutTooltip(label, settingsStore.editorSettings.shortcuts.saveSql);
 });
 const explainPlanTooltip = computed(() => formatShortcutTooltip(t("toolbar.explainPlan"), settingsStore.editorSettings.shortcuts.explainSql));
 const formatSqlTooltip = computed(() => formatShortcutTooltip(t("toolbar.formatSql"), settingsStore.editorSettings.shortcuts.formatSql));
+const lineCommentTooltip = computed(() => formatShortcutTooltip(t("settings.shortcutToggleLineComment"), settingsStore.editorSettings.shortcuts.toggleLineComment));
 const exPasteSqlInConditionTooltip = computed(() => formatShortcutTooltip(t("toolbar.exPasteSqlInCondition"), settingsStore.editorSettings.shortcuts.exPasteSqlInCondition));
-const isObjectSourceTab = computed(() => !!props.activeTab.objectSource || !!props.activeTab.sourceLoad);
-const objectSourceRefreshing = computed(() => !!props.activeTab.sourceLoad && !props.activeTab.sourceLoad.error);
 
 function refreshObjectSource() {
-  if (!isObjectSourceTab.value) return;
+  if (!canRefreshObjectSource.value) return;
   if (queryStore.isTabDirty(props.activeTab) && !window.confirm(t("objects.refreshDiscardConfirm"))) return;
   queryStore.refreshObjectSourceTab(props.activeTab.id);
 }
@@ -379,6 +410,14 @@ const explainAnalyzeTooltip = computed(() => {
   return t("toolbar.autotrace");
 });
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
+const canSavePrimary = computed(() => canSaveSql.value && !isReadOnlyObjectSourceDbSave.value && !objectSourceRefreshing.value);
+const canExportObjectSource = computed(() => isObjectSourceTab.value && !objectSourceRefreshing.value && hasSqlText.value);
+const showMysqlReplacement = computed(() => {
+  const source = props.activeTab.objectSource;
+  return props.activeConnection?.db_type === "mysql" && isEditableObjectSourceTab.value && !isReadOnlyObjectSourceDbSave.value && !source?.draft && (source?.objectType === "PROCEDURE" || source?.objectType === "FUNCTION");
+});
+const showSaveRoutineToDatabase = computed(() => canSaveRoutineToDatabase(props.activeTab, props.activeConnection));
+watch([showSaveRoutineToDatabase, isObjectSourceTab], () => void nextTick(scheduleToolbarMeasurement));
 const keywordCaseIsLower = computed(() => props.sqlKeywordCase === "lower");
 const keywordCaseToggleTooltip = computed(() => (keywordCaseIsLower.value ? t("toolbar.keywordCaseUpper") : t("toolbar.keywordCaseLower")));
 const wordWrapEnabled = computed(() => props.activeTab.forceWordWrap === true || settingsStore.editorSettings.wordWrap);
@@ -394,7 +433,7 @@ const supportsSqlSemanticDiagnosticsToggle = computed(() => {
 });
 function toggleSqlSemanticDiagnostics() {
   settingsStore.updateEditorSettings({
-    sqlSemanticDiagnosticsMode: sqlSemanticDiagnosticsEnabled.value ? "disabled" : "enabled",
+    sqlSemanticDiagnosticsMode: sqlDiagnosticsModeForSwitch(!sqlSemanticDiagnosticsEnabled.value),
   });
 }
 const insertValueHintsEnabled = computed(() => settingsStore.editorSettings.showInsertValueHints);
@@ -419,6 +458,12 @@ const showTxnActions = computed(() => {
   if (props.stickyProvenReadOnlyState) return isTransactionActive.value && props.txnPossiblyDirty === true;
   return isTransactionActive.value;
 });
+const canCommit = computed(() => supportsTransaction.value && showTxnActions.value && !props.activeTab.isExecuting && !props.activeTab.isCancelling && !props.activeTab.isExplaining && props.activeTab.txnStatus !== "ending" && props.activeTab.txnStatus !== "opening");
+function commitFromToolbar() {
+  if (!canCommit.value) return false;
+  emit("commit");
+  return true;
+}
 const transactionTooltip = computed(() => {
   if (hasOpenAutoCommitTransaction.value) return t("settings.keepExplicitTransactionInAutoCommitDescription");
   if (props.activeConnection?.db_type === "sqlserver" && isManualTransactionMode.value) {
@@ -520,6 +565,7 @@ watchEffect(() => {
 });
 
 const isActiveDatabaseDefault = computed(() => isDefaultDatabase(props.activeConnection, activeDatabaseValue.value));
+const isDefaultDatabaseReadOnly = computed(() => isActiveDatabaseDefault.value && !canClearDefaultDatabase(props.activeConnection?.db_type));
 
 // Narrow panes (multi-group splits) condense the toolbar by measured width
 // instead of overflowing or scrolling. See resolveEditorToolbarTier for the
@@ -621,6 +667,7 @@ const databasePickerRef = ref<InstanceType<typeof SearchableSelect> | null>(null
 const schemaPickerRef = ref<InstanceType<typeof SearchableSelect> | null>(null);
 
 defineExpose({
+  commitFromToolbar,
   openConnectionPicker: () => connectionPickerRef.value?.openDropdown() ?? false,
   openDatabasePicker: () => databasePickerRef.value?.openDropdown() ?? false,
   openSchemaPicker: () => schemaPickerRef.value?.openDropdown() ?? false,
@@ -628,8 +675,14 @@ defineExpose({
 </script>
 
 <template>
-  <div v-show="!isObjectDependencySection(activeTab)" ref="toolbarRootRef" class="app-editor-toolbar h-9 min-w-0 shrink-0 border-b bg-background/80 px-3 flex items-center gap-1 text-xs text-muted-foreground relative z-10 overflow-hidden" :style="toolbarStyle">
-    <div ref="toolbarActionsRef" class="min-w-0 flex flex-1 items-center gap-0.5 overflow-hidden">
+  <div
+    v-show="!isObjectDependencySection(activeTab)"
+    ref="toolbarRootRef"
+    class="app-editor-toolbar h-9 min-w-0 shrink-0 border-b bg-background/80 px-3 flex items-center gap-1 text-xs text-muted-foreground relative z-10 overflow-hidden"
+    :class="{ 'overflow-x-auto [scrollbar-width:none]': toolbarTier === 3 }"
+    :style="toolbarStyle"
+  >
+    <div ref="toolbarActionsRef" class="flex flex-[1_0_auto] items-center gap-0.5">
       <Tooltip>
         <TooltipTrigger as-child>
           <Button
@@ -666,7 +719,16 @@ defineExpose({
       </Tooltip>
       <Tooltip>
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6" :class="executeAllButtonClass" :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasSqlText" :aria-label="t('toolbar.executeAllSql')" @click="onExecuteAllClick">
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6"
+            :class="executeAllButtonClass"
+            :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining || !hasSqlText"
+            :aria-label="t('toolbar.executeAllSql')"
+            @mousedown.prevent="onExecutePointerDown"
+            @click="onExecuteAllClick"
+          >
             <FastForward class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
@@ -729,6 +791,22 @@ defineExpose({
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ explainAnalyzeTooltip }}</TooltipContent>
+      </Tooltip>
+      <Tooltip v-if="canFormatSql">
+        <TooltipTrigger as-child>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 text-muted-foreground hover:bg-muted hover:text-foreground"
+            :disabled="activeTab.isExecuting || activeTab.isExplaining || !hasSqlText"
+            :aria-label="t('settings.shortcutToggleLineComment')"
+            @mousedown.prevent
+            @click="emit('toggleLineComment')"
+          >
+            <MessageSquareText class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ lineCommentTooltip }}</TooltipContent>
       </Tooltip>
       <Tooltip v-if="showFormatButton">
         <TooltipTrigger as-child>
@@ -841,15 +919,52 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ t("toolbar.blockDangerousRedisCommands") }}</TooltipContent>
       </Tooltip>
-      <Tooltip>
+      <Button
+        v-if="showSaveRoutineToDatabase"
+        variant="ghost"
+        size="sm"
+        class="h-6 shrink-0 gap-1 px-2 text-xs text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200"
+        :disabled="activeTab.isExecuting || activeTab.isCancelling || activeTab.isExplaining"
+        :aria-label="t('toolbar.saveRoutineToDatabase')"
+        @click="emit('saveRoutineToDatabase', props.activeTab.id)"
+      >
+        <Save class="h-3.5 w-3.5" />
+        {{ t("toolbar.saveRoutineToDatabase") }}
+      </Button>
+      <Tooltip v-if="!isObjectSourceTab">
         <TooltipTrigger as-child>
-          <Button variant="ghost" size="icon" class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200" :disabled="!canSaveSql" @click="emit('saveSql', props.activeTab.id)">
+          <Button variant="ghost" size="icon" class="h-6 w-6 text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200" :disabled="!canSavePrimary" @click="emit('saveSql', props.activeTab.id)">
             <Save class="h-3.5 w-3.5" />
           </Button>
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
       </Tooltip>
-      <Tooltip v-if="isObjectSourceTab">
+      <Tooltip v-if="isEditableObjectSourceTab">
+        <TooltipTrigger as-child>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="h-6 shrink-0 gap-1 px-2 text-xs text-blue-600 hover:bg-blue-500/10 hover:text-blue-700 dark:text-blue-300 dark:hover:text-blue-200"
+            data-test="object-source-save-db"
+            :aria-label="t('objects.writeToDatabase')"
+            :disabled="!canSavePrimary"
+            @click="emit('saveSql', props.activeTab.id)"
+          >
+            <Save class="h-3.5 w-3.5" />
+            {{ t("objects.writeToDatabase") }}
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ saveTooltip }}</TooltipContent>
+      </Tooltip>
+      <ObjectSourceSaveMenu
+        v-if="isObjectSourceTab"
+        :disabled="!canExportObjectSource"
+        trigger-class="h-6 shrink-0 gap-1 px-2 text-xs text-sky-600 hover:bg-sky-500/10 hover:text-sky-700 dark:text-sky-300 dark:hover:text-sky-200"
+        :show-mysql-replacement="showMysqlReplacement"
+        @save-local="(replaceRoutine) => emit('saveObjectSourceLocal', props.activeTab.id, replaceRoutine)"
+        @save-library="emit('saveObjectSourceToLibrary', props.activeTab.id)"
+      />
+      <Tooltip v-if="canRefreshObjectSource">
         <TooltipTrigger as-child>
           <Button
             variant="ghost"
@@ -963,7 +1078,7 @@ defineExpose({
               <X class="h-3.5 w-3.5" />
               {{ t("editor.clearDatabase") }}
             </DropdownMenuItem>
-            <DropdownMenuItem v-if="activeDatabaseValue && !activeTab.catalog" @select="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
+            <DropdownMenuItem v-if="activeDatabaseValue && !activeTab.catalog" :disabled="isDefaultDatabaseReadOnly" @select="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
               <Check v-if="isActiveDatabaseDefault" class="h-3 w-3" />
               {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
             </DropdownMenuItem>
@@ -991,9 +1106,7 @@ defineExpose({
               <span class="inline-flex items-center gap-px leading-none" aria-hidden="true">
                 <span class="text-[11px] font-bold">Tx:</span>
                 <span class="inline-flex h-3 min-w-3 items-center justify-center rounded-[3px] border border-current px-px text-[8px] font-extrabold leading-none">{{ transactionModeBadge }}</span>
-                <!-- Auto-commit tab with an uncommitted explicit transaction:
-                     the commit/rollback actions next to the badge act on it. -->
-                <span v-if="hasOpenAutoCommitTransaction" data-toolbar-open-transaction-dot class="ml-px h-1.5 w-1.5 rounded-full bg-current" />
+                <span v-if="showTxnActions" data-toolbar-open-transaction-dot class="ml-px h-1.5 w-1.5 rounded-full bg-current" />
               </span>
             </Button>
           </TooltipTrigger>
@@ -1002,14 +1115,7 @@ defineExpose({
         <!-- Commit button (only when a transaction action is warranted) -->
         <Tooltip v-if="showTxnActions">
           <TooltipTrigger as-child>
-            <Button
-              variant="ghost"
-              size="icon"
-              class="h-6 w-6 text-green-600 hover:bg-green-500/10 hover:text-green-700 dark:text-green-300 dark:hover:text-green-200"
-              :disabled="activeTab.isExecuting || activeTab.txnStatus === 'ending' || activeTab.txnStatus === 'opening'"
-              :aria-label="t('toolbar.commit')"
-              @click="emit('commit')"
-            >
+            <Button variant="ghost" size="icon" class="h-6 w-6 text-green-600 hover:bg-green-500/10 hover:text-green-700 dark:text-green-300 dark:hover:text-green-200" :disabled="!canCommit" :aria-label="t('toolbar.commit')" @click="commitFromToolbar">
               <Check class="h-3.5 w-3.5" />
             </Button>
           </TooltipTrigger>
@@ -1034,10 +1140,9 @@ defineExpose({
         </Tooltip>
       </div>
     </div>
-    <div class="flex shrink-0 items-center gap-2">
-      <div class="flex shrink-0 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
-        <span v-if="activeConnection?.color" class="h-4 w-1 rounded-full shrink-0" :style="{ backgroundColor: activeConnection.color }" />
-        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
+    <div ref="toolbarSelectorsRef" class="flex min-w-0 items-center" :class="toolbarTier === 3 ? 'gap-1' : 'gap-2'">
+      <div class="flex min-w-7 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
+        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="connectionHoverTooltipDelayMs" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
             :model-value="activeConnectionValue"
@@ -1047,27 +1152,37 @@ defineExpose({
             :search-placeholder="t('editor.searchConnection')"
             :empty-text="t('grid.noSearchResults')"
             :hide-title="activeConnectionDetailRows.length > 0"
-            trigger-class="max-w-[min(28rem,36vw)] font-medium text-foreground"
+            trigger-class="min-w-7 max-w-[min(28rem,36vw)] shrink font-medium text-foreground"
             trigger-icon-class="h-3 w-3"
             list-class="w-96 max-w-[calc(100vw-2rem)]"
             @update:model-value="(connectionId) => emit('changeConnection', connectionId)"
             @update:open="(open: boolean) => (connectionPickerOpen = open)"
           >
             <template #trigger-label="{ label }">
-              <div v-if="activeConnection" class="flex min-w-0 items-center gap-1.5">
-                <DatabaseIcon :db-type="connectionIconType(activeConnection)" class="h-3.5 w-3.5 shrink-0" />
-                <span v-if="visibleConnectionGroupPath" data-connection-group-path class="min-w-0 max-w-[50%] shrink truncate text-muted-foreground">{{ visibleConnectionGroupPath }} /</span>
-                <span :class="visibleConnectionGroupPath ? 'min-w-0 shrink truncate' : 'min-w-0 flex-1 truncate'">{{ label }}</span>
+              <div v-if="activeConnection" class="flex min-w-0 items-center gap-0.5">
+                <ConnectionPickerIcon :connection="activeConnection" class="h-3.5 w-3.5 shrink-0" />
+                <ConnectionGroupPath v-if="visibleConnectionGroupPath" :segments="activeConnectionGroupPath" :connection-name="label" />
+                <span v-else class="min-w-0 flex-1 truncate">{{ label }}</span>
                 <ProductionContextBadge v-if="showConnectionProductionBadge" compact />
               </div>
               <span v-else class="truncate text-muted-foreground">{{ t("editor.selectConnection") }}</span>
             </template>
           </ConnectionTreeSelect>
-          <template #content><ConnectionDetailContent :rows="activeConnectionDetailRows" /></template>
+          <template #content>
+            <ConnectionDetailContent :rows="activeConnectionDetailRows" :class="['max-w-[min(22rem,calc(100vw-24px))]', visibleConnectionGroupPath ? 'max-h-[min(32rem,calc(100vh-24px))] overflow-y-auto overscroll-contain' : undefined]">
+              <template v-if="visibleConnectionGroupPath" #header>
+                <div class="mb-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-2 text-xs leading-5">
+                  <div class="text-muted-foreground">{{ t("connection.groupPath") }}</div>
+                  <div data-connection-detail-group-path class="whitespace-pre-wrap font-mono text-foreground/90 [overflow-wrap:anywhere]">{{ visibleConnectionGroupPath }}</div>
+                </div>
+              </template>
+            </ConnectionDetailContent>
+          </template>
         </LightTooltip>
       </div>
-      <div v-if="showCatalogSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showCatalogSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
+          object-kind="CATALOG"
           :model-value="activeCatalogValue"
           :options="activeCatalogNames"
           :placeholder="t('editor.selectCatalog')"
@@ -1076,7 +1191,7 @@ defineExpose({
           :loading-text="t('common.loading')"
           :loading="loadingCatalogOptions[activeConnection?.id || ''] || switchingCatalog"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="changeCatalog"
           @update:open="
@@ -1086,7 +1201,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Layers class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
           </template>
         </SearchableSelect>
@@ -1106,10 +1220,11 @@ defineExpose({
           activeConnection?.db_type !== 'consul' &&
           !isSingleDb
         "
-        class="flex shrink-0 items-center gap-1"
+        class="flex min-w-7 items-center gap-1"
         :class="{ 'database-required-prompt': databaseRequiredVisible }"
       >
         <SearchableSelect
+          object-kind="DATABASE"
           ref="databasePickerRef"
           :model-value="activeDatabaseValue"
           :options="activeDatabaseOptions.length ? activeDatabaseOptions : activeDatabaseValue ? [activeDatabaseValue] : []"
@@ -1120,7 +1235,7 @@ defineExpose({
           :loading="loadingActiveDatabaseOptions"
           :display-name="databaseDisplayName"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(database) => emit('changeDatabase', database)"
           @update:open="
@@ -1132,7 +1247,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Database class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
             <ProductionContextBadge v-if="showDatabaseProductionBadge" compact />
           </template>
@@ -1141,6 +1255,20 @@ defineExpose({
               <TruncatedTextTooltip :text="label" class="min-w-0 flex-1" side="left" :side-offset="8" />
               <ProductionContextBadge v-if="databaseOptionIsProduction(option)" compact />
             </div>
+          </template>
+          <template #option-action="{ option }">
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              class="h-6 w-6 shrink-0 text-muted-foreground hover:text-foreground"
+              :data-copy-database-name="option"
+              :aria-label="`${t('contextMenu.copyName')}: ${option}`"
+              :title="`${t('contextMenu.copyName')}: ${option}`"
+              @click.stop="copyDatabaseName(option)"
+            >
+              <Copy class="h-3.5 w-3.5" />
+            </Button>
           </template>
         </SearchableSelect>
         <Tooltip v-if="showDatabaseHelperButtons && activeDatabaseValue && !isSingleDb">
@@ -1151,13 +1279,14 @@ defineExpose({
           </TooltipTrigger>
           <TooltipContent>{{ t("editor.clearDatabase") }}</TooltipContent>
         </Tooltip>
-        <Button v-if="showDatabaseHelperButtons && activeDatabaseValue && !activeTab.catalog" variant="ghost" size="sm" class="h-6 px-2 text-[11px]" @click="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
+        <Button v-if="showDatabaseHelperButtons && activeDatabaseValue && !activeTab.catalog" variant="ghost" size="sm" class="h-6 px-2 text-[11px]" :disabled="isDefaultDatabaseReadOnly" @click="isActiveDatabaseDefault ? emit('clearDefaultDatabase') : emit('setDefaultDatabase')">
           <Check v-if="isActiveDatabaseDefault" class="h-3 w-3" />
           {{ isActiveDatabaseDefault ? t("editor.defaultDatabase") : t("editor.setDefaultDatabase") }}
         </Button>
       </div>
-      <div v-if="showSchemaSelector" class="flex shrink-0 items-center gap-1">
+      <div v-if="showSchemaSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
+          object-kind="SCHEMA"
           ref="schemaPickerRef"
           :model-value="activeSchemaValue"
           :options="activeSchemaOptions.length ? activeSchemaOptions : activeSchemaValue ? [activeSchemaValue] : []"
@@ -1166,9 +1295,10 @@ defineExpose({
           :empty-text="t('grid.noSearchResults')"
           :loading-text="t('common.loading')"
           :loading="!!activeConnection && isLoadingSchemas(activeConnection.id, schemaDatabaseKey)"
+          :clearable="activeConnection?.db_type === 'postgres' && activeTab.mode === 'query'"
           :clear-selected-option="supportsClearableQuerySchema(activeConnection?.db_type)"
           trigger-variant="ghost"
-          trigger-class="gap-1.5"
+          trigger-class="min-w-7 shrink gap-1.5 overflow-hidden"
           trigger-icon-class="h-3 w-3"
           @update:model-value="(schema) => emit('changeSchema', schema || undefined)"
           @update:open="
@@ -1178,7 +1308,6 @@ defineExpose({
           "
         >
           <template #trigger-label="{ label, loading }">
-            <Layers class="h-3.5 w-3.5 shrink-0" />
             <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
           </template>
           <template #option-label="{ label }">

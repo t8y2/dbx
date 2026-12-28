@@ -3,6 +3,8 @@ import { h2JdbcUrlHasPasswordParam, h2JdbcUrlHasUserParam, parseH2JdbcUrl } from
 import { damengSslFormConfig } from "@/lib/database/damengSslOptions";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { parseJdbcProperties } from "@/lib/connection/jdbcProperties";
+import { serializeGaussdbHosts } from "@/lib/connection/gaussdbHosts";
+import { mysqlTlsServerName } from "@/lib/connection/mysqlTlsCapabilities";
 
 export interface ParsedConnectionUrl {
   name?: string;
@@ -34,6 +36,8 @@ export type ConnectionProfile = {
 const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   mysql: { type: "mysql", profile: "mysql", label: "MySQL", defaultPort: 3306 },
   oceanbase: { type: "mysql", profile: "oceanbase", label: "OceanBase", defaultPort: 2883 },
+  polardb: { type: "mysql", profile: "polardb", label: "PolarDB", defaultPort: 3306 },
+  "polardb-postgres": { type: "postgres", profile: "polardb-postgres", label: "PolarDB (PostgreSQL)", defaultPort: 5432 },
   mariadb: { type: "mysql", profile: "mariadb", label: "MariaDB", defaultPort: 3306 },
   postgres: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
   postgresql: { type: "postgres", profile: "postgres", label: "PostgreSQL", defaultPort: 5432 },
@@ -54,10 +58,16 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   "mongodb+srv": { type: "mongodb", profile: "mongodb", label: "MongoDB", defaultPort: 27017 },
   dynamodb: { type: "dynamodb", profile: "dynamodb", label: "Amazon DynamoDB", defaultPort: 443 },
   clickhouse: { type: "clickhouse", profile: "clickhouse", label: "ClickHouse", defaultPort: 8123 },
+  databend: { type: "databend", profile: "databend", label: "Databend", defaultPort: 8000 },
+  influxdb: { type: "influxdb", profile: "influxdb", label: "InfluxDB", defaultPort: 8086 },
+  // InfluxDB 3 is a version option inside the InfluxDB card, so it shares
+  // the `influxdb` driver profile and only differs in the engine it talks to.
+  influxdb3: { type: "influxdb3", profile: "influxdb", label: "InfluxDB", defaultPort: 8181 },
   nebula: { type: "nebula", profile: "nebula", label: "NebulaGraph", defaultPort: 9669 },
   sqlserver: { type: "sqlserver", profile: "sqlserver", label: "SQL Server", defaultPort: 1433 },
   mssql: { type: "sqlserver", profile: "sqlserver", label: "SQL Server", defaultPort: 1433 },
   oracle: { type: "oracle", profile: "oracle", label: "Oracle", defaultPort: 1521 },
+  db2: { type: "db2", profile: "db2", label: "IBM DB2", defaultPort: 50000 },
   elasticsearch: { type: "elasticsearch", profile: "elasticsearch", label: "Elasticsearch", defaultPort: 9200 },
   easysearch: { type: "easysearch", profile: "easysearch", label: "Easysearch", defaultPort: 9200 },
   meilisearch: { type: "meilisearch", profile: "meilisearch", label: "Meilisearch", defaultPort: 7700 },
@@ -77,16 +87,20 @@ const SCHEME_PROFILES: Record<string, ConnectionProfile> = {
   "gbasedbt-sqli": { type: "gbase8s", profile: "gbase8s", label: "南大通用 GBase 8s", defaultPort: 9088 },
   "informix-sqli": { type: "informix", profile: "informix", label: "Informix", defaultPort: 9088 },
   yashandb: { type: "yashandb", profile: "yashandb", label: "YashanDB", defaultPort: 1688 },
-  opengauss: { type: "gaussdb", profile: "opengauss", label: "openGauss", defaultPort: 5432 },
+  opengauss: { type: "opengauss", profile: "opengauss", label: "openGauss", defaultPort: 5432 },
   questdb: { type: "questdb", profile: "questdb", label: "QuestDB", defaultPort: 8812 },
   tdengine: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
+  taosws: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
+  taoswss: { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
   "taos-ws": { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
+  "taos-rs": { type: "tdengine", profile: "tdengine", label: "TDengine", defaultPort: 6041 },
   oscar: { type: "oscar", profile: "oscar", label: "神通 OSCAR", defaultPort: 2003 },
   xugu: { type: "xugu", profile: "xugu", label: "XuguDB", defaultPort: 5138 },
   iotdb: { type: "iotdb", profile: "iotdb", label: "Apache IoTDB", defaultPort: 6667 },
   iris: { type: "iris", profile: "iris", label: "IRIS", defaultPort: 1972 },
   victoriametrics: { type: "victoriametrics", profile: "victoriametrics", label: "VictoriaMetrics", defaultPort: 8428 },
   salesforce: { type: "salesforce", profile: "salesforce", label: "Salesforce", defaultPort: 443 },
+  rqlite: { type: "rqlite", profile: "rqlite", label: "RQLite", defaultPort: 4001 },
 };
 
 const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
@@ -98,6 +112,8 @@ const OCEANBASE_ORACLE_PROFILE: ConnectionProfile = {
 
 const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   clickhouse: SCHEME_PROFILES.clickhouse,
+  influxdb: SCHEME_PROFILES.influxdb,
+  influxdb3: SCHEME_PROFILES.influxdb3,
   dynamodb: SCHEME_PROFILES.dynamodb,
   elasticsearch: SCHEME_PROFILES.elasticsearch,
   easysearch: SCHEME_PROFILES.easysearch,
@@ -116,6 +132,7 @@ const HTTP_SELECTED_PROFILES: Record<string, ConnectionProfile> = {
   "r-nacos": SCHEME_PROFILES["r-nacos"],
   nacos: SCHEME_PROFILES.nacos,
   rnacos: SCHEME_PROFILES.rnacos,
+  rqlite: SCHEME_PROFILES.rqlite,
 };
 
 function decodeUrlPart(value: string): string {
@@ -234,6 +251,26 @@ function parseRedisUrlPath(rawPath: string): RedisUrlPathParts {
 
 function dynamodbRegionFromHost(hostname: string): string | undefined {
   return hostname.toLowerCase().match(/^dynamodb(?:-fips)?\.([a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|api\.aws)$/)?.[1];
+}
+
+function parseOpenGaussAuthority(source: string): { url: string; host: string; port: number } | undefined {
+  const match = /^(opengauss:\/\/)([^/?#]+)(.*)$/i.exec(source);
+  if (!match) return undefined;
+
+  const [, scheme, authority, suffix] = match;
+  const userInfoEnd = authority.lastIndexOf("@");
+  const endpoints = authority.slice(userInfoEnd + 1).split(",");
+  if (endpoints.length === 1) return undefined;
+
+  const hosts = endpoints.map((endpoint) => {
+    const url = new URL(`${scheme}${endpoint.trim()}`);
+    const port = url.port ? Number(url.port) : SCHEME_PROFILES.opengauss!.defaultPort;
+    if (!url.hostname || url.username || url.password || port === 0) throw new Error("Invalid connection URL");
+    return { host: url.hostname.replace(/^\[(.*)]$/, "$1"), port };
+  });
+  // Keep standard URL handling for credentials, database and query parameters.
+  const url = `${scheme}${authority.slice(0, userInfoEnd + 1)}${endpoints[0].trim()}${suffix}`;
+  return { url, ...serializeGaussdbHosts(hosts) };
 }
 
 function parseZooKeeperUrl(source: string): ParsedConnectionUrl | null {
@@ -356,7 +393,7 @@ function stripConnectionNameParam(params: string): string {
     .join("&");
 }
 
-function extractMysqlCredentialParams(params: string): { username?: string; password?: string; urlParams: string } {
+function extractJdbcCredentialParams(params: string, trimValues = true): { username?: string; password?: string; urlParams: string } {
   let username: string | undefined;
   let password: string | undefined;
   let foundCredentialParam = false;
@@ -367,10 +404,12 @@ function extractMysqlCredentialParams(params: string): { username?: string; pass
     const [rawKey, ...rest] = part.split("=");
     const key = decodeUrlPart(rawKey).trim().toLowerCase();
     if (key === "user") {
-      username = decodeUrlPart(rest.join("=")).trim();
+      const decoded = decodeUrlPart(rest.join("="));
+      username = trimValues ? decoded.trim() : decoded;
       foundCredentialParam = true;
     } else if (key === "password") {
-      password = decodeUrlPart(rest.join("=")).trim();
+      const decoded = decodeUrlPart(rest.join("="));
+      password = trimValues ? decoded.trim() : decoded;
       foundCredentialParam = true;
     } else {
       urlParams.push(part);
@@ -386,6 +425,7 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
   }
 
   if (dbType === "mysql") {
+    if (mysqlTlsServerName(params)) return true;
     const requireSsl = queryParamLastValue(params, "require_ssl")?.toLowerCase();
     if (requireSsl === "true" || requireSsl === "1" || requireSsl === "yes") return true;
     const sslMode = (queryParamLastValue(params, "ssl-mode") || queryParamLastValue(params, "sslmode") || "").toLowerCase().replace("-", "_");
@@ -398,16 +438,103 @@ function urlParamsRequireTls(dbType: DatabaseType, params: string): boolean {
     return ["true", "1", "yes", "on"].includes(jdbcRequireSsl) || ["true", "1", "yes", "on"].includes(jdbcVerifyServerCertificate);
   }
 
+  if (dbType === "opengauss") {
+    const mode = (queryParamValue(params, "sslmode") || "").toLowerCase();
+    const ssl = (queryParamValue(params, "ssl") || "").toLowerCase();
+    return mode === "require" || mode === "verify-ca" || mode === "verify-full" || (!mode && ssl === "true");
+  }
+
   if (dbType === "postgres" || dbType === "redshift" || dbType === "kwdb") {
     const sslMode = (queryParamValue(params, "sslmode") || "").toLowerCase();
     return sslMode === "require" || sslMode === "verify-ca" || sslMode === "verify-full";
   }
 
+  if (dbType === "tdengine") {
+    const useSsl = (queryParamLastValue(params, "useSSL") || queryParamLastValue(params, "ssl") || "").toLowerCase();
+    return ["true", "1", "yes", "on"].includes(useSsl);
+  }
+
   return false;
+}
+
+function databendUrlOptions(params: string, isJdbcUrl: boolean): { ssl: boolean; urlParams: string; defaultPort: number } {
+  const tlsOptions = new Map<string, string>();
+  // Match the JDBC query delimiter. Semicolons can be part of other values.
+  const normalizedParams = params
+    .split("&")
+    .map((part) => {
+      const [rawKey, ...rest] = part.split("=");
+      const key = decodeUrlPart(rawKey).toLowerCase();
+      if (key !== "ssl" && key !== "sslmode") return part;
+      if (tlsOptions.has(key)) {
+        throw new Error(`Duplicate Databend ${key} parameter`);
+      }
+      const value = decodeUrlPart(rest.join("=")).trim().toLowerCase();
+      tlsOptions.set(key, value);
+      // JDBC property names are case-sensitive. Emit the values we validate.
+      return `${key}=${value}`;
+    })
+    .join("&");
+  const explicitSsl = tlsOptions.get("ssl");
+  const sslMode = tlsOptions.get("sslmode");
+  if (explicitSsl !== undefined && explicitSsl !== "true" && explicitSsl !== "false") {
+    throw new Error("Invalid Databend ssl parameter: expected true or false");
+  }
+  if (sslMode !== undefined && !["enable", "require", "disable"].includes(sslMode)) {
+    throw new Error("Invalid Databend sslmode parameter: expected enable, require or disable");
+  }
+  if (explicitSsl !== undefined && sslMode !== undefined && (explicitSsl === "true") !== (sslMode !== "disable")) {
+    throw new Error("Conflicting Databend ssl and sslmode parameters");
+  }
+
+  // Native DSNs default to HTTPS. JDBC defaults to HTTP and only consumes URL
+  // parameters, not the connection form's top-level ssl flag.
+  const ssl = explicitSsl === "true" || sslMode === "enable" || sslMode === "require" || (explicitSsl === undefined && sslMode === undefined && !isJdbcUrl);
+  const urlParams = explicitSsl === undefined && (ssl || !isJdbcUrl) ? [normalizedParams, `ssl=${ssl}`].filter(Boolean).join("&") : normalizedParams;
+  return { ssl, urlParams, defaultPort: ssl ? 443 : isJdbcUrl ? 8000 : 80 };
 }
 
 function isTidbCloudHost(host: string): boolean {
   return host.toLowerCase().endsWith(".tidbcloud.com");
+}
+
+/**
+ * Normalizes a user supplied base path into a prefix that can be appended to
+ * a base URL. Mirrors the Rust side (`dbx-drivers` `normalize_base_path`) so
+ * the value shown in the form matches the URL the driver requests.
+ *
+ * - trims surrounding whitespace
+ * - drops trailing slashes (`/influxdb/` -> `/influxdb`)
+ * - adds the leading slash (`influxdb` -> `/influxdb`)
+ * - maps `/` and empty input to an empty prefix, meaning "no prefix at all"
+ */
+export function normalizeBasePath(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (!trimmed) return "";
+  return trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+}
+
+/**
+ * Reads the base path out of a free-form `external_config` blob.
+ *
+ * `external_config` is arbitrary JSON (it can arrive through an imported
+ * connection file), so the value may be missing, empty, or not a string at
+ * all. The lookup mirrors the Rust side (`dbx-drivers` `external_string` +
+ * `normalize_base_path`) so the form shows exactly what the driver requests:
+ *
+ * - the first present key wins (`basePath` before `base_path`)
+ * - a value that is not a string means "no prefix"
+ * - an empty string means "no prefix" and does not fall through to the alias
+ */
+export function externalBasePath(config: unknown): string {
+  if (!config || typeof config !== "object") return "";
+  const record = config as Record<string, unknown>;
+  for (const key of ["basePath", "base_path"]) {
+    if (!(key in record)) continue;
+    const value = record[key];
+    return typeof value === "string" ? normalizeBasePath(value) : "";
+  }
+  return "";
 }
 
 export function connectionProfileForScheme(scheme: string, preferredProfile?: string): ConnectionProfile | undefined {
@@ -418,6 +545,10 @@ export function connectionProfileForScheme(scheme: string, preferredProfile?: st
   }
   if (normalizedScheme === "oceanbase" && normalizedPreferredProfile === "oceanbase-oracle") {
     return OCEANBASE_ORACLE_PROFILE;
+  }
+  if (normalizedPreferredProfile === "polardb" || normalizedPreferredProfile === "polardb-postgres") {
+    if (normalizedScheme === "mysql") return SCHEME_PROFILES.polardb;
+    if (normalizedScheme === "postgres" || normalizedScheme === "postgresql") return SCHEME_PROFILES["polardb-postgres"];
   }
   // PostgreSQL-compatible products use standard PostgreSQL URLs, so keep the
   // selected product profile when parsing a pasted URL.
@@ -499,9 +630,14 @@ function parseJdbcSqlServerUrl(source: string): ParsedConnectionUrl | null {
 }
 
 function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
-  const descriptorMatch = source.match(/^jdbc:oracle:thin:@\s*\((.+)\)\s*$/i);
-  if (descriptorMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+  const prefix = source.match(/^jdbc:oracle:(thin|oci8):@(.*)$/i);
+  if (!prefix) return null;
+  const address = prefix[2];
+  const profile = SCHEME_PROFILES.oracle;
+  const oci = prefix[1].toLowerCase() === "oci8";
+  const driverProfile = oci ? "oci" : profile.profile;
+  const driverLabel = oci ? "Oracle (OCI)" : profile.label;
+  if (/^\s*\(.+\)\s*$/.test(address)) {
     const host = oracleDescriptorValue(source, "HOST");
     const port = oracleDescriptorValue(source, "PORT");
     const serviceName = oracleDescriptorValue(source, "SERVICE_NAME");
@@ -509,8 +645,8 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     if (!host) return null;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host,
       port: port ? Number(port) : profile.defaultPort,
       username: "",
@@ -523,31 +659,31 @@ function parseJdbcOracleUrl(source: string): ParsedConnectionUrl | null {
     };
   }
 
-  const serviceMatch = source.match(/^jdbc:oracle:thin:@\/\/([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/i);
+  const serviceMatch = address.match(/^(\/\/)?([^:/?#]+)(?::(\d+))?\/([^?]+)(?:\?(.*))?$/);
   if (serviceMatch) {
-    const profile = SCHEME_PROFILES.oracle;
+    const [, standardService, host, port, database, query] = serviceMatch;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
-      host: serviceMatch[1],
-      port: serviceMatch[2] ? Number(serviceMatch[2]) : profile.defaultPort,
+      driverProfile,
+      driverLabel,
+      host,
+      port: port ? Number(port) : profile.defaultPort,
       username: "",
       password: "",
-      database: decodeUrlPart(serviceMatch[3]),
-      urlParams: serviceMatch[4] || "",
+      database: decodeUrlPart(database),
+      urlParams: query || "",
       ssl: false,
       oracleConnectionType: "service_name",
+      ...(standardService ? {} : { connectionString: source }),
     };
   }
 
-  const sidMatch = source.match(/^jdbc:oracle:thin:@([^:/?#]+)(?::(\d+))?:([^?]+)(?:\?(.*))?$/i);
+  const sidMatch = address.match(/^([^:/?#]+)(?::(\d+))?:([^/?]+)(?:\?(.*))?$/);
   if (sidMatch) {
-    const profile = SCHEME_PROFILES.oracle;
     return {
       dbType: profile.type,
-      driverProfile: profile.profile,
-      driverLabel: profile.label,
+      driverProfile,
+      driverLabel,
       host: sidMatch[1],
       port: sidMatch[2] ? Number(sidMatch[2]) : profile.defaultPort,
       username: "",
@@ -727,11 +863,79 @@ function parseJdbcDremioArrowFlightSqlUrl(source: string): ParsedConnectionUrl |
   };
 }
 
+const OBCLIENT_OPTIONS = new Map([
+  ["-h", "host"],
+  ["--host", "host"],
+  ["-P", "port"],
+  ["--port", "port"],
+  ["-u", "user"],
+  ["--user", "user"],
+  ["-D", "database"],
+  ["--database", "database"],
+  ["-p", "password"],
+  ["--password", "password"],
+]);
+
+function parseObClientConnection(input: string, preferredProfile?: string): ParsedConnectionUrl {
+  // Read literal arguments only. Tenant-and-cluster names may contain an unquoted #.
+  const tokens = input.slice("obclient".length).match(/(?:[^\s"'\\]+|'[^']*'|"(?:[^"\\]|\\.)*"|\\.)+|\S/gs) ?? [];
+  if (tokens.some((token) => token === "'" || token === '"' || token === "\\")) {
+    throw new Error("Unterminated quote or escape in OBClient command");
+  }
+  const args = tokens.map((token) => token.replace(/'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)/gs, (_match, single, double, escaped) => single ?? double?.replace(/\\(["\\$`])/g, "$1") ?? escaped));
+  const fields = new Map<string, string>();
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (/^-[Ac]+$/.test(arg)) continue;
+    if (!arg.startsWith("-") && index === args.length - 1 && !fields.has("database")) {
+      fields.set("database", arg);
+      continue;
+    }
+    const option = /^(--[^=]+)(?:=(.*))?$|^(-[hPuDp])(.*)$/s.exec(arg);
+    const field = OBCLIENT_OPTIONS.get(option?.[1] ?? option?.[3] ?? "");
+    if (!field) throw new Error("Unsupported OBClient argument");
+    const attached = option?.[1] ? option[2] : option?.[4] || undefined;
+    // A standalone -p or --password prompts in the terminal. The next
+    // positional argument is the database name, not a password.
+    if (field === "password") {
+      fields.set(field, attached ?? "");
+      continue;
+    }
+    const value = attached ?? args[++index];
+    if (!value || value.startsWith("-")) throw new Error("Missing OBClient connection option value");
+    fields.set(field, value);
+  }
+
+  const profile = connectionProfileForScheme("oceanbase", preferredProfile) ?? SCHEME_PROFILES.oceanbase;
+  const host = fields.get("host");
+  if (!host || /[\s\\/@?#]/u.test(host)) throw new Error("Invalid OBClient host");
+  // Use the same hostname representation as the URL parser, including IPv6 brackets.
+  const endpoint = new URL("oceanbase://" + (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host));
+  if (!endpoint.hostname || endpoint.port) throw new Error("Invalid OBClient host");
+  const portText = fields.get("port");
+  const port = portText === undefined ? profile.defaultPort : Number(portText);
+  if ((portText !== undefined && !/^\d+$/.test(portText)) || port < 1 || port > 65535) throw new Error("Invalid OBClient port");
+  return {
+    dbType: profile.type,
+    driverProfile: profile.profile,
+    driverLabel: profile.label,
+    host: endpoint.hostname,
+    port,
+    username: fields.get("user") ?? "",
+    password: fields.get("password") ?? "",
+    database: fields.get("database") || undefined,
+    urlParams: "",
+    ssl: false,
+  };
+}
+
 export function parseConnectionUrl(value: string, preferredProfile?: string): ParsedConnectionUrl {
   const input = value.trim();
   if (!input) {
     throw new Error("Connection URL is empty");
   }
+  if (/^obclient(?:\s|$)/.test(input)) return parseObClientConnection(input, preferredProfile);
   if (/^jdbc:oceanbase:(?:oracle:)?loadbalance:\/\//i.test(input)) {
     throw new Error("Unsupported OceanBase JDBC URL variant: loadbalance");
   }
@@ -765,8 +969,10 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
 
   const normalizedSource = normalizeConnectionUrlFragment(source);
   let parsed: URL;
+  let openGaussAuthority: ReturnType<typeof parseOpenGaussAuthority>;
   try {
-    parsed = new URL(normalizedSource.source);
+    openGaussAuthority = parseOpenGaussAuthority(normalizedSource.source);
+    parsed = new URL(openGaussAuthority?.url ?? normalizedSource.source);
   } catch {
     throw new Error("Invalid connection URL");
   }
@@ -785,8 +991,9 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   const redisPath = profile.type === "redis" ? parseRedisUrlPath(databaseFromPath(parsed.pathname) || "") : null;
   const redisInsecure = redisPath?.insecure || normalizedSource.redisInsecure;
   const parsedUrlParams = profile.type === "redis" && redisInsecure && !/(^|&)insecure=/i.test(urlParamsWithoutName) ? [urlParamsWithoutName, "insecure=true"].filter(Boolean).join("&") : urlParamsWithoutName;
-  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle") ? extractMysqlCredentialParams(parsedUrlParams) : undefined;
-  const effectiveUrlParams = jdbcCredentials?.urlParams ?? parsedUrlParams;
+  const jdbcCredentials = isJdbcUrl && (profile.type === "mysql" || profile.profile === "oceanbase-oracle" || profile.type === "opengauss") ? extractJdbcCredentialParams(parsedUrlParams, profile.type !== "opengauss") : undefined;
+  const databendOptions = profile.type === "databend" ? databendUrlOptions(parsedUrlParams, isJdbcUrl) : undefined;
+  const effectiveUrlParams = databendOptions?.urlParams ?? jdbcCredentials?.urlParams ?? parsedUrlParams;
   if (profile.type === "mongodb") {
     return {
       dbType: profile.type,
@@ -821,25 +1028,33 @@ export function parseConnectionUrl(value: string, preferredProfile?: string): Pa
   }
 
   const isMeilisearch = profile.type === "meilisearch";
-  const defaultPort = isJdbcUrl && scheme === "oceanbase" ? 3306 : isMeilisearch && scheme === "http" ? 80 : isMeilisearch && scheme === "https" ? 443 : profile.defaultPort;
+  const usesHttpDefaultPort = isMeilisearch || profile.type === "rqlite";
+  const defaultPort = databendOptions?.defaultPort ?? (isJdbcUrl && scheme === "oceanbase" ? 3306 : usesHttpDefaultPort && scheme === "http" ? 80 : usesHttpDefaultPort && scheme === "https" ? 443 : profile.defaultPort);
   // A Redis URL path is a numeric db index; redis-cli flags salvaged above.
   const pathDatabase = redisPath ? redisPath.database : databaseFromPath(parsed.pathname);
+  // InfluxDB 3 authenticates with a single token that DBX keeps in the
+  // password field, so a pasted `influxdb3://token@host` URL carries the
+  // token in the userinfo without a colon.
+  const influxCredentials = profile.type === "influxdb3" ? { username: "", password: decodeUrlPart(parsed.password || parsed.username) } : undefined;
 
   return {
     ...(name ? { name } : {}),
     dbType: profile.type,
     driverProfile: profile.profile,
     driverLabel: profile.label,
-    host: parsed.hostname,
-    port: parsed.port ? Number(parsed.port) : defaultPort,
+    host: openGaussAuthority?.host ?? parsed.hostname,
+    port: openGaussAuthority?.port ?? (parsed.port ? Number(parsed.port) : defaultPort),
     ...(profile.type === "sqlserver" && parsed.port ? { portExplicit: true } : {}),
-    username: jdbcCredentials?.username ?? decodeUrlPart(parsed.username),
-    password: jdbcCredentials?.password ?? decodeUrlPart(parsed.password),
-    database: profile.type === "victoriametrics" ? "metrics" : profile.type === "dynamodb" ? dynamodbRegionFromHost(parsed.hostname) : isMeilisearch || profile.type === "solr" ? undefined : pathDatabase,
+    username: influxCredentials?.username ?? jdbcCredentials?.username ?? decodeUrlPart(parsed.username),
+    password: influxCredentials?.password ?? jdbcCredentials?.password ?? decodeUrlPart(parsed.password),
+    database: profile.type === "victoriametrics" ? "metrics" : profile.type === "dynamodb" ? dynamodbRegionFromHost(parsed.hostname) : isMeilisearch || profile.type === "solr" || profile.type === "influxdb" || profile.type === "influxdb3" ? undefined : pathDatabase,
     urlParams: effectiveUrlParams,
-    ssl: scheme === "rediss" || scheme === "https" || (redisPath?.tls ?? false) || urlParamsRequireTls(profile.type, effectiveUrlParams) || (profile.type === "mysql" && isTidbCloudHost(parsed.hostname)),
+    ssl: databendOptions?.ssl ?? (scheme === "rediss" || scheme === "https" || scheme === "taoswss" || (redisPath?.tls ?? false) || urlParamsRequireTls(profile.type, effectiveUrlParams) || (profile.type === "mysql" && isTidbCloudHost(parsed.hostname))),
     ...(profile.type === "victoriametrics" ? { apiPath: parsed.pathname.replace(/\/+$/, "") } : {}),
     ...(isMeilisearch ? { basePath: parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/, "") } : {}),
+    // InfluxDB is reached over HTTP/JSON, so a pasted URL path is the
+    // reverse-proxy sub path, not a database or bucket name.
+    ...(profile.type === "influxdb" || profile.type === "influxdb3" ? { basePath: normalizeBasePath(parsed.pathname) } : {}),
   };
 }
 
@@ -887,6 +1102,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function applyMeilisearchBasePathToExternalConfig(existing: unknown, basePath: string | undefined): unknown {
+  return applyBasePathToExternalConfig(existing, basePath);
+}
+
+function applyBasePathToExternalConfig(existing: unknown, basePath: string | undefined): unknown {
   const next = isRecord(existing) ? { ...existing } : {};
   delete next.base_path;
   if (basePath) {
@@ -905,6 +1124,9 @@ function parsedExternalConfig(existing: unknown, parsed: ParsedConnectionUrl): u
   }
   if (parsed.dbType === "meilisearch") {
     return applyMeilisearchBasePathToExternalConfig(existing, parsed.basePath);
+  }
+  if (parsed.dbType === "influxdb" || parsed.dbType === "influxdb3") {
+    return applyBasePathToExternalConfig(existing, parsed.basePath);
   }
   if (parsed.dbType !== "sqlserver") return existing;
 

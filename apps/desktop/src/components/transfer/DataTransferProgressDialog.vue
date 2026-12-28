@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { AlertCircle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minimize2, X, XCircle } from "@lucide/vue";
+import { AlertCircle, ArrowRightLeft, CheckCircle2, ChevronDown, ChevronRight, Loader2, Minimize2, RotateCcw, X, XCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { formatDataTransferDuration, useExportTracker, type ExportTask } from "@/composables/useExportTracker";
+import { dataTransferTableNumber, formatDataTransferDuration, useExportTracker, canReexecuteDataTransferTask, type ExportTask } from "@/composables/useExportTracker";
+import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
 import { translateBackendError } from "@/i18n/backend-errors";
 import SchemaDiffDeployStep from "@/components/diff/SchemaDiffDeployStep.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
@@ -32,8 +33,17 @@ const showPackageReview = ref(true);
 const packageDraftSql = computed(() => packageDeployment.value?.drafts.find((draft) => draft.objectId === packageDeployment.value?.selectedObjectId)?.sql ?? "");
 const packageConfirmOpen = ref(false);
 const packageConfirmSql = ref("");
+const emit = defineEmits<{
+  (e: "reexecute", task: ExportTask): void;
+}>();
 let resolvePackageConfirmation: ((confirmed: boolean) => void) | undefined;
 const { cancelTask } = useExportTracker();
+const canReexecute = computed(() => canReexecuteDataTransferTask(props.task));
+
+function handleReexecute() {
+  emit("reexecute", props.task);
+  reexecuteDataTransferTask(props.task);
+}
 const currentTime = ref(Date.now());
 let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -58,11 +68,6 @@ function formatLogTime(at: number): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
-const progressPercent = computed(() => {
-  if (props.task.status === "Done") return 100;
-  if (!props.task.totalTables) return 0;
-  return Math.min(95, Math.round(((props.task.tableIndex ?? 0) / props.task.totalTables) * 100));
-});
 const elapsed = computed(() => {
   const startedAt = props.task.startedAt ?? currentTime.value;
   return formatDataTransferDuration((props.task.finishedAt ?? currentTime.value) - startedAt);
@@ -145,15 +150,22 @@ onBeforeUnmount(() => {
 
         <div class="space-y-1.5">
           <div class="h-2 w-full overflow-hidden rounded-full bg-muted">
-            <div v-if="task.totalTables" class="h-full rounded-full transition-[width] duration-300" :class="task.status === 'Done' ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${progressPercent}%` }" />
+            <div v-if="task.overallPercent !== undefined" class="h-full rounded-full transition-[width] duration-300" :class="task.status === 'Done' ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${task.overallPercent}%` }" />
             <div v-else-if="isActive" class="export-progress-indeterminate h-full rounded-full bg-primary" />
           </div>
           <div class="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-            <span class="truncate">{{ task.currentTable || task.tableName }}</span>
-            <span v-if="!packageDeployment || task.totalTables" class="shrink-0 tabular-nums">{{ task.tableIndex ?? 0 }} / {{ task.totalTables ?? 0 }} · {{ task.rowsExported.toLocaleString() }} {{ t("exportProgress.rowsShort") }}</span>
+            <span class="truncate" :title="task.currentTable || task.tableName">{{ task.currentTable || task.tableName }}</span>
+            <span v-if="task.totalTables" class="shrink-0 tabular-nums">{{ t("exportProgress.tablesCount", { current: dataTransferTableNumber(task), total: task.totalTables }) }}</span>
+          </div>
+          <div v-if="task.currentTable && (!packageDeployment || task.totalTables)" class="text-xs tabular-nums text-muted-foreground">
+            {{ task.rowsExported.toLocaleString() }}<template v-if="task.totalRows"> / {{ task.totalRows.toLocaleString() }}</template> {{ t("exportProgress.rowsShort") }}
           </div>
           <div class="text-xs text-muted-foreground">{{ t("exportProgress.elapsed", { duration: elapsed }) }}</div>
         </div>
+
+        <p v-if="task.dataTransferOptions?.sourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          {{ t("transfer.postgresSourceSnapshotWarning") }}
+        </p>
 
         <div v-if="task.errorMessage" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
           {{ translateBackendError(t, task.errorMessage) }}
@@ -213,7 +225,13 @@ onBeforeUnmount(() => {
             {{ task.status === "Cancelling" ? t("databaseBackup.cancelling") : t("exportProgress.cancel") }}
           </Button>
         </template>
-        <Button v-else variant="outline" size="sm" @click="open = false">{{ t("exportProgress.close") }}</Button>
+        <template v-else>
+          <Button variant="outline" size="sm" @click="open = false">{{ t("exportProgress.close") }}</Button>
+          <Button v-if="canReexecute" size="sm" @click="handleReexecute">
+            <RotateCcw class="mr-1 h-3.5 w-3.5" />
+            {{ t("transfer.reexecute") }}
+          </Button>
+        </template>
       </DialogFooter>
     </DialogContent>
   </Dialog>

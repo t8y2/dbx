@@ -4,7 +4,7 @@ use tauri::{Emitter, State};
 
 pub use dbx_core::agent_connection::{
     agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver, oracle_alternate_connect_config,
-    oracle_error_with_driver_hint, should_retry_mongo_with_legacy_driver,
+    oracle_error_with_driver_hint, should_retry_mongo_with_legacy_driver, with_zookeeper_endpoint_routes,
 };
 pub use dbx_core::connection::{
     agent_connect_timeout, clickhouse_http_proxy, connect_bare_metadata_pool, connect_mysql_metadata_pool,
@@ -17,8 +17,9 @@ use dbx_core::database_capabilities;
 use dbx_core::db;
 use dbx_core::db::agent_driver::{AgentDriverClient, AgentMethod};
 use dbx_core::models::connection::{
-    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionLivenessMessage,
-    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    database_info_from_protocol_value, rewrite_jdbc_url_host, ConnectionConfig, ConnectionConnectResult,
+    ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    OracleConnectVariant,
 };
 pub use dbx_core::path_utils::expand_tilde;
 use dbx_core::runtime_config::{release_runtime_config_on_disconnect, should_retain_runtime_config};
@@ -111,8 +112,12 @@ async fn test_agent_connection(
     host: &str,
     port: u16,
     agent_env: &[(String, String)],
+    routes: Option<&std::collections::BTreeMap<String, String>>,
 ) -> Result<ConnectionTestResult, String> {
-    let connect_params = agent_connect_params(config, host, port, config.database.as_deref().unwrap_or(""))?;
+    let database =
+        if config.db_type == DatabaseType::Oracle { config.effective_database() } else { config.database.as_deref() };
+    let database = database.unwrap_or("");
+    let connect_params = with_zookeeper_endpoint_routes(agent_connect_params(config, host, port, database)?, routes);
     let result = state
         .agent_manager
         .call_daemon_method_with_timeout_and_env::<serde_json::Value>(
@@ -127,7 +132,8 @@ async fn test_agent_connection(
 
     let response = match result {
         Ok(response) => response,
-        Err(err) => {
+        Err(dbx_core::agent_runtime::AgentDaemonCallError::Startup(error)) => return Err(error),
+        Err(dbx_core::agent_runtime::AgentDaemonCallError::Call(err)) => {
             if let Some(alternate_config) = oracle_alternate_connect_config(config, &err) {
                 state
                     .agent_manager
@@ -135,12 +141,7 @@ async fn test_agent_connection(
                         &alternate_config.db_type,
                         alternate_config.driver_profile.as_deref(),
                         AgentMethod::TestConnection,
-                        agent_connect_params(
-                            &alternate_config,
-                            host,
-                            port,
-                            alternate_config.database.as_deref().unwrap_or(""),
-                        )?,
+                        agent_connect_params(&alternate_config, host, port, database)?,
                         Some(agent_connect_timeout(&alternate_config)),
                         agent_env,
                     )
@@ -177,8 +178,12 @@ async fn connect_agent_pool(
     host: &str,
     port: u16,
     agent_env: &[(String, String)],
-) -> Result<PoolKind, String> {
-    let connect_params = agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?;
+    routes: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<(PoolKind, Option<OracleConnectVariant>), String> {
+    let connect_params = with_zookeeper_endpoint_routes(
+        agent_connect_params(config, host, port, config.effective_database().unwrap_or(""))?,
+        routes,
+    );
     let mut client =
         state.agent_manager.spawn_with_env(&config.db_type, config.driver_profile.as_deref(), agent_env).await?;
     let connect_result = client
@@ -189,6 +194,7 @@ async fn connect_agent_pool(
         )
         .await;
 
+    let mut connected_variant = None;
     if let Err(err) = connect_result {
         if let Some(alternate_config) = oracle_alternate_connect_config(config, &err) {
             client
@@ -206,21 +212,25 @@ async fn connect_agent_pool(
                 .map_err(|alternate_err| {
                     format!("{err}\n\nFallback with alternate Oracle descriptor failed: {alternate_err}")
                 })?;
+            connected_variant = OracleConnectVariant::from_config(
+                &alternate_config,
+                alternate_config.effective_database().unwrap_or(""),
+            );
         } else {
             return Err(oracle_error_with_driver_hint(config, &err));
         }
     }
 
-    Ok(PoolKind::agent(client))
+    Ok((PoolKind::agent(client), connected_variant))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        connect_db, connect_sqlite_from_config, gaussdb_m_jdbc_command_config, jdbc_command_config_for_endpoint,
-        load_connection_configs, load_connection_responses, mark_mongo_legacy_driver, mongo_legacy_connect_params,
-        mongo_legacy_fallback_error, persist_mongo_legacy_driver_profile, save_connection_configs,
-        sync_connection_configs, test_connection_with_info_inner, MONGO_LEGACY_DRIVER_LABEL,
+        connect_db, connect_sqlite_from_config, disconnect_db, gaussdb_m_jdbc_command_config,
+        jdbc_command_config_for_endpoint, load_connection_configs, load_connection_responses, mark_mongo_legacy_driver,
+        mongo_legacy_connect_params, mongo_legacy_fallback_error, persist_mongo_legacy_driver_profile,
+        save_connection_configs, sync_connection_configs, test_connection_with_info_inner, MONGO_LEGACY_DRIVER_LABEL,
         MONGO_LEGACY_DRIVER_PROFILE,
     };
     use dbx_core::connection::{AppState, PoolKind};
@@ -231,6 +241,42 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use tauri::Manager;
+
+    #[tokio::test]
+    async fn test_connection_does_not_treat_launch_paths_as_oracle_listener_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            directory.path().join("plugins"),
+            directory.path().join("agents"),
+            "test",
+        ));
+        let driver_dir = state.agent_manager.driver_dir("oracle");
+        std::fs::create_dir_all(&driver_dir).unwrap();
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle-test", "name": "Oracle", "db_type": "oracle", "host": "localhost", "port": 1521,
+            "username": "user", "password": "", "database": "service", "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        for (marker, unexpected) in
+            [("ORA-12514", "alternate Oracle descriptor"), ("ORA-12541", "Oracle listener was not reachable")]
+        {
+            std::fs::write(
+                state.agent_manager.driver_launch_config_path("oracle"),
+                serde_json::json!({"command": driver_dir.join(marker), "working_dir": "{driver_dir}"}).to_string(),
+            )
+            .unwrap();
+            for env in [vec![], vec![("DBX_FIXTURE".to_string(), "test".to_string())]] {
+                let error = super::test_agent_connection(&state, &config, "localhost", 1521, &env, None)
+                    .await
+                    .expect_err("the agent executable does not exist");
+                assert!(error.contains("Failed to spawn agent process"), "{error}");
+                assert!(error.contains(marker) && error.contains("working directory:"), "{error}");
+                assert!(!error.contains(unexpected), "{error}");
+            }
+        }
+    }
 
     #[tokio::test]
     async fn tauri_load_response_is_flat_and_does_not_put_hint_in_storage_or_runtime_cache() {
@@ -459,6 +505,41 @@ mod tests {
         assert_eq!(state.configs.read().await.len(), 0);
     }
 
+    #[tokio::test]
+    async fn sqlserver_authentication_rejected_before_desktop_endpoint_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let mut config = mongodb_config();
+        config.db_type = DatabaseType::SqlServer;
+        // Authentication errors must take precedence over this invalid endpoint.
+        config.host.clear();
+        config.port = 0;
+        let mut cases = vec![
+            ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
+            ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+        ];
+        if cfg!(windows) {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "only available in the Windows desktop app"));
+        } else {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
+        }
+        for (profile, params, expected) in cases {
+            config.driver_profile = Some(profile.to_owned());
+            config.url_params = Some(params.to_owned());
+            let error = test_connection_with_info_inner(&state, config.clone()).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected test-connection error: {error}");
+            let error = connect_db(app.state::<Arc<AppState>>(), config.clone(), None).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected connect error: {error}");
+        }
+        assert!(state.configs.read().await.is_empty());
+        assert!(state.pool_handle(&config.id).await.is_none());
+    }
+
     fn mongodb_config() -> ConnectionConfig {
         ConnectionConfig {
             oracle_oci_nls_lang: None,
@@ -492,8 +573,11 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: dbx_core::models::connection::default_connect_timeout_secs(),
             query_timeout_secs: dbx_core::models::connection::default_query_timeout_secs(),
+
+            write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -534,6 +618,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -574,12 +659,8 @@ mod tests {
                 request.extend_from_slice(&byte);
             }
             let request = String::from_utf8(request).unwrap();
-            let target = if proxy_type == ProxyType::Socks5 {
-                "/?query=SELECT%201"
-            } else {
-                "http://clickhouse.desktop.invalid:8123/?query=SELECT%201"
-            };
-            assert!(request.starts_with(&format!("GET {target} HTTP/1.1\r\n")));
+            let target = if proxy_type == ProxyType::Socks5 { "/" } else { "http://clickhouse.desktop.invalid:8123/" };
+            assert!(request.starts_with(&format!("POST {target} HTTP/1.1\r\n")));
             assert!(request.lines().any(|line| line.eq_ignore_ascii_case("host: clickhouse.desktop.invalid:8123")));
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n1\n").await.unwrap();
         });
@@ -1232,6 +1313,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// 保存任意连接都会重发整张连接表，`sync_connection_configs` 因此会在每次保存时
+    /// 重新比较所有连接。插件连接的池条目持有 sidecar 会话句柄，销毁池会发
+    /// connection/disconnect 杀掉该连接全部会话——一旦比较被派生字段/密钥差异判成
+    /// “已变更”，就会连带拆掉其他 tab 的活跃终端（dbx-plugin-ssh#251）。插件连接的
+    /// 自身配置变更由前端显式重连路径处理，持久化同步不得销毁插件池。
+    #[tokio::test]
+    async fn sync_connection_configs_never_drops_open_plugin_pools() {
+        let dir = std::env::temp_dir().join(format!("dbx-tauri-plugin-sync-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.join("plugins"));
+        let mut plugin = mongodb_config();
+        plugin.id = "ssh-a".to_string();
+        plugin.db_type = DatabaseType::Plugin;
+        plugin.plugin_id = Some("io.dbx.ssh".to_string());
+        plugin.plugin_connection_provider = Some("io.dbx.ssh.connection".to_string());
+        state.configs.write().await.insert(plugin.id.clone(), plugin.clone());
+
+        // 即使端点变化（会被 pool_equivalent 判为不同），插件池也不得由同步销毁。
+        let mut changed = plugin.clone();
+        changed.host = "other-host".to_string();
+        let sync = sync_connection_configs(&state, std::slice::from_ref(&changed)).await;
+        assert!(sync.connection_pool_ids_to_drop.is_empty());
+        assert_eq!(state.configs.read().await.get("ssh-a").map(|c| c.host.as_str()), Some("other-host"));
+
+        // 删除（不再出现在持久化列表）仍必须清理池，删除语义不受本豁免影响。
+        let sync_deleted = sync_connection_configs(&state, &[]).await;
+        assert_eq!(sync_deleted.connection_pool_ids_to_drop.as_slice(), &["ssh-a".to_string()]);
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn sync_connection_configs_preserves_nacos_session_password_for_scope_updates() {
         let dir = std::env::temp_dir().join(format!("dbx-tauri-nacos-scope-{}", uuid::Uuid::new_v4()));
@@ -1265,6 +1378,219 @@ mod tests {
         assert_eq!(state.session_credentials.get_for_purpose("", &initial.id, "nacos-primary-password"), None);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mq-admin")]
+    async fn read_raw_mqtt_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+
+        let mut first = [0u8; 1];
+        stream.read_exact(&mut first).await?;
+        let mut len_bytes = Vec::new();
+        let mut remaining_len = 0usize;
+        let mut multiplier = 1usize;
+        loop {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).await?;
+            len_bytes.push(byte[0]);
+            remaining_len += ((byte[0] & 0x7f) as usize) * multiplier;
+            if (byte[0] & 0x80) == 0 {
+                break;
+            }
+            multiplier *= 128;
+        }
+        let mut rest = vec![0u8; remaining_len];
+        stream.read_exact(&mut rest).await?;
+        let mut frame = Vec::with_capacity(1 + len_bytes.len() + rest.len());
+        frame.push(first[0]);
+        frame.extend(len_bytes);
+        frame.extend(rest);
+        Ok(frame)
+    }
+
+    #[cfg(feature = "mq-admin")]
+    fn mqtt_frame_payload(frame: &[u8]) -> &[u8] {
+        let mut idx = 1;
+        while idx < frame.len() {
+            let byte = frame[idx];
+            idx += 1;
+            if (byte & 0x80) == 0 {
+                break;
+            }
+        }
+        &frame[idx..]
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn mqtt_close_and_reopen_preserves_and_resubscribes_saved_topics_with_stale_config() {
+        use dbx_core::mqtt::types::{MqttQoS, MqttSavedTopic};
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let observed_subscribes = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+        let observed_subscribes_broker = Arc::clone(&observed_subscribes);
+
+        let broker = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let connect = read_raw_mqtt_frame(&mut stream).await.unwrap();
+                assert_eq!(connect[0] >> 4, 1, "expected MQTT CONNECT");
+                // CONNACK: session_present=0, return_code=0
+                stream.write_all(&[0x20, 0x02, 0x00, 0x00]).await.unwrap();
+
+                loop {
+                    let frame = read_raw_mqtt_frame(&mut stream).await.unwrap();
+                    match frame[0] >> 4 {
+                        8 => {
+                            // SUBSCRIBE (MQTT 3.1.1)
+                            let payload = mqtt_frame_payload(&frame);
+                            let pkid_hi = payload[0];
+                            let pkid_lo = payload[1];
+                            let topic_len = u16::from_be_bytes([payload[2], payload[3]]) as usize;
+                            let topic = String::from_utf8(payload[4..4 + topic_len].to_vec()).unwrap();
+                            let qos = payload[4 + topic_len];
+                            observed_subscribes_broker.lock().await.push(topic);
+                            stream.write_all(&[0x90, 0x03, pkid_hi, pkid_lo, qos]).await.unwrap();
+                        }
+                        10 => {
+                            // UNSUBSCRIBE (MQTT 3.1.1)
+                            let payload = mqtt_frame_payload(&frame);
+                            stream.write_all(&[0xb0, 0x02, payload[0], payload[1]]).await.unwrap();
+                        }
+                        14 => {
+                            // DISCONNECT
+                            break;
+                        }
+                        other => panic!("unexpected MQTT packet type: {other}"),
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_dir(storage, dir.path().join("plugins")));
+        let app = tauri::test::mock_builder()
+            .manage(state.clone())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+
+        let conn_id = "mqtt-reconnect-16107".to_string();
+        let stale_empty_config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": conn_id,
+            "name": "EMQX Local",
+            "db_type": "mqtt",
+            "host": "127.0.0.1",
+            "port": port,
+            "username": "",
+            "password": "",
+            "external_config": {
+                "host": "127.0.0.1",
+                "port": port,
+                "clientId": "dbx-mqtt-16107",
+                "protocolVersion": "v4",
+                "transport": "tcp",
+                "tls": false,
+                "tlsSkipVerify": false,
+                "auth": { "kind": "none" },
+                "keepAliveSecs": 60,
+                "connectTimeoutSecs": 5,
+                "maxPacketSizeBytes": 16777216,
+                "savedTopics": []
+            }
+        }))
+        .unwrap();
+
+        save_connection_configs(&state, std::slice::from_ref(&stale_empty_config), Vec::new()).await.unwrap();
+
+        // 1. Open connection, manually add & subscribe a topic.
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+        let saved_topic = MqttSavedTopic {
+            topic: "sensors/temp".to_string(),
+            alias: "温度".to_string(),
+            qos: MqttQoS::AtLeastOnce,
+            no_local: false,
+            enabled: true,
+        };
+        crate::commands::mqtt_cmd::mqtt_save_topic_config(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            saved_topic.clone(),
+        )
+        .await
+        .unwrap();
+        crate::commands::mqtt_cmd::mqtt_subscribe(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            saved_topic.topic.clone(),
+            Some(saved_topic.qos),
+            Some(false),
+        )
+        .await
+        .unwrap();
+
+        // 2. Close connection, then reopen using the STALE initial config (savedTopics: []).
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+        connect_db(app.state::<Arc<AppState>>(), stale_empty_config.clone(), None).await.unwrap();
+
+        let restored_configs =
+            crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
+                .await
+                .unwrap();
+        assert_eq!(restored_configs.len(), 1);
+        assert_eq!(restored_configs[0].topic, "sensors/temp");
+        assert_eq!(restored_configs[0].alias, "温度");
+        assert_eq!(restored_configs[0].qos, MqttQoS::AtLeastOnce);
+        assert!(restored_configs[0].enabled);
+
+        // Wait for background restore_desired_subscriptions() to complete SUBACK on the mock broker.
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let active = crate::commands::mqtt_cmd::mqtt_list_topics(app.state::<Arc<AppState>>(), conn_id.clone())
+                    .await
+                    .unwrap();
+                if active == vec![("sensors/temp".to_string(), MqttQoS::AtLeastOnce)] {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("saved MQTT topic should automatically re-subscribe after close and reopen");
+
+        // 3. Delete the topic, disconnect, and reopen with a STALE config still carrying the old topic.
+        let mut stale_with_deleted_topic = stale_empty_config.clone();
+        stale_with_deleted_topic.external_config.as_mut().unwrap()["savedTopics"] =
+            serde_json::to_value(vec![saved_topic]).unwrap();
+        crate::commands::mqtt_cmd::mqtt_unsubscribe(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            "sensors/temp".to_string(),
+        )
+        .await
+        .unwrap();
+        crate::commands::mqtt_cmd::mqtt_delete_topic_config(
+            app.state::<Arc<AppState>>(),
+            conn_id.clone(),
+            "sensors/temp".to_string(),
+        )
+        .await
+        .unwrap();
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id.clone(), None).await.unwrap();
+
+        connect_db(app.state::<Arc<AppState>>(), stale_with_deleted_topic, None).await.unwrap();
+        let after_delete =
+            crate::commands::mqtt_cmd::mqtt_list_saved_topic_configs(app.state::<Arc<AppState>>(), conn_id.clone())
+                .await
+                .unwrap();
+        assert!(after_delete.is_empty(), "deleted MQTT topic must not be resurrected by stale config");
+
+        disconnect_db(app.state::<Arc<AppState>>(), conn_id, None).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), broker).await.expect("mock broker timed out").unwrap();
+        assert_eq!(observed_subscribes.lock().await.as_slice(), &["sensors/temp", "sensors/temp"]);
     }
 }
 
@@ -1357,6 +1683,19 @@ async fn sync_connection_configs(state: &AppState, configs: &[ConnectionConfig])
             }
             if previous.db_type == DatabaseType::MessageQueue {
                 mq_adapter_ids_to_drop.insert(config.id.clone());
+            }
+            // 插件连接的池条目持有 sidecar 会话句柄：关闭池会向插件发
+            // connection/disconnect（删注册表 + 杀掉该连接全部会话）。保存任意
+            // 连接都会重发整张连接表，这里一旦因派生字段/密钥差异把插件连接判成
+            // “已变更”，就会连带拆掉其他 tab 的活跃终端（dbx-plugin-ssh#251）。
+            // 插件连接自身的配置变更由前端显式重连路径负责——connect_db_inner 对
+            // Plugin 走 upsert-without-close 再建新会话；显式断开/删除仍走完整关闭
+            // 路径。因此持久化同步只清理会话凭据、绝不销毁插件池。
+            if config.db_type == DatabaseType::Plugin && previous.db_type == DatabaseType::Plugin {
+                if !connection_configs_session_credentials_compatible(&previous, config) {
+                    state.session_credentials.clear_connection(&config.id);
+                }
+                continue;
             }
             if !connection_configs_session_credentials_compatible(&previous, config) {
                 // 端点或认证身份变化后，旧密码不能安全复用。显示范围等本地设置
@@ -1517,16 +1856,15 @@ async fn test_redis_connection(
         return Ok(info);
     }
     if config.uses_redis_sentinel() {
-        let connection = db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
-            state.connect_redis_sentinel(tunnel_id, config).await?,
-        ));
+        let connection =
+            db::redis_driver::RedisConnection::Direct(state.connect_redis_sentinel(tunnel_id, config).await?);
         let info = db::redis_driver::database_connection_info(&connection).await.ok();
         drop(connection);
         return Ok(info);
     }
-    let connection = db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+    let connection = db::redis_driver::RedisConnection::Direct(
         db::redis_driver::connect_standalone(config, host, port, connect_timeout).await?,
-    ));
+    );
     let info = db::redis_driver::database_connection_info(&connection).await.ok();
     drop(connection);
     Ok(info)
@@ -1543,6 +1881,15 @@ pub async fn test_connection_with_info(
     config: ConnectionConfig,
 ) -> Result<ConnectionTestResult, String> {
     test_connection_with_info_inner(state.inner(), config).await
+}
+
+#[tauri::command]
+pub async fn change_expired_password(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    new_password: String,
+) -> Result<(), String> {
+    state.change_expired_mysql_password(&config, &new_password, None).await
 }
 
 #[tauri::command]
@@ -1589,18 +1936,25 @@ async fn test_connection_with_info_impl(
     } else {
         config
     };
+    if config.db_type == DatabaseType::SqlServer {
+        state.validate_connection_runtime_options(&config)?;
+    }
     let tunnel_id = format!("{}:test", config.id);
     let has_transport_layers = config.has_effective_transport_layers();
     let connection_id = if has_transport_layers { tunnel_id.as_str() } else { config.id.as_str() };
     let prepared = state.connection_endpoint_attempt(connection_id, &config).await?;
+    let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state, connection_id, &prepared);
     let result = async {
         let endpoint = prepared.endpoint?;
         let (host, port) = (endpoint.host.clone(), endpoint.port);
         let runtime_proxy = endpoint.proxy;
         // SOCKS-routed plugin tests dial through the route themselves; probing the
         // logical endpoint (possibly empty host/port) would mislead.
-        let probe_result =
-            if runtime_proxy.is_some() { Ok(()) } else { probe_connection_endpoint(&config, &host, port).await };
+        let probe_result = if runtime_proxy.is_some() || endpoint.zookeeper_endpoint_routes.is_some() {
+            Ok(())
+        } else {
+            probe_connection_endpoint(&config, &host, port).await
+        };
         let url = connection_url_for_endpoint(&config, &host, port);
         let target = redacted_connection_url_for_endpoint(&config, &host, port);
         let connect_timeout = std::time::Duration::from_secs(config.effective_connect_timeout_secs());
@@ -1705,6 +2059,17 @@ async fn test_connection_with_info_impl(
                 | DatabaseType::Questdb
                 | DatabaseType::OpenGauss => match db::postgres::connect(&url, connect_timeout).await {
                     Ok(pool) => {
+                        // Non-DWS native GaussDB reports its real version only through
+                        // `pg_settings`; surface it in the test result so the connection
+                        // dialog shows the server and hot-patch versions.
+                        if config.db_type == DatabaseType::Gaussdb
+                            && !dbx_core::query::plugin_plan::is_explicit_gaussdb_dws_profile(&config)
+                        {
+                            database_info = Some(
+                                dbx_core::connection::gaussdb_native_database_info(&pool, config.effective_database())
+                                    .await,
+                            );
+                        }
                         pool.close();
                         Ok("Connection successful".to_string())
                     }
@@ -1767,13 +2132,9 @@ async fn test_connection_with_info_impl(
                             })));
                     }
 
-                    let native_err = match db::mongo_driver::connect_with_oidc(
-                        &url,
-                        connect_timeout,
-                        idle_timeout,
-                        state.mongo_oidc_browser_opener(),
-                    )
-                    .await
+                    let native_err = match state
+                        .connect_native_mongodb(&url, connect_timeout, idle_timeout, runtime_proxy.as_ref())
+                        .await
                     {
                         Ok(client) => {
                             match db::mongo_driver::test_connection_for_url(
@@ -1800,7 +2161,7 @@ async fn test_connection_with_info_impl(
                         }
                         Err(e) => e,
                     };
-                    if !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
+                    if runtime_proxy.is_none() && !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
                         let mut client =
                             spawn_mongo_legacy_fallback_agent(state.as_ref(), &config.db_type, &native_err).await?;
                         client.connect(mongo_legacy_connect_params(&config, &host, port)?).await.map_err(|err| {
@@ -2072,10 +2433,10 @@ async fn test_connection_with_info_impl(
                     let validate_agent_target = consul_config.agent_target.is_some();
                     let original_host = consul_config.base_url.host_str().unwrap_or_default();
                     let original_port = consul_config.base_url.port_or_known_default().unwrap_or(config.port);
-                    if host != original_host || port != original_port {
+                    if runtime_proxy.is_some() || host != original_host || port != original_port {
                         consul_config = consul_config.with_connect_override(&host, port);
                     }
-                    let client = dbx_core::consul::ConsulClient::new(consul_config).await?;
+                    let client = dbx_core::consul::ConsulClient::new_with_proxy(consul_config, runtime_proxy).await?;
                     client.probe().await?;
                     let identity = if validate_agent_target {
                         Some(client.validate_configured_agent_target().await?)
@@ -2103,8 +2464,7 @@ async fn test_connection_with_info_impl(
                     // a live cached MQ agent for this connection id (same pattern as Nacos).
                     let mqc = state.mq_admin_config_for_connection(connection_id, &config).await?;
                     let agent_launch = dbx_core::mq::service::resolve_mq_agent_launch_spec(&mqc, state);
-                    let adapter = state.mq_registry.build_transient_config(mqc, agent_launch).await?;
-                    let info = adapter.test_connection().await?;
+                    let info = state.mq_registry.test_transient_config(mqc, agent_launch).await?;
                     database_info = Some(DatabaseConnectionInfo {
                         product_name: Some(
                             match info.system_kind {
@@ -2138,7 +2498,16 @@ async fn test_connection_with_info_impl(
                     Err("MQTT support is not compiled in this build. Rebuild with the 'mq-admin' feature.".to_string())
                 }
                 db_type if database_capabilities::is_agent_type(&db_type) => {
-                    match test_agent_connection(state, &config, &host, port, prepared.stamp.agent_launch_env()).await {
+                    match test_agent_connection(
+                        state,
+                        &config,
+                        &host,
+                        port,
+                        prepared.stamp.agent_launch_env(),
+                        endpoint.zookeeper_endpoint_routes.as_ref(),
+                    )
+                    .await
+                    {
                         Ok(details) => {
                             database_info = details.database_info;
                             Ok(details.message)
@@ -2174,6 +2543,7 @@ async fn test_connection_with_info_impl(
     }
     .await;
     state.reset_connection_transport_if_current(connection_id, &prepared.stamp).await;
+    cancellation.disarm();
     result
 }
 
@@ -2219,8 +2589,24 @@ pub async fn connect_db(
     config: ConnectionConfig,
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
+    connect_db_with_info(state, config, client_attempt).await.map(|result| result.id)
+}
+
+#[tauri::command]
+pub async fn connect_db_with_info(
+    state: State<'_, Arc<AppState>>,
+    config: ConnectionConfig,
+    client_attempt: Option<u64>,
+) -> Result<ConnectionConnectResult, String> {
     let (config, password) = prepare_rocketmq_runtime_config(config);
     let app = state.inner().clone();
+    // Observation context must be captured before `config` moves into the
+    // inner call. The core pool funnel never runs on this explicit path, so
+    // the reason discriminator cannot produce duplicate open events.
+    let observed_connection_id = config.id.clone();
+    let observed_database = config.database.clone();
+    let observed_db_type = config.db_type;
+    let observed_started = std::time::Instant::now();
     let access = dbx_core::query::pl_debug::PlDebugAccess::desktop();
     let permit = dbx_core::query::pl_debug::pl_debug_claim_mutation_core(
         &app,
@@ -2231,6 +2617,44 @@ pub async fn connect_db(
         .after_debug_cleanup(async {
             let token = password.as_deref().and_then(|password| app.session_credentials.set("", &config.id, password));
             let result = connect_db_inner(state, config, client_attempt).await;
+            if app.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_OPENED)
+                || app.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_OPEN_FAILED)
+            {
+                use dbx_core::models::observability::{
+                    cap_observation_text, KIND_CONNECTION_OPENED, KIND_CONNECTION_OPEN_FAILED,
+                };
+                let duration_ms = observed_started.elapsed().as_millis() as u64;
+                let db_type = serde_json::to_value(observed_db_type).unwrap_or(serde_json::Value::Null);
+                let (kind, payload) = match &result {
+                    Ok(_) => (
+                        KIND_CONNECTION_OPENED,
+                        serde_json::json!({
+                            "dbType": db_type,
+                            "reason": "explicit",
+                            "durationMs": duration_ms,
+                        }),
+                    ),
+                    Err(error) => {
+                        let (message, truncated) = cap_observation_text(error);
+                        (
+                            KIND_CONNECTION_OPEN_FAILED,
+                            serde_json::json!({
+                                "dbType": db_type,
+                                "reason": "explicit",
+                                "durationMs": duration_ms,
+                                "error": message,
+                                "errorTruncated": truncated,
+                            }),
+                        )
+                    }
+                };
+                app.host_observations.publish(
+                    kind,
+                    Some(observed_connection_id.clone()),
+                    observed_database.clone(),
+                    payload,
+                );
+            }
             if result.is_err() {
                 if let Some(token) = token {
                     // A stale failed attempt must not remove a newer attempt's credential.
@@ -2246,8 +2670,12 @@ async fn connect_db_inner(
     state: State<'_, Arc<AppState>>,
     config: ConnectionConfig,
     client_attempt: Option<u64>,
-) -> Result<String, String> {
+) -> Result<ConnectionConnectResult, String> {
     let mut config = config.canonicalized();
+    state.hydrate_persisted_mqtt_saved_topics(&mut config).await?;
+    if config.db_type == DatabaseType::SqlServer {
+        state.validate_connection_runtime_options(&config)?;
+    }
     dbx_core::query::plugin_plan::invalidate_gaussdb_dws_product_version(&mut config);
     if config.db_type == DatabaseType::Sqlite && !db::sqlite_worker::sqlite_remote_worker_requested(&config) {
         db::sqlite::validate_persistent_attachments(
@@ -2277,12 +2705,13 @@ async fn connect_db_inner(
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
+    let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
         let endpoint = prepared.endpoint?;
         let (host, port) = (endpoint.host, endpoint.port);
         let runtime_proxy = endpoint.proxy;
         state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
-        if db_config.db_type != DatabaseType::Plugin {
+        if db_config.db_type != DatabaseType::Plugin && endpoint.zookeeper_endpoint_routes.is_none() {
             probe_connection_endpoint(&db_config, &host, port).await?;
         }
         state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
@@ -2318,13 +2747,11 @@ async fn connect_db_inner(
                 let con = if db_config.uses_redis_cluster() {
                     db::redis_driver::RedisConnection::Cluster(state.connect_redis_cluster(&id, &db_config).await?)
                 } else if db_config.uses_redis_sentinel() {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
-                        state.connect_redis_sentinel(&id, &db_config).await?,
-                    ))
+                    db::redis_driver::RedisConnection::Direct(state.connect_redis_sentinel(&id, &db_config).await?)
                 } else {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         db::redis_driver::connect_standalone(&db_config, &host, port, connect_timeout).await?,
-                    ))
+                    )
                 };
                 PoolKind::Redis(Arc::new(con))
             }
@@ -2345,13 +2772,9 @@ async fn connect_db_inner(
                     state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
                     PoolKind::agent(client)
                 } else {
-                    let native_err = match db::mongo_driver::connect_with_oidc(
-                        &url,
-                        connect_timeout,
-                        idle_timeout,
-                        state.mongo_oidc_browser_opener(),
-                    )
-                    .await
+                    let native_err = match state
+                        .connect_native_mongodb(&url, connect_timeout, idle_timeout, runtime_proxy.as_ref())
+                        .await
                     {
                         Ok(client) => {
                             state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
@@ -2381,14 +2804,17 @@ async fn connect_db_inner(
                                         stored.password.clear();
                                     }
                                     state.configs.write().await.insert(id.clone(), stored);
-                                    return Ok(id.clone());
+                                    return Ok(ConnectionConnectResult {
+                                        id: id.clone(),
+                                        oracle_connect_variant: None,
+                                    });
                                 }
                                 Err(e) => e,
                             }
                         }
                         Err(e) => e,
                     };
-                    if !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
+                    if runtime_proxy.is_none() && !uses_oidc && should_retry_mongo_with_legacy_driver(&native_err) {
                         log::info!("Native MongoDB driver failed ({native_err}), falling back to agent driver");
                         let mut client =
                             spawn_mongo_legacy_fallback_agent(state.inner().as_ref(), &db_config.db_type, &native_err)
@@ -2631,10 +3057,10 @@ async fn connect_db_inner(
                 let mut consul_config = dbx_core::consul::ConsulConfig::from_connection(&db_config)?;
                 let original_host = consul_config.base_url.host_str().unwrap_or_default();
                 let original_port = consul_config.base_url.port_or_known_default().unwrap_or(db_config.port);
-                if host != original_host || port != original_port {
+                if runtime_proxy.is_some() || host != original_host || port != original_port {
                     consul_config = consul_config.with_connect_override(&host, port);
                 }
-                let client = dbx_core::consul::ConsulClient::new(consul_config).await?;
+                let client = dbx_core::consul::ConsulClient::new_with_proxy(consul_config, runtime_proxy).await?;
                 client.probe().await?;
                 PoolKind::Consul(client)
             }
@@ -2671,7 +3097,19 @@ async fn connect_db_inner(
                 );
             }
             db_type if database_capabilities::is_agent_type(&db_type) => {
-                connect_agent_pool(state.inner(), &db_config, &host, port, prepared.stamp.agent_launch_env()).await?
+                let (pool, variant) = connect_agent_pool(
+                    state.inner(),
+                    &db_config,
+                    &host,
+                    port,
+                    prepared.stamp.agent_launch_env(),
+                    endpoint.zookeeper_endpoint_routes.as_ref(),
+                )
+                .await?;
+                if let Some(variant) = variant {
+                    connected_db_config.oracle_connection_type = Some(variant.as_config_value().to_string());
+                }
+                pool
             }
             DatabaseType::PrestoSql => {
                 let jdbc_config = prestosql_jdbc_config_for_endpoint(&db_config, &host, port)?;
@@ -2699,7 +3137,7 @@ async fn connect_db_inner(
             db_type => return Err(format!("Unsupported database type: {db_type:?}")),
         };
 
-        state
+        let receipt = state
             .insert_connection_pool_for_attempt_with_transport(
                 &id,
                 attempt,
@@ -2716,13 +3154,20 @@ async fn connect_db_inner(
             stored.password.clear();
         }
         state.configs.write().await.insert(id.clone(), stored);
-
-        Ok(id.clone())
+        let oracle_connect_variant = match state.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+            Ok(variant) => variant,
+            Err(_) => {
+                log::warn!("Could not remember the successful Oracle connection mode");
+                None
+            }
+        };
+        Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
     if result.is_err() {
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
+    cancellation.disarm();
     result
 }
 
@@ -2812,17 +3257,33 @@ pub async fn disconnect_db(
     if !should_disconnect {
         return Ok(());
     }
-    permit
+    // Observation gate: a disconnect of a never-connected id still succeeds,
+    // but it has nothing to "close" — only report a closed lifecycle when the
+    // connection actually held pools.
+    let had_pools = state.has_connection_pools(&connection_id).await;
+    let result = permit
         .after_debug_cleanup(async {
             state.running_queries.cancel_connection(&connection_id);
-            state.remove_connection_pools_detached_checked(&connection_id).await?;
+            state.remove_connection_pools_checked(&connection_id).await?;
             drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&connection_id)).await;
             drop_mq_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&connection_id)).await;
             state.reset_connection_transport_checked(&connection_id).await?;
             release_runtime_config_on_disconnect(state.inner(), &connection_id).await;
             Ok(())
         })
-        .await
+        .await;
+    if result.is_ok()
+        && had_pools
+        && state.host_observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_CLOSED)
+    {
+        state.host_observations.publish(
+            dbx_core::models::observability::KIND_CONNECTION_CLOSED,
+            Some(connection_id),
+            None,
+            serde_json::json!({ "reason": "explicit" }),
+        );
+    }
+    result
 }
 
 #[tauri::command]
@@ -2908,10 +3369,27 @@ pub async fn connection_is_open(state: State<'_, Arc<AppState>>, connection_id: 
 pub fn install_connection_liveness_bridge(app: &tauri::AppHandle, state: Arc<AppState>) {
     let app_handle = app.clone();
     let mut events = state.subscribe_connection_liveness();
+    // Mirror the same transitions onto the observability bus. The read-only
+    // sidebar status still comes from the Tauri event below; this tap only
+    // feeds plugins that declared `host.observe:connections`.
+    let observations = state.host_observations.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(message) => {
+                    if observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_LIVENESS_LOST) {
+                        if let ConnectionLivenessMessage::Lost { connection_id, failure_kind } = &message {
+                            observations.publish(
+                                dbx_core::models::observability::KIND_CONNECTION_LIVENESS_LOST,
+                                Some(connection_id.clone()),
+                                None,
+                                serde_json::json!({
+                                    "failureKind": serde_json::to_value(failure_kind)
+                                        .unwrap_or(serde_json::Value::Null),
+                                }),
+                            );
+                        }
+                    }
                     let _ = app_handle.emit("dbx-connection-liveness", message);
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -2956,10 +3434,20 @@ pub fn install_connection_idle_closed_bridge(app: &tauri::AppHandle, state: Arc<
 
     let app_handle = app.clone();
     let mut events = state.subscribe_connection_idle_closed();
+    // Mirror idle closes onto the observability bus (see the liveness bridge).
+    let observations = state.host_observations.clone();
     tauri::async_runtime::spawn(async move {
         loop {
             match events.recv().await {
                 Ok(event) => {
+                    if observations.is_enabled(dbx_core::models::observability::KIND_CONNECTION_IDLE_CLOSED) {
+                        observations.publish(
+                            dbx_core::models::observability::KIND_CONNECTION_IDLE_CLOSED,
+                            Some(event.connection_id.clone()),
+                            None,
+                            serde_json::json!({ "closedAtMs": event.closed_at_ms }),
+                        );
+                    }
                     let _ = app_handle.emit("dbx:connection-idle-closed", event);
                 }
                 // 丢弃事件不影响正确性：前端下次触发查询时会经 `ensureConnected` 自动重连，

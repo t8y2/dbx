@@ -1,0 +1,97 @@
+# 云原生开发环境：分支页右上角「云原生开发」按钮使用这份配置。
+# 镜像由 .ide/Dockerfile 构建；缓存是节点级 best-effort，缺失或过期时会重新生成。
+# 注意：CNB 的 dbxio.com/dbx 是从 GitHub 定期强同步的镜像，不要在云环境里 push 到 origin；
+# 提交/推送请使用 GitHub 远端（可用 gh auth login 配置凭据）。
+"**":
+  vscode:
+    - runner:
+        cpus: 16
+      docker:
+        build:
+          dockerfile: .ide/Dockerfile
+          versionBy:
+            - .ide/Dockerfile
+        volumes:
+          - /usr/local/cargo/registry
+          - /usr/local/cargo/git
+          - /root/.local/share/pnpm
+          - ./target
+          - /root/.cache/sccache
+          - ./node_modules
+      services:
+        - vscode
+        - docker
+      env:
+        CARGO_TERM_COLOR: always
+        NODE_OPTIONS: --max-old-space-size=8192
+      stages:
+        # 每次环境都是新的 clone；自动补上可 push 的 GitHub 远端。
+        - name: 配置 GitHub 远端
+          script: git remote get-url github >/dev/null 2>&1 || git remote add github https://github.com/t8y2/dbx.git
+        # gh 登录态默认在 ~/.config/gh，不在默认漫游列表里；
+        # 链接到默认随用户漫游的 ~/.cnb/gh，环境重建后登录态保留。
+        - name: 持久化 gh 登录态
+          script: |
+            umask 077
+            mkdir -p /root/.cnb/gh
+            if [ ! -e /root/.config/gh ] && [ ! -L /root/.config/gh ]; then
+              mkdir -p /root/.config
+              ln -s /root/.cnb/gh /root/.config/gh
+            fi
+        - name: 安装前端依赖
+          script: pnpm install --frozen-lockfile --prefer-offline
+
+# CNB 知识库：push 到 main 时把面向用户的文档切片、向量化并写入仓库知识库。
+# - 只纳入文档站点内容（docs/content/docs/*.mdx，含中英文）与根目录 README / CONTRIBUTING / SECURITY；
+# - 不纳入 docs/*.md 与 docs/specs、docs/research、docs/testing 等内部设计/计划文档，避免干扰召回；
+# - 关闭 CNB Issue 同步（GitHub Issue 由 gcrelay 本地混合检索负责）。
+# - 通过 ifModify 限定只有纳入知识库的文档发生变更时才触发流水线，纯代码提交直接跳过、不占核时；
+#   ifModify 的匹配范围需与下面 knowledge:update 的 include 保持一致。
+# 首次构建或 include/exclude/chunkSize 变化时会全量重建，其余情况按提交差异增量更新。
+main:
+  push:
+    - ifModify:
+        - "README.md"
+        - "README.zh-CN.md"
+        - "README-NIX.md"
+        - "README.pl-PL.md"
+        - "CONTRIBUTING.md"
+        - "CONTRIBUTING.zh-CN.md"
+        - "SECURITY.md"
+        - "docs/content/docs/*.mdx"
+      stages:
+        - name: update-knowledge-base
+          type: knowledge:update
+          options:
+            include:
+              - "README.md"
+              - "README.zh-CN.md"
+              - "README-NIX.md"
+              - "README.pl-PL.md"
+              - "CONTRIBUTING.md"
+              - "CONTRIBUTING.zh-CN.md"
+              - "SECURITY.md"
+              - "docs/content/docs/*.mdx"
+            exclude:
+              - "docs/content/docs/meta*.json"
+            issueSyncEnabled: false
+            chunkSize: 1500
+  # 分支详情页手动触发入口（按钮定义见 .cnb/web_trigger.yml）
+  web_trigger_update_kb:
+    - stages:
+        - name: update-knowledge-base
+          type: knowledge:update
+          options:
+            include:
+              - "README.md"
+              - "README.zh-CN.md"
+              - "README-NIX.md"
+              - "README.pl-PL.md"
+              - "CONTRIBUTING.md"
+              - "CONTRIBUTING.zh-CN.md"
+              - "SECURITY.md"
+              - "docs/content/docs/*.mdx"
+            exclude:
+              - "docs/content/docs/meta*.json"
+            issueSyncEnabled: false
+            chunkSize: 1500

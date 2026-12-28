@@ -41,13 +41,14 @@ pub fn duckdb_query_tables_in_database_with_attached(
     Ok(tables)
 }
 
-pub fn duckdb_attach_database(con: &duckdb::Connection, name: &str, path: &str) -> Result<(), String> {
+pub fn duckdb_attach_database(con: &duckdb::Connection, name: &str, path: &str, read_only: bool) -> Result<(), String> {
     let name = name.trim();
     let path = path.trim();
     if name.is_empty() || path.is_empty() {
         return Err("DuckDB attached database name and path are required".to_string());
     }
-    let sql = format!("ATTACH {} AS {}", duckdb_quote_string(path), duckdb_quote_ident(name));
+    let mode = if read_only && !crate::connection::is_memory_database_path(path) { " (READ_ONLY)" } else { "" };
+    let sql = format!("ATTACH {} AS {}{mode}", duckdb_quote_string(path), duckdb_quote_ident(name));
     con.execute_batch(&sql).map_err(|e| format!("Failed to attach database \"{name}\": {e}"))
 }
 
@@ -285,7 +286,7 @@ pub fn duckdb_primary_catalog(con: &duckdb::Connection, attached_names: &[String
     duckdb_current_database(con)
 }
 
-fn duckdb_current_database(con: &duckdb::Connection) -> Result<String, String> {
+pub(crate) fn duckdb_current_database(con: &duckdb::Connection) -> Result<String, String> {
     con.query_row("SELECT current_database()", [], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())
 }
 
@@ -607,7 +608,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let con = duckdb::Connection::open_in_memory().unwrap();
 
-        duckdb_attach_database(&con, "analytics", path.to_str().unwrap()).unwrap();
+        duckdb_attach_database(&con, "analytics", path.to_str().unwrap(), false).unwrap();
         let databases = duckdb_list_databases(&con).unwrap();
 
         assert!(databases.iter().any(|database| database.name == "main"));
@@ -624,7 +625,7 @@ mod tests {
         let con = duckdb::Connection::open_in_memory().unwrap();
 
         con.execute_batch("CREATE TABLE main_table(id INTEGER);").unwrap();
-        duckdb_attach_database(&con, "analytics", path.to_str().unwrap()).unwrap();
+        duckdb_attach_database(&con, "analytics", path.to_str().unwrap(), false).unwrap();
         con.execute_batch("CREATE TABLE analytics.attached_table(id INTEGER);").unwrap();
 
         let main_tables = duckdb_query_tables_in_database(&con, "main", "main").unwrap();
@@ -655,8 +656,8 @@ mod tests {
 
     fn duckdb_attached_columns_fixture() -> (duckdb::Connection, Vec<String>) {
         let con = duckdb::Connection::open_in_memory().unwrap();
-        duckdb_attach_database(&con, "cost_db", ":memory:").unwrap();
-        duckdb_attach_database(&con, "other_db", ":memory:").unwrap();
+        duckdb_attach_database(&con, "cost_db", ":memory:", false).unwrap();
+        duckdb_attach_database(&con, "other_db", ":memory:", false).unwrap();
         con.execute_batch(
             "CREATE TABLE memory.main.md_bom(primary_id INTEGER); \
              CREATE TABLE cost_db.main.md_bom(product_id INTEGER PRIMARY KEY, description VARCHAR DEFAULT 'part'); \
@@ -771,7 +772,7 @@ mod tests {
              CREATE TABLE reporting.orders(reporting_id INTEGER);",
         )
         .unwrap();
-        duckdb_attach_database(&con, "analytics", path.to_str().unwrap()).unwrap();
+        duckdb_attach_database(&con, "analytics", path.to_str().unwrap(), false).unwrap();
         con.execute_batch("CREATE TABLE analytics.orders(attached_id INTEGER);").unwrap();
 
         let main_ddl =
@@ -901,6 +902,7 @@ mod tests {
                 schema: Some("main".to_string()),
                 name: "active_orders".to_string(),
                 source: edited_source,
+                identifier_quote: None,
             },
         )
         .unwrap();

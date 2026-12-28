@@ -203,7 +203,7 @@
             fetcherVersion = 4;
             # Update with the hash reported by a failed fixed-output build:
             #   nix build .#dbx-pnpm-deps 2>&1 | grep 'got:'
-            hash = "sha256-lBkJNxk39G07brqQs2+W+jnoKd7Gi511VpxBq0A95kE=";
+            hash = "sha256-PdBU+0nsuKtQN2WLoMlAvhlzSsVg7sLUUnybdIpIjco=";
           };
 
           # ── Step 2: vendor Cargo dependencies ───────────────────────────── #
@@ -217,8 +217,8 @@
                 "sha256-8lWgsdTuLTgOmzP7tXmA9LnomOE0wjxXsCBw9NEMt2o=";
               "git+https://github.com/t8y2/mysql_async.git?rev=2be6e392eb9b06d20dcd2d8ed8eae748d413c9ec#2be6e392eb9b06d20dcd2d8ed8eae748d413c9ec" =
                 "sha256-tMFvmypIBh1GHg3cLFWmLf6N1wrwKPlzx2G/MHwtlFM=";
-              "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=115f9fef10f0fc3669b5337955e4eb461fc349a6#115f9fef10f0fc3669b5337955e4eb461fc349a6" =
-                "sha256-HRbYVSD7iIwG3m1tOGoIZy0xAZwALWIpTtakVSYPIYI=";
+              "git+https://github.com/t8y2/tokio-postgres-gaussdb.git?rev=1355172b499c96a370622ba4f6fbe3f00580a693#1355172b499c96a370622ba4f6fbe3f00580a693" =
+                "sha256-Wf3RcXUZvWHyS87iuuQXsGdEJPf4N16qqmKSGOvpYHo=";
             };
           };
 

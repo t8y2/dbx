@@ -1,3 +1,4 @@
+import { buildExecutionCandidates } from "@/lib/sql/sqlStatementRanges";
 import { ChangeSet, Text } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -11,6 +12,21 @@ import {
 } from "@/lib/sql/executableStatementRangeCache";
 
 describe("executableStatementRangeCacheForDoc", () => {
+  it.each(["SELECT 1\n  SELECT 2;\n\n SELECT 3;", "SELECT * FROM (SELECT 1) t;", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; END$$\nDELIMITER ;\nSELECT 2;"])("reuses soft boundaries without changing cursor ownership for %s", (sql) => {
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "mysql");
+    const hit = vi.spyOn(cache.softRanges!, "get");
+    for (let pos = 0; pos <= sql.length; pos++) {
+      for (const nested of [false, true]) {
+        expect(buildExecutionCandidates(sql, pos, "mysql", undefined, cache.statements, nested, cache.softRanges)).toEqual(buildExecutionCandidates(sql, pos, "mysql", undefined, undefined, nested));
+      }
+    }
+    expect(hit).toHaveBeenCalled();
+    const changed = executableStatementRangeCacheForDoc(cache, Text.of(["SELECT 3"]), "mysql");
+    expect(changed.softRanges).not.toBe(cache.softRanges);
+    expect(executableStatementRangeCacheForDoc(cache, doc, "postgres").softRanges).not.toBe(cache.softRanges);
+  });
+
   it("tracks MongoDB commands for current-statement framing", () => {
     const sql = 'db.users.find({})\n\ndb.getCollection("audit.logs").countDocuments({})';
     const doc = Text.of(sql.split("\n"));
@@ -69,6 +85,17 @@ describe("executableStatementRangeCacheForDoc", () => {
     const cache = executableStatementRangeCacheForDoc(null, doc, "kingbase");
 
     expect(executableStatementRangeStartingAt(cache, doc.line(1).from)?.sql).toBe(sql.slice(0, -1));
+  });
+
+  it.each(["-- 存储过程说明\n-- 作者 : 张三", "/* 说明 /* 内部说明 */\nGO\n保留完整注释 */"])("includes SQL Server procedure header comments when running from the CREATE line: %s", (header) => {
+    const procedure = `${header}\nCREATE PROCEDURE dbo.p AS\nBEGIN\n    SELECT 1;\n    SELECT 2;\nEND;`;
+    const sql = `${procedure}\nGO\nSELECT 3;`;
+    const doc = Text.of(sql.split("\n"));
+    const cache = executableStatementRangeCacheForDoc(null, doc, "sqlserver");
+
+    expect(executableStatementRangeStartingAt(cache, doc.lineAt(sql.indexOf("CREATE PROCEDURE")).from)?.sql).toBe(procedure);
+    expect(executableStatementRangeStartingAt(cache, doc.lineAt(sql.indexOf("SELECT 1")).from)).toBeNull();
+    expect(executableStatementRangeAtCursor(cache, sql.indexOf("SELECT 2"))?.sql).toBe(procedure);
   });
 
   it("keeps a valid placeholder-only line executable and respects disabled MyBatis syntax", () => {

@@ -35,6 +35,24 @@ To restore the Java agent:
 rm ~/.dbx/agents/drivers/oracle/agent
 ```
 
+## Session date language
+
+The thin agent normalizes every physical session to `NLS_LANGUAGE='AMERICAN'`, then
+sets `NLS_DATE_LANGUAGE` so localized date literals (for example PL/SQL
+Developer's `'05-11月-26 09.35.34.665000 上午'`) parse. The language comes from
+`NLS_LANG` when it is set — any name from `V$NLS_VALID_VALUES` for
+`NLS_LANGUAGE`, so `DUTCH_NETHERLANDS.AL32UTF8` or
+`BRAZILIAN PORTUGUESE_BRAZIL.AL32UTF8` work — otherwise from the client OS
+locale (the Windows user locale; `LC_ALL`/`LC_TIME`/`LANG` elsewhere). A
+language the server rejects is logged and retried with the OS-locale value.
+Set `NLS_LANG` (for example `AMERICAN_AMERICA.AL32UTF8`) to pin English month
+names on a localized machine.
+
+The date language also selects the month names `TO_CHAR` returns, so query
+results follow the client locale just as they do in PL/SQL Developer and
+DataGrip. A macOS app launched from Finder inherits no `LANG`; set `NLS_LANG`
+there if the system locale should drive the session.
+
 ## OCI (thick driver) variant
 
 The `oracle-oci` driver shipped for Windows x64 is this same agent compiled with
@@ -65,9 +83,9 @@ $env:GOOS="windows"; $env:GOARCH="amd64"
 $env:CC="C:/mingw64/bin/gcc.exe"
 $env:CGO_CFLAGS="-IC:/instantclient/sdk/include"
 $env:CGO_LDFLAGS="-LC:/instantclient/sdk/lib/msvc"
-# go.mod keeps `go 1.20` for the Windows 7-compatible thin build; the OCI
-# variant needs Go >= 1.21 (godror), so -mod=mod updates go.mod in place.
-go build -mod=mod -tags oci -trimpath -ldflags="-s -w" -o oracle-oci.exe .
+# go.mod keeps pure Go 1.20 thin dependencies for Windows 7; the OCI variant
+# uses its own go.oci.mod / go.oci.sum (Go >= 1.25 for godror).
+go build -mod=readonly -modfile=go.oci.mod -tags oci -trimpath -ldflags="-s -w" -o oracle-oci.exe .
 ```
 
 At runtime only `oci.dll` is needed, located through `PATH`.

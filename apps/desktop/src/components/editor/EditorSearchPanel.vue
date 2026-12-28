@@ -5,14 +5,18 @@ import { EditorView } from "@codemirror/view";
 import { EditorSelection } from "@codemirror/state";
 import { setSearchQuery, openSearchPanel as cmOpenSearchPanel, findNext as cmFindNext, findPrevious as cmFindPrevious, replaceNext as cmReplaceNext, replaceAll as cmReplaceAll } from "@codemirror/search";
 import { ChevronUp, ChevronDown, ChevronRight, TextSelect, X } from "@lucide/vue";
-import { collectEditorSearchMatches, countEditorSearchMatches, createEditorSearchQuery, replaceEditorSearchMatches, type EditorSearchMatch } from "@/lib/editor/editorSearchQuery";
+import { collectEditorSearchMatches, createEditorSearchMatchCounter, createEditorSearchQuery, replaceEditorSearchMatches, type EditorSearchMatch } from "@/lib/editor/editorSearchQuery";
 import { appendSearchMatchSelection, findSearchMatch, isSearchAddSelectionModifier, selectionRangesForSearchMatches, type EditorSearchSelectionDirection } from "@/lib/editor/editorSearchSelection";
+import { isReplaceAllShortcut } from "@/lib/editor/replaceAllShortcut";
+import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { vNamingStyleSupport } from "@/directives/vNamingStyleSupport";
 
 const props = defineProps<{
   view: EditorView | null;
   tone?: "app" | "editor";
+  docked?: boolean;
+  switchToResults?: (text: string) => boolean;
 }>();
 
 const emit = defineEmits<{
@@ -34,6 +38,7 @@ const matchCount = ref(0);
 const currentMatchIndex = ref(0);
 const searchInputRef = ref<HTMLInputElement>();
 const replaceInputRef = ref<HTMLInputElement>();
+const caseButtonRef = ref<HTMLButtonElement>();
 const selectionLimitReached = ref(false);
 
 // Scoped search: restrict find/replace to the original selection range
@@ -181,6 +186,7 @@ function findInScope(direction: "next" | "prev"): boolean {
 
   if (target) {
     v.dispatch({
+      userEvent: "select.search",
       selection: EditorSelection.range(target.from, target.to),
       // Center the match instead of the default "nearest" alignment, which
       // often lands the match flush against the viewport edge and makes an
@@ -193,55 +199,46 @@ function findInScope(direction: "next" | "prev"): boolean {
 }
 
 function updateMatchInfo(autoSelect = false) {
+  clearPendingIdle();
   const v = props.view;
-  if (!v || !searchText.value) {
+  const resetCount = () => {
     matchCount.value = 0;
     currentMatchIndex.value = 0;
-    return;
-  }
+  };
+  if (!v || !searchText.value) return resetCount();
   if (selectionLimitReached.value && v.state.selection.ranges.length !== searchMatchLimit()) selectionLimitReached.value = false;
   try {
-    // Scoped: use custom find logic
-    if (searchScopeFrom != null && searchScopeTo != null) {
-      if (autoSelect) findInScope("next");
-      const q = createEditorSearchQuery({
-        search: searchText.value,
-        caseSensitive: caseSensitive.value,
-        useRegex: useRegex.value,
-        wholeWord: wholeWord.value,
-      });
-      if (!q.valid) return;
-      const selFrom = v.state.selection.main.from;
-      const selTo = v.state.selection.main.to;
-      const { count, currentIndex } = countEditorSearchMatches(q, v.state, searchScopeFrom, searchScopeTo, { from: selFrom, to: selTo });
-      matchCount.value = count;
-      currentMatchIndex.value = currentIndex || (count > 0 ? 1 : 0);
-      return;
-    }
-
-    // Full document: use CodeMirror built-in
     const q = createEditorSearchQuery({
       search: searchText.value,
       caseSensitive: caseSensitive.value,
       useRegex: useRegex.value,
       wholeWord: wholeWord.value,
     });
-    if (!q.valid) {
-      matchCount.value = 0;
-      currentMatchIndex.value = 0;
-      return;
-    }
+    if (!q.valid) return resetCount();
     if (autoSelect) {
-      cmFindNext(v);
+      if (searchScopeFrom != null && searchScopeTo != null) findInScope("next");
+      else cmFindNext(v);
     }
-    const selFrom = v.state.selection.main.from;
-    const selTo = v.state.selection.main.to;
-    const { count, currentIndex } = countEditorSearchMatches(q, v.state, 0, v.state.doc.length, { from: selFrom, to: selTo });
-    matchCount.value = count;
-    currentMatchIndex.value = currentIndex || (count > 0 ? 1 : 0);
+    const state = v.state;
+    const countNext = createEditorSearchMatchCounter(q, state, searchScopeFrom ?? 0, searchScopeTo ?? state.doc.length, state.selection.main);
+    const countSlice = () => {
+      pendingIdleHandle = null;
+      if (props.view !== v || v.state.doc !== state.doc) return;
+      try {
+        const result = countNext(4);
+        if (!result) {
+          pendingIdleHandle = requestIdle(countSlice);
+          return;
+        }
+        matchCount.value = result.count;
+        currentMatchIndex.value = result.currentIndex || (result.count > 0 ? 1 : 0);
+      } catch {
+        resetCount();
+      }
+    };
+    countSlice();
   } catch {
-    matchCount.value = 0;
-    currentMatchIndex.value = 0;
+    resetCount();
   }
 }
 
@@ -282,7 +279,8 @@ function scheduleDocumentSearchUpdate() {
   }, DOCUMENT_SEARCH_UPDATE_DELAY_MS);
 }
 
-function openSearch(): boolean {
+function openSearch(text?: string): boolean {
+  if (text !== undefined) searchText.value = text;
   searchVisible.value = true;
   emit("open");
   const v = props.view;
@@ -290,11 +288,11 @@ function openSearch(): boolean {
     cmOpenSearchPanel(v);
     const sel = v.state.selection.main;
     const selText = v.state.sliceDoc(sel.from, sel.to);
-    if (selText) {
+    if (text === undefined && selText) {
       searchText.value = selText;
     }
     // Set scope when there's a multi-line selection
-    if (!sel.empty && selText.includes("\n")) {
+    if (text === undefined && !sel.empty && selText.includes("\n")) {
       searchScopeFrom = sel.from;
       searchScopeTo = sel.to;
       inSelectionScope.value = true;
@@ -312,17 +310,17 @@ function openSearch(): boolean {
   return true;
 }
 
+function switchSearchToResults() {
+  if (props.switchToResults?.(searchText.value)) closeSearch(false);
+}
+
 function openReplace(): boolean {
   openSearch();
   showReplace.value = true;
-  nextTick(() => {
-    replaceInputRef.value?.focus();
-    replaceInputRef.value?.select();
-  });
   return true;
 }
 
-function closeSearch() {
+function closeSearch(restoreFocus = true) {
   const wasVisible = searchVisible.value;
   // Escape also reaches this command while editing. A hidden panel must not
   // dispatch a selection reset, which would dismiss completion before its
@@ -338,7 +336,7 @@ function closeSearch() {
   const v = props.view;
   if (v) {
     clearSearchQuery();
-    v.focus();
+    if (restoreFocus) v.focus();
   }
   if (wasVisible) emit("close");
   return wasVisible;
@@ -438,12 +436,14 @@ function doReplace() {
         const nextTarget = findSearchMatch(iterateAllMatches(v), nextCursor, "next");
         if (nextTarget) {
           v.dispatch({
+            userEvent: "select.search",
             selection: EditorSelection.range(nextTarget.from, nextTarget.to),
             effects: EditorView.scrollIntoView(nextTarget.from, { y: "center" }),
           });
         }
       } else {
         v.dispatch({
+          userEvent: "select.search",
           selection: EditorSelection.range(target.from, target.to),
           effects: EditorView.scrollIntoView(target.from, { y: "center" }),
         });
@@ -473,16 +473,44 @@ function doReplaceAll() {
   updateMatchInfo();
 }
 
+// Visit the second-row input before the search options, skipping it later in DOM order.
+function focusReplaceInput(e: KeyboardEvent) {
+  if (!replaceInputRef.value) return;
+  e.preventDefault();
+  replaceInputRef.value.focus();
+  replaceInputRef.value.select();
+}
+
 function onSearchKeydown(e: KeyboardEvent) {
   if (e.key === "Escape") {
     e.preventDefault();
     closeSearch();
+  } else if (isReplaceAllShortcut(e)) {
+    // Replace All instead of find-next, but only with the replace row
+    // expanded — a collapsed panel must not replace with hidden (possibly
+    // stale) replace text. The combo is swallowed either way so it never
+    // falls into the Enter = find-next branches below.
+    e.preventDefault();
+    if (showReplace.value) doReplaceAll();
   } else if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     nextMatch();
   } else if (e.key === "Enter" && e.shiftKey) {
     e.preventDefault();
     prevMatch();
+  }
+}
+
+function onReplaceKeydown(e: KeyboardEvent) {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    closeSearch();
+  } else if (isReplaceAllShortcut(e)) {
+    e.preventDefault();
+    doReplaceAll();
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    doReplace();
   }
 }
 
@@ -513,8 +541,12 @@ defineExpose({
 
 <template>
   <Transition enter-active-class="transition-[transform,opacity] duration-150 will-change-[transform,opacity]" leave-active-class="transition-[transform,opacity] duration-100 will-change-[transform,opacity]" enter-from-class="opacity-0 -translate-y-1" leave-to-class="opacity-0 -translate-y-1">
-    <div v-if="searchVisible" class="editor-search-panel absolute right-4 top-3 z-[9999] isolate flex flex-col gap-1 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-xl ring-1 ring-border/60" :class="{ 'editor-search-panel--editor': tone === 'editor' }">
-      <div class="flex items-center gap-1">
+    <div
+      v-if="searchVisible"
+      class="editor-search-panel isolate flex flex-col gap-1 border-border bg-popover p-1.5 text-popover-foreground"
+      :class="docked ? 'editor-search-panel--docked w-full shrink-0 border-b' : ['absolute right-4 top-3 z-[9999] rounded-lg border shadow-xl ring-1 ring-border/60', { 'editor-search-panel--editor': tone === 'editor' }]"
+    >
+      <div class="editor-search-controls flex items-center gap-1">
         <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="showReplace ? t('editor.search.collapseReplace') : t('editor.search.expandReplace')" @click="showReplace = !showReplace">
           <ChevronRight class="h-4 w-4 transition-transform" :class="showReplace && 'rotate-90'" />
         </button>
@@ -529,11 +561,14 @@ defineExpose({
             class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
             :placeholder="t('editor.search.find')"
             @keydown="onSearchKeydown"
+            @keydown.tab.exact="focusReplaceInput"
           />
           <button
             class="flex h-6 min-w-7 items-center justify-center rounded px-1.5 text-xs font-medium transition-colors hover:bg-accent hover:text-foreground"
             :class="caseSensitive ? 'bg-accent text-foreground' : 'text-muted-foreground'"
             :title="t('editor.search.caseSensitive')"
+            ref="caseButtonRef"
+            @keydown.shift.tab.exact="focusReplaceInput"
             @click="caseSensitive = !caseSensitive"
           >
             Aa
@@ -576,15 +611,19 @@ defineExpose({
         <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.nextMatch')" @click="nextMatch">
           <ChevronDown class="h-4 w-4" />
         </button>
-        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch">
+        <button v-if="switchToResults" type="button" class="h-7 shrink-0 rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="switchSearchToResults">
+          {{ t("editor.search.switchToResults") }}
+        </button>
+        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch()">
           <X class="h-4 w-4" />
         </button>
       </div>
-      <div v-if="showReplace" class="flex items-center gap-1">
+      <div v-if="showReplace" class="editor-search-controls flex items-center gap-1">
         <div class="h-7 w-7 shrink-0" />
         <div class="flex h-8 w-64 items-center rounded-md border border-input bg-background focus-within:bg-background-solid focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
           <input
             ref="replaceInputRef"
+            tabindex="-1"
             v-model="replaceText"
             v-naming-style-support
             autocapitalize="off"
@@ -592,14 +631,18 @@ defineExpose({
             spellcheck="false"
             class="h-full min-w-0 flex-1 bg-transparent px-2 text-sm text-foreground outline-none placeholder:text-muted-foreground"
             :placeholder="t('editor.search.replace')"
-            @keydown.enter.prevent="doReplace"
-            @keydown.escape.prevent="closeSearch"
+            @keydown="onReplaceKeydown"
+            @keydown.tab.exact.prevent="caseButtonRef?.focus()"
+            @keydown.shift.tab.exact.prevent="
+              searchInputRef?.focus();
+              searchInputRef?.select();
+            "
           />
         </div>
         <button class="flex h-7 items-center justify-center rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.replace')" @click="doReplace">
           {{ t("editor.search.replace") }}
         </button>
-        <button class="flex h-7 items-center justify-center rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.replaceAll')" @click="doReplaceAll">
+        <button class="flex h-7 items-center justify-center rounded-md border border-border px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="`${t('editor.search.replaceAll')} (${formatShortcutDisplay('Mod+Alt+Enter')})`" @click="doReplaceAll">
           {{ t("editor.search.replaceAll") }}
         </button>
       </div>
@@ -610,6 +653,22 @@ defineExpose({
 <style scoped>
 .editor-search-panel {
   max-width: min(calc(100vw - 2rem), 620px);
+}
+
+.editor-search-panel--docked {
+  max-height: 50%;
+  max-width: none;
+  overflow: auto;
+}
+
+.editor-search-panel--docked .editor-search-controls {
+  flex-wrap: wrap;
+}
+
+.editor-search-panel--docked .editor-search-controls > .w-64 {
+  flex: 1 1 12rem;
+  min-width: min(12rem, 100%);
+  max-width: 32rem;
 }
 
 .editor-search-panel--editor {
@@ -704,7 +763,7 @@ defineExpose({
 }
 
 @media (max-width: 720px) {
-  .editor-search-panel {
+  .editor-search-panel:not(.editor-search-panel--docked) {
     left: 0.75rem;
     right: 0.75rem;
   }

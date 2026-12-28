@@ -1,5 +1,6 @@
 import { selectParentSyntax } from "@codemirror/commands";
 import { sql } from "@codemirror/lang-sql";
+import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorSelection, EditorState } from "@codemirror/state";
 import type { Command } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
@@ -317,6 +318,20 @@ describe("query editor extend selection", () => {
     expect(elapsed).toBeLessThan(1500);
   });
 
+  it("analyzes a long multi-statement SQL document without rescanning every token per statement", () => {
+    const statements = Array.from({ length: 4000 }, (_, index) => `select * from table_${index} where code = 'needle' and note = 'payload';`);
+    const doc = statements.join("\n");
+    const cursor = doc.indexOf("needle");
+
+    const startedAt = performance.now();
+    const ranges = sqlSemanticSelectionRanges({ doc, cursor, current: { from: cursor, to: cursor } }, { databaseType: "mysql" });
+    const elapsed = performance.now() - startedAt;
+
+    expect(doc.length).toBeGreaterThan(200_000);
+    expect(ranges.length).toBeGreaterThan(0);
+    expect(elapsed).toBeLessThan(1000);
+  });
+
   it("extends through function calls and nested subqueries", () => {
     const doc = "select coalesce((select max(score) from scores where user_id = u.id), 0) from users u";
     const sequence = selectionSequence(doc, doc.indexOf("score") + 2, "sql");
@@ -335,6 +350,55 @@ describe("query editor extend selection", () => {
     expect(sequence).toContain("select a from t");
     expect(sequence).toContain("select a from t union select b from u");
     expect(sequence).toContain(doc);
+  });
+
+  it("extends SQL selections inside square brackets and curly braces including nested brackets", () => {
+    const arrayDoc = "select * from t where x = array[arr[a + b * c] + d] and enabled = 1";
+    const arraySequence = selectionSequence(arrayDoc, arrayDoc.indexOf("b * c") + 1, "sql");
+    expect(arraySequence).toContain("b * c");
+    expect(arraySequence).toContain("a + b * c");
+    expect(arraySequence).toContain("[a + b * c]");
+    expect(arraySequence).toContain("arr[a + b * c]");
+    expect(arraySequence).toContain("arr[a + b * c] + d");
+    expect(arraySequence).toContain("[arr[a + b * c] + d]");
+    expect(arraySequence).toContain("array[arr[a + b * c] + d]");
+    expect(arraySequence).toContain("x = array[arr[a + b * c] + d]");
+
+    const objectDoc = "select * from t where payload = object{a: {b: 1}, c: [2, 3]} and enabled = 1";
+    const objectSequence = selectionSequence(objectDoc, objectDoc.indexOf("b: 1"), "sql");
+    expect(objectSequence).toContain("b");
+    expect(objectSequence).toContain("b: 1");
+    expect(objectSequence).toContain("{b: 1}");
+    expect(objectSequence).toContain("a: {b: 1}, c: [2, 3]");
+    expect(objectSequence).toContain("{a: {b: 1}, c: [2, 3]}");
+    expect(objectSequence).toContain("object{a: {b: 1}, c: [2, 3]}");
+    expect(objectSequence).toContain("payload = object{a: {b: 1}, c: [2, 3]}");
+
+    const mixedDoc = "select fn(array[obj{a: (1 + 2)}]) from t";
+    const mixedSequence = selectionSequence(mixedDoc, mixedDoc.indexOf("1 + 2"), "sql");
+    expect(mixedSequence).toContain("1 + 2");
+    expect(mixedSequence).toContain("(1 + 2)");
+    expect(mixedSequence).toContain("a: (1 + 2)");
+    expect(mixedSequence).toContain("{a: (1 + 2)}");
+    expect(mixedSequence).toContain("obj{a: (1 + 2)}");
+    expect(mixedSequence).toContain("[obj{a: (1 + 2)}]");
+    expect(mixedSequence).toContain("array[obj{a: (1 + 2)}]");
+    expect(mixedSequence).toContain("fn(array[obj{a: (1 + 2)}])");
+  });
+
+  it("extends selections inside SQL Server bracket-quoted identifiers and plain text brackets", () => {
+    const sqlServerDoc = "select [Order Details] from [dbo].[Orders]";
+    const cursor = sqlServerDoc.indexOf("Order") + 2;
+    const sqlServerCandidates = [
+      ...plainTextSelectionRanges({ doc: sqlServerDoc, cursor, current: { from: cursor, to: cursor }, preferDelimitedContent: true }),
+      ...sqlSemanticSelectionRanges({ doc: sqlServerDoc, cursor, current: { from: cursor, to: cursor }, preferDelimitedContent: true }, { databaseType: "sqlserver" }),
+    ];
+    const texts = sqlServerCandidates.map((range) => sqlServerDoc.slice(range.from, range.to));
+    expect(texts).toContain("Order Details");
+    expect(texts).toContain("[Order Details]");
+
+    expect(plainTextSelectionSequence("array[a + b]", "array[".length + 1)).toEqual(["a", "a + b", "[a + b]", "array[a + b]"]);
+    expect(plainTextSelectionSequence("object{a: 1}", "object{".length + 1)).toEqual(["a", "a: 1", "{a: 1}", "object{a: 1}"]);
   });
 
   it("keeps valid statement semantics when a later statement is incomplete", () => {
@@ -507,6 +571,9 @@ describe("query editor extend selection", () => {
       selection: EditorSelection.cursor(cursor),
     });
 
+    // Publish the completed parse before selecting a parent in this viewless state.
+    expect(ensureSyntaxTree(state, doc.length, 5_000)).not.toBeNull();
+    state = state.update({}).state;
     state = runCommand(selectParentSyntax, state);
     expect(selectedTexts(state)).toEqual(["customer_name"]);
     const wordRange = state.selection.main;

@@ -48,8 +48,11 @@ fn live_sqlserver_config(id: &str, database: &str) -> dbx_core::models::connecti
         transport_layers: Vec::new(),
         connect_timeout_secs: 10,
         query_timeout_secs: 30,
+
+        write_timeout_secs: 0,
         idle_timeout_secs: 60,
         manual_transaction_timeout_secs: 300,
+        mysql_connection_limit: 0,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: false,
@@ -88,6 +91,7 @@ fn live_sqlserver_config(id: &str, database: &str) -> dbx_core::models::connecti
         is_production: false,
         production_databases: vec![],
         production_badge_scope: None,
+        watermark: None,
         show_system_schemas: false,
         database_info: None,
         sidebar_auto_load_all_tables: false,
@@ -130,6 +134,7 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         schema: String::new(),
         file_path: zip_path.to_string_lossy().to_string(),
         selected_tables: Vec::new(),
+        selected_objects: None,
         excluded_tables: Vec::new(),
         include_structure: true,
         include_data: true,
@@ -145,6 +150,9 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         snapshot_session_id: None,
         batch_size: 1000,
         split_max_mb: Some(1),
+        row_limit_per_table: None,
+        row_limit_sort_column: None,
+        row_limit_sort_descending: false,
         insert_dialect: Default::default(),
         insert_mode: Default::default(),
     };
@@ -234,6 +242,7 @@ async fn manual_e2e_sqlserver_default_split_zip_export_then_import_skip_relation
         skip_relational_constraints: true,
         failure_log_enabled: true,
         resolve_includes: false,
+        mysql_disable_autocommit: false,
         encoding: Default::default(),
     };
 

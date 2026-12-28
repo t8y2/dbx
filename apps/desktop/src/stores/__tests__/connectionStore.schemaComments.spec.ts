@@ -1,0 +1,46 @@
+import { createPinia, setActivePinia } from "pinia";
+import { expect, it, vi } from "vitest";
+import { sidebarTreeNodeComment } from "@/lib/sidebar/sidebarTreeItemLayout";
+import type { ConnectionConfig, TreeNode } from "@/types/database";
+import { useConnectionStore } from "../connectionStore";
+
+const loadSchemaCache = vi.hoisted(() => vi.fn().mockResolvedValue(null));
+vi.mock("@/lib/backend/api", () => ({
+  checkConnectionHealth: async () => undefined,
+  deleteSchemaCachePrefix: async () => undefined,
+  listInstalledAgents: async () => [],
+  listSchemaInfos: async () => [
+    { name: "information_schema", comment: null },
+    { name: "pg_catalog", comment: null },
+    { name: "public", comment: "共享数据" },
+  ],
+  loadSchemaCache,
+  saveSchemaCache: async () => undefined,
+}));
+
+it.each([
+  ["kingbase", "schemas-v5"],
+  ["opengauss", "schemas-v3"],
+] as const)("keeps %s schema comments and separates caches by system visibility", async (dbType, version) => {
+  setActivePinia(createPinia());
+  loadSchemaCache.mockClear();
+  const store = useConnectionStore();
+  const id = `${dbType}-1`;
+  store.connections = [{ id, name: dbType, db_type: dbType, database: "app", show_system_schemas: false } as ConnectionConfig];
+  store.connectedIds.add(id);
+  const database: TreeNode = { id: `${id}:app`, label: "app", type: "database", connectionId: id, database: "app", isExpanded: false, children: [] };
+  store.treeNodes = [{ id, label: dbType, type: "connection", connectionId: id, isExpanded: true, children: [database] }];
+  const node = store.treeNodes[0]!.children![0]!;
+  const schemas = () => node.children!.filter((child) => child.type === "schema");
+
+  await store.loadSchemas(id, "app");
+  expect(schemas().map((schema) => schema.label)).toEqual(["public"]);
+
+  store.connections[0]!.show_system_schemas = true;
+  node.children = [];
+  node.isExpanded = false;
+  await store.loadSchemas(id, "app");
+  expect(loadSchemaCache.mock.calls.map(([key]) => key)).toEqual([`${id}:app:${version}:hide-system`, `${id}:app:${version}:show-system`]);
+  expect(schemas().map((schema) => schema.label)).toEqual(["information_schema", "pg_catalog", "public"]);
+  expect(schemas().map((schema) => sidebarTreeNodeComment(schema, false))).toEqual([null, null, "共享数据"]);
+});

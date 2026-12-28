@@ -21,6 +21,21 @@ function metadata(): QueryMetadataPatch {
 }
 
 describe("batch result INSERT requests", () => {
+  it("keeps the Kingbase mode and bit type when projecting batch INSERT columns", () => {
+    const result: QueryResult = { columns: ["id", "flag"], hidden_column_indexes: [0], column_types: ["int", "bit"], rows: [[7, "1"]], sourceStatement: "SELECT * FROM menus" };
+    const meta = { ...metadata(), querySourceColumns: ["id", "flag"] };
+    const request = batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver");
+    expect(request?.compatibilityMode).toBe("sqlserver");
+    expect(request?.columns[0]).toMatchObject({ sourceIndex: 0, sourceName: "flag", dataType: "bit" });
+    expect(request?.rows).toEqual([["1"]]);
+    expect(batchResultInsertRequest(result, meta, "mysql", "`", options, "sqlserver")?.compatibilityMode).toBeUndefined();
+    expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "pg")?.columns[0]?.dataType).toBeUndefined();
+    for (const type of ["BIT", "pg_catalog.bit", "sys.bit"]) {
+      result.column_types = ["int", type];
+      expect(batchResultInsertRequest(result, meta, "kingbase", '"', options, "sqlserver")?.columns[0]?.dataType).toBe(type);
+    }
+  });
+
   it("derives SELECT * columns from table metadata", () => {
     const result: QueryResult = {
       columns: ["id", "name"],
@@ -67,5 +82,34 @@ describe("batch result INSERT requests", () => {
     const joinedMetadata = { ...metadata(), queryAnalysis: { ...metadata().queryAnalysis!, multiSource: true } };
 
     expect(batchResultInsertRequest(result, joinedMetadata, "mysql", "`", options)).toBeUndefined();
+  });
+
+  it("forwards spatial columns and values with hidden column projection", () => {
+    const result: QueryResult = {
+      columns: ["row_id", "id", "geo"],
+      rows: [["key1", 1, "POINT (30 10)"]],
+      hidden_column_indexes: [0],
+      spatial_columns: [{ column_index: 2, srid: 3857 }],
+      spatial_values: [[null, null, 3857]],
+      sourceStatement: "SELECT * FROM places",
+    };
+    const placeMeta: QueryMetadataPatch = {
+      tableMeta: {
+        tableName: "places",
+        primaryKeys: ["id"],
+        columns: [
+          { name: "row_id", data_type: "varchar", is_nullable: false },
+          { name: "id", data_type: "int", is_nullable: false },
+          { name: "geo", data_type: "geometry", is_nullable: true },
+        ],
+      },
+    };
+
+    const request = batchResultInsertRequest(result, placeMeta, "sqlserver", "[", options);
+
+    expect(request?.columns.map((c) => c.displayName)).toEqual(["id", "geo"]);
+    expect(request?.rows).toEqual([[1, "POINT (30 10)"]]);
+    expect(request?.spatialColumns).toEqual([{ column_index: 1, srid: 3857 }]);
+    expect(request?.spatialValues).toEqual([[null, 3857]]);
   });
 });

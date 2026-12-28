@@ -3,7 +3,7 @@ import type { TableImportJsonShape, TableImportParseOptions, TableImportSourceFo
 
 export const IMPORT_SKIP_TARGET = "";
 
-export type TableImportGeneratorKey = "uuid" | "uuid_simple" | "current_timestamp" | "current_date" | "sequence";
+export type TableImportGeneratorKey = "uuid" | "uuid_simple" | "current_timestamp" | "current_date" | "sequence" | "fixed";
 
 export interface TableImportGeneratorOption {
   value: TableImportGeneratorKey;
@@ -16,7 +16,23 @@ export const TABLE_IMPORT_GENERATOR_OPTIONS: ReadonlyArray<TableImportGeneratorO
   { value: "current_timestamp", labelKey: "tableImport.generatorCurrentTimestamp" },
   { value: "current_date", labelKey: "tableImport.generatorCurrentDate" },
   { value: "sequence", labelKey: "tableImport.generatorSequence" },
+  { value: "fixed", labelKey: "tableImport.generatorFixed" },
 ];
+
+/** 固定值生成器在线路上编码为 `fixed:<value>`，后端 TableImportGenerator::parse 按同一前缀解码。 */
+export const FIXED_GENERATOR_PREFIX = "fixed:";
+
+export function isFixedValueGenerator(generator: string | null | undefined): boolean {
+  return !!generator && generator.startsWith(FIXED_GENERATOR_PREFIX);
+}
+
+export function fixedValueFromGenerator(generator: string): string {
+  return generator.slice(FIXED_GENERATOR_PREFIX.length);
+}
+
+export function toFixedValueGenerator(value: string): string {
+  return `${FIXED_GENERATOR_PREFIX}${value}`;
+}
 
 export interface ImportColumnMappingLike {
   sourceColumn: string;
@@ -55,6 +71,7 @@ export const TABLE_IMPORT_ENCODING_OPTIONS: ReadonlyArray<{ value: TableImportTe
   { value: "auto", labelKey: "tableImport.encodingAuto" },
   { value: "utf8", labelKey: "tableImport.encodingUtf8" },
   { value: "gbk", labelKey: "tableImport.encodingGbk" },
+  { value: "windows1252", labelKey: "tableImport.encodingWindows1252" },
   { value: "utf16Le", labelKey: "tableImport.encodingUtf16Le" },
   { value: "utf16Be", labelKey: "tableImport.encodingUtf16Be" },
 ];
@@ -64,10 +81,11 @@ export const TABLE_IMPORT_WIZARD_STEPS: TableImportWizardStep[] = ["source", "op
 export function formatTableImportElapsed(ms: number): string {
   const elapsedMs = Math.max(0, Number.isFinite(ms) ? Math.round(ms) : 0);
   if (elapsedMs < 1000) return `${elapsedMs} ms`;
-  const seconds = elapsedMs / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const minutes = Math.floor(seconds / 60);
-  return `${minutes}m ${Math.round(seconds % 60)}s`;
+  // Round before picking the unit, so 59.96 s reads "1m 0s" and 119.6 s "2m 0s", never "60.0 s" or "1m 60s".
+  const tenths = Math.round(elapsedMs / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)} s`;
+  const seconds = Math.round(elapsedMs / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 export function resolveTableImportElapsed(liveElapsedMs: number, backendElapsedMs: number | undefined, terminal: boolean): number {
@@ -78,6 +96,7 @@ export function resolveTableImportElapsed(liveElapsedMs: number, backendElapsedM
 }
 
 export function previewValueForGenerator(generator: string, sequence = 1): string {
+  if (isFixedValueGenerator(generator)) return fixedValueFromGenerator(generator);
   const normalized = generator.toLowerCase().replace(/[-_]/g, "");
   switch (normalized) {
     case "uuid":
@@ -103,11 +122,21 @@ export function previewValueForGenerator(generator: string, sequence = 1): strin
   }
 }
 
-export function formatTableImportPreviewCell(value: unknown, generator?: string | null, rowIndex = 0): string {
+/** 后端用单键标记承载 MySQL 系的十六进制字面量，与以 `0x` 开头的普通文本区分；预览里过长的值以 `…` 结尾。 */
+function sqlImportHexLiteral(value: unknown): string | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const marker = value as Record<string, unknown>;
+  const hex = marker.$dbxSqlImportHexLiteral;
+  return Object.keys(marker).length === 1 && typeof hex === "string" ? hex : null;
+}
+
+export function formatTableImportPreviewCell(value: unknown, generator?: string | null, rowIndex = 0, sqlSource = false): string {
   if (generator) {
     return previewValueForGenerator(generator, rowIndex + 1);
   }
   if (value === null) return "NULL";
+  const hexLiteral = sqlSource ? sqlImportHexLiteral(value) : null;
+  if (hexLiteral !== null) return `X'${hexLiteral}'`;
   if (value !== null && typeof value === "object" && !Array.isArray(value)) {
     const marker = value as Record<string, unknown>;
     if (Object.keys(marker).length === 1 && marker.$dbxSqlImportExpression === "currentTimestamp") return "CURRENT_TIMESTAMP";
@@ -169,7 +198,7 @@ export function buildTableImportParseOptions(settings: TableImportParseSettings)
   // SQL 脚本与分隔文本一样是纯文本源，需要传递编码供后端解码（支持 GBK 等常见转储编码）
   const isTextSource = isDelimited || settings.format === "sql";
   return {
-    delimiter: settings.format === "tsv" ? "\\t" : settings.format === "csv" ? "," : settings.delimiter,
+    delimiter: settings.delimiter,
     decimalSeparator: isDelimited ? (settings.decimalSeparator ?? ".") : null,
     encoding: isTextSource ? settings.textEncoding : null,
     titleRow: settings.titleRow,
@@ -260,7 +289,7 @@ export function previousTableImportWizardStep(step: TableImportWizardStep): Tabl
   return TABLE_IMPORT_WIZARD_STEPS[Math.max(0, index - 1)];
 }
 
-type ImportInferredType = "boolean" | "integer" | "decimal" | "date" | "timestamp" | "json" | "text";
+type ImportInferredType = "boolean" | "integer" | "decimal" | "date" | "timestamp" | "json" | "binary" | "text";
 
 function hasNumericLeadingZero(value: string): boolean {
   const unsigned = value.trim().replace(/^[+-]/, "");
@@ -307,13 +336,15 @@ function mergeInferredType(current: ImportInferredType | null, next: ImportInfer
   return "text";
 }
 
-function inferColumnType(rows: unknown[][], sourceIndex: number): ImportInferredType {
+function inferColumnType(rows: unknown[][], sourceIndex: number, sqlSource: boolean): ImportInferredType {
   let inferred: ImportInferredType | null = null;
   for (const row of rows) {
-    const valueType = inferValueType(row[sourceIndex]);
-    if (!valueType) continue;
-    inferred = mergeInferredType(inferred, valueType);
-    if (inferred === "text") break;
+    const value = row[sourceIndex];
+    // 二进制列可以保存文本（转储常把空 BLOB 写成 ''），反过来则会损坏数据，因此二进制优先。
+    if (sqlSource && sqlImportHexLiteral(value) !== null) return "binary";
+    if (inferred === "text") continue;
+    const valueType = inferValueType(value);
+    if (valueType) inferred = mergeInferredType(inferred, valueType);
   }
   return inferred || "text";
 }
@@ -353,21 +384,28 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
       if (["postgres", "gaussdb", "opengauss", "kingbase", "highgo", "uxdb", "kwdb", "vastbase"].includes(databaseType || "")) return "JSONB";
       if (databaseType === "mysql" || databaseType === "databend") return "JSON";
       return importDataTypeForDatabase("text", databaseType);
+    case "binary":
+      // 后端只为 MySQL、GoldenDB、StarRocks 产生二进制标记（sql_import_supports_hex_literals）
+      return databaseType === "starrocks" ? "VARBINARY" : "LONGBLOB";
     case "text":
     default:
       if (databaseType === "sqlserver") return "NVARCHAR(MAX)";
-      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng") return "CLOB";
+      if (databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "dameng" || databaseType === "oscar") return "CLOB";
       if (databaseType === "clickhouse") return "String";
       if (["hive", "argo", "trino", "prestosql", "databricks"].includes(databaseType || "")) return "STRING";
       return "TEXT";
   }
 }
 
-export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType): Record<string, string> {
-  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index), databaseType)]));
+export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType, sqlSource = false): Record<string, string> {
+  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index, sqlSource), databaseType)]));
 }
 
 export function suggestDataTypeForGenerator(generator: string, databaseType?: DatabaseType): string {
+  if (isFixedValueGenerator(generator)) {
+    const value = fixedValueFromGenerator(generator).trim();
+    return importDataTypeForDatabase(/^-?\d+$/.test(value) ? "integer" : "text", databaseType);
+  }
   const normalized = generator.toLowerCase().replace(/[-_]/g, "");
   switch (normalized) {
     case "uuid":

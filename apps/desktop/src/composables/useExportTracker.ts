@@ -1,4 +1,4 @@
-import { reactive, computed } from "vue";
+import { reactive, computed, watch } from "vue";
 import * as api from "@/lib/backend/api";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
 import { uuid } from "@/lib/common/utils";
@@ -6,6 +6,7 @@ import { formatQueryDuration } from "@/lib/format/duration";
 import { autoRevealExportedPathIfConfigured } from "@/lib/export/exportPath";
 import { releaseManualExport, submitManualExport, type ManualExportMode } from "@/lib/export/manualExportQueue";
 import { acceptOraclePackageTransferApproval, acceptOraclePackageTransferPreflight, acceptOracleRoutineDeploymentOperation, type OracleRoutineDeployment } from "@/lib/schema/oracleRoutineDeploy";
+import { loadPersistedExportTasks, savePersistedExportTasks } from "@/lib/export/exportTaskPersistence";
 
 export type BackgroundTaskKind = "table-export" | "table-copy" | "database-export" | "data-dictionary" | "sql-file" | "data-transfer" | "data-generation" | "multi-db-execution" | "schema-diff" | "data-compare";
 export type BackgroundTaskStatus = "Queued" | "Unknown" | "PreparingSnapshot" | "Running" | "Writing" | "Cancelling" | "Done" | "Error" | "Cancelled";
@@ -31,6 +32,17 @@ export interface SqlFileFailureContext {
   fileName?: string;
 }
 
+export interface DataTransferTaskOptions {
+  sourceSnapshotWarning?: boolean;
+  onStarted?: () => void;
+  onDone?: () => void | Promise<void>;
+  onOpen?: () => void;
+  openTask?: (taskId: string) => void;
+  onRemove?: () => void;
+  oracleRoutineDeployment?: OracleRoutineDeployment;
+  formatOverlapError?: (tables: string[]) => string;
+}
+
 export interface ExportTask {
   exportId: string;
   kind: BackgroundTaskKind;
@@ -46,6 +58,9 @@ export interface ExportTask {
    * 终态摘要，供进度对话框的「执行日志」区展示。按时间正序追加，超上限丢头部。
    */
   logLines?: BackgroundTaskLogLine[];
+  dataTransferRequest?: api.TransferRequest;
+  dataTransferLabel?: string;
+  dataTransferOptions?: DataTransferTaskOptions;
   databaseExportSource?: DatabaseExportSource;
   currentObject?: string;
   preparing?: boolean;
@@ -104,6 +119,8 @@ export interface ExportTask {
   canCancel?: boolean;
   canRemove?: boolean;
   canRecoverCancellation?: boolean;
+  /** Restored from the previous session's snapshot (#14696); no live handle exists. */
+  restored?: boolean;
   manualExportRootId?: string;
   removed?: boolean;
   copyPhase?: "preparing" | "structure" | "data" | "refreshing" | "cancelling" | "succeeded" | "failed" | "cancelled" | "unknown";
@@ -221,6 +238,47 @@ function clearCancellationRecovery(exportId: string) {
 const transferFailureStates = new Map<string, TransferFailureState>();
 const sqlFileFailureStates = new Map<string, SqlFileFailureState>();
 const textEncoder = new TextEncoder();
+
+let exportTaskPersistenceStarted = false;
+let exportTaskPersistQueued = false;
+
+/**
+ * Coalesce the burst of progress updates produced by one IPC tick into a single
+ * write, without owning a timer: the export progress popover asserts on the
+ * number of pending timers, and a long-lived debounce timer would both leak
+ * into those assertions and keep running after the last task finished.
+ */
+function scheduleExportTaskPersist() {
+  if (exportTaskPersistQueued) return;
+  exportTaskPersistQueued = true;
+  queueMicrotask(() => {
+    exportTaskPersistQueued = false;
+    void savePersistedExportTasks([...taskMap.values()]);
+  });
+}
+
+function ensureExportTaskPersistence() {
+  if (exportTaskPersistenceStarted) return;
+  exportTaskPersistenceStarted = true;
+  watch(taskMap, scheduleExportTaskPersist, { deep: true });
+}
+
+/**
+ * Restore the background tasks left behind by the previous session (#14696).
+ * Tasks that were running when the page went away come back as `Unknown` with
+ * their execution log, because the reload has no handle on the original run.
+ */
+export async function restoreExportTasksFromStorage(): Promise<void> {
+  ensureExportTaskPersistence();
+  const restored = await loadPersistedExportTasks();
+  let changed = false;
+  for (const task of restored) {
+    if (taskMap.has(task.exportId)) continue;
+    taskMap.set(task.exportId, task);
+    changed = true;
+  }
+  if (changed) scheduleExportTaskPersist();
+}
 
 function utf8ByteLength(value: string): number {
   return textEncoder.encode(value).length;
@@ -405,6 +463,12 @@ function normalizeTransferStatus(status: api.TransferProgress["status"], termina
   return "Running";
 }
 
+export function dataTransferTableNumber(task: ExportTask): number {
+  const total = task.totalTables ?? 0;
+  if (task.status === "Done") return total;
+  return Math.min(total, (task.tableIndex ?? 0) + (task.currentTable ? 1 : 0));
+}
+
 function finishDataTransferTask(task: ExportTask) {
   // Preserve the first terminal timestamp so later completion events cannot change the displayed duration.
   task.finishedAt ??= Date.now();
@@ -417,7 +481,7 @@ function finishDataTransferTask(task: ExportTask) {
   if (task.status === "Done") {
     appendTaskLogLine(task, "transfer.log.completed", "success", { total: task.totalTables ?? 0, failed: task.transferFailures?.length ?? 0 });
   } else if (task.status === "Cancelled") {
-    appendTaskLogLine(task, "transfer.log.cancelled", "info", { index: (task.tableIndex ?? 0) + 1, total: task.totalTables ?? 0 });
+    appendTaskLogLine(task, "transfer.log.cancelled", "info", { index: dataTransferTableNumber(task), total: task.totalTables ?? 0 });
   } else if (task.status === "Error") {
     appendTaskLogLine(task, "transfer.log.failed", "error", { error: task.errorMessage || "" });
   }
@@ -428,6 +492,10 @@ function finishExportTask(task: ExportTask) {
   if (task.status === "Done" && (task.kind === "table-export" || task.kind === "database-export" || task.kind === "data-dictionary") && task.databaseExportSource !== "scheduled" && task.filePath) {
     void autoRevealExportedPathIfConfigured(task.filePath);
   }
+}
+
+export function canReexecuteDataTransferTask(task: ExportTask): boolean {
+  return task.kind === "data-transfer" && Boolean(task.dataTransferRequest) && (task.status === "Done" || task.status === "Error" || task.status === "Cancelled");
 }
 
 // Implementation lives in @/lib/format/duration (shared with the DataGrid
@@ -459,9 +527,13 @@ function findActiveOverlappingTransfer(request: api.TransferRequest): string[] {
 }
 
 export function useExportTracker() {
+  ensureExportTaskPersistence();
   const tasks = computed(() => Array.from(taskMap.values()));
 
-  const activeCount = computed(() => tasks.value.filter((t) => t.status === "Queued" || t.status === "Unknown" || t.status === "PreparingSnapshot" || t.status === "Running" || t.status === "Writing" || t.status === "Cancelling").length);
+  // Restored tasks have no live handle: they must not count as active, or the
+  // "tasks are running, wait before updating" guard would block app updates
+  // forever after a crash (#14696).
+  const activeCount = computed(() => tasks.value.filter((t) => !t.restored && (t.status === "Queued" || t.status === "Unknown" || t.status === "PreparingSnapshot" || t.status === "Running" || t.status === "Writing" || t.status === "Cancelling")).length);
 
   const hasActive = computed(() => activeCount.value > 0);
 
@@ -747,22 +819,7 @@ export function useExportTracker() {
     if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") finishExportTask(task);
   }
 
-  function startDataTransferTask(
-    request: api.TransferRequest,
-    label: string,
-    options: {
-      onStarted?: () => void;
-      onDone?: () => void | Promise<void>;
-      onOpen?: () => void;
-      onRemove?: () => void;
-      oracleRoutineDeployment?: OracleRoutineDeployment;
-      formatOverlapError?: (tables: string[]) => string;
-    } = {},
-  ): ExportTask {
-    const existingTask = taskMap.get(request.transferId);
-    const task = existingTask ?? addDataTransferTask(request.transferId, label, request.tables.length);
-    task.onOpen = options.onOpen;
-    task.startedAt ??= Date.now();
+  function executeTransferRun(task: ExportTask, request: api.TransferRequest, options: DataTransferTaskOptions): ExportTask {
     task.targetConnectionId = request.targetConnectionId;
     task.targetCatalog = request.targetCatalog;
     task.targetDatabase = request.targetDatabase;
@@ -831,6 +888,23 @@ export function useExportTracker() {
     return task;
   }
 
+  function startDataTransferTask(request: api.TransferRequest, label: string, options: DataTransferTaskOptions = {}): ExportTask {
+    const existingTask = taskMap.get(request.transferId);
+    const task = existingTask ?? addDataTransferTask(request.transferId, label, request.tables.length);
+    task.dataTransferRequest = {
+      ...JSON.parse(JSON.stringify(request)),
+      dropTargetConfirmed: false,
+    };
+    task.dataTransferLabel = label;
+    task.dataTransferOptions = {
+      ...options,
+      oracleRoutineDeployment: undefined,
+    };
+    task.onOpen = () => (options.openTask ? options.openTask(task.exportId) : options.onOpen?.());
+    task.startedAt ??= Date.now();
+    return executeTransferRun(task, request, options);
+  }
+
   function updateTableExportTask(exportId: string, progress: api.TableExportProgress) {
     const task = taskMap.get(exportId);
     if (!task) return;
@@ -843,15 +917,17 @@ export function useExportTracker() {
     if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") finishExportTask(task);
   }
 
-  function updateDatabaseExportTask(exportId: string, progress: api.ExportProgress & { overallPercent?: number }) {
+  function updateDatabaseExportTask(exportId: string, progress: Omit<api.ExportProgress, "status"> & { status: api.ExportProgress["status"] | "Queued"; overallPercent?: number }) {
     const task = taskMap.get(exportId);
     if (!task) return;
     task.currentObject = progress.currentObject;
     task.preparing = !!progress.preparing;
     task.rowsExported = progress.rowsExported;
     task.totalRows = progress.totalRows;
-    const nextStatus = normalizeExportStatus(progress.status);
-    task.status = task.status === "Cancelling" && nextStatus === "Running" ? "Cancelling" : nextStatus;
+    const nextStatus = progress.status === "Queued" ? "Queued" : normalizeExportStatus(progress.status);
+    if (nextStatus === "Queued") task.startedAt = undefined;
+    if (nextStatus === "Running") task.startedAt ??= Date.now();
+    task.status = task.status === "Cancelling" && (nextStatus === "Running" || nextStatus === "Queued") ? "Cancelling" : nextStatus;
     task.errorMessage = progress.error || null;
     task.objectIndex = progress.objectIndex;
     task.totalObjects = progress.totalObjects;
@@ -941,7 +1017,8 @@ export function useExportTracker() {
     task.totalTables = progress.totalTables;
     // 表切换即记一条「开始传输」日志（#13281）：progress 事件可能对同一表多次
     // 触发（行块推进），只在表名变化时记，避免日志刷屏。
-    if (progress.table && progress.table !== task.currentTable) {
+    const tableChanged = progress.table && progress.table !== task.currentTable;
+    if (tableChanged) {
       appendTaskLogLine(task, "transfer.log.tableStarted", "info", { table: progress.table, index: progress.tableIndex + 1, total: progress.totalTables || "?" });
     }
     task.currentTable = progress.table || task.currentTable;
@@ -949,7 +1026,16 @@ export function useExportTracker() {
     if (!packageEvent && (progress.table || progress.rowsTransferred > 0 || task.rowsExported === 0)) {
       task.rowsExported = progress.rowsTransferred;
     }
-    task.totalRows = progress.totalRows ?? task.totalRows;
+    if (!packageEvent) task.totalRows = progress.totalRows ?? (tableChanged ? null : task.totalRows);
+
+    // tableIndex is zero-based. Each table gets an equal share of the bar.
+    // Metadata events can carry object counts in the row fields.
+    if (task.status === "Done") task.overallPercent = 100;
+    else if (!packageEvent && progress.totalTables && progress.table && (!task.dataTransferRequest || task.dataTransferRequest.tables.includes(progress.table))) {
+      const fraction = progress.status === "tableDone" ? 1 : task.totalRows ? Math.min(1, task.rowsExported / task.totalRows) : 0;
+      const units = progress.tableIndex + fraction;
+      task.overallPercent = units || task.totalRows ? Math.min(99, Math.round((units / progress.totalTables) * 100)) : undefined;
+    }
     // 终态收尾放在字段全部更新之后：finishDataTransferTask 会把 errorMessage、
     // 表计数写进终态日志，提前调用会记到旧值。
     if (isTerminalTransferProgress(progress)) finishDataTransferTask(task);
@@ -1107,6 +1193,7 @@ export function useExportTracker() {
     addMultiDbExecutionTask,
     updateMultiDbExecutionTask,
     startDataTransferTask,
+    canReexecuteDataTransferTask,
     updateTableExportTask,
     updateDatabaseExportTask,
     markDatabaseExportTaskCancelling,

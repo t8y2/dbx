@@ -6,6 +6,8 @@ export type TabSwitcherKeyboardAction = { type: "move"; direction: -1 | 1 } | { 
 export interface TabSwitcherKeyboardControllerOptions {
   isOpen: () => boolean;
   shortcut: () => string;
+  canOpen?: (event: KeyboardEvent) => boolean;
+  open?: (direction: -1 | 1, event: KeyboardEvent) => boolean;
   move: (direction: -1 | 1) => void;
   commit: () => void;
   cancel: () => void;
@@ -73,7 +75,16 @@ export function createTabSwitcherKeyboardController(options: TabSwitcherKeyboard
   }
 
   function handleKeydownCapture(event: KeyboardEvent): boolean {
-    if (!options.isOpen()) return false;
+    if (!options.isOpen()) {
+      if (!options.open || event.defaultPrevented || (options.canOpen && !options.canOpen(event))) return false;
+      const direction = tabSwitcherDirectionFromShortcut(event, { tabSwitcher: options.shortcut() }, platform);
+      if (!direction) return false;
+      if (!options.open(direction, event)) return false;
+      rememberOpeningEvent(event);
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
     return captureTabSwitcherKeydown(
       event,
       options.shortcut(),

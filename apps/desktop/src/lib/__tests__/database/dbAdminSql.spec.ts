@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { BackendErrorException } from "@/lib/backend/errorUtils";
 
 const apiMock = vi.hoisted(() => ({
   getColumns: vi.fn(),
@@ -6,6 +7,8 @@ const apiMock = vi.hoisted(() => ({
   listIndexes: vi.fn(),
   listForeignKeys: vi.fn(),
   listTriggers: vi.fn(),
+  listConstraints: vi.fn(),
+  executeQuery: vi.fn(),
   buildCreateTableSql: vi.fn(),
   buildDuplicateTableStructureSql: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
@@ -16,6 +19,7 @@ vi.mock("@/lib/backend/api", () => apiMock);
 
 import {
   buildDuplicateTableStructurePlan,
+  buildMysqlTableMaintenanceSql,
   buildVacuumTableSql,
   buildMysqlAutoIncrementSql,
   collectDuplicateTableColumnComments,
@@ -25,11 +29,99 @@ import {
   oracleDuplicateTableCreateOptions,
   sqlServerClonePrimaryKeyConstraintName,
   SQLSERVER_IDENTIFIER_MAX_LENGTH,
+  summarizeMysqlTableMaintenanceResult,
   supportsMysqlAutoIncrement,
+  supportsMysqlTableMaintenance,
+  tableAdminSqlOptionsForRow,
+  truncateTableStatement,
 } from "@/lib/database/dbAdminSql";
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+});
+
+/**
+ * #14717 review: the Object Browser must hand `foreignTable: true` to the drop
+ * builder, or PostgreSQL answers `DROP TABLE` with "is not a table". The flag has
+ * to survive separately from `row.type`, which the row normalizer folds into
+ * "TABLE" for a foreign table.
+ */
+describe("Object Browser table admin SQL options", () => {
+  it("marks a foreign-table row so the drop uses DROP FOREIGN TABLE", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "vmes_bfl_last", schema: "de_dd", foreignTable: true },
+      databaseType: "postgres",
+      schema: "de_dd",
+      identifierQuote: '"',
+    });
+
+    expect(options.foreignTable).toBe(true);
+    expect(options.tableName).toBe("vmes_bfl_last");
+    expect(options.databaseType).toBe("postgres");
+  });
+
+  it("leaves an ordinary table without the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "orders", schema: "public" },
+      databaseType: "postgres",
+      schema: "public",
+    });
+
+    expect(options.foreignTable).toBeUndefined();
+    expect(options.cascade).toBeUndefined();
+  });
+
+  it("keeps cascade independent from the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "remote", schema: "public", foreignTable: true },
+      databaseType: "postgres",
+      cascade: true,
+    });
+
+    expect(options).toMatchObject({ foreignTable: true, cascade: true });
+  });
+});
+
+/**
+ * #14717 review: the Object Browser must hand `foreignTable: true` to the drop
+ * builder, or PostgreSQL answers `DROP TABLE` with "is not a table". The flag has
+ * to survive separately from `row.type`, which the row normalizer folds into
+ * "TABLE" for a foreign table.
+ */
+describe("Object Browser table admin SQL options", () => {
+  it("marks a foreign-table row so the drop uses DROP FOREIGN TABLE", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "vmes_bfl_last", schema: "de_dd", foreignTable: true },
+      databaseType: "postgres",
+      schema: "de_dd",
+      identifierQuote: '"',
+    });
+
+    expect(options.foreignTable).toBe(true);
+    expect(options.tableName).toBe("vmes_bfl_last");
+    expect(options.databaseType).toBe("postgres");
+  });
+
+  it("leaves an ordinary table without the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "orders", schema: "public" },
+      databaseType: "postgres",
+      schema: "public",
+    });
+
+    expect(options.foreignTable).toBeUndefined();
+    expect(options.cascade).toBeUndefined();
+  });
+
+  it("keeps cascade independent from the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "remote", schema: "public", foreignTable: true },
+      databaseType: "postgres",
+      cascade: true,
+    });
+
+    expect(options).toMatchObject({ foreignTable: true, cascade: true });
+  });
 });
 
 describe("MySQL AUTO_INCREMENT administration", () => {
@@ -303,6 +395,35 @@ describe("buildDuplicateTableStructurePlan", () => {
     expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
   });
 
+  it("does not list confirmed system NOT NULL constraints as OceanBase clone exclusions", async () => {
+    apiMock.getColumns.mockResolvedValue([
+      { name: "ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true },
+      { name: "CODE", data_type: "VARCHAR2", is_nullable: false, column_default: null, is_primary_key: false },
+    ]);
+    apiMock.listConstraints.mockResolvedValue([
+      { name: "PK_ORDERS", constraint_type: "PRIMARY KEY", columns: ["ID"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "SYS_C008648", constraint_type: "NOT NULL", columns: ["CODE"], definition: '"CODE" IS NOT NULL', ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "UQ_ORDERS_CODE", constraint_type: "UNIQUE", columns: ["CODE"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+    ]);
+    apiMock.listIndexes.mockResolvedValue([]);
+    apiMock.listTriggers.mockResolvedValue([]);
+    apiMock.buildCreateTableSql.mockResolvedValue({ statements: ['CREATE TABLE "APP"."COPY" ("ID" NUMBER, "CODE" VARCHAR2(100) NOT NULL);'], warnings: [] });
+    apiMock.executeQuery.mockImplementation(async (_connection: string, _database: string, sql: string) => {
+      if (sql.includes("SYS.ALL_TAB_COMMENTS")) return { rows: [[null]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_IND_COLUMNS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_OBJECTS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TAB_COLS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_CONSTRAINTS")) return { rows: [["UQ_ORDERS_CODE", "U", "UQ_ORDERS_CODE"]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TABLES")) return { rows: [["NO", "N"]], execution_error: false } as never;
+      return { rows: [], execution_error: false } as never;
+    });
+
+    const plan = await buildDuplicateTableStructurePlan({ connectionId: "ob-clone", database: "APP", databaseType: "oceanbase-oracle", schema: "APP", sourceName: "ORDERS", targetName: "COPY" });
+    const names = plan.oceanbaseClone?.exclusions.filter((item) => item.kind === "constraint").map((item) => item.name);
+    expect(names).not.toContain("SYS_C008648");
+    expect(names).toContain("UQ_ORDERS_CODE");
+  });
+
   it("loads Oracle metadata through the list APIs and builds a script", async () => {
     const columns = [{ name: "ID", data_type: "NUMBER", is_nullable: false, column_default: "42", is_primary_key: true }];
     const indexes = [{ name: "IDX_ORDERS_ID", columns: ["ID"], is_unique: false, is_primary: false }];
@@ -485,7 +606,7 @@ describe("buildDuplicateTableStructurePlan", () => {
     expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
   });
 
-  it("loads Oscar source column comments and keeps table and column comments in the clone plan", async () => {
+  it.each(["oscar", "kingbase"] as const)("loads %s source column comments and keeps table and column comments in the clone plan", async (databaseType) => {
     const columns = [
       { name: "ID", comment: null, data_type: "int", is_nullable: false, column_default: null, is_primary_key: true },
       { name: "NAME", comment: "  用户's;姓名  ", data_type: "varchar(50)", is_nullable: true, column_default: null, is_primary_key: false },
@@ -496,10 +617,10 @@ describe("buildDuplicateTableStructurePlan", () => {
     apiMock.buildDuplicateTableStructureSql.mockResolvedValue(sql);
 
     const plan = await buildDuplicateTableStructurePlan({
-      connectionId: "oscar-1",
+      connectionId: "connection-1",
       database: "osrdb",
       catalog: "catalog",
-      databaseType: "oscar",
+      databaseType,
       schema: "SYSDBA",
       sourceName: "USERS",
       targetName: "USERS_COPY",
@@ -507,9 +628,9 @@ describe("buildDuplicateTableStructurePlan", () => {
       identifierQuote: '"',
     });
 
-    expect(apiMock.getColumns).toHaveBeenCalledExactlyOnceWith("oscar-1", "osrdb", "SYSDBA", "USERS", "catalog");
+    expect(apiMock.getColumns).toHaveBeenCalledExactlyOnceWith("connection-1", "osrdb", "SYSDBA", "USERS", "catalog");
     expect(apiMock.buildDuplicateTableStructureSql).toHaveBeenCalledExactlyOnceWith({
-      databaseType: "oscar",
+      databaseType,
       schema: "SYSDBA",
       sourceName: "USERS",
       targetName: "USERS_COPY",
@@ -552,7 +673,94 @@ describe("buildDuplicateTableStructurePlan", () => {
     expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
   });
 
-  it.each(["postgres", "mysql", "highgo", "kingbase", undefined] as const)("keeps %s clones on the generic path", async (databaseType) => {
+  const kingbaseClone = { connectionId: "kingbase-1", database: "app", databaseType: "kingbase", schema: "public", sourceName: "source", targetName: "copy" } as const;
+
+  it.each([
+    ["Web", new BackendErrorException("Agent RPC error (-1): KINGBASE_CATALOG_OID_UNAVAILABLE: kb: column c.oid does not exist")],
+    ["desktop with an older agent", 'Agent RPC error (-1): kb: column "rel.oid" does not exist'],
+  ])("clones Kingbase structure when the catalog OID is unavailable on %s", async (_transport, error) => {
+    apiMock.getColumns.mockRejectedValueOnce(error);
+    const sql = 'CREATE TABLE "copy" AS SELECT * FROM "source" WHERE 1=0;\nCOMMENT ON TABLE "copy" IS \'table note\';';
+    apiMock.buildDuplicateTableStructureSql.mockResolvedValueOnce(sql);
+
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, tableComment: "table note" })).resolves.toEqual({ sql, sourceColumns: undefined, executeAsScript: true, commentMetadataIncomplete: true });
+    expect(apiMock.buildDuplicateTableStructureSql).toHaveBeenCalledWith(expect.objectContaining({ tableComment: "table note", columnComments: [] }));
+  });
+
+  it.each(["Agent RPC error (-1): kb: permission denied for relation sys_class", "Agent RPC error (-1): kb: column a.attnum does not exist", "column query timed out"])("surfaces unrelated Kingbase column errors: %s", async (message) => {
+    apiMock.getColumns.mockRejectedValueOnce(new Error(message));
+
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, tableComment: "table note" })).rejects.toThrow(message);
+    expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it("requires Kingbase column metadata to plan a clone with data", async () => {
+    const error = new Error("Agent RPC error (-1): KINGBASE_CATALOG_OID_UNAVAILABLE: kb: column c.oid does not exist");
+    apiMock.getColumns.mockRejectedValueOnce(error);
+
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, tableComment: "table note", copyData: true })).rejects.toBe(error);
+    expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it("rejects a Kingbase clone with no writable columns before building SQL", async () => {
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, tableComment: "table note", copyData: true, sourceColumns: [] })).rejects.toThrow("No writable columns");
+    expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [false, "Agent RPC error (-1): unknown method: get_table_comment"],
+    [true, new BackendErrorException("unknown method: get_table_comment")],
+  ] as const)("keeps planning a Kingbase clone with copyData=%s when the old agent lacks table comments", async (copyData, error) => {
+    apiMock.getTableComment.mockRejectedValueOnce(error);
+    const columns = [{ name: "note", comment: "column note", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false }];
+    const sql = "CREATE TABLE copy AS SELECT * FROM source WHERE 1=0;\nCOMMENT ON COLUMN copy.note IS 'column note';";
+    apiMock.getColumns.mockResolvedValueOnce(columns);
+    apiMock.buildDuplicateTableStructureSql.mockResolvedValueOnce(sql);
+
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, copyData })).resolves.toEqual({ sql, sourceColumns: columns, executeAsScript: true, commentMetadataIncomplete: true });
+    expect(apiMock.buildDuplicateTableStructureSql).toHaveBeenCalledWith(expect.objectContaining({ tableComment: null, columnComments: [{ name: "note", comment: "column note" }] }));
+  });
+
+  it("clones only the structure when both Kingbase comment lookups are unavailable", async () => {
+    apiMock.getTableComment.mockRejectedValueOnce("unknown method: get_table_comment");
+    apiMock.getColumns.mockRejectedValueOnce("Agent RPC error (-1): kb: column c.oid does not exist");
+    const sql = "CREATE TABLE copy AS SELECT * FROM source WHERE 1=0;";
+    apiMock.buildDuplicateTableStructureSql.mockResolvedValueOnce(sql);
+
+    await expect(buildDuplicateTableStructurePlan(kingbaseClone)).resolves.toEqual({ sql, sourceColumns: undefined, executeAsScript: false, commentMetadataIncomplete: true });
+    expect(apiMock.buildDuplicateTableStructureSql).toHaveBeenCalledWith(expect.objectContaining({ tableComment: null, columnComments: [] }));
+  });
+
+  it.each(["Agent RPC error (-1): kb: permission denied for relation sys_class", "get_table_comment timed out", "Agent RPC error (-1): unknown method: get_columns"])("surfaces unrelated Kingbase table-comment errors: %s", async (message) => {
+    const error = new Error(message);
+    apiMock.getTableComment.mockRejectedValueOnce(error);
+
+    await expect(buildDuplicateTableStructurePlan({ ...kingbaseClone, sourceColumns: [] })).rejects.toBe(error);
+    expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it("loads the Kingbase table comment when the source entry has none", async () => {
+    apiMock.getTableComment.mockResolvedValue("table comment");
+    const sql = "CREATE TABLE copy AS SELECT * FROM source WHERE 1=0;\nCOMMENT ON TABLE copy IS 'table comment';";
+    apiMock.buildDuplicateTableStructureSql.mockResolvedValue(sql);
+
+    const plan = await buildDuplicateTableStructurePlan({
+      connectionId: "kingbase-1",
+      database: "app",
+      databaseType: "kingbase",
+      schema: "public",
+      sourceName: "source",
+      targetName: "copy",
+      sourceColumns: [],
+    });
+
+    expect(apiMock.getTableComment).toHaveBeenCalledExactlyOnceWith("kingbase-1", "app", "public", "source", undefined);
+    expect(apiMock.getColumns).not.toHaveBeenCalled();
+    expect(apiMock.buildDuplicateTableStructureSql).toHaveBeenCalledWith(expect.objectContaining({ tableComment: "table comment", columnComments: [] }));
+    expect(plan).toEqual({ sql, sourceColumns: [], executeAsScript: true });
+  });
+
+  it.each(["postgres", "mysql", "highgo", undefined] as const)("keeps %s clones on the generic path", async (databaseType) => {
     apiMock.buildDuplicateTableStructureSql.mockResolvedValue('CREATE TABLE "copy" (LIKE "source" INCLUDING ALL);');
 
     const plan = await buildDuplicateTableStructurePlan({
@@ -769,5 +977,47 @@ describe("damengDropSchemaExecutionSchema", () => {
 
   it("fails closed when the username is missing", () => {
     expect(damengDropSchemaExecutionSchema(undefined, "TARGET")).toBeNull();
+  });
+});
+
+describe("MySQL table maintenance", () => {
+  it("offers the statements only to plain MySQL-family connections", () => {
+    for (const connection of [{ db_type: "mysql" }, { db_type: "mysql", driver_profile: " MariaDB " }, { db_type: "mysql", driver_profile: "greatsql" }]) {
+      expect(supportsMysqlTableMaintenance(connection as any), JSON.stringify(connection)).toBe(true);
+    }
+    for (const connection of [undefined, { db_type: "postgres" }, { db_type: "mysql", driver_profile: "tidb" }, { db_type: "mysql", driver_profile: "doris" }, { db_type: "doris" }]) {
+      expect(supportsMysqlTableMaintenance(connection as any), JSON.stringify(connection)).toBe(false);
+    }
+  });
+
+  it("builds one statement per operation and escapes backticks in the table name", () => {
+    expect(buildMysqlTableMaintenanceSql("analyze", "orders")).toBe("ANALYZE TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("check", "orders")).toBe("CHECK TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("optimize", "orders")).toBe("OPTIMIZE TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("repair", "we`ird")).toBe("REPAIR TABLE `we``ird`");
+  });
+
+  it("adds Db2's required IMMEDIATE to generated truncate statements and leaves other engines unchanged", () => {
+    expect(truncateTableStatement("db2", '"DB2INST1"."WORKFLOW_MATCH_LIST"')).toBe('TRUNCATE TABLE "DB2INST1"."WORKFLOW_MATCH_LIST" IMMEDIATE;');
+    expect(truncateTableStatement("postgres", '"public"."events"')).toBe('TRUNCATE TABLE "public"."events";');
+    expect(truncateTableStatement(undefined, "events")).toBe("TRUNCATE TABLE events;");
+  });
+
+  it("reports the final message, or the error text when the server answered with an error row", () => {
+    const columns = ["Table", "Op", "Msg_type", "Msg_text"];
+    expect(
+      summarizeMysqlTableMaintenanceResult({
+        columns,
+        rows: [
+          ["db.t", "optimize", "note", "Table does not support optimize, doing recreate + analyze instead"],
+          ["db.t", "optimize", "status", "OK"],
+        ],
+      }),
+    ).toEqual({ ok: true, message: "OK" });
+    expect(summarizeMysqlTableMaintenanceResult({ columns, rows: [["db.t", "repair", "error", "The storage engine for the table doesn't support repair"]] })).toEqual({
+      ok: false,
+      message: "The storage engine for the table doesn't support repair",
+    });
+    expect(summarizeMysqlTableMaintenanceResult({ columns: [], rows: [] })).toEqual({ ok: true, message: "" });
   });
 });

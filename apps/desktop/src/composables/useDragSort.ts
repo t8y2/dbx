@@ -1,6 +1,15 @@
 import { reactive, readonly } from "vue";
+import { hasExceededTreeNodeDragThreshold, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 
 export type DropPosition = "before" | "after" | "inside";
+
+/** Shared row hit zones for connection and database-folder dragging. */
+export function dragSortDropPosition(clientY: number, rect: Pick<DOMRect, "top" | "height">, acceptsInside: boolean): DropPosition {
+  const y = clientY - rect.top;
+  const third = rect.height / 3;
+  if (acceptsInside && y > third && y < rect.height - third) return "inside";
+  return y < rect.height / 2 ? "before" : "after";
+}
 
 interface DragState {
   active: boolean;
@@ -27,7 +36,6 @@ export interface DragSortAutoScrollInput {
   scrollHeight: number;
 }
 
-const DRAG_THRESHOLD = 5;
 export const DRAG_SORT_AUTO_SCROLL_EDGE_SIZE = 40;
 const DRAG_SORT_AUTO_SCROLL_HORIZONTAL_TOLERANCE = 32;
 const DRAG_SORT_AUTO_SCROLL_MIN_SPEED = 4;
@@ -60,6 +68,9 @@ let autoScrollContainer: HTMLElement | null = null;
 let autoScrollFrame = 0;
 let pointerX = 0;
 let pointerY = 0;
+let suppressNextClick = false;
+let suppressClickUntilRelease = false;
+let clearSuppressClickTimer: ReturnType<typeof setTimeout> | undefined;
 const dropTargetRefreshEvents = new WeakSet<MouseEvent>();
 
 export function dragSortAutoScrollDelta({ pointerX, pointerY, rect, scrollTop, clientHeight, scrollHeight }: DragSortAutoScrollInput): number {
@@ -211,17 +222,56 @@ function updateAutoScroll() {
   scheduleAutoScroll();
 }
 
+function clearSuppressedClick() {
+  if (clearSuppressClickTimer !== undefined) {
+    clearTimeout(clearSuppressClickTimer);
+    clearSuppressClickTimer = undefined;
+  }
+  suppressNextClick = false;
+  suppressClickUntilRelease = false;
+}
+
+function armSuppressedClick(waitForRelease = false) {
+  if (clearSuppressClickTimer !== undefined) {
+    clearTimeout(clearSuppressClickTimer);
+    clearSuppressClickTimer = undefined;
+  }
+  suppressNextClick = true;
+  suppressClickUntilRelease = waitForRelease;
+  if (!waitForRelease) {
+    clearSuppressClickTimer = setTimeout(() => {
+      clearSuppressClickTimer = undefined;
+      suppressNextClick = false;
+    }, 0);
+  }
+}
+
+function consumeSuppressedClick(): boolean {
+  if (!suppressNextClick) return false;
+  clearSuppressedClick();
+  return true;
+}
+
+function onDocumentMouseDown() {
+  // Any fresh press (including a macOS trackpad tap with buttons=0) starts a
+  // new gesture and must not be swallowed by a previous drag's click guard.
+  clearSuppressedClick();
+}
+
 function onMouseMove(event: MouseEvent) {
   if (dropTargetRefreshEvents.has(event)) return;
   if (!pending && !state.active) return;
+
+  if (!isPrimaryDragButtonHeld(event)) {
+    reset();
+    return;
+  }
 
   pointerX = event.clientX;
   pointerY = event.clientY;
 
   if (pending && !state.active) {
-    const dx = event.clientX - pending.x;
-    const dy = event.clientY - pending.y;
-    if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
+    if (!hasExceededTreeNodeDragThreshold(pending.x, pending.y, event.clientX, event.clientY)) return;
     state.active = true;
     state.draggedId = pending.id;
     state.draggedType = pending.type;
@@ -243,15 +293,36 @@ function onMouseMove(event: MouseEvent) {
   }
 }
 
-function onMouseUp() {
-  if (state.active && state.draggedId && state.targetId && state.dropPosition && onDropCallback) {
+function onMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
+  if (suppressClickUntilRelease) {
+    armSuppressedClick(false);
+  }
+  if (!pending && !state.active) return;
+  const wasActive = state.active;
+  if (wasActive && state.draggedId && state.targetId && state.dropPosition && onDropCallback) {
     onDropCallback(state.draggedId, state.targetId, state.dropPosition);
   }
+  reset({ suppressClick: wasActive });
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || (!pending && !state.active)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  reset({ suppressClick: state.active, waitForRelease: state.active });
+}
+
+function onDragInterrupted() {
+  if (!pending && !state.active) return;
   reset();
 }
 
-function reset() {
+function reset(options: { suppressClick?: boolean; waitForRelease?: boolean } = {}) {
   const endCallback = onDragEndCallback ?? pending?.onEnd ?? null;
+  if (options.suppressClick) {
+    armSuppressedClick(options.waitForRelease === true);
+  }
   state.active = false;
   state.draggedId = null;
   state.draggedType = null;
@@ -275,8 +346,13 @@ let listenersAttached = false;
 
 function ensureListeners() {
   if (listenersAttached) return;
+  document.addEventListener("mousedown", onDocumentMouseDown, true);
   document.addEventListener("mousemove", onMouseMove, true);
   document.addEventListener("mouseup", onMouseUp, true);
+  document.addEventListener("keydown", onKeyDown, true);
+  document.addEventListener("pointercancel", onDragInterrupted, true);
+  document.addEventListener("contextmenu", onDragInterrupted, true);
+  window.addEventListener("blur", onDragInterrupted);
   listenersAttached = true;
 }
 
@@ -284,8 +360,10 @@ export function useDragSort(onDrop: (draggedId: string, targetId: string, positi
   ensureListeners();
   onDropCallback = onDrop;
 
-  function startDrag(event: MouseEvent, nodeId: string, nodeType: string, options: DragSortStartOptions = {}) {
-    if (event.button !== 0) return;
+  function startDrag(event: MouseEvent, nodeId: string, nodeType: string, options: DragSortStartOptions = {}): boolean {
+    clearSuppressedClick();
+    if (!isPrimaryDragStartEvent(event)) return false;
+    if (pending || state.active) reset();
     const el = (event.currentTarget as HTMLElement) || null;
     pending = {
       id: nodeId,
@@ -297,6 +375,7 @@ export function useDragSort(onDrop: (draggedId: string, targetId: string, positi
       scrollContainer: options.scrollContainer ?? null,
       onEnd: options.onEnd ?? null,
     };
+    return true;
   }
 
   function updateTarget(event: MouseEvent, nodeId: string, nodeType: string) {
@@ -312,16 +391,7 @@ export function useDragSort(onDrop: (draggedId: string, targetId: string, positi
 
     const el = event.currentTarget as HTMLElement;
     const rect = el.getBoundingClientRect();
-    const y = event.clientY - rect.top;
-    const third = rect.height / 3;
-
-    if (nodeType === "connection-group" && y > third && y < rect.height - third) {
-      state.dropPosition = "inside";
-    } else if (y < rect.height / 2) {
-      state.dropPosition = "before";
-    } else {
-      state.dropPosition = "after";
-    }
+    state.dropPosition = dragSortDropPosition(event.clientY, rect, nodeType === "connection-group");
   }
 
   function clearTarget(nodeId: string) {
@@ -336,5 +406,6 @@ export function useDragSort(onDrop: (draggedId: string, targetId: string, positi
     startDrag,
     updateTarget,
     clearTarget,
+    consumeSuppressedClick,
   };
 }

@@ -169,9 +169,13 @@ struct NacosServerStateProbe {
 pub struct NacosOpenApiAdmin {
     cfg: NacosAdminConfig,
     http: reqwest::Client,
+    server_http: reqwest::Client,
     token: Mutex<Option<AccessToken>>,
     rnacos_console_session: RNacosConsoleSessionHandle,
     detected_rnacos: AtomicBool,
+    /// Set once a connection with an implied `/nacos` context is found to be
+    /// served at the server root; later requests then skip the context.
+    root_context_detected: AtomicBool,
     detected_major_version: AtomicU8,
     managed_namespace_fallback_used: AtomicBool,
     global_admin: AtomicU8,
@@ -187,12 +191,63 @@ impl NacosOpenApiAdmin {
         cfg: NacosAdminConfig,
         rnacos_console_session: RNacosConsoleSessionHandle,
     ) -> Result<Self, String> {
-        let mut builder =
-            reqwest::Client::builder().timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS)).cookie_store(true);
-        if cfg.tls_skip_verify {
-            builder = builder.danger_accept_invalid_certs(true);
-        }
-        let http = builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))?;
+        // Desktop also enables reqwest's default-tls, which selects Secure Transport
+        // on macOS. Load trust anchors only once for both direct and forwarded clients.
+        #[cfg(target_os = "macos")]
+        let tls = if !cfg.tls_skip_verify
+            && [&cfg.server_addr, &cfg.rnacos_console_addr, &cfg.metrics_url]
+                .iter()
+                .any(|url| url.starts_with("https://"))
+        {
+            Some(crate::host::macos_tls::client_config("Nacos", rustls_native_certs::load_native_certs().certs)?)
+        } else {
+            None
+        };
+        // DBX resolves explicitly configured transport layers to an endpoint before building this client.
+        let client_builder = || {
+            let builder = reqwest::Client::builder();
+            #[cfg(target_os = "macos")]
+            let builder = match &tls {
+                Some(config) => builder.use_preconfigured_tls(config.clone()),
+                // A preconfigured client would ignore reqwest's skip-verify setting.
+                None if cfg.tls_skip_verify => builder.use_rustls_tls(),
+                None => builder,
+            };
+            builder
+                .no_proxy()
+                .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+                .cookie_store(true)
+                .danger_accept_invalid_certs(cfg.tls_skip_verify)
+        };
+        let build = |builder: reqwest::ClientBuilder| {
+            builder.build().map_err(|e| format!("Failed to build Nacos HTTP client: {e}"))
+        };
+        let http = build(client_builder())?;
+        // DNS overrides apply to every port on a host. Keep the console and custom
+        // metrics URLs on the ordinary client, even when they share the server name.
+        let server_http = if let Some(over) = cfg.connect_override.as_ref() {
+            let original_host = reqwest::Url::parse(&cfg.server_addr)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .ok_or("Nacos server address has no host")?;
+            let ip = over
+                .host
+                .parse::<std::net::IpAddr>()
+                .map_err(|_| format!("Nacos transport target must be an IP address: {}", over.host))?;
+            let mut builder = client_builder().resolve(&original_host, std::net::SocketAddr::new(ip, over.port));
+            if let Some(authority) = &over.logical_authority {
+                // HTTP/2 derives :authority from the forwarded URL, ignoring Host.
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    reqwest::header::HOST,
+                    HeaderValue::from_str(authority).map_err(|e| format!("Invalid Nacos server authority: {e}"))?,
+                );
+                builder = builder.http1_only().default_headers(headers);
+            }
+            build(builder)?
+        } else {
+            http.clone()
+        };
         let detected_rnacos = AtomicBool::new(matches!(cfg.implementation, Some(NacosImplementation::RNacos)));
         let detected_major_version = AtomicU8::new(match cfg.version_mode {
             Some(NacosVersionMode::V3) => 3,
@@ -204,14 +259,34 @@ impl NacosOpenApiAdmin {
         Ok(Self {
             cfg,
             http,
+            server_http,
             token: Mutex::new(None),
             rnacos_console_session,
             detected_rnacos,
+            root_context_detected: AtomicBool::new(false),
             detected_major_version,
             managed_namespace_fallback_used: AtomicBool::new(false),
             global_admin: AtomicU8::new(0),
             access_control_capabilities: StdRwLock::new(None),
         })
+    }
+
+    /// The context path requests use: the configured one, or the server root
+    /// once an implied default context turned out to be wrong (#14527).
+    fn effective_context_path(&self) -> &str {
+        if self.root_context_detected.load(Ordering::Relaxed) {
+            ""
+        } else {
+            &self.cfg.context_path
+        }
+    }
+
+    async fn scrape_metrics(&self) -> Result<Option<NacosPrometheusSnapshot>, String> {
+        let client = match self.cfg.metrics_mode {
+            crate::nacos::config::NacosMetricsMode::Auto => &self.server_http,
+            _ => &self.http,
+        };
+        crate::nacos::prometheus::scrape(client, &self.cfg).await
     }
 
     async fn verify_manual_namespace_configs(&self, namespaces: &[String]) -> Result<(), String> {
@@ -268,7 +343,8 @@ impl NacosOpenApiAdmin {
         body: Option<&Value>,
         auth_token: Option<&str>,
     ) -> Result<reqwest::Response, String> {
-        let resp = self.send_once(method.clone(), path, &self.cfg.context_path, query, form, body, auth_token).await?;
+        let context_path = self.effective_context_path();
+        let resp = self.send_once(method.clone(), path, context_path, query, form, body, auth_token).await?;
         if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
             return Ok(resp);
         }
@@ -278,10 +354,19 @@ impl NacosOpenApiAdmin {
 
         let status = resp.status();
         let detail = resp.text().await.unwrap_or_default();
-        if self.cfg.context_path.trim().is_empty() || !looks_like_wrong_context_path(&detail, &self.cfg.context_path) {
+        // An implied default context may simply be wrong for a deployment served
+        // at the root, whose 404 page carries no recognizable context hint.
+        let implied_context_not_found = self.cfg.context_path_implied && status == reqwest::StatusCode::NOT_FOUND;
+        if context_path.trim().is_empty()
+            || !(implied_context_not_found || looks_like_wrong_context_path(&detail, context_path))
+        {
             return Err(format!("Nacos admin {path} returned {status}: {}", detail.trim()));
         }
-        self.send_once(method, path, "", query, form, body, auth_token).await
+        let resp = self.send_once(method, path, "", query, form, body, auth_token).await?;
+        if implied_context_not_found && resp.status().is_success() {
+            self.root_context_detected.store(true, Ordering::Relaxed);
+        }
+        Ok(resp)
     }
 
     async fn send_once(
@@ -295,7 +380,7 @@ impl NacosOpenApiAdmin {
         auth_token: Option<&str>,
     ) -> Result<reqwest::Response, String> {
         let endpoint = self.endpoint_with_context(path, context_path)?;
-        let mut req = self.http.request(method, endpoint).query(query);
+        let mut req = self.server_http.request(method, endpoint).query(query);
         if let Some(token) = auth_token {
             req = req.header("accessToken", token);
         }
@@ -309,7 +394,7 @@ impl NacosOpenApiAdmin {
     }
 
     fn should_retry_without_context(&self, status: reqwest::StatusCode) -> bool {
-        !self.cfg.context_path.trim().is_empty()
+        !self.effective_context_path().trim().is_empty()
             && (status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::INTERNAL_SERVER_ERROR)
     }
 
@@ -325,6 +410,37 @@ impl NacosOpenApiAdmin {
             // either Nacos or r-nacos, so retain the existing automatic probes.
             None => COMPATIBLE_PATHS,
         }
+    }
+
+    /// Tries each login path under `context_path`. Returns the first usable
+    /// response, and whether every attempt was answered with 404 Not Found.
+    async fn try_login_paths(
+        &self,
+        form: &[(String, String)],
+        context_path: &str,
+        errors: &mut Vec<String>,
+    ) -> (Option<reqwest::Response>, bool) {
+        let mut all_not_found = true;
+        for &path in self.auth_login_paths() {
+            if !self.api_path_allowed(path) {
+                continue;
+            }
+            match self.send_once(reqwest::Method::POST, path, context_path, &[], Some(form), None, None).await {
+                Ok(value) if value.status().is_success() => return (Some(value), false),
+                Ok(value) => {
+                    all_not_found &= value.status() == reqwest::StatusCode::NOT_FOUND;
+                    match error_for_status(value, path).await {
+                        Ok(value) => return (Some(value), false),
+                        Err(err) => errors.push(err),
+                    }
+                }
+                Err(err) => {
+                    all_not_found = false;
+                    errors.push(err);
+                }
+            }
+        }
+        (None, all_not_found)
     }
 
     async fn access_token(&self) -> Result<Option<String>, String> {
@@ -345,24 +461,16 @@ impl NacosOpenApiAdmin {
 
         let form = vec![("username".to_string(), username.to_string()), ("password".to_string(), password.to_string())];
         let mut errors = Vec::new();
-        let mut resp = None;
-        for &path in self.auth_login_paths() {
-            if !self.api_path_allowed(path) {
-                continue;
-            }
-            match self.send_with_context_fallback(reqwest::Method::POST, path, &[], Some(&form), None, None).await {
-                Ok(value) if value.status().is_success() => {
-                    resp = Some(value);
-                    break;
-                }
-                Ok(value) => match error_for_status(value, path).await {
-                    Ok(value) => {
-                        resp = Some(value);
-                        break;
-                    }
-                    Err(err) => errors.push(err),
-                },
-                Err(err) => errors.push(err),
+        let context_path = self.effective_context_path();
+        let (mut resp, all_not_found) = self.try_login_paths(&form, context_path, &mut errors).await;
+        // Login is a POST, so it never takes the GET-only retry without the
+        // context path. A profile-less connection to a deployment served at
+        // the server root answers every probe under the implied `/nacos`
+        // context with 404; retry the probes at the root (#14527).
+        if resp.is_none() && all_not_found && self.cfg.context_path_implied && !context_path.trim().is_empty() {
+            resp = self.try_login_paths(&form, "", &mut errors).await.0;
+            if resp.is_some() {
+                self.root_context_detected.store(true, Ordering::Relaxed);
             }
         }
         let resp = resp.ok_or_else(|| {
@@ -3219,12 +3327,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn update_instance(&self, req: NacosInstanceUpdateRequest) -> Result<(), String> {
-        if req.target.service_name.trim().is_empty()
-            || req.target.ip.parse::<std::net::IpAddr>().is_err()
-            || req.target.port == 0
-        {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req.target)?;
         if req.patch.enabled.is_none()
             && req.patch.healthy.is_none()
             && req.patch.weight.is_none()
@@ -3282,9 +3385,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
     }
 
     async fn deregister_instance(&self, req: NacosInstanceRef) -> Result<(), String> {
-        if req.service_name.trim().is_empty() || req.ip.parse::<std::net::IpAddr>().is_err() || req.port == 0 {
-            return Err("Nacos instance service name, valid IP, and port are required".to_string());
-        }
+        validate_existing_instance_ref(&req)?;
         let namespace = self.namespace(req.namespace.as_deref());
         let mut params = vec![
             ("namespaceId".to_string(), namespace),
@@ -3343,7 +3444,7 @@ impl NacosAdmin for NacosOpenApiAdmin {
             page_no: Some(1),
             page_size: Some(1),
         });
-        let prometheus_future = crate::nacos::prometheus::scrape(&self.http, &self.cfg);
+        let prometheus_future = self.scrape_metrics();
 
         let (metrics_result, nodes_result, namespaces_result, configs_result, services_result, prometheus_result) = tokio::join!(
             metrics_future,
@@ -4130,6 +4231,9 @@ fn parse_config_history_item(
         app_name: optional_string_field(&item, &["appName", "app_name"]),
         operation: optional_string_field(&item, &["opType", "operation", "operateType", "type"]),
         operator: optional_string_field(&item, &["operator", "opUser", "srcUser", "createUser", "modifyUser", "user"]),
+        src_ip: optional_string_field(&item, &["srcIp"]),
+        src_user: optional_string_field(&item, &["srcUser"]),
+        op_type: optional_string_field(&item, &["opType"]),
         last_modified_time: optional_string_field(
             &item,
             &[
@@ -4325,6 +4429,17 @@ fn instance_ref_form(namespace: String, target: NacosInstanceRef) -> Vec<(String
         form.push(("ephemeral".to_string(), value.to_string()));
     }
     form
+}
+
+fn validate_existing_instance_ref(target: &NacosInstanceRef) -> Result<(), String> {
+    // Nacos identifies existing instances by their advertised address. Keep a
+    // registered hostname as-is so lookups never target a different instance.
+    let valid_address = target.ip.parse::<std::net::IpAddr>().is_ok()
+        || (target.ip.len() <= 128 && rustls::pki_types::DnsName::try_from(target.ip.as_str()).is_ok());
+    if target.service_name.trim().is_empty() || !valid_address || target.port == 0 {
+        return Err("Nacos instance service name, valid IP or hostname, and port are required".to_string());
+    }
+    Ok(())
 }
 
 fn instance_update_form(namespace: String, req: NacosInstanceUpdateRequest) -> Vec<(String, String)> {
@@ -4744,6 +4859,7 @@ mod tests {
             display_server_addr: server_addr,
             namespace: String::new(),
             context_path: String::new(),
+            context_path_implied: false,
             managed_namespaces: Vec::new(),
             namespace_discovery: Default::default(),
             rnacos_console_addr: String::new(),
@@ -4756,6 +4872,188 @@ mod tests {
             page_size: 100,
             connect_override: None,
         }
+    }
+
+    // 仅用于本地 HTTPS 网关用例的自签测试证书（CN/SAN = nacos.example.com），不保护任何真实服务。
+    const GATEWAY_TEST_CERT: &str = "-----BEGIN CERTIFICATE-----\nMIIBjDCCATKgAwIBAgIUDvID2xSs+AWZz03zWVL3PsEAcMAwCgYIKoZIzj0EAwIw\nHDEaMBgGA1UEAwwRbmFjb3MuZXhhbXBsZS5jb20wIBcNMjYxMjE1MDcxNzIxWhgP\nMjEyNjExMjEwNzE3MjFaMBwxGjAYBgNVBAMMEW5hY29zLmV4YW1wbGUuY29tMFkw\nEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAERmMqjVj4aZS+3gv7DD7iHFDDBEbJvGIT\nwATWlnl5N4xADMYukfeUZ/V9RTJ8N4Mcf11b0Wi9XgIvI94kWd4S4aNQME4wHQYD\nVR0OBBYEFAj7kFj0AFVJ7EQrOiprGMUeXYa7MA8GA1UdEwEB/wQFMAMBAf8wHAYD\nVR0RBBUwE4IRbmFjb3MuZXhhbXBsZS5jb20wCgYIKoZIzj0EAwIDSAAwRQIhAI+B\nyxKKcjsux5g8mOyKw/xm9J4qRIMDTH6psZWoj0WJAiBFcdwh18HBZHiWUFtlJlYc\niCCSDPH2/Dy+LvkBh+refA==\n-----END CERTIFICATE-----\n";
+    const GATEWAY_TEST_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQghQuDrZrsdrdIgJ7c\nBVcXYDDcLjL8J4JbsJAE3yo8nSKhRANCAARGYyqNWPhplL7eC/sMPuIcUMMERsm8\nYhPABNaWeXk3jEAMxi6R95Rn9X1FMnw3gxx/XVvRaL1eAi8j3iRZ3hLh\n-----END PRIVATE KEY-----\n";
+
+    fn gateway_acceptor(versions: &[&'static rustls::SupportedProtocolVersion]) -> tokio_rustls::TlsAcceptor {
+        let certs = rustls_pemfile::certs(&mut GATEWAY_TEST_CERT.as_bytes()).collect::<Result<Vec<_>, _>>().unwrap();
+        let key = rustls_pemfile::private_key(&mut GATEWAY_TEST_KEY.as_bytes()).unwrap().unwrap();
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap();
+        tokio_rustls::TlsAcceptor::from(std::sync::Arc::new(tls_config))
+    }
+
+    /// 本地 HTTPS 网关：接受一条连接，返回 TLS 握手里的 SNI 与 HTTP 请求的 `Host` 头。
+    async fn serve_one_https_request(
+        listener: tokio::net::TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+    ) -> (Option<String>, Option<String>) {
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut tls = acceptor.accept(tcp).await.unwrap();
+        let sni = tls.get_ref().1.server_name().map(str::to_string);
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = tls.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        let head = String::from_utf8_lossy(&request).to_string();
+        let host = head
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        let response =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+        tls.write_all(response.as_bytes()).await.unwrap();
+        tls.shutdown().await.ok();
+        (sni, host)
+    }
+
+    // Run with --features reqwest/default on macOS to exercise desktop feature unification.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn nacos_https_supports_tls13_and_tls12_with_explicit_skip_verify() {
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut cfg = test_admin_config(format!("https://{}", listener.local_addr().unwrap()));
+            cfg.tls_skip_verify = true;
+            let gateway = tokio::spawn(serve_one_https_request(listener, gateway_acceptor(&[version])));
+            let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+            admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap();
+            gateway.await.unwrap();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn nacos_https_reaches_certificate_verification_on_tls13_by_default() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cfg = test_admin_config("https://nacos.example.com".into())
+            .with_forwarded_endpoint("127.0.0.1", listener.local_addr().unwrap().port())
+            .unwrap();
+        let gateway = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            gateway_acceptor(&[&rustls::version::TLS13]).accept(tcp).await.unwrap_err()
+        });
+        let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+        admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap_err();
+        // The self-signed certificate must be rejected *after* negotiating TLS 1.3.
+        let err = gateway.await.unwrap();
+        assert!(
+            matches!(
+                err.get_ref().and_then(|e| e.downcast_ref::<rustls::Error>()),
+                Some(rustls::Error::AlertReceived(
+                    rustls::AlertDescription::UnknownCA
+                        | rustls::AlertDescription::CertificateUnknown
+                        | rustls::AlertDescription::BadCertificate
+                ))
+            ),
+            "{err:?}"
+        );
+    }
+
+    /// 走传输层转发时：TCP 连到本地转发端口，TLS 仍使用原域名（SNI），HTTP `Host` 保持配置的逻辑地址。
+    async fn assert_forwarded_https_keeps_logical_host(server_addr: &str, expected_host: &str) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let forwarded_port = listener.local_addr().unwrap().port();
+        let gateway = tokio::spawn(serve_one_https_request(listener, gateway_acceptor(rustls::DEFAULT_VERSIONS)));
+
+        let mut config = test_admin_config(server_addr.to_string());
+        config.version_mode = Some(NacosVersionMode::V2);
+        // 测试证书是自签的，客户端无法按 CA 校验；SNI 由网关侧断言。
+        config.tls_skip_verify = true;
+        let config = config.with_forwarded_endpoint("127.0.0.1", forwarded_port).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.request(reqwest::Method::GET, "/v1/cs/configs", vec![], None, None).await.unwrap();
+
+        let (sni, host) = gateway.await.unwrap();
+        assert_eq!(sni.as_deref(), Some("nacos.example.com"), "TLS must use the original domain as SNI");
+        assert_eq!(host.as_deref(), Some(expected_host), "HTTP authority must stay the configured logical address");
+    }
+
+    /// r-nacos 控制台请求发往另一个地址，`Host` 必须是控制台自己的地址，不能被主服务器的逻辑地址覆盖。
+    #[tokio::test]
+    async fn forwarded_endpoint_keeps_rnacos_console_host() {
+        let console = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let console_address = console.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = console.accept().await.unwrap();
+            let request = read_http_request(&mut socket).await;
+            write_json_response(&mut socket, r#"{"success":true,"data":{"value":"ok","configType":"TEXT"}}"#).await;
+            request
+        });
+        let mut config = test_admin_config("https://nacos.example.com".to_string());
+        config.rnacos_console_addr = format!("http://{console_address}");
+        let config = config.with_forwarded_endpoint("127.0.0.1", 1).unwrap();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        admin.detected_rnacos.store(true, Ordering::Relaxed);
+
+        admin
+            .get_config(NacosConfigKey {
+                namespace: Some("public".to_string()),
+                data_id: "a".to_string(),
+                group: "g".to_string(),
+            })
+            .await
+            .unwrap();
+
+        let request = server.await.unwrap();
+        let host = request
+            .lines()
+            .find_map(|line| line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("host")))
+            .map(|(_, value)| value.trim().to_string());
+        assert_eq!(host.as_deref(), Some(console_address.to_string().as_str()));
+    }
+
+    #[tokio::test]
+    async fn forwarded_metrics_only_use_the_logical_host_for_auto_discovery() {
+        for custom in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                let body = "# TYPE system_cpu_usage gauge\nsystem_cpu_usage 0.4\n";
+                let response =
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                socket.write_all(response.as_bytes()).await.unwrap();
+                request
+            });
+            let mut cfg = test_admin_config("http://nacos.example.com:8848".to_string())
+                .with_forwarded_endpoint("127.0.0.1", address.port())
+                .unwrap();
+            if custom {
+                cfg.metrics_mode = crate::nacos::config::NacosMetricsMode::Custom;
+                cfg.metrics_url = format!("http://{address}/metrics");
+            }
+            let admin = NacosOpenApiAdmin::new(cfg).unwrap();
+            let snapshot = admin.scrape_metrics().await.unwrap().unwrap();
+            assert_eq!(snapshot.resource.cpu_ratio, Some(0.4));
+            let request = server.await.unwrap();
+            let expected = if custom { address.to_string() } else { "nacos.example.com:8848".to_string() };
+            assert!(request.lines().any(|line| line.eq_ignore_ascii_case(&format!("Host: {expected}"))), "{request}");
+        }
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_sees_original_sni_and_logical_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com", "nacos.example.com").await;
+    }
+
+    #[tokio::test]
+    async fn forwarded_https_gateway_keeps_explicit_logical_port_in_host() {
+        assert_forwarded_https_keeps_logical_host("https://nacos.example.com:8443", "nacos.example.com:8443").await;
     }
 
     #[tokio::test]
@@ -4864,6 +5162,51 @@ mod tests {
             assert!(error.contains("403"), "{error}");
             assert_eq!(server.await.unwrap(), ["prod", "pre"]);
         }
+    }
+
+    #[tokio::test]
+    async fn implied_context_falls_back_to_root_without_hiding_manual_scope_denial() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let mut checked = Vec::new();
+            let mut saw_implied_path = false;
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let target = read_request_target(&mut socket).await;
+                assert!(!target.contains("/namespaces") && !target.contains("/namespace/list"), "{target}");
+                if target.starts_with("/nacos/") {
+                    saw_implied_path = true;
+                    socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                } else if target.starts_with("/v1/cs/configs?") {
+                    let url = reqwest::Url::parse(&format!("http://localhost{target}")).unwrap();
+                    let params = url.query_pairs().collect::<HashMap<_, _>>();
+                    let namespace = params.get("tenant").unwrap().to_string();
+                    checked.push(namespace.clone());
+                    if namespace == "pre" {
+                        socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 13\r\nConnection: close\r\n\r\naccess denied").await.unwrap();
+                        return (saw_implied_path, checked);
+                    }
+                    assert_eq!(namespace, "prod");
+                    write_json_response(&mut socket, r#"{"totalCount":0,"pageItems":[]}"#).await;
+                } else {
+                    write_json_response(&mut socket, "{}").await;
+                }
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V2);
+        config.context_path = "/nacos".to_string();
+        config.context_path_implied = true;
+        config.namespace_discovery = NacosNamespaceDiscovery::Manual;
+        config.managed_namespaces = vec!["prod".to_string(), "pre".to_string()];
+        let error = NacosOpenApiAdmin::new(config).unwrap().test_connection().await.unwrap_err();
+        assert!(error.contains("403"), "{error}");
+        assert_eq!(server.await.unwrap(), (true, vec!["prod".to_string(), "pre".to_string()]));
     }
 
     #[tokio::test]

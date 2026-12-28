@@ -121,6 +121,26 @@ pub async fn mongo_create_database_core(state: &AppState, connection_id: &str, d
     }
 }
 
+pub async fn mongo_create_collection_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    collection: &str,
+) -> Result<(), String> {
+    mongo_driver::validate_mongo_namespace_name(database, "Database")?;
+    mongo_driver::validate_mongo_namespace_name(collection, "Collection")?;
+    ensure_document_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
+    match &pool {
+        PoolKind::MongoDb(client) => mongo_driver::create_collection(client, database, collection).await,
+        PoolKind::Agent(client) => {
+            let command = mongodb::bson::doc! { "create": collection };
+            agent_run_command_document(client, database, command, "create collection").await.map(|_| ())
+        }
+        _ => Err("Not a MongoDB connection".to_string()),
+    }
+}
+
 pub async fn mongo_drop_database_core(state: &AppState, connection_id: &str, database: &str) -> Result<(), String> {
     mongo_driver::validate_mongo_namespace_name(database, "Database")?;
     ensure_document_pool(state, connection_id).await?;
@@ -1224,6 +1244,10 @@ pub async fn execute_mongo_command_core(
             let result = mongo_show_databases_core(state, connection_id).await?;
             mongo_show_databases_query_result(result.documents, max_rows)
         }
+        MongoCommand::ShowCollections => {
+            let collections = mongo_list_collections_core(state, connection_id, database).await?;
+            Ok(mongo_show_collections_query_result(collections, max_rows))
+        }
         MongoCommand::RunCommand { command_json } => {
             let result = mongo_run_command_core(state, connection_id, database, command_json).await?;
             Ok(mongo_documents_query_result(result.documents))
@@ -1583,6 +1607,21 @@ fn mongo_documents_query_result(documents: Vec<serde_json::Value>) -> QueryResul
         })
         .collect();
     query_result(columns, rows, 0)
+}
+
+pub fn mongo_show_collections_query_result(mut collections: Vec<CollectionInfo>, max_rows: usize) -> QueryResult {
+    // GridFS bucket entries are sidebar groupings. Their backing collections are listed separately.
+    collections.retain(|collection| collection.kind.as_deref() != Some("bucket"));
+    let total = collections.len();
+    let rows = collections
+        .into_iter()
+        .take(max_rows.max(1))
+        .map(|collection| vec![serde_json::Value::String(collection.name)])
+        .collect();
+    let mut result = query_result(vec!["name".to_string()], rows, u64::try_from(total).unwrap_or(u64::MAX));
+    result.truncated = result.rows.len() < total;
+    result.has_more = result.truncated;
+    result
 }
 
 pub fn mongo_show_databases_query_result(

@@ -88,7 +88,7 @@ func (s *server) queryValues(sql, database string, limit, timeoutSecs int) (quer
 		}
 		defer dataset.Close()
 		columns := append([]string(nil), dataset.GetColumnNames()...)
-		columnTypes := normalizedColumnTypes(dataset.GetColumnTypes(), columns, connected.dialect, connected.timestampPrecision)
+		columnTypes := normalizedColumnTypes(dataset.GetColumnTypes(), columns, connected.dialect, connected.timestampPrecision, sql)
 		rows, truncated, err := readDataset(ctx, dataset, connected, columns, columnTypes, limit)
 		if err != nil {
 			return queryResult{}, err
@@ -164,7 +164,7 @@ func (s *server) executeQueryPage(options queryOptions, requestedPageSize int) (
 			dataset:     dataset,
 			client:      connected,
 			columns:     append([]string(nil), dataset.GetColumnNames()...),
-			columnTypes: normalizedColumnTypes(dataset.GetColumnTypes(), dataset.GetColumnNames(), connected.dialect, connected.timestampPrecision),
+			columnTypes: normalizedColumnTypes(dataset.GetColumnTypes(), dataset.GetColumnNames(), connected.dialect, connected.timestampPrecision, sql),
 			remaining:   limit,
 		}
 		rows, hasMore, truncated, err := s.readQuerySessionPage(ctx, queryState, pageSize)
@@ -273,7 +273,7 @@ func (s *server) nextDatasetRow(ctx context.Context, state *querySession) ([]any
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	hasNext, err := state.dataset.Next()
+	hasNext, err := state.dataset.NextWithContext(ctx)
 	if err != nil || !hasNext {
 		return nil, false, err
 	}
@@ -388,7 +388,7 @@ func readDataset(ctx context.Context, dataset *client.SessionDataSet, connected 
 		if err := ctx.Err(); err != nil {
 			return nil, false, err
 		}
-		hasNext, err := dataset.Next()
+		hasNext, err := dataset.NextWithContext(ctx)
 		if err != nil {
 			return nil, false, err
 		}
@@ -407,7 +407,7 @@ func readDataset(ctx context.Context, dataset *client.SessionDataSet, connected 
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
-	hasNext, err := dataset.Next()
+	hasNext, err := dataset.NextWithContext(ctx)
 	return rows, hasNext, err
 }
 
@@ -470,8 +470,12 @@ func normalizeIoTDBValue(value any, columnType string) any {
 	}
 }
 
-func normalizedColumnTypes(values, columns []string, dialect, timestampPrecision string) []string {
+// normalizedColumnTypes types a result set for the grid. sql is the statement
+// that produced it: an `AS alias` hides the aggregate behind a time aggregate's
+// column name, so the SELECT list is consulted to find the aliased ones.
+func normalizedColumnTypes(values, columns []string, dialect, timestampPrecision, sql string) []string {
 	result := make([]string, len(columns))
+	var aliases map[string]struct{}
 	for index := range result {
 		if index < len(values) {
 			result[index] = strings.ToUpper(values[index])
@@ -485,31 +489,18 @@ func normalizedColumnTypes(values, columns []string, dialect, timestampPrecision
 		}
 		// max_time/min_time aggregates return INT64 epoch values in the tree
 		// dialect; type them as timestamps so the grid renders standard times.
-		if dialect == client.TreeSqlDialect && iotdbColumnTypeBase(result[index]) == "INT64" && isTimeAggregationColumn(columns[index]) {
+		if dialect != client.TreeSqlDialect || iotdbColumnTypeBase(result[index]) != "INT64" {
+			continue
+		}
+		if aliases == nil {
+			aliases = timeAggregationAliases(sql)
+		}
+		_, aliased := aliases[columns[index]]
+		if aliased || isTimeAggregationExpression(columns[index]) {
 			result[index] = timestampColumnType(timestampPrecision)
 		}
 	}
 	return result
-}
-
-func isTimeAggregationColumn(column string) bool {
-	trimmed := strings.TrimSpace(column)
-	for _, prefix := range []string{"max_time(", "min_time("} {
-		if len(trimmed) > len(prefix) && strings.EqualFold(trimmed[:len(prefix)], prefix) {
-			return true
-		}
-	}
-	for _, prefix := range []string{"max_by(", "min_by("} {
-		if len(trimmed) <= len(prefix) || !strings.EqualFold(trimmed[:len(prefix)], prefix) {
-			continue
-		}
-		arguments := trimmed[len(prefix):]
-		comma := strings.IndexByte(arguments, ',')
-		if comma > 0 && strings.EqualFold(strings.TrimSpace(arguments[:comma]), "time") {
-			return true
-		}
-	}
-	return false
 }
 
 func timestampColumnType(precision string) string {
@@ -527,9 +518,21 @@ func isTreeTimeColumn(dialect string, columns []string, index int) bool {
 	return dialect == client.TreeSqlDialect && index == 0 && len(columns) > 0 && strings.EqualFold(columns[0], "Time")
 }
 
+// noLimitTimeoutMs is what dbx's "no limit" setting (timeoutSecs = 0) maps to.
+// IoTDB's per-query timeout has no true "disable" value on the wire: probing
+// 1.3.7 shows 0 and negatives both fall back to the server's
+// query_timeout_threshold (60 s default — the cause of #13935), so a no-limit
+// run sends a 100-year budget instead, which bounds deadline arithmetic far
+// below int64 overflow while never firing.
+const noLimitTimeoutMs = int64(100 * 365 * 24 * time.Hour / time.Millisecond)
+
 func timeoutMilliseconds(timeoutSecs int) *int64 {
-	if timeoutSecs <= 0 {
+	if timeoutSecs < 0 {
 		return nil
+	}
+	if timeoutSecs == 0 {
+		value := noLimitTimeoutMs
+		return &value
 	}
 	value := int64(timeoutSecs) * 1000
 	return &value

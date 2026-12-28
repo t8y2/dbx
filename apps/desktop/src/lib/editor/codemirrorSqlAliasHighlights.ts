@@ -1,3 +1,4 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { StateEffect, type Extension, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { MAX_ALIAS_HIGHLIGHT_SQL_LENGTH, sqlAliasHighlightGroups, type SqlAliasHighlightGroup } from "@/lib/sql/semantic/aliasHighlights";
@@ -7,6 +8,17 @@ import type { SqlSemanticBuildOptions } from "@/lib/sql/semantic/types";
 
 const refreshAliasHighlights = StateEffect.define<null>();
 const aliasMark = Decoration.mark({ class: "cm-sqlAliasHighlight" });
+const aliasHighlightTheme = EditorView.baseTheme({
+  ".cm-sqlAliasHighlight": {
+    backgroundColor: "rgb(34 139 74 / 0.16)",
+    boxShadow: "inset 0 0 0 1px rgb(34 139 74 / 0.28)",
+    borderRadius: "2px",
+  },
+  "&dark .cm-sqlAliasHighlight": {
+    backgroundColor: "rgb(110 231 183 / 0.18)",
+    boxShadow: "inset 0 0 0 1px rgb(110 231 183 / 0.32)",
+  },
+});
 
 export function createSqlAliasHighlights(options: SqlSemanticBuildOptions & { enabled: boolean }): Extension {
   if (!options.enabled) return [];
@@ -64,7 +76,7 @@ export function createSqlAliasHighlights(options: SqlSemanticBuildOptions & { en
             if (!window) {
               // Avoid flattening huge documents while the incremental parser is still catching up.
               if (state.doc.length > MAX_ALIAS_HIGHLIGHT_SQL_LENGTH) return;
-              this.sql ||= state.doc.toString();
+              this.sql ||= sqlDocumentText(state.doc);
               window = resolveSqlStatementWindow(this.sql, cursor, state, sqlSemanticDialectFor(options).id);
             }
             this.window = window;
@@ -81,16 +93,6 @@ export function createSqlAliasHighlights(options: SqlSemanticBuildOptions & { en
       },
       { decorations: (plugin) => plugin.decorations },
     ),
-    EditorView.baseTheme({
-      ".cm-sqlAliasHighlight": {
-        backgroundColor: "rgb(34 139 74 / 0.16)",
-        boxShadow: "inset 0 0 0 1px rgb(34 139 74 / 0.28)",
-        borderRadius: "2px",
-      },
-      "&dark .cm-sqlAliasHighlight": {
-        backgroundColor: "rgb(110 231 183 / 0.18)",
-        boxShadow: "inset 0 0 0 1px rgb(110 231 183 / 0.32)",
-      },
-    }),
+    aliasHighlightTheme,
   ];
 }

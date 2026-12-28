@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
-import { isDangerousSql, stripSqlComments, supportsSqlTemplateParameters } from "../../apps/desktop/src/composables/useSqlExecution.ts";
+import type { ConnectionConfig, DatabaseType, QueryTab } from "../../apps/desktop/src/types/database.ts";
+import { isDangerousSql, requiresDatabaseSelection, stripSqlComments, supportsSqlTemplateParameters } from "../../apps/desktop/src/composables/useSqlExecution.ts";
 
 test("stripSqlComments removes block comments", () => {
   assert.equal(stripSqlComments("SELECT /* drop */ 1").includes("drop"), false);
@@ -84,4 +85,11 @@ test("detects destructive Elasticsearch requests across a parsed request list", 
   assert.equal(isDangerousSql("GET /_cluster/health\n\n/* DELETE /production-index */\nGET /_cat/indices", "elasticsearch"), false);
   assert.equal(isDangerousSql('DELETE /_search/scroll\n{"scroll_id":"abc"}', "elasticsearch"), false);
   assert.equal(isDangerousSql("DELETE /production-index", "easysearch"), true);
+});
+
+test("TDengine runs a query without a selected database, like MySQL", () => {
+  const blocked = (dbType: DatabaseType) => requiresDatabaseSelection({ mode: "query", database: "" } as QueryTab, { db_type: dbType } as ConnectionConfig);
+  assert.equal(blocked("tdengine"), false);
+  assert.equal(blocked("mysql"), false);
+  assert.equal(blocked("clickhouse"), true);
 });

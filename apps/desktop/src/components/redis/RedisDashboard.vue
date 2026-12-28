@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { RefreshCw, Loader2, Search, ChevronDown, ChevronRight, Clock, Info, HardDrive, Activity, Target, Database, Users, Terminal, AlertCircle } from "@lucide/vue";
+import { RefreshCcw, Loader2, Search, ChevronDown, ChevronRight, Clock, Info, HardDrive, Activity, Target, Database, Users, Terminal, AlertCircle } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
 import type { RedisNodeEndpoint, RedisCommandResult } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -73,6 +75,12 @@ const infoSectionI18nKeys: Record<string, string> = {
   Errorstats: "redis.dashboard.sections.errorstats",
   Latencystats: "redis.dashboard.sections.latencystats",
   Cluster: "redis.dashboard.sections.cluster",
+  // Valkey 9.2 additionally reports Throttling, Cluster Info and Scripting
+  // Engines sections. Older servers (Valkey 8, Redis) simply lack the headers,
+  // and parseInfoText only renders sections present in the INFO payload.
+  Throttling: "redis.dashboard.sections.throttling",
+  "Cluster Info": "redis.dashboard.sections.clusterInfo",
+  "Scripting Engines": "redis.dashboard.sections.scriptingEngines",
   Keyspace: "redis.dashboard.sections.keyspace",
 };
 
@@ -81,8 +89,11 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null;
 // ---------------------------------------------------------------------------
 // Connection mode
 // ---------------------------------------------------------------------------
+const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const connectionName = computed(() => connection.value?.name ?? "");
+
 const connectionMode = computed(() => {
-  return connectionStore.getConfig(props.connectionId)?.redis_connection_mode;
+  return connection.value?.redis_connection_mode;
 });
 
 const isClusterMode = computed(() => connectionMode.value === "cluster");
@@ -249,6 +260,22 @@ const connectedClients = computed(() => {
 });
 
 // ---------------------------------------------------------------------------
+// Server identity
+// ---------------------------------------------------------------------------
+// INFO's `valkey_version` field identifies Valkey 8+ servers. Saved connection
+// metadata and the configured valkey profile cover servers that do not
+// advertise the field (Valkey 7.2) and INFO-denied ACL setups.
+const serverIdentity = computed(() => {
+  const infoValkeyVersion = findValue("Server", "valkey_version")?.trim();
+  const infoRedisVersion = findValue("Server", "redis_version")?.trim();
+  const databaseInfo = connection.value?.database_info;
+  const isValkey = !!infoValkeyVersion || databaseInfo?.productName === "Valkey" || connection.value?.driver_profile === "valkey";
+  const version = infoValkeyVersion || infoRedisVersion || databaseInfo?.productVersion?.trim() || "";
+  const name = isValkey ? "Valkey" : "Redis";
+  return { iconType: isValkey ? "valkey" : "redis", label: serverIdentityLabel(name, version) };
+});
+
+// ---------------------------------------------------------------------------
 // Search / filter
 // ---------------------------------------------------------------------------
 const filteredSections = computed(() => {
@@ -362,50 +389,45 @@ function copyEntryValue(entry: InfoEntry) {
 
 <template>
   <div class="h-full flex flex-col bg-background">
-    <!-- Header toolbar -->
-    <div class="shrink-0 border-b bg-muted/20 px-4 py-2">
-      <!-- Top row: node selector (cluster only) + refresh controls -->
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0">
-          <div v-if="showNodeSelector && nodeOptions.length > 0" class="flex items-center gap-2">
-            <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t("redis.dashboard.node") }}:</span>
-            <Select v-model="selectedNodeIndex" @update:model-value="fetchInfo">
-              <SelectTrigger class="h-7 w-auto min-w-[140px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="(node, i) in nodeOptions" :key="i" :value="String(i)" class="text-xs">
-                  {{ node }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <!-- Auto-refresh select -->
-          <Select v-model="autoRefreshInterval">
-            <SelectTrigger class="h-7 w-auto min-w-[80px] text-xs">
-              <Clock class="mr-1 h-3 w-3" />
+    <!-- Header toolbar: server identity on the left, node selector and refresh controls on the right -->
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <div class="ml-auto flex items-center gap-2">
+        <div v-if="showNodeSelector && nodeOptions.length > 0" class="flex items-center gap-2">
+          <Select v-model="selectedNodeIndex" @update:model-value="fetchInfo">
+            <SelectTrigger class="h-7 w-auto min-w-[140px] text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem :value="0" class="text-xs">{{ t("redis.dashboard.off") }}</SelectItem>
-              <SelectItem :value="1" class="text-xs">1s</SelectItem>
-              <SelectItem :value="5" class="text-xs">5s</SelectItem>
-              <SelectItem :value="15" class="text-xs">15s</SelectItem>
-              <SelectItem :value="30" class="text-xs">30s</SelectItem>
+              <SelectItem v-for="(node, i) in nodeOptions" :key="i" :value="String(i)" class="text-xs">
+                {{ node }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <!-- Auto-refresh select -->
+          <Select v-model="autoRefreshInterval">
+            <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+              <Clock class="mr-1 size-3" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="0">{{ t("redis.dashboard.off") }}</SelectItem>
+              <SelectItem :value="1">1s</SelectItem>
+              <SelectItem :value="5">5s</SelectItem>
+              <SelectItem :value="15">15s</SelectItem>
+              <SelectItem :value="30">30s</SelectItem>
             </SelectContent>
           </Select>
           <!-- Refresh button -->
-          <Tooltip>
-            <TooltipTrigger as-child>
-              <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="loading" @click="handleRefresh">
-                <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
-                <RefreshCw v-else class="h-3.5 w-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{{ t("redis.dashboard.refresh") }}</TooltipContent>
-          </Tooltip>
+          <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="handleRefresh">
+            <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
+            <RefreshCcw v-else class="h-3.5 w-3.5" />
+            {{ t("grid.refresh") }}
+          </Button>
         </div>
       </div>
     </div>

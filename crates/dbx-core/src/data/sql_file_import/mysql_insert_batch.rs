@@ -1,4 +1,4 @@
-//! Pack independent literal INSERTs into one COM_QUERY, not one multi-row
+//! Pack independent INSERTs into one COM_QUERY, not one multi-row
 //! INSERT: MySQL still sets LAST_INSERT_ID() and reports errors per statement.
 use super::*;
 use crate::query::{await_stream_with_progress_timeout, timeout_error_for, StreamProgressClock};
@@ -16,15 +16,27 @@ pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> Option<u
         .map(|bytes| bytes.min(crate::sql::SQL_FILE_INSERT_STATEMENT_MAX_BYTES))
 }
 
-fn is_literal_insert(sql: &str) -> bool {
+fn is_batchable_insert(sql: &str) -> bool {
     // Deliberately narrow. No session expressions, executable comments,
     // RETURNING, embedded delimiters or SQL-mode-dependent backslash escapes.
     static INSERT: LazyLock<regex::Regex> = LazyLock::new(|| {
         let name = r"(?:[a-z_][a-z0-9_$]*|`[a-z0-9_$]+`)";
         let value = r"(?:null|[+-]?[0-9]+(?:\.[0-9]+)?|'(?:[^'\\;\x00]|'')*')";
-        regex::Regex::new(&format!(
-            r"(?i)\Ainsert\s+into\s+{name}(?:\.{name})?\s*(?:\(\s*{name}(?:\s*,\s*{name})*\s*\)\s*)?values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)\z"
-        )).expect("valid literal INSERT pattern")
+        let qualified = format!(r"{name}(?:\.{name})?");
+        let columns = format!(r"\(\s*{name}(?:\s*,\s*{name})*\s*\)");
+        let target = format!(r"insert\s+(?:ignore\s+)?into\s+{qualified}\s*(?:{columns}\s*)?");
+        let values = format!(r"values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+
+        // Only simple filtered lookups. Keep each SELECT intact so zero or
+        // multiple matches and ignored duplicates have their own OK packet.
+        let item = format!(r"(?:{qualified}|{value}|now\(\))");
+        let table = format!(r"{qualified}(?:\s+(?:as\s+)?{name})?");
+        let join = format!(r"\s+(?:(?:left|inner)\s+)?join\s+{table}\s+on\s+{qualified}\s*=\s*{qualified}");
+        let predicate = format!(r"{qualified}\s*=\s*{value}");
+        let select = format!(
+            r"select\s+{item}(?:\s*,\s*{item})*\s+from\s+{table}(?:{join})*\s+where\s+{predicate}(?:\s+and\s+{predicate})*"
+        );
+        regex::Regex::new(&format!(r"(?i)\A{target}(?:{values}|{select})\z")).expect("valid INSERT pattern")
     });
     INSERT.is_match(sql)
 }
@@ -40,7 +52,7 @@ fn plan_packet(statements: &[ControlledSqlFileImportStatement], limit: usize) ->
             || stmt.kind != SqlFileImportStatementKind::Execute
             || stmt.source_statement_count != 1
             || sql.len() + separator.len() + stmt.sql.len() > limit
-            || !is_literal_insert(&stmt.sql)
+            || !is_batchable_insert(&stmt.sql)
         {
             break;
         }
@@ -188,18 +200,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_simple_single_row_values() {
+    fn accepts_only_simple_values_and_filtered_selects() {
         for sql in [
             "INSERT INTO `logs` (`id`, `text`) VALUES (42, '中文, it''s ok')",
             "insert into db.t values (NULL, -10.25, '')",
+            "INSERT IGNORE INTO t VALUES (1, 'ok')",
+            "INSERT INTO dst(id) SELECT s.id FROM db.src AS s WHERE s.id = 1",
+            "insert ignore into dst(id, amount, dt) SELECT id, 9.50, now() from src \
+             left join prices p on p.code = code where category = 'a' and code = 'b'",
         ] {
-            assert!(is_literal_insert(sql), "{sql}");
+            assert!(is_batchable_insert(sql), "{sql}");
         }
         for sql in [
             "INSERT INTO t VALUES (LAST_INSERT_ID())",
             "INSERT INTO t VALUES (@id)",
             "INSERT INTO t VALUES (1) RETURNING id",
             "INSERT INTO t SELECT * FROM u",
+            "INSERT IGNORE INTO t SELECT id FROM u",
+            "INSERT IGNORE INTO t SELECT @v FROM u WHERE id = 1",
+            "INSERT INTO t SELECT LAST_INSERT_ID() FROM u WHERE id = 1",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 RETURNING id",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 FOR UPDATE",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 ON DUPLICATE KEY UPDATE id=2",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1; COMMIT",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 /*! UNION SELECT 2 */",
+            "INSERT INTO t SELECT id FROM u WHERE id = (SELECT 1)",
+            "INSERT IGNORE INTO t SELECT id FROM u WHERE id = 'x; y'",
             "INSERT INTO t VALUES (1),(2)",
             "INSERT INTO t VALUES (1); DELETE FROM t",
             "INSERT INTO t VALUES (1) -- trailing comment",
@@ -209,8 +235,20 @@ mod tests {
             "INSERT INTO t VALUES ('a;b')",
             "COMMIT",
         ] {
-            assert!(!is_literal_insert(sql), "{sql}");
+            assert!(!is_batchable_insert(sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn packs_lookup_inserts_verbatim_until_a_session_expression() {
+        let lookup = "INSERT IGNORE INTO dst(id,dt) SELECT s.id,NOW() FROM src s \
+                      LEFT JOIN tags t ON t.id=s.id WHERE s.kind='x' AND s.id=1";
+        let ignored = "INSERT IGNORE INTO dst VALUES (2, '2026-12-01')";
+        let input = [lookup, ignored, "INSERT INTO audit VALUES (ROW_COUNT())", lookup]
+            .map(|sql| SqlStatementWithControl { sql: sql.into(), stop_on_error: false });
+        let plan = plan_sql_file_statements(&input, Some(DatabaseType::Mysql), None, false, None);
+        assert_eq!(plan_packet(&plan, usize::MAX), Some((format!("{lookup}{SEPARATOR}{ignored}"), 2)));
+        assert_eq!(plan_packet(&plan[2..], usize::MAX), None);
     }
 
     #[test]

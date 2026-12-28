@@ -4,7 +4,7 @@ import { foldEffect, foldedRanges, unfoldEffect } from "@codemirror/language";
 import { Transaction, type StateEffect } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { createDeferredEditorTask } from "@/lib/editor/deferredEditorTask";
-import { focusEditorView } from "@/lib/editor/queryEditorFocus";
+import { focusEditorView, isSqlLibraryTreeFocused } from "@/lib/editor/queryEditorFocus";
 import { restoreQueryEditorBookmarks, queryEditorBookmarkLines } from "@/lib/editor/codemirrorBookmarks";
 import { bookmarkDocumentChange } from "@/lib/editor/workspaceBookmarks";
 import type { ShallowRef, Ref } from "vue";
@@ -419,7 +419,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
 
   function restoreEditorFocus() {
     const focusEditorAcrossFrames = () => {
-      focusEditorView(view.value);
+      if (!isSqlLibraryTreeFocused()) focusEditorView(view.value);
     };
     focusEditorAcrossFrames();
     nextTick(() => {

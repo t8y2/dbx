@@ -57,6 +57,7 @@ import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
+import { eventTargetAllowsAppClipboardShortcut } from "@/lib/common/clipboard";
 import { isCopySidebarSelectionShortcut, isPasteSidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
@@ -73,7 +74,7 @@ import { savedSqlDatabaseScopeKey } from "@/lib/savedSql/savedSqlDatabaseTree";
 import { getSavedSqlDisplayMode, getSavedSqlExpandedConnectionIds, getSavedSqlExpandedFolderIds, saveSavedSqlDisplayMode, saveSavedSqlExpandedConnectionIds, saveSavedSqlExpandedFolderIds, type SavedSqlDisplayMode } from "@/lib/savedSql/savedSqlUiState";
 import { ensureSqlExtension, extractCandidateDatabaseFromName, nextAvailableSqlName } from "@/lib/savedSql/savedSqlFileName";
 import { savedSqlImportTarget } from "@/lib/savedSql/savedSqlImportTarget";
-import { buildSavedSqlTreeRows, savedSqlFolderBranchMatches, type SavedSqlTreeRow, type SavedSqlTreeSortMode } from "@/lib/savedSql/savedSqlTreeRows";
+import { buildSavedSqlTreeRows, savedSqlFolderBranchMatches, savedSqlSiblingFileIds, type SavedSqlTreeRow, type SavedSqlTreeSortMode } from "@/lib/savedSql/savedSqlTreeRows";
 import { savedSqlExecutionTargetFromTab, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { downloadSavedSqlArchive, uniqueSavedSqlExportFileName, exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { orderedListRangeAnchorIndex, orderedListSelectionIntent } from "@/lib/selection/orderedListSelection";
@@ -724,6 +725,8 @@ async function openNewQueryInFolder(folder?: SavedSqlFolder) {
 const selectedFileIds = ref<Set<string>>(new Set());
 const selectedFolderIds = ref<Set<string>>(new Set());
 const lastClickedItemIndex = ref<number | null>(null); // Unified index for both folders and files
+// Keep keyboard focus identity separate from the double-click/range-selection state.
+let focusedItemKey: string | null = null;
 
 // Active item state (single selection highlight, like left sidebar)
 const activeItemId = ref<string | null>(null);
@@ -757,6 +760,7 @@ async function locateFile(fileId: string) {
   clearSelection();
   activeItemId.value = file.id;
   activeItemType.value = "file";
+  focusedItemKey = `file:${file.id}`;
   lastClickedItemIndex.value = selectableTreeRows.value.findIndex((row) => row.type === "file" && row.file.id === file.id);
   await nextTick();
   const row = Array.from(libraryTree.value?.querySelectorAll<HTMLElement>("[data-sql-library-file]") ?? []).find((element) => element.dataset.sqlLibraryFile === file.id);
@@ -955,6 +959,7 @@ function clearSelection() {
 function clearPanelSelection() {
   clearSelection();
   lastClickedKey = null;
+  focusedItemKey = null;
   activeItemId.value = null;
   activeItemType.value = null;
 }
@@ -1253,8 +1258,10 @@ function handleMatchClick(file: SavedSqlFile, match: SavedSqlLineMatch) {
   if (currentIndex >= 0) {
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
+    focusedItemKey = `file:${file.id}`;
     setActiveItem(file.id, "file");
   }
+  libraryTree.value?.blur();
   openFile(file, undefined, { line: match.lineNumber, column: match.column });
 }
 
@@ -1269,6 +1276,7 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
   const itemKey = `file:${file.id}`;
   const repeatedClick = event.detail > 1 && lastClickedKey === itemKey;
   lastClickedKey = itemKey;
+  focusedItemKey = itemKey;
 
   if (selectionIntent === "range") {
     event.preventDefault();
@@ -1293,10 +1301,9 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(file.id, "file");
+    focusLibraryTree();
     if (openMode.value === "single" && !repeatedClick) {
       void openFile(file);
-    } else {
-      focusLibraryTree();
     }
   }
 }
@@ -1305,6 +1312,8 @@ function handleFileDoubleClick(file: SavedSqlFile, event: MouseEvent) {
   event.stopPropagation();
   if ((event.target as HTMLElement | null)?.closest("button, input, select, textarea, [contenteditable='true']")) return;
   if (openMode.value !== "double" || orderedListSelectionIntent(event) !== "single" || event.altKey) return;
+  // Double-click explicitly opens the editor; a single click keeps list focus.
+  libraryTree.value?.blur();
   void openFile(file);
 }
 
@@ -1319,6 +1328,7 @@ function handleFolderClick(folder: SavedSqlFolder, event: MouseEvent) {
   const itemKey = `folder:${folder.id}`;
   const repeatedClick = event.detail > 1 && lastClickedKey === itemKey;
   lastClickedKey = itemKey;
+  focusedItemKey = itemKey;
   if (selectionIntent === "range") {
     event.preventDefault();
     event.stopPropagation();
@@ -1398,6 +1408,24 @@ function focusLibraryTree() {
   if (renamingTarget.value) return;
   window.getSelection()?.removeAllRanges();
   libraryTree.value?.focus({ preventScroll: true });
+}
+
+function onLibraryTreeKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !eventTargetAllowsAppClipboardShortcut(event, "a")) return;
+  // Prevent native page selection, but do not select files from a nested control.
+  event.preventDefault();
+  if (event.target !== libraryTree.value || renamingTarget.value || pendingDrag || dragState.active) return;
+  event.stopPropagation();
+
+  const anchor = selectableTreeRows.value.find((row) => (row.type === "file" ? `file:${row.file.id}` : `folder:${row.folder.id}`) === focusedItemKey);
+  if (!anchor) return;
+
+  selectedFileIds.value = new Set(savedSqlSiblingFileIds(selectableTreeRows.value, anchor, displayMode.value === "connection"));
+  // Selecting folders implicitly includes their descendants in batch operations.
+  // Keep this shortcut strictly limited to files in the current level.
+  selectedFolderIds.value = new Set();
+  setActiveItem(anchor.type === "file" ? anchor.file.id : anchor.folder.id, anchor.type);
+  lastClickedItemIndex.value = selectableTreeRows.value.indexOf(anchor);
 }
 
 function selectedCopyableFileIds(): string[] {
@@ -2154,7 +2182,7 @@ defineExpose({
       </p>
     </div>
 
-    <div ref="libraryTree" tabindex="0" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
+    <div ref="libraryTree" data-sql-library-select-all tabindex="0" @keydown="onLibraryTreeKeydown" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
       <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div

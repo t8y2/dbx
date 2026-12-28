@@ -25,8 +25,12 @@ function focusPreservedElement(): boolean {
   return true;
 }
 
+export function isSqlLibraryTreeFocused(active: Element | null = typeof document !== "undefined" ? document.activeElement : null): boolean {
+  return active instanceof Element && active.matches("[data-sql-library-select-all]");
+}
+
 export function shouldFocusQueryEditorOnMount(active: Element | null = typeof document !== "undefined" ? document.activeElement : null): boolean {
-  return !(active instanceof Element && active.closest("[data-grid-root]"));
+  return !isSqlLibraryTreeFocused(active) && !(active instanceof Element && active.closest("[data-grid-root]"));
 }
 
 /**

@@ -86,8 +86,7 @@ function mysqlDirectiveDashComment(input: string, index: number): boolean {
   return next === input.length || /[\s\p{Cc}]/u.test(input[next]!) || /^@dbx\b/i.test(input.slice(next, next + 5));
 }
 
-function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialect, databaseType?: DatabaseType) {
-  // Both scans must agree on quoted data and the outer statement boundary.
+function connectionStatementSyntax(dialect: SqlStatementSyntaxDialect, databaseType?: DatabaseType) {
   const profile = directiveProfile(databaseType, dialect);
   const parser = directiveParser(profile, dialect);
   const postgresTags = profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged";
@@ -103,6 +102,25 @@ function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialec
   const bracketIdentifiers = identifiers === "sqlite" || identifiers === "sqlserver" || identifiers === "access";
   const squareBracketsAsDelimiters = !bracketIdentifiers && profile !== "iris";
   const disableDollarQuotes = profile === "firebird" || profile === "oceanbase-oracle" || isSqliteTriggerBlockDatabase(profile) || mysql;
+  function dollarQuoteTagAt(input: string, index: number) {
+    if (disableDollarQuotes) return;
+    // An ASCII tag inside an identifier such as col$tag$ is ordinary text.
+    if (!postgresTags && /[\p{Alphabetic}\p{N}_$#]$/u.test(input.slice(Math.max(0, index - 2), index))) return;
+    return postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
+  }
+  const options = { backslashEscapes, hashLineComments, dashCommentAt, bracketIdentifiers, dollarQuoteTagAt };
+  return { parser, oracle, profile, squareBracketsAsDelimiters, options };
+}
+
+// Pagination and source mapping must use the preview's lexical rules. In
+// particular a SELECT inside a quoted body must never get its own LIMIT.
+export function connectionScriptStatementOptions(connection: ConnectionConfig, database: string, lookup?: ModeLookup) {
+  const profile = compatibilityGrammar(connection, database, lookup) ?? effectiveDatabaseTypeForConnection(connection);
+  return connectionStatementSyntax(codeMirrorSqlDialectForConnection(connection), profile).options;
+}
+
+function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialect, databaseType?: DatabaseType) {
+  const { parser, oracle, profile, squareBracketsAsDelimiters, options } = connectionStatementSyntax(dialect, databaseType);
   const tags = new Map<number, string>();
   // A semicolon inside a stored routine is not a safe routing boundary.
   // Use the same dialect-aware statement ranges as the editor (including
@@ -111,15 +129,9 @@ function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialec
   // custom terminators can never hide comments from the semantic tokenizer.
   const rangeDialect = parser === "soql" ? undefined : parser;
   const statements = splitSqlStatementRanges(sql, rangeDialect, {
-    backslashEscapes,
-    hashLineComments,
-    dashCommentAt,
-    bracketIdentifiers,
+    ...options,
     dollarQuoteTagAt(input, index) {
-      if (disableDollarQuotes) return;
-      // An ASCII tag inside an identifier such as col$tag$ is ordinary text.
-      if (!postgresTags && /[\p{Alphabetic}\p{N}_$#]$/u.test(input.slice(Math.max(0, index - 2), index))) return;
-      const tag = postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
+      const tag = options.dollarQuoteTagAt(input, index);
       if (!tag) return;
       tags.set(index, tag);
       return tag;
@@ -127,10 +139,10 @@ function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialec
   });
   const tokenize = () =>
     tokenizeSqlSemantic(sql, parser === "gaussdb" ? "postgres" : parser, {
-      mysqlBackslashEscape: backslashEscapes,
-      hashLineComments,
-      dashCommentAt,
-      bracketIdentifiers,
+      mysqlBackslashEscape: options.backslashEscapes,
+      hashLineComments: options.hashLineComments,
+      dashCommentAt: options.dashCommentAt,
+      bracketIdentifiers: options.bracketIdentifiers,
       squareBracketsAsDelimiters,
       oracleQQuotes: oracle || profile === "firebird",
       nestedBlockComments: sqlSupportsNestedBlockComments(rangeDialect),

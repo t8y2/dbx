@@ -309,7 +309,7 @@ import { batchTableEmptyFeedback, runBatchTableEmpty } from "@/lib/sidebar/batch
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
 import { runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { FOREIGN_KEY_CHECKS_MODES, foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
-import type { SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
+import type { SidebarDangerDialogOption, SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
 import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "@/lib/sidebar/sidebarDdlTemplate";
 import { resolveSidebarDdlTargets } from "@/lib/sidebar/sidebarDdlTargets";
 import { sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
@@ -393,6 +393,7 @@ import {
   dropTablePreviewSql,
   dropTableCascade,
   batchDropCascade,
+  batchDropContinueOnError,
   emptyTablePreviewSql,
   truncateTablePreviewSql,
   truncateTableCascade,
@@ -892,7 +893,7 @@ function batchForeignKeyChecksSelect(targets: readonly TreeNode[]): SidebarDange
 }
 
 /** Run one statement per target with the chosen FOREIGN_KEY_CHECKS on one session. */
-async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void) {
+async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -907,6 +908,7 @@ async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string;
       },
     },
     (progress) => onProgress?.(progress.completed),
+    batchOptions,
   );
   return foreignKeyChecksTargetResults(plan, results);
 }
@@ -4407,6 +4409,7 @@ function requestBatchDrop() {
       if (!remaining.length || !canPrepareSidebarTableMutation(activeNode.value, remaining)) return;
       batchDropTargets.value = remaining;
       batchDropCascade.value = false;
+      batchDropContinueOnError.value = false;
       batchForeignKeyChecks.value = "default";
       batchDropProgress.value = { completed: 0, total: 0 };
       await refreshBatchDropPreviewSql();
@@ -4416,6 +4419,7 @@ function requestBatchDrop() {
   }
   batchDropTargets.value = targets.slice();
   batchDropCascade.value = false;
+  batchDropContinueOnError.value = false;
   batchForeignKeyChecks.value = "default";
   batchDropProgress.value = { completed: 0, total: 0 };
   void refreshBatchDropPreviewSql();
@@ -5607,16 +5611,22 @@ async function confirmBatchDrop() {
         source: t("production.sourceSidebar"),
         execute: async () => {
           if (foreignKeyScope) {
-            const outcome = await runSidebarForeignKeyChecksBatch(foreignKeyScope, plan, (completed) => {
-              batchDropProgress.value = { completed, total: targets.length };
-            });
-            return { succeeded: outcome.succeeded, failed: outcome.failed[0]?.error };
+            const outcome = await runSidebarForeignKeyChecksBatch(
+              foreignKeyScope,
+              plan,
+              (completed) => {
+                batchDropProgress.value = { completed, total: targets.length };
+              },
+              { continueOnError: batchDropContinueOnError.value },
+            );
+            return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
           }
           return runBatchTableDrop({
             databaseType: databaseTypeForNode(first),
             plan,
+            continueOnError: batchDropContinueOnError.value,
             executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
-            executeBatch: (sql, onProgress) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress),
+            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
             onProgress: (progress) => {
               batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
             },
@@ -5641,7 +5651,21 @@ async function confirmBatchDrop() {
         connectionStore.removeTreeNode(target.id);
         releaseActiveNodeReference([target.id]);
       }
-      if (result.failed) throw result.failed;
+      if (result.failed) {
+        if (batchDropContinueOnError.value && result.succeeded.length > 0 && result.failures?.length) {
+          toast(
+            t("contextMenu.batchDropPartialFailure", {
+              success: result.succeeded.length,
+              failed: result.failures.length,
+              message: result.failed.message || String(result.failed),
+            }),
+            { persistent: true },
+          );
+          showBatchDropConfirm.value = false;
+          return;
+        }
+        throw result.failed;
+      }
       toast(t("contextMenu.batchDropSuccess", { count: result.succeeded.length }), 3000);
       showBatchDropConfirm.value = false;
       return;
@@ -7723,8 +7747,10 @@ routeDangerDialog(showBatchDropConfirm, () =>
     get progress() {
       return batchDropProgress.value.total > 0 ? batchDropProgress.value : undefined;
     },
-    option: canBatchDropCascade.value
-      ? {
+    get options() {
+      const items: SidebarDangerDialogOption[] = [];
+      if (canBatchDropCascade.value) {
+        items.push({
           checked: batchDropCascade.value,
           label: t("contextMenu.dropTableCascade"),
           hint: t("contextMenu.dropTableCascadeHint"),
@@ -7732,8 +7758,20 @@ routeDangerDialog(showBatchDropConfirm, () =>
             batchDropCascade.value = checked;
             await refreshBatchDropPreviewSql();
           },
-        }
-      : undefined,
+        });
+      }
+      if (batchDropTargets.value.length > 1 && batchDropTargets.value.every((node) => node.type === "table")) {
+        items.push({
+          checked: batchDropContinueOnError.value,
+          label: t("contextMenu.batchDropContinueOnError"),
+          hint: t("contextMenu.batchDropContinueOnErrorHint"),
+          onChange(checked) {
+            batchDropContinueOnError.value = checked;
+          },
+        });
+      }
+      return items.length ? items : undefined;
+    },
     confirm: confirmBatchDrop,
   }),
 );

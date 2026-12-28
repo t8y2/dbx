@@ -151,6 +151,52 @@ test("connection directives cannot leak a current statement to the active connec
   assert.equal(prepare.mock.calls[0]?.[0], fullSql);
 });
 
+test.each(["selection", "parameter"])("a %s cannot introduce connection routing into an ordinary batch", async (origin) => {
+  const config = connection();
+  const fragment = "-- @dbx connection=Local\nSELECT 1;";
+  const tab = { id: "source", connectionId: config.id, database: "app", title: "SQL", sql: "SELECT 'header\n" + fragment + "\nfooter'; SELECT 2;", mode: "query" };
+  useQueryStore().tabs.push(tab as any);
+  useConnectionStore().connections = [config] as any;
+  const selected = ref("SELECT 2;");
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => selected.value), activeOutputView: ref("result") });
+  const launch = vi.fn();
+  await execution.prepareMultiExecute(launch);
+  assert.deepEqual(launch.mock.calls, [["SELECT 2;", undefined]]);
+  selected.value = origin === "selection" ? fragment : "SELECT :amount;";
+  await execution.prepareMultiExecute(launch);
+  if (origin === "parameter") {
+    assert.equal(execution.showSqlParameterDialog.value, true);
+    await execution.onSqlParametersConfirm(fragment);
+  }
+  assert.equal(launch.mock.calls.length, 1);
+  assert.equal(toastMock.mock.calls.at(-1)?.[0], "multiDbExecute.scriptInvalid");
+});
+
+test.each(["edit", "target", "close"])("a parameterized script remains bound to its original tab across focus changes until %s", async (change) => {
+  const config = connection();
+  const sql = "-- @dbx connection=Local\nSELECT :amount;";
+  const store = useQueryStore();
+  const source = { id: "source", connectionId: config.id, database: "app", title: "Source", sql, mode: "query" };
+  store.tabs.push(source as any, { ...source, id: "other", sql: "SELECT 2;" } as any);
+  useConnectionStore().connections = [config] as any;
+  const activeTab = computed(() => store.tabs.find((tab) => tab.id === store.activeTabId));
+  store.activeTabId = source.id;
+  const execution = useSqlExecution({ activeTab, activeConnection: computed(() => config as any), executableSql: computed(() => activeTab.value!.sql), activeOutputView: ref("result") });
+  const launch = vi.fn();
+  assert.equal(await execution.prepareMultiExecute(launch), true);
+  assert.equal(launch.mock.calls.length, 0);
+  store.activeTabId = "other";
+  const expanded = sql.replace(":amount", "17");
+  await execution.onSqlParametersConfirm(expanded);
+  const [preview, , sourceValid] = launch.mock.calls[0]!;
+  assert.equal(preview, expanded);
+  assert.equal(sourceValid(), true);
+  if (change === "edit") store.tabs[0]!.sql = "SELECT 42;";
+  if (change === "target") store.tabs[0]!.database = "another";
+  if (change === "close") store.tabs.splice(0, 1);
+  assert.equal(sourceValid(), false);
+});
+
 test("a routed section runs the destination's guards before creating a worker and records only its own SQL", async () => {
   const { useReadOnlyUnlockStore } = await import("../../apps/desktop/src/stores/readOnlyUnlockStore.ts");
   const { useProductionSafetyStore } = await import("../../apps/desktop/src/stores/productionSafetyStore.ts");
@@ -165,6 +211,7 @@ test("a routed section runs the destination's guards before creating a worker an
   const writes = vi.spyOn(useReadOnlyUnlockStore(), "requestUnlock").mockResolvedValue(false);
   const production = vi.spyOn(useProductionSafetyStore(), "requestConfirmation").mockResolvedValue(false);
   const worker = vi.spyOn(store, "createMultiDbExecutionWorker");
+  const sourceSql = tab.sql;
   const run = vi.spyOn(store, "executeTabSql").mockImplementation(async (id, text, options) => {
     const targetTab = store.getExecutionTab(id)!;
     assert.equal(targetTab.connectionId, "c2");
@@ -176,6 +223,7 @@ test("a routed section runs the destination's guards before creating a worker an
       { affected_rows: 4, rows: [], columns: [] },
     ] as any;
     targetTab.result = targetTab.results![0];
+    tab.sql = "SELECT 3;"; // A later edit cannot undo this write or erase its history.
   });
   const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => source as any), executableSql: computed(() => tab.sql), activeOutputView: ref("result"), requestDangerConfirmation: async () => true });
   const request = { tab: tab as any, connection: target as any, sql, executionTarget: { connectionId: target.id, database: "other" }, scopeId: "s1", connectionScript: true };
@@ -197,7 +245,7 @@ test("a routed section runs the destination's guards before creating a worker an
   assert.equal(worker.mock.calls.length, 0);
   useConnectionStore().connections = [source, target] as any;
   production.mockResolvedValue(true);
-  const result = await execution.executeTargetSql(request);
+  const result = await execution.executeTargetSql({ ...request, scriptSourceValid: () => tab.sql === sourceSql });
   assert.equal(result.status, "success", result.errorMessage);
   assert.equal(result.affectedRows, 4);
   assert.equal(run.mock.calls.length, 1);
@@ -206,7 +254,7 @@ test("a routed section runs the destination's guards before creating a worker an
   assert.equal(history.mock.calls[0]?.[0].affected_rows, 4);
 });
 
-test.each(["unchanged", "replace", "duplicate", "delete", "pagination"])("a routed worker validates its destination after async preparation (%s)", async (scenario) => {
+test.each(["unchanged", "replace", "duplicate", "delete", "pagination", "source"])("a routed worker validates its destination after async preparation (%s)", async (scenario) => {
   const sql = "USE tenant; UPDATE items SET value=2 WHERE id=1;";
   const source = connection();
   const target = { ...connection(), id: "c2", name: "Destination" };
@@ -215,7 +263,9 @@ test.each(["unchanged", "replace", "duplicate", "delete", "pagination"])("a rout
   connections.connections = [source, target] as any;
   useQueryStore().tabs.push(tab as any);
   vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const sourceSql = tab.sql;
   const ensure = vi.spyOn(connections, "ensureConnected").mockImplementation(async () => {
+    if (scenario === "source") tab.sql = "SELECT 3;";
     if (scenario === "replace") connections.connections = [source, { ...target, host: "replacement" }] as any;
     if (scenario === "duplicate") connections.connections = [source, target, { ...target, id: "another" }] as any;
     if (scenario === "delete") connections.connections = [source] as any;
@@ -227,11 +277,33 @@ test.each(["unchanged", "replace", "duplicate", "delete", "pagination"])("a rout
     });
   }
   const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => source as any), executableSql: computed(() => tab.sql), activeOutputView: ref("result"), requestDangerConfirmation: async () => true });
-  const result = await execution.executeTargetSql({ tab: tab as any, connection: target as any, sql, executionTarget: { connectionId: target.id, database: "other" }, scopeId: "s1", connectionScript: true });
+  const result = await execution.executeTargetSql({ tab: tab as any, connection: target as any, sql, executionTarget: { connectionId: target.id, database: "other" }, scopeId: "s1", connectionScript: true, scriptSourceValid: () => tab.sql === sourceSql });
   assert.equal(ensure.mock.calls.length, 1);
   const calls = apiMock.executeMultiWithProgress.mock.calls.length + apiMock.executeMulti.mock.calls.length;
   assert.equal(calls, scenario === "unchanged" ? 1 : 0);
   assert.equal(result.status, scenario === "unchanged" ? "success" : "failed", result.errorMessage);
+});
+
+test.each([
+  ["postgres", "SELECT $变量$a; SELECT 42; b$变量$"],
+  ["postgres", "SELECT 1 AS col$1$"],
+  ["mysql", "SELECT 1--1"],
+])("routed %s pagination plans the same statements as the preview for %s", async (db_type, first) => {
+  const sql = first + "; SELECT 2;";
+  const config = { ...connection(), db_type };
+  const tab = { id: "tab-1", connectionId: config.id, database: "app", mode: "query", sql: "-- @dbx connection=Local\n" + sql, title: "Script" };
+  const connections = useConnectionStore();
+  connections.connections = [config] as any;
+  useQueryStore().tabs.push(tab as any);
+  vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => tab.sql), activeOutputView: ref("result") });
+  const result = await execution.executeTargetSql({ tab: tab as any, connection: config as any, sql, executionTarget: { connectionId: config.id, database: "app" }, scopeId: "s1", connectionScript: true });
+  assert.equal(result.status, "success", result.errorMessage);
+  assert.deepEqual(
+    apiMock.prepareQueryPaginationExecutionPlan.mock.calls.map(([request]) => request.sql),
+    [sql, first, "SELECT 2"],
+  );
 });
 
 test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed manual transaction executes every previewed statement after %s", async (first) => {

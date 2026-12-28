@@ -253,6 +253,17 @@ it("keeps the generic scanner's named dollar quotes for a JDBC fallback", () => 
   expect(parseConnectionSections(sql, "mysql", "jdbc")).toBeUndefined();
 });
 
+it("matches the file scanner's numeric dollar-tag boundaries for generic JDBC and PostgreSQL", () => {
+  const text = "SELECT $1$a;b$1$; SELECT 2;";
+  const script = "-- @dbx connection=A\nSELECT $1$a;\n-- @dbx connection=B\nb$1$;";
+  const jdbc = { ...connections[0]!, db_type: "jdbc" as const };
+  const postgres = { ...connections[0]!, db_type: "postgres" as const };
+  expect(splitConnectionScriptStatements(text, jdbc, "app")).toHaveLength(2);
+  expect(splitConnectionScriptStatements(text, postgres, "app")).toHaveLength(3);
+  expect(parseConnectionSections(script, "mysql", "jdbc")).toMatchObject([{ name: "A" }]);
+  expect(parseConnectionSections(script, "postgres", "postgres")).toMatchObject([{ name: "A" }, { name: "B" }]);
+});
+
 it("rejects a directive inside a SQLite trigger even after an internal semicolon", () => {
   const sql = "-- @dbx connection=A\nCREATE TRIGGER trg AFTER INSERT ON t BEGIN SELECT 1;\n-- @dbx connection=B\nSELECT 2; END;";
   expect(parseConnectionSections(sql, "mysql", "sqlite")).toBe("invalid");

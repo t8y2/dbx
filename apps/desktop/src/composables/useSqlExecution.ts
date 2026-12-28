@@ -28,7 +28,7 @@ import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, sp
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
-import { hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
+import { connectionScriptStatementOptions, hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
@@ -99,6 +99,7 @@ interface TargetSqlExecutionInput {
   sql: string;
   executionTarget?: MultiDbExecutionTarget;
   connectionScript?: boolean;
+  scriptSourceValid?: () => boolean;
   resultRun?: {
     batchId: string;
     title: string;
@@ -467,7 +468,7 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(editorViewportRequestId);
       return notStarted("no-tab", context.tabId);
     }
-    if (tab.isExecuting) {
+    if (tab.isExecuting && (!options.openInNewResultTab || !queryStore.canStartParallelRead(tab, sql))) {
       cancelEditorViewportRequest(editorViewportRequestId);
       return notStarted("busy", context.tabId);
     }
@@ -657,7 +658,20 @@ export function useSqlExecution(deps: {
     return "parked";
   }
 
-  async function prepareMultiExecute(onReady: (sql: string, sourceOffset?: number) => Promise<void> | void): Promise<boolean> {
+  function captureConnectionScriptSource(tab: QueryTab) {
+    const id = tab.id;
+    // The async dialog survives closing the editor. Keep the original SQL
+    // and the target guard (which captures the tab) behind a weak key.
+    const snapshot = new WeakMap([[tab, { sql: tab.sql, targetValid: queryStore.createExecutionTargetGuard(id) }]]);
+    return () => {
+      const current = queryStore.tabs.find((candidate) => candidate.id === id);
+      if (!current) return false;
+      const source = snapshot.get(current);
+      return !!source && source.sql === current.sql && source.targetValid();
+    };
+  }
+
+  async function prepareMultiExecute(onReady: (sql: string, sourceOffset?: number, sourceValid?: () => boolean) => Promise<void> | void): Promise<boolean> {
     const context = captureExecutionContext();
     if (!context) {
       return false;
@@ -667,14 +681,24 @@ export function useSqlExecution(deps: {
     const editorTab = resolveExecutionTab(context.tabId);
     const editor = editorTab?.sql;
     const script = hasConnectionScript(editor, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode);
+    // Compare the editor with its original text, not the expanded parameters.
+    const sourceValid = script && editorTab ? captureConnectionScriptSource(editorTab) : undefined;
     const { sql, sourceOffset } = await resolvedExecutableSql(script ? editor : undefined, context);
-    if (script && !hasConnectionScript(sql, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode)) {
+    // A selection inside a quoted string or a parameter value must not
+    // turn an ordinary query into a routed script without a source guard.
+    const sameRouting = (prepared: string) => {
+      if (script === hasConnectionScript(prepared, context.connection, editorTab?.database, connectionStore.databaseCompatibilityMode)) return true;
       toast(t("multiDbExecute.scriptInvalid"), 5000);
       return false;
-    }
+    };
+    if (!sameRouting(sql)) return false;
+    const launch = (prepared: string, offset?: number) => {
+      if (prepared !== sql && !sameRouting(prepared)) return;
+      return sourceValid ? onReady(prepared, offset, sourceValid) : onReady(prepared, offset);
+    };
     if (!sql.trim()) return false;
     if (supportsSqlTemplateParameters(context.connection, sql)) {
-      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, onReady);
+      const parameterPrompt = prepareSqlParameterDialog(sql, sourceOffset, { tabId: context.tabId, syntaxDialect: context.connection ? codeMirrorSqlDialectForConnection(context.connection) : undefined }, launch);
       if (parameterPrompt === "parked") {
         return true;
       }
@@ -683,7 +707,7 @@ export function useSqlExecution(deps: {
         return false;
       }
     }
-    await onReady(sql, sourceOffset);
+    await launch(sql, sourceOffset);
     return false;
   }
 
@@ -814,11 +838,14 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("busy", executionTabId);
     }
-    const currentTab = resolveExecutionTab(executionTabId) ?? tab;
-    const executionTabStillActive = deps.activeTab.value?.id === executionTabId;
+    // A parallel read may finish in the background. Record its own result
+    // in history and leave the selected result's view alone.
+    const displayed = resolveExecutionTab(executionTabId) ?? tab;
+    const currentTab = typeof producedResult === "object" ? producedResult : displayed;
+    const executionTabStillActive = deps.activeTab.value?.id === executionTabId && currentTab.result === displayed.result;
     const sqlServerMessageResultIndex = executionDatabaseType === "sqlserver" ? currentTab.results?.findIndex((result) => result.server_message === true) : undefined;
     if (sqlServerMessageResultIndex !== undefined && sqlServerMessageResultIndex >= 0) {
-      focusSqlServerDataResult(currentTab.id, executionDatabaseType, currentTab);
+      if (currentTab.result === displayed.result) focusSqlServerDataResult(displayed.id, executionDatabaseType, displayed);
       if (executionTabStillActive) {
         deps.activeOutputView.value = currentTab.result?.server_message === true ? "messages" : "result";
       }
@@ -927,8 +954,11 @@ export function useSqlExecution(deps: {
     // A destination can be replaced under the same ID while the operator
     // answers an unlock, production or danger prompt. Do not transfer consent.
     const approvedIdentity = input.connectionScript ? scriptConnectionIdentity(connection, executionTab.database, connectionStore.databaseCompatibilityMode) : undefined;
-    const destinationChanged = () => {
+    // Recheck before dispatch. Editing the source cannot cancel a write
+    // that already succeeded, or remove its result from history.
+    const scriptChanged = () => {
       if (!approvedIdentity) return false;
+      if (input.scriptSourceValid?.() === false) return true;
       const matches = connectionStore.connections.filter((candidate) => candidate.name === connection.name);
       return matches.length !== 1 || matches[0]!.id !== executionTab.connectionId || scriptConnectionIdentity(matches[0]!, executionTab.database, connectionStore.databaseCompatibilityMode) !== approvedIdentity;
     };
@@ -1021,10 +1051,10 @@ export function useSqlExecution(deps: {
     }
 
     if (cancelRequested()) return finish({ status: "cancelled" });
-    if (destinationChanged()) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptConnection") });
+    if (scriptChanged()) return finish({ status: "failed", errorMessage: t("multiDbExecute.scriptConnection") });
     const assertScriptDestination = () => {
       if (cancelRequested()) throw new Error(t("dangerDialog.cancel"));
-      if (destinationChanged()) throw new Error(t("multiDbExecute.scriptConnection"));
+      if (scriptChanged()) throw new Error(t("multiDbExecute.scriptConnection"));
     };
     const cancelRequestCount = tab.cancelRequestCount ?? 0;
     if (input.manualTransaction && (!input.executionTarget || !supportsTransaction(effectiveDatabaseTypeForConnection(connection), connection.db_type))) {
@@ -1125,7 +1155,7 @@ export function useSqlExecution(deps: {
         const results: NonNullable<QueryTab["results"]> = [];
         for (const [statementIndex, statement] of (statements.length ? statements : [{ sql, from: 0, to: sql.length }]).entries()) {
           if (cancelRequested()) return await failedManualResult("cancelled");
-          if (destinationChanged()) return await failedManualResult("failed", t("multiDbExecute.scriptConnection"));
+          if (scriptChanged()) return await failedManualResult("failed", t("multiDbExecute.scriptConnection"));
           const statementResults = await (shouldReportOracleCompilationErrors(databaseType, statement.sql)
             ? api.executeInManualTransaction(manualSessionId, statement.sql, executionTab.database, executionTab.schema, maxRows, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, true)
             : api.executeInManualTransaction(manualSessionId, statement.sql, executionTab.database, executionTab.schema, maxRows));
@@ -1148,7 +1178,7 @@ export function useSqlExecution(deps: {
         const multiSourceLimit = Math.min(MULTI_SOURCE_MAX_ROWS_PER_SOURCE, effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows) ?? MULTI_SOURCE_MAX_ROWS_PER_SOURCE);
         await queryStore.executeTabSql(executionTabId, sql, {
           resultBaseSql: sql,
-          ...(input.connectionScript ? { stopOnStatementError: true, assertScriptDestination } : {}),
+          ...(input.connectionScript ? { stopOnStatementError: true, assertScriptDestination, scriptStatementOptions: connectionScriptStatementOptions(connection, executionTab.database, connectionStore.databaseCompatibilityMode) } : {}),
           // A multi-database run is read to be inspected and exported as one
           // merged table, so every source fetches a real body of rows instead of
           // the editor's first page. The user's own result-row limit still wins.

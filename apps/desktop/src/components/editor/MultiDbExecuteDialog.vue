@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertTriangle, Check, CheckSquare, ChevronDown, ChevronRight, Download, FolderOpen, Layers, Loader2, MinusSquare, Pencil, Play, RefreshCw, Search, Settings2, Square, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,7 @@ const props = defineProps<{
   sourceOffset?: number;
   syntaxDialect?: "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
   initialManualTransaction?: boolean;
+  scriptSourceValid?: () => boolean;
 }>();
 
 const { t } = useI18n();
@@ -49,8 +50,8 @@ const sqlExecutionDangerStore = useSqlExecutionDangerStore();
 // A minimized batch can outlive the launch props. Keep its SQL and origin
 // fixed, but resolve connection identities against the live store on every step.
 function captureLaunch() {
-  const { sql, syntaxDialect, databaseType, initialTargets } = props;
-  return Object.freeze({ sql, syntaxDialect, databaseType, initialTargets: initialTargets.map((target) => ({ ...target })) });
+  const { sql, syntaxDialect, databaseType, initialTargets, scriptSourceValid } = props;
+  return Object.freeze({ sql, syntaxDialect, databaseType, scriptSourceValid, initialTargets: initialTargets.map((target) => ({ ...target })) });
 }
 const runningLaunch = ref<ReturnType<typeof captureLaunch>>();
 const validationSource = computed(() => runningLaunch.value ?? props);
@@ -70,7 +71,7 @@ function resolveScript() {
 const scriptStillValid = computed(() => {
   const original = script.value;
   if (!original) return true;
-  if (original.error) return false;
+  if (original.error || validationSource.value.scriptSourceValid?.() === false) return false;
   const latest = resolveScript();
   return (
     !!latest &&
@@ -114,7 +115,6 @@ const closingTransactions = ref(false);
 const supportsManualTransaction = computed(() => isTauriRuntime() && selectedTargets.value.length > 0 && selectedTargets.value.every((target) => supportsTransaction(props.databaseType, targetSelection.connection(target.connectionId)?.db_type)));
 const manualTransactionBlocked = computed(() => manualTransaction.value && selectedTargets.value.length > 0 && !supportsManualTransaction.value);
 const currentTime = ref(Date.now());
-let elapsedTimer: ReturnType<typeof setInterval> | undefined;
 let validationRun = 0;
 let trackedBatchId: string | undefined;
 let initializedLaunchId = -1;
@@ -141,6 +141,15 @@ const compatibleGroups = computed(() => (props.databaseType ? targetGroupStore.g
 const allGroups = computed(() => targetGroupStore.getGroupsByDatabaseType());
 const isExecuting = computed(() => execution.isRunning.value);
 const batch = computed(() => execution.batch.value);
+
+// A second launch must not replace the script or source of a minimized batch.
+function reopenIfRunning(): boolean {
+  if (!isExecuting.value && !execution.hasTransactions.value) return false;
+  open.value = true;
+  return true;
+}
+defineExpose({ reopenIfRunning });
+
 const selectedTargetKeys = computed(() => new Set(selectedTargets.value.map(multiDbExecutionTargetKey)));
 const validationByKey = computed(() => new Map(validationResults.value.map((entry) => [multiDbExecutionTargetKey(entry.target), entry])));
 const invalidTargetCount = computed(() => validationResults.value.filter((entry) => entry.state === "invalid").length);
@@ -291,6 +300,7 @@ function announceMergedViewInBackground(current: NonNullable<typeof batch.value>
   toast(t("multiDbExecute.backgroundBatchDone", { count: mergedResultCount.value }), 8000, {
     label: t("multiDbExecute.mergeResults"),
     onClick: () => {
+      if (trackedBatchId !== current.id || !canShowMergedResults.value) return;
       open.value = true;
       revealMergedView();
     },
@@ -328,16 +338,30 @@ function toggleExecutionMode(): void {
   executionMode.value = executionMode.value === "serial" ? "parallel" : "serial";
 }
 
+// Keep the reopen action across minimization, but detach it when the batch
+// is replaced or the dialog owner is unmounted.
+watch(
+  batch,
+  (current, _, onCleanup) => {
+    if (!current) return;
+    const id = current.id;
+    trackedBatchId = id;
+    const task = addMultiDbExecutionTask(id, t("multiDbExecute.title"), current.sourceTabId, () => {
+      if (trackedBatchId === id) open.value = true;
+    });
+    onCleanup(() => {
+      trackedBatchId = undefined;
+      task.onOpen = undefined;
+      unregisterTaskCancelHandler(id);
+    });
+  },
+  { flush: "sync" },
+);
+
 watch(
   batch,
   (current) => {
     if (!current) return;
-    if (trackedBatchId !== current.id) {
-      trackedBatchId = current.id;
-      addMultiDbExecutionTask(current.id, t("multiDbExecute.title"), current.sourceTabId, () => {
-        open.value = true;
-      });
-    }
     syncBackgroundTask(current);
     if (current.status === "running") {
       registerTaskCancelHandler(current.id, () => execution.cancel());
@@ -349,15 +373,20 @@ watch(
   { deep: true, flush: "sync" },
 );
 
-onMounted(() => {
-  elapsedTimer = setInterval(() => {
+watch(
+  () => open.value && isExecuting.value && !awaitingConfirmation.value,
+  (ticking, _, onCleanup) => {
+    if (!ticking) return;
     currentTime.value = Date.now();
-  }, 1000);
-});
+    const timer = setInterval(() => {
+      currentTime.value = Date.now();
+    }, 1000);
+    onCleanup(() => clearInterval(timer));
+  },
+  { immediate: true },
+);
 
 onBeforeUnmount(() => {
-  if (elapsedTimer) clearInterval(elapsedTimer);
-  if (trackedBatchId) unregisterTaskCancelHandler(trackedBatchId);
   void execution.dispose().then((cleaned) => {
     if (!cleaned) toast(t("multiDbExecute.cleanupFailed"), 5000);
   });
@@ -842,7 +871,6 @@ function openForNewBatch(): void {
   runningLaunch.value = undefined;
   executionStarted.value = false;
   executionMode.value = "serial";
-  trackedBatchId = undefined;
   mergeViewOpen.value = false;
   manageGroups.value = false;
   selectedGroupId.value = undefined;

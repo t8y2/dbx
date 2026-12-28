@@ -796,6 +796,7 @@ const selectedRowId = ref<string | null>(null);
 const expandedPartitionParentIds = ref<Set<string>>(new Set());
 const showBatchDropConfirm = ref(false);
 const batchDropExecuting = ref(false);
+const batchDropContinueOnError = ref(false);
 const batchDropProgress = ref({ completed: 0, total: 0 });
 const batchDropPreviewSql = ref("");
 const batchDropPreviewError = ref("");
@@ -817,7 +818,7 @@ const batchTruncateDisplaySql = computed(() => foreignKeyChecksPreview(batchTrun
 const batchEmptyDisplaySql = computed(() => foreignKeyChecksPreview(batchEmptyPreviewSql.value, batchForeignKeyChecks.value, effectiveDatabaseType.value));
 
 /** Run one statement per row with the chosen FOREIGN_KEY_CHECKS on a single session. */
-async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void) {
+async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -832,6 +833,7 @@ async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target:
       },
     },
     (progress) => onProgress?.(progress.completed),
+    batchOptions,
   );
   return foreignKeyChecksTargetResults(plan, results);
 }
@@ -4172,6 +4174,7 @@ function requestBatchDropTables() {
   batchForeignKeyChecks.value = "default";
   batchDropProgress.value = { completed: 0, total: 0 };
   batchDropPreviewSql.value = "";
+  batchDropContinueOnError.value = false;
   showBatchDropConfirm.value = true;
   void refreshBatchDropPreviewSql();
 }
@@ -4193,20 +4196,27 @@ async function confirmBatchDropTables() {
     if (plan.length === 0) return;
     targets = plan.map(({ target }) => target);
     batchDropProgress.value = { completed: 0, total: targets.length };
+    const tablesOnly = targets.every((row) => row.type === "TABLE");
+    const continueOnError = tablesOnly && targets.length > 1 && batchDropContinueOnError.value;
     const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
     const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
       if (useForeignKeyChecks) {
-        const outcome = await runObjectBrowserForeignKeyChecksBatch(plan, (completed) => {
-          batchDropProgress.value = { completed, total: targets.length };
-        });
-        return { succeeded: outcome.succeeded, failed: outcome.failed[0]?.error };
+        const outcome = await runObjectBrowserForeignKeyChecksBatch(
+          plan,
+          (completed) => {
+            batchDropProgress.value = { completed, total: targets.length };
+          },
+          { continueOnError },
+        );
+        return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
       }
       return runBatchTableDrop({
         databaseType: effectiveDatabaseType.value,
         plan,
+        continueOnError,
         executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
-        executeBatch: (sql, onProgress) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress),
+        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
         onProgress: (progress) => {
           batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
         },
@@ -4226,7 +4236,6 @@ async function confirmBatchDropTables() {
       target: targets.map((t) => t.name).join(", "),
     }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
-    const tablesOnly = hasSelectedTablesOnly.value;
     for (const row of result.succeeded) closeDroppedTableObjectTabsForRow(row);
     if (result.succeeded.length > 0) {
       if (sourceRow.value && result.succeeded.some((row) => row.id === sourceRow.value?.id)) closeSource();
@@ -4246,7 +4255,21 @@ async function confirmBatchDropTables() {
       await Promise.all(treeSchemas.map((schema) => (props.catalog ? connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema, props.catalog) : connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema))));
     }
 
-    if (result.failed) throw result.failed;
+    if (result.failed) {
+      if (continueOnError && result.succeeded.length > 0 && result.failures?.length) {
+        toast(
+          t("contextMenu.batchDropPartialFailure", {
+            success: result.succeeded.length,
+            failed: result.failures.length,
+            message: result.failed.message || String(result.failed),
+          }),
+          { persistent: true },
+        );
+        showBatchDropConfirm.value = false;
+        return;
+      }
+      throw result.failed;
+    }
     toast(tablesOnly ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
   } catch (e: any) {
     if (!batchDropRecorded && batchSql) {
@@ -6908,7 +6931,8 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) recordSearch();
+  if (event.defaultPrevented) return;
+  if (event.key === "Enter" && !event.isComposing) recordSearch();
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
   clearObjectSearch();
@@ -7513,9 +7537,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
           <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-12 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
-          <ObjectSearchHistory ref="searchHistory" scope="objects" class="absolute right-1 top-1/2 -translate-y-1/2" @select="selectSearchHistory" />
-          <button v-if="search" type="button" class="absolute right-6 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
+          <ObjectSearchHistory ref="searchHistory" scope="objects" @select="selectSearchHistory" v-slot="{ inputProps }">
+            <Input v-bind="inputProps" v-model="search" data-object-search-input class="h-7 pl-8 pr-6 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
+          </ObjectSearchHistory>
+          <button v-if="search" type="button" class="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @mousedown.prevent @click="clearObjectSearch">
             <X class="h-3 w-3" />
           </button>
         </div>
@@ -8729,6 +8754,13 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span class="grid gap-0.5">
           <span class="font-medium text-foreground">{{ t("contextMenu.dropTableCascade") }}</span>
           <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.dropTableCascadeHint") }}</span>
+        </span>
+      </label>
+      <label v-if="selectedTableRows.length > 1 && hasSelectedTablesOnly && !batchTriggerDropRequested" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+        <input v-model="batchDropContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" :disabled="batchDropExecuting" />
+        <span class="grid gap-0.5">
+          <span class="font-medium text-foreground">{{ t("contextMenu.batchDropContinueOnError") }}</span>
+          <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.batchDropContinueOnErrorHint") }}</span>
         </span>
       </label>
     </template>

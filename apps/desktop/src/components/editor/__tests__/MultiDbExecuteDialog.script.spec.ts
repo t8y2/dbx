@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { createApp, h, nextTick, reactive } from "vue";
+import { createApp, defineAsyncComponent, h, nextTick, reactive, ref, toRef } from "vue";
+import { useMountedOnce } from "@/composables/useMountedOnce";
+import { useExportTracker } from "@/composables/useExportTracker";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
@@ -18,16 +20,42 @@ function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], da
   if (databaseType === "postgres") vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const launch = reactive({ open: true, sql: script, launchId: 1, sourceTabId: "tab", databaseType, initialTargets: [{ connectionId: "first", database }] });
-  const app = createApp({ render: () => h(MultiDbExecuteDialog, { ...launch, syntaxDialect: launch.databaseType, executeTarget }) });
+  const launch = reactive({ open: false, sql: script, launchId: 1, sourceTabId: "tab", databaseType, initialTargets: [{ connectionId: "first", database }] });
+  const open = toRef(launch, "open");
+  const sourceValid = ref(true);
+  const dialog = ref<InstanceType<typeof MultiDbExecuteDialog>>();
+  const LazyDialog = defineAsyncComponent(async () => MultiDbExecuteDialog);
+  const app = createApp({
+    setup() {
+      const mounted = useMountedOnce(() => open.value);
+      return () =>
+        mounted.value
+          ? h(LazyDialog, {
+              ...launch,
+              ref: dialog,
+              "onUpdate:open": (value: boolean) => (open.value = value),
+              syntaxDialect: launch.databaseType,
+              scriptSourceValid: () => sourceValid.value,
+              executeTarget,
+            })
+          : null;
+    },
+  });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: {} } }));
   app.mount(host);
+  open.value = true;
   const execute = () => document.querySelector<HTMLButtonElement>("[data-execute-script]")!;
   return {
     store,
     launch,
     execute,
+    open,
+    sourceValid,
+    requestAnotherLaunch() {
+      if (dialog.value?.reopenIfRunning()) return;
+      Object.assign(launch, { open: true, sql: "-- @dbx connection=first\nSELECT 3;", launchId: 2, sourceTabId: "other" });
+    },
     dispose: () => {
       app.unmount();
       host.remove();
@@ -153,4 +181,52 @@ it("identifies each pending transaction by section and SQL when the same destina
   } finally {
     dispose();
   }
+});
+
+it.each([false, true])("restores the minimized script without rebinding its remaining sections (source changed: %s)", async (changed) => {
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const run = vi
+    .fn<MultiDbExecutionAdapter["executeTarget"]>()
+    .mockImplementationOnce(async () => {
+      await pending;
+      return { status: "success" };
+    })
+    .mockResolvedValue({ status: "success" });
+  const { execute, open, sourceValid, requestAnotherLaunch, dispose } = mountScript(run);
+  const { tasks } = useExportTracker();
+  const currentTask = () => tasks.value.find((task) => task.exportId === run.mock.calls[0]?.[0].context.batchId);
+  try {
+    await vi.waitFor(() => expect(execute()?.disabled).toBe(false));
+    execute().click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    const minimize = () => [...document.querySelectorAll("button")].find((button) => button.textContent?.includes("exportProgress.minimize"))!.click();
+    minimize();
+    await nextTick();
+    expect(open.value).toBe(false);
+    currentTask()!.onOpen!();
+    await nextTick();
+    expect(open.value).toBe(true);
+    minimize();
+    await nextTick();
+    requestAnotherLaunch();
+    await nextTick();
+    expect(open.value).toBe(true);
+    sourceValid.value = !changed;
+    finish();
+    await vi.waitFor(() => expect(currentTask()?.status).toBe(changed ? "Error" : "Done"));
+    expect(run).toHaveBeenCalledTimes(changed ? 1 : 2);
+    if (!changed) {
+      expect(run.mock.calls[1]![0]).toMatchObject({ sourceTabId: "tab", target: { connectionId: "second" }, sql: "USE tenant;\nUPDATE t SET x=2;" });
+      requestAnotherLaunch();
+      await vi.waitFor(() => expect(document.querySelector("[data-connection-script] pre")?.textContent).toBe("SELECT 3;"));
+      expect(currentTask()!.onOpen).toBeUndefined();
+    }
+  } finally {
+    finish();
+    dispose();
+  }
+  expect(currentTask()!.onOpen).toBeUndefined();
 });

@@ -233,7 +233,7 @@ export function createDataGridColumnContextMenuItems(options: {
       { cellMenuActionId: "localAscending", label: options.labels.localAscending, action: () => options.actions.sort("asc", "local"), icon: options.icons.ascending },
       { cellMenuActionId: "localDescending", label: options.labels.localDescending, action: () => options.actions.sort("desc", "local"), icon: options.icons.descending },
     );
-    if (options.hasSort) items.push({ cellMenuActionId: "clearSort", label: options.labels.clearSort, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
+    if (options.hasSort) items.push({ cellMenuActionId: "clearSort", label: options.labels.clearSort, disabled: options.sortMode === "database" && options.databaseSortEnabled === false, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
     if (options.canFilter) items.push({ label: "", separator: true }, { ...options.filterSubmenu, cellMenuActionId: "filter" });
     if (!options.headerColumn && options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
@@ -420,7 +420,7 @@ export function createDataGridSortMenuItems(options: { column: string; columnInd
       : []),
     { label: labels.currentPageAscending, value: "local-asc", icon: icons.ascending, checked: sorted && state.direction === "asc" && state.mode === "local", separatorBefore: databaseSortEnabled },
     { label: labels.currentPageDescending, value: "local-desc", icon: icons.descending, checked: sorted && state.direction === "desc" && state.mode === "local" },
-    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted, separatorBefore: true },
+    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted || (state.mode === "database" && !databaseSortEnabled), separatorBefore: true },
   ];
 }
 

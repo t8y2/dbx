@@ -109,6 +109,7 @@ const debText = {
     standardHint: "系统具备 glibc 2.34 及以上、WebKitGTK 4.1 等依赖时，优先选标准版。部分银河麒麟 V11 桌面系统可直接安装。",
     compat: "信创版 DEB",
     compatHint: "适合部分麒麟 V10、统信 UOS 桌面系统。至少需要 glibc 2.28、GTK 3.24 和 WebKitGTK 4.0（2.36 及以上）。",
+    launch: "安装后，在应用菜单搜索「DBX 信创版」，或在终端运行",
     fallback: "部分麒麟服务器版的 glibc 低于 2.28，无法运行信创版。版本过低或缺少桌面依赖时，可使用",
     browser: "Linux 浏览器版",
     loading: "正在检查信创版发布状态…",
@@ -121,6 +122,7 @@ const debText = {
     standardHint: "Choose this build if glibc ≥ 2.34, WebKitGTK 4.1 and other dependencies are available. This includes some Kylin V11 desktops.",
     compat: "Compatibility DEB",
     compatHint: "For Kylin V10 and UnionTech UOS desktops with glibc ≥ 2.28, GTK ≥ 3.24 and WebKitGTK 4.0 (version 2.36 or later).",
+    launch: "After installation, search for DBX (Kylin) in the applications menu or run",
     fallback: "Some Kylin Server editions ship glibc older than 2.28. If glibc is too old or desktop libraries are missing, use the ",
     browser: "Linux browser package",
     loading: "Checking available builds…",
@@ -165,6 +167,9 @@ function DebGuide({ lang, option, version, onBrowser }: { lang: DocsLang; option
             return href ? link(href, `${label} · ${versions[arch]}`) : <span key={arch}>{label} · {text.unavailable}</span>;
           })}
         </div>
+        <p className="mt-2 text-sm leading-relaxed text-white/70">
+          {text.launch} <code className="select-all text-white">dbx-kylin</code>{lang === "cn" ? "。" : "."}
+        </p>
       </section>
       <p className="border-t border-white/10 pt-4 text-sm leading-relaxed text-white/70">
         {text.fallback}

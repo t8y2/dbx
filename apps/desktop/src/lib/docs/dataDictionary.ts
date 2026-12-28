@@ -285,11 +285,11 @@ export function qualifiedObjectName(table: Pick<DictionaryTable, "database" | "s
  */
 export function displayDictionaryTables(tables: DictionaryTable[], databaseType: DatabaseType | string | null | undefined): DictionaryTable[] {
   if (databaseType === "mysql") {
-    // Integer precision and text/blob capacity describe storage, not DDL parameters.
+    // Ignore storage precision and text/blob capacity. typeLabel preserves explicit parameters in COLUMN_TYPE.
     return tables.map((table) => {
       const columns = table.columns.map((column) => {
         const type = column.data_type.trim();
-        if (/^(tinyint|smallint|mediumint|int|integer|bigint)\b/i.test(type) && column.numeric_precision != null) {
+        if (/^(tinyint|smallint|mediumint|int|integer|bigint|float|double)\b/i.test(type) && column.numeric_precision != null) {
           return { ...column, numeric_precision: null, numeric_scale: null };
         }
         if (/^(tiny|medium|long)?(text|blob)\b/i.test(type) && column.character_maximum_length != null) {

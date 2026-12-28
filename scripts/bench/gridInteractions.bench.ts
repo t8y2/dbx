@@ -26,6 +26,7 @@ const keyed = { ...options, primaryKeys: ["col1"] };
 const range = { ...options, selectionFocus: { rowIndex: target - 8, colIndex: 95 } };
 const snapshot = captureDataGridSelection(options)!;
 const insert = { ...base, newRowMeta: [{ token: 1, placement: { anchorId: target, position: "below" as const } }], newRowCount: 1 };
+const reversed = Array.from({ length: rows.length }, (_, i) => rows.length - i - 1);
 const pasted = { ...base, newRowMeta: Array.from({ length: 2000 }, (_, i) => ({ token: i + 1, placement: null })), newRowCount: 2000 };
 const dirty = new Map([[91, "edited"]]);
 const clean = columns.map(() => false);
@@ -63,6 +64,20 @@ describe("100k x 100 grid interactions", () => {
     "anchored insert and locate",
     () => {
       createGridRowModel(insert).indexOf(-1);
+    },
+    config,
+  );
+  bench(
+    "anchored insert in explicit row order",
+    () => {
+      createGridRowModel({ ...insert, source: reversed }).idAt(1);
+    },
+    config,
+  );
+  bench(
+    "anchored insert filtered to pending rows",
+    () => {
+      createGridRowModel({ ...insert, filter: "new" }).idAt(0);
     },
     config,
   );

@@ -10985,6 +10985,9 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
     shortcutOpenPluginCenter: "開啟外掛中心",
+    snippetSuggestionsEnabled: "在自動完成中顯示程式碼片段",
+    snippetSuggestionsEnabledDescription: "關閉後輸入時不再出現程式碼片段；程式碼片段選單快速鍵仍可依需求開啟清單。",
+    shortcutOpenSnippetMenu: "開啟程式碼片段選單",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

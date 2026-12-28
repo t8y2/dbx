@@ -12295,6 +12295,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "O CMD só é compatível com Windows x64; é necessário obter primeiro o número da versão estável.",
     mcpVersionMismatch: "Não foi possível verificar o MCP {target}; detectado {actual}. Atualize e tente novamente.",
     shortcutOpenPluginCenter: "Abrir Central de Plugins",
+    snippetSuggestionsEnabled: "Mostrar snippets na autocompletação",
+    snippetSuggestionsEnabledDescription: "Quando desativado, os snippets não aparecem mais durante a digitação; o atalho do menu de snippets ainda pode abrir a lista sob demanda.",
+    shortcutOpenSnippetMenu: "Abrir menu de snippets",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

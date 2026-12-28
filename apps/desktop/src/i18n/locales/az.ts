@@ -10697,6 +10697,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD yalnız Windows x64 dəstəkləyir, əvvəlcə sabit versiya nömrəsi əldə edilməlidir.",
     mcpVersionMismatch: "MCP {target} yoxlanıla bilmədi, {actual} aşkar edildi. Yeniləyib yenidən cəhd edin.",
     shortcutOpenPluginCenter: "Plagin mərkəzini aç",
+    snippetSuggestionsEnabled: "Avtomatik tamamlamada kod fraqmentlərini göstər",
+    snippetSuggestionsEnabledDescription: "Deaktiv edildikdən sonra yazarkən kod fraqmentləri artıq görünməyəcək; kod fraqmentləri menyusunun qısayolu yenə də ehtiyac olduqda siyahını aça bilər.",
+    shortcutOpenSnippetMenu: "Kod fraqmentləri menyusunu aç",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

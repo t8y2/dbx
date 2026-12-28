@@ -12002,6 +12002,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD는 Windows x64만 지원하므로 먼저 안정적인 버전 번호를 가져와야 합니다.",
     mcpVersionMismatch: "MCP {target}을(를) 확인할 수 없으며, {actual}이(가) 감지되었습니다. 새로 고친 후 다시 시도하세요.",
     shortcutOpenPluginCenter: "플러그인 센터 열기",
+    snippetSuggestionsEnabled: "자동 완성에 코드 스니펫 표시",
+    snippetSuggestionsEnabledDescription: "끄면 입력할 때 코드 스니펫이 더 이상 나타나지 않습니다. 코드 스니펫 메뉴 단축키로 필요할 때 목록을 열 수 있습니다.",
+    shortcutOpenSnippetMenu: "코드 스니펫 메뉴 열기",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

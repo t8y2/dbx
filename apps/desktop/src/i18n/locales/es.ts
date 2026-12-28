@@ -12179,6 +12179,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD solo es compatible con Windows x64; primero debe obtener el número de versión estable.",
     mcpVersionMismatch: "No se pudo verificar MCP {target}, se detectó {actual}. Actualice e inténtelo de nuevo.",
     shortcutOpenPluginCenter: "Abrir el centro de plugins",
+    snippetSuggestionsEnabled: "Mostrar fragmentos de código en el autocompletado",
+    snippetSuggestionsEnabledDescription: "Al desactivarlo, los fragmentos de código ya no aparecerán al escribir; el atajo de teclado del menú de fragmentos de código seguirá permitiendo abrir la lista cuando sea necesario.",
+    shortcutOpenSnippetMenu: "Abrir el menú de fragmentos de código",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

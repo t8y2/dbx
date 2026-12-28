@@ -13858,6 +13858,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",
     mcpVersionMismatch: "ไม่สามารถตรวจสอบ MCP {target} ได้ ตรวจพบ {actual} โปรดรีเฟรชแล้วลองอีกครั้ง",
     shortcutOpenPluginCenter: "เปิดศูนย์ปลั๊กอิน",
+    snippetSuggestionsEnabled: "แสดง snippet ในการเติมโค้ดอัตโนมัติ",
+    snippetSuggestionsEnabledDescription: "เมื่อปิดใช้งาน จะไม่มี snippet ปรากฏขณะพิมพ์; ทางลัดเมนู snippet ยังคงเปิดรายการได้ตามต้องการ",
+    shortcutOpenSnippetMenu: "เปิดเมนู snippet",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

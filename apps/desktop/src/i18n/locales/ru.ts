@@ -13501,6 +13501,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD поддерживается только в Windows x64; сначала нужно получить номер стабильной версии.",
     mcpVersionMismatch: "Не удалось проверить MCP {target}, обнаружено {actual}. Обновите страницу и повторите попытку.",
     shortcutOpenPluginCenter: "Открыть центр плагинов",
+    snippetSuggestionsEnabled: "Показывать фрагменты кода в автодополнении",
+    snippetSuggestionsEnabledDescription: "После отключения фрагменты кода перестанут появляться при вводе; горячая клавиша меню фрагментов по-прежнему позволяет открыть список при необходимости.",
+    shortcutOpenSnippetMenu: "Открыть меню фрагментов кода",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

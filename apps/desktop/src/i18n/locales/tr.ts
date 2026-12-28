@@ -10591,6 +10591,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD yalnızca Windows x64'ü destekler; önce kararlı bir sürüm numarası alınmalıdır.",
     mcpVersionMismatch: "MCP {target} doğrulanamıyor, {actual} algılandı. Lütfen yenileyip tekrar deneyin.",
     shortcutOpenPluginCenter: "Eklenti merkezini aç",
+    snippetSuggestionsEnabled: "Otomatik tamamlamada kod parçacıklarını göster",
+    snippetSuggestionsEnabledDescription: "Kapatıldığında yazarken kod parçacıkları artık görünmez; kod parçacığı menüsü kısayolu yine de isteğe bağlı olarak listeyi açabilir.",
+    shortcutOpenSnippetMenu: "Kod parçacığı menüsünü aç",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

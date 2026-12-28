@@ -12317,6 +12317,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD は Windows x64 のみ対応であり、先に安定版バージョン番号を取得する必要があります。",
     mcpVersionMismatch: "MCP {target} を検証できません。{actual} が検出されました。更新してから再試行してください。",
     shortcutOpenPluginCenter: "プラグインセンターを開く",
+    snippetSuggestionsEnabled: "自動補完でスニペットを表示",
+    snippetSuggestionsEnabledDescription: "無効にすると、入力時にスニペットが表示されなくなります。スニペットメニューのショートカットキーで必要に応じてリストを開くことは引き続きできます。",
+    shortcutOpenSnippetMenu: "スニペットメニューを開く",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

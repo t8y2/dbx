@@ -11525,6 +11525,9 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD hanya mendukung Windows x64, perlu memperoleh nomor versi stabil terlebih dahulu.",
     mcpVersionMismatch: "Tidak dapat memverifikasi MCP {target}, terdeteksi {actual}. Silakan segarkan lalu coba lagi.",
     shortcutOpenPluginCenter: "Buka Pusat Plugin",
+    snippetSuggestionsEnabled: "Tampilkan cuplikan kode dalam pelengkapan otomatis",
+    snippetSuggestionsEnabledDescription: "Jika dimatikan, cuplikan kode tidak lagi muncul saat mengetik; pintasan menu cuplikan kode tetap dapat membuka daftar sesuai kebutuhan.",
+    shortcutOpenSnippetMenu: "Buka menu cuplikan kode",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

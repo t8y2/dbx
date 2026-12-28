@@ -72,6 +72,7 @@ import type { MongoQueryLanguage } from "@/lib/mongo/mongoSql";
 import { isObjectDependencySection } from "@/lib/database/objectDependencyDetails";
 import { connectionDetailRows } from "@/lib/connection/connectionDetailRows";
 import { findConnectionGroupPath } from "@/lib/sidebar/sidebarLayout";
+import { TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 
 const props = defineProps<{
   activeTab: QueryTab;
@@ -152,6 +153,7 @@ const { toast } = useToast();
 const connectionStore = useConnectionStore();
 const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
+const connectionHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TOOLBAR_CONNECTION_TOOLTIP_DEFAULT_DELAY_MS));
 const showMongoSqlToggle = computed(() => props.activeConnection?.db_type === "mongodb" && props.activeTab.mode === "query");
 const mongoQueryLanguage = computed(() => props.activeTab.mongoQueryLanguage ?? "shell");
 
@@ -1140,7 +1142,7 @@ defineExpose({
     </div>
     <div ref="toolbarSelectorsRef" class="flex min-w-0 items-center" :class="toolbarTier === 3 ? 'gap-1' : 'gap-2'">
       <div class="flex min-w-7 items-center gap-1" :class="{ 'connection-required-prompt': connectionRequiredVisible }">
-        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
+        <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="connectionHoverTooltipDelayMs" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
             :model-value="activeConnectionValue"

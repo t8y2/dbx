@@ -11,7 +11,7 @@ import { notifyConnectionStateChanged } from "@/lib/connection/connectionStateEv
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { disposeSqlServerActivityTracesForConnection, hasSqlServerActivityTraceForConnection } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import { isMysqlMissingPasswordFailure, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { isMysqlMissingPasswordFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
 import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
@@ -581,9 +581,23 @@ export function createConnectionLifecycle({
     return connectionConfigFingerprint(nextConnections[index]!);
   }
 
-  async function retryConnectAfterExpiredPassword(config: ConnectionConfig, localAttempt: number, error: unknown, defaultRememberPassword: boolean): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean }> {
+  async function connectDbOnce(config: ConnectionConfig, localAttempt: number): Promise<{ id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
+    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
+      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
+      return { id: result.id, oracleConnectVariant: result.oracleConnectVariant };
+    }
+    const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
+    return { id };
+  }
+
+  async function retryConnectAfterExpiredPassword(
+    config: ConnectionConfig,
+    localAttempt: number,
+    error: unknown,
+    defaultRememberPassword: boolean,
+  ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
     const message = connectionErrorMessage(error);
-    if (!isMysqlPasswordExpiredFailure(config, message)) throw error;
+    if (!isPasswordExpiredFailure(config, message)) throw error;
     const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
     const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
       connectionId: config.id,
@@ -595,12 +609,13 @@ export function createConnectionLifecycle({
     if (!prompted) throw error;
     const updatedConfig = { ...config, password: prompted.newPassword };
     ensureLocalConnectionAttemptActive(updatedConfig.id, localAttempt);
-    const id = await withConnectionAttemptTimeout(api.connectDb(updatedConfig, localAttempt), updatedConfig);
+    const { id, oracleConnectVariant } = await connectDbOnce(updatedConfig, localAttempt);
     return {
       config: updatedConfig,
       id,
       rememberPassword: prompted.updateSavedPassword,
       overrideRememberPassword: true,
+      oracleConnectVariant,
     };
   }
 
@@ -609,16 +624,12 @@ export function createConnectionLifecycle({
     localAttempt: number,
     defaultRememberPassword = false,
   ): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean; overrideRememberPassword?: boolean; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
-    if (config.db_type === "oracle" && !config.one_time && config.oracle_connection_type !== "tns" && !config.connection_string?.trim()) {
-      const result = await withConnectionAttemptTimeout(api.connectDbWithInfo(config, localAttempt), config);
-      return { config, id: result.id, rememberPassword: false, oracleConnectVariant: result.oracleConnectVariant };
-    }
     try {
-      const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-      return { config, id, rememberPassword: false };
+      const { id, oracleConnectVariant } = await connectDbOnce(config, localAttempt);
+      return { config, id, rememberPassword: false, oracleConnectVariant };
     } catch (error) {
       const message = connectionErrorMessage(error);
-      if (isMysqlPasswordExpiredFailure(config, message)) {
+      if (isPasswordExpiredFailure(config, message)) {
         return retryConnectAfterExpiredPassword(config, localAttempt, error, defaultRememberPassword);
       }
       if (!isMysqlMissingPasswordFailure(config, message) && !isSqliteMissingEncryptionPasswordFailure(config, message)) throw error;
@@ -626,10 +637,10 @@ export function createConnectionLifecycle({
       config = prompted.config;
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
       try {
-        const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-        return { config, id, rememberPassword: prompted.rememberPassword };
+        const { id, oracleConnectVariant } = await connectDbOnce(config, localAttempt);
+        return { config, id, rememberPassword: prompted.rememberPassword, oracleConnectVariant };
       } catch (retryError) {
-        if (isMysqlPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
+        if (isPasswordExpiredFailure(config, connectionErrorMessage(retryError))) {
           return retryConnectAfterExpiredPassword(config, localAttempt, retryError, defaultRememberPassword || prompted.rememberPassword);
         }
         throw retryError;
@@ -1104,7 +1115,7 @@ export function createConnectionLifecycle({
    * `CONNECTION_CLOSED_BY_USER_MESSAGE`，让调用方停在"连接已关闭"的空态，而不是把连接
    * 偷偷连回来（这是"关闭连接后连接又自己回来"这类报告的根因）。
    */
-  async function ensureConnected(connectionId: string, options: { activate?: boolean; verifyHealth?: boolean; forceReconnect?: boolean; allowPasswordPrompt?: boolean; skipIfClosedByUser?: boolean; passive?: boolean } = {}) {
+  async function ensureConnected(connectionId: string, options: { activate?: boolean; verifyHealth?: boolean; forceReconnect?: boolean; allowPasswordPrompt?: boolean; skipIfClosedByUser?: boolean; passive?: boolean; replaceSession?: boolean } = {}) {
     if (options.skipIfClosedByUser && isConnectionClosedByUser(connectionId)) throw new Error(CONNECTION_CLOSED_BY_USER_MESSAGE);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     if (!options.forceReconnect && connectedIds.value.has(connectionId)) {
@@ -1149,7 +1160,8 @@ export function createConnectionLifecycle({
       throw automaticReconnectCooldownError(connectionId);
     }
     const localAttempt = beginLocalConnectionAttempt(connectionId);
-    const metadataRevision = connectionStateRevision(connectionId);
+    let metadataRevision = connectionStateRevision(connectionId);
+    let replacingSession = false;
     const connectPromise = (async () => {
       let rememberPassword = false;
       // Fast-path the common case (password saved or no password needed) so the
@@ -1166,6 +1178,28 @@ export function createConnectionLifecycle({
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+      if (options.replaceSession) {
+        const { useQueryStore } = await import("@/stores/queryStore");
+        await invalidateObjectDdlCache({ connectionId });
+        ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+        // A user-triggered replacement discards the old session even if opening
+        // the next one fails. Invalidate pending metadata and tab session handles
+        // before the connect command replaces the backend pool.
+        replacingSession = true;
+        metadataRevision = bumpConnectionStateRevision(connectionId);
+        markConnectionOffline(connectionId);
+        clearEtcdAccessCapabilities(connectionId);
+        clearSidebarStorageCaches(connectionId);
+        clearPrimaryVisibleObjectNames(connectionId);
+        clearConnectionIdentifierQuote(connectionId);
+        forgetPagedTreeLists(connectionId);
+        clearMetadataRuntimeCacheForConnection(connectionId);
+        clearLoadedChildrenCache(connectionId, { deletePersisted: false });
+        invalidateCompletionCache(connectionId, undefined, { preservePersisted: true });
+        invalidateObjectBrowserRowsCache({ connectionId });
+        invalidateConnectionMetadataLifetime(connectionId);
+        useQueryStore().clearReplacedConnectionTransactions(connectionId);
+      }
       const connection = await connectDbWithPasswordRetry(config, localAttempt, rememberPassword);
       config = connection.config;
       rememberPassword = connection.overrideRememberPassword ? connection.rememberPassword : rememberPassword || connection.rememberPassword;
@@ -1222,6 +1256,9 @@ export function createConnectionLifecycle({
       // 记到连接节点上，也避免搜索每轮都重复报同一个错。
       if (isSidebarSearchLoad(connectionId) && !isSupersededConnectionAttempt(e)) recordSidebarSearchConnectionFailure(connectionId, e);
       else recordConnectionError(connectionId, e);
+      if (replacingSession && isCurrentConnectionStateRevision(connectionId, metadataRevision)) {
+        void notifyConnectionStateChanged({ connectionId });
+      }
       // 只有后台/被动路径的失败才计入退避；用户主动发起的失败不惩罚后续用户操作。
       if (options.passive && !isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
       clearConnectionNodeLoading(connectionId);
@@ -1234,12 +1271,17 @@ export function createConnectionLifecycle({
     }
   }
 
+  async function reconnectConnection(connectionId: string): Promise<void> {
+    await ensureConnected(connectionId, { forceReconnect: true, activate: false, replaceSession: true });
+  }
+
   function setBeforeConnectHandler(handler: BeforeConnectHandler | null) {
     beforeConnectHandler = handler;
   }
 
   return {
     ensureConnected,
+    reconnectConnection,
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,

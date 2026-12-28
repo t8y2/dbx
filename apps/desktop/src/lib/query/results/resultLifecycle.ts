@@ -305,9 +305,10 @@ export function createResultLifecycle({ tabs, isVisible, findExecutionTab, multi
     if (!run.resultSessionId) return;
     const { result, resultSessionId, resultClientSessionId } = run;
     const target = run.multiDbExecution?.target;
+    // Preserve the editor ID so closing the cursor cannot also close the
+    // shared editor client. A worker's private client still has its own ID.
     const sessionOwner = {
       ...tab,
-      id: `result-run:${run.id}`,
       connectionId: target?.connectionId ?? tab.connectionId,
       database: target?.database ?? tab.database,
       schema: target?.schema ?? tab.schema,

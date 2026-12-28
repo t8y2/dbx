@@ -82,6 +82,7 @@ describe("query execution ownership", () => {
     vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
     const { store, id, tab } = setupSql(dialect);
     useConnectionStore().connections[0]!.query_timeout_secs = 30;
+    if (dialect === "hive") vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ sql }) => ({ sqlToExecute: sql, useAgentResultSession: true, pageLimit: 1, pageOffset: 0 }));
     const result = (n: number) => ({ ...emptyResult(), columns: ["n"], rows: [[n]] });
     const a = deferred<ReturnType<typeof result>[]>();
     const b = deferred<ReturnType<typeof result>[]>();
@@ -199,6 +200,7 @@ describe("query execution ownership", () => {
   it.each([
     ["mysql", "CREATE TEMPORARY TABLE session_data (id INT)", false, false],
     ["mysql", "SELECT 1; SET SESSION sql_mode = 'ANSI'", false, false],
+    ["mysql", "SELECT 1--1; SET SESSION sql_mode = 'ANSI'", false, false],
     ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", false, false],
     ["oracle", "BEGIN DBMS_SESSION.SET_IDENTIFIER('example'); END;", false, false],
     ["oracle", "SELECT 'DBMS_SESSION.SET_IDENTIFIER' FROM dual", false, true],
@@ -206,16 +208,20 @@ describe("query execution ownership", () => {
     ["hive", "CREATE TEMPORARY MACRO double_it(x INT) x * 2", false, false],
     ["hive", "ADD JAR /data/functions.jar", false, false],
     // MySQL preserves the editor session on database switch, Oracle closes it.
-    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", true, false],
-    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", true, true],
+    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", "database", false],
+    ["oracle", "ALTER SESSION SET CURRENT_SCHEMA = finance", "database", true],
+    ["mysql", "CREATE TEMPORARY TABLE cache (id INT)", "session", true],
     ["mysql", "SELECT 'SET @x=3' /* CREATE TEMPORARY TABLE t */", false, true],
+    ["mysql", "SELECT 'a@b--x'", false, true],
+    ["mysql", "SELECT '$$' /* set */", false, true],
     ["mysql", "UPDATE customers SET score=1 WHERE id=2", false, true],
-  ] as const)("respects %s session state after %s (switch database %s)", async (dialect, statement, switchDatabase, canRun) => {
+  ] as const)("respects %s session state after %s (switch %s)", async (dialect, statement, change, canRun) => {
     const { store, id, tab } = setupSql(dialect);
     vi.mocked(api.executeMulti).mockResolvedValue([emptyResult()]);
     vi.spyOn(api, "executeMultiWithProgress").mockResolvedValue([emptyResult(), emptyResult()]);
     await store.executeCurrentSql(statement, { tabId: id });
-    if (switchDatabase) store.updateDatabase(id, "other");
+    if (change === "database") store.updateDatabase(id, "other");
+    if (change === "session") store.clearReplacedConnectionTransactions(tab.connectionId);
     await vi.advanceTimersByTimeAsync(0);
     const pending = deferred<ReturnType<typeof emptyResult>[]>();
     vi.mocked(api.executeMulti).mockReturnValueOnce(pending.promise);
@@ -315,7 +321,7 @@ describe("query execution ownership", () => {
 
   it.each([
     ["oracle", ["SYS_CONTEXT('USERENV', 'SID')", "userenv /* session */ ('SESSIONID')", "SYS.DBMS_SESSION.UNIQUE_SESSION_ID", "dbms_lock.request(7)", "dbms_transaction.local_transaction_id"]],
-    ["mysql", ["PS_CURRENT_THREAD_ID()", "CURRENT_ROLE()", "* FROM performance_schema.session_status"]],
+    ["mysql", ["PS_CURRENT_THREAD_ID()", "CURRENT_ROLE()", "* FROM performance_schema.session_status", "col$tag$, CONNECTION_ID() FROM t", "1--1, CONNECTION_ID()"]],
     ["hive", ["current_database()", "logged_in_user()", "current_groups()"]],
   ] as const)("keeps %s session-dependent reads on the editor connection", async (dialect, expressions) => {
     const { store, id, tab } = setupSql(dialect);
@@ -330,6 +336,10 @@ describe("query execution ownership", () => {
     }
     expect(api.executeMulti).toHaveBeenCalledOnce();
     expect(store.canStartParallelRead(tab, "SELECT 'SYS_CONTEXT()' AS label, userenv FROM reports /* DBMS_SESSION.fn() PS_CURRENT_THREAD_ID() current_groups() */")).toBe(true);
+    if (dialect === "mysql") {
+      expect(store.canStartParallelRead(tab, "SELECT 'a@b--x', '$$' /* set $tag$ */")).toBe(true);
+      expect(store.canStartParallelRead(tab, "SELECT 1 /*! , 1--1, CONNECTION_ID() */")).toBe(false);
+    }
     pending.resolve([emptyResult()]);
     await first;
   });
@@ -360,6 +370,30 @@ describe("query execution ownership", () => {
     expect(api.executeMulti).toHaveBeenCalledOnce();
     a.resolve([emptyResult()]);
     await first;
+  });
+
+  it("keeps metadata bound to each SQL Server result when a batch switches databases in a new run", async () => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql("sqlserver");
+    vi.spyOn(cache, "writeTabResultSnapshot").mockResolvedValue(false);
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    vi.mocked(api.getColumns).mockImplementation(async (_connection, database) => [{ name: "id", data_type: "INT", is_nullable: false, is_primary_key: true, column_default: null, extra: null, comment: database }]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    const rows = (value: number) => ({ ...emptyResult(), columns: ["id"], rows: [[value]] });
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([rows(1), rows(2)]);
+    await store.executeCurrentSql("SELECT * FROM customers\nUSE archive\nSELECT * FROM customers", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.database).toBe("archive");
+    expect(tab.tableMeta?.database).toBe("db");
+    expect(tab.tableMeta?.columns[0]?.comment).toBe("db");
+    store.setActiveResultIndex(id, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.database).toBe("archive");
+    expect(tab.tableMeta?.columns[0]?.comment).toBe("archive");
+    store.setActiveResultIndex(id, 0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.tableMeta?.database).toBe("db");
+    expect(tab.resultRuns?.[0]?.tableMeta?.database).toBe("db");
   });
 
   it("does not dispatch concurrent writes, batches, locking reads or manual transactions", async () => {
@@ -398,13 +432,14 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns).toBeUndefined();
   });
 
-  it.each(["database", "connection", "catalog", "schema"])("retires both parallel reads when changing %s before either query returns", async (target) => {
+  it.each(["database", "connection", "catalog", "schema", "session"])("retires both parallel reads when changing %s before either query returns", async (target) => {
     const { store, id, tab, a, b, first, second, result, two } = await parallelReads();
     const ids = [tab.executionId, store.getExecutionTab(two.id)?.executionId];
     vi.mocked(api.cancelQuery).mockResolvedValue(true);
     if (target === "database") store.updateDatabase(id, "other");
     else if (target === "connection") store.updateConnection(id, "other");
     else if (target === "catalog") store.updateCatalog(id, "catalog", "other");
+    else if (target === "session") store.clearReplacedConnectionTransactions(tab.connectionId);
     else store.updateSchema(id, "other");
     for (const executionId of ids) expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
     expect(tab.parallelResultRuns).toBeUndefined();
@@ -419,6 +454,66 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns).toBeUndefined();
     expect(tab.isExecuting).toBe(false);
     expect(store.getExecutionTab(two.id)).toBeUndefined();
+  });
+
+  async function parallelHiveCursors() {
+    const { store, id, tab, a, b, first, second, result, one, two } = await parallelReads(true, "hive");
+    const metadata = deferred<ReturnType<typeof analyzeEditableQueryEditability>>();
+    vi.mocked(api.analyzeEditableQueryEditability).mockReturnValueOnce(metadata.promise);
+    vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+    vi.mocked(cache.writeTabResultSnapshot).mockResolvedValue(true);
+    const primary = { ...result(1), session_id: "primary", has_more: true };
+    const worker = { ...result(2), session_id: "worker", has_more: true };
+    a.resolve([primary]);
+    await first;
+    b.resolve([worker]);
+    await second;
+    expect(tab.activeResultRunId).toBe(two.id);
+    return { store, id, tab, result, one, two, metadata };
+  }
+
+  it("closes a retained parallel Hive cursor on the original database when delayed metadata arrives after a switch", async () => {
+    const { store, id, metadata } = await parallelHiveCursors();
+    store.updateDatabase(id, "other");
+    metadata.resolve(analyzeEditableQueryEditability("SELECT 1 AS n"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "primary", id);
+  });
+
+  it("evicts the delayed Hive cursor without closing the editor client reused by another query", async () => {
+    const { store, id, tab, result, one, two, metadata } = await parallelHiveCursors();
+    const c = deferred<ReturnType<typeof result>[]>();
+    vi.mocked(api.executeMulti).mockReturnValueOnce(c.promise);
+    const third = store.executeCurrentSql("SELECT 3 AS n", { tabId: id, openInNewResultTab: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(api.executeMulti).mock.calls[2]?.[5]?.clientSessionId).toBe(id);
+    expect(api.closeQuerySession).not.toHaveBeenCalledWith("original", "db", "primary", id);
+    metadata.resolve(analyzeEditableQueryEditability("SELECT 1 AS n"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultRuns?.find((run) => run.id === one.id)?.resultEvicted).toBe(true);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "primary", id);
+    expect(api.closeClientConnectionSession).not.toHaveBeenCalledWith("original", "db", id);
+    c.resolve([result(3)]);
+    await third;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "worker", two.id);
+    expect(api.closeClientConnectionSession).toHaveBeenCalledWith("original", "db", two.id);
+    expect(tab.result?.rows).toEqual([[3]]);
+  });
+
+  it("closes late parallel Hive cursors on their original clients after a database switch", async () => {
+    const { store, id, tab, a, b, first, second, result, two } = await parallelReads(true, "hive");
+    vi.mocked(api.cancelQuery).mockResolvedValue(true);
+    vi.mocked(api.closeQuerySession).mockResolvedValue(true);
+    store.updateDatabase(id, "other");
+    await vi.advanceTimersByTimeAsync(2100);
+    const late = { ...result(1), session_id: "cursor", has_more: true };
+    a.resolve([late]);
+    b.resolve([{ ...late }]);
+    await Promise.all([first, second]);
+    expect(api.closeQuerySession).toHaveBeenCalledTimes(2);
+    for (const client of [id, two.id]) expect(api.closeQuerySession).toHaveBeenCalledWith("original", "db", "cursor", client, undefined, undefined);
+    expect(tab.result).toBeUndefined();
   });
 
   it.each(["first", "worker"])("cancels only the remaining read after the %s finishes, even if cancellation fails", async (completed) => {
@@ -1046,6 +1141,57 @@ describe("query execution ownership", () => {
     const snapshot = buildTabResultSnapshot(tab)!;
     expect(snapshot.result?.manual_transaction_session_ended).toBeUndefined();
     expect(snapshot.result?.sourceStatementAmbiguous).toBe(true);
+  });
+
+  it("does not treat the index of a rolled-back batch without semicolons as the source of its grids", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("sqlserver-txn-implicit");
+    const grid = { ...emptyResult(), columns: ["id"], rows: [[1]], manual_transaction_session_ended: true as const };
+    // The backend counts the second GO batch as one statement and reports its index on every result.
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([
+      { ...grid, statement_index: 0 },
+      { ...grid, statement_index: 1 },
+      { ...grid, columns: ["Error"], rows: [["Batch 2 failed: server rejected SQL. The manual transaction was rolled back."]], execution_error: true, statement_index: 1 },
+    ]);
+    const batch = "INSERT INTO dbo.audit VALUES (1)\nSELECT id FROM dbo.audit\nSELECT bad";
+    await store.executeTabSql(id, `SELECT id FROM dbo.orders\nGO\n${batch}`);
+
+    const [first, unattributed, failure] = tab.results!;
+    expect(first?.sourceStatement).toBe("SELECT id FROM dbo.orders");
+    expect(first?.sourceStatementAmbiguous).toBeUndefined();
+    expect(unattributed?.sourceStatement).toBeUndefined();
+    expect(unattributed?.sourceStatementAmbiguous).toBe(true);
+    // The error still points at the batch that failed.
+    expect(failure?.sourceStatement).toBe(batch);
+  });
+
+  it.each(["UPDATE dbo.counter SET n = n + 1\nSELECT id FROM dbo.many_rows", "INSERT INTO dbo.audit VALUES (1)\nSELECT id FROM dbo.many_rows", "SELECT id INTO #copy FROM dbo.many_rows\nSELECT id FROM #copy"])("never replays an unattributed auto-commit result for full export (%s)", async (sql) => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = true;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[1]], truncated: true, has_more: false }]);
+    await store.executeTabSql(id, sql);
+    expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+    expect(tab.result?.sourceStatement).toBeUndefined();
+    vi.mocked(api.executeMulti).mockClear();
+    expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.resultSourceAmbiguous"));
+    tab.result = buildTabResultSnapshot(tab)!.result!;
+    expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+    expect(api.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it("exports a complete implicit batch snapshot without repeating the write", async () => {
+    const { store, id, tab } = setupSql("sqlserver");
+    tab.autoCommit = true;
+    vi.mocked(api.executeMulti).mockResolvedValueOnce([{ ...emptyResult(), columns: ["id"], rows: [[1]], truncated: false, has_more: false }]);
+    await store.executeTabSql(id, "INSERT INTO dbo.audit VALUES (1)\nSELECT id FROM dbo.audit");
+    expect(tab.result?.sourceStatementAmbiguous).toBe(true);
+    vi.mocked(api.executeMulti).mockClear();
+    vi.mocked(api.executeQuery).mockClear();
+    expect((await store.fetchTabResultForExport(id))?.rows).toEqual([[1]]);
+    expect(api.executeMulti).not.toHaveBeenCalled();
+    expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
   it("rejects direct full export of an ambiguous truncated SQL Server result", async () => {

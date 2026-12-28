@@ -1185,6 +1185,7 @@ defineExpose({ focusSearch, refresh });
     <TableStructurePeekDialog
       v-if="tableStructureTarget"
       :table-name="tableStructureTarget.objectName || tableStructureTarget.label"
+      :table-comment="tableStructureTarget.comment"
       :schema="tableStructureTarget.schema"
       :columns="tableStructureColumns"
       :loading="tableStructureLoading"

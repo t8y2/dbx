@@ -198,14 +198,15 @@ test("changedWorkflowJobs compares only the CI jobs that can affect Win7 routing
   t.after(() => rmSync(rootDir, { recursive: true, force: true }));
   const previous = `name: CI\n\njobs:\n  changes:\n    steps: []\n  frontend-test:\n    steps:\n      - run: old\n  windows-win7-bundle:\n    steps:\n      - run: build\n`;
   const current = previous.replace("run: old", "run: new");
-  const git = (...args) => execFileSync("git", args, { cwd: rootDir, encoding: "utf8" });
+  const git = (...args) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", ...args], { cwd: rootDir, encoding: "utf8" });
   git("init", "-q");
+  git("config", "commit.gpgsign", "false");
   git("config", "user.name", "test");
   git("config", "user.email", "test@example.com");
   mkdirSync(path.join(rootDir, ".github/workflows"), { recursive: true });
   writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), previous);
   git("add", ".");
-  git("commit", "-qm", "base");
+  git("commit", "--no-gpg-sign", "-qm", "base");
   const base = git("rev-parse", "HEAD").trim();
   writeFileSync(path.join(rootDir, ".github/workflows/ci.yml"), current);
   assert.deepEqual([...changedWorkflowJobs(base, rootDir)], []);
@@ -511,16 +512,17 @@ test("git diff routing includes both sides of renames, deleted files, and unusua
   const git = (...args) => execFileSync("git", args, { cwd: directory, encoding: "utf8", stdio: "pipe" }).trim();
   try {
     git("init");
+    git("config", "commit.gpgsign", "false");
     git("config", "user.email", "fixture@example.invalid");
     git("config", "user.name", "CI Fixture");
     writeFileSync(path.join(directory, "old.rs"), "unchanged source\n");
     writeFileSync(path.join(directory, "deleted.rs"), "gone\n");
     git("add", ".");
-    git("-c", "core.hooksPath=/dev/null", "commit", "-m", "fixture baseline");
+    git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-m", "fixture baseline");
     const base = git("rev-parse", "HEAD");
     git("mv", "old.rs", "renamed\nfile.rs");
     git("rm", "deleted.rs");
-    git("-c", "core.hooksPath=/dev/null", "commit", "-m", "fixture change");
+    git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-m", "fixture change");
     assert.deepEqual(changedPaths(base, directory).toSorted(), ["old.rs", "deleted.rs", "renamed\nfile.rs"].toSorted());
     assert.equal(changedPaths("0".repeat(40), directory), null);
     assert.throws(() => changedPaths("not-a-ref", directory));

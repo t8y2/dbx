@@ -37,7 +37,7 @@ async function mountCodeBlockEditor(sql: string, opts: { layout?: "full" | "grou
   setActivePinia(pinia);
   const settings = useSettingsStore(pinia);
   settings.editorSettings.showStatementRunButtons = true;
-  settings.editorSettings.sidebarMenuLayout = opts.layout ?? "full";
+  settings.editorSettings.sqlEditorMenuCustomization = { hidden: [], order: {}, ...((opts.layout ?? "full") === "full" ? { fullLayout: true as const } : {}) };
   if (opts.locateCursorOnGutterExecute !== undefined) {
     settings.editorSettings.locateCursorOnGutterExecute = opts.locateCursorOnGutterExecute;
   }
@@ -107,6 +107,15 @@ async function mountCodeBlockEditor(sql: string, opts: { layout?: "full" | "grou
 async function openContextMenuAndClick(hostEl: HTMLElement, rightClickPos: number, labelSubstring: string) {
   vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(rightClickPos);
   hostEl.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
+  await nextTick();
+  if (labelSubstring.startsWith("Execute Code Block")) {
+    const parent = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="menu.editor.execute"]');
+    if (parent) {
+      parent.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      await nextTick();
+      await nextTick();
+    }
+  }
   const button = await vi.waitFor(() => {
     const found = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].find((item) => item.textContent?.includes(labelSubstring));
     expect(found, labelSubstring).toBeDefined();
@@ -218,9 +227,9 @@ describe("QueryEditor SQL code blocks", () => {
     expect(foldCount).toBe(1);
   });
 
-  it("executes and removes an enclosing code block via context menu", async () => {
+  it.each(["full", "grouped"] as const)("executes and removes an enclosing code block via the %s context menu", async (layout) => {
     const sql = ["-- region Init", "SET @x = 1;", "SET @y = 2;", "-- endregion", "SELECT @x + @y;"].join("\n");
-    const { host: hostEl, view, onExecute } = await mountCodeBlockEditor(sql, { layout: "full" });
+    const { host: hostEl, view, onExecute } = await mountCodeBlockEditor(sql, { layout });
 
     const insideBlock = sql.indexOf("SET @y");
     await openContextMenuAndClick(hostEl, insideBlock, "Execute Code Block: Init");

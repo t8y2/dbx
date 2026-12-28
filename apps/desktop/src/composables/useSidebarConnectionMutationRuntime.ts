@@ -2,6 +2,7 @@ import { computed, ref, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { connectionErrorMessage, isCancelledConnectionAttempt } from "@/stores/connection/connectionStatus";
 import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -102,7 +103,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
 
   function connectionDeleteConfirmMessage(): string {
     const targets = connectionDeleteTargets();
-    return targets.length > 1 ? t("contextMenu.confirmDeleteSelectedMessage", { count: targets.length }) : t("contextMenu.confirmDeleteMessage", { name: targets[0]?.label || sidebarFormTarget.value?.label || activeNode.value.label });
+    return targets.length > 1 ? t("contextMenu.confirmDeleteSelectedConnectionConfigs", { count: targets.length }) : t("contextMenu.confirmDeleteConnectionConfig", { name: targets[0]?.label || sidebarFormTarget.value?.label || activeNode.value.label });
   }
 
   function deleteConnection() {
@@ -267,6 +268,19 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
       toast(t("contextMenu.restoreSqliteDatabaseSuccess"), 3000);
     } catch (error: any) {
       toast(t("contextMenu.restoreSqliteDatabaseFailed", { message: error?.message || String(error) }), 5000);
+    }
+  }
+
+  async function reconnectConnection(connectionId: string) {
+    const config = connectionStore.getConfig(connectionId);
+    if (!config || !connectionStore.connectedIds.has(connectionId) || connectionStore.connectingIds.has(connectionId)) return;
+    if (!window.confirm(t("contextMenu.reconnectConnectionConfirm", { name: config.name }))) return;
+    try {
+      await connectionStore.reconnectConnection(connectionId);
+      toast(t("connection.connected"), 2000);
+    } catch (error) {
+      if (isCancelledConnectionAttempt(error)) return;
+      toast(t("connection.connectFailed", { message: connectionErrorMessage(error) }), 5000);
     }
   }
 
@@ -515,6 +529,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     canBackupSqliteDatabase,
     backupSqliteDatabase,
     restoreSqliteDatabase,
+    reconnectConnection,
     disconnectConnection,
     connectionDisconnectMenuLabel,
     canDisconnectConnection,

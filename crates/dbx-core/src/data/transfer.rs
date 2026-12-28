@@ -31,12 +31,15 @@ mod db2;
 mod ddl_plan;
 mod mysql_batch;
 mod mysql_binary;
+mod mysql_dameng;
+mod mysql_doris;
 use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+mod oceanbase_indexes;
 pub(crate) mod opengauss;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -79,8 +82,15 @@ tokio::task_local! {
     static TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
 }
 
-const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES: &[&str] =
+// A MySQL transport can also front engines with a different DDL and
+// session model, e.g. Doris or StarRocks. Keep unknown profiles out.
+const MYSQL_COMPATIBLE_TRANSFER_PROFILES: &[&str] =
     &["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"];
+
+fn is_mysql_compatible_transfer_profile(profile: Option<&str>) -> bool {
+    let profile = profile.unwrap_or_default().trim();
+    profile.is_empty() || MYSQL_COMPATIBLE_TRANSFER_PROFILES.iter().any(|name| name.eq_ignore_ascii_case(profile))
+}
 
 pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
     target_pool_key: Option<String>,
@@ -100,10 +110,7 @@ pub(super) fn target_foreign_key_checks_disabled_for_pool(pool_key: &str) -> boo
 pub fn supports_transfer_target_foreign_key_checks(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Mysql => {
-            let profile_supported = config.driver_profile.as_deref().is_none_or(|profile| {
-                let normalized = profile.trim().to_ascii_lowercase();
-                normalized.is_empty() || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.contains(&normalized.as_str())
-            });
+            let profile_supported = is_mysql_compatible_transfer_profile(config.driver_profile.as_deref());
             let stateless_http_tunnel = config.effective_transport_layers().iter().any(|layer| {
                 matches!(
                     layer,
@@ -2613,6 +2620,27 @@ pub(crate) fn is_postgres_generated_column_extra(extra: Option<&str>) -> bool {
 
 fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
     is_postgres_generated_column_extra(column.extra.as_deref())
+}
+
+/// KingbaseES / PostgreSQL computed-column predicate for the export path.
+/// Same rule as [`is_postgres_generated_column_extra`], which also accepts the
+/// `AS(expr)` spelling the older `starts_with` form missed.
+pub(crate) fn is_postgres_computed_column_extra(extra: Option<&str>) -> bool {
+    is_postgres_generated_column_extra(extra)
+}
+
+/// Target columns computed by the database itself (PostgreSQL and KingbaseES
+/// `GENERATED ALWAYS AS (...)`), which an INSERT must not address.
+fn target_generated_columns(target_db_type: &DatabaseType, target_columns: &[db::ColumnInfo]) -> Vec<String> {
+    if matches!(target_db_type, DatabaseType::Postgres | DatabaseType::Kingbase) {
+        target_columns
+            .iter()
+            .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    }
 }
 
 fn mysql_generated_only_transfer(
@@ -5238,14 +5266,88 @@ pub(crate) fn postgres_sequence_sync_statement(full_table: &str, column: &str) -
     )
 }
 
+/// KingbaseES forward-only sequence sync statement: unlike PostgreSQL's `setval`
+/// form above, it never moves an already-ahead sequence backwards.
+///
+/// Reads the sequence increment and state (`last_value`, `is_called`) through the
+/// PostgreSQL-compatible catalogs, compares the next value with the column's MAX/MIN,
+/// and only restarts on the sequence's increment grid when the table has caught up or
+/// passed it. An empty table (NULL edge) or an unowned column is a no-op. The outer
+/// `DO` block picks a dollar-quote tag that cannot occur in the generated body.
+pub(crate) fn kingbase_sequence_sync_statement(full_table: &str, column: &str) -> String {
+    let quoted_column = quote_identifier(column, &DatabaseType::Kingbase);
+    let body = format!(
+        r#"DECLARE
+  dbx_sequence regclass;
+  dbx_increment bigint;
+  dbx_last numeric;
+  dbx_called boolean;
+  dbx_next numeric;
+  dbx_edge numeric;
+  dbx_restart numeric;
+BEGIN
+  dbx_sequence := pg_catalog.pg_get_serial_sequence({table_literal}, {column_literal})::regclass;
+  IF dbx_sequence IS NULL THEN
+    RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'pg_catalog' AND c.relname = 'pg_sequence') THEN
+    EXECUTE 'SELECT seqincrement FROM pg_catalog.pg_sequence WHERE seqrelid = $1' INTO dbx_increment USING dbx_sequence;
+  ELSE
+    EXECUTE 'SELECT increment_by FROM ' || dbx_sequence::text INTO dbx_increment;
+  END IF;
+  IF dbx_increment IS NULL OR dbx_increment = 0 THEN
+    RETURN;
+  END IF;
+  EXECUTE 'SELECT last_value, is_called FROM ' || dbx_sequence::text INTO dbx_last, dbx_called;
+  IF dbx_increment > 0 THEN
+    SELECT MAX({quoted_column}::numeric) INTO dbx_edge FROM {full_table};
+  ELSE
+    SELECT MIN({quoted_column}::numeric) INTO dbx_edge FROM {full_table};
+  END IF;
+  IF dbx_edge IS NULL THEN
+    RETURN;
+  END IF;
+  dbx_next := dbx_last + CASE WHEN dbx_called THEN dbx_increment ELSE 0 END;
+  IF (dbx_increment > 0 AND dbx_edge >= dbx_next) OR (dbx_increment < 0 AND dbx_edge <= dbx_next) THEN
+    dbx_restart := dbx_next + FLOOR((dbx_edge - dbx_next) / dbx_increment) * dbx_increment;
+    EXECUTE 'ALTER SEQUENCE ' || dbx_sequence::text || ' RESTART WITH ' || dbx_restart::text;
+    PERFORM pg_catalog.nextval(dbx_sequence);
+  END IF;
+END"#,
+        table_literal = quote_string_literal(full_table),
+        column_literal = quote_string_literal(column),
+    );
+    let mut tag = String::from("dbx_seq");
+    while body.contains(&format!("${tag}$")) {
+        tag.push('_');
+    }
+    format!("DO ${tag}$\n{body}\n${tag}$")
+}
+
 /// `setval` statements that move a PostgreSQL sequence or identity column past the
 /// values already in the table.
 ///
 /// Covers serial/`nextval` defaults and PostgreSQL identity extras, plus explicit
 /// cross-engine auto-increment columns that the generated DDL turned into identity
 /// columns (see `postgres_identity_target`).
+#[cfg(test)]
 fn generate_postgres_sequence_sync_sql(columns: &[db::ColumnInfo], table: &str, schema: &str) -> Vec<String> {
-    let full_table = qualified_table(table, schema, &DatabaseType::Postgres, None);
+    generate_postgres_sequence_sync_sql_for(&DatabaseType::Postgres, columns, None, table, schema)
+}
+
+fn generate_postgres_sequence_sync_sql_for(
+    target_db_type: &DatabaseType,
+    columns: &[db::ColumnInfo],
+    written_names: Option<&[String]>,
+    table: &str,
+    schema: &str,
+) -> Vec<String> {
+    let full_table = qualified_table(table, schema, target_db_type, None);
+    let sequence_statement = if *target_db_type == DatabaseType::Kingbase {
+        kingbase_sequence_sync_statement
+    } else {
+        postgres_sequence_sync_statement
+    };
     columns
         .iter()
         .filter(|column| {
@@ -5253,7 +5355,8 @@ fn generate_postgres_sequence_sync_sql(columns: &[db::ColumnInfo], table: &str, 
                 || is_postgres_identity_extra(column.extra.as_deref())
                 || (column.is_primary_key && column_is_auto_increment(column))
         })
-        .map(|column| postgres_sequence_sync_statement(&full_table, &column.name))
+        .filter(|column| written_names.is_none_or(|names| names.contains(&column.name)))
+        .map(|column| sequence_statement(&full_table, &column.name))
         .collect()
 }
 
@@ -7381,7 +7484,7 @@ impl InsertSqlTemplate {
             .collect::<Vec<_>>()
             .join(", ");
         let overriding = if overrides_postgres_system_values
-            && matches!(db_type, DatabaseType::Postgres | DatabaseType::H2)
+            && matches!(db_type, DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::H2)
             && !(*db_type == DatabaseType::Postgres && identifier_quote.is_some())
         {
             " OVERRIDING SYSTEM VALUE"
@@ -7582,12 +7685,14 @@ fn generate_insert_ignore_duplicates_from_value_rows(
 
     let use_mysql_style_conflict =
         uses_mysql_style_upsert(db_type) || (*db_type == DatabaseType::Postgres && identifier_quote.is_some());
-    let overriding =
-        if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres) && !use_mysql_style_conflict {
-            " OVERRIDING SYSTEM VALUE"
-        } else {
-            ""
-        };
+    let overriding = if overrides_postgres_system_values
+        && matches!(db_type, DatabaseType::Postgres | DatabaseType::Kingbase)
+        && !use_mysql_style_conflict
+    {
+        " OVERRIDING SYSTEM VALUE"
+    } else {
+        ""
+    };
 
     let mut sql = format!("INSERT INTO {full_table} ({col_list}){overriding} VALUES\n{}", value_rows.join(",\n"));
 
@@ -7756,7 +7861,9 @@ fn generate_upsert_typed_for_transfer(
                 .map(|column| transfer_write_column(column, db_type, quote_target_column_names, identifier_quote))
                 .collect::<Vec<_>>()
                 .join(", ");
-            let overriding = if overrides_postgres_system_values && matches!(db_type, DatabaseType::Postgres) {
+            let overriding = if overrides_postgres_system_values
+                && matches!(db_type, DatabaseType::Postgres | DatabaseType::Kingbase)
+            {
                 " OVERRIDING SYSTEM VALUE"
             } else {
                 ""
@@ -7921,8 +8028,20 @@ fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize
 }
 
 fn contains_oceanbase_mysql_table_options(sql: &str) -> bool {
-    let (sql_without_literals_or_comments, _) = protect_sql_literals(sql, true);
-    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&sql_without_literals_or_comments)
+    // Engine options follow the table body. An index name can itself
+    // contain an option, a quote or a MySQL comment marker such as '#'.
+    let Some(body) = split_create_table_definition_items(sql, &DatabaseType::Mysql) else {
+        return false;
+    };
+    let options = &sql[body.close_paren + 1..];
+    let mut previous = 0;
+    for (start, end) in sql_non_code_spans_with_mysql_identifiers(options, true, true) {
+        if OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..start]) {
+            return true;
+        }
+        previous = end;
+    }
+    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..])
 }
 
 fn mysql_ddl_collation_names(sql: &str) -> Vec<String> {
@@ -8009,6 +8128,10 @@ fn can_reuse_source_table_ddl(
     target_driver_profile: Option<&str>,
     preserves_target_table_name: bool,
 ) -> bool {
+    // Doris accepts MySQL connections but needs a different table model.
+    if mysql_doris::is_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile) {
+        return false;
+    }
     let same_dialect_pair =
         is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile);
     // MySQL-family reuse rewrites the CREATE TABLE header to the target name, so a
@@ -14274,6 +14397,57 @@ fn rebuild_drop_table_sql(
     })
 }
 
+async fn is_mysql_doris_transfer(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<bool, String> {
+    if *target != DatabaseType::Mysql {
+        return Ok(false);
+    }
+    let configs = state.configs.read().await;
+    let Some(source) = configs.get(&request.source_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.source_connection_id));
+    };
+    let Some(destination) = configs.get(&request.target_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.target_connection_id));
+    };
+    Ok(mysql_doris::is_pair(
+        &effective_transfer_database_type(source),
+        target,
+        source.driver_profile.as_deref(),
+        destination.driver_profile.as_deref(),
+    ))
+}
+
+async fn check_mysql_doris_rebuild(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if is_mysql_doris_transfer(state, request, target).await? {
+        return Err(mysql_doris::rebuild_error());
+    }
+    Ok(())
+}
+
+// Existing tables and data-only writes never enter the DDL planner. Check
+// before table lookup or a linked-table overwrite can clear the wrong database.
+pub(super) async fn check_mysql_doris_target(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if *target != DatabaseType::Mysql {
+        return Ok(());
+    }
+    let Err(error) = mysql_doris::validate_database(request) else { return Ok(()) };
+    if is_mysql_doris_transfer(state, request, target).await? {
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Build the SQL plan preview for a `drop_target_before_create` transfer.
 ///
 /// Pure planning and deliberately lightweight: it resolves target names, derives backup
@@ -14287,6 +14461,7 @@ async fn build_rebuild_preview(
     target_db_type: &DatabaseType,
     target_pool_key: &str,
 ) -> Result<TransferRebuildPreview, String> {
+    check_mysql_doris_rebuild(state, request, target_db_type).await?;
     // Resolve target names first, exactly like the rename pre-pass, so the preview cannot
     // disagree with execution about which table exists or what it will be renamed to.
     let mut resolved: Vec<(String, String, bool)> = Vec::with_capacity(request.tables.len());
@@ -14415,6 +14590,7 @@ pub async fn preview_transfer_ownership(
         validate_transfer_request(request)?;
     }
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     // PostgreSQL-compatible transfers report role ownership gaps for the confirmation flow.
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         mysql_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
@@ -15685,6 +15861,7 @@ pub async fn rename_tables_to_backup<F>(
 where
     F: FnMut(TransferProgress),
 {
+    check_mysql_doris_rebuild(state, request, &target_db_type).await?;
     check_data_charset_transfer(state, request).await?;
     let source_pool_key = ensure_transfer_pool(
         state,
@@ -16085,10 +16262,8 @@ async fn create_transfer_target_table(
         target_quote,
     )
     .await?;
-    // Shared DDL planning: the same helper the ownership preview uses, so the
-    // confirmation dialog and the actual creation can never disagree on the DDL
-    // or the names inside it. Rebuild mode additionally fails closed here when
-    // source metadata cannot be trusted.
+    // Plan the same target structure as the ownership preview. Rebuild mode
+    // additionally fails closed here when source metadata cannot be trusted.
     let mut prepared = ddl_plan::prepare_table_ddl(
         state,
         request,
@@ -16127,7 +16302,12 @@ async fn create_transfer_target_table(
     };
     let deferred_fk_alters = prepared.deferred_fk_alters;
     log::info!("[transfer] creating target table: {}", ddl.chars().take(200).collect::<String>());
-    let target_table_created = if *target_db_type == DatabaseType::Postgres {
+    let target_table_created = if let Some(stage) = prepared.staged_table {
+        // An index or rename collision must fail this attempt, never enter
+        // the existing-table path and proceed to write data.
+        stage.create(state, request, target_pool_key, &ddl).await?;
+        true
+    } else if *target_db_type == DatabaseType::Postgres {
         execute_postgres_transfer_create_table(
             state,
             target_pool_key,
@@ -16629,7 +16809,11 @@ where
         || (request.mode == TransferMode::Upsert && !transfer_upsert_falls_back_to_append(target_db_type))
         || matches!(
             target_db_type,
-            DatabaseType::Postgres | DatabaseType::Dameng | DatabaseType::H2 | DatabaseType::SqlServer
+            DatabaseType::Postgres
+                | DatabaseType::Kingbase
+                | DatabaseType::Dameng
+                | DatabaseType::H2
+                | DatabaseType::SqlServer
         );
     let mut target_columns = if needs_target_columns {
         get_columns_for_transfer(
@@ -16722,17 +16906,9 @@ where
         apply_sqlserver_write_types(&write_col_names, &mut col_types, &target_columns);
     }
 
-    // PostgreSQL computes generated expressions at the target. Filter the
+    // PostgreSQL and KingbaseES compute generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
-    let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
-        target_columns
-            .iter()
-            .filter(|column| is_postgres_generated_column(column))
-            .map(|column| column.name.clone())
-            .collect()
-    } else {
-        Vec::new()
-    };
+    let postgres_generated_columns = target_generated_columns(target_db_type, &target_columns);
     if write_col_names
         .iter()
         .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
@@ -16789,7 +16965,16 @@ where
     // When drop_target_before_create is true, the target table was just created
     // and is already empty, so TRUNCATE is unnecessary. `target_cleared` means
     // `clear_foreign_key_linked_overwrite_targets` already emptied it children first.
-    if request.mode == TransferMode::Overwrite && !request.drop_target_before_create && !target_cleared {
+    // A freshly published Dameng table started empty. Another transfer may
+    // already have written to it since the rename.
+    let new_dameng_target = request.create_table
+        && !target_table_preexisting
+        && matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng));
+    if request.mode == TransferMode::Overwrite
+        && !request.drop_target_before_create
+        && !target_cleared
+        && !new_dameng_target
+    {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
         }
@@ -16830,7 +17015,7 @@ where
     let writes_identity_insert_columns = matches!(target_db_type, DatabaseType::Dameng | DatabaseType::SqlServer)
         && selected_columns_include_identity_columns(&col_names, &target_columns);
     let overrides_postgres_system_values = !target_is_opengauss
-        && matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
+        && matches!(target_db_type, DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
     // Transfer data in batches
     let batch_size = mysql_batch::rows_per_page(
@@ -17642,9 +17827,22 @@ where
     let syncs_postgres_identity = !pg_compat_transfer
         && postgres_identity_target(source_db_type, target_db_type)
         && columns.iter().any(|column| column.is_primary_key && column_is_auto_increment(column));
-    if pg_compat_transfer || syncs_postgres_identity {
-        for statement in generate_postgres_sequence_sync_sql(&target_ddl_columns, &target_table, &request.target_schema)
-        {
+    let kingbase_target = *target_db_type == DatabaseType::Kingbase;
+    if kingbase_target || pg_compat_transfer || syncs_postgres_identity {
+        // An existing Kingbase identity may receive an ordinary integer source column.
+        // Only the resolved, written target columns describe which sequences need advancing.
+        let (sequence_columns, written_names) = if kingbase_target {
+            (&target_columns, Some(write_col_names.as_slice()))
+        } else {
+            (&target_ddl_columns, None)
+        };
+        for statement in generate_postgres_sequence_sync_sql_for(
+            target_db_type,
+            sequence_columns,
+            written_names,
+            &target_table,
+            &request.target_schema,
+        ) {
             let statement = opengauss::quote_postgres_ddl(&statement, target_quote);
             execute_on_pool(state, target_pool_key, &statement)
                 .await
@@ -18058,6 +18256,7 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     if request.transaction_per_table && source_pool_key == target_pool_key {
         return Err("Per-table transactions require separate source and target pools".into());
     }
@@ -19180,10 +19379,12 @@ for line in sys.stdin:
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -22730,6 +22931,25 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn target_generated_columns_cover_postgres_and_kingbase_only() {
+        // #17542: KingbaseES shares PostgreSQL's `GENERATED ALWAYS AS (...)`
+        // columns, so a transfer into a Kingbase target must skip them too.
+        let target = vec![
+            db::ColumnInfo { extra: Some("GENERATED ALWAYS AS (b + 1) STORED".into()), ..test_column("g", "int") },
+            db::ColumnInfo { extra: Some("GENERATED ALWAYS AS IDENTITY".into()), ..test_column("id", "bigint") },
+            test_column("plain", "text"),
+        ];
+        for database in DatabaseType::ALL {
+            let expected = if matches!(database, DatabaseType::Postgres | DatabaseType::Kingbase) {
+                vec!["g".to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(target_generated_columns(database, &target), expected, "{database:?}");
+        }
+    }
+
+    #[test]
     fn mysql_generated_only_transfer_requires_nonempty_same_engine_generated_metadata() {
         let generated = vec![
             db::ColumnInfo { extra: Some("STORED GENERATED".into()), ..test_column("a", "int") },
@@ -24389,6 +24609,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // dialects without a name rewrite keep requiring a preserved name.
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, None, false,));
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        // The Doris driver profile needs a new table model even for an unchanged name.
+        assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, Some("doris"), true));
         assert!(!can_reuse_source_table_ddl(&DatabaseType::Dameng, &DatabaseType::Dameng, None, None, false,));
         assert!(!can_reuse_source_table_ddl(
             &DatabaseType::Mysql,
@@ -28955,6 +29177,86 @@ $body$"#;
     }
 
     #[test]
+    fn kingbase_sequence_sync_uses_forward_only_restart_not_setval() {
+        let sql = generate_postgres_sequence_sync_sql_for(
+            &DatabaseType::Kingbase,
+            &[
+                db::ColumnInfo {
+                    name: "id".to_string(),
+                    data_type: "bigint".to_string(),
+                    is_primary_key: true,
+                    extra: Some("GENERATED ALWAYS AS IDENTITY".to_string()),
+                    ..test_column("id", "bigint")
+                },
+                db::ColumnInfo {
+                    name: "ticket".to_string(),
+                    data_type: "int".to_string(),
+                    extra: Some("auto_increment".to_string()),
+                    ..test_column("ticket", "int")
+                },
+                db::ColumnInfo {
+                    name: "legacy_id".to_string(),
+                    data_type: "bigint".to_string(),
+                    column_default: Some("nextval('legacy_seq'::regclass)".to_string()),
+                    ..test_column("legacy_id", "bigint")
+                },
+            ],
+            Some(&["id".into(), "ticket".into(), "legacy_id".into()]),
+            "users",
+            "public",
+        );
+
+        assert_eq!(sql.len(), 2, "{sql:?}");
+        assert_eq!(sql[0], kingbase_sequence_sync_statement("\"public\".\"users\"", "id"), "identity column");
+        assert_eq!(
+            sql[1],
+            kingbase_sequence_sync_statement("\"public\".\"users\"", "legacy_id"),
+            "nextval-backed column"
+        );
+        for statement in &sql {
+            assert!(statement.starts_with("DO $dbx_seq$\n"), "{statement}");
+            assert!(statement.contains("pg_catalog.pg_get_serial_sequence('\"public\".\"users\"', "), "{statement}");
+            assert!(statement.contains("ALTER SEQUENCE "), "{statement}");
+            assert!(statement.contains("RESTART WITH "), "{statement}");
+            assert!(statement.contains("PERFORM pg_catalog.nextval(dbx_sequence)"), "{statement}");
+            assert!(!statement.contains("setval("), "{statement}");
+            assert!(statement.ends_with("$dbx_seq$"), "{statement}");
+        }
+        assert!(
+            sql.iter().all(|statement| !statement.contains("ticket")),
+            "primary-key-only auto_increment gate must stay unchanged: {sql:?}"
+        );
+    }
+
+    #[test]
+    fn kingbase_sync_uses_existing_target_identity_for_plain_source_id() {
+        let target_columns = ["ID", "other_id"].map(|name| db::ColumnInfo {
+            extra: Some("GENERATED ALWAYS AS IDENTITY".into()),
+            ..test_column(name, "bigint")
+        });
+        let source = test_column("id", "integer");
+        let source_names = vec![source.name];
+        let written = resolve_transfer_target_column_names_or(&source_names, &target_columns, &source_names);
+        assert_eq!(
+            generate_postgres_sequence_sync_sql_for(
+                &DatabaseType::Kingbase,
+                &target_columns,
+                Some(&written),
+                "users",
+                "public",
+            ),
+            vec![kingbase_sequence_sync_statement(r#""public"."users""#, "ID")]
+        );
+    }
+
+    #[test]
+    fn kingbase_sequence_sync_picks_a_collision_free_dollar_quote_tag() {
+        let statement = kingbase_sequence_sync_statement("\"public\".\"$dbx_seq$\"", "id");
+        assert!(statement.starts_with("DO $dbx_seq_$\n"), "{statement}");
+        assert!(statement.ends_with("\n$dbx_seq_$"), "{statement}");
+    }
+
+    #[test]
     fn postgres_sequence_sync_sql_uses_table_max_values() {
         let sql = generate_postgres_sequence_sync_sql(
             &[
@@ -30773,6 +31075,8 @@ SELECT 1 FROM dual"#
 
     #[test]
     fn postgres_system_value_override_is_not_applied_to_other_dialects() {
+        // openGauss has no OVERRIDING SYSTEM VALUE (and no identity columns —
+        // see postgres_identity_target), so the clause must stay PostgreSQL/Kingbase-only.
         let statements = generate_transfer_write_sql_batches(
             &TransferMode::Append,
             &[String::from("id")],
@@ -30780,7 +31084,7 @@ SELECT 1 FROM dual"#
             &[vec![json!(42)]],
             "users",
             "public",
-            &DatabaseType::Kingbase,
+            &DatabaseType::OpenGauss,
             &[],
             None,
             true,
@@ -30789,6 +31093,34 @@ SELECT 1 FROM dual"#
         .unwrap();
 
         assert_eq!(statements, vec!["INSERT INTO \"public\".\"users\" (\"id\") VALUES\n(42)"]);
+    }
+
+    #[test]
+    fn kingbase_transfer_overrides_generated_always_identity_values() {
+        // KingbaseES shares PostgreSQL's OVERRIDING SYSTEM VALUE grammar, so a
+        // GENERATED ALWAYS AS IDENTITY target accepts explicit source ids.
+        for mode in [TransferMode::Append, TransferMode::Overwrite] {
+            let statements = generate_transfer_write_sql_batches(
+                &mode,
+                &[String::from("id"), String::from("name")],
+                &[Some(String::from("bigint")), Some(String::from("text"))],
+                &[vec![json!(42), json!("Ada")]],
+                "users",
+                "public",
+                &DatabaseType::Kingbase,
+                &[],
+                None,
+                true,
+                false,
+            )
+            .unwrap();
+
+            assert_eq!(statements.len(), 1);
+            assert_eq!(
+                statements[0],
+                "INSERT INTO \"public\".\"users\" (\"id\", \"name\") OVERRIDING SYSTEM VALUE VALUES\n(42, 'Ada')"
+            );
+        }
     }
 
     #[test]
@@ -30987,10 +31319,12 @@ SELECT 1 FROM dual"#
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,

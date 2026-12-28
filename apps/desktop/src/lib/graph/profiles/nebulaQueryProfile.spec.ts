@@ -21,6 +21,57 @@ describe("NebulaGraph nGQL completion profile", () => {
     for (const word of ["ALTER", "DROP", "REBUILD", "INDEX", "GROUP", "KILL", "SUBMIT", "JOB"]) expect(profile.keywords).toContain(word);
   });
 
+  it("offers OFFSET after a pipeline without suggesting Cypher RELATIONSHIP", () => {
+    expect(items('GO FROM "1" OVER follow YIELD dst(edge) AS next | OFF')).toContainEqual(expect.objectContaining({ label: "OFFSET", type: "keyword" }));
+    expect(items("SHOW REL").map((item) => item.label)).not.toContain("RELATIONSHIP");
+  });
+
+  it("keeps an edge variable named offset in scope", () => {
+    const source = "MATCH ()-[offset:follow]->() RETURN offset.";
+    expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
+  });
+
+  it("distinguishes the pipeline operator from an edge or output called offset", () => {
+    const source = "MATCH ()-[offset:follow]->() RETURN offset.degree";
+    const context = getGraphCompletionContext(source, source.lastIndexOf("off") + 3, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "variable", apply: "offset" });
+    const pipeline = 'GO FROM "1" OVER follow YIELD dst(edge) AS offset | ';
+    expect(items(pipeline + "off")[0]).toMatchObject({ type: "keyword", label: "OFFSET" });
+    expect(items(pipeline + "YIELD $-.off")[0]).toMatchObject({ type: "column", apply: "offset" });
+    expect(items("RETURN reduce(x = 0, y IN [1] | off")).toEqual([]);
+  });
+
+  it("preserves pipeline columns through sorting and pagination until the next projection", () => {
+    const source = 'GO FROM "1" OVER follow YIELD dst(edge) AS offset | ORDER BY $-.offset | OFFSET 1 LIMIT 2 | ';
+    expect(items(source + "YIELD $-.of")[0]).toMatchObject({ type: "column", apply: "offset" });
+    expect(items(source + "YIELD $-.offset AS next | YIELD $-.").map((item) => item.label)).toEqual(["next"]);
+  });
+
+  it("completes both pagination orders without replacing a clause with an output name", () => {
+    const pipeline = 'GO FROM "1" OVER follow YIELD dst(edge) AS limit | ';
+    expect(items(pipeline + "LIMIT 2 off")[0]).toMatchObject({ type: "keyword", label: "OFFSET" });
+    expect(items(pipeline + "OFFSET 2 lim")[0]).toMatchObject({ type: "keyword", label: "LIMIT" });
+    expect(items(pipeline + "LIMIT 1, 2 off")).toEqual([]);
+    const context = getGraphCompletionContext(pipeline + "LIMIT 10", pipeline.length + 3, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "keyword", label: "LIMIT" });
+  });
+
+  it("keeps the original pipeline column when editing a shared prefix", () => {
+    const source = 'GO FROM "1" OVER follow YIELD edge AS other, dst(edge) AS offset | YIELD $-.offset';
+    const context = getGraphCompletionContext(source, source.lastIndexOf("offset") + 1, "nebula");
+    expect(buildGraphCompletionItems(context, "nebula")[0]).toMatchObject({ type: "column", apply: "offset" });
+  });
+
+  it.each(["starts", "ends"])("distinguishes a variable called %s from the string operator before WITH", (name) => {
+    const source = `MATCH ()-[${name}:follow]->() WHERE x = ${name} WITH ${name} AS r WHERE r.name ${name} WITH 'a' RETURN r.`;
+    expect(getGraphCompletionContext(source, source.length, "nebula").objects).toEqual(["follow"]);
+  });
+
+  it.each(["limit", "skip"])("ends a projection after a CONTAINS operand named %s", (name) => {
+    const source = `MATCH ()-[${name}:follow]->() WITH ${name} AS r, x CONTAINS ${name} LIMIT 1`;
+    expect(getGraphCompletionContext(source, source.length, "nebula").variables).toEqual(["r"]);
+  });
+
   it("keeps tags, edges, comma-separated traversals and spaces separate", () => {
     expect(items("MATCH (n:").map((item) => item.label)).toEqual(["player", "TAG"]);
     expect(items('GO FROM "1" OVER ').map((item) => item.label)).toEqual(["follow", "serve"]);

@@ -55,6 +55,7 @@ import {
   Minimize2,
   MoreHorizontal,
   Package,
+  Plus,
   FilePlus2,
   PanelBottom,
   PanelLeft,
@@ -66,6 +67,7 @@ import {
   RotateCcw,
   RotateCw,
   Rows2,
+  Save,
   Search,
   Server,
   Settings,
@@ -91,8 +93,10 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { QUERY_TAB_GROUP_SELECT_EVENT, QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
+import { TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
+import { canSerializeOpenTab } from "@/lib/app/openTabsPersistence";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
 import { useToast } from "@/composables/useToast";
 import { hexToRgba } from "@/lib/common/color";
@@ -1515,7 +1519,7 @@ function selectTabOrganizationItem(value: string) {
 
 function getTabGroupWindowMenuItems(tabIds: readonly string[]): ContextMenuItem[] {
   const tabs = [...new Set(tabIds)].map((id) => props.tabs.find((tab) => tab.id === id)).filter((tab): tab is QueryTab => !!tab);
-  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0;
+  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0 && tabs.every(canSerializeOpenTab);
   return [
     { label: t("contextMenu.openTabGroupInNewWindow"), action: () => void tabWindowTransfer?.openTabsInNewWindow(tabs), icon: ExternalLink, visible: enabled },
     {
@@ -1931,6 +1935,7 @@ const tabTooltipSide = computed(() => {
   if (!isVerticalLayout.value) return "bottom" as const;
   return settingsStore.editorSettings.tabPlacement === "left" ? ("right" as const) : ("left" as const);
 });
+const tabHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS));
 function updateTabTooltipOpen(tabId: string, open: boolean) {
   if (open) {
     openTabTooltipId.value = tabId;
@@ -2242,6 +2247,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
   const source = tab.objectSource ?? tab.sourceLoad?.request;
   const hideProcedureTabSignatures = settingsStore.editorSettings.hideProcedureTabSignatures;
   const items: TabMenuItem[] = [
+    {
+      label: t("toolbar.newQuery"),
+      action: () => toolbar?.newQuery(props.groupId),
+      icon: Plus,
+      visible: canNewQuery.value,
+    },
     ...createRenameDuplicateTabItems({
       tab,
       t,
@@ -2274,12 +2285,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       label: t("tabs.openInNewWindow"),
       action: () => (tabWindowTransfer ? void tabWindowTransfer.openTabInNewWindow(tab) : emit("detach-tab", tab)),
       icon: ExternalLink,
-      visible: !!props.canDetachTabs && (!!tabWindowTransfer || isDetachableTab(tab)),
+      visible: !!props.canDetachTabs && (tabWindowTransfer ? canSerializeOpenTab(tab) : isDetachableTab(tab)),
     },
     {
       label: t("contextMenu.moveTabToAnotherWindow"),
       icon: ExternalLink,
-      visible: !!tabWindowTransfer?.otherTabWindows.value.length,
+      visible: !!tabWindowTransfer?.otherTabWindows.value.length && canSerializeOpenTab(tab),
       children: tabWindowTransfer?.otherTabWindows.value.map((window) => ({
         label: tabWindowTransfer.tabWindowTargetLabel(window),
         action: () => void tabWindowTransfer.moveTabToWindow(tab, window.label),
@@ -2338,6 +2349,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         onToggle: () => queryStore.togglePinnedTab(tab.id),
       }),
     ),
+    ...(tab.savedSqlId && toolbar?.saveSqlAsLocalFile ? [{ label: t("savedSql.saveAsLocalFile"), icon: Save, action: () => toolbar.saveSqlAsLocalFile?.(tab.id) }] : []),
     withTabAction(
       "saveAll",
       createSaveAllTabsMenuItem({
@@ -2379,13 +2391,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
     withTabAction(
       "close",
       createCloseTabMenuItem({
-        label: t("contextMenu.closeTab"),
+        label: t(isTabActive(tab) ? "settings.shortcutCloseTab" : "contextMenu.closeTab"),
         onClose: () => closeTab(tab),
       }),
     ),
     {
       label: t("contextMenu.batchCloseTabs"),
       icon: X,
+      executeFirstChild: true,
       children: [
         withTabAction(
           "closeOthers",
@@ -3030,7 +3043,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       @transitionend.self="handleTabGroupTransitionEnd"
                     >
                       <TabGroupTreeGuides v-if="showTabTreeGuides" :guides="entry.treeGuides ?? []" />
-                      <Tooltip :open="openTabTooltipId === entry.tab.id" @update:open="updateTabTooltipOpen(entry.tab.id, $event)">
+                      <Tooltip :delay-duration="tabHoverTooltipDelayMs" :open="openTabTooltipId === entry.tab.id" @update:open="updateTabTooltipOpen(entry.tab.id, $event)">
                         <TooltipTrigger as-child>
                           <div
                             class="app-tab-pill group flex cursor-default items-center gap-1 px-2 text-xs transition-colors whitespace-nowrap select-none"
@@ -3115,7 +3128,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 </template>
                 <template v-if="!section.pinned && showSpecialPageTabs && !isTwoRowLayout">
                   <CustomContextMenu v-if="specialPageTabs?.pluginCenterOpen" :items="getSpecialPageTabMenuItems('pluginCenter')" v-slot="{ onContextMenu }">
-                    <Tooltip :open="openTabTooltipId === 'special:plugin-center'" @update:open="updateTabTooltipOpen('special:plugin-center', $event)">
+                    <Tooltip :delay-duration="tabHoverTooltipDelayMs" :open="openTabTooltipId === 'special:plugin-center'" @update:open="updateTabTooltipOpen('special:plugin-center', $event)">
                       <TooltipTrigger as-child>
                         <div
                           data-plugin-center-tab

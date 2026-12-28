@@ -111,6 +111,9 @@ export function createRunCodeBlockButtonDom(ariaLabel = "Execute code block"): H
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
   return cachedEditorTheme(EditorView, "sql-semantic", () =>
     EditorView.theme({
+      ".cm-sql-unused-output, .cm-sql-unused-output *": {
+        color: "var(--muted-foreground, #808080) !important",
+      },
       ".cm-sql-table-name, .cm-sql-table-name *": {
         // Built-in CodeMirror themes do not define the editor-specific table color
         // variable. Keep semantic table names visible there as well, while custom
@@ -1223,6 +1226,27 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       padding: "0 10px !important",
       textOverflow: "clip",
       transition: "background-color 90ms ease, color 90ms ease",
+      whiteSpace: "nowrap",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete completion-section": {
+      borderBottom: "1px solid var(--border)",
+      color: "var(--muted-foreground)",
+      display: "block",
+      fontFamily: "var(--dbx-reading-font-family, inherit)",
+      fontSize: "var(--dbx-reading-font-size, 12px)",
+      lineHeight: "max(24px, 1.5em)",
+      opacity: "1",
+      overflow: "hidden",
+      padding: "0 12px",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    },
+    ".dbx-completion-source-prefix": {
+      color: "var(--muted-foreground)",
+      flex: "0 1 auto",
+      maxWidth: "45%",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
       whiteSpace: "nowrap",
     },
     ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {

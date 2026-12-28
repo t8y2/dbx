@@ -1276,6 +1276,7 @@ export type {
   TransferStructureOperation,
   TransferStructureOperationKind,
   TransferOwnershipPreview,
+  TransferPreviewProgress,
   TableImportMode,
   TableImportConflictPolicy,
   TableImportStatus,

@@ -424,7 +424,7 @@ impl SqlDialectProfile {
         }
         ch == '_'
             || ch.is_ascii_alphabetic()
-            || (!first && ch.is_ascii_digit())
+            || ((!first || self.dollar_quotes == DollarQuotes::Ascii) && ch.is_ascii_digit())
             || (self.dollar_quotes == DollarQuotes::Postgres && !ch.is_ascii())
     }
 
@@ -2739,11 +2739,7 @@ fn dollar_quote_tag_at_str(sql: &str, index: usize, profile: SqlDialectProfile) 
         return Some(tag.to_string());
     }
     let name = &tag[1..tag.len() - 1];
-    if !name
-        .chars()
-        .enumerate()
-        .all(|(i, ch)| profile.dollar_tag_char(ch, i == 0 && profile.dollar_quotes == DollarQuotes::Postgres))
-    {
+    if !name.chars().enumerate().all(|(i, ch)| profile.dollar_tag_char(ch, i == 0)) {
         return None;
     }
     Some(tag.to_string())
@@ -7014,6 +7010,21 @@ END PKG1;"#;
             Vec::<String>::new()
         );
         assert!(!super::has_executable_sql("-- insert sqluser.tb_a values (6,'006','测试6','无');"));
+    }
+
+    #[test]
+    fn numeric_dollar_tags_match_between_streaming_and_range_scans() {
+        for (db, expected) in [(DatabaseType::Jdbc, 2), (DatabaseType::Postgres, 3)] {
+            let sql = "SELECT $1$a;b$1$; SELECT 2;";
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            let mut statements = Vec::new();
+            for ch in sql.chars() {
+                statements.extend(splitter.push_chunk(&ch.to_string()));
+            }
+            statements.extend(splitter.finish());
+            assert_eq!(statement_ranges_for_database(sql, db).len(), expected, "{db:?}");
+            assert_eq!(statements.len(), expected, "{db:?}");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { createApp, h, nextTick } from "vue";
+import { createApp, h, nextTick, reactive } from "vue";
 import { createPinia } from "pinia";
 import { createI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
@@ -10,7 +10,7 @@ import type { MultiDbExecutionAdapter } from "@/composables/useMultiDbExecution"
 import MultiDbExecuteDialog from "../MultiDbExecuteDialog.vue";
 
 const sql = "-- @dbx connection=first\nUPDATE t SET x=1;\n-- @dbx connection=second\nUSE tenant;\nUPDATE t SET x=2;";
-function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], databaseType: "mysql" | "postgres" = "mysql") {
+function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], databaseType: "mysql" | "postgres" = "mysql", script = sql) {
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   const database = databaseType === "postgres" ? "app" : "";
@@ -18,13 +18,15 @@ function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], da
   if (databaseType === "postgres") vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const host = document.createElement("div");
   document.body.appendChild(host);
-  const app = createApp({ render: () => h(MultiDbExecuteDialog, { open: true, sql, launchId: 1, sourceTabId: "tab", databaseType, syntaxDialect: databaseType, initialTargets: [{ connectionId: "first", database }], executeTarget }) });
+  const launch = reactive({ open: true, sql: script, launchId: 1, sourceTabId: "tab", databaseType, initialTargets: [{ connectionId: "first", database }] });
+  const app = createApp({ render: () => h(MultiDbExecuteDialog, { ...launch, syntaxDialect: launch.databaseType, executeTarget }) });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: {} } }));
   app.mount(host);
   const execute = () => document.querySelector<HTMLButtonElement>("[data-execute-script]")!;
   return {
     store,
+    launch,
     execute,
     dispose: () => {
       app.unmount();
@@ -92,5 +94,63 @@ it("previews and validates the destination default schema before allowing execut
   } finally {
     dispose();
     vi.restoreAllMocks();
+  }
+});
+
+it.each([false, true])("revalidates the minimized script against live connections, not the next launch (removed=%s)", async (removed) => {
+  let complete!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    complete = resolve;
+  });
+  const run = vi
+    .fn<MultiDbExecutionAdapter["executeTarget"]>()
+    .mockImplementationOnce(async () => {
+      await pending;
+      return { status: "success" as const };
+    })
+    .mockResolvedValue({ status: "success", affectedRows: 23 });
+  const { launch, store, execute, dispose } = mountScript(run);
+  try {
+    await vi.waitFor(() => expect(execute()?.disabled).toBe(false));
+    execute().click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    launch.open = false;
+    await nextTick();
+    Object.assign(launch, { open: true, sql: "SELECT 1", launchId: 2, sourceTabId: "other", databaseType: "postgres", initialTargets: [{ connectionId: "other", database: "app" }] });
+    if (removed) store.connections.pop();
+    await nextTick();
+    complete();
+    if (removed) {
+      await vi.waitFor(() => expect(document.body.textContent).toContain("multiDbExecute.scriptConnection"));
+      expect(run).toHaveBeenCalledOnce();
+    } else {
+      await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+      expect(run.mock.calls[1]![0]).toMatchObject({ sourceTabId: "tab", target: { connectionId: "second" }, sql: "USE tenant;\nUPDATE t SET x=2;" });
+    }
+  } finally {
+    complete();
+    dispose();
+  }
+});
+
+it("identifies each pending transaction by section and SQL when the same destination repeats", async () => {
+  const finish = [vi.fn().mockResolvedValue(undefined), vi.fn().mockResolvedValue(undefined)];
+  const run = vi
+    .fn<MultiDbExecutionAdapter["executeTarget"]>()
+    .mockResolvedValueOnce({ status: "pending_commit", transaction: { canCommit: true, finish: finish[0]! } })
+    .mockResolvedValueOnce({ status: "pending_commit", transaction: { canCommit: true, finish: finish[1]! } });
+  const { execute, dispose } = mountScript(run, "mysql", sql.replace("connection=second", "connection=first"));
+  try {
+    await vi.waitFor(() => expect(execute()?.disabled).toBe(false));
+    execute().click();
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    const sections = document.querySelectorAll("[data-executed-section]");
+    expect([...sections].map((row) => row.querySelector("pre")?.textContent)).toEqual(["UPDATE t SET x=1;", "USE tenant;\nUPDATE t SET x=2;"]);
+    expect(sections[1]!.textContent).toContain("2. first");
+    sections[1]!.querySelector<HTMLButtonElement>("button")!.click();
+    await vi.waitFor(() => expect(finish[1]).toHaveBeenCalledWith("commit"));
+    expect(finish[0]).not.toHaveBeenCalled();
+  } finally {
+    dispose();
   }
 });

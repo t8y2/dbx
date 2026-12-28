@@ -5,12 +5,30 @@
 use super::*;
 use std::collections::BTreeMap;
 
-pub(super) fn supports_target(db_type: &DatabaseType, profile: Option<&str>) -> bool {
+fn supports_target(db_type: &DatabaseType, profile: Option<&str>) -> bool {
     *db_type == DatabaseType::Mysql
-        && profile.is_none_or(|p| matches!(p.trim().to_ascii_lowercase().as_str(), "" | "mysql" | "mariadb"))
+        && is_mysql_compatible_transfer_profile(profile)
+        && !db::oceanbase_mysql::is_profile(db_type, profile.map(str::trim))
 }
 
-pub(super) fn show_indexes_sql(database: &str, schema: &str, table: &str) -> String {
+pub(super) fn index_query(
+    request: &TransferRequest,
+    table: &str,
+    source: &DatabaseType,
+    source_profile: Option<&str>,
+    target: &DatabaseType,
+    target_profile: Option<&str>,
+    oceanbase_options: bool,
+) -> Option<String> {
+    // The explicit profile does not need SHOW CREATE. The generic MySQL
+    // profile can identify OceanBase only when the source DDL was available.
+    let oceanbase = db::oceanbase_mysql::is_profile(source, source_profile)
+        || (*source == DatabaseType::Mysql && oceanbase_options);
+    (oceanbase && supports_target(target, target_profile))
+        .then(|| show_indexes_sql(&request.source_database, &request.source_schema, table))
+}
+
+fn show_indexes_sql(database: &str, schema: &str, table: &str) -> String {
     // Match mysql_table_metadata_catalog: the selected schema can differ
     // from the pool's default database and contain a table of the same name.
     let database = if schema.trim().is_empty() { database } else { schema };
@@ -147,13 +165,16 @@ mod tests {
     }
 
     #[test]
-    fn limits_reconstruction_to_mysql_and_mariadb_targets() {
+    fn limits_reconstruction_to_mysql_compatible_transfer_targets() {
         assert!(supports_target(&DatabaseType::Mysql, None));
-        assert!(supports_target(&DatabaseType::Mysql, Some("MariaDB")));
-        assert!(supports_target(&DatabaseType::Mysql, Some("mysql")));
-        assert!(!supports_target(&DatabaseType::Mysql, Some("oceanbase")));
-        assert!(!supports_target(&DatabaseType::Mysql, Some("doris")));
+        for profile in ["", "mysql", "MariaDB", " TiDB ", "tdsql", "polardb", "greatsql", "custom_mysql"] {
+            assert!(supports_target(&DatabaseType::Mysql, Some(profile)), "{profile}");
+        }
+        for profile in ["OceanBase", "doris", "selectdb", "starrocks", "sphinx", "unknown"] {
+            assert!(!supports_target(&DatabaseType::Mysql, Some(profile)), "{profile}");
+        }
         assert!(!supports_target(&DatabaseType::Postgres, None));
+        assert!(!supports_target(&DatabaseType::Doris, Some("mysql")));
     }
 
     #[test]

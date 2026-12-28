@@ -135,6 +135,28 @@ describe("compareDataGridValues datetime ordering", () => {
     expect(compareDataGridValues("-infinity", "0001-01-01 00:00:00")).toBeLessThan(0);
   });
 
+  it("sorts text that only starts with a date by the whole text", () => {
+    const rows = [["2024-12-25-0003"], ["2024-12-25-0001"], ["2024-12-25-0002"]];
+    expect(sortDataGridRows(rows, 0, "asc", "varchar")).toEqual([["2024-12-25-0001"], ["2024-12-25-0002"], ["2024-12-25-0003"]]);
+    expect(compareDataGridValues("2024-12-25 backup", "2024-12-25 archive")).toBeGreaterThan(0);
+  });
+
+  it("does not move the years 1 to 99 into the 20th century", () => {
+    expect(compareDataGridValues("0001-01-01 00:00:00", "1900-01-01 00:00:00")).toBeLessThan(0);
+    expect(compareDataGridValues("0044-03-15 BC", "0001-01-01")).toBeLessThan(0);
+    expect(compareDataGridValues("0044-03-15 BC", "0043-03-15 BC")).toBeLessThan(0);
+  });
+
+  it("reads a UTC offset after a space and an offset with seconds", () => {
+    expect(compareDataGridValues("2024-01-01 12:00:00.0000000 +08:00", "2024-01-01 05:00:00.0000000 +00:00")).toBeLessThan(0);
+    expect(compareDataGridValues("1900-01-01 05:53:28+05:53:28", "1900-01-01 00:00:00+00")).toBe(0);
+  });
+
+  it("orders timestamps with nanosecond precision", () => {
+    expect(compareDataGridValues("2024-01-01 12:00:00.123456789", "2024-01-01 12:00:00.123456788")).toBeGreaterThan(0);
+    expect(compareDataGridValues("2024-01-01 12:00:00.5", "2024-01-01 12:00:00.500000000")).toBe(0);
+  });
+
   it("still parses ISO-T timestamps with Zulu suffix", () => {
     expect(compareDataGridValues("2024-01-01T12:00:00Z", "2024-01-01T12:00:01Z")).toBeLessThan(0);
   });

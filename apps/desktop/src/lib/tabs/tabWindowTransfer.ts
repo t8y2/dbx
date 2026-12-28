@@ -152,23 +152,28 @@ export function detachedTabTransferToken(): string | null {
   return new URLSearchParams(window.location.search).get(DETACHED_TAB_QUERY);
 }
 
-export function createTabWindowTransfer(tab: QueryTab, sourceWindowLabel: string): TabWindowTransferPayload {
-  return {
-    transferId: uuid(),
-    sourceWindowLabel,
-    tab: serializeOpenTabs([tab])[0]!,
-    liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab,
-  };
+function createTransferEntry(tab: QueryTab): TabWindowTransferEntry | null {
+  const [saved] = serializeOpenTabs([tab]);
+  if (!saved) return null;
+  return { tab: saved, liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab };
+}
+
+export function createTabWindowTransfer(tab: QueryTab, sourceWindowLabel: string): TabWindowTransferPayload | null {
+  const entry = createTransferEntry(tab);
+  return entry && { transferId: uuid(), sourceWindowLabel, ...entry };
 }
 
 export function createTabWindowGroupTransfer(tabs: readonly QueryTab[], sourceWindowLabel: string, activeTabId?: string | null): TabWindowTransferPayload | null {
   const uniqueTabs = [...new Map(tabs.map((tab) => [tab.id, tab])).values()];
   if (!uniqueTabs.length) return null;
   const payload = createTabWindowTransfer(uniqueTabs[0], sourceWindowLabel);
-  payload.additionalTabs = uniqueTabs.slice(1).map((tab) => ({
-    tab: serializeOpenTabs([tab])[0]!,
-    liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab,
-  }));
+  if (!payload) return null;
+  payload.additionalTabs = [];
+  for (const tab of uniqueTabs.slice(1)) {
+    const entry = createTransferEntry(tab);
+    if (!entry) return null;
+    payload.additionalTabs.push(entry);
+  }
   payload.activeTabId = uniqueTabs.some((tab) => tab.id === activeTabId) ? activeTabId! : payload.tab.id;
   return payload;
 }

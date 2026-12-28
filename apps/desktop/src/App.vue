@@ -80,7 +80,6 @@ import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { useTauriEvents } from "@/composables/useTauriEvents";
 import { useCloseActionPrompt, type AppCloseAction, type AppCloseRequestOptions } from "@/composables/useCloseActionPrompt";
 import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
-import { disconnectConnectionsBeforeQuit } from "@/lib/app/appQuitCleanup";
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
@@ -837,6 +836,7 @@ const saveSqlNewFolderInputRef = ref<InstanceType<typeof Input> | null>(null);
 const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
+let pendingRoutineClosePlan: ReturnType<typeof queryStore.captureRoutineWorkspaceClose> | undefined;
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -1683,7 +1683,14 @@ const {
   requestClose: requestAppClose,
   onQuitCancelled: () => queryStore.cancelClosePendingTab(),
   persist: () => queryStore.flushPendingPersist(),
+  settleWorkspaces: isDesktop ? settlePendingRoutines : undefined,
+  canClose: isDesktop ? canCloseRoutineWorkspaces : undefined,
   beforeQuit: disposeRuntimeBeforeQuit,
+  quitConnections: () => ({
+    enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
+    connectionIds: connectionStore.connectedIds,
+    disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
+  }),
   onReset: resetPendingAppClose,
   onCloseError: (error) => toast(String(error), 8000),
 });
@@ -2818,18 +2825,24 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-async function disposeRuntimeBeforeQuit() {
-  await Promise.allSettled([
-    disposeAllSqlServerActivityTraces(),
-    disconnectConnectionsBeforeQuit({
-      enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
-      connectionIds: connectionStore.connectedIds,
-      disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
-    }),
-  ]);
+function settlePendingRoutines(isCurrent: () => boolean) {
+  const plan = pendingRoutineClosePlan;
+  pendingRoutineClosePlan = undefined;
+  return queryStore.settleRoutineWorkspaceClose(isCurrent, plan ?? []);
+}
+
+function canCloseRoutineWorkspaces() {
+  if (!queryStore.hasRoutineWorkspaces()) return true;
+  toast(t("routineExecution.transactionBusy"), 5000);
+  return false;
+}
+
+function disposeRuntimeBeforeQuit() {
+  return disposeAllSqlServerActivityTraces().catch(() => undefined);
 }
 
 function resetPendingAppClose() {
+  pendingRoutineClosePlan = undefined;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2928,6 +2941,7 @@ function requestAppClose(action: AppCloseAction, options: AppCloseRequestOptions
     if (action === "quit") cancelAppQuit();
     return;
   }
+  pendingRoutineClosePlan = isDesktop && action !== "hide" ? queryStore.captureRoutineWorkspaceClose() : undefined;
   pendingCloseActionChoice.value = !!options.requireCloseActionChoice;
   if (action !== "hide" && queryStore.hasUnsavedWindowTabs) {
     pendingAppCloseAction.value = action;

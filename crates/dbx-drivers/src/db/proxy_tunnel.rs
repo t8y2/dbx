@@ -2,7 +2,7 @@ use crate::models::connection::ProxyType;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,8 +45,7 @@ impl ProxyTunnelManager {
             return Ok(local_port);
         }
 
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
-        let listener = TcpListener::bind(("127.0.0.1", local_port))
+        let (listener, local_port) = dbx_driver_support::bind_ipv4_tunnel_listener(Ipv4Addr::LOCALHOST, 0)
             .await
             .map_err(|e| format!("Failed to bind proxy tunnel local port: {e}"))?;
 
@@ -133,10 +132,12 @@ async fn proxy_forward_loop(listener: TcpListener, proxy: ProxyEndpoint, remote:
 }
 
 async fn connect_via_proxy(proxy: &ProxyEndpoint, remote: &RemoteEndpoint) -> Result<TcpStream, String> {
-    let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect((proxy.host.as_str(), proxy.port)))
+    let stream = dbx_driver_support::dns_cache::connect_tcp_cached(&proxy.host, proxy.port, CONNECT_TIMEOUT)
         .await
-        .map_err(|_| "Proxy connection timed out".to_string())?
-        .map_err(|e| format!("Failed to connect proxy: {e}"))?;
+        .map_err(|err| match err {
+            dbx_driver_support::dns_cache::TcpConnectError::Timeout => "Proxy connection timed out".to_string(),
+            dbx_driver_support::dns_cache::TcpConnectError::Io(e) => format!("Failed to connect proxy: {e}"),
+        })?;
 
     match proxy.proxy_type {
         ProxyType::Http => http_connect(stream, proxy, remote).await,
@@ -528,10 +529,14 @@ pub async fn test_proxy_endpoint(
     // Strip brackets if user typed IPv6 as [fe80::1]
     let host = host.trim_start_matches('[').trim_end_matches(']');
 
-    let mut stream = timeout(CONNECT_TIMEOUT, TcpStream::connect((host, port)))
-        .await
-        .map_err(|_| format!("Proxy connection timed out ({:?})", CONNECT_TIMEOUT))?
-        .map_err(|e| format!("Failed to connect to proxy: {e}"))?;
+    let mut stream = dbx_driver_support::dns_cache::connect_tcp_cached(host, port, CONNECT_TIMEOUT).await.map_err(
+        |err| match err {
+            dbx_driver_support::dns_cache::TcpConnectError::Timeout => {
+                format!("Proxy connection timed out ({:?})", CONNECT_TIMEOUT)
+            }
+            dbx_driver_support::dns_cache::TcpConnectError::Io(e) => format!("Failed to connect to proxy: {e}"),
+        },
+    )?;
 
     let handshake_result = timeout(CONNECT_TIMEOUT, async {
         match proxy_type {

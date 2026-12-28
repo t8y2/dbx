@@ -9,6 +9,18 @@ MongoDB collections do not use this relational workflow. Import CSV/JSON documen
 
 <Callout type="warn">Import performs real database writes. Connection read-only protection blocks the operation, but database privileges remain the final boundary. Verify the target connection, target table, and backup plan before importing into production.</Callout>
 
+## Where to Start
+
+Import is reachable from three places. Each opens the same dialog; they differ only in which target is pre-filled.
+
+| Entry | Path | Pre-filled target |
+| --- | --- | --- |
+| Sidebar | Right-click a table in the object tree → **Import Data** | That table |
+| Table data page | **Data tools** dropdown in the data page toolbar → **Import Data** | The table whose data is open |
+| SQL editor | Right-click a table name in the editor → **Import Data** | The table named under the cursor |
+
+The SQL editor entry appears only when the context menu targets a table on a writable connection; a read-only connection or a right-click on another object type does not offer it. Right-clicking the tables group in the sidebar instead starts a batch import that creates new tables.
+
 ## Target Modes
 
 | Target mode | Behavior | Typical use |
@@ -32,6 +44,8 @@ Create-table mode accepts multiple files at once. Excel workbooks are expanded i
 | Navicat backup | `.nb3` archives, available from the database-level entry of MySQL and PostgreSQL connections; see [Navicat Backups](#navicat-backups) |
 
 SQL import accepts only literal `INSERT INTO ... VALUES` rows. Expressions, `REPLACE`, `INSERT IGNORE`, `INSERT ... SELECT`, and other constructs that cannot be rewritten losslessly are rejected so data and statement semantics are preserved. When a file cannot be previewed because it is not a single-table `INSERT` dump — a full-database export, for example, carries `CREATE` and `INSERT` statements for many tables — the dialog says so and offers **Execute SQL File**, which streams the script in chunks and suits large files.
+
+MySQL, GoldenDB, and StarRocks 3.0+ targets accept hexadecimal binary values (`X'...'`, `0x...`, and mysqldump's `_binary '...'`) and write them back as binary literals. The preview shows only the beginning of long values; the import still writes them in full. SQL import continues to reject these values for other databases, including Doris, whose tables cannot store binary columns; use **Execute SQL File** instead.
 
 SQL import streams the script in chunks instead of loading it into memory, so there is no file-size limit and memory use stays flat on large dumps. The total row count is only known once the script has been scanned to the end, so progress during import is reported by bytes read and the row count appears when the import finishes. Because rows are written while the script is still being scanned, a statement that fails half-way leaves the rows already written in the target table; the preview step parses the entire script first, so a malformed dump is normally rejected before any data is written. Values written with date functions such as `TO_DATE` and `TO_TIMESTAMP` are imported as the text of their first argument, and the target column must be able to parse that format.
 
@@ -112,6 +126,8 @@ For existing tables, DBX first matches exact names, then normalized names. Norma
 - A target column cannot be mapped more than once
 - At least one column must be mapped
 - Required unmapped columns need a default, auto-generated behavior, or nullable definition
+
+To reuse a mapping for files with the same layout, choose **Save as template** in the mapping toolbar once at least one column is mapped, then pick it later from **Apply template…**. Templates are available in existing-table mode only and are stored locally on this machine; saving under an existing name replaces that template. Applying a template replaces the current mapping: source columns match by exact name first, then ignoring case, spaces, underscores, and hyphens, and target columns that do not exist in the table are skipped. Two file columns are never mapped to the same target.
 
 For new tables, source columns initially map to same-name targets and DBX suggests database-specific types from preview values. Suggestions are only a starting point; review dates, precision, long text, JSON, binary values, and engine-specific types before execution.
 

@@ -22,7 +22,8 @@ use sql::{
     write_sql_updates, write_where_clause,
 };
 
-const DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const DATA_GRID_EXTRACTOR_MAX_FILE_OUTPUT_BYTES: usize = 512 * 1024 * 1024;
 const DATA_GRID_EXTRACTOR_MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
 const DATA_GRID_EXTRACTOR_MAX_ROWS: usize = 100_000;
 const DATA_GRID_EXTRACTOR_MAX_COLUMNS: usize = 10_000;
@@ -45,12 +46,21 @@ pub fn extract_data_grid_selection(
         ));
     }
     let context = build_context(&request)?;
-    let mut output = BoundedOutput::new(DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES);
+    let output_limit = match request.destination {
+        DataGridExtractDestination::Clipboard => DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES,
+        DataGridExtractDestination::File => DATA_GRID_EXTRACTOR_MAX_FILE_OUTPUT_BYTES,
+    };
+    let mut output = BoundedOutput::new(output_limit);
     let metadata = write_extraction(&context, &mut output);
     if output.exceeded_limit() {
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::OutputTooLarge,
-            "Extracted clipboard output exceeds 32 MiB; export the data to a file instead.",
+            match request.destination {
+                DataGridExtractDestination::Clipboard => {
+                    "Extracted clipboard output exceeds 32 MiB; export the data to a file instead."
+                }
+                DataGridExtractDestination::File => "Extracted file output exceeds 512 MiB.",
+            },
         ));
     }
     let metadata = metadata?;
@@ -60,15 +70,28 @@ pub fn extract_data_grid_selection(
             format!("Extractor produced invalid UTF-8: {error}"),
         )
     })?;
+    let (row_count, column_count) = if transposed_markdown_labels(&request).is_some() {
+        (context.selected_columns.len(), request.rows.len() + 1)
+    } else {
+        (request.rows.len(), context.selected_columns.len())
+    };
     Ok(DataGridExtractResult {
         text,
         mime_type: metadata.mime_type.to_owned(),
         file_extension: metadata.file_extension.to_owned(),
-        row_count: request.rows.len(),
-        column_count: context.selected_columns.len(),
+        row_count,
+        column_count,
         omitted_columns: metadata.omitted_columns,
         warnings: metadata.warnings,
     })
+}
+
+fn transposed_markdown_labels(request: &DataGridExtractRequest) -> Option<&DataGridTransposedMarkdownLabels> {
+    if request.extractor == DataGridExtractorId::Markdown && request.selection_kind == DataGridSelectionKind::Rows {
+        request.transposed_markdown.as_ref()
+    } else {
+        None
+    }
 }
 
 struct BoundedOutput {
@@ -176,10 +199,17 @@ fn validate_request_budget(request: &DataGridExtractRequest) -> Result<(), DataG
         .saturating_add(request.options.dsv.null_text.len())
         .saturating_add(request.options.dsv.line_feed_escape_string.len())
         .saturating_add(request.source_table_name.as_deref().map_or(0, str::len))
+        .saturating_add(request.compatibility_mode.as_deref().map_or(0, str::len))
         .saturating_add(request.options.dbunit.table_name.len())
         .saturating_add(request.options.dbunit.null_value_string.len())
         .saturating_add(request.options.php.variable_name.len())
         .saturating_add(request.options.php.row_delimiter.len())
+        .saturating_add(
+            request
+                .transposed_markdown
+                .as_ref()
+                .map_or(0, |labels| labels.field.len().saturating_add(labels.data.len())),
+        )
         .saturating_add(estimated_table_meta_bytes(request.table_meta.as_ref()));
     if estimated_bytes > DATA_GRID_EXTRACTOR_MAX_INPUT_BYTES {
         return Err(input_too_large_error());

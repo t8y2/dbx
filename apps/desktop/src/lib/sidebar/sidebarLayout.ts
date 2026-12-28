@@ -249,12 +249,16 @@ export function buildTreeNodesFromLayout(layout: SidebarLayout, connections: Con
   const configMap = new Map(connections.map((connection) => [connection.id, connection]));
   const groupMap = new Map(layout.groups.map((group) => [group.id, group]));
 
-  const build = (entries: SidebarOrderEntry[]): TreeNode[] => {
+  const build = (entries: SidebarOrderEntry[], inheritedColor?: string): TreeNode[] => {
     const nodes: TreeNode[] = [];
     for (const entry of entries) {
       if (entry.type === "connection") {
         const config = configMap.get(entry.id);
-        if (config) nodes.push(makeConnectionNode(config, pinnedIds.has(entry.id)));
+        if (config) {
+          const node = makeConnectionNode(config, pinnedIds.has(entry.id));
+          if (inheritedColor) node.sidebarColor = inheritedColor;
+          nodes.push(node);
+        }
         continue;
       }
 
@@ -264,9 +268,10 @@ export function buildTreeNodesFromLayout(layout: SidebarLayout, connections: Con
         id: group.id,
         label: group.name,
         type: "connection-group",
+        ...(group.color ? { sidebarColor: group.color } : {}),
         pinned: pinnedIds.has(group.id),
         isExpanded: !group.collapsed,
-        children: orderPinnedTreeNodes(build(entryChildren(entry))),
+        children: orderPinnedTreeNodes(build(entryChildren(entry), group.color || inheritedColor)),
       });
     }
     return nodes;
@@ -463,7 +468,7 @@ export interface ReorderEntriesOptions {
   preserveSameGroupOrder?: boolean;
 }
 
-function findEntryParentGroupId(entries: SidebarOrderEntry[], entryId: string, parentGroupId: string | null = null): string | null | undefined {
+export function findEntryParentGroupId(entries: SidebarOrderEntry[], entryId: string, parentGroupId: string | null = null): string | null | undefined {
   for (const entry of entries) {
     if (entry.id === entryId) return parentGroupId;
     if (entry.type !== "group") continue;
@@ -647,31 +652,26 @@ export function deleteGroup(layout: SidebarLayout, groupId: string): SidebarLayo
 }
 
 export function toggleGroupCollapsed(layout: SidebarLayout, groupId: string): SidebarLayout {
-  const targetGroup = layout.groups.find((group) => group.id === groupId);
-  const willCollapse = targetGroup ? !targetGroup.collapsed : false;
-  if (!willCollapse) {
-    return {
-      ...layout,
-      groups: layout.groups.map((group) => (group.id === groupId ? { ...group, collapsed: false } : group)),
-    };
-  }
+  const group = layout.groups.find((item) => item.id === groupId);
+  if (!group) return layout;
+  return group.collapsed ? expandGroups(layout, [groupId]) : collapseGroupSubtree(layout, groupId);
+}
 
+export function collapseGroupSubtree(layout: SidebarLayout, groupId: string): SidebarLayout {
   const groupEntry = findGroupEntry(layout.order, groupId);
-  const descendantGroupIds = new Set<string>();
+  const groupIds = new Set([groupId]);
   const collectDescendants = (entry: Extract<SidebarOrderEntry, { type: "group" }>) => {
     for (const child of entryChildren(entry)) {
       if (child.type === "group") {
-        descendantGroupIds.add(child.id);
+        groupIds.add(child.id);
         collectDescendants(child);
       }
     }
   };
   if (groupEntry) collectDescendants(groupEntry);
 
-  return {
-    ...layout,
-    groups: layout.groups.map((group) => (group.id === groupId || descendantGroupIds.has(group.id) ? { ...group, collapsed: true } : group)),
-  };
+  const groups = layout.groups.map((group) => (groupIds.has(group.id) && !group.collapsed ? { ...group, collapsed: true } : group));
+  return groups.some((group, index) => group !== layout.groups[index]) ? { ...layout, groups } : layout;
 }
 
 export function collapseAllGroups(layout: SidebarLayout): SidebarLayout {

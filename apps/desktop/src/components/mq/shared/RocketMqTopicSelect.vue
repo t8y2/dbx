@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { Search } from "@lucide/vue";
+import { RefreshCw, Search } from "@lucide/vue";
 import type { TopicInfo } from "@/types/mq";
 import { mqListTopics } from "@/lib/backend/api";
 import { isRocketMqBusinessMessageType, resolveRocketMqMessageType } from "@/lib/mq/rocketmqTopicTypes";
@@ -246,6 +246,7 @@ onUnmounted(() => {
 });
 
 defineExpose({
+  openDropdown,
   loadTopics,
   topics,
   loading,
@@ -322,8 +323,8 @@ defineExpose({
           <div v-else class="topic-combobox-empty">{{ t("mqTopics.noMatches") }}</div>
         </div>
       </div>
-      <button type="button" class="mq-btn-icon" :disabled="loading || disabled || !tenant || !namespace" :title="t('mqMessages.refreshTopicList')" @click="loadTopics">
-        <span :class="{ 'mq-spin': loading }">⟳</span>
+      <button type="button" class="mq-btn-icon" :disabled="loading || disabled || !tenant || !namespace" :title="t('mqMessages.refreshTopicList')" :aria-label="t('mqMessages.refreshTopicList')" @click="loadTopics">
+        <RefreshCw :size="16" class="topic-refresh-icon" :class="{ 'mq-spin': loading }" aria-hidden="true" />
       </button>
     </div>
     <template v-if="showHint">
@@ -347,6 +348,11 @@ defineExpose({
 .mq-topic-select-row {
   width: 100%;
   min-width: 0;
+}
+
+.topic-refresh-icon {
+  transform-box: view-box;
+  transform-origin: center;
 }
 
 .topic-combobox {

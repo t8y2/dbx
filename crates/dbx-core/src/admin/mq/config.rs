@@ -54,6 +54,13 @@ pub struct MqKafkaTlsConfig {
     pub client_key_path: String,
 }
 
+/// RabbitMQ Management HTTP Basic credentials. Absence means reuse AMQP auth.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RabbitMqManagementAuth {
+    pub username: String,
+    pub password: String,
+}
+
 /// Configuration for an MQ admin connection, decoded from
 /// `ConnectionConfig.external_config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +71,8 @@ pub struct MqAdminConfig {
     pub admin_url: String,
     #[serde(default)]
     pub auth: MqAuth,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub management_auth: Option<RabbitMqManagementAuth>,
     /// Skip TLS certificate verification (self-signed clusters only).
     #[serde(default)]
     pub tls_skip_verify: bool,
@@ -103,6 +112,15 @@ pub struct MqAdminConfig {
 }
 
 impl MqAdminConfig {
+    /// The default virtual host passed to the RabbitMQ agent.
+    pub fn rabbitmq_virtual_host(&self) -> &str {
+        ["virtualHost", "virtual_host"]
+            .into_iter()
+            .filter_map(|key| self.extra.get(key).and_then(serde_json::Value::as_str))
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or("/")
+    }
+
     /// Decode the MQ admin config from a connection's `external_config` slot.
     pub fn from_connection(cfg: &ConnectionConfig) -> Result<Self, String> {
         let mut normalized = cfg.clone();
@@ -152,10 +170,11 @@ impl MqAdminConfig {
     }
 
     /// Rust process/RPC wall around the agent's independently bounded network setup.
-    /// Proxy keeps a fixed allowance for spawn, handshake and JSON-RPC overhead.
+    /// Kafka and RocketMQ proxy keep an allowance for agent startup and JSON-RPC overhead.
     pub fn adapter_connect_timeout(&self) -> Duration {
-        let overhead = if self.system_kind == MqSystemKind::RocketMq
-            && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy")
+        let overhead = if self.system_kind == MqSystemKind::Kafka
+            || (self.system_kind == MqSystemKind::RocketMq
+                && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy"))
         {
             5
         } else {
@@ -243,8 +262,10 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: crate::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -283,6 +304,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         cfg.redis_key_separator = ":".to_string();
@@ -354,12 +376,12 @@ mod tests {
     }
 
     #[test]
-    fn proxy_adapter_timeout_allows_bounded_process_overhead() {
+    fn adapter_timeout_allows_bounded_process_overhead_for_kafka_and_rocketmq_proxy() {
         for (kind, extra, expected) in [
             ("rocketmq", serde_json::json!({ "connectionMode": "proxy" }), 10),
             ("rocketmq", serde_json::json!({ "connectionMode": "remoting" }), 5),
             ("rocketmq", serde_json::json!({}), 5),
-            ("kafka", serde_json::json!({ "connectionMode": "proxy" }), 5),
+            ("kafka", serde_json::json!({ "bootstrapServers": "localhost:9092" }), 10),
         ] {
             let cfg = connection_with_external(serde_json::json!({
                 "systemKind": kind, "adminUrl": "", "extra": extra

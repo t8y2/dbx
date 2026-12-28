@@ -253,7 +253,7 @@ function openResourceHistory(row: McpTreeRow) {
               <td class="px-3 py-1.5">
                 <div class="flex min-w-0 items-center gap-1.5" :style="{ paddingLeft: `${row.depth * 16}px` }">
                   <button
-                    v-if="row.type === 'group' || (row.type === 'connection' && row.databaseCount > 0)"
+                    v-if="(row.type === 'group' && row.childCount > 0) || (row.type === 'connection' && row.databaseCount > 0)"
                     type="button"
                     class="shrink-0 text-muted-foreground hover:text-foreground"
                     :aria-expanded="row.type === 'group' ? expandedGroupIds.has(row.id) : expandedConnectionIds.has(row.id)"

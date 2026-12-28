@@ -1,3 +1,8 @@
+// The web binary proves Send for the same nested driver futures as dbx-core
+// and dbx-mcp. Crate limits are not inherited. A shallower limit forces the
+// nightly solver to repeatedly rebuild overflowing proofs during codegen.
+#![recursion_limit = "256"]
+
 mod auth;
 mod captcha;
 mod credentials;
@@ -141,6 +146,27 @@ mod data_grid_extractor_openapi_tests {
     }
 }
 
+// On desktop the GTK shutdown callback waits for the server while WebKit
+// still owns its SSE subscriptions. End those streams on SIGTERM so graceful
+// shutdown can drain normal requests and run database cleanup immediately.
+async fn close_desktop_event_streams(
+    axum::extract::State(shutdown): axum::extract::State<tokio_util::sync::CancellationToken>,
+    response: Response,
+) -> Response {
+    use futures::StreamExt;
+
+    let is_sse = response
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/event-stream"));
+    if !is_sse {
+        return response;
+    }
+    response.map(|body| axum::body::Body::from_stream(body.into_data_stream().take_until(shutdown.cancelled_owned())))
+}
+
 fn web_compression_predicate() -> impl Predicate {
     // XLSX exports are already compressed ZIP archives, so gzip would only add CPU overhead.
     DefaultPredicate::new().and(NotForContentType::const_new(XLSX_CONTENT_TYPE))
@@ -253,6 +279,35 @@ async fn directory_static_cache_policy(request: Request<axum::body::Body>, next:
     };
     if let Some(value) = cache_control {
         response.headers_mut().insert(CACHE_CONTROL, value.parse().expect("valid static cache policy"));
+    }
+    response
+}
+
+/// Response headers a security scanner expects on the browser build (#15439).
+///
+/// The bundle is served over whatever TLS the operator terminates in front of
+/// it, so the headers are unconditional: `Strict-Transport-Security` is ignored
+/// by browsers on plain HTTP and takes effect as soon as the client sees HTTPS.
+/// `X-XSS-Protection: 0` is the current recommendation (the legacy auditor is
+/// itself an XSS vector) while still answering scanners that only look for the
+/// header's presence.
+const SECURITY_RESPONSE_HEADERS: [(&str, &str); 7] = [
+    ("x-content-type-options", "nosniff"),
+    ("x-frame-options", "SAMEORIGIN"),
+    ("referrer-policy", "strict-origin-when-cross-origin"),
+    ("x-xss-protection", "0"),
+    ("x-download-options", "noopen"),
+    ("x-permitted-cross-domain-policies", "none"),
+    ("strict-transport-security", "max-age=31536000"),
+];
+
+/// Applies [`SECURITY_RESPONSE_HEADERS`] to every response, API and assets alike.
+async fn security_headers(request: Request<axum::body::Body>, next: middleware::Next) -> Response {
+    use axum::http::header::{HeaderName, HeaderValue};
+
+    let mut response = next.run(request).await;
+    for (name, value) in SECURITY_RESPONSE_HEADERS {
+        response.headers_mut().insert(HeaderName::from_static(name), HeaderValue::from_static(value));
     }
     response
 }
@@ -430,6 +485,7 @@ fn add_mq_routes(router: Router<Arc<WebState>>) -> Router<Arc<WebState>> {
         .route("/mq/topics/delete", post(routes::mq::delete_topic))
         .route("/mq/topics/update-partitions", post(routes::mq::update_partitions))
         .route("/mq/topics/stats", post(routes::mq::get_topic_stats))
+        .route("/mq/topics/message-counts", post(routes::mq::get_topic_message_counts))
         .route("/mq/topics/internal-stats", post(routes::mq::get_topic_internal_stats))
         .route("/mq/topics/route", post(routes::mq::get_topic_route))
         .route("/mq/topics/alter-config", post(routes::mq::alter_topic_config))
@@ -623,6 +679,7 @@ async fn serve() -> Result<(), String> {
         password_viewer_enabled,
         password_hash: RwLock::new(password_hash),
         sessions: RwLock::new(HashSet::new()),
+        manual_transactions: Default::default(),
         sse_channels: RwLock::new(HashMap::new()),
         transfer_progress_channels: RwLock::new(HashMap::new()),
         table_import_channels: RwLock::new(HashMap::new()),
@@ -635,6 +692,7 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
+        download_jobs: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -674,9 +732,11 @@ async fn serve() -> Result<(), String> {
         // Connection
         .route("/connection/test", post(routes::connection::test_connection))
         .route("/connection/test-info", post(routes::connection::test_connection_with_info))
+        .route("/connection/change-expired-password", post(routes::connection::change_expired_password))
         .route("/connection/parameters", post(routes::connection::connection_parameters))
         .route("/connection/test-ssh-tunnel", post(routes::connection::test_ssh_tunnel))
         .route("/connection/connect", post(routes::connection::connect_db))
+        .route("/connection/connect-info", post(routes::connection::connect_db_with_info))
         .route("/connection/database-info", post(routes::connection::connected_database_info))
         .route("/connection/database-info/save", post(routes::connection::save_connection_database_info))
         .route("/connection/write-unlock", post(routes::connection::unlock_connection_writes))
@@ -688,6 +748,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/is-open", post(routes::connection::connection_is_open))
         .route("/connection/liveness-events", get(routes::connection::connection_liveness_events))
         .route("/connection/idle-closed-events", get(routes::connection::connection_idle_closed_events))
+        .route("/events", get(routes::events::app_events))
         .route("/connection/prewarm", post(routes::connection::prewarm_connection))
         .route("/connection/session-credential-status", post(routes::connection::session_credential_status))
         .route("/connection/forget-session-credential", post(routes::connection::forget_session_credential))
@@ -700,6 +761,7 @@ async fn serve() -> Result<(), String> {
         .route("/connection/save", post(routes::connection::save_connections))
         .route("/connection/list", get(routes::connection::load_connections))
         .route("/connection/mcp/add", post(routes::connection::mcp_add_connection))
+        .route("/connection/mcp/update", post(routes::connection::mcp_update_connection))
         .route("/connection/mcp/duplicate", post(routes::connection::mcp_duplicate_connection))
         .route("/connection/mcp/remove", post(routes::connection::mcp_remove_connection))
         .route(
@@ -802,6 +864,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/completion-context", get(routes::schema::get_sqlserver_completion_context))
         .route("/schema/doris/catalogs", get(routes::schema::list_doris_catalogs))
         .route("/schema/doris/catalog-databases", get(routes::schema::list_doris_catalog_databases))
+        .route("/schema/sqlserver/sidebar-databases", get(routes::schema::list_sqlserver_sidebar_databases))
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))
         .route("/schema/sqlserver/linked-server-schemas", get(routes::schema::list_sqlserver_linked_server_schemas))
@@ -809,7 +872,9 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/column-metadata", get(routes::schema::get_sqlserver_column_metadata))
         .route("/schema/mysql/auto-increment", get(routes::schema::get_mysql_table_auto_increment))
         .route("/schema/schemas", get(routes::schema::list_schemas))
+        .route("/schema/schema-infos", get(routes::schema::list_schema_infos))
         .route("/schema/tables", get(routes::schema::list_tables))
+        .route("/schema/table-children", get(routes::schema::list_table_children))
         .route("/schema/table-comment", get(routes::schema::get_table_comment))
         .route("/schema/objects", get(routes::schema::list_objects))
         .route("/schema/object-statistics", get(routes::schema::list_object_statistics))
@@ -833,9 +898,11 @@ async fn serve() -> Result<(), String> {
             get(routes::schema::get_oracle_type_management_snapshot)
                 .post(routes::schema::read_oracle_type_management_snapshot),
         )
+        .route("/schema/table-metadata-batch", post(routes::schema::get_table_metadata_batch))
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
+        .route("/schema/schema-diff-metadata", post(routes::schema::get_schema_diff_metadata_batch))
         .route("/schema/data-types", get(routes::schema::list_data_types))
         .route("/schema/indexes", get(routes::schema::list_indexes))
         .route("/schema/reference-key-columns", get(routes::schema::list_reference_key_columns))
@@ -847,6 +914,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/partitions", get(routes::schema::list_partitions))
         .route("/schema/table-partition-status", get(routes::schema::get_table_partition_status))
         .route("/schema/table-partitioning", get(routes::schema::get_table_partitioning))
+        .route("/schema/doris-partitions", get(routes::schema::list_doris_partitions))
         .route("/schema/invalid-indexes", get(routes::schema::list_invalid_indexes))
         .route("/schema/subpartitions", get(routes::schema::list_subpartitions))
         .route("/schema/functions", get(routes::schema::list_functions))
@@ -898,6 +966,8 @@ async fn serve() -> Result<(), String> {
         .route("/query/execute-in-transaction", post(routes::query::execute_in_transaction))
         .route("/query/execute-script-2pc", post(routes::query::execute_script_with_2pc))
         .route("/query/analyze-sql-references", post(routes::query::analyze_sql_references))
+        .route("/query/analyze-sql-syntax", post(routes::query::analyze_sql_syntax))
+        .route("/query/analyze-sql-editor", post(routes::query::analyze_sql_editor))
         .route("/query/find-statement-at-cursor", post(routes::query::find_statement_at_cursor))
         .route("/query/prepare-pagination-plan", post(routes::query::prepare_query_pagination_execution_plan))
         .route("/query/build-sorted-sql", post(routes::query::build_sorted_query_sql))
@@ -920,6 +990,7 @@ async fn serve() -> Result<(), String> {
         .route("/query/build-rename-object-sql", post(routes::query::build_rename_object_sql))
         .route("/query/build-rename-database-sql", post(routes::query::build_rename_database_sql))
         .route("/query/build-rename-database-preflight-sql", post(routes::query::build_rename_database_preflight_sql))
+        .route("/query/build-mysql-rename-database-sql", post(routes::query::build_mysql_rename_database_sql))
         .route("/query/build-create-database-sql", post(routes::query::build_create_database_sql))
         .route("/query/build-sqlite-attach-database-sql", post(routes::query::build_sqlite_attach_database_sql))
         .route("/query/build-drop-object-sql", post(routes::query::build_drop_object_sql))
@@ -940,6 +1011,7 @@ async fn serve() -> Result<(), String> {
             "/query/build-executable-object-source-statements",
             post(routes::query::build_executable_object_source_statements),
         )
+        .route("/query/build-new-object-source-statements", post(routes::query::build_new_object_source_statements))
         .route(
             "/query/validate-oracle-executable-object-source",
             post(routes::query::validate_oracle_executable_object_source),
@@ -1037,6 +1109,9 @@ async fn serve() -> Result<(), String> {
         .route("/redis/scan-keys-batch", post(routes::redis::scan_keys_batch))
         .route("/redis/key-metadata-batch", post(routes::redis::key_metadata_batch))
         .route("/redis/scan-values", post(routes::redis::scan_values))
+        .route("/redis/value-scan/start", post(routes::redis::start_value_scan))
+        .route("/redis/value-scan/next", post(routes::redis::next_value_scan))
+        .route("/redis/value-scan/cancel", post(routes::redis::cancel_value_scan))
         .route("/redis/get-value", post(routes::redis::get_value))
         .route("/redis/get-raw-value", post(routes::redis::get_raw_value))
         .route("/redis/get-ttl", post(routes::redis::get_ttl))
@@ -1065,6 +1140,10 @@ async fn serve() -> Result<(), String> {
         .route("/redis/check-json-module", post(routes::redis::check_json_module))
         .route("/redis/set-ttl", post(routes::redis::set_ttl))
         .route("/redis/set-expire-at", post(routes::redis::set_expire_at))
+        .route(
+            "/redis/transfer-keys",
+            post(routes::redis::transfer_keys).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
         .route("/redis/set-keys-ttl", post(routes::redis::set_keys_ttl))
         .route("/redis/set-keys-expire-at", post(routes::redis::set_keys_expire_at))
         .route("/redis/delete-keys", post(routes::redis::delete_keys))
@@ -1265,6 +1344,7 @@ async fn serve() -> Result<(), String> {
         .route("/vector/drop-collection", post(routes::vector::drop_collection))
         .route("/vector/rename-collection", post(routes::vector::rename_collection))
         .route("/mongo/create-database", post(routes::mongo::create_database))
+        .route("/mongo/create-collection", post(routes::mongo::create_collection))
         .route("/mongo/drop-database", post(routes::mongo::drop_database))
         .route("/mongo/drop-collection", post(routes::mongo::drop_collection))
         .route("/mongo/rename-collection", post(routes::mongo::rename_collection))
@@ -1397,6 +1477,8 @@ async fn serve() -> Result<(), String> {
             "/saved-sql/{id}",
             get(routes::saved_sql::load_saved_sql_file).delete(routes::saved_sql::delete_saved_sql_file),
         )
+        .route("/saved-sql/files/targets", post(routes::saved_sql::update_saved_sql_targets))
+        .route("/saved-sql/{id}/restore-location", post(routes::saved_sql::restore_saved_sql_file_location))
         .route("/saved-sql/{id}/default-content", post(routes::saved_sql::save_default_query_content))
         .route("/saved-sql/folders", post(routes::saved_sql::save_saved_sql_folder))
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))
@@ -1410,6 +1492,8 @@ async fn serve() -> Result<(), String> {
         .route("/ai/config-item", post(routes::ai::save_ai_config_item))
         .route("/ai/config/{config_id}", delete(routes::ai::delete_ai_config))
         .route("/ai/conversation", post(routes::ai::save_ai_conversation))
+        .route("/ai/conversation/plugin-connections", post(routes::ai::update_ai_conversation_plugin_connections))
+        .route("/ai/conversation/pin", post(routes::ai::save_ai_conversation_pin))
         .route("/ai/conversations", get(routes::ai::load_ai_conversations))
         .route("/ai/conversation/{id}", delete(routes::ai::delete_ai_conversation))
         .route("/ai/complete", post(routes::ai::ai_complete))
@@ -1448,11 +1532,14 @@ async fn serve() -> Result<(), String> {
         .route("/export/database", post(routes::database_export::start_database_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
-        .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))
+        .route("/export/database/download/{exportId}", routes::database_export::download_route())
         // Table export
         .route("/export/table", post(routes::table_export::start_table_export))
         .route("/export/table/progress/{exportId}", get(routes::table_export::table_export_progress))
-        .route("/export/table/download/{exportId}", get(routes::table_export::table_export_download))
+        .route(
+            "/export/table/download/{exportId}",
+            get(routes::table_export::table_export_download).head(routes::export_download::reject_download_head),
+        )
         .route("/export/table/cancel", post(routes::table_export::cancel_table_export))
         // Query result export
         .route("/export/query-result", post(routes::query_result_export::start_query_result_export))
@@ -1462,7 +1549,8 @@ async fn serve() -> Result<(), String> {
         )
         .route(
             "/export/query-result/download/{exportId}",
-            get(routes::query_result_export::query_result_export_download),
+            get(routes::query_result_export::query_result_export_download)
+                .head(routes::export_download::reject_download_head),
         )
         .route("/export/query-result/cancel", post(routes::query_result_export::cancel_query_result_export))
         // SQL file
@@ -1490,6 +1578,8 @@ async fn serve() -> Result<(), String> {
             )),
         )
         .route("/import/preview-source", post(routes::table_import::preview_uploaded_import))
+        .route("/import/preview-write-sql", post(routes::table_import::preview_import_write_sql))
+        .route("/import/create-table-sql", post(routes::table_import::preview_create_table_sql))
         .route("/import/source/release", post(routes::table_import::release_import_source))
         .route("/import/execute", post(routes::table_import::execute_import))
         .route("/import/progress/{importId}", get(routes::table_import::import_progress))
@@ -1578,6 +1668,13 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/catalog/local", post(routes::cloud_sync::cloud_sync_local_catalog))
         .route("/cloud-sync/webdav/inspect", post(routes::cloud_sync::webdav_sync_inspect))
         .route("/cloud-sync/webdav/download", post(routes::cloud_sync::webdav_sync_download))
+        .route("/cloud-sync/s3/test", post(routes::cloud_sync::s3_sync_test))
+        .route("/cloud-sync/s3/secret-status", post(routes::cloud_sync::s3_secret_status))
+        .route("/cloud-sync/s3/save-secret", post(routes::cloud_sync::save_s3_saved_secret))
+        .route("/cloud-sync/s3/forget-secret", post(routes::cloud_sync::forget_s3_saved_secret))
+        .route("/cloud-sync/s3/upload", post(routes::cloud_sync::s3_sync_upload))
+        .route("/cloud-sync/s3/inspect", post(routes::cloud_sync::s3_sync_inspect))
+        .route("/cloud-sync/s3/download", post(routes::cloud_sync::s3_sync_download))
         .route("/cloud-sync/snippet/test", post(routes::cloud_sync::snippet_sync_test))
         .route("/cloud-sync/snippet/token-status", post(routes::cloud_sync::snippet_token_status))
         .route("/cloud-sync/snippet/save-token", post(routes::cloud_sync::save_snippet_saved_token))
@@ -1587,6 +1684,7 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/snippet/forget-passphrase", post(routes::cloud_sync::forget_snippet_saved_passphrase))
         .route("/cloud-sync/snippet/settings", post(routes::cloud_sync::snippet_sync_settings))
         .route("/cloud-sync/snippet/save-id", post(routes::cloud_sync::save_snippet_sync_id))
+        .route("/cloud-sync/snippet/initialize-id", post(routes::cloud_sync::initialize_snippet_sync_id))
         .route("/cloud-sync/snippet/retry-legacy-cleanup", post(routes::cloud_sync::retry_snippet_legacy_cleanup))
         .route("/cloud-sync/snippet/upload", post(routes::cloud_sync::snippet_sync_upload))
         .route("/cloud-sync/snippet/inspect", post(routes::cloud_sync::snippet_sync_inspect))
@@ -1597,7 +1695,19 @@ async fn serve() -> Result<(), String> {
     let api =
         api.route("/query/build-duckdb-attach-database-sql", post(routes::query::build_duckdb_attach_database_sql));
 
-    let api = add_mq_routes(api)
+    let server_shutdown = tokio_util::sync::CancellationToken::new();
+    let api = add_mq_routes(api);
+    let api = if !password_disabled
+        && !demo_mode
+        && std::env::var("DBX_KYLIN_DESKTOP").as_deref() == Ok("1")
+        && std::env::var("DBX_BIND_ADDR").as_deref() == Ok("127.0.0.1")
+    {
+        api.merge(routes::desktop_transactions::router())
+            .layer(middleware::map_response_with_state(server_shutdown.clone(), close_desktop_event_streams))
+    } else {
+        api
+    };
+    let api = api
         .layer(middleware::from_fn_with_state(web_state.clone(), migration_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), demo::demo_mode_gate))
         .layer(middleware::from_fn_with_state(web_state.clone(), auth::auth_middleware))
@@ -1636,6 +1746,11 @@ async fn serve() -> Result<(), String> {
         }
     };
     app = mount_static_assets(app, &public_base_path, static_source);
+    // Outermost layer so the scanner-visible headers land on API responses,
+    // static assets and error pages alike (#15439). Keep every route, nested
+    // router and fallback mounted above this line: anything added below would
+    // silently escape the headers.
+    app = app.layer(middleware::from_fn(security_headers));
 
     // Bind address
     let port: u16 = std::env::var("DBX_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(4224);
@@ -1674,7 +1789,6 @@ async fn serve() -> Result<(), String> {
 
     let listener = tokio::net::TcpListener::bind(addr).await.expect("Failed to bind address");
     let shutdown_state = web_state.app.clone();
-    let server_shutdown = tokio_util::sync::CancellationToken::new();
     let server_shutdown_trigger = server_shutdown.clone();
     tokio::spawn(async move {
         #[cfg(unix)]
@@ -1753,8 +1867,9 @@ async fn serve() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        mount_static_assets, normalize_public_base_path, password_viewer_enabled_from_env, web_agent_dir_from_env,
-        web_body_limit_bytes_from_value, web_compression_predicate, StaticSource, XLSX_CONTENT_TYPE,
+        mount_static_assets, normalize_public_base_path, password_viewer_enabled_from_env, security_headers,
+        web_agent_dir_from_env, web_body_limit_bytes_from_value, web_compression_predicate, StaticSource,
+        SECURITY_RESPONSE_HEADERS, XLSX_CONTENT_TYPE,
     };
     use crate::routes::table_import;
     use axum::body::Body;
@@ -1764,6 +1879,29 @@ mod tests {
     use axum::routing::{get, post};
     use axum::Router;
     use tower_http::compression::predicate::Predicate;
+
+    #[tokio::test]
+    async fn desktop_shutdown_ends_idle_event_streams_but_drains_regular_responses() {
+        use futures::{stream, StreamExt};
+        let stop = tokio_util::sync::CancellationToken::new();
+        let events = stream::iter([Ok::<_, std::convert::Infallible>("data: ready\n\n")]).chain(stream::pending());
+        let response = Response::builder()
+            .header(CONTENT_TYPE, "text/event-stream; charset=utf-8")
+            .body(Body::from_stream(events))
+            .unwrap();
+        let mut events = super::close_desktop_event_streams(axum::extract::State(stop.clone()), response)
+            .await
+            .into_body()
+            .into_data_stream();
+        assert_eq!(events.next().await.unwrap().unwrap(), "data: ready\n\n");
+        assert!(futures::poll!(events.next()).is_pending());
+        stop.cancel();
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(1), events.next()).await.unwrap().is_none());
+
+        let response =
+            super::close_desktop_event_streams(axum::extract::State(stop), Response::new(Body::from("saved"))).await;
+        assert_eq!(axum::body::to_bytes(response.into_body(), 128).await.unwrap(), "saved");
+    }
 
     #[tokio::test]
     async fn migration_http_gate_blocks_business_until_ready_but_allows_cleanup_handler() {
@@ -1807,6 +1945,54 @@ mod tests {
 
     fn compression_response(content_type: &str) -> Response<Body> {
         Response::builder().header(CONTENT_TYPE, content_type).body(Body::from(vec![b'x'; 64])).unwrap()
+    }
+
+    /// The header set the browser hardening scan looks for (#15439), kept
+    /// literal so renaming or dropping one fails here instead of only in the
+    /// scanner.
+    const EXPECTED_SECURITY_RESPONSE_HEADERS: [(&str, &str); 7] = [
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "SAMEORIGIN"),
+        ("referrer-policy", "strict-origin-when-cross-origin"),
+        ("x-xss-protection", "0"),
+        ("x-download-options", "noopen"),
+        ("x-permitted-cross-domain-policies", "none"),
+        ("strict-transport-security", "max-age=31536000"),
+    ];
+
+    #[test]
+    fn security_response_headers_cover_the_reported_set() {
+        use axum::http::header::{HeaderName, HeaderValue};
+
+        assert_eq!(SECURITY_RESPONSE_HEADERS, EXPECTED_SECURITY_RESPONSE_HEADERS);
+        for (name, value) in EXPECTED_SECURITY_RESPONSE_HEADERS {
+            HeaderName::from_static(name);
+            HeaderValue::from_static(value);
+        }
+    }
+
+    #[tokio::test]
+    async fn security_headers_land_on_every_response() {
+        let router =
+            Router::new().route("/api/ok", get(|| async { "ok" })).layer(axum::middleware::from_fn(security_headers));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        for (path, status) in [("/api/ok", StatusCode::OK), ("/missing", StatusCode::NOT_FOUND)] {
+            let response = client.get(format!("http://{address}{path}")).send().await.unwrap();
+            assert_eq!(response.status(), status, "{path}");
+            for (name, expected) in EXPECTED_SECURITY_RESPONSE_HEADERS {
+                assert_eq!(
+                    response.headers().get(name).and_then(|value| value.to_str().ok()),
+                    Some(expected),
+                    "{path} is missing {name}"
+                );
+            }
+        }
+
+        server.abort();
     }
 
     #[test]

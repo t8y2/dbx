@@ -13,14 +13,21 @@ describe("data grid filter candidate value serialization", () => {
   });
 
   it("round-trips commas, newlines, quotes, and the literal string null in lists", () => {
-    const raw = formatFilterRawValues(["north,east", "line 1\nline 2", "O'Brien", "null"]);
-    expect(parseFilterValues(raw)).toEqual(["north,east", "line 1\nline 2", "O'Brien", "null"]);
+    const values = ["north,east", "line 1\nline 2", "O'Brien", "null", " Alice ", "'quoted'", ""];
+    expect(parseFilterValues(formatFilterRawValues(values))).toEqual(values);
   });
 
   it("keeps exact decimal filter literals as text for lossless SQL generation", () => {
     const value = "9007199254740993.123456789012";
     expect(parseFilterValue(value, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toBe(value);
     expect(parseFilterValues(`'${value}', '${value}1'`, { data_type: "NUMBER(38,12)" }, "oceanbase-oracle")).toEqual([value, `${value}1`]);
+  });
+
+  it("preserves exact numeric spelling for ClickHouse Float32 and BFloat16 columns (#16744)", () => {
+    for (const dataType of ["Float32", "Nullable(Float32)", "LowCardinality(Nullable(Float32))", "BFloat16", "Nullable(BFloat16)"]) {
+      expect(parseFilterValue("0.000001", { data_type: dataType }, "clickhouse"), dataType).toBe("0.000001");
+      expect(parseFilterValues("0.000001, 0.2", { data_type: dataType }, "clickhouse"), dataType).toEqual(["0.000001", "0.2"]);
+    }
   });
 
   it("keeps leading-zero text values when the column type is unknown", () => {
@@ -55,8 +62,8 @@ describe("data grid filter candidate value serialization", () => {
   it("decides the NULL mapping for every filter mode without falling through", () => {
     // Exhaustive over the union: a new mode fails the type check here until it is
     // listed, so it cannot silently inherit the positive `is-null` branch again.
-    const negated = ["not-equals", "not-like", "not-between", "not-begins-with", "not-ends-with"] as const;
-    const positive = ["equals", "like", "between", "begins-with", "ends-with", "is-null", "is-not-null", "is-blank", "is-not-blank", "less-than", "less-than-or-equal", "greater-than", "greater-than-or-equal", "in", "not-in"] as const;
+    const negated = ["not-equals", "not-like", "not-ilike", "not-between", "not-begins-with", "not-ends-with"] as const;
+    const positive = ["equals", "like", "ilike", "between", "begins-with", "ends-with", "is-null", "is-not-null", "is-blank", "is-not-blank", "less-than", "less-than-or-equal", "greater-than", "greater-than-or-equal", "in", "not-in"] as const;
     type MissingMode = Exclude<DataGridContextFilterMode, (typeof negated)[number] | (typeof positive)[number]>;
     const everyModeIsListed: [MissingMode] extends [never] ? true : never = true;
     expect(everyModeIsListed).toBe(true);
@@ -81,6 +88,18 @@ describe("data grid filter candidate value serialization", () => {
 
     const cleared = toggleAllDataGridDistinctValueOptions(selected, options);
     expect([...cleared.entries()]).toEqual([["str:manual", "manual"]]);
+  });
+
+  it("offers the case-insensitive modes only to PostgreSQL-like databases", () => {
+    for (const mode of ["ilike", "not-ilike"] as const) {
+      expect(filterModeIsSupportedForDatabase(mode, "postgres")).toBe(true);
+      expect(filterModeIsSupportedForDatabase(mode, "redshift")).toBe(true);
+      expect(filterModeIsSupportedForDatabase(mode, "mysql")).toBe(false);
+      expect(filterModeIsSupportedForDatabase(mode, undefined)).toBe(false);
+      expect(filterModeNeedsValue(mode)).toBe(true);
+      expect(filterModeUsesList(mode)).toBe(false);
+      expect(filterModeUsesRange(mode)).toBe(false);
+    }
   });
 
   it("treats the negated prefix/suffix modes as supported value filters (#14365)", () => {

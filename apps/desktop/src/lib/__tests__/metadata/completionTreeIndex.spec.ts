@@ -3,6 +3,28 @@ import { completionSchemasFromTree, completionTablesFromTree } from "@/lib/metad
 import type { TreeNode } from "@/types/database";
 
 describe("completionTreeIndex", () => {
+  it("preserves PostgreSQL table spelling within a single schema", () => {
+    const tree: TreeNode[] = ["Users", "users"].map((label) => ({ id: label, label, type: "table", connectionId: "conn", database: "app", schema: "public" }));
+    expect(completionTablesFromTree(tree, "conn", "app", "public", undefined, { exactSchema: true }).map((table) => table.name)).toEqual(["Users", "users"]);
+    expect(completionTablesFromTree(tree, "conn", "app", "public")).toHaveLength(1);
+  });
+
+  it("retains same-named tables in distinct PostgreSQL schemas", () => {
+    const tree: TreeNode[] = ["Tenant", "tenant"].map((schema) => ({
+      id: schema,
+      label: schema,
+      type: "schema",
+      schema,
+      connectionId: "conn",
+      database: "app",
+      children: [{ id: schema + ".users", label: "users", type: "table", connectionId: "conn", database: "app", schema }],
+    }));
+    const options = { exactSchema: true };
+    expect(completionSchemasFromTree(tree, "conn", "app", options)).toEqual(["Tenant", "tenant"]);
+    expect(completionTablesFromTree(tree, "conn", "app", undefined, undefined, options).map((table) => table.schema)).toEqual(["Tenant", "tenant"]);
+    expect(completionTablesFromTree(tree, "conn", "app", "Tenant", undefined, options).map((table) => table.schema)).toEqual(["Tenant"]);
+  });
+
   it("extracts PrestoSQL schemas and loaded grouped tables from the sidebar tree", () => {
     const tree: TreeNode[] = [
       {
@@ -71,7 +93,7 @@ describe("completionTreeIndex", () => {
 
     expect(completionSchemasFromTree(tree, "conn", "hive")).toEqual(["sales_analytics"]);
     const expected = [
-      { name: "daily_revenue", schema: "sales_analytics", type: "table", detail: "→ Daily revenue summary" },
+      { name: "daily_revenue", schema: "sales_analytics", type: "table", detail: "→ Daily revenue summary", comment: "Daily revenue summary" },
       { name: "daily_revenue_view", schema: "sales_analytics", type: "view" },
       { name: "daily_revenue_mv", schema: "sales_analytics", type: "materialized_view" },
     ];
@@ -115,5 +137,70 @@ describe("completionTreeIndex", () => {
     ];
 
     expect(completionTablesFromTree(tree, "tdengine", "issue_5685")).toEqual([{ name: "test_tb", schema: undefined, type: "table", tableType: "STABLE" }]);
+  });
+
+  it("matches connection-root-schema Dameng tree nodes across database labels when matchAnyDatabase is enabled", () => {
+    const tree: TreeNode[] = [
+      {
+        id: "dm-conn",
+        label: "Dameng",
+        type: "connection",
+        connectionId: "dm-1",
+        children: [
+          {
+            id: "dm-1:SYSDBA",
+            label: "SYSDBA",
+            type: "schema",
+            connectionId: "dm-1",
+            database: "SYSDBA",
+            schema: "SYSDBA",
+            children: [
+              {
+                id: "dm-1:SYSDBA:SYS_USER",
+                label: "SYS_USER",
+                type: "table",
+                connectionId: "dm-1",
+                database: "SYSDBA",
+                schema: "SYSDBA",
+              },
+            ],
+          },
+          {
+            id: "dm-1:DMHR",
+            label: "DMHR",
+            type: "schema",
+            connectionId: "dm-1",
+            database: "DMHR",
+            schema: "DMHR",
+            children: [
+              {
+                id: "dm-1:DMHR:EMPLOYEE",
+                label: "EMPLOYEE",
+                type: "table",
+                connectionId: "dm-1",
+                database: "DMHR",
+                schema: "DMHR",
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: "other-conn:SYSDBA:SYS_USER",
+        label: "OTHER_TABLE",
+        type: "table",
+        connectionId: "dm-2",
+        database: "SYSDBA",
+        schema: "SYSDBA",
+      },
+    ];
+
+    expect(completionSchemasFromTree(tree, "dm-1", "")).toEqual([]);
+    expect(completionSchemasFromTree(tree, "dm-1", "", { matchAnyDatabase: true })).toEqual(["SYSDBA", "DMHR"]);
+    expect(completionTablesFromTree(tree, "dm-1", "", undefined, undefined, { matchAnyDatabase: true })).toEqual([
+      { name: "SYS_USER", schema: "SYSDBA", type: "table" },
+      { name: "EMPLOYEE", schema: "DMHR", type: "table" },
+    ]);
+    expect(completionTablesFromTree(tree, "dm-1", "", "dmhr", undefined, { matchAnyDatabase: true })).toEqual([{ name: "EMPLOYEE", schema: "DMHR", type: "table" }]);
   });
 });

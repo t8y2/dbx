@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
+import { isTableDetailGroupNode, simpleModeEmptyShellNeedsConfirmedLoad, treeNodeLoadedChildrenContentPresent } from "@/lib/sidebar/treeLoadedChildrenMarker";
 import type { TreeNode } from "@/types/database";
 
 function databaseNode(children: TreeNode[] = []): TreeNode {
@@ -96,5 +96,19 @@ describe("linked-server-schema empty shell", () => {
 
   it("accepts simple-mode linked-server-schema with no objects as a valid empty load candidate", () => {
     expect(treeNodeLoadedChildrenContentPresent(linkedSchemaNode(), "simple")).toBe(true);
+  });
+});
+
+describe("isTableDetailGroupNode", () => {
+  it("matches table-level structure groups and excludes schema-level triggers", () => {
+    for (const type of ["group-columns", "group-indexes", "group-fkeys", "group-constraints", "group-table-partitions", "group-table-subpartitions", "group-partitions"] as const) {
+      expect(isTableDetailGroupNode({ type, tableName: "TEST_TB" })).toBe(true);
+      expect(treeNodeLoadedChildrenContentPresent({ id: `t:${type}`, label: type, type, children: [] }, "grouped")).toBe(true);
+    }
+    expect(isTableDetailGroupNode({ type: "group-triggers", tableName: "TEST_TB" })).toBe(true);
+    expect(isTableDetailGroupNode({ type: "group-triggers", tableName: "" })).toBe(false);
+    expect(isTableDetailGroupNode({ type: "group-triggers" })).toBe(false);
+    expect(isTableDetailGroupNode({ type: "group-tables" })).toBe(false);
+    expect(isTableDetailGroupNode({ type: "table" })).toBe(false);
   });
 });

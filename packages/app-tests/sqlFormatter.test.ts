@@ -372,3 +372,10 @@ test("formats SQL with semicolons on same line by default when newlineBeforeSemi
   });
   assert.equal(formattedCollapsed, "SELECT 1;");
 });
+
+test("formats SQL with major clauses on their own line when layoutStyle is clauseNewline (#16952)", async () => {
+  const sql = "SELECT employee_id, first_name FROM employees LEFT JOIN departments ON employees.department_id = departments.id WHERE department_id = 10 GROUP BY employee_id, first_name ORDER BY employee_id;";
+  const formatted = await formatSqlText(sql, "mysql", { layoutStyle: "clauseNewline" });
+  assert.equal(formatted, ["SELECT", "  employee_id,", "  first_name", "FROM", "  employees", "LEFT JOIN", "  departments ON employees.department_id = departments.id", "WHERE", "  department_id = 10", "GROUP BY", "  employee_id,", "  first_name", "ORDER BY", "  employee_id;"].join("\n"));
+  assert.equal(await formatSqlText(formatted, "mysql", { layoutStyle: "clauseNewline" }), formatted);
+});

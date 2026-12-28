@@ -12,6 +12,7 @@ export type ShortcutActionId =
   | "formatSql"
   | "expandSelectStar"
   | "toggleLineComment"
+  | "toggleLineCommentAndAdvance"
   | "toggleBlockComment"
   | "saveSql"
   | "acceptCompletion"
@@ -54,6 +55,8 @@ export type ShortcutActionId =
   | "foldAll"
   | "unfoldAll"
   | "editCell"
+  | "openCellDetails"
+  | "openRowDetails"
   | "editTableStructure"
   | "copyCurrentRow"
   | "deleteCurrentRow"
@@ -69,6 +72,8 @@ export type ShortcutActionId =
   | "openSettings"
   | "closeTab"
   | "reopenClosedTab"
+  | "openRecentTabs"
+  | "openRecentTables"
   | "closeOtherTabs"
   | "closeAllTabs"
   | "saveAllTabs"
@@ -99,6 +104,7 @@ export type ShortcutActionId =
   | "resetUiZoom"
   | "find"
   | "gotoLine"
+  | "goToLastEditLocation"
   | "replace"
   | "refreshData"
   | "toggleResultsPane"
@@ -120,7 +126,13 @@ export type ShortcutActionId =
   | "createSidebarTable"
   | "createSidebarDatabase"
   | "sendSelectionToAi"
-  | "sqlIntentionActions";
+  | "sqlIntentionActions"
+  | "commitTransaction"
+  | "copyResultColumn1"
+  | "copyResultColumn2"
+  | "copyResultColumn3"
+  | "copyResultColumn4"
+  | "copyResultColumn5";
 
 export type ShortcutScope = "global" | "debug" | "editor" | "grid" | "search" | "sidebar";
 
@@ -262,6 +274,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutToggleLineComment",
     scope: "editor",
     defaultShortcut: "Mod+/",
+  },
+  {
+    id: "toggleLineCommentAndAdvance",
+    labelKey: "settings.shortcutToggleLineCommentAndAdvance",
+    scope: "editor",
+    defaultShortcut: "",
   },
   {
     id: "toggleBlockComment",
@@ -504,6 +522,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: "F2",
   },
   {
+    id: "openCellDetails",
+    labelKey: "grid.openCellDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "openRowDetails",
+    labelKey: "grid.openRowDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
     id: "editTableStructure",
     labelKey: "settings.shortcutEditTableStructure",
     scope: "grid",
@@ -592,6 +622,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutReopenClosedTab",
     scope: "global",
     defaultShortcut: "Shift+Mod+T",
+  },
+  {
+    id: "openRecentTabs",
+    labelKey: "tabs.recentTabsTitle",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "openRecentTables",
+    labelKey: "tabs.recentTablesTitle",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "closeOtherTabs",
@@ -778,6 +820,16 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: gotoLineDefaultShortcut(),
   },
   {
+    // JetBrains `Ctrl+Shift+Backspace` / VS Code "Go to Last Edit Location".
+    // Free on every platform: CodeMirror's default keymap binds `Backspace`,
+    // `Mod-Backspace` (macOS: `Alt-Backspace`/`Mod-Backspace`) but not
+    // `Shift-Mod-Backspace`.
+    id: "goToLastEditLocation",
+    labelKey: "settings.shortcutGoToLastEditLocation",
+    scope: "editor",
+    defaultShortcut: "Shift+Mod+Backspace",
+  },
+  {
     id: "replace",
     labelKey: "settings.shortcutReplace",
     scope: "editor",
@@ -788,6 +840,42 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutRefreshData",
     scope: "global",
     defaultShortcut: "F5",
+  },
+  {
+    id: "commitTransaction",
+    labelKey: "settings.shortcutCommitTransaction",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "copyResultColumn1",
+    labelKey: "settings.shortcutCopyResultColumn1",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "copyResultColumn2",
+    labelKey: "settings.shortcutCopyResultColumn2",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "copyResultColumn3",
+    labelKey: "settings.shortcutCopyResultColumn3",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "copyResultColumn4",
+    labelKey: "settings.shortcutCopyResultColumn4",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
+    id: "copyResultColumn5",
+    labelKey: "settings.shortcutCopyResultColumn5",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "toggleResultsPane",
@@ -1019,6 +1107,36 @@ function resolveNormalizedShortcutEntry(settings: Partial<ShortcutSettings> | un
 
 export function normalizeShortcutSettings(settings?: Partial<ShortcutSettings>, platform = globalThis.navigator?.platform || ""): ShortcutSettings {
   return { ...resolveNormalizedShortcutEntry(settings, platform).result };
+}
+
+export type ShortcutPreset = "dbx" | "jetbrains" | "eclipse";
+
+export function shortcutSettingsForPreset(preset: ShortcutPreset, platform = globalThis.navigator?.platform || ""): ShortcutSettings {
+  if (preset === "jetbrains") {
+    const mac = isMacShortcutPlatform(platform);
+    return normalizeShortcutSettings(
+      {
+        formatSql: "Mod+Alt+L",
+        gotoLine: mac ? "Mod+L" : "Mod+G",
+        deleteLine: mac ? "Mod+Backspace" : "Mod+Y",
+        joinLines: mac ? "Ctrl+Shift+J" : "Mod+Shift+J",
+      },
+      platform,
+    );
+  }
+  if (preset === "eclipse") {
+    return normalizeShortcutSettings(
+      {
+        gotoLine: "Mod+L",
+        deleteLine: "Mod+D",
+        duplicateLine: "",
+        copyLineUp: "Mod+Alt+ArrowUp",
+        copyLineDown: "Mod+Alt+ArrowDown",
+      },
+      platform,
+    );
+  }
+  return normalizeShortcutSettings(undefined, platform);
 }
 
 /**

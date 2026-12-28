@@ -1,9 +1,12 @@
+import type { DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
+
 export type DataGridSearchCacheState = {
   scopeKey: string;
   searchText: string;
   deferredSearchText: string;
   overlayVisible: boolean;
   currentMatchIndex: number;
+  searchTarget?: DataGridSearchTarget;
 };
 
 const SEARCH_STATE_CACHE_MAX_ENTRIES = 128;

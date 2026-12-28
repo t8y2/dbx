@@ -3,8 +3,9 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
-import { Loader2, Check, CheckCircle2, XCircle, AlertCircle, Clock, X, FileDown, Database, DatabaseBackup, FileCode2, ArrowRightLeft, Layers3, GitCompareArrows, ChevronRight, FolderOpen, Copy } from "@lucide/vue";
-import { formatDataTransferDuration, useExportTracker, type ExportTask } from "@/composables/useExportTracker";
+import { Loader2, Check, CheckCircle2, XCircle, AlertCircle, Clock, X, FileDown, Database, DatabaseBackup, FileCode2, ArrowRightLeft, Layers3, GitCompareArrows, ChevronRight, FolderOpen, Copy, RotateCcw } from "@lucide/vue";
+import { canReexecuteDataTransferTask, dataTransferTableNumber, formatDataTransferDuration, useExportTracker, type ExportTask } from "@/composables/useExportTracker";
+import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
 import { dataTransferFailureCopyText } from "@/components/export/failureDetailCopyText";
 import SqlFileProgressIndicator from "@/components/sql-file/SqlFileProgressIndicator.vue";
 import FailureDetailsList from "@/components/sql-file/FailureDetailsList.vue";
@@ -89,11 +90,7 @@ const progressValue = (task: ExportTask) => {
     if (!task.totalObjects || task.totalObjects <= 0) return 0;
     return Math.min(100, Math.round(((task.objectIndex ?? 0) / task.totalObjects) * 100));
   }
-  if (task.kind === "data-transfer") {
-    if (!task.totalTables || task.totalTables <= 0) return 0;
-    if (task.status === "Done") return 100;
-    return Math.min(95, Math.round(((task.tableIndex ?? 0) / task.totalTables) * 100));
-  }
+  if (task.kind === "data-transfer") return task.overallPercent ?? 0;
   if (task.kind === "multi-db-execution") {
     if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") return 100;
     if (!task.multiDbTotal) return 0;
@@ -203,14 +200,14 @@ const rowsText = (task: ExportTask) => {
   if (task.kind === "data-transfer") {
     const tableText = task.totalTables
       ? t("exportProgress.tablesCount", {
-          current: (task.tableIndex ?? 0).toLocaleString(),
+          current: dataTransferTableNumber(task).toLocaleString(),
           total: task.totalTables.toLocaleString(),
         })
-      : task.currentTable || "";
+      : "";
     const rowText = task.totalRows ? `${task.rowsExported.toLocaleString()} / ${task.totalRows.toLocaleString()} ${t("exportProgress.rowsShort")}` : `${task.rowsExported.toLocaleString()} ${t("exportProgress.rowsShort")}`;
     const finishedAt = task.finishedAt ?? Date.now();
     const durationText = t("exportProgress.elapsed", { duration: formatDataTransferDuration(finishedAt - (task.startedAt ?? finishedAt)) });
-    return task.currentTable ? `${tableText} · ${task.currentTable} · ${rowText} · ${durationText}` : `${tableText} · ${durationText}`;
+    return [tableText, task.currentTable, task.currentTable && rowText, durationText].filter(Boolean).join(" · ");
   }
   if (task.kind === "data-generation") {
     const tableText = task.totalTables
@@ -379,6 +376,11 @@ function openTask(task: ExportTask): void {
   open.value = false;
   task.onOpen?.();
 }
+
+function retryFailedTransfer(task: ExportTask): void {
+  open.value = false;
+  reexecuteDataTransferTask(task);
+}
 </script>
 
 <template>
@@ -419,10 +421,10 @@ function openTask(task: ExportTask): void {
             <div v-else-if="isActive(task.status)" class="w-full bg-muted rounded-full h-1.5 overflow-hidden">
               <div
                 v-if="
-                  (task.totalRows && task.status !== 'PreparingSnapshot') ||
+                  (task.kind !== 'data-transfer' && task.totalRows && task.status !== 'PreparingSnapshot') ||
                   (task.kind === 'database-export' && (task.totalObjects || task.overallPercent !== undefined)) ||
                   (task.kind === 'data-dictionary' && task.dictionaryPhase === 'collecting' && task.dictionaryProgressKnown && task.dictionaryTotal) ||
-                  (task.kind === 'data-transfer' && task.totalTables) ||
+                  (task.kind === 'data-transfer' && task.overallPercent !== undefined) ||
                   (task.kind === 'multi-db-execution' && task.multiDbTotal) ||
                   ((task.kind === 'schema-diff' || task.kind === 'data-compare') && task.compareTotal)
                 "
@@ -486,10 +488,12 @@ function openTask(task: ExportTask): void {
             </div>
           </div>
 
-          <!-- Actions: reveal folder for finished exports, stop/cancel for active, delete for finished -->
           <div class="flex shrink-0 pt-4">
             <button v-if="task.onOpen" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" :title="t('exportProgress.openTask')" @click.stop="openTask(task)">
               <ChevronRight class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />
+            </button>
+            <button v-if="task.status === 'Error' && canReexecuteDataTransferTask(task)" type="button" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted" :title="t('transfer.reexecute')" :aria-label="t('transfer.reexecute')" @click.stop="retryFailedTransfer(task)">
+              <RotateCcw class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" aria-hidden="true" />
             </button>
             <button v-if="canRevealTaskFile(task)" class="flex h-6 w-6 items-center justify-center rounded hover:bg-muted disabled:opacity-50" :title="t('exportProgress.openFolder')" :disabled="revealingTaskIds.includes(task.exportId)" @click="revealTaskFile(task)">
               <FolderOpen class="h-3.5 w-3.5 text-muted-foreground hover:text-foreground" />

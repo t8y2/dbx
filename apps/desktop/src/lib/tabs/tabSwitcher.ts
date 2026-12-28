@@ -27,9 +27,15 @@ export function tabSwitcherOrder<T extends { id: string }>(tabs: readonly T[], m
   return ordered;
 }
 
-/** Initial highlight when the switcher opens: the previous tab, so a quick tap toggles between the two most recent tabs. */
-export function initialTabSwitcherSelection(count: number): number {
-  return count > 1 ? 1 : 0;
+/**
+ * Initial highlight when the switcher opens: moving forward (+1) selects the
+ * previous tab (index 1) so a quick tap toggles between the two most recent
+ * tabs; moving backward (-1) wraps from the active tab (index 0) to the end
+ * of the list.
+ */
+export function initialTabSwitcherSelection(count: number, direction: -1 | 1 = 1): number {
+  if (count <= 1) return 0;
+  return direction < 0 ? count - 1 : 1;
 }
 
 /** Moves the highlight with wrap-around; returns -1 when there is nothing to select. */

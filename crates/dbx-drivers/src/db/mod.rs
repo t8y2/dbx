@@ -18,8 +18,10 @@ pub mod dynamodb_driver;
 #[path = "dynamodb_driver_disabled.rs"]
 pub mod dynamodb_driver;
 pub mod easysearch_driver;
+pub mod external_config;
 pub use dbx_driver_elasticsearch as elasticsearch_driver;
 pub use dbx_driver_support::{elasticsearch_sql, file_validator};
+pub mod greenplum;
 pub mod hbase_driver;
 pub use dbx_driver_support::http_tunnel;
 pub mod influxdb3_driver;
@@ -40,6 +42,7 @@ pub mod sqlite;
 pub mod sqlite_worker;
 pub use dbx_driver_sqlserver as sqlserver;
 pub use dbx_driver_support::ssh_host_key;
+pub mod ssh_key_pem;
 pub use dbx_platform::ssh_prompt;
 pub mod ssh_proxy_command;
 pub mod ssh_tunnel;

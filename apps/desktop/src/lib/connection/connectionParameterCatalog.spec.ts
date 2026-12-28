@@ -17,6 +17,10 @@ describe("transport-specific connection parameter catalog", () => {
     expect(supported).toContain("sessionVariables");
   });
   it("limits TLS and catalog overrides to the compatible profiles that implement them", () => {
+    expect(names("mysql")).toContain("tlsServerName");
+    expect(names("mysql", "tidb")).toContain("tlsServerName");
+    expect(names("mysql", "oceanbase")).not.toContain("tlsServerName");
+    expect(names("jdbc")).not.toContain("tlsServerName");
     expect(names("mysql", "oceanbase")).not.toContain("ssl-mode");
     expect(names("mysql", "selectdb")).not.toContain("ssl-cert");
     expect(names("mysql", "selectdb")).toContain("catalog");
@@ -31,5 +35,10 @@ describe("transport-specific connection parameter catalog", () => {
     expect(names("oracle")).toEqual(["DBX_LEGACY_CHARSET"]);
     expect(connectionParameterCatalog({ db_type: "oracle" })[0].managedBy).toBeUndefined();
     expect(names("oracle", "oci")).toEqual([]);
+  });
+  it("offers Microsoft Entra sign-in only on the native SQL Server driver", () => {
+    const authentication = connectionParameterCatalog({ db_type: "sqlserver" }).find((parameter) => parameter.name === "authentication");
+    expect(authentication?.choices).toEqual(["SqlPassword", "ActiveDirectoryInteractive", "ActiveDirectoryDefault"]);
+    expect(names("sqlserver", "sqlserver-legacy")).not.toContain("authentication");
   });
 });

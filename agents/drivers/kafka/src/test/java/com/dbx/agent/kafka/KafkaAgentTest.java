@@ -21,22 +21,28 @@ import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
@@ -50,13 +56,17 @@ import org.apache.kafka.clients.admin.ListConsumerGroupsResult;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsResult;
 import org.apache.kafka.clients.admin.ListOffsetsResult;
+import org.apache.kafka.clients.admin.ListTopicsResult;
 import org.apache.kafka.clients.admin.internals.CoordinatorKey;
 import org.apache.kafka.clients.admin.ConsumerGroupDescription;
 import org.apache.kafka.clients.admin.DescribeConsumerGroupsResult;
+import org.apache.kafka.clients.admin.MemberAssignment;
+import org.apache.kafka.clients.admin.MemberDescription;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.ConfigEntry;
 import org.apache.kafka.clients.admin.RaftVoterEndpoint;
 import org.apache.kafka.clients.admin.TopicDescription;
+import org.apache.kafka.clients.admin.DescribeTopicsResult;
 import org.apache.kafka.clients.admin.TopicListing;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.ConsumerGroupState;
@@ -66,6 +76,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.errors.LeaderNotAvailableException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.apache.zookeeper.CreateMode;
 import org.apache.zookeeper.Watcher;
@@ -143,6 +154,8 @@ class KafkaAgentTest {
             ),
             true,
             Map.of(alphaZero, 10L, alphaOne, 24L, betaZero, 6L),
+            Map.of(alphaOne, "broker-b.example"),
+            Map.of(alphaZero, "10.0.0.5", alphaOne, "10.0.0.6"),
             Collections.emptyList()
         );
 
@@ -159,6 +172,160 @@ class KafkaAgentTest {
                 .map(partition -> partition.get("topic") + ":" + partition.get("partition"))
                 .toList()
         );
+        assertNull(partitions.get(0).get("leaderHost"));
+        assertEquals("broker-b.example", partitions.get(1).get("leaderHost"));
+        assertEquals("10.0.0.5", partitions.get(0).get("consumerHost"));
+        assertEquals("10.0.0.6", partitions.get(1).get("consumerHost"));
+        assertNull(partitions.get(2).get("consumerHost"));
+    }
+
+    @Test
+    void snapshotConsumerHostsNormalizesMemberHostsAndSkipsEmptyAssignments() {
+        var tp0 = new TopicPartition("orders", 0);
+        var tp1 = new TopicPartition("orders", 1);
+        var tp2 = new TopicPartition("orders", 2);
+        var tp3 = new TopicPartition("orders", 3);
+        var tp4 = new TopicPartition("orders", 4);
+        var description = new ConsumerGroupDescription(
+            "orders-service",
+            false,
+            List.of(
+                new MemberDescription("m-0", "c-0", "/10.0.0.5", new MemberAssignment(Set.of(tp0, tp1))),
+                new MemberDescription("m-1", "c-1", " 10.0.0.6 ", new MemberAssignment(Set.of(tp2))),
+                new MemberDescription("m-2", "c-2", "worker-1/10.0.0.7", new MemberAssignment(Set.of(tp3))),
+                new MemberDescription("m-3", "c-3", "/", new MemberAssignment(Set.of(tp4)))
+            ),
+            "range",
+            ConsumerGroupState.STABLE,
+            Node.noNode()
+        );
+
+        assertEquals(
+            Map.of(tp0, "10.0.0.5", tp1, "10.0.0.5", tp2, "10.0.0.6", tp3, "worker-1/10.0.0.7"),
+            KafkaAgent.snapshotConsumerHosts(description)
+        );
+        assertEquals(Map.of(), KafkaAgent.snapshotConsumerHosts(null));
+        assertNull(KafkaAgent.normalizeConsumerHost(null));
+        assertNull(KafkaAgent.normalizeConsumerHost(""));
+        assertNull(KafkaAgent.normalizeConsumerHost("   "));
+        assertNull(KafkaAgent.normalizeConsumerHost("/"));
+        assertEquals("::1", KafkaAgent.normalizeConsumerHost("/::1"));
+    }
+
+    @Test
+    void getConsumerGroupSnapshotMapsPerGroupConsumerHostsAlongsideLeaderHosts() throws Exception {
+        TopicPartition ordersZero = new TopicPartition("orders", 0);
+        TopicPartition ordersOne = new TopicPartition("orders", 1);
+        Node leaderZero = new Node(1, "192.0.2.10", 9092);
+        Node leaderOne = new Node(2, "192.0.2.11", 9092);
+        List<ConsumerGroupListing> listings = List.of(
+            new ConsumerGroupListing("orders-a", false),
+            new ConsumerGroupListing("orders-b", false),
+            new ConsumerGroupListing("orders-empty", false)
+        );
+        Map<String, KafkaFuture<ConsumerGroupDescription>> descriptions = Map.of(
+            "orders-a", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-a", false,
+                List.of(new MemberDescription("m-a", "c-a", "/10.0.1.10", new MemberAssignment(Set.of(ordersZero)))),
+                "range", ConsumerGroupState.STABLE, leaderZero
+            )),
+            "orders-b", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-b", false,
+                List.of(new MemberDescription("m-b", "c-b", "/10.0.2.20", new MemberAssignment(Set.of(ordersZero)))),
+                "range", ConsumerGroupState.STABLE, leaderZero
+            )),
+            "orders-empty", KafkaFuture.completedFuture(new ConsumerGroupDescription(
+                "orders-empty", false, List.of(), "", ConsumerGroupState.EMPTY, leaderZero
+            ))
+        );
+        Map<CoordinatorKey, KafkaFuture<Map<TopicPartition, OffsetAndMetadata>>> offsets = Map.of(
+            CoordinatorKey.byGroupId("orders-a"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(5),
+                ordersOne, new OffsetAndMetadata(2)
+            )),
+            CoordinatorKey.byGroupId("orders-b"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(9)
+            )),
+            CoordinatorKey.byGroupId("orders-empty"), KafkaFuture.completedFuture(Map.of(
+                ordersZero, new OffsetAndMetadata(1)
+            ))
+        );
+        TopicDescription topicDescription = new TopicDescription("orders", false, List.of(
+            new TopicPartitionInfo(0, leaderZero, List.of(leaderZero), List.of(leaderZero)),
+            new TopicPartitionInfo(1, leaderOne, List.of(leaderOne), List.of(leaderOne))
+        ));
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "listConsumerGroups" -> {
+                    var constructor = ListConsumerGroupsResult.class.getDeclaredConstructor(KafkaFuture.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(KafkaFuture.completedFuture(listings));
+                }
+                case "describeConsumerGroups" -> new DescribeConsumerGroupsResult(descriptions);
+                case "listConsumerGroupOffsets" -> {
+                    var constructor = ListConsumerGroupOffsetsResult.class.getDeclaredConstructor(Map.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(offsets);
+                }
+                case "describeTopics" -> {
+                    var constructor = DescribeTopicsResult.class.getDeclaredConstructor(Map.class, Map.class);
+                    constructor.setAccessible(true);
+                    yield constructor.newInstance(null, Map.of("orders", KafkaFuture.completedFuture(topicDescription)));
+                }
+                case "listOffsets" -> new ListOffsetsResult(Map.of(
+                    ordersZero, KafkaFuture.completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(10, -1, Optional.empty())),
+                    ordersOne, KafkaFuture.completedFuture(new ListOffsetsResult.ListOffsetsResultInfo(6, -1, Optional.empty()))
+                ));
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+
+        JsonObject params = new JsonObject();
+        params.addProperty("timeout_ms", 1000);
+        var groups = new Gson().toJsonTree(KafkaAgent.getConsumerGroupSnapshot(params, admin))
+            .getAsJsonObject()
+            .getAsJsonArray("groups");
+
+        var byGroupId = new HashMap<String, JsonObject>();
+        for (var element : groups) {
+            JsonObject row = element.getAsJsonObject();
+            byGroupId.put(row.get("groupId").getAsString(), row);
+        }
+
+        var groupAPartitions = byGroupId.get("orders-a").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", groupAPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertEquals("10.0.1.10", groupAPartitions.get(0).getAsJsonObject().get("consumerHost").getAsString());
+        assertEquals("192.0.2.11", groupAPartitions.get(1).getAsJsonObject().get("leaderHost").getAsString());
+        assertFalse(groupAPartitions.get(1).getAsJsonObject().has("consumerHost"));
+
+        var groupBPartitions = byGroupId.get("orders-b").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", groupBPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertEquals("10.0.2.20", groupBPartitions.get(0).getAsJsonObject().get("consumerHost").getAsString());
+
+        var emptyPartitions = byGroupId.get("orders-empty").getAsJsonArray("partitions");
+        assertEquals("192.0.2.10", emptyPartitions.get(0).getAsJsonObject().get("leaderHost").getAsString());
+        assertFalse(emptyPartitions.get(0).getAsJsonObject().has("consumerHost"));
+    }
+
+    @Test
+    void snapshotLeaderHostsKeepsAvailableTopicsWhenAnotherTopicFailsOrTimesOut() {
+        var leader = new Node(1, "192.0.2.10", 9092);
+        var ready = new TopicDescription("orders", false, List.of(
+            new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader)),
+            new TopicPartitionInfo(1, Node.noNode(), List.of(), List.of()),
+            new TopicPartitionInfo(2, leader, List.of(leader), List.of(leader))
+        ));
+        var failed = new KafkaFutureImpl<TopicDescription>();
+        failed.completeExceptionally(new org.apache.kafka.common.errors.TopicAuthorizationException("denied"));
+        var descriptions = new LinkedHashMap<String, KafkaFuture<TopicDescription>>();
+        descriptions.put("pending", new KafkaFutureImpl<>());
+        descriptions.put("denied", failed);
+        descriptions.put("orders", KafkaFuture.completedFuture(ready));
+        var partition = new TopicPartition("orders", 0);
+
+        assertEquals(Map.of(partition, "192.0.2.10"), KafkaAgent.snapshotLeaderHosts(
+            descriptions, java.util.Set.of(partition, new TopicPartition("orders", 1)),
+            System.currentTimeMillis()
+        ));
     }
 
     @Test
@@ -173,6 +340,8 @@ class KafkaAgentTest {
             Collections.emptyMap(),
             true,
             Collections.singletonMap(assignedOnly, 42L),
+            Map.of(),
+            Map.of(),
             Collections.emptyList()
         );
 
@@ -196,6 +365,8 @@ class KafkaAgentTest {
             Collections.singletonMap(partition, new OffsetAndMetadata(9)),
             true,
             Collections.emptyMap(),
+            Map.of(),
+            Map.of(),
             Collections.singletonList("End offsets unavailable for 1 partition(s)")
         );
 
@@ -560,7 +731,7 @@ class KafkaAgentTest {
     }
 
     @Test
-    void topicListingKeepsDescriptionMetadataWhenSupported() throws Exception {
+    void topicListingReturnsMetadataWithoutRequestingOffsets() throws Exception {
         Node leader = new Node(1, "broker-1", 9092);
         Node replica = new Node(2, "broker-2", 9092);
         TopicDescription description = new TopicDescription(
@@ -574,10 +745,26 @@ class KafkaAgentTest {
             ))
         );
 
-        Object result = KafkaAgent.topicListResult(
-            Collections.singletonList(new TopicListing("orders", Uuid.randomUuid(), false)),
-            names -> Collections.singletonMap("orders", description)
-        );
+        var listings = ListTopicsResult.class.getDeclaredConstructor(KafkaFuture.class);
+        listings.setAccessible(true);
+        var descriptions = DescribeTopicsResult.class.getDeclaredMethod("ofTopicNames", Map.class);
+        descriptions.setAccessible(true);
+        var calls = new ArrayList<String>();
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> {
+                calls.add(method.getName());
+                return switch (method.getName()) {
+                    case "listTopics" -> listings.newInstance(KafkaFuture.completedFuture(
+                        Map.of("orders", new TopicListing("orders", Uuid.randomUuid(), false))));
+                    case "describeTopics" -> {
+                        assertEquals(Set.of("orders"), args[0]);
+                        yield descriptions.invoke(null, Map.of("orders", KafkaFuture.completedFuture(description)));
+                    }
+                    default -> throw new AssertionError("Unexpected Kafka request: " + method.getName());
+                };
+            });
+        Object result = KafkaAgent.listTopics(admin, 1000);
+        assertEquals(List.of("listTopics", "describeTopics"), calls);
 
         @SuppressWarnings("unchecked")
         List<Map<String, Object>> topics = (List<Map<String, Object>>) ((Map<String, Object>) result).get("topics");
@@ -585,6 +772,77 @@ class KafkaAgentTest {
         assertEquals(1, topics.get(0).get("partitions"));
         assertEquals(2, topics.get(0).get("replicationFactor"));
         assertEquals(false, topics.get(0).get("internal"));
+        assertFalse(topics.get(0).containsKey("messageCount"));
+    }
+
+    @Test
+    void topicMessageCountsPreserveHealthyTopicWhenAnotherDescriptionTimesOut() throws Exception {
+        var leader = new Node(1, "broker-1", 9092);
+        var partition = new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader));
+        var orders = new TopicDescription("orders", false, List.of(partition));
+        var ordersPartition = new TopicPartition("orders", 0);
+        var topicDescriptions = new LinkedHashMap<String, KafkaFuture<TopicDescription>>();
+        topicDescriptions.put("slow", new KafkaFutureImpl<>());
+        topicDescriptions.put("orders", KafkaFuture.completedFuture(orders));
+
+        var descriptions = DescribeTopicsResult.class.getDeclaredMethod("ofTopicNames", Map.class);
+        descriptions.setAccessible(true);
+        var offsetCalls = new AtomicInteger();
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "describeTopics" -> {
+                    assertEquals(Set.of("slow", "orders"), args[0]);
+                    yield descriptions.invoke(null, topicDescriptions);
+                }
+                case "listOffsets" -> {
+                    assertEquals(Set.of(ordersPartition), ((Map<?, ?>) args[0]).keySet());
+                    long offset = offsetCalls.getAndIncrement() == 0 ? 20 : 140;
+                    yield new ListOffsetsResult(Map.of(ordersPartition, KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(offset, -1, Optional.empty()))));
+                }
+                default -> throw new AssertionError("Unexpected Kafka request: " + method.getName());
+            });
+
+        assertEquals(Map.of("orders", 120L),
+            KafkaAgent.getTopicMessageCounts(admin, Set.of("slow", "orders"), 1_000));
+        assertEquals(2, offsetCalls.get());
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void topicMessageCountsPreserveCompletedTopicsWhenAnotherPartitionFails(boolean timesOut) throws Exception {
+        var leader = new Node(1, "broker-1", 9092);
+        var partition = new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader));
+        var secondPartition = new TopicPartitionInfo(1, leader, List.of(leader), List.of(leader));
+        var descriptions = List.of(
+            new TopicDescription("partial", false, List.of(partition, secondPartition)),
+            new TopicDescription("orders", false, List.of(partition)),
+            new TopicDescription("empty", false, List.of(partition))
+        );
+        var calls = new AtomicInteger();
+        var unavailable = new KafkaFutureImpl<ListOffsetsResult.ListOffsetsResultInfo>();
+        if (!timesOut) unavailable.completeExceptionally(new LeaderNotAvailableException("partition leader unavailable"));
+        Admin admin = (Admin) Proxy.newProxyInstance(Admin.class.getClassLoader(), new Class<?>[] {Admin.class},
+            (proxy, method, args) -> {
+                assertEquals("listOffsets", method.getName());
+                assertEquals(Set.of(new TopicPartition("partial", 0), new TopicPartition("partial", 1), new TopicPartition("orders", 0),
+                    new TopicPartition("empty", 0)), ((Map<?, ?>) args[0]).keySet());
+                boolean earliest = calls.getAndIncrement() == 0;
+                return new ListOffsetsResult(Map.of(
+                    new TopicPartition("partial", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(earliest ? 0 : 42, -1, Optional.empty())),
+                    new TopicPartition("partial", 1), earliest ? KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(0, -1, Optional.empty())) : unavailable,
+                    new TopicPartition("orders", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(earliest ? 20 : 140, -1, Optional.empty())),
+                    new TopicPartition("empty", 0), KafkaFuture.completedFuture(
+                        new ListOffsetsResult.ListOffsetsResultInfo(7, -1, Optional.empty()))
+                ));
+            });
+
+        assertEquals(Map.of("orders", 120L, "empty", 0L),
+            KafkaAgent.loadTopicMessageCounts(admin, descriptions, System.currentTimeMillis() + 500));
+        assertEquals(2, calls.get());
     }
 
     @Test
@@ -2066,5 +2324,225 @@ class KafkaAgentTest {
 
         assertEquals(42L, resolved.get(withData));
         assertFalse(resolved.containsKey(tooOld));
+    }
+
+    @Test
+    void normalizePeekKeywordTrimsAndLowercasesBlankToNull() {
+        assertNull(KafkaAgent.normalizePeekKeyword(new JsonObject()));
+        assertNull(KafkaAgent.normalizePeekKeyword(JsonParser.parseString("{\"keyword\":\"   \"}").getAsJsonObject()));
+        assertEquals(
+            "order-9527",
+            KafkaAgent.normalizePeekKeyword(JsonParser.parseString("{\"keyword\":\"  Order-9527  \"}").getAsJsonObject())
+        );
+    }
+
+    @Test
+    void recordMatchesKeywordSearchesKeyPayloadBase64AndHeadersCaseInsensitively() {
+        ConsumerRecord<String, byte[]> utf8Record = new ConsumerRecord<>(
+            "orders", 0, 10L, "Order-Alpha", "{\"status\":\"已支付\",\"user\":\"Alice\"}".getBytes(StandardCharsets.UTF_8)
+        );
+        utf8Record.headers().add("X-Trace-Id", "TRACE-99".getBytes(StandardCharsets.UTF_8));
+        utf8Record.headers().add("X-Empty", null);
+
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, null));
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, "order-alpha"));
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, "alice"));
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, "已支付"));
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, "x-trace-id"));
+        assertTrue(KafkaAgent.recordMatchesKeyword(utf8Record, "trace-99"));
+        assertFalse(KafkaAgent.recordMatchesKeyword(utf8Record, "not-found"));
+
+        // Invalid UTF-8 bytes fall back to Base64 matching, consistent with payload display.
+        byte[] binaryPayload = new byte[]{(byte) 0xFF, (byte) 0xFE, 0x01};
+        String base64 = Base64.getEncoder().encodeToString(binaryPayload);
+        ConsumerRecord<String, byte[]> binaryRecord = new ConsumerRecord<>("orders", 0, 11L, null, binaryPayload);
+        assertTrue(KafkaAgent.recordMatchesKeyword(binaryRecord, base64.toLowerCase(Locale.ROOT)));
+        assertFalse(KafkaAgent.recordMatchesKeyword(binaryRecord, "missing"));
+
+        ConsumerRecord<String, byte[]> emptyRecord = new ConsumerRecord<>("orders", 0, 12L, null, null);
+        assertFalse(KafkaAgent.recordMatchesKeyword(emptyRecord, "anything"));
+    }
+
+    @Test
+    void peekKeywordRaisesScanAndPollBudgetsWhilePreservingDefaults() {
+        JsonObject conn = JsonParser.parseString("{\"bootstrap_servers\":\"broker:9092\"}").getAsJsonObject();
+        assertEquals(20, KafkaAgent.peekConsumerProperties(conn, 20).get(ConsumerConfig.MAX_POLL_RECORDS_CONFIG));
+        assertEquals(500, KafkaAgent.peekConsumerProperties(conn, 20, true).get(ConsumerConfig.MAX_POLL_RECORDS_CONFIG));
+        assertEquals(1_000, KafkaAgent.peekScanLimit(20, 2, KafkaAgent.PeekStartPosition.LATEST, false));
+        assertEquals(5_000, KafkaAgent.peekScanLimit(20, 2, KafkaAgent.PeekStartPosition.LATEST, true));
+
+        Map<String, Object> withScanned = KafkaAgent.peekMessagesResult(List.of(), false, 342);
+        Map<String, Object> withoutScanned = KafkaAgent.peekMessagesResult(List.of(), false);
+        assertEquals(342, withScanned.get("scannedCount"));
+        assertFalse(withoutScanned.containsKey("scannedCount"));
+    }
+
+    @Test
+    void collectPeekedMessagesFiltersBeforeCountingTowardQuota() {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        List<ConsumerRecord<String, byte[]>> batch = List.of(
+            new ConsumerRecord<>("orders", 0, 0L, "k0", "noise-0".getBytes(StandardCharsets.UTF_8)),
+            new ConsumerRecord<>("orders", 0, 1L, "k1", "noise-1".getBytes(StandardCharsets.UTF_8)),
+            new ConsumerRecord<>("orders", 0, 2L, "k2", "target-first".getBytes(StandardCharsets.UTF_8)),
+            new ConsumerRecord<>("orders", 0, 3L, "k3", "noise-3".getBytes(StandardCharsets.UTF_8)),
+            new ConsumerRecord<>("orders", 0, 4L, "k4", "target-second".getBytes(StandardCharsets.UTF_8)),
+            new ConsumerRecord<>("orders", 0, 5L, "k5", "target-third".getBytes(StandardCharsets.UTF_8))
+        );
+        AtomicBoolean polled = new AtomicBoolean(false);
+        List<Map<String, Object>> messages = KafkaAgent.collectPeekedMessages(
+            timeout -> {
+                if (polled.compareAndSet(false, true)) {
+                    return new ConsumerRecords<>(Map.of(tp, batch));
+                }
+                return ConsumerRecords.empty();
+            },
+            polled::get,
+            record -> KafkaAgent.recordMatchesKeyword(record, "target"),
+            List.of(tp),
+            2,
+            100,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertEquals(List.of(2L, 4L), messages.stream().map(m -> m.get("offset")).toList());
+    }
+
+    @Test
+    void collectLatestPeekedMessagesWidensBackwardForKeywordMatchesAndPausesExhaustedPartitions() {
+        TopicPartition p0 = new TopicPartition("orders", 0);
+        TopicPartition p1 = new TopicPartition("orders", 1);
+        // p0 has 10 records [0, 10) with no match; p1 has 60 records [0, 60) with matches at offsets 12 and 25.
+        Map<TopicPartition, Long> beginningOffsets = Map.of(p0, 0L, p1, 0L);
+        Map<TopicPartition, Long> endOffsets = Map.of(p0, 10L, p1, 60L);
+        Map<TopicPartition, Long> positions = new HashMap<>(Map.of(p0, 8L, p1, 58L));
+        Set<TopicPartition> paused = new HashSet<>();
+
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                Map<TopicPartition, List<ConsumerRecord<String, byte[]>>> polled = new LinkedHashMap<>();
+                for (TopicPartition tp : List.of(p0, p1)) {
+                    if (paused.contains(tp)) {
+                        continue;
+                    }
+                    long pos = positions.get(tp);
+                    long end = endOffsets.get(tp);
+                    if (pos >= end) {
+                        continue;
+                    }
+                    List<ConsumerRecord<String, byte[]>> recs = new ArrayList<>();
+                    long stop = Math.min(end, pos + 20);
+                    for (long offset = pos; offset < stop; offset++) {
+                        String payload = tp.equals(p1) && (offset == 12L || offset == 25L)
+                            ? "{\"orderId\":\"MATCH-42\"}"
+                            : "{\"orderId\":\"other-" + offset + "\"}";
+                        recs.add(new ConsumerRecord<>("orders", tp.partition(), offset, "k-" + offset,
+                            payload.getBytes(StandardCharsets.UTF_8)));
+                    }
+                    positions.put(tp, stop);
+                    polled.put(tp, recs);
+                }
+                return polled.isEmpty() ? ConsumerRecords.empty() : new ConsumerRecords<>(polled);
+            },
+            positions::get,
+            positions::put,
+            paused::add,
+            record -> KafkaAgent.recordMatchesKeyword(record, "match-42"),
+            List.of(p0, p1),
+            beginningOffsets,
+            new LinkedHashMap<>(Map.of(p0, 8L, p1, 58L)),
+            endOffsets,
+            2,
+            500,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertFalse(state.incomplete);
+        assertTrue(paused.contains(p0), "exhausted partition should be paused so later polls skip it");
+        List<Long> matchedOffsets = state.messages.stream()
+            .map(m -> ((Number) m.get("offset")).longValue())
+            .sorted()
+            .toList();
+        assertEquals(List.of(12L, 25L), matchedOffsets);
+        assertEquals(70, state.scannedRecords,
+            "expected exact distinct in-range scan count across both partitions");
+    }
+
+    @Test
+    void collectPeekedMessagesNewestFirstWalksBackwardToFindKeywordMatches() {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        AtomicLong position = new AtomicLong(500L);
+        List<Long> seekTargets = new ArrayList<>();
+
+        List<Map<String, Object>> messages = KafkaAgent.collectPeekedMessagesNewestFirst(
+            timeout -> {
+                long pos = position.get();
+                if (pos == 500L) {
+                    position.set(1000L);
+                    return new ConsumerRecords<>(Map.of(tp, List.of(
+                        new ConsumerRecord<>("orders", 0, 600L, "k", "noise".getBytes(StandardCharsets.UTF_8))
+                    )));
+                }
+                if (pos == 0L) {
+                    position.set(500L);
+                    return new ConsumerRecords<>(Map.of(tp, List.of(
+                        new ConsumerRecord<>("orders", 0, 120L, "order-777", "match".getBytes(StandardCharsets.UTF_8)),
+                        new ConsumerRecord<>("orders", 0, 600L, "order-777", "already-seen".getBytes(StandardCharsets.UTF_8))
+                    )));
+                }
+                return ConsumerRecords.empty();
+            },
+            partition -> position.get(),
+            (partition, offset) -> {
+                seekTargets.add(offset);
+                position.set(offset);
+            },
+            record -> KafkaAgent.recordMatchesKeyword(record, "order-777"),
+            List.of(tp),
+            Map.of(tp, 0L),
+            Map.of(tp, 1000L),
+            2,
+            100,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertEquals(List.of(0L), seekTargets);
+        assertEquals(List.of(120L), messages.stream().map(m -> m.get("offset")).toList());
+    }
+
+    @Test
+    void collectLatestPeekedMessagesMarksIncompleteWhenKeywordScanLimitIsReached() {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        Map<TopicPartition, Long> positions = new HashMap<>(Map.of(tp, 90L));
+
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                long pos = positions.get(tp);
+                List<ConsumerRecord<String, byte[]>> recs = new ArrayList<>();
+                for (long offset = pos; offset < Math.min(100L, pos + 10); offset++) {
+                    recs.add(new ConsumerRecord<>("orders", 0, offset, "k", "noise".getBytes(StandardCharsets.UTF_8)));
+                }
+                positions.put(tp, pos + recs.size());
+                return recs.isEmpty() ? ConsumerRecords.empty() : new ConsumerRecords<>(Map.of(tp, recs));
+            },
+            positions::get,
+            positions::put,
+            ignored -> { },
+            record -> KafkaAgent.recordMatchesKeyword(record, "never-present"),
+            List.of(tp),
+            Map.of(tp, 0L),
+            new LinkedHashMap<>(Map.of(tp, 90L)),
+            Map.of(tp, 100L),
+            5,
+            15,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertTrue(state.incomplete);
+        assertEquals(15, state.scannedRecords);
+        assertTrue(state.messages.isEmpty());
     }
 }

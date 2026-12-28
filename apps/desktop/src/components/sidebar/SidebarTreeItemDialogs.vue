@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
 import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRenamePreview.vue";
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
-import { structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
+import { structurePreviewDdlPreferences, structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
 import { computed, toRefs, watch } from "vue";
-import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
+import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload, X } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,14 @@ import { SidebarMongoIndexManagerDialog } from "./sidebarAsyncDialogs";
 
 const props = defineProps<{ controller: Record<string, any> }>();
 const emit = defineEmits<{ closed: [] }>();
+
+// #16698: the preview body and these switches now share one local source, so flipping
+// a switch re-renders this preview without rewriting the editor defaults every other
+// DDL surface reads.
+const previewDdlPreferences = structurePreviewDdlPreferences;
+function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
+  structurePreviewDdlPreferences.value = preferences;
+}
 const {
   node,
   t,
@@ -39,6 +48,7 @@ const {
   renameObjectDialogTitle,
   renameObjectPreviewSql,
   renameObjectError,
+  renameObjectWarning,
   confirmRenameObject,
   viewRenamePlan,
   viewRenameDrafts,
@@ -149,6 +159,11 @@ const {
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
   confirmCloneMongoCollection,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
+  confirmCreateMongoCollection,
   showCreateMongoIndexDialog,
   showCreateMeilisearchIndexDialog,
   meilisearchCreateIndexUid,
@@ -184,6 +199,7 @@ const {
   schemaCommentPreviewSql,
   confirmEditSchemaComment,
   canSetCreateDatabaseCharset,
+  canSetCreatePostgresEncoding,
   updateCreateDatabaseCharset,
   canEditDatabaseCharsetCollation,
   updateEditDatabaseCharset,
@@ -224,6 +240,10 @@ function preventDeleteGroupDialogDismiss(event: Event) {
   if (deletingConnectionGroups.value) event.preventDefault();
 }
 
+function preventCreateMongoCollectionDialogDismiss(event: Event) {
+  if (createMongoCollectionLoading.value) event.preventDefault();
+}
+
 const mongoIndexCollectionName = computed(() => node.value.tableName || node.value.label);
 
 function mongoIndexTypeLabel(type: string): string {
@@ -250,6 +270,7 @@ watch(
     showDeleteNacosNamespaceConfirm,
     showRenameMongoCollectionDialog,
     showCloneMongoCollectionDialog,
+    showCreateMongoCollectionDialog,
     showCreateMongoIndexDialog,
     showCreateMeilisearchIndexDialog,
     showMongoIndexManagerDialog,
@@ -381,6 +402,7 @@ watch(
           @reload="validateSidebarTableRenameDrafts()"
         />
         <pre v-else-if="renameObjectPreviewSql" class="max-h-32 min-w-0 max-w-full overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(renameObjectPreviewSql)"></pre>
+        <p v-if="renameObjectWarning" class="min-w-0 max-w-full text-sm text-amber-600 dark:text-amber-400">{{ renameObjectWarning }}</p>
         <p v-if="renameObjectError" class="min-w-0 max-w-full overflow-x-auto text-sm text-destructive">{{ renameObjectError }}</p>
       </div>
       <DialogFooter>
@@ -427,6 +449,23 @@ watch(
         <Button :disabled="cloneMongoCollectionLoading || !cloneMongoCollectionName || cloneMongoCollectionName === node.label" @click="confirmCloneMongoCollection">
           <Loader2 v-if="cloneMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
           {{ t("dangerDialog.confirm") }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog v-model:open="showCreateMongoCollectionDialog">
+    <DialogContent class="sm:max-w-[400px]" :show-close-button="!createMongoCollectionLoading" @escape-key-down="preventCreateMongoCollectionDialogDismiss" @interact-outside="preventCreateMongoCollectionDialogDismiss">
+      <DialogHeader>
+        <DialogTitle>{{ t("contextMenu.createCollection") }}</DialogTitle>
+      </DialogHeader>
+      <Input v-model="createMongoCollectionName" :placeholder="t('contextMenu.createCollectionNamePlaceholder')" :disabled="createMongoCollectionLoading" @keydown.enter.prevent="confirmCreateMongoCollection" />
+      <p v-if="createMongoCollectionError" class="min-w-0 max-w-full overflow-x-auto text-sm text-destructive">{{ createMongoCollectionError }}</p>
+      <DialogFooter>
+        <Button variant="outline" :disabled="createMongoCollectionLoading" @click="showCreateMongoCollectionDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <Button :disabled="createMongoCollectionLoading || !createMongoCollectionName" @click="confirmCreateMongoCollection">
+          <Loader2 v-if="createMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
+          {{ t("contextMenu.createCollection") }}
         </Button>
       </DialogFooter>
     </DialogContent>
@@ -551,17 +590,20 @@ watch(
       <DialogHeader>
         <DialogTitle>{{ structurePreviewTitle || t("contextMenu.exportStructure") }}</DialogTitle>
       </DialogHeader>
-      <div class="grid gap-3">
-        <div v-if="isLoadingStructurePreview" class="flex items-center gap-2 text-sm text-muted-foreground">
+      <div class="h-[56vh] min-h-64">
+        <div v-if="isLoadingStructurePreview" class="flex h-full items-center justify-center gap-2 rounded bg-muted/40 p-3 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           <span>{{ t("contextMenu.exportStructureLoading") }}</span>
         </div>
-        <p v-else-if="structurePreviewError" class="text-sm text-destructive">{{ structurePreviewError }}</p>
-        <pre v-else class="max-h-[56vh] min-h-64 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
+        <div v-else-if="structurePreviewError" class="h-full overflow-auto rounded bg-muted/40 p-3 text-sm text-destructive">{{ structurePreviewError }}</div>
+        <pre v-else class="h-full overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
       </div>
       <DialogFooter>
-        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" class="mr-auto" />
-        <Button variant="outline" @click="showStructurePreviewDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" :preferences="previewDdlPreferences" @update:preferences="updatePreviewDdlPreferences" class="mr-auto" />
+        <Button variant="outline" @click="showStructurePreviewDialog = false">
+          <X class="h-4 w-4" />
+          {{ t("dangerDialog.cancel") }}
+        </Button>
         <Button variant="outline" :disabled="isLoadingStructurePreview || !structurePreviewSql" @click="copyStructurePreview">
           <Clipboard class="h-4 w-4" />
           {{ t("contextMenu.copyStructure") }}
@@ -647,19 +689,20 @@ watch(
         <DialogTitle>{{ t("contextMenu.createDatabase") }}</DialogTitle>
       </DialogHeader>
       <Input v-model="createDatabaseName" :placeholder="t('contextMenu.createDatabaseNamePlaceholder')" @keydown.enter.prevent="confirmCreateDatabase" />
-      <div v-if="canSetCreateDatabaseCharset" class="grid gap-2">
+      <div v-if="canSetCreateDatabaseCharset || canSetCreatePostgresEncoding" class="grid gap-2">
         <div class="grid gap-1.5">
           <label class="text-xs font-medium text-muted-foreground">{{ t("contextMenu.createDatabaseCharset") }}</label>
           <SearchableSelect
             :model-value="createDatabaseCharset"
             :options="createDatabaseCharsetOptions"
-            :placeholder="t('contextMenu.createDatabaseCharsetPlaceholder')"
+            :placeholder="t(canSetCreatePostgresEncoding ? 'common.default' : 'contextMenu.createDatabaseCharsetPlaceholder')"
             :search-placeholder="t('contextMenu.createDatabaseCharsetSearchPlaceholder')"
             :empty-text="t('contextMenu.createDatabaseCharsetEmpty')"
             :loading-text="t('contextMenu.createDatabaseCharsetLoading')"
             :loading="createDatabaseCharsetLoading"
             :normalize-custom="normalizeCreateDatabaseCharset"
-            allow-custom
+            :allow-custom="!canSetCreatePostgresEncoding"
+            :display-name="(value) => value || t('common.default')"
             trigger-variant="outline"
             trigger-class="h-9 w-full max-w-none justify-between border bg-background px-3 text-sm shadow-xs hover:bg-accent"
             content-class="w-[var(--reka-popover-trigger-width)]"
@@ -669,6 +712,7 @@ watch(
               <span class="truncate">{{ t("contextMenu.createDatabaseCharsetCustomOption", { value }) }}</span>
             </template>
           </SearchableSelect>
+          <p v-if="canSetCreatePostgresEncoding" class="text-xs text-muted-foreground">{{ t("contextMenu.createPostgresDatabaseEncodingHint") }}</p>
         </div>
         <!-- The gbase8s locale path has no collations; only show the picker when the selected
              charset actually has collation options (MySQL always does). -->

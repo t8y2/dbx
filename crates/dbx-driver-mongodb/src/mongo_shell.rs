@@ -13,6 +13,8 @@ pub enum MongoCommand {
     Use { database: String },
     #[serde(rename = "showDatabases")]
     ShowDatabases,
+    #[serde(rename = "showCollections")]
+    ShowCollections,
     #[serde(rename = "runCommand")]
     RunCommand {
         #[serde(rename = "commandJson")]
@@ -548,11 +550,8 @@ fn mongo_field_predicate_is_exists_true(value: &serde_json::Value) -> bool {
 
 pub fn parse(input: &str) -> Result<MongoCommand, String> {
     let show_source = trim_mongo_outer_comments(input).trim_end_matches(';').trim();
-    if parse_show_databases(show_source) {
-        return Ok(MongoCommand::ShowDatabases);
-    }
-    if let Some(command) = parse_show_users_or_roles(show_source) {
-        return Ok(MongoCommand::RunCommand { command_json: format!(r#"{{"{command}":1}}"#) });
+    if let Some(command) = parse_show_command(show_source) {
+        return Ok(command);
     }
     let source = input.trim().trim_end_matches(';').trim();
     if source.eq_ignore_ascii_case("db.version()") {
@@ -1026,25 +1025,19 @@ pub fn parse(input: &str) -> Result<MongoCommand, String> {
     Err("Unsupported MongoDB shell command.".to_string())
 }
 
-fn parse_show_databases(source: &str) -> bool {
+fn parse_show_command(source: &str) -> Option<MongoCommand> {
     let mut words = source.split_whitespace();
-    words.next().is_some_and(|word| word.eq_ignore_ascii_case("show"))
-        && words.next().is_some_and(|word| word.eq_ignore_ascii_case("dbs") || word.eq_ignore_ascii_case("databases"))
-        && words.next().is_none()
-}
-
-/// `show users` / `show roles` name the usersInfo / rolesInfo command for the current database.
-fn parse_show_users_or_roles(source: &str) -> Option<&'static str> {
-    let mut words = source.split_whitespace();
-    if !words.next().is_some_and(|word| word.eq_ignore_ascii_case("show")) {
+    let (verb, subject) = (words.next()?, words.next()?);
+    if !verb.eq_ignore_ascii_case("show") || words.next().is_some() {
         return None;
     }
-    let command = match words.next()? {
-        word if word.eq_ignore_ascii_case("users") => "usersInfo",
-        word if word.eq_ignore_ascii_case("roles") => "rolesInfo",
-        _ => return None,
-    };
-    words.next().is_none().then_some(command)
+    match subject.to_ascii_lowercase().as_str() {
+        "dbs" | "databases" => Some(MongoCommand::ShowDatabases),
+        "collections" | "tables" => Some(MongoCommand::ShowCollections),
+        "users" => Some(MongoCommand::RunCommand { command_json: r#"{"usersInfo":1}"#.to_string() }),
+        "roles" => Some(MongoCommand::RunCommand { command_json: r#"{"rolesInfo":1}"#.to_string() }),
+        _ => None,
+    }
 }
 
 /// An optional options document for a database helper, rejected when it would override one of the command's own keys.
@@ -1158,8 +1151,8 @@ fn parse_collection_prefix(source: &str) -> Result<(String, usize), String> {
         return Err("MongoDB command must start with db.<collection>.".to_string());
     }
     let rest = &source[3..];
-    if rest.starts_with("getCollection") {
-        let open = rest.find('(').ok_or("Invalid db.getCollection() command.")?;
+    if let Some(call) = rest.strip_prefix("getCollection").map(str::trim_start).filter(|s| s.starts_with('(')) {
+        let open = rest.len() - call.len();
         let close = matching_paren(rest, open).ok_or("Invalid db.getCollection() command.")?;
         let args = split_top_level(&rest[open + 1..close]);
         if args.len() != 1 {
@@ -1356,12 +1349,52 @@ fn read_shell_regex_literal(input: &str, index: usize) -> Result<ShellRegexLiter
     Ok(ShellRegexLiteral { end: cursor, pattern, options: options.into_iter().collect() })
 }
 
+fn read_shell_template(input: &str) -> Result<(String, usize), String> {
+    let mut chars = input[1..].char_indices().peekable();
+    let mut value = String::new();
+    while let Some((offset, ch)) = chars.next() {
+        match ch {
+            '`' => return Ok((value, offset + 2)),
+            '$' if chars.peek().is_some_and(|(_, next)| *next == '{') => {
+                return Err("MongoDB shell arguments do not support template substitutions.".to_string());
+            }
+            '\r' => {
+                chars.next_if(|(_, next)| *next == '\n');
+                value.push('\n');
+            }
+            '\\' => match chars.next().map(|(_, c)| c) {
+                Some('\n') => {}
+                Some('\r') => {
+                    chars.next_if(|(_, next)| *next == '\n');
+                }
+                Some(c @ ('\\' | '`' | '$' | '\'' | '"' | '/')) => value.push(c),
+                Some('n') => value.push('\n'),
+                Some('r') => value.push('\r'),
+                Some('t') => value.push('\t'),
+                Some('b') => value.push('\u{8}'),
+                Some('f') => value.push('\u{c}'),
+                Some('v') => value.push('\u{b}'),
+                _ => return Err("Unsupported escape in MongoDB template string.".to_string()),
+            },
+            _ => value.push(ch),
+        }
+    }
+    Err("Unclosed MongoDB template string.".to_string())
+}
+
 fn transform_shell_regex_literals(input: &str) -> Result<String, String> {
     let mut output = String::with_capacity(input.len());
     let mut index = 0;
     while index < input.len() {
         let rest = &input[index..];
         let ch = rest.chars().next().ok_or("Invalid MongoDB argument.")?;
+
+        if ch == '`' {
+            let (value, consumed) = read_shell_template(rest)?;
+            output.push_str(&serde_json::to_string(&value).map_err(|e| e.to_string())?);
+            index += consumed;
+            continue;
+        }
 
         if matches!(ch, '"' | '\'') {
             let start = index;
@@ -1423,7 +1456,7 @@ fn is_shell_regex_value_position(input: &str, index: usize) -> bool {
         let rest = &input[cursor..];
         let current = rest.chars().next().expect("cursor is on a character boundary");
 
-        if matches!(current, '"' | '\'') {
+        if matches!(current, '"' | '\'' | '`') {
             let quote = current;
             cursor += current.len_utf8();
             let mut escaped = false;
@@ -2089,6 +2122,24 @@ mod tests {
     }
 
     #[test]
+    fn inserts_multiline_backtick_strings_as_document_data() {
+        let source = "db.issue_demo.insert({text: `line1\r\nline2) // \"ObjectId()\" \\`tick\\` \\${name}`});";
+        let MongoCommand::Insert { documents, .. } = parse(source).unwrap() else { panic!("expected insert") };
+        assert_eq!(parse_json_value(&documents).unwrap()["text"], "line1\nline2) // \"ObjectId()\" `tick` ${name}");
+        assert!(parse("db.issue_demo.insert({text: `value ${name}`})").is_err());
+    }
+
+    #[test]
+    fn parses_collections_named_like_get_collection() {
+        for name in ["getCollection", "getCollectionArchive"] {
+            assert_eq!(
+                parse(&format!("db.{name}.count()")).unwrap(),
+                MongoCommand::Count { collection: name.to_string(), filter: "{}".to_string(), accurate: false }
+            );
+        }
+    }
+
+    #[test]
     fn parses_get_collection_and_count() {
         assert_eq!(
             parse("db.getCollection('audit.logs').count()").unwrap(),
@@ -2444,7 +2495,12 @@ mod tests {
             assert!(parse(source).unwrap_err().contains(expected), "{source}");
         }
         assert!(parse("show users extra").is_err());
-        assert!(parse("show collections").is_err());
+        for source in ["show collections", "SHOW TABLES;", "/* list */ show collections -- current database"] {
+            let command = parse(source).unwrap();
+            assert_eq!(command, MongoCommand::ShowCollections, "{source}");
+            assert!(!command.is_mutating() && !command.is_dangerous(), "{source}");
+            assert_eq!(validate_safety(&command, false, false, true), Ok(()), "{source}");
+        }
     }
 
     #[test]
@@ -2731,7 +2787,7 @@ mod tests {
             assert_eq!(validate_safety(&command, false, false, true), Ok(()), "{source}");
         }
 
-        for source in ["show dbs extra", "show database", "show collections", "show"] {
+        for source in ["show dbs extra", "show database", "show collections extra", "show"] {
             assert!(parse(source).is_err(), "{source}");
         }
     }

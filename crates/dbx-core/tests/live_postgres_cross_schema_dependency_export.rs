@@ -112,6 +112,7 @@ async fn replay(state: &AppState, id: &str, database: &str, path: &Path) -> Resu
             skip_relational_constraints: false,
             failure_log_enabled: false,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         },
         path,

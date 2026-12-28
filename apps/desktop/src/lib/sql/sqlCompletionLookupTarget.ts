@@ -282,7 +282,7 @@ export function resolveSqlCompletionTableLookupTarget(options: {
   currentSchema?: string;
   supportsDatabaseQualifier: boolean;
   supportsDatabaseSchemaQualifier?: boolean;
-  completionContext: Pick<SqlCompletionContext, "qualifier" | "qualifierParts" | "prefix" | "suggestTables" | "insertTable">;
+  completionContext: Pick<SqlCompletionContext, "qualifier" | "qualifierParts" | "qualifierQuoted" | "prefix" | "prefixQuoted" | "suggestTables" | "insertTable">;
   knownDatabases?: readonly string[];
 }): SqlCompletionTableLookupTarget {
   const { completionContext } = options;
@@ -299,6 +299,16 @@ export function resolveSqlCompletionTableLookupTarget(options: {
       qualifierDatabase: database,
     };
   }
+  // HANA folds unquoted identifiers to uppercase, but JDBC metadata patterns
+  // match the stored spelling. Keep quoted tokens and the selected schema exact.
+  if (options.databaseType === "saphana" && completionContext.suggestTables) {
+    return {
+      database: options.currentDatabase,
+      schema: qualifier ? (completionContext.qualifierQuoted?.[0] ? qualifier.replaceAll('""', '"') : qualifier.toUpperCase()) : options.currentSchema,
+      filter: completionContext.prefixQuoted ? completionContext.prefix.replaceAll('""', '"') : completionContext.prefix.toUpperCase(),
+    };
+  }
+
   const qualifierIsDatabase = options.supportsDatabaseQualifier && !!qualifier && completionContext.suggestTables && !completionContext.insertTable;
 
   if (qualifierIsDatabase) {
@@ -315,7 +325,7 @@ export function resolveSqlCompletionTableLookupTarget(options: {
 
   return {
     database: options.currentDatabase,
-    schema: qualifier && completionContext.suggestTables ? qualifier : options.currentSchema,
+    schema: qualifier && completionContext.suggestTables ? (options.databaseType === "postgres" && !completionContext.qualifierQuoted?.[0] ? qualifier.toLowerCase() : qualifier) : options.currentSchema,
     filter: qualifier && completionContext.suggestTables ? completionContext.prefix : qualifier || completionContext.prefix,
   };
 }

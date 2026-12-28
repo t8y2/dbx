@@ -74,7 +74,9 @@ export function orderSidebarConnectionUtilitiesForDisplay(nodes: TreeNode[]): Tr
     if (node.type === "connection-group") children = orderSidebarConnectionUtilitiesForDisplay(children);
     else if (node.type === "connection") {
       const { savedSqlNodes, regularChildren, bottomUtilityNodes } = connectionChildSections(children);
-      const next = [...savedSqlNodes, ...regularChildren, ...bottomUtilityNodes];
+      // A pinned link must stay reachable even when the first schema is expanded.
+      const pinnedLinks = bottomUtilityNodes.filter((child) => child.type === "oracle-db-links" && child.pinned);
+      const next = [...pinnedLinks, ...savedSqlNodes, ...regularChildren, ...bottomUtilityNodes.filter((child) => !pinnedLinks.includes(child))];
       if (!next.every((child, index) => child === children[index])) children = next;
     }
     return children === node.children ? node : { ...node, children };

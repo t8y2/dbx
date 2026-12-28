@@ -7,6 +7,8 @@ const apiMock = vi.hoisted(() => ({
   listIndexes: vi.fn(),
   listForeignKeys: vi.fn(),
   listTriggers: vi.fn(),
+  listConstraints: vi.fn(),
+  executeQuery: vi.fn(),
   buildCreateTableSql: vi.fn(),
   buildDuplicateTableStructureSql: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
@@ -17,6 +19,7 @@ vi.mock("@/lib/backend/api", () => apiMock);
 
 import {
   buildDuplicateTableStructurePlan,
+  buildMysqlTableMaintenanceSql,
   buildVacuumTableSql,
   buildMysqlAutoIncrementSql,
   collectDuplicateTableColumnComments,
@@ -26,12 +29,57 @@ import {
   oracleDuplicateTableCreateOptions,
   sqlServerClonePrimaryKeyConstraintName,
   SQLSERVER_IDENTIFIER_MAX_LENGTH,
+  summarizeMysqlTableMaintenanceResult,
   supportsMysqlAutoIncrement,
+  supportsMysqlTableMaintenance,
   tableAdminSqlOptionsForRow,
+  truncateTableStatement,
 } from "@/lib/database/dbAdminSql";
 
 beforeEach(() => {
   vi.resetAllMocks();
+});
+
+/**
+ * #14717 review: the Object Browser must hand `foreignTable: true` to the drop
+ * builder, or PostgreSQL answers `DROP TABLE` with "is not a table". The flag has
+ * to survive separately from `row.type`, which the row normalizer folds into
+ * "TABLE" for a foreign table.
+ */
+describe("Object Browser table admin SQL options", () => {
+  it("marks a foreign-table row so the drop uses DROP FOREIGN TABLE", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "vmes_bfl_last", schema: "de_dd", foreignTable: true },
+      databaseType: "postgres",
+      schema: "de_dd",
+      identifierQuote: '"',
+    });
+
+    expect(options.foreignTable).toBe(true);
+    expect(options.tableName).toBe("vmes_bfl_last");
+    expect(options.databaseType).toBe("postgres");
+  });
+
+  it("leaves an ordinary table without the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "orders", schema: "public" },
+      databaseType: "postgres",
+      schema: "public",
+    });
+
+    expect(options.foreignTable).toBeUndefined();
+    expect(options.cascade).toBeUndefined();
+  });
+
+  it("keeps cascade independent from the foreign flag", () => {
+    const options = tableAdminSqlOptionsForRow({
+      row: { name: "remote", schema: "public", foreignTable: true },
+      databaseType: "postgres",
+      cascade: true,
+    });
+
+    expect(options).toMatchObject({ foreignTable: true, cascade: true });
+  });
 });
 
 /**
@@ -345,6 +393,35 @@ describe("buildDuplicateTableStructurePlan", () => {
     apiMock.buildDuplicateTableStructureSql.mockResolvedValue('CREATE TABLE "APP"."COPY" AS SELECT * FROM "APP"."SOURCE" WHERE 1=0;');
     await expect(buildDuplicateTableStructurePlan({ connectionId: "ob-clone", database: "APP", databaseType: "oceanbase-oracle", schema: "APP", sourceName: "SOURCE", targetName: "COPY" })).rejects.toThrow("source columns inaccessible");
     expect(apiMock.buildDuplicateTableStructureSql).not.toHaveBeenCalled();
+  });
+
+  it("does not list confirmed system NOT NULL constraints as OceanBase clone exclusions", async () => {
+    apiMock.getColumns.mockResolvedValue([
+      { name: "ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true },
+      { name: "CODE", data_type: "VARCHAR2", is_nullable: false, column_default: null, is_primary_key: false },
+    ]);
+    apiMock.listConstraints.mockResolvedValue([
+      { name: "PK_ORDERS", constraint_type: "PRIMARY KEY", columns: ["ID"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "SYS_C008648", constraint_type: "NOT NULL", columns: ["CODE"], definition: '"CODE" IS NOT NULL', ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+      { name: "UQ_ORDERS_CODE", constraint_type: "UNIQUE", columns: ["CODE"], definition: "", ref_columns: [], enabled: true, valid: true, deferrable: false, initially_deferred: false },
+    ]);
+    apiMock.listIndexes.mockResolvedValue([]);
+    apiMock.listTriggers.mockResolvedValue([]);
+    apiMock.buildCreateTableSql.mockResolvedValue({ statements: ['CREATE TABLE "APP"."COPY" ("ID" NUMBER, "CODE" VARCHAR2(100) NOT NULL);'], warnings: [] });
+    apiMock.executeQuery.mockImplementation(async (_connection: string, _database: string, sql: string) => {
+      if (sql.includes("SYS.ALL_TAB_COMMENTS")) return { rows: [[null]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_IND_COLUMNS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_OBJECTS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TAB_COLS")) return { rows: [], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_CONSTRAINTS")) return { rows: [["UQ_ORDERS_CODE", "U", "UQ_ORDERS_CODE"]], execution_error: false } as never;
+      if (sql.includes("SYS.ALL_TABLES")) return { rows: [["NO", "N"]], execution_error: false } as never;
+      return { rows: [], execution_error: false } as never;
+    });
+
+    const plan = await buildDuplicateTableStructurePlan({ connectionId: "ob-clone", database: "APP", databaseType: "oceanbase-oracle", schema: "APP", sourceName: "ORDERS", targetName: "COPY" });
+    const names = plan.oceanbaseClone?.exclusions.filter((item) => item.kind === "constraint").map((item) => item.name);
+    expect(names).not.toContain("SYS_C008648");
+    expect(names).toContain("UQ_ORDERS_CODE");
   });
 
   it("loads Oracle metadata through the list APIs and builds a script", async () => {
@@ -900,5 +977,47 @@ describe("damengDropSchemaExecutionSchema", () => {
 
   it("fails closed when the username is missing", () => {
     expect(damengDropSchemaExecutionSchema(undefined, "TARGET")).toBeNull();
+  });
+});
+
+describe("MySQL table maintenance", () => {
+  it("offers the statements only to plain MySQL-family connections", () => {
+    for (const connection of [{ db_type: "mysql" }, { db_type: "mysql", driver_profile: " MariaDB " }, { db_type: "mysql", driver_profile: "greatsql" }]) {
+      expect(supportsMysqlTableMaintenance(connection as any), JSON.stringify(connection)).toBe(true);
+    }
+    for (const connection of [undefined, { db_type: "postgres" }, { db_type: "mysql", driver_profile: "tidb" }, { db_type: "mysql", driver_profile: "doris" }, { db_type: "doris" }]) {
+      expect(supportsMysqlTableMaintenance(connection as any), JSON.stringify(connection)).toBe(false);
+    }
+  });
+
+  it("builds one statement per operation and escapes backticks in the table name", () => {
+    expect(buildMysqlTableMaintenanceSql("analyze", "orders")).toBe("ANALYZE TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("check", "orders")).toBe("CHECK TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("optimize", "orders")).toBe("OPTIMIZE TABLE `orders`");
+    expect(buildMysqlTableMaintenanceSql("repair", "we`ird")).toBe("REPAIR TABLE `we``ird`");
+  });
+
+  it("adds Db2's required IMMEDIATE to generated truncate statements and leaves other engines unchanged", () => {
+    expect(truncateTableStatement("db2", '"DB2INST1"."WORKFLOW_MATCH_LIST"')).toBe('TRUNCATE TABLE "DB2INST1"."WORKFLOW_MATCH_LIST" IMMEDIATE;');
+    expect(truncateTableStatement("postgres", '"public"."events"')).toBe('TRUNCATE TABLE "public"."events";');
+    expect(truncateTableStatement(undefined, "events")).toBe("TRUNCATE TABLE events;");
+  });
+
+  it("reports the final message, or the error text when the server answered with an error row", () => {
+    const columns = ["Table", "Op", "Msg_type", "Msg_text"];
+    expect(
+      summarizeMysqlTableMaintenanceResult({
+        columns,
+        rows: [
+          ["db.t", "optimize", "note", "Table does not support optimize, doing recreate + analyze instead"],
+          ["db.t", "optimize", "status", "OK"],
+        ],
+      }),
+    ).toEqual({ ok: true, message: "OK" });
+    expect(summarizeMysqlTableMaintenanceResult({ columns, rows: [["db.t", "repair", "error", "The storage engine for the table doesn't support repair"]] })).toEqual({
+      ok: false,
+      message: "The storage engine for the table doesn't support repair",
+    });
+    expect(summarizeMysqlTableMaintenanceResult({ columns: [], rows: [] })).toEqual({ ok: true, message: "" });
   });
 });

@@ -2112,6 +2112,38 @@ class JdbcConnectionPoolingTest {
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT '# SET ROLE app_user'"));
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT '#session_rows'"));
         assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT payload #>> '{path}' FROM events"));
+        // SESSION-schema temp tables are opt-in per dialect (DB2), not part of generic affinity.
+        assertFalse(JdbcConnectionAffinity.requiresSessionAffinity("SELECT COUNT(*) FROM SESSION.ISN_DATA"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT COUNT(*) FROM SESSION.ISN_DATA"
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "INSERT INTO SESSION.ISN_DATA SELECT DISTINCT CST_IP_ID FROM SMY.LN_AR_SMY WHERE ACG_DT = '2026-11-30'"
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference("DELETE FROM SESSION.ISN_DATA"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference("select count(*) from session.isn_data"));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference("UPDATE SESSION.T1 SET C1 = 2"));
+        // DBeaver-style generated qualified names keep double quotes and tolerate whitespace.
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT COUNT(*) FROM \"SESSION\".\"ISN_DATA\""
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT COUNT(*) FROM SESSION . ISN_DATA"
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT COUNT(*) FROM \"SESSION\" . ISN_DATA"
+        ));
+        assertTrue(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "INSERT INTO \"SESSION\".ISN_DATA VALUES ('1')"
+        ));
+        assertFalse(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference("SELECT * FROM MYSESSION.T1"));
+        assertFalse(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT TABSCHEMA FROM SYSCAT.TABLES WHERE TABSCHEMA = 'SESSION'"
+        ));
+        assertFalse(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference(
+            "SELECT CURRENT SESSION_USER FROM SYSIBM.SYSDUMMY1"
+        ));
+        assertFalse(JdbcConnectionAffinity.requiresSessionSchemaTempTableReference("SELECT COUNT(*) FROM users"));
     }
 
     private static MultiSessionJsonRpcServer server(String url, AtomicInteger physicalOpens, int maximumPoolSize) {

@@ -102,20 +102,24 @@ impl DuckDbExportSnapshot {
                 // inheriting it would SIGKILL the worker and lose the shared
                 // `:memory:` session before the export writes a single row.
                 TemporaryDdlPolicy::Materialize => {
-                    client.execute(Some(self.database.clone()), sql.to_string(), Some(1), cancel_token, None).await?;
+                    client
+                        .execute_with_schema(
+                            Some(self.database.clone()),
+                            self.schema.clone(),
+                            sql.to_string(),
+                            Some(1),
+                            cancel_token,
+                            None,
+                        )
+                        .await?;
                 }
                 // Cleanup runs on a shared connection: a 5s timeout that killed
                 // the worker would discard the whole session, so it may only
-                // interrupt the DROP and report the failure.
+                // interrupt the DROP and report the failure. Pass no database
+                // or schema because the temp snapshot table is fully qualified
+                // in `"temp"."main"`, avoiding any active-schema mutation.
                 TemporaryDdlPolicy::Cleanup => {
-                    client
-                        .execute_interrupt_only(
-                            Some(self.database.clone()),
-                            sql.to_string(),
-                            Some(1),
-                            SNAPSHOT_CLEANUP_TIMEOUT,
-                        )
-                        .await?;
+                    client.execute_interrupt_only(None, sql.to_string(), Some(1), SNAPSHOT_CLEANUP_TIMEOUT).await?;
                 }
             }
             Ok(())

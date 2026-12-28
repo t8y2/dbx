@@ -102,7 +102,9 @@ function firstNonEmptyString(...values: unknown[]) {
 }
 
 function inferProfile(entry: DbeaverConnectionEntry): ConnectionProfile {
-  if (/^jdbcx:/i.test(getString(entry.configuration?.url))) return profileMap.jdbcx;
+  const url = getString(entry.configuration?.url);
+  if (/^jdbcx:/i.test(url)) return profileMap.jdbcx;
+  if (/^jdbc:xugu:/i.test(url)) return { dbType: "xugu", profile: "xugu", label: "虚谷 XuguDB", port: 5138, user: "" };
   if (normalizeKey(entry.provider) === "opentenbase") return profileMap.opentenbase;
   const driverProfile = profileMap[normalizeKey(entry.driver)];
   if (driverProfile) return driverProfile;

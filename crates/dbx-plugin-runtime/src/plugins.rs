@@ -7,6 +7,7 @@ use serde::Serialize;
 use tokio::process::Command;
 
 mod assets;
+mod endpoint;
 mod filesystem;
 mod host;
 mod installer;
@@ -16,6 +17,7 @@ mod lifecycle;
 mod lifecycle_tests;
 mod manifest;
 mod marketplace;
+pub mod observation;
 mod runtime;
 
 pub use assets::PluginUiAsset;

@@ -8,6 +8,7 @@ import { useToast } from "@/composables/useToast";
 import EditorGroupTabBar from "./EditorGroupTabBar.vue";
 import EditorToolbar from "./EditorToolbar.vue";
 import QueryEditorSurface from "./QueryEditorSurface.vue";
+import TabSurfaceCache from "./TabSurfaceCache";
 import ContentArea from "./ContentArea.vue";
 import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { createContentSurfaceEventForwarders } from "@/lib/tabs/contentSurfaceEvents";
@@ -17,6 +18,8 @@ import { mayContainDmlStatement } from "@/lib/sql/dmlChangePreview";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { firstResultCellValue } from "@/lib/query/queryResultFirstValue";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage } from "@/lib/sql/sqlFileOpen";
 import { GROUP_TAB_BAR_PORTAL } from "./groupTabBarPortal";
@@ -41,8 +44,6 @@ const props = defineProps<
     contentSuppressed?: boolean;
   }
 >();
-
-const HOT_TAB_SURFACE_CACHE_SIZE = 6;
 
 const emit = defineEmits<
   ContentAreaSurfaceEmits & {
@@ -73,9 +74,22 @@ const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits
 
 const activeSurfaceRef = ref<QueryEditorSurfaceHandle | null>(null);
 const toolbarRef = ref<InstanceType<typeof EditorToolbar> | null>(null);
+const tabBarRef = ref<InstanceType<typeof EditorGroupTabBar> | null>(null);
+const tabSurfaceRef = ref<HTMLElement | null>(null);
+
+function focusActiveSurface(): boolean {
+  const surface = activeSurfaceRef.value;
+  if (surface?.focusSqlEditor() || surface?.focusDataGrid?.()) return true;
+  const container = tabSurfaceRef.value;
+  if (!container) return false;
+  if (!container.contains(document.activeElement)) container.focus({ preventScroll: true });
+  return container.contains(document.activeElement);
+}
 
 defineExpose({
+  tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
   focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
+  focusActiveSurface,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
   openConnectionPicker: () => toolbarRef.value?.openConnectionPicker() ?? false,
   openDatabasePicker: () => toolbarRef.value?.openDatabasePicker() ?? false,
@@ -83,6 +97,15 @@ defineExpose({
   focusWhere: () => activeSurfaceRef.value?.focusWhere() ?? false,
   openGoToColumn: () => activeSurfaceRef.value?.openGoToColumn() ?? false,
   openTableStructureEditor: (initialTab?: TableInfoTab) => activeSurfaceRef.value?.openTableStructureEditor?.(initialTab) ?? false,
+  commitTransaction: () => toolbarRef.value?.commitFromToolbar() ?? false,
+  copyResultColumn: (column: number) => {
+    const cell = firstResultCellValue(activeTab.value?.result, column);
+    if (!cell) return false;
+    void copyToClipboard(cell.value)
+      .then(() => toast(t("grid.resultColumnCopied", { column: cell.column })))
+      .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), 5000));
+    return true;
+  },
   refreshData: () => activeSurfaceRef.value?.refreshData() ?? false,
   toggleResultsPane: () => activeSurfaceRef.value?.toggleResultsPane() ?? false,
   refreshQueryEditorCompletionCache: () => activeSurfaceRef.value?.refreshQueryEditorCompletionCache() ?? false,
@@ -184,6 +207,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
   <div class="editor-group flex min-h-0 min-w-0 overflow-hidden" :class="[contentSuppressed ? '' : 'h-full', groupClass, groupLayoutClass]" :data-group-id="groupId" @pointerdown.capture="$emit('focus-group', groupId)" @focusin="$emit('focus-group', groupId)">
     <Teleport defer v-if="showTabNavigation !== false" :to="tabBarTarget" :disabled="!tabBarPortal?.active.value || !tabBarTarget">
       <EditorGroupTabBar
+        ref="tabBarRef"
         :group-id="groupId"
         :tabs="groupTabs"
         :active-tab-id="activeTabId"
@@ -263,6 +287,8 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @unfold-all="activeSurfaceRef?.unfoldAll?.()"
         @toggle-sql-keyword-case="activeTab && toolbar.toggleSqlKeywordCase(activeTab.id)"
         @save-sql="(tabId: string) => toolbar.saveSql(tabId)"
+        @save-object-source-local="(tabId: string, replaceRoutine?: boolean) => toolbar.saveObjectSourceLocal(tabId, replaceRoutine)"
+        @save-object-source-to-library="(tabId: string) => toolbar.saveObjectSourceToLibrary(tabId)"
         @save-routine-to-database="(tabId: string) => toolbar.saveRoutineToDatabase(tabId)"
         @change-encoding="changeExternalSqlEncoding"
         @open-sql="toolbar.openSqlFile()"
@@ -275,11 +301,11 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @set-default-database="activeTab && toolbar.setDefaultDatabase(activeTab.id)"
         @clear-default-database="activeTab && toolbar.clearDefaultDatabase(activeTab.id)"
       />
-      <div class="relative flex-1 min-h-0">
-        <KeepAlive v-if="activeTab" :max="HOT_TAB_SURFACE_CACHE_SIZE">
+      <div ref="tabSurfaceRef" tabindex="-1" class="relative flex-1 min-h-0">
+        <TabSurfaceCache v-if="activeTab" :active-id="activeTab.id" :tab-ids="tabIds">
           <QueryEditorSurface v-if="activeTab?.mode === 'query'" :key="`query:${activeTab.id}`" ref="activeSurfaceRef" v-bind="surfaceBindings" :auto-focus="groupId === queryStore.focusedGroupId" class="h-full" />
           <ContentArea v-else :key="`content:${activeTab.id}`" ref="activeSurfaceRef" v-bind="surfaceBindings" class="h-full" />
-        </KeepAlive>
+        </TabSurfaceCache>
         <slot v-else name="empty">
           <div class="flex h-full items-center justify-center text-sm text-muted-foreground">
             {{ t("tabs.emptyGroup") }}

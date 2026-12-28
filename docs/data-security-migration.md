@@ -108,7 +108,7 @@ Import can restore metadata only or restore secrets as well. Wrong passphrases, 
 
 ### The wizard appears again
 
-Confirm that the installed build includes the migration-cache fix. Export the redacted diagnostic and inspect `state`, `needsMigration`, `errorCode`, `backupPath`, and `counts`. If the state is `succeeded` but counts still show legacy values, the next status scan invalidates the stale cache.
+Confirm that the installed build includes the migration-cache fix. Export the redacted diagnostic and inspect `state`, `needsMigration`, `errorCode`, `hasBackup`, `keySource`, `keyRecoveryRequired`, and `counts`. If the state is `succeeded` but counts still show legacy values, the next status scan invalidates the stale cache.
 
 ### Key unavailable
 
@@ -116,9 +116,22 @@ Allow DBX Desktop to access the platform credential store. For Web/Docker, confi
 
 For Windows portable builds, keep `data/.dbx/secret.key` beside `dbx.db`. When upgrading existing portable data, launch the new build once on the original computer before moving the USB drive. DBX cannot generate a replacement key for ciphertext whose original key has been lost.
 
+### Saved credentials cannot be read
+
+If `needsMigration=false` and `keyRecoveryRequired=true`, restore access and recheck in the original window. Both `succeeded` and `not_required` can require recovery. A rejected preflight preserves the migration record and backup manifest.
+
+- `KEYRING_ACCESS_FAILED` indicates that the current process cannot access the credential store. Check its account and login session.
+- `SECRET_KEY_MISMATCH` means no checked credential authenticated with the selected key. Check the original key and data directory. This does not prove that the key has been lost.
+- `SECRET_RECORD_UNREADABLE` indicates malformed records or a mix of successful and failed authentication. Keep the database and original key.
+- `SECRET_STORE_READ_FAILED` indicates a database read error during credential verification. Check file permissions and database integrity.
+
+Choose **Open temporary workspace** on Desktop to connect manually or open SQL files in an independent profile. This session has its own key and starts without the original connections, automatic backups or the MCP bridge. External database changes and files saved outside the profile persist. Exiting removes the temporary directory. A system crash or cleanup failure can leave a directory named `dbx-temporary-*` in the system temporary folder. Keep important files outside it.
+
+Desktop-generated local MCP configurations may include `DBX_LOCAL_KEY_POLICY`. Portable profiles use `managed` and installed builds with a custom directory use `platform`. Existing MCP and CLI configurations without this setting retain key-file detection. Explicit `DBX_SECRET_KEY_FILE` and `DBX_SECRET_KEY` still take precedence. Keep key material out of client templates.
+
 ### Migration failed
 
-The source data is retained. Fix the issue shown by the wizard and choose **Retry migration**. Export only the redacted diagnostic; do not upload `dbx.db`, WAL files, or migration backup directories.
+The source data is retained. Fix the issue shown by the wizard and choose **Retry migration**. Export only the redacted diagnostic; do not upload `dbx.db`, WAL files, or migration backup directories. When the export reports `state: failed`, `failedStage` names the step that failed (`preflight`, `backup`, `secret-codec`, `database-legacy-migrations`, `legacy-json-import`, `verify`, `finalize-legacy-json`, or `mark-succeeded`); it carries a stage name only, never data or configuration values.
 
 ## Implementation map
 
@@ -142,7 +155,7 @@ Recommended checks:
 
 ```bash
 pnpm exec vue-tsc --noEmit --project apps/desktop/tsconfig.json
-pnpm exec vitest run apps/desktop/src/stores/migrationStore.spec.ts apps/desktop/src/components/migration/SecurityMigrationWizard.spec.ts
+pnpm exec vitest run apps/desktop/src/stores/migrationStore.spec.ts apps/desktop/src/components/migration/SecurityMigrationWizard.component.spec.ts
 git diff --check
 ```
 

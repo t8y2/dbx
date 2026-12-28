@@ -11,11 +11,15 @@ export interface DatabaseUserIdentity {
   user: string;
   host: string;
   plugin?: string;
+  accountLocked?: boolean;
+  passwordExpired?: boolean;
+  passwordLastChanged?: string;
 }
 
 export interface CreatePrincipalInput extends DatabaseUserIdentity {
   password: string;
   canLogin?: boolean;
+  resourceLimits?: MysqlResourceLimits;
 }
 
 export interface PrivilegeChangeInput {
@@ -146,6 +150,18 @@ export function mysqlListUsersSql(): string {
   return "SELECT User AS user, Host AS host, plugin AS plugin FROM mysql.user ORDER BY User, Host;";
 }
 
+export function mysqlListUsersWithStatusSql(connection: ConnectionConfig): string | undefined {
+  if (effectiveDatabaseTypeForConnection(connection) !== "mysql") return undefined;
+  const profile = connection.driver_profile?.trim().toLowerCase() || "mysql";
+  if (profile === "oceanbase") {
+    // OceanBase's password_expired field is not used, and password_last_changed is absent.
+    return "SELECT User AS user, Host AS host, plugin, account_locked FROM mysql.user ORDER BY User, Host;";
+  }
+  if (profile === "mysql") {
+    return "SELECT User AS user, Host AS host, plugin, account_locked, password_expired, password_last_changed FROM mysql.user ORDER BY User, Host;";
+  }
+}
+
 export function mysqlListUsersFallbackSql(): string {
   return "SELECT DISTINCT GRANTEE AS grantee FROM information_schema.USER_PRIVILEGES ORDER BY GRANTEE;";
 }
@@ -201,8 +217,47 @@ export function mysqlShowGrantsSql(user: DatabaseUserIdentity): string {
   return `SHOW GRANTS FOR ${mysqlUserAccount(user)};`;
 }
 
+export const mysqlLimitOptions = {
+  max_user_connections: "MAX_USER_CONNECTIONS",
+  max_connections: "MAX_CONNECTIONS_PER_HOUR",
+  max_questions: "MAX_QUERIES_PER_HOUR",
+  max_updates: "MAX_UPDATES_PER_HOUR",
+} as const;
+
+export type MysqlResourceLimits = Record<keyof typeof mysqlLimitOptions, string>;
+export const mysqlLimitKeys = Object.keys(mysqlLimitOptions) as (keyof MysqlResourceLimits)[];
+
+export function validMysqlLimit(value: string): boolean {
+  return /^\d+$/.test(value) && Number(value) <= 4294967295;
+}
+
+export function mysqlReadLimitsSql(user: DatabaseUserIdentity): string {
+  return `SELECT ${mysqlLimitKeys.join(", ")} FROM mysql.user WHERE User = ${quoteMySqlString(user.user)} AND Host = ${quoteMySqlString(user.host)};`;
+}
+
+export function mysqlLimitsFromResult(result: QueryResult): MysqlResourceLimits | undefined {
+  if (result.rows.length !== 1) return;
+  const limits = {} as MysqlResourceLimits;
+  for (const key of mysqlLimitKeys) {
+    const value = String(result.rows[0][columnIndex(result, key)]);
+    if (!validMysqlLimit(value)) return;
+    limits[key] = value;
+  }
+  return limits;
+}
+
+export function mysqlLimitsClause(limits: MysqlResourceLimits, previous?: MysqlResourceLimits): string {
+  const changes: string[] = [];
+  for (const key of mysqlLimitKeys) {
+    if (!validMysqlLimit(limits[key])) throw new Error(`Invalid ${mysqlLimitOptions[key]}`);
+    const value = Number(limits[key]);
+    if (value !== Number(previous?.[key] ?? 0)) changes.push(`${mysqlLimitOptions[key]} ${value}`);
+  }
+  return changes.length ? ` WITH ${changes.join(" ")}` : "";
+}
+
 export function mysqlCreateUserSql(input: CreatePrincipalInput): string {
-  return `CREATE USER ${mysqlUserAccount(input)} IDENTIFIED BY ${quoteMySqlString(input.password)};`;
+  return `CREATE USER ${mysqlUserAccount(input)} IDENTIFIED BY ${quoteMySqlString(input.password)}${input.resourceLimits ? mysqlLimitsClause(input.resourceLimits) : ""};`;
 }
 
 export function mysqlRenameUserHostSql(user: DatabaseUserIdentity, newHost: string): string {
@@ -330,13 +385,39 @@ export function usersFromMySqlUserResult(result: QueryResult): DatabaseUserIdent
   const userIndex = columnIndex(result, "user", "User");
   const hostIndex = columnIndex(result, "host", "Host");
   const pluginIndex = columnIndex(result, "plugin", "Plugin");
+  const lockedIndex = columnIndex(result, "account_locked");
+  const expiredIndex = columnIndex(result, "password_expired");
+  const changedIndex = columnIndex(result, "password_last_changed");
+  const flag = (value: unknown): boolean | undefined => {
+    switch (
+      String(value ?? "")
+        .trim()
+        .toUpperCase()
+    ) {
+      case "Y":
+      case "YES":
+        return true;
+      case "N":
+      case "NO":
+        return false;
+    }
+  };
   if (userIndex < 0 || hostIndex < 0) return [];
   return result.rows
-    .map((row) => ({
-      user: String(row[userIndex] ?? ""),
-      host: String(row[hostIndex] ?? ""),
-      plugin: pluginIndex >= 0 && row[pluginIndex] != null ? String(row[pluginIndex]) : undefined,
-    }))
+    .map((row) => {
+      const user: DatabaseUserIdentity = {
+        user: String(row[userIndex] ?? ""),
+        host: String(row[hostIndex] ?? ""),
+        plugin: pluginIndex >= 0 && row[pluginIndex] != null ? String(row[pluginIndex]) : undefined,
+      };
+      const locked = flag(row[lockedIndex]);
+      const expired = flag(row[expiredIndex]);
+      const changed = row[changedIndex];
+      if (locked !== undefined) user.accountLocked = locked;
+      if (expired !== undefined) user.passwordExpired = expired;
+      if (typeof changed === "string" && changed.trim()) user.passwordLastChanged = changed;
+      return user;
+    })
     .filter((user) => user.user || user.host);
 }
 

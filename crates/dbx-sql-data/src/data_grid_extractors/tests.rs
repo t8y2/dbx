@@ -17,8 +17,10 @@ pub(super) fn request(extractor: DataGridExtractorId) -> DataGridExtractRequest 
     DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::Postgres),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: None,
         source_table_name: None,
         columns: vec![column("id", 0), column("name", 1)],
@@ -26,6 +28,7 @@ pub(super) fn request(extractor: DataGridExtractorId) -> DataGridExtractRequest 
         rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Grace, Hopper")]],
         selection_kind: DataGridSelectionKind::Cells,
         options: DataGridExtractorOptions::default(),
+        transposed_markdown: None,
         spatial_columns: None,
         spatial_values: None,
     }
@@ -53,11 +56,29 @@ fn temporal_insert_request() -> DataGridExtractRequest {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 })
                 .collect(),
         ),
     });
     native
+}
+
+#[test]
+fn postgres_copy_insert_decodes_bytea_from_both_result_protocols() {
+    let mut request = request(DataGridExtractorId::SqlInserts);
+    request.columns[0].data_type = Some("pg_catalog.bytea".into());
+    request.columns[1].data_type = Some("text".into());
+    request.rows = vec![
+        vec![json!(r"\x00275cFf"), json!(r"\x00275cFf")],
+        vec![json!("0x00275cFf"), json!("plain")],
+        vec![json!(r"\x"), json!(null)],
+    ];
+
+    let sql = extract_data_grid_selection(request).unwrap().text;
+    assert_eq!(sql.matches("decode('00275cFf', 'hex')").count(), 2, "{sql}");
+    assert!(sql.contains("decode('', 'hex')"), "{sql}");
+    assert!(sql.contains(r"E'\\x00275cFf'"), "{sql}");
 }
 
 #[test]
@@ -191,6 +212,12 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
         (DatabaseType::SqlServer, None, "a]b", "[a]]b]"),
         (DatabaseType::Dameng, None, "EVENTS", "EVENTS"),
         (DatabaseType::Dameng, None, "ABSOLUTE", "\"ABSOLUTE\""),
+        (DatabaseType::SapHana, None, "MANDT", "MANDT"),
+        (DatabaseType::SapHana, None, "MixedCase", "\"MixedCase\""),
+        (DatabaseType::SapHana, None, "users", "\"users\""),
+        (DatabaseType::SapHana, None, "ORDER", "\"ORDER\""),
+        (DatabaseType::SapHana, None, "/BIC/FZTEST", "\"/BIC/FZTEST\""),
+        (DatabaseType::SapHana, None, "A\"B", "\"A\"\"B\""),
         (DatabaseType::Kingbase, Some("`"), "events", "events"),
         (DatabaseType::Kingbase, Some("`"), "order", "`order`"),
         (DatabaseType::Jdbc, Some("\""), "events", "events"),
@@ -221,6 +248,131 @@ fn sql_insert_quote_opt_out_keeps_required_delimiters_and_namespaces() {
             }
         }
     }
+}
+
+#[test]
+fn saphana_sql_insert_extractors_use_one_statement_per_row_in_both_modes() {
+    use crate::data_grid_sql::DataGridCopyInsertMode;
+
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::SqlDeletesInserts] {
+        for insert_mode in [DataGridCopyInsertMode::Merged, DataGridCopyInsertMode::RowByRow] {
+            for row_count in [1, 2] {
+                let mut request = request(extractor);
+                request.database_type = Some(DatabaseType::SapHana);
+                request.table_meta = Some(DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: Some(" APP".to_string()),
+                    table_name: "users".to_string(),
+                    primary_keys: vec!["id".to_string()],
+                    columns: None,
+                });
+                request.rows = vec![vec![json!(1), json!("O'Reilly, 中文")], vec![json!(2), Value::Null]];
+                request.rows.truncate(row_count);
+                request.options.sql.insert_mode = insert_mode;
+
+                let expected = match (extractor, row_count) {
+                    (DataGridExtractorId::SqlInserts, 1) => {
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    (DataGridExtractorId::SqlInserts, _) => {
+                        "INSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                    (_, 1) => {
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');"
+                    }
+                    _ => {
+                        "DELETE FROM \" APP\".\"users\" WHERE \"id\" = 1;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (1, 'O''Reilly, 中文');\nDELETE FROM \" APP\".\"users\" WHERE \"id\" = 2;\nINSERT INTO \" APP\".\"users\" (\"id\", \"name\") VALUES (2, NULL);"
+                    }
+                };
+                let result = extract_data_grid_selection(request).expect("HANA SQL extraction");
+                assert_eq!(result.text, expected, "{extractor:?}, {insert_mode:?}, {row_count} rows");
+                assert_eq!(result.row_count, row_count);
+            }
+        }
+    }
+}
+
+#[test]
+fn saphana_sql_insert_extractor_respects_quote_preference_and_preserves_unsafe_identifiers() {
+    for quote_identifiers in [true, false] {
+        let mut request = request(DataGridExtractorId::SqlInserts);
+        request.database_type = Some(DatabaseType::SapHana);
+        request.columns = vec![
+            column("MANDT", 0),
+            column("MixedCase", 1),
+            column("ORDER", 2),
+            column("lower_col", 3),
+            column("/BIC/COL", 4),
+        ];
+        request.selected_column_indexes = vec![0, 1, 2, 3, 4];
+        request.rows = vec![vec![json!("100"), json!("Ada"), json!(1), json!("x"), json!("y")]];
+        request.table_meta = Some(DataGridTableMeta {
+            catalog: None,
+            database: None,
+            schema: Some("SAPABAP1".to_string()),
+            table_name: "USERS".to_string(),
+            primary_keys: vec!["MANDT".to_string()],
+            columns: None,
+        });
+        request.options.sql.quote_identifiers = quote_identifiers;
+
+        let result = extract_data_grid_selection(request).expect("HANA SQL insert extraction");
+        assert_eq!(
+            result.text,
+            if quote_identifiers {
+                "INSERT INTO \"SAPABAP1\".\"USERS\" (\"MANDT\", \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            } else {
+                "INSERT INTO SAPABAP1.USERS (MANDT, \"MixedCase\", \"ORDER\", \"lower_col\", \"/BIC/COL\") VALUES ('100', 'Ada', 1, 'x', 'y');"
+            },
+            "quote_identifiers={quote_identifiers}"
+        );
+    }
+}
+
+#[test]
+fn single_row_insert_dialects_account_for_repeated_identifiers_in_budget_estimate() {
+    let columns: Vec<_> = (0..10).map(|idx| column(&format!("COL_{idx:02}_{}", "A".repeat(42)), idx)).collect();
+    let selected_column_indexes: Vec<_> = (0..10).collect();
+    let rows = vec![vec![Value::Null; 10]; 10_000];
+    let table_meta = Some(DataGridTableMeta {
+        catalog: None,
+        database: None,
+        schema: Some("SAPABAP1".to_string()),
+        table_name: format!("TABLE_{}", "T".repeat(44)),
+        primary_keys: vec![],
+        columns: None,
+    });
+
+    for database_type in [DatabaseType::SapHana, DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+        let mut request = request(DataGridExtractorId::SqlInserts);
+        request.database_type = Some(database_type);
+        request.columns = columns.clone();
+        request.selected_column_indexes = selected_column_indexes.clone();
+        request.rows = rows.clone();
+        request.table_meta = table_meta.clone();
+        request.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::Merged;
+
+        let error = extract_data_grid_selection(request)
+            .expect_err("single-row INSERT dialects must count repeated table/column identifiers per row");
+        assert_eq!(error.code, DataGridExtractErrorCode::OutputTooLarge, "{database_type:?}");
+        assert!(
+            error.message.contains("Estimated SQL clipboard output"),
+            "{database_type:?} should fail during pre-build budget estimation: {}",
+            error.message
+        );
+    }
+
+    // Multi-row INSERT dialects emit the table/column header once in merged mode,
+    // so the exact same payload stays well within the 32 MiB budget.
+    let mut merged = request(DataGridExtractorId::SqlInserts);
+    merged.database_type = Some(DatabaseType::Postgres);
+    merged.columns = columns;
+    merged.selected_column_indexes = selected_column_indexes;
+    merged.rows = rows;
+    merged.table_meta = table_meta;
+    merged.options.sql.insert_mode = crate::data_grid_sql::DataGridCopyInsertMode::Merged;
+    assert_eq!(extract_data_grid_selection(merged).expect("merged postgres INSERT fits budget").row_count, 10_000);
 }
 
 #[test]
@@ -984,12 +1136,170 @@ fn sql_in_list_honors_kingbase_bit_literals() {
             is_primary_key: false,
             column_default: None,
             extra: None,
+            collation: None,
         }]),
     });
     request.rows = vec![vec![json!("0")], vec![json!("1")]];
 
     let result = extract_data_grid_selection(request).expect("Kingbase SQL IN extraction");
     assert_eq!(result.text, "(b'0', b'1')");
+}
+
+#[test]
+fn kingbase_sqlserver_mixed_native_bits_and_flags_keep_distinct_literals() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"native", "sourceName":"native", "sourceIndex":0, "dataType":"BIT"},
+            {"displayName":"flag", "sourceName":"flag", "sourceIndex":1, "dataType":"sys.bit"}
+        ],
+        "selectedColumnIndexes":[0,1], "rows":[["1", "1"]],
+        "tableMeta":{"tableName":"flags", "primaryKeys":["native"]}
+    });
+    for columns in [
+        json!([{"name":"native", "data_type":"pg_catalog.bit(1)"}, {"name":"flag", "data_type":"sys.bit"}]),
+        json!(null),
+        json!([]),
+    ] {
+        payload["tableMeta"]["columns"] = columns;
+        for (id, expected) in [
+            ("sql-inserts", "VALUES (b'1', 1)"),
+            ("sql-in-list", "((b'1', 1))"),
+            ("sql-updates", r#"SET "flag" = 1 WHERE "native" = b'1'"#),
+            ("sql-deletes", r#"WHERE "native" = b'1'"#),
+            ("sql-deletes-inserts", r#"WHERE "native" = b'1'"#),
+            ("where-clause", r#""native" = b'1' AND "flag" = 1"#),
+            ("sql-select", r#""native" = b'1' AND "flag" = 1"#),
+        ] {
+            payload["extractor"] = json!(id);
+            let sql = extract_data_grid_selection(serde_json::from_value(payload.clone()).unwrap()).unwrap().text;
+            assert!(sql.contains(expected), "{id}: {sql}");
+        }
+    }
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["rows"] = json!([[false, false], [null, null]]);
+    let sql = extract_data_grid_selection(serde_json::from_value(payload).unwrap()).unwrap().text;
+    assert_eq!(sql, "((b'0', 0), (NULL, NULL))");
+}
+
+#[test]
+fn kingbase_sqlserver_bit_extractors_use_numeric_flags_for_values_and_keys() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": " SQLServer ",
+        "extractor": "sql-inserts", "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName": "a", "sourceName": "a", "sourceIndex": 0, "dataType": "sys.bit"},
+            {"displayName": "b", "sourceName": "b", "sourceIndex": 1, "dataType": "sys.bit"},
+            {"displayName": "c", "sourceName": "c", "sourceIndex": 2, "dataType": "sys.bit"}
+        ],
+        "selectedColumnIndexes": [0, 1, 2], "rows": [[false, "1", null]],
+        "tableMeta": {"tableName": "flags", "primaryKeys": ["a"], "columns": [
+            {"name": "a", "data_type": "sys.bit", "is_nullable": false, "is_primary_key": true},
+            {"name": "b", "data_type": "sys.bit", "is_nullable": true},
+            {"name": "c", "data_type": "sys.bit", "is_nullable": true}
+        ]}
+    });
+    for (extractor, expected) in [
+        ("sql-inserts", "VALUES (0, 1, NULL)"),
+        ("sql-updates", r#"SET "b" = 1, "c" = NULL WHERE "a" = 0"#),
+        ("sql-deletes", r#"WHERE "a" = 0"#),
+        ("sql-deletes-inserts", "VALUES (0, 1, NULL)"),
+        ("sql-in-list", "((0, 1, NULL))"),
+        ("where-clause", r#""b" = 1"#),
+        ("sql-select", r#""a" = 0"#),
+    ] {
+        payload["extractor"] = json!(extractor);
+        let request = serde_json::from_value(payload.clone()).unwrap();
+        let sql = extract_data_grid_selection(request).unwrap().text;
+        assert!(sql.contains(expected) && !sql.contains("b'"), "{extractor}: {sql}");
+    }
+    payload["extractor"] = json!("sql-inserts");
+    payload["tableMeta"]["columns"] = json!(null);
+    let request = serde_json::from_value(payload.clone()).unwrap();
+    assert!(extract_data_grid_selection(request).unwrap().text.contains("VALUES (0, 1, NULL)"));
+    // A projected cell and the unselected row key must use their own result types.
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["rows"] = json!([["0", "1", null]]);
+    let extract = |id: &str, request: &Value| {
+        let mut request = request.clone();
+        request["extractor"] = json!(id);
+        extract_data_grid_selection(serde_json::from_value(request).unwrap()).unwrap().text
+    };
+    let clause = extract("where-clause", &payload);
+    let cells = extract("sql-select", &payload);
+    payload["selectionKind"] = json!("rows");
+    let row = extract("sql-select", &payload);
+    assert_eq!(clause, r#""b" = 1"#);
+    assert_eq!(cells, r#"SELECT * FROM "flags" WHERE "b" = 1;"#);
+    assert_eq!(row, r#"SELECT * FROM "flags" WHERE "a" = 0;"#);
+    payload["tableMeta"] = json!(null);
+    payload["selectionKind"] = json!("cells");
+    assert_eq!(extract("where-clause", &payload), r#""b" = 1"#);
+    payload["selectionKind"] = json!("rows");
+    payload["tableMeta"] = json!({"tableName": "flags", "primaryKeys": ["a"]});
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
+    payload["tableMeta"]["columns"] = json!(null);
+    payload["compatibilityMode"] = json!("pg");
+    assert!(extract("sql-select", &payload).contains(r#""a" = '0'"#));
+    payload["compatibilityMod"] = json!("sqlserver");
+    assert!(serde_json::from_value::<DataGridExtractRequest>(payload).is_err());
+}
+
+#[test]
+fn kingbase_sqlserver_result_flags_cover_lists_assignments_and_unselected_keys() {
+    let mut payload = json!({
+        "version": 1, "databaseType": "kingbase", "compatibilityMode": "sqlserver",
+        "selectionKind": "cells", "identifierQuote": "\"",
+        "columns": [
+            {"displayName":"a", "sourceName":"a", "sourceIndex":0, "dataType":"sys.bit"},
+            {"displayName":"b", "sourceName":"b", "sourceIndex":1, "dataType":"sys.bit"},
+            {"displayName":"c", "sourceName":"c", "sourceIndex":2, "dataType":"sys.bit"}
+        ],
+        "tableMeta": {"tableName":"flags", "primaryKeys":["a"], "columns":null}
+    });
+    for row in [json!(["0", "1", null]), json!([false, true, null]), json!([0, 1, null])] {
+        payload["rows"] = json!([row]);
+        for (id, expected) in [
+            ("sql-in-list", "((0, 1, NULL))"),
+            ("sql-updates", r#"UPDATE "flags" SET "b" = 1, "c" = NULL WHERE "a" = 0;"#),
+            ("sql-deletes", r#"DELETE FROM "flags" WHERE "a" = 0;"#),
+            ("sql-deletes-inserts", "DELETE FROM \"flags\" WHERE \"a\" = 0;\nINSERT INTO \"flags\" (\"a\", \"b\", \"c\") VALUES (0, 1, NULL);"),
+        ] {
+            payload["extractor"] = json!(id);
+            payload["selectedColumnIndexes"] = if matches!(id, "sql-updates" | "sql-deletes") { json!([1, 2]) } else { json!([0, 1, 2]) };
+            let request = serde_json::from_value(payload.clone()).unwrap();
+            let sql = extract_data_grid_selection(request).unwrap().text;
+            assert_eq!(sql, expected, "{id}: {row}");
+        }
+    }
+
+    payload["rows"] = json!([["0", "1", null]]);
+    payload["extractor"] = json!("sql-updates");
+    payload["selectedColumnIndexes"] = json!([1]);
+    payload["columns"][0]["displayName"] = json!("key_alias");
+    payload["columns"][1]["displayName"] = json!("flag_alias");
+    let extract =
+        |request: &Value| extract_data_grid_selection(serde_json::from_value(request.clone()).unwrap()).unwrap().text;
+    payload["tableMeta"]["columns"] = json!([{"name":"a", "data_type":"varchar"}]);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = 1 WHERE "a" = '0';"#);
+    payload["tableMeta"]["columns"] = json!([]);
+    payload["columns"][1]["dataType"] = json!("pg_catalog.bit");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = 0;"#);
+    payload["compatibilityMode"] = json!("pg");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!(null);
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = '1' WHERE "a" = '0';"#);
+    payload["compatibilityMode"] = json!("sqlserver");
+    payload["columns"][2]["sourceName"] = json!("A");
+    payload["columns"][2]["dataType"] = json!("varchar");
+    assert_eq!(extract(&payload), r#"UPDATE "flags" SET "b" = b'1' WHERE "a" = '0';"#);
+    payload["tableMeta"] = json!(null);
+    payload["extractor"] = json!("sql-in-list");
+    payload["selectedColumnIndexes"] = json!([0]);
+    assert_eq!(extract(&payload), "(0)");
 }
 
 #[test]
@@ -1032,6 +1342,7 @@ fn builds_updates_with_hidden_primary_keys_and_selected_columns() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1040,6 +1351,7 @@ fn builds_updates_with_hidden_primary_keys_and_selected_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1071,6 +1383,7 @@ fn sql_updates_keep_legacy_case_insensitive_primary_key_resolution() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "id".to_string(),
@@ -1079,6 +1392,7 @@ fn sql_updates_keep_legacy_case_insensitive_primary_key_resolution() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1087,6 +1401,7 @@ fn sql_updates_keep_legacy_case_insensitive_primary_key_resolution() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1112,6 +1427,7 @@ fn sql_copy_honors_kingbase_mysql_compat_connection_identifier_quote() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "event_type".to_string(),
@@ -1120,6 +1436,7 @@ fn sql_copy_honors_kingbase_mysql_compat_connection_identifier_quote() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     };
@@ -1163,6 +1480,7 @@ fn sql_update_computed_column_option_matches_the_frontend_capability() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "search_text".to_string(),
@@ -1171,6 +1489,7 @@ fn sql_update_computed_column_option_matches_the_frontend_capability() {
                 is_primary_key: false,
                 column_default: None,
                 extra: Some("GENERATED ALWAYS AS".to_string()),
+                collation: None,
             },
         ]),
     });
@@ -1520,6 +1839,7 @@ fn where_clause_applies_mysql_json_cast() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1528,6 +1848,7 @@ fn where_clause_applies_mysql_json_cast() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1604,6 +1925,7 @@ fn build_data_grid_copy_update_statements_returns_empty_for_mongodb() {
     let options = DataGridCopyUpdateStatementOptions {
         database_type: Some(DatabaseType::MongoDb),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: DataGridTableMeta {
             catalog: None,
             database: None,
@@ -1632,6 +1954,7 @@ fn format_grid_sql_literal_uses_numeric_bool_for_sqlserver() {
         is_primary_key: false,
         column_default: None,
         extra: None,
+        collation: None,
     };
     // SQL Server has no TRUE/FALSE literals; emit 1/0 even for non-BIT columns.
     assert_eq!(format_grid_sql_literal(&json!(true), Some(DatabaseType::SqlServer), Some(&column)), "1");
@@ -1646,8 +1969,10 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlInserts,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: Some(DataGridTableMeta {
             catalog: None,
             database: Some("test_db".to_string()),
@@ -1662,6 +1987,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
                 DataGridColumnInfo {
                     name: "location".to_string(),
@@ -1670,6 +1996,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
             ]),
         }),
@@ -1697,6 +2024,7 @@ fn sqlserver_spatial_extract_selection_replays_cell_srid() {
         ],
         selection_kind: DataGridSelectionKind::Cells,
         options: DataGridExtractorOptions::default(),
+        transposed_markdown: None,
         spatial_columns: Some(vec![
             SpatialColumn { column_index: 0, srid: Some(0) },
             SpatialColumn { column_index: 1, srid: Some(4326) },
@@ -1717,8 +2045,10 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
     let req = DataGridExtractRequest {
         version: DATA_GRID_EXTRACTOR_CONTRACT_VERSION,
         extractor: DataGridExtractorId::SqlUpdates,
+        destination: DataGridExtractDestination::Clipboard,
         database_type: Some(DatabaseType::SqlServer),
         identifier_quote: None,
+        compatibility_mode: None,
         table_meta: Some(DataGridTableMeta {
             catalog: None,
             database: Some("test_db".to_string()),
@@ -1733,6 +2063,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
                     is_primary_key: true,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
                 DataGridColumnInfo {
                     name: "shape".to_string(),
@@ -1741,6 +2072,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 },
             ]),
         }),
@@ -1765,6 +2097,7 @@ fn sqlserver_spatial_extract_updates_replay_cell_srid() {
         rows: vec![vec![json!(1), json!("POINT (1 2)")], vec![json!(2), json!("POINT (3 4)")]],
         selection_kind: DataGridSelectionKind::Cells,
         options: DataGridExtractorOptions::default(),
+        transposed_markdown: None,
         spatial_columns: Some(vec![SpatialColumn { column_index: 1, srid: Some(0) }]),
         spatial_values: Some(vec![vec![None, Some(3857)], vec![None, Some(2154)]]),
     };
@@ -1809,6 +2142,7 @@ fn sql_insert_skips_generated_and_computed_columns() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("auto_increment".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1817,6 +2151,7 @@ fn sql_insert_skips_generated_and_computed_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "search_text".to_string(),
@@ -1825,6 +2160,7 @@ fn sql_insert_skips_generated_and_computed_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: Some("GENERATED ALWAYS AS".to_string()),
+                collation: None,
             },
         ]),
     });
@@ -1839,6 +2175,12 @@ fn sql_insert_skips_generated_and_computed_columns() {
     assert!(result.text.contains("(\"id\", \"name\")"));
     assert_eq!(result.omitted_columns, vec!["search_text"]);
 
+    // PostgreSQL always excludes generated columns, even with the generic override.
+    let postgres = extract_data_grid_selection(include_computed_request.clone()).expect("PostgreSQL INSERT");
+    assert!(!postgres.text.contains("search_text"));
+    assert_eq!(postgres.omitted_columns, vec!["search_text"]);
+
+    include_computed_request.database_type = None;
     let included =
         extract_data_grid_selection(include_computed_request).expect("SQL INSERT extraction with computed columns");
     assert!(included.text.contains("search_text"));
@@ -1867,6 +2209,7 @@ fn sql_insert_keeps_autoincrement_primary_key_by_default() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("auto_increment".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1875,6 +2218,7 @@ fn sql_insert_keeps_autoincrement_primary_key_by_default() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1903,6 +2247,7 @@ fn sql_insert_honors_primary_key_exclusion_and_row_by_row_mode() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("auto_increment".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1911,6 +2256,7 @@ fn sql_insert_honors_primary_key_exclusion_and_row_by_row_mode() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1944,6 +2290,7 @@ fn sql_insert_primary_key_exclusion_omits_postgres_serial_key() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("serial".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1952,6 +2299,7 @@ fn sql_insert_primary_key_exclusion_omits_postgres_serial_key() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -1981,6 +2329,7 @@ fn sql_insert_generated_primary_key_exclusion_keeps_manual_composite_key_members
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("auto_increment".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "stat_date".to_string(),
@@ -1989,6 +2338,7 @@ fn sql_insert_generated_primary_key_exclusion_keeps_manual_composite_key_members
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -1997,6 +2347,7 @@ fn sql_insert_generated_primary_key_exclusion_keeps_manual_composite_key_members
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2028,6 +2379,7 @@ fn sql_insert_all_primary_key_mode_excludes_manual_composite_key_members() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("auto_increment".to_string()),
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "stat_date".to_string(),
@@ -2036,6 +2388,7 @@ fn sql_insert_all_primary_key_mode_excludes_manual_composite_key_members() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2044,6 +2397,7 @@ fn sql_insert_all_primary_key_mode_excludes_manual_composite_key_members() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2076,6 +2430,7 @@ fn sql_insert_primary_key_exclusion_matches_unique_case_insensitive_mysql_primar
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2084,6 +2439,7 @@ fn sql_insert_primary_key_exclusion_matches_unique_case_insensitive_mysql_primar
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2115,6 +2471,7 @@ fn sql_insert_preserves_case_insensitive_mysql_identity_primary_key_columns() {
             is_primary_key: false,
             column_default: None,
             extra: Some("auto_increment".to_string()),
+            collation: None,
         }]),
     });
     request.columns = vec![column("id", 0)];
@@ -2144,6 +2501,7 @@ fn sql_insert_primary_key_exclusion_preserves_case_distinct_postgres_columns() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "id".to_string(),
@@ -2152,6 +2510,7 @@ fn sql_insert_primary_key_exclusion_preserves_case_distinct_postgres_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2160,6 +2519,7 @@ fn sql_insert_primary_key_exclusion_preserves_case_distinct_postgres_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2190,6 +2550,7 @@ fn sql_insert_primary_key_exclusion_uses_exact_postgres_names_with_incomplete_me
             is_primary_key: true,
             column_default: None,
             extra: Some("identity".to_string()),
+            collation: None,
         }]),
     });
     request.columns = vec![column("id", 0), column("name", 1)];
@@ -2220,6 +2581,7 @@ fn sql_insert_uses_exact_column_metadata_for_case_distinct_identity_columns() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "ID".to_string(),
@@ -2228,6 +2590,7 @@ fn sql_insert_uses_exact_column_metadata_for_case_distinct_identity_columns() {
                 is_primary_key: true,
                 column_default: None,
                 extra: Some("identity".to_string()),
+                collation: None,
             },
         ]),
     });
@@ -2390,6 +2753,7 @@ fn sql_copy_reports_selected_opaque_aggregate_states_before_generic_builder_erro
         is_primary_key: false,
         column_default: None,
         extra: None,
+        collation: None,
     };
     for extractor in
         [DataGridExtractorId::SqlInserts, DataGridExtractorId::SqlDeletesInserts, DataGridExtractorId::SqlUpdates]
@@ -2425,6 +2789,116 @@ fn rejects_requests_that_exceed_the_column_budget() {
     let error = extract_data_grid_selection(request).expect_err("oversized column list must fail");
 
     assert_eq!(error.code, DataGridExtractErrorCode::InputTooLarge);
+}
+
+fn transposed_markdown_request() -> DataGridExtractRequest {
+    let mut request = request(DataGridExtractorId::Markdown);
+    request.selection_kind = DataGridSelectionKind::Rows;
+    request.transposed_markdown = Some(DataGridTransposedMarkdownLabels { field: "Field".into(), data: "Data".into() });
+    request
+}
+
+#[test]
+fn transposed_markdown_preserves_selected_order_values_and_escaping() {
+    let mut request = transposed_markdown_request();
+    request.columns = vec![column("hidden", 0), column("a|\\\n", 2), column("编号", 1)];
+    request.selected_column_indexes = vec![2, 1];
+    request.rows = vec![vec![json!("excluded"), json!("9007199254740993"), json!("x|\\\ny")]];
+    let result = extract_data_grid_selection(request).unwrap();
+    assert_eq!(
+        result.text,
+        "| Field | Data |\n| --- | --- |\n| 编号 | 9007199254740993 |\n| a\\|\\\\<br> | x\\|\\\\<br>y |"
+    );
+    assert_eq!((result.row_count, result.column_count), (2, 2));
+
+    let mut request = transposed_markdown_request();
+    request.rows = vec![vec![Value::Null, json!(false)], vec![json!(0), json!({"key": "a|b"})]];
+    let result = extract_data_grid_selection(request).unwrap();
+    assert_eq!(
+        result.text,
+        "| Field | Data 1 | Data 2 |\n| --- | --- | --- |\n| id | NULL | 0 |\n| name | false | {\"key\":\"a\\|b\"} |"
+    );
+    assert_eq!((result.row_count, result.column_count), (2, 3));
+}
+
+#[test]
+fn transposed_markdown_normalizes_line_endings_and_escapes_backslashes_before_pipes() {
+    for (text, escaped) in [
+        ("a\rb", "a<br>b"),
+        ("a\nb", "a<br>b"),
+        ("a\r\nb", "a<br>b"),
+        ("a\\|b", r"a\\\|b"),
+        ("a\r\nb\rc\nd", "a<br>b<br>c<br>d"),
+    ] {
+        let mut request = transposed_markdown_request();
+        request.columns = vec![column(text, 0)];
+        request.selected_column_indexes = vec![0];
+        request.rows = vec![vec![json!(text)]];
+        request.transposed_markdown = Some(DataGridTransposedMarkdownLabels { field: text.into(), data: text.into() });
+        let result = extract_data_grid_selection(request).unwrap();
+        assert_eq!(result.text, format!("| {escaped} | {escaped} |\n| --- | --- |\n| {escaped} | {escaped} |"));
+    }
+}
+
+#[test]
+fn transposed_markdown_exports_ten_thousand_records_without_rotating_source_limits() {
+    let mut request = transposed_markdown_request();
+    request.rows = (0..10_000).map(|index| vec![json!(index), Value::Null]).collect();
+    let result = extract_data_grid_selection(request).unwrap();
+    assert_eq!((result.row_count, result.column_count), (2, 10_001));
+    assert_eq!(result.text.lines().count(), 4);
+    assert!(result.text.lines().next().unwrap().ends_with(" | Data 10000 |"));
+    assert!(result.text.lines().nth(2).unwrap().ends_with(" | 9999 |"));
+}
+
+#[test]
+fn transposed_markdown_flag_is_optional_and_does_not_change_other_extractions() {
+    let original = request(DataGridExtractorId::Markdown);
+    let wire = serde_json::to_value(&original).unwrap();
+    assert!(wire.get("transposedMarkdown").is_none());
+    let restored: DataGridExtractRequest = serde_json::from_value(wire).unwrap();
+    assert!(restored.transposed_markdown.is_none());
+    for (extractor, selection) in [
+        (DataGridExtractorId::Markdown, DataGridSelectionKind::Cells),
+        (DataGridExtractorId::Markdown, DataGridSelectionKind::Columns),
+        (DataGridExtractorId::Csv, DataGridSelectionKind::Rows),
+    ] {
+        let mut flagged = transposed_markdown_request();
+        flagged.extractor = extractor;
+        flagged.selection_kind = selection;
+        let mut plain = flagged.clone();
+        plain.transposed_markdown = None;
+        let result = extract_data_grid_selection(flagged).unwrap();
+        assert_eq!(result.text, extract_data_grid_selection(plain).unwrap().text);
+        assert_eq!((result.row_count, result.column_count), (2, 2));
+    }
+}
+
+#[test]
+fn transposed_markdown_still_checks_source_dimensions_cells_and_input_bytes() {
+    let mut oversized = transposed_markdown_request();
+    oversized.rows = vec![vec![]; DATA_GRID_EXTRACTOR_MAX_ROWS + 1];
+    assert_eq!(extract_data_grid_selection(oversized).unwrap_err().code, DataGridExtractErrorCode::InputTooLarge);
+    let mut oversized = transposed_markdown_request();
+    oversized.columns = vec![column("column", 0); DATA_GRID_EXTRACTOR_MAX_COLUMNS + 1];
+    assert_eq!(extract_data_grid_selection(oversized).unwrap_err().code, DataGridExtractErrorCode::InputTooLarge);
+    let mut oversized = transposed_markdown_request();
+    oversized.selected_column_indexes = vec![0; DATA_GRID_EXTRACTOR_MAX_COLUMNS + 1];
+    assert_eq!(extract_data_grid_selection(oversized).unwrap_err().code, DataGridExtractErrorCode::InputTooLarge);
+    let mut oversized = transposed_markdown_request();
+    oversized.rows = vec![vec![Value::Null; 2001]; 1000];
+    assert_eq!(extract_data_grid_selection(oversized).unwrap_err().code, DataGridExtractErrorCode::InputTooLarge);
+    let mut oversized = transposed_markdown_request();
+    oversized.transposed_markdown.as_mut().unwrap().data = "x".repeat(DATA_GRID_EXTRACTOR_MAX_INPUT_BYTES + 1);
+    assert_eq!(extract_data_grid_selection(oversized).unwrap_err().code, DataGridExtractErrorCode::InputTooLarge);
+}
+
+#[test]
+fn transposed_markdown_repeated_headers_obey_the_output_limit() {
+    let mut request = transposed_markdown_request();
+    request.rows = vec![vec![Value::Null, Value::Null]; 10_000];
+    request.transposed_markdown.as_mut().unwrap().data = "|".repeat(2048);
+    assert_eq!(extract_data_grid_selection(request).unwrap_err().code, DataGridExtractErrorCode::OutputTooLarge);
 }
 
 #[test]
@@ -2463,11 +2937,26 @@ fn rejects_estimated_oversized_sql_before_building_the_statement() {
     let mut request = request(DataGridExtractorId::SqlInserts);
     request.columns = vec![column("payload", 0)];
     request.selected_column_indexes = vec![0];
-    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_OUTPUT_BYTES / 6 + 1))]];
+    request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES / 6 + 1))]];
 
     let error = extract_data_grid_selection(request).expect_err("oversized SQL must fail before allocation");
 
     assert_eq!(error.code, DataGridExtractErrorCode::OutputTooLarge);
+}
+
+#[test]
+fn file_destination_does_not_use_clipboard_output_budget() {
+    for extractor in [DataGridExtractorId::SqlInserts, DataGridExtractorId::Csv, DataGridExtractorId::Json] {
+        let mut request = request(extractor);
+        request.destination = DataGridExtractDestination::File;
+        request.columns = vec![column("payload", 0)];
+        request.selected_column_indexes = vec![0];
+        request.rows = vec![vec![json!("x".repeat(DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES + 1))]];
+
+        let result = extract_data_grid_selection(request).expect("file output uses the file budget");
+
+        assert!(result.text.len() > DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES);
+    }
 }
 
 #[test]
@@ -2487,6 +2976,7 @@ fn builds_deletes_inserts_merged_mode() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2495,6 +2985,7 @@ fn builds_deletes_inserts_merged_mode() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2522,6 +3013,7 @@ fn builds_deletes_only() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2530,6 +3022,7 @@ fn builds_deletes_only() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2558,6 +3051,7 @@ fn builds_deletes_inserts_row_by_row_mode() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2566,6 +3060,7 @@ fn builds_deletes_inserts_row_by_row_mode() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2596,6 +3091,7 @@ fn builds_deletes_inserts_with_composite_primary_key() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "user_id".to_string(),
@@ -2604,6 +3100,7 @@ fn builds_deletes_inserts_with_composite_primary_key() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "role".to_string(),
@@ -2612,6 +3109,7 @@ fn builds_deletes_inserts_with_composite_primary_key() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2642,6 +3140,7 @@ fn builds_deletes_inserts_with_hidden_primary_keys() {
                 is_primary_key: true,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
             DataGridColumnInfo {
                 name: "name".to_string(),
@@ -2650,6 +3149,7 @@ fn builds_deletes_inserts_with_hidden_primary_keys() {
                 is_primary_key: false,
                 column_default: None,
                 extra: None,
+                collation: None,
             },
         ]),
     });
@@ -2711,4 +3211,46 @@ fn deletes_inserts_requires_table_meta_and_primary_key() {
         extract_data_grid_selection(nosql).expect_err("nosql unsupported").code,
         DataGridExtractErrorCode::UnsupportedDatabase
     );
+}
+
+#[test]
+fn sql_insert_replace_into_mysql_and_dialect_gate() {
+    // (a) MySQL + replace_into emits REPLACE INTO in both insert modes.
+    for insert_mode in
+        [crate::data_grid_sql::DataGridCopyInsertMode::Merged, crate::data_grid_sql::DataGridCopyInsertMode::RowByRow]
+    {
+        let mut request = temporal_insert_request();
+        request.database_type = Some(DatabaseType::Mysql);
+        request.options.sql.insert_mode = insert_mode;
+        request.options.sql.replace_into = true;
+        let result = extract_data_grid_selection(request).unwrap();
+        assert!(
+            result.text.contains("REPLACE INTO"),
+            "mysql replace_into must emit REPLACE INTO ({insert_mode:?}): {}",
+            result.text
+        );
+        assert!(
+            !result.text.contains("INSERT INTO"),
+            "mysql replace_into must not also emit INSERT INTO: {}",
+            result.text
+        );
+    }
+
+    // (b) Non-MySQL with a persisted replace_into preference still emits INSERT.
+    let mut request = temporal_insert_request();
+    request.database_type = Some(DatabaseType::Postgres);
+    request.options.sql.replace_into = true;
+    let result = extract_data_grid_selection(request).unwrap();
+    assert!(result.text.contains("INSERT INTO"), "postgres must ignore replace_into: {}", result.text);
+    assert!(!result.text.contains("REPLACE INTO"), "postgres must never emit REPLACE: {}", result.text);
+
+    // (c) sql-deletes-inserts stays INSERT even on MySQL with replace_into on.
+    let mut request = temporal_insert_request();
+    request.extractor = DataGridExtractorId::SqlDeletesInserts;
+    request.database_type = Some(DatabaseType::Mysql);
+    request.options.sql.replace_into = true;
+    request.table_meta.as_mut().unwrap().primary_keys = vec!["AMOUNT".into()];
+    let result = extract_data_grid_selection(request).unwrap();
+    assert!(result.text.contains("INSERT INTO"), "deletes-inserts must stay INSERT: {}", result.text);
+    assert!(!result.text.contains("REPLACE INTO"), "deletes-inserts must never emit REPLACE: {}", result.text);
 }

@@ -72,10 +72,61 @@ class SparkAgentTest {
             List.of(
                 "SHOW CREATE TABLE `default`.`events`",
                 "USE `default`",
-                "DESCRIBE `events`"
+                "DESCRIBE `events`",
+                "SHOW TBLPROPERTIES `default`.`events`"
             ),
             sql
         );
+    }
+
+    @Test
+    void readsPaimonPrimaryKeysFromTheConfiguredCatalog() throws Exception {
+        List<String> sql = new ArrayList<>();
+        SparkAgent agent = new SparkAgent();
+        setConfiguredCatalog(agent, "lake");
+        TestSupport.setPrivateConnection(agent, connection(sql, null, false));
+
+        var columns = agent.getColumns("analytics", "events");
+
+        Assertions.assertEquals(2, columns.size());
+        Assertions.assertTrue(columns.get(0).getIs_primary_key());
+        Assertions.assertFalse(columns.get(1).getIs_primary_key());
+        Assertions.assertEquals(List.of(
+            "DESCRIBE `lake`.`analytics`.`events`",
+            "SHOW TBLPROPERTIES `lake`.`analytics`.`events`"
+        ), sql);
+    }
+
+    @Test
+    void readsCompositePaimonPrimaryKeyWithoutAnExplicitCatalog() {
+        List<String> sql = new ArrayList<>();
+        SparkAgent agent = new SparkAgent();
+        TestSupport.setPrivateConnection(agent, connection(sql, null, false));
+
+        var columns = agent.getColumns("ods", "events");
+
+        Assertions.assertEquals(2, columns.size());
+        Assertions.assertTrue(columns.stream().allMatch(column -> column.getIs_primary_key()));
+        Assertions.assertEquals(List.of("USE `ods`", "DESCRIBE `events`", "SHOW TBLPROPERTIES `ods`.`events`"), sql);
+    }
+
+    @Test
+    void preservesWriteTimeAndManualPartitionRulesFromDescribe() {
+        for (String rule : List.of("dbx:time-partition:month:id", "dbx:manual-partition:group:id", "dbx:manual-partition:range:id")) {
+            SparkAgent agent = new SparkAgent();
+            Statement statement = proxy(Statement.class, (method, args) -> {
+                if ("executeQuery".equals(method.getName())) {
+                    if (String.valueOf(args[0]).startsWith("DESCRIBE")) {
+                        return resultSet(new String[]{"col_name", "data_type", "comment"}, new Object[][]{{"partition", "string", rule}});
+                    }
+                    return resultSet(new String[]{"key", "value"}, new Object[][]{});
+                }
+                return defaultValue(method.getReturnType());
+            });
+            TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) ->
+                "createStatement".equals(method.getName()) ? statement : defaultValue(method.getReturnType())));
+            Assertions.assertEquals(rule, agent.getColumns("default", "events").get(0).getExtra());
+        }
     }
 
     private static Connection connection(List<String> sql, String nativeDdl, boolean failShowCreate) {
@@ -95,6 +146,9 @@ class SparkAgentTest {
                         new String[]{"createtab_stmt"},
                         new Object[][]{{nativeDdl}}
                     );
+                }
+                if (query.startsWith("SHOW TBLPROPERTIES")) {
+                    return resultSet(new String[]{"key", "value"}, failShowCreate ? new Object[][]{} : new Object[][]{{"primary-key", sql.contains("USE `ods`") ? "id, name" : "id"}});
                 }
                 if (query.startsWith("DESCRIBE")) {
                     return resultSet(

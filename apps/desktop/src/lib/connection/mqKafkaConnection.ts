@@ -8,6 +8,7 @@ export interface MqKafkaConnectionInput {
   bootstrapServers: string;
   zookeeperServers: string;
   securityProtocol?: string;
+  useBootstrapForBrokers?: boolean;
 }
 
 export interface MqKafkaConnectionTarget {
@@ -45,8 +46,8 @@ export function normalizeMqKafkaZooKeeperServers(value: string): string {
   return normalized;
 }
 
-export function buildMqKafkaConnectionExtra(input: MqKafkaConnectionInput): Record<string, string> {
-  let extra: Record<string, string>;
+export function buildMqKafkaConnectionExtra(input: MqKafkaConnectionInput): Record<string, string | boolean> {
+  let extra: Record<string, string | boolean>;
   let securityProtocol = input.securityProtocol?.trim() || "";
 
   if (input.connectionSource === "zookeeper") {
@@ -58,6 +59,7 @@ export function buildMqKafkaConnectionExtra(input: MqKafkaConnectionInput): Reco
     const parsed = parseKafkaBootstrapServers(input.bootstrapServers);
     securityProtocol = resolveKafkaSecurityProtocol(securityProtocol, parsed.inferredSecurityProtocol);
     extra = { bootstrapServers: parsed.bootstrapServers };
+    if (input.useBootstrapForBrokers) extra.useBootstrapForBrokers = true;
   }
 
   if (securityProtocol) extra.securityProtocol = securityProtocol;

@@ -1,0 +1,15 @@
+name: PR closed
+
+on:
+  pull_request:
+    branches: [ main ]
+    types: [closed]
+
+permissions: {}
+
+# The workflow request signals the default-branch cleanup, even for fork PRs.
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "PR closed"

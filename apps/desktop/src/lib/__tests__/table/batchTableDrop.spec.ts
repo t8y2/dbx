@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { runBatchTableDrop } from "@/lib/table/batchTableDrop";
-import type { QueryResult } from "@/types/database";
+import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
+import { buildObjectBrowserRows } from "@/lib/table/objectBrowserRows";
+import type { ForeignKeyInfo, QueryResult } from "@/types/database";
 
 function queryResult(overrides: Partial<QueryResult> = {}): QueryResult {
   return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1, ...overrides };
@@ -13,6 +14,36 @@ const plan = [
 ];
 
 describe("batch table drop", () => {
+  it("preserves distinct object identities and orders same-schema foreign keys and package pairs", async () => {
+    const rows = buildObjectBrowserRows({
+      objects: [
+        { name: "target", object_type: "TABLE", schema: "second" },
+        { name: "target", object_type: "TABLE", schema: "first" },
+        { name: "target", object_type: "SEQUENCE", schema: "first" },
+        { name: "work", object_type: "PACKAGE", schema: "second" },
+        { name: "work", object_type: "PACKAGE", schema: "first" },
+        { name: "work", object_type: "PACKAGE BODY", schema: "first" },
+        { name: "source", object_type: "TABLE", schema: "first" },
+      ],
+      database: "app",
+      fallbackSchema: "first",
+    });
+    const listForeignKeys = vi.fn(async (row: (typeof rows)[number]): Promise<ForeignKeyInfo[]> => (row.name === "source" ? [{ name: "fk", column: "id", ref_schema: "first", ref_table: "target", ref_column: "id" }] : []));
+
+    const ordered = await orderObjectBrowserDropRows(rows, "first", listForeignKeys);
+
+    expect(ordered.map(({ schema, type, name }) => [schema, type, name])).toEqual([
+      ["second", "TABLE", "target"],
+      ["first", "TABLE", "source"],
+      ["first", "SEQUENCE", "target"],
+      ["second", "PACKAGE", "work"],
+      ["first", "PACKAGE_BODY", "work"],
+      ["first", "PACKAGE", "work"],
+      ["first", "TABLE", "target"],
+    ]);
+    expect(listForeignKeys).toHaveBeenCalledTimes(3);
+  });
+
   it("keeps SQL Server sequential so progress and partial failure stay attributable", async () => {
     const executeStatement = vi.fn(async (sql: string) => {
       if (sql.includes("customers")) throw new Error("permission denied");
@@ -152,5 +183,53 @@ describe("batch table drop", () => {
     expect(executeStatement).not.toHaveBeenCalled();
     expect(executeBatch).not.toHaveBeenCalled();
     expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it("continues dropping remaining SQL Server tables when continueOnError is enabled", async () => {
+    const plan = [
+      { target: "parent_tbl", sql: "DROP TABLE [parent_tbl]" },
+      { target: "child_tbl", sql: "DROP TABLE [child_tbl]" },
+      { target: "other_tbl", sql: "DROP TABLE [other_tbl]" },
+    ];
+    const executeStatement = vi.fn().mockRejectedValueOnce(new Error("FOREIGN KEY constraint")).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    const onProgress = vi.fn();
+
+    const result = await runBatchTableDrop({
+      databaseType: "sqlserver",
+      plan,
+      continueOnError: true,
+      executeStatement,
+      executeBatch: vi.fn(),
+      onProgress,
+    });
+
+    expect(executeStatement).toHaveBeenCalledTimes(3);
+    expect(result.succeeded).toEqual(["child_tbl", "other_tbl"]);
+    expect(result.failures?.map((f) => ({ target: f.target, message: f.error.message }))).toEqual([{ target: "parent_tbl", message: "FOREIGN KEY constraint" }]);
+    expect(result.failed?.message).toBe("FOREIGN KEY constraint");
+    expect(onProgress).toHaveBeenCalledTimes(3);
+  });
+
+  it("forwards continueOnError to executeBatch and collects both succeeded and failed targets", async () => {
+    const plan = [
+      { target: "parent_tbl", sql: "DROP TABLE `parent_tbl`" },
+      { target: "child_tbl", sql: "DROP TABLE `child_tbl`" },
+      { target: "orphan_tbl", sql: "DROP TABLE `orphan_tbl`" },
+    ];
+    const executeBatch = vi.fn(async () => [queryResult({ statement_index: 0, execution_error: true, rows: [["Cannot drop table referenced by a foreign key"]] }), queryResult({ statement_index: 1 }), queryResult({ statement_index: 2 })]);
+
+    const result = await runBatchTableDrop({
+      databaseType: "mysql",
+      plan,
+      continueOnError: true,
+      executeStatement: vi.fn(),
+      executeBatch,
+      onProgress: vi.fn(),
+    });
+
+    expect(executeBatch).toHaveBeenCalledWith("DROP TABLE `parent_tbl`;\nDROP TABLE `child_tbl`;\nDROP TABLE `orphan_tbl`", expect.any(Function), { continueOnError: true });
+    expect(result.succeeded).toEqual(["child_tbl", "orphan_tbl"]);
+    expect(result.failures?.map((f) => f.target)).toEqual(["parent_tbl"]);
+    expect(result.failed?.message).toBe("Cannot drop table referenced by a foreign key");
   });
 });

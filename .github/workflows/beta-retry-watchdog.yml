@@ -1,0 +1,33 @@
+name: Beta Retry Watchdog
+
+# Nightly beta Release runs leave their GitHub release as a draft until every
+# release-blocking job passes. Transient infrastructure failures (Maven Central
+# 429, cross-compile OOM, broken pnpm-store cache restores) then strand the
+# draft overnight. This watchdog retries the failed jobs of the newest such run
+# exactly once, guarded by the beta-retry-watchdog.mjs rules.
+
+on:
+  schedule:
+    # Nightly beta window only (18:20 UTC build): three wakeups instead of 24/day.
+    - cron: "50 19,21,23 * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: beta-retry-watchdog
+  cancel-in-progress: false
+
+jobs:
+  retry:
+    if: github.repository == 't8y2/dbx'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Retry failed nightly beta runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/beta-retry-watchdog.mjs

@@ -70,9 +70,13 @@ describe("engine compatibility notice", () => {
   it("names the thing to upgrade in the degraded banner", () => {
     // "建议升级后使用" was ambiguous: upgrade DBX, macOS, or Safari?
     expect(script).not.toContain("建议升级后使用");
+    // Every language block declares `listSeparator`, so its count is the number
+    // of shipped copies; each banner key must carry exactly one per language.
+    const languageCount = script.split("listSeparator:").length - 1;
+    expect(languageCount).toBeGreaterThan(1);
     for (const key of ["macBanner", "desktopBanner", "webBanner"]) {
       // Every language carries its own copy, and the picker chooses between them.
-      expect(script.split(key + ":").length - 1).toBe(3);
+      expect(script.split(key + ":").length - 1, `${key} copy per language`).toBe(languageCount);
     }
     expect(script).toContain("const bannerText = mac ? copy.macBanner : report.desktop ? copy.desktopBanner : copy.webBanner;");
   });

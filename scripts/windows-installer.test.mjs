@@ -14,6 +14,7 @@ try {
 const available = process.platform === "win32" && compilerAvailable;
 const template = readFileSync(new URL("../src-tauri/windows/nsis/installer.nsi", import.meta.url), "utf8");
 const diagnosticVariables = template.match(/^Var Dbx.*$/gm).join("\n");
+const installDirectory = template.match(/^!define PLACEHOLDER_INSTALL_DIR .*\r?\nInstallDir .*/m)[0].replace("${PRODUCTNAME}", "DBX");
 const diagnostics = template.slice(template.indexOf("AllowSkipFiles off"), template.indexOf("; Probe without truncating"));
 const elevationInit = template.slice(template.indexOf("Function .onInit\n") + "Function .onInit\n".length, template.indexOf('  \u0024{GetOptions} $CMDLINE "/P" $PassiveMode'));
 const languages = ["English", "SimpChinese", "TradChinese"].map((language) => `!insertmacro MUI_LANGUAGE "${language}"`).join("\n");
@@ -22,6 +23,7 @@ test("Windows installer access checks and elevation handoff", { skip: !available
   const dir = mkdtempSync(path.join(tmpdir(), "dbx installer test "));
   const helper = template.match(/Function DbxEnsureInstallAccess\r?\n[\s\S]*?FunctionEnd/)[0];
   assert.ok(elevationInit.includes("/DBX_PROFILE="));
+  assert.ok(elevationInit.includes("/DBX_KEEP_DIR "));
   const launch = `ExecShell "runas" "$EXEPATH" '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'`;
   assert.ok(helper.includes(launch));
   // Execute the production function, replacing only the OS UAC launch with a
@@ -45,6 +47,7 @@ XPStyle on
 !include FileFunc.nsh
 !define MAINBINARYNAME "dbx"
 !define VERSION "1.0.1"
+${installDirectory}
 Name "DBX access probe"
 OutFile "${exe}"
 RequestExecutionLevel user
@@ -57,6 +60,11 @@ ${diagnostics}
 ${fixtureHelper}
 Function .onInit
 ${elevationInit}
+  ; Stop before normal directory discovery for manual and legacy installs.
+  \u0024{If} $INSTDIR == "\u0024{PLACEHOLDER_INSTALL_DIR}"
+    SetErrorLevel 0
+    Quit
+  \u0024{EndIf}
   \u0024{If} $DbxElevated <> 1
     StrCpy $LANGUAGE 1033
   \u0024{EndIf}
@@ -110,6 +118,12 @@ SectionEnd
       }
       return { status, output: existsSync(result) ? readFileSync(result, "utf8") : "" };
     };
+    // NSIS discards an unusable /D before .onInit. Legacy clients and
+    // ordinary installs that supply no destination still use discovery.
+    assert.equal(run([], null).status, 0);
+    assert.equal(run(["/UPDATE", "/ARGS", '"/DBX_KEEP_DIR"'], null).status, 0);
+    assert.equal(run(["/DBX_KEEP_DIR", "/UPDATE", "/ARGS"], null).status, 3);
+    assert.equal(run(["/DBX_KEEP_DIR", "/UPDATE"], path.parse(destination).root).status, 3);
     const writable = run([]);
     assert.equal(writable.status, 0, writable.output);
     assert.match(writable.output, /register zero\|register one\|register two\|register three/);
@@ -133,18 +147,25 @@ SectionEnd
 
     // The read-only attribute yields ERROR_ACCESS_DENIED without changing ACLs.
     execFileSync("attrib.exe", ["+R", binary]);
-    const update = run(["/UPDATE", "/P", "/NS", "/R", "/ARGS", '"argument with spaces"']);
+    const update = run(["/DBX_KEEP_DIR", "/UPDATE", "/P", "/NS", "/R", "/ARGS", '"argument with spaces"']);
     assert.equal(update.status, 0);
-    assert.match(update.output, /\/DBX_ELEVATED \/DBX_PROFILE="[^"]+" \/DBX_LANG=1033 \/UPDATE \/P \/NS \/R \/ARGS "argument with spaces" \/D=/);
+    assert.match(update.output, /\/DBX_ELEVATED \/DBX_PROFILE="[^"]+" \/DBX_LANG=1033 \/DBX_KEEP_DIR \/UPDATE \/P \/NS \/R \/ARGS "argument with spaces" \/D=/);
     assert.ok(update.output.includes(`/D=${destination}`));
     assert.doesNotMatch(update.output, /registers=/);
     assert.equal(readFileSync(binary, "utf8"), "original executable contents");
+
+    // Leave room for the incoming /D, but not the extra elevation flags.
+    const padding = "a".repeat(1000 - `"${exe}" /UPDATE /ARGS  /D=${destination}`.length);
+    const tooLong = run(["/UPDATE", "/ARGS", padding]);
+    assert.equal(tooLong.status, 740);
+    assert.doesNotMatch(tooLong.output, /handoff/);
 
     const resumed = run([update.output.match(/args=(.*)/)[1]], null);
     assert.equal(resumed.status, 0);
     assert.doesNotMatch(resumed.output, /handoff/);
     assert.ok(resumed.output.includes(`destination=${destination}`));
     assert.match(resumed.output, /language=1033/);
+    assert.equal(run([update.output.match(/args=(.*) \/D=/)[1]], null).status, 3);
 
     const cancelled = run(["/TEST_CANCEL"]);
     assert.equal(cancelled.status, 740);
@@ -207,6 +228,7 @@ XPStyle on
 !include FileFunc.nsh
 !define VERSION "1.0.1"
 !define MAINBINARYNAME "dbx"
+${installDirectory}
 Name "DBX required file write test"
 OutFile "${exe}"
 RequestExecutionLevel user
@@ -304,6 +326,53 @@ SectionEnd
           }
         }
       }
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("NSIS compares the exact build after stable promotion", { skip: !compilerAvailable }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "dbx-version-"));
+  const source = path.join(dir, "version.nsi");
+  const exe = path.join(dir, "version.exe");
+  const readVersion = template.match(/ReadRegStr \$R0 SHCTX .*"DisplayVersion"[\s\S]*?\$\{EndIf\}/)[0];
+  const writeVersion = template.match(/WriteRegStr SHCTX .*"DBXBuildVersion".*\r?\n.*"DisplayVersion".*/)[0];
+  const script = `Unicode true
+!include LogicLib.nsh
+!define UNINSTKEY "Software\\${path.basename(dir)}"
+!define VERSION "0.6.71-beta.20261115.1"
+OutFile "${exe}"
+RequestExecutionLevel user
+SilentInstall silent
+Function CheckVersion
+  ${readVersion}
+  \${If} $R0 != $0
+    DeleteRegKey SHCTX "\${UNINSTKEY}"
+    SetErrorLevel 1
+    Quit
+  \${EndIf}
+FunctionEnd
+Section
+  StrCpy $0 "0.6.70"
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "$0"
+  Call CheckVersion
+  ${writeVersion}
+  StrCpy $0 "\${VERSION}"
+  Call CheckVersion
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "0.6.71"
+  Call CheckVersion
+  StrCpy $0 "0.6.70"
+  WriteRegStr SHCTX "\${UNINSTKEY}" "DisplayVersion" "$0"
+  Call CheckVersion
+  DeleteRegKey SHCTX "\${UNINSTKEY}"
+SectionEnd
+`;
+  try {
+    writeFileSync(source, script);
+    execFileSync(compiler, [process.platform === "win32" ? "/V2" : "-V2", source], { timeout: 30_000 });
+    await t.test("legacy, beta, promoted and downgraded installs", { skip: !available }, () => {
+      execFileSync(exe, ["/S"], { timeout: 15_000 });
     });
   } finally {
     rmSync(dir, { recursive: true, force: true });

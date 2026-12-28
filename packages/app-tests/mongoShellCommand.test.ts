@@ -118,7 +118,7 @@ test("parseMongoCommand accepts read-only show-databases aliases exactly", () =>
     assert.deepEqual(parseMongoCommand(source)?.command, { kind: "showDatabases" }, source);
   }
 
-  for (const source of ["show dbs extra", "show database", "show collections", "show"]) {
+  for (const source of ["show dbs extra", "show database", "show collections extra", "show"]) {
     assert.equal(parseMongoCommand(source), null, source);
   }
 
@@ -443,6 +443,21 @@ test("parseMongoCommand rejects malformed db.getSiblingDB() with a specific reas
   ] as const) {
     assert.equal(parseMongoCommand(source), null, source);
     assert.match(describeMongoCommandParseFailure(source), expected, source);
+  }
+});
+
+test("insert accepts multiline backtick strings as document data", () => {
+  const command = parseMongoWriteCommand('db.issue_demo.insert({text: `line1\r\nline2) // "ObjectId()" \\`tick\\` \\${name}`});');
+  assert.ok(command?.kind === "insert");
+  assert.deepEqual(JSON.parse(command.docsJson), { text: 'line1\nline2) // "ObjectId()" `tick` ${name}' });
+  assert.equal(parseMongoWriteCommand('db.issue_demo.insert({text: `value ${name}`})'), null);
+});
+
+test("reads the method arguments after the quoted collection name", () => {
+  for (const source of ['db.getCollection("audit.count(").count({active: true})', 'db["audit.count("].count({active: true})']) {
+    const command = parseMongoCountDocumentsCommand(source);
+    assert.equal(command?.collection, "audit.count(");
+    assert.deepEqual(JSON.parse(command.filter), { active: true });
   }
 });
 
@@ -948,6 +963,15 @@ test("normalizeRustMongoCommand passes a replace command through unchanged", () 
     filter: '{"a":1}',
     replacement: '{"b":2}',
   });
+});
+
+test("preserves strict JSON number spellings and still normalizes mixed shell batches", () => {
+  const batch = '[{"id":9007199254740993,"text":"ObjectId() // data"}]';
+  assert.equal(normalizeJsonArgument(batch), batch);
+  const mixed = normalizeJsonArgument('[{"id":NumberLong("9007199254740993")}, {id: 2},]');
+  assert.ok(mixed);
+  assert.deepEqual(JSON.parse(mixed), [{ id: { $numberLong: "9007199254740993" } }, { id: 2 }]);
+  assert.equal(normalizeJsonArgument('[{"id":}]'), null);
 });
 
 test("parseMongoWriteCommand unwraps EJSON.deserialize values", () => {
@@ -1604,7 +1628,7 @@ test("describeMongoCommandParseFailure names unsupported methods and points at a
   assert.match(describeMongoCommandParseFailure("db.getCollectionNames()"), /db\.getCollectionNames\(\) is not supported; collections are listed in the sidebar/);
   assert.match(describeMongoCommandParseFailure("db.currentOp()"), /db\.currentOp\(\) is not supported/);
   assert.match(describeMongoCommandParseFailure("db.adminCommand({ping: 1})"), /use db\.runCommand/);
-  assert.match(describeMongoCommandParseFailure("show collections"), /listed in the sidebar/);
+  assert.match(describeMongoCommandParseFailure("show collections extra"), /do not take arguments/);
 
   // Leading comments do not hide the command shape.
   assert.match(describeMongoCommandParseFailure("// note\ndb.c.mapReduce()"), /mapReduce\(\) is not supported/);

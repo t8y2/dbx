@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
@@ -16,11 +17,24 @@ import { useToast } from "@/composables/useToast";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
 import { copyToClipboard } from "@/lib/common/clipboard";
-import { inferCompareKeyColumns, normalizeKeyColumns, sameKeyColumns, type CompareKeyColumnOption, type DataCompareCellValue, type DataCompareRow, type DataCompareModifiedRow, type DataCompareSyncPlan } from "@/lib/dataGrid/dataCompare";
+import {
+  auditColumnCandidates,
+  ignoredColumnsWithoutMatch,
+  inferCompareKeyColumns,
+  normalizeKeyColumns,
+  resolveEffectiveIgnoredColumns,
+  sameKeyColumns,
+  type CompareKeyColumnOption,
+  type DataCompareCellValue,
+  type DataCompareRow,
+  type DataCompareModifiedRow,
+  type DataCompareSyncPlan,
+} from "@/lib/dataGrid/dataCompare";
 import {
   buildDataCompareSyncPlanTables,
   emptyDataCompareSyncPlan,
   getDataCompareSession,
+  normalizeIgnoredColumnOverrides,
   normalizeKeyColumnOverrides,
   startDataCompareSession,
   type DataCompareSession,
@@ -44,6 +58,7 @@ import { ArrowLeftRight, CheckSquare, ChevronDown, ChevronRight, Copy, Download,
 const PREVIEW_LIMIT_OPTIONS = [50, 100, 200, 500];
 const SYNC_EXECUTE_BATCH_SIZE = 500;
 const DIFF_ROW_MIN_HEIGHT = 64;
+const SIDE_BY_SIDE_DIFF_ROW_MIN_HEIGHT = 112;
 const DIFF_LIST_MAX_HEIGHT = 288;
 const SQL_PREVIEW_MAX_CHARACTERS = 8192;
 const SQL_PREVIEW_MAX_LINES = 200;
@@ -114,6 +129,8 @@ const syncErrors = ref<{ sql: string; error: string }[]>([]);
 const showAdded = ref(true);
 const showRemoved = ref(true);
 const showModified = ref(true);
+const sideBySideDiff = ref(false);
+const diffRowMinHeight = computed(() => (sideBySideDiff.value ? SIDE_BY_SIDE_DIFF_ROW_MIN_HEIGHT : DIFF_ROW_MIN_HEIGHT));
 
 /**
  * Explicit match columns per source table. An absent entry means "auto": the
@@ -121,6 +138,13 @@ const showModified = ref(true);
  * global key column list across different tables.
  */
 const keyColumnOverrides = ref<Record<string, string[]>>({});
+/**
+ * Columns ignored in every table of the compare: their value differences are
+ * tolerated (still read, never compared). The per-table additions in
+ * `ignoredColumnOverrides` merge with this list; match columns always win.
+ */
+const globalIgnoredColumns = ref<string[]>([]);
+const ignoredColumnOverrides = ref<Record<string, string[]>>({});
 /** Column metadata per source table, keyed by table name; cleared with the source endpoint. */
 const tableColumns = ref<Record<string, CompareKeyColumnOption[]>>({});
 const tableColumnErrors = ref<Record<string, string>>({});
@@ -254,6 +278,22 @@ const failedTableCount = computed(() => batchResults.value.filter((item) => item
 const totalAdded = computed(() => batchResults.value.reduce((sum, item) => sum + item.added, 0));
 const totalRemoved = computed(() => batchResults.value.reduce((sum, item) => sum + item.removed, 0));
 const totalModified = computed(() => batchResults.value.reduce((sum, item) => sum + item.modified, 0));
+const totalIgnoredOnlyCount = computed(() => batchResults.value.reduce((sum, item) => sum + item.ignoredOnlyCount, 0));
+// An ignored name that matches no compared table is almost certainly a typo:
+// the compare would silently run with the ignore doing nothing. A name missing
+// from a single table stays silent, as required by multi-table compares.
+const unmatchedIgnoredColumns = computed(() => {
+  if (!hasResults.value) return [];
+  const columnLists = batchResults.value.filter((item) => item.status !== "error").map((item) => item.columns);
+  if (columnLists.length === 0) return [];
+  const names = new Set<string>(globalIgnoredColumns.value);
+  for (const [table, columns] of Object.entries(ignoredColumnOverrides.value)) {
+    if (batchResults.value.some((item) => item.sourceTable === table && item.status !== "error")) {
+      for (const column of columns) names.add(column);
+    }
+  }
+  return ignoredColumnsWithoutMatch([...names], columnLists);
+});
 const hasResults = computed(() => batchResults.value.length > 0);
 // A compare reads both sides up to a fixed row budget, so a table larger than that budget
 // is reported through `*Truncated`. Surfacing it here keeps a partial diff from looking
@@ -353,7 +393,7 @@ async function fetchTableColumns(table: string): Promise<CompareKeyColumnOption[
   const generation = columnMetadataGeneration;
   loadingColumnTables.value = [...loadingColumnTables.value, table];
   try {
-    const columns = (await api.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
+    const columns = (await tableReads.getColumns(connectionId, database, schema, table)) as CompareKeyColumnOption[];
     if (generation !== columnMetadataGeneration) return [];
     tableColumns.value = { ...tableColumns.value, [table]: columns };
     delete tableColumnErrors.value[table];
@@ -395,6 +435,56 @@ function setTableKeyColumns(table: string, columns: string[]) {
   keyColumnOverrides.value = next;
 }
 
+function setTableIgnoredColumns(table: string, columns: string[]) {
+  const normalized = normalizeKeyColumns(columns);
+  const next = { ...ignoredColumnOverrides.value };
+  if (normalized.length === 0) delete next[table];
+  else next[table] = normalized;
+  ignoredColumnOverrides.value = next;
+}
+
+/** Union of the selected source tables' columns, feeding the global ignore picker. */
+const globalIgnoredColumnOptions = computed<CompareKeyColumnOption[]>(() => {
+  const seen = new Set<string>();
+  const options: CompareKeyColumnOption[] = [];
+  for (const table of selectedSourceTableNames.value) {
+    for (const column of columnsForTable(table)) {
+      const lower = column.name.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      options.push(column);
+    }
+  }
+  return options;
+});
+
+/** Effective ignored columns of a table (global ∪ per-table, minus match columns) for hints. */
+function effectiveTableIgnoredColumns(table: string): string[] {
+  const columns = columnsForTable(table).map((column) => column.name);
+  if (columns.length === 0) return normalizeKeyColumns([...globalIgnoredColumns.value, ...(ignoredColumnOverrides.value[table] ?? [])]);
+  return resolveEffectiveIgnoredColumns({
+    globalIgnoredColumns: globalIgnoredColumns.value,
+    tableIgnoredColumns: ignoredColumnOverrides.value[table],
+    columns,
+    keyColumns: effectiveKeyColumns(table),
+  });
+}
+
+/**
+ * "Ignore audit columns" shortcut: fills the editable global list with every
+ * involved column whose name contains create/update. Nothing is ignored
+ * automatically — the user can trim the list afterwards.
+ */
+function applyAuditColumnIgnoreShortcut() {
+  const existing = new Set(globalIgnoredColumns.value.map((column) => column.toLowerCase()));
+  const added = auditColumnCandidates(globalIgnoredColumnOptions.value.map((column) => column.name)).filter((column) => !existing.has(column.toLowerCase()));
+  if (added.length === 0) {
+    toast(t("dataCompare.auditColumnsNoneFound"), 3000);
+    return;
+  }
+  globalIgnoredColumns.value = [...globalIgnoredColumns.value, ...added];
+}
+
 function clearTableKeyColumnsOverride(table: string) {
   if (keyColumnOverrides.value[table] === undefined) return;
   const next = { ...keyColumnOverrides.value };
@@ -412,6 +502,14 @@ function pruneKeyColumnState(tables: string[]) {
     else overridesChanged = true;
   }
   if (overridesChanged) keyColumnOverrides.value = nextOverrides;
+
+  const nextIgnored: Record<string, string[]> = {};
+  let ignoredChanged = false;
+  for (const [table, columns] of Object.entries(ignoredColumnOverrides.value)) {
+    if (keep.has(table)) nextIgnored[table] = columns;
+    else ignoredChanged = true;
+  }
+  if (ignoredChanged) ignoredColumnOverrides.value = nextIgnored;
 
   const nextColumns: Record<string, CompareKeyColumnOption[]> = {};
   const nextErrors: Record<string, string> = {};
@@ -449,6 +547,15 @@ function buildSessionKeyColumnsByTable(): Record<string, string[]> {
   const overrides: Record<string, string[]> = {};
   for (const table of selectedSourceTableNames.value) {
     const override = keyColumnOverrides.value[table];
+    if (override !== undefined) overrides[table] = [...override];
+  }
+  return overrides;
+}
+
+function buildSessionIgnoredColumnsByTable(): Record<string, string[]> {
+  const overrides: Record<string, string[]> = {};
+  for (const table of selectedSourceTableNames.value) {
+    const override = ignoredColumnOverrides.value[table];
     if (override !== undefined) overrides[table] = [...override];
   }
   return overrides;
@@ -507,6 +614,8 @@ async function restoreDataCompareSession(session: DataCompareSession): Promise<v
     // Restore the per-table match columns so a reopened session keeps every
     // table's own selection instead of collapsing back to one global list.
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
+    globalIgnoredColumns.value = normalizeKeyColumns(config.globalIgnoredColumns ?? []);
+    ignoredColumnOverrides.value = normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable);
     resetTableColumnMetadata();
     batchResults.value = session.batchResults;
     syncPlan.value = session.syncPlan;
@@ -535,6 +644,8 @@ function dataCompareConfigSnapshot(): DataCompareConfigSnapshot {
     targetTable: targetTable.value,
     detailPreviewLimit: detailPreviewLimit.value,
     keyColumnsByTable: buildSessionKeyColumnsByTable(),
+    globalIgnoredColumns: [...globalIgnoredColumns.value],
+    ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
   };
 }
 
@@ -589,6 +700,8 @@ async function applyDataCompareConfig(config: DataCompareConfig): Promise<void> 
     sourceTable.value = availableTables.length === 1 ? (availableTables[0] ?? "") : "";
     if (config.targetTable && targetTables.value.includes(config.targetTable)) targetTable.value = config.targetTable;
     keyColumnOverrides.value = normalizeKeyColumnOverrides(config.keyColumnsByTable);
+    globalIgnoredColumns.value = normalizeKeyColumns(config.globalIgnoredColumns);
+    ignoredColumnOverrides.value = normalizeIgnoredColumnOverrides(config.ignoredColumnsByTable);
     resetTableColumnMetadata();
     if (config.detailPreviewLimit) detailPreviewLimit.value = config.detailPreviewLimit;
     void prefetchSelectedTableColumns(selectedSourceTableNames.value);
@@ -1006,6 +1119,8 @@ function startCompare(): void {
       targetTables: [...targetTables.value],
       targetTable: targetTable.value,
       keyColumnsByTable: buildSessionKeyColumnsByTable(),
+      globalIgnoredColumns: [...globalIgnoredColumns.value],
+      ignoredColumnsByTable: buildSessionIgnoredColumnsByTable(),
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, sourceSchema.value)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, targetSchema.value)}`,
     },
     tasks,
@@ -1182,6 +1297,24 @@ function formatRowValues(values: Record<string, DataCompareCellValue>): string {
       .map(([column, value]) => `${column}=${formatValue(value)}`)
       .join(", "),
   );
+}
+
+function diffRowSides(row: DataCompareRow | DataCompareModifiedRow, kind: DiffKind) {
+  if ("changes" in row) {
+    return [
+      { labelKey: "diff.target", entries: row.changes.map(({ column, target }) => [column, target] as const) },
+      { labelKey: "diff.source", entries: row.changes.map(({ column, source }) => [column, source] as const) },
+    ];
+  }
+  const entries = Object.entries(row.values);
+  return [
+    { labelKey: "diff.target", entries: kind === "removed" ? entries : [] },
+    { labelKey: "diff.source", entries: kind === "added" ? entries : [] },
+  ];
+}
+
+function formatDiffSideValue(value: DataCompareCellValue): string {
+  return value === "" ? '""' : truncateText(formatValue(value), 512);
 }
 
 function formatModifiedSummary(row: DataCompareModifiedRow): string {
@@ -1398,6 +1531,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="sourceConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="sourceDatabase"
                 :options="sourceDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1409,6 +1543,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="sourceSchemas.length"
                 v-model="sourceSchema"
                 :options="sourceSchemas"
@@ -1444,6 +1579,7 @@ onBeforeUnmount(() => {
               </div>
               <CompareConnectionSelect v-model="targetConnectionId" :disabled="comparing || executionLocked" :connections="compareConnections" :layout="store.sidebarLayout" />
               <SearchableSelect
+                object-kind="DATABASE"
                 v-model="targetDatabase"
                 :options="targetDatabases"
                 :placeholder="t('diff.selectDatabase')"
@@ -1455,6 +1591,7 @@ onBeforeUnmount(() => {
                 content-class="w-[var(--reka-popover-trigger-width)]"
               />
               <SearchableSelect
+                object-kind="SCHEMA"
                 v-if="targetSchemas.length"
                 v-model="targetSchema"
                 :options="targetSchemas"
@@ -1470,6 +1607,7 @@ onBeforeUnmount(() => {
               <div v-if="!isBatchCompare" class="space-y-1">
                 <Label class="text-xs font-medium">{{ t("dataCompare.targetTable") }}</Label>
                 <SearchableSelect
+                  object-kind="TABLE"
                   v-model="targetTable"
                   :options="targetTables"
                   :placeholder="t('dataCompare.selectTable')"
@@ -1558,10 +1696,58 @@ onBeforeUnmount(() => {
                           {{ t("dataCompare.keyColumnsResetAuto") }}
                         </Button>
                       </div>
+                      <div class="space-y-1 border-t pt-2">
+                        <Label class="text-[11px] font-medium text-muted-foreground">{{ t("dataCompare.ignoredColumns") }}</Label>
+                        <CompareKeyColumnsSelect
+                          :model-value="ignoredColumnOverrides[row.table] ?? []"
+                          :columns="columnsForTable(row.table)"
+                          :excluded-columns="row.columns"
+                          :loading="row.loading"
+                          :disabled="comparing || executionLocked"
+                          :placeholder="t('dataCompare.ignoredColumnsSelectPlaceholder')"
+                          @update:model-value="(columns) => setTableIgnoredColumns(row.table, columns)"
+                        />
+                        <div v-if="effectiveTableIgnoredColumns(row.table).length" class="text-[11px] text-muted-foreground">
+                          {{ t("dataCompare.ignoredColumnsEffective", { columns: effectiveTableIgnoredColumns(row.table).join(", ") }) }}
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="space-y-1" data-ignored-columns-section>
+            <div class="flex flex-wrap items-center gap-2">
+              <Label class="text-xs font-medium">{{ t("dataCompare.ignoredColumns") }}</Label>
+              <Button v-if="selectedSourceTableNames.length" size="sm" variant="ghost" class="h-6 px-1.5 text-[11px]" :disabled="comparing || executionLocked" @click="applyAuditColumnIgnoreShortcut">
+                {{ t("dataCompare.ignoreAuditColumns") }}
+              </Button>
+              <span class="text-[11px] text-muted-foreground">{{ t("dataCompare.ignoredColumnsHint") }}</span>
+            </div>
+
+            <div v-if="!selectedSourceTableNames.length" class="text-[11px] text-muted-foreground">
+              {{ t("dataCompare.keyColumnsSelectTableHint") }}
+            </div>
+            <!-- Single table: the global list is that table's list. -->
+            <div v-else-if="singleKeyColumnRow" class="space-y-1">
+              <CompareKeyColumnsSelect
+                v-model="globalIgnoredColumns"
+                :columns="columnsForTable(singleKeyColumnRow.table)"
+                :excluded-columns="singleKeyColumnRow.columns"
+                :loading="singleKeyColumnRow.loading"
+                :disabled="comparing || executionLocked"
+                :placeholder="t('dataCompare.ignoredColumnsSelectPlaceholder')"
+              />
+              <div v-if="effectiveTableIgnoredColumns(singleKeyColumnRow.table).length" class="text-[11px] text-muted-foreground">
+                {{ t("dataCompare.ignoredColumnsEffective", { columns: effectiveTableIgnoredColumns(singleKeyColumnRow.table).join(", ") }) }}
+              </div>
+            </div>
+            <!-- Batch compare: one global list applied to every table. -->
+            <div v-else class="space-y-1">
+              <CompareKeyColumnsSelect v-model="globalIgnoredColumns" :columns="globalIgnoredColumnOptions" :disabled="comparing || executionLocked" :placeholder="t('dataCompare.ignoredColumnsSelectPlaceholder')" />
+              <div class="text-[11px] text-muted-foreground">{{ t("dataCompare.ignoredColumnsPerTableHint") }}</div>
             </div>
           </div>
 
@@ -1576,6 +1762,12 @@ onBeforeUnmount(() => {
                 <div class="min-w-0 space-y-2">
                   <div>{{ summary }}</div>
                   <div class="text-xs text-muted-foreground">{{ selectedSummary }}</div>
+                  <div v-if="totalIgnoredOnlyCount > 0" class="text-xs text-muted-foreground" data-ignored-only-summary>
+                    {{ t("dataCompare.ignoredOnlySummary", { count: totalIgnoredOnlyCount }) }}
+                  </div>
+                  <div v-if="unmatchedIgnoredColumns.length" class="text-xs text-amber-700 dark:text-amber-400" data-ignored-columns-warning>
+                    {{ t("dataCompare.ignoredColumnsNotFound", { columns: unmatchedIgnoredColumns.join(", ") }) }}
+                  </div>
                 </div>
                 <Button v-if="canExportDiffs" size="sm" variant="outline" class="h-7 shrink-0 text-xs" :disabled="exportingDiffs" @click="exportDiffResultsXlsx">
                   <Download class="h-3.5 w-3.5" />
@@ -1607,6 +1799,9 @@ onBeforeUnmount(() => {
                 <Button size="sm" variant="outline" class="h-7 text-xs" :class="showRemoved ? 'border-primary' : ''" @click="showRemoved = !showRemoved"> {{ t("diff.removed") }} · {{ totalRemoved }} </Button>
                 <Button size="sm" variant="outline" class="h-7 text-xs" :class="showModified ? 'border-primary' : ''" @click="showModified = !showModified"> {{ t("diff.modified") }} · {{ totalModified }} </Button>
                 <span class="flex-1" />
+                <Button size="sm" variant="outline" class="h-7 text-xs" :aria-pressed="sideBySideDiff" :class="{ 'border-primary': sideBySideDiff }" @click="sideBySideDiff = !sideBySideDiff">
+                  {{ t("dataCompare.sideBySideDiff") }}
+                </Button>
                 <Select v-model="detailPreviewLimit">
                   <SelectTrigger class="h-7 w-32 text-xs">
                     <SelectValue />
@@ -1724,7 +1919,14 @@ onBeforeUnmount(() => {
                       </Button>
                     </div>
 
-                    <DynamicScroller :items="rowsForDisplay(item, kind)" :min-item-size="DIFF_ROW_MIN_HEIGHT" :key-field="diffRowKey" class="max-h-72 overflow-auto" :style="{ height: `${Math.min(rowsForDisplay(item, kind).length * DIFF_ROW_MIN_HEIGHT, DIFF_LIST_MAX_HEIGHT)}px` }">
+                    <DynamicScroller
+                      :key="sideBySideDiff ? 'side-by-side' : 'summary'"
+                      :items="rowsForDisplay(item, kind)"
+                      :min-item-size="diffRowMinHeight"
+                      :key-field="diffRowKey"
+                      class="max-h-72 overflow-auto"
+                      :style="{ height: `${Math.min(rowsForDisplay(item, kind).length * diffRowMinHeight, DIFF_LIST_MAX_HEIGHT)}px` }"
+                    >
                       <template #default="{ item: row, active, index }">
                         <DynamicScrollerItem :item="row" :index="index" :active="active" :data-index="index">
                           <button type="button" class="flex w-full items-start gap-3 px-3 py-2 text-left text-xs hover:bg-muted/40 disabled:cursor-not-allowed disabled:opacity-60" :disabled="!item.syncEligible" @click="toggleRowSelection(item, kind, index)">
@@ -1732,7 +1934,23 @@ onBeforeUnmount(() => {
                             <Square v-else class="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
                             <div class="min-w-0 flex-1">
                               <div class="font-mono">{{ formatKeyValues(row.keyValues) }}</div>
-                              <div class="mt-1 text-muted-foreground break-words">
+                              <div v-if="sideBySideDiff" class="mt-2 grid grid-cols-2 gap-2">
+                                <div
+                                  v-for="side in diffRowSides(row, kind)"
+                                  :key="side.labelKey"
+                                  role="group"
+                                  :aria-label="t(side.labelKey)"
+                                  class="min-w-0 rounded border px-2 py-1"
+                                  :class="side.entries.length === 0 ? 'bg-muted/30' : side.labelKey === 'diff.target' ? 'bg-red-500/10' : 'bg-green-500/10'"
+                                >
+                                  <div class="mb-1 font-medium">{{ t(side.labelKey) }}</div>
+                                  <div v-if="side.entries.length === 0" class="text-muted-foreground">{{ t("dataCompare.noRowOnSide") }}</div>
+                                  <div v-for="[column, value] in side.entries" :key="column" class="truncate font-mono" :title="formatDiffSideValue(value)">
+                                    <span class="text-muted-foreground">{{ column }}</span> {{ formatDiffSideValue(value) }}
+                                  </div>
+                                </div>
+                              </div>
+                              <div v-else class="mt-1 text-muted-foreground break-words">
                                 {{ kind === "modified" ? formatModifiedSummary(row as DataCompareModifiedRow) : formatRowValues((row as DataCompareRow).values) }}
                               </div>
                             </div>

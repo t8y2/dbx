@@ -23,6 +23,7 @@ export type RouteInput = {
   /** Endpoint table ids to ignore as obstacles */
   endpointIds: [string, string];
   offset?: number;
+  allowExteriorDetours?: boolean;
 };
 
 const AXIS_EPS = 0.5;
@@ -162,14 +163,31 @@ export function routeOrthogonalAroundObstacles(input: RouteInput): Point[] | nul
     [so, { x: Math.min(so.x, si.x) - offset, y: so.y }, { x: Math.min(so.x, si.x) - offset, y: si.y }, si],
     [so, { x: Math.max(so.x, si.x) + offset, y: so.y }, { x: Math.max(so.x, si.x) + offset, y: si.y }, si],
   ];
+  if (input.allowExteriorDetours && obstacles.length > 0) {
+    // Full-height export cards can extend past every fixed-offset corridor.
+    let left = Math.min(so.x, si.x);
+    let right = Math.max(so.x, si.x);
+    let top = Math.min(so.y, si.y);
+    let bottom = Math.max(so.y, si.y);
+    for (const rect of [...obstacles, ...endpoints]) {
+      left = Math.min(left, rect.x);
+      right = Math.max(right, rect.x + rect.width);
+      top = Math.min(top, rect.y);
+      bottom = Math.max(bottom, rect.y + rect.height);
+    }
+    for (const x of [left - offset, right + offset]) corridors.push([so, { x, y: so.y }, { x, y: si.y }, si]);
+    for (const y of [top - offset, bottom + offset]) corridors.push([so, { x: so.x, y }, { x: si.x, y }, si]);
+  }
 
   let best: Point[] | null = null;
   let bestLen = Infinity;
   for (const corridor of corridors) {
-    const cleaned = collapseColinearPoints(dedupePoints([s, ...corridor, t]));
+    const withStubs = dedupePoints([s, ...corridor, t]);
+    const cleaned = collapseColinearPoints(withStubs);
     if (cleaned.length < 2) continue;
     if (pathHitsObstacles(cleaned, obstacles)) continue;
-    if (pathSkimsEndpoints(cleaned, endpoints, offset)) continue;
+    // An exterior lane can continue straight from a handle after its stub is merged.
+    if (pathSkimsEndpoints(input.allowExteriorDetours ? withStubs : cleaned, endpoints, offset)) continue;
     const len = polylineLength(cleaned);
     if (len < bestLen) {
       bestLen = len;
@@ -314,6 +332,20 @@ export function alignWaypointsToEndpoints(waypoints: Point[], sourceX: number, s
   }
 
   return cleaned;
+}
+
+export function selfRelationshipPoints(source: Point, target: Point, offset = EDGE_ROUTE_OFFSET): Point[] {
+  const bendX = (offset < 0 ? Math.min(source.x, target.x) : Math.max(source.x, target.x)) + offset;
+  // A relationship can refer to the same column or to two collapsed fields.
+  const coincident = Math.abs(source.y - target.y) < 1;
+  const sourceY = coincident ? source.y - 5 : source.y;
+  const targetY = coincident ? target.y + 5 : target.y;
+  return [
+    { x: source.x, y: sourceY },
+    { x: bendX, y: sourceY },
+    { x: bendX, y: targetY },
+    { x: target.x, y: targetY },
+  ];
 }
 
 export function pointsToSvgPath(points: Point[]): string {

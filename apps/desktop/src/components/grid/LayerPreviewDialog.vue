@@ -1,10 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch, onBeforeUnmount, nextTick } from "vue";
+import { computed, ref, shallowRef, watch, onBeforeUnmount, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { Camera, Loader2, Map, Maximize2, Minimize2, X } from "@lucide/vue";
+import { Camera, FileDown, Loader2, Map, Maximize2, Minimize2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { useToast } from "@/composables/useToast";
+import { formatError } from "@/lib/backend/errorUtils";
+import { saveTextFile } from "@/lib/export/saveTextFile";
 import { renderGeometryFeaturesIndependently } from "@/lib/dataGrid/geometryLayerPreview";
 import { prepareCoordsToLatLng, type CoordinateToLatLng } from "@/lib/dataGrid/geometryProjection";
 import { getSpatialReference, SHORTLIST_SRIDS } from "@/lib/dataGrid/spatialReferenceCatalog";
@@ -24,6 +28,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { toast } = useToast();
 const mapContainer = ref<HTMLDivElement>();
 const mapError = ref<string>("");
 const isLoadingMap = ref(false);
@@ -109,7 +114,7 @@ function onResizePointerUp() {
 // ── Leaflet ───────────────────────────────────────────────────────────────
 let _L: typeof L | null = null;
 let map: L.Map | null = null;
-let geoLayer: L.FeatureGroup | null = null;
+const geoLayer = shallowRef<L.FeatureGroup | null>(null);
 let labelLayer: L.LayerGroup | null = null;
 let tileLayer: L.TileLayer | null = null;
 let overlayTileLayer: L.TileLayer | null = null;
@@ -229,6 +234,23 @@ const dialogTitle = computed(() => props.title || t("grid.layerPreview"));
 // ── Label property ─────────────────────────────────────────────────────────
 const labelProperties = ref<string[]>([]);
 const labelProperty = ref<string>("");
+const attributeFilterInput = ref("");
+const attributeFilter = ref("");
+const noMatchingFeatures = ref(false);
+
+function visiblePreviewFeatures(): PreviewFeature[] {
+  const features: PreviewFeature[] = _geojsonData?.features ?? [];
+  const filter = attributeFilter.value;
+  if (!filter) return features;
+  return features.filter((feature) => Object.values(feature.properties ?? {}).some((value) => value != null && String(value).toLocaleLowerCase().includes(filter)));
+}
+
+function applyAttributeFilter() {
+  const filter = attributeFilterInput.value.trim().toLocaleLowerCase();
+  if (filter === attributeFilter.value) return;
+  attributeFilter.value = filter;
+  void refreshLayer();
+}
 
 function parseLabelProperties(data: any) {
   const keys = new Set<string>();
@@ -259,8 +281,7 @@ function updateLabels() {
   const L = _L;
   labelLayer = L.layerGroup().addTo(map);
 
-  const features = _geojsonData.features || [];
-  for (const f of features) {
+  for (const f of visiblePreviewFeatures()) {
     const value = f.properties?.[prop];
     if (value == null) continue;
     const coords = getLabelCoords(f.geometry, featureSrid(f));
@@ -340,7 +361,7 @@ function popupContent(feature: any): string {
     }
   }
   const geom = feature.geometry?.type ?? "?";
-  return `<div class="text-xs leading-relaxed"><div class="mb-1 font-semibold text-[#ff6600]">${geom}</div><table>${rows.join("")}</table></div>`;
+  return `<div class="layer-preview-popup-details text-xs leading-relaxed" tabindex="0"><div class="mb-1 font-semibold text-[#ff6600]">${geom}</div><table>${rows.join("")}</table></div>`;
 }
 
 async function initMap() {
@@ -391,7 +412,7 @@ async function initMap() {
 }
 
 async function addGeoJsonToMap(generation: number) {
-  if (!map || geoLayer) return;
+  if (!map || geoLayer.value) return;
   try {
     _geojsonData = JSON.parse(props.geojson);
   } catch {
@@ -424,10 +445,12 @@ async function renderLayer(generation: number) {
   if (!map || !_geojsonData || !_L) return;
   skippedFeatureCount.value = 0;
   const leaflet = _L;
-  const data = _geojsonData;
 
   try {
-    const features = (data.features ?? []) as PreviewFeature[];
+    const features = visiblePreviewFeatures();
+    noMatchingFeatures.value = Boolean(attributeFilter.value) && features.length === 0;
+    if (noMatchingFeatures.value) return;
+
     const sridsNeeded = new Set<number>();
     for (const feature of features) {
       const srid = featureSrid(feature);
@@ -445,7 +468,8 @@ async function renderLayer(generation: number) {
     }
     coordinateConverters = converters;
 
-    geoLayer = leaflet.featureGroup().addTo(map);
+    const group = leaflet.featureGroup().addTo(map);
+    geoLayer.value = group;
     const summary = renderGeometryFeaturesIndependently(
       features,
       (feature) => {
@@ -469,7 +493,7 @@ async function renderLayer(generation: number) {
         });
         return { layer, srid };
       },
-      (layer) => layer.addTo(geoLayer!),
+      (layer) => layer.addTo(group),
       (error) => console.warn("[LayerPreview] skipped invalid feature", error),
     );
     skippedFeatureCount.value = summary.skipped;
@@ -478,7 +502,7 @@ async function renderLayer(generation: number) {
       return;
     }
 
-    const bounds = geoLayer.getBounds();
+    const bounds = group.getBounds();
     if (bounds.isValid()) {
       map.fitBounds(bounds, { padding: [30, 30], maxZoom: 18 });
     }
@@ -490,15 +514,19 @@ async function renderLayer(generation: number) {
   }
 }
 
-async function applySrid(next: number) {
+function applySrid(next: number) {
   selectedSrid.value = next;
+  return refreshLayer();
+}
+
+async function refreshLayer() {
   mapError.value = "";
   if (!map) return;
   mapGeneration++;
   const generation = mapGeneration;
-  if (geoLayer) {
-    map.removeLayer(geoLayer);
-    geoLayer = null;
+  if (geoLayer.value) {
+    map.removeLayer(geoLayer.value);
+    geoLayer.value = null;
   }
   if (labelLayer) {
     map.removeLayer(labelLayer);
@@ -600,7 +628,7 @@ function cleanupMap() {
   mapResizeObserver?.disconnect();
   mapResizeObserver = null;
   labelLayer = null;
-  geoLayer = null;
+  geoLayer.value = null;
   tileLayer = null;
   overlayTileLayer = null;
   if (map) {
@@ -614,12 +642,29 @@ function cleanupMap() {
   showCustomSrid.value = false;
   customSridInput.value = "";
   labelProperty.value = "";
+  attributeFilterInput.value = "";
+  attributeFilter.value = "";
+  noMatchingFeatures.value = false;
   isLoadingMap.value = false;
   skippedFeatureCount.value = 0;
 }
 
 function close() {
   emit("update:open", false);
+}
+
+async function saveAsGeoJson() {
+  if (!geoLayer.value || mapError.value || isLoadingMap.value || isExporting.value) return;
+  isExporting.value = true;
+  try {
+    // Leaflet exports the already projected layers, including the original feature properties.
+    const content = JSON.stringify(geoLayer.value.toGeoJSON(false), null, 2);
+    await saveTextFile(content, `map-${Date.now()}.geojson`, "GeoJSON", "geojson");
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: formatError(error) }), 5000);
+  } finally {
+    isExporting.value = false;
+  }
 }
 
 async function saveAsImage() {
@@ -709,6 +754,18 @@ onBeforeUnmount(() => cleanupMap());
           </option>
         </select>
 
+        <form class="flex min-w-0 items-center gap-1.5" @submit.prevent="applyAttributeFilter">
+          <input
+            v-model="attributeFilterInput"
+            type="search"
+            :aria-label="t('grid.layerPreviewAttributeFilter')"
+            :placeholder="t('grid.layerPreviewAttributeFilter')"
+            :disabled="isLoadingMap"
+            class="h-6 w-40 min-w-0 rounded border bg-background px-1.5 text-[11px] outline-none focus-visible:border-ring"
+          />
+          <Button type="submit" size="sm" variant="outline" :disabled="isLoadingMap" class="h-6 shrink-0 px-2 text-[11px]">{{ t("grid.filter") }}</Button>
+        </form>
+
         <!-- Basemap selector -->
         <Popover v-model:open="customBasemapOpen">
           <PopoverAnchor as-child>
@@ -755,11 +812,27 @@ onBeforeUnmount(() => cleanupMap());
           </PopoverContent>
         </Popover>
 
-        <!-- Save as image -->
-        <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:bg-accent hover:text-accent-foreground" :title="t('grid.layerPreviewExport')" :disabled="isExporting" @click="saveAsImage">
-          <Camera v-if="!isExporting" class="h-3.5 w-3.5" />
-          <Loader2 v-else class="h-3.5 w-3.5 animate-spin" />
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:bg-accent hover:text-accent-foreground" :title="t('grid.export')" :aria-label="t('grid.export')" :disabled="isLoadingMap || isExporting">
+              <Loader2 v-if="isExporting" class="h-3.5 w-3.5 animate-spin" />
+              <FileDown v-else class="h-3.5 w-3.5" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-64">
+            <DropdownMenuItem class="gap-2" @select="saveAsImage">
+              <Camera class="h-3.5 w-3.5" />
+              {{ t("grid.layerPreviewExport") }} (PNG)
+            </DropdownMenuItem>
+            <DropdownMenuItem class="items-start gap-2" :disabled="!geoLayer || !!mapError" @select="saveAsGeoJson">
+              <FileDown class="mt-0.5 h-3.5 w-3.5" />
+              <div class="min-w-0">
+                <div>{{ t("grid.layerPreviewExportGeoJson") }}</div>
+                <div class="text-xs text-muted-foreground">{{ t("grid.layerPreviewExportGeoJsonScope") }}</div>
+              </div>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         <!-- Maximise -->
         <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground hover:bg-accent hover:text-accent-foreground" :title="isMaximized ? t('grid.layerPreviewRestore') : t('grid.layerPreviewMaximize')" @click="toggleMaximize">
@@ -777,6 +850,9 @@ onBeforeUnmount(() => cleanupMap());
         <div v-if="isLoadingMap" class="absolute inset-0 z-10 flex items-center justify-center bg-background/70 text-xs text-muted-foreground pointer-events-none" data-map-placeholder>{{ t("grid.layerPreviewLoading") }}</div>
         <div v-if="mapError" class="absolute inset-0 z-20 flex items-center justify-center bg-background/90 p-4 text-sm text-destructive">
           {{ mapError }}
+        </div>
+        <div v-if="noMatchingFeatures" role="status" class="pointer-events-none absolute inset-x-0 top-3 z-[1000] flex justify-center px-3">
+          <span class="rounded border bg-background px-2 py-1 text-xs text-muted-foreground shadow">{{ t("tabs.noMatchingResults") }}</span>
         </div>
       </div>
 
@@ -802,6 +878,12 @@ onBeforeUnmount(() => cleanupMap());
 }
 .layer-preview-dialog .leaflet-popup-content {
   margin: 8px 12px;
+}
+.layer-preview-popup-details {
+  max-height: min(240px, 40vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
 }
 .layer-preview-label span {
   display: inline-block;

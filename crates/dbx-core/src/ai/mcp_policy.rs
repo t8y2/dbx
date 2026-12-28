@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use crate::models::connection::ConnectionConfig;
 use crate::production_safety::sql_references_disallowed_database_for_connection;
-use crate::storage::McpGlobalPolicy;
+use crate::storage::{McpDatabaseScope, McpGlobalPolicy};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -46,10 +46,22 @@ enum SidebarOrderEntry {
 /// Resolve each connection's stable group ids and display names from the
 /// persisted sidebar tree. Legacy `connectionIds` group entries remain valid.
 pub fn connection_group_paths(layout: &Value) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+    Ok(connection_group_layout(layout)?.connections)
+}
+
+/// Use a single snapshot for path disambiguation and membership. The connection
+/// map alone cannot distinguish siblings when one of them is empty.
+#[derive(Default)]
+pub struct McpGroupLayout {
+    pub connections: HashMap<String, McpConnectionGroupPath>,
+    pub groups: Vec<McpConnectionGroupPath>,
+}
+
+pub fn connection_group_layout(layout: &Value) -> Result<McpGroupLayout, String> {
     let layout = serde_json::from_value::<SidebarLayout>(layout.clone())
         .map_err(|error| format!("INVALID_SIDEBAR_LAYOUT: {error}"))?;
     let groups = layout.groups.into_iter().map(|group| (group.id, group.name)).collect::<HashMap<_, _>>();
-    let mut paths = HashMap::new();
+    let mut paths = McpGroupLayout::default();
     collect_connection_group_paths(&layout.order, &groups, &mut McpConnectionGroupPath::default(), &mut paths)?;
     Ok(paths)
 }
@@ -58,23 +70,24 @@ fn collect_connection_group_paths(
     entries: &[SidebarOrderEntry],
     groups: &HashMap<String, String>,
     path: &mut McpConnectionGroupPath,
-    paths: &mut HashMap<String, McpConnectionGroupPath>,
+    paths: &mut McpGroupLayout,
 ) -> Result<(), String> {
     for entry in entries {
         match entry {
             SidebarOrderEntry::Connection { id } => {
-                paths.insert(id.clone(), path.clone());
+                paths.connections.insert(id.clone(), path.clone());
             }
             SidebarOrderEntry::Group { id, children, connection_ids } => {
                 let name =
                     groups.get(id).ok_or_else(|| format!("INVALID_SIDEBAR_LAYOUT: group '{id}' has no metadata"))?;
                 path.ids.push(id.clone());
                 path.names.push(name.clone());
+                paths.groups.push(path.clone());
                 if let Some(children) = children {
                     collect_connection_group_paths(children, groups, path, paths)?;
                 } else if let Some(connection_ids) = connection_ids {
                     for connection_id in connection_ids {
-                        paths.insert(connection_id.clone(), path.clone());
+                        paths.connections.insert(connection_id.clone(), path.clone());
                     }
                 }
                 path.ids.pop();
@@ -100,6 +113,22 @@ pub fn policy_allows_connection(
                 path.ids.iter().any(|id| policy.allowed_group_ids.iter().any(|allowed| allowed == id))
             })
     })
+}
+
+pub fn policy_allows_tool(policy: &McpGlobalPolicy, tool_name: &str) -> bool {
+    let Some(allowed) = policy.allowed_tool_names.as_ref() else { return true };
+    if allowed.iter().any(|name| name == tool_name) {
+        return true;
+    }
+    // Plugin wildcard entries: plugin tool names are discovered from sidecars
+    // at runtime, so a static settings list cannot name them individually —
+    // `dbx_<prefix>__*` exposes every tool of one plugin, `dbx_*__*` every
+    // plugin. Static tools never contain the `__` separator, so a wildcard
+    // cannot widen their access.
+    let Some((prefix, _)) = tool_name.strip_prefix("dbx_").and_then(|rest| rest.split_once("__")) else {
+        return false;
+    };
+    !prefix.is_empty() && allowed.iter().any(|name| name == "dbx_*__*" || name == &format!("dbx_{prefix}__*"))
 }
 
 /// Resolve an omitted or blank request database to the connection default.
@@ -181,17 +210,50 @@ pub fn connection_allows_salesforce_dml(policy: &McpGlobalPolicy, connection_id:
         .is_some_and(|rule| rule.allow_salesforce_dml && !rule.read_only)
 }
 
-/// Reject qualified SQL references when database-specific execution rules are
-/// present and individual referenced databases have not been evaluated.
+/// Reject a database outside the connection's configured database scope,
+/// mirroring the MCP server: no rule or `All` admits every database,
+/// `Selected` admits only the listed databases, and `None` admits none. The
+/// scope applies whether or not per-database execution rules are configured.
+pub fn ensure_database_in_connection_scope(
+    policy: &McpGlobalPolicy,
+    connection_id: &str,
+    database: &str,
+) -> Result<(), String> {
+    let Some(rule) = policy.connection_policies.iter().find(|rule| rule.connection_id == connection_id) else {
+        return Ok(());
+    };
+    match rule.database_scope {
+        McpDatabaseScope::All => Ok(()),
+        McpDatabaseScope::Selected if rule.allowed_databases.iter().any(|allowed| allowed == database) => Ok(()),
+        McpDatabaseScope::Selected | McpDatabaseScope::None => Err(format!(
+            "DATABASE_OUT_OF_SCOPE: Database \"{database}\" is not allowed by the connection access policy."
+        )),
+    }
+}
+
+/// Reject SQL outside the connection's database scope: the requested
+/// database must be in scope, a `Selected` scope also bounds qualified
+/// references to the listed databases, and qualified references are rejected
+/// when database-specific execution rules are present and individual
+/// referenced databases have not been evaluated.
 pub fn ensure_sql_database_execution_scope(
     policy: &McpGlobalPolicy,
     connection: &ConnectionConfig,
     active_database: &str,
     sql: &str,
 ) -> Result<(), String> {
+    ensure_database_in_connection_scope(policy, &connection.id, active_database)?;
     let Some(rule) = policy.connection_policies.iter().find(|rule| rule.connection_id == connection.id) else {
         return Ok(());
     };
+    if matches!(rule.database_scope, McpDatabaseScope::Selected)
+        && sql_references_disallowed_database_for_connection(sql, connection, active_database, &rule.allowed_databases)
+    {
+        return Err(
+            "DATABASE_OUT_OF_SCOPE: SQL references a database that is not allowed by the connection access policy."
+                .to_string(),
+        );
+    }
     if rule.database_policies.is_empty()
         || !sql_references_disallowed_database_for_connection(
             sql,
@@ -267,10 +329,10 @@ pub fn ensure_mongo_database_execution_scope(
 #[cfg(test)]
 mod tests {
     use super::{
-        connection_allows_salesforce_dml, effective_database_execution_policy, resolve_database,
-        MCP_EXECUTION_POLICY_VERSION,
+        connection_allows_salesforce_dml, effective_database_execution_policy, ensure_database_in_connection_scope,
+        resolve_database, MCP_EXECUTION_POLICY_VERSION,
     };
-    use crate::storage::{McpConnectionPolicy, McpDatabasePolicy, McpGlobalPolicy};
+    use crate::storage::{McpConnectionPolicy, McpDatabasePolicy, McpDatabaseScope, McpGlobalPolicy};
 
     fn policy(version: Option<u8>) -> McpGlobalPolicy {
         McpGlobalPolicy {
@@ -346,6 +408,24 @@ mod tests {
 
         open.connection_policies[0].allow_salesforce_dml = true;
         assert!(connection_allows_salesforce_dml(&open, "conn"));
+    }
+
+    #[test]
+    fn connection_scope_applies_without_database_policies() {
+        let mut policy = policy(Some(MCP_EXECUTION_POLICY_VERSION));
+        policy.connection_policies[0].database_policies.clear();
+
+        policy.connection_policies[0].database_scope = McpDatabaseScope::Selected;
+        policy.connection_policies[0].allowed_databases = vec!["db".to_string()];
+        assert!(ensure_database_in_connection_scope(&policy, "conn", "db").is_ok());
+        assert!(ensure_database_in_connection_scope(&policy, "conn", "other").is_err());
+
+        policy.connection_policies[0].database_scope = McpDatabaseScope::None;
+        assert!(ensure_database_in_connection_scope(&policy, "conn", "db").is_err());
+
+        policy.connection_policies[0].database_scope = McpDatabaseScope::All;
+        assert!(ensure_database_in_connection_scope(&policy, "conn", "other").is_ok());
+        assert!(ensure_database_in_connection_scope(&policy, "unruled", "other").is_ok());
     }
 
     #[test]

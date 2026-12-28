@@ -185,8 +185,11 @@ fn connection_config(id: &str, database: BenchDatabase) -> Result<ConnectionConf
         transport_layers: Vec::new(),
         connect_timeout_secs: 15,
         query_timeout_secs: 120,
+
+        write_timeout_secs: 0,
         idle_timeout_secs: 60,
         manual_transaction_timeout_secs: 300,
+        mysql_connection_limit: 0,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: std::env::var("DBX_BENCH_SSL").is_ok_and(|value| value.eq_ignore_ascii_case("true")),
@@ -225,6 +228,7 @@ fn connection_config(id: &str, database: BenchDatabase) -> Result<ConnectionConf
         is_production: false,
         production_databases: Vec::new(),
         production_badge_scope: None,
+        watermark: None,
         database_info: None,
     })
 }

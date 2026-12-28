@@ -112,6 +112,7 @@ async fn live_clickhouse_query_result_export_xlsx_streams_random_order_query_onc
         export_column_extras: None,
         column_comments: None,
         header_comment_rows: false,
+        bigint_as_text: false,
         auto_filter: None,
         identifier_quote: None,
         numeric_column_right_align: false,

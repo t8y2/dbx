@@ -104,6 +104,15 @@ export const useTableCopyTaskStore = defineStore("tableCopyTask", () => {
     if (cancelRequested) throw new CopyCancelled();
   }
 
+  function completeUnknownTask(execution: string, databaseTerminal: boolean | undefined) {
+    const current = task.value;
+    // A lost response cannot become a success. Release the task only when the
+    // database confirms that this execution has ended.
+    if (executionId.value !== execution || current?.status !== "unknown" || databaseTerminal !== true) return;
+    current.finishedAt = Date.now();
+    executionId.value = undefined;
+  }
+
   async function cancel() {
     if (!task.value || !busy.value || cancelSending.value) return;
     if (task.value.phase === "refreshing") return; // The database outcome is already final.
@@ -119,6 +128,7 @@ export const useTableCopyTaskStore = defineStore("tableCopyTask", () => {
       // a missing registration, or a cancellation request, as a completed copy.
       for (let attempt = 0; attempt < 5 && executionId.value === id; attempt++) {
         const result = await observeExecution(id, true);
+        completeUnknownTask(id, result.databaseTerminal);
         if (result.requested || result.terminal) break;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -135,12 +145,7 @@ export const useTableCopyTaskStore = defineStore("tableCopyTask", () => {
     cancelSending.value = true;
     try {
       const result = await observeExecution(id, false);
-      // A lost response never becomes a success or permission to replay. Only
-      // release the running-task guard when the original DB execution ended.
-      if (executionId.value === id && task.value.status === "unknown" && result.databaseTerminal === true) {
-        executionId.value = undefined;
-        task.value.finishedAt = Date.now();
-      }
+      completeUnknownTask(id, result.databaseTerminal);
     } catch (error) {
       task.value.cancelError = message(error);
     } finally {

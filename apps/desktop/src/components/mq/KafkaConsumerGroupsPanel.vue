@@ -1,14 +1,51 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { formatError } from "@/lib/backend/errorUtils";
-import { mqGetKafkaConsumerGroupSnapshot } from "@/lib/backend/api";
-import type { KafkaConsumerGroupSummary } from "@/types/mq";
+import { mqDeleteSubscription, mqGetKafkaConsumerGroupSnapshot } from "@/lib/backend/api";
+import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
+import TruncatedTextTooltip from "@/components/ui/TruncatedTextTooltip.vue";
+import type { KafkaConsumerGroupSummary, KafkaConsumerGroupPartitionLag } from "@/types/mq";
 import MqPanelToolbar from "./shared/MqPanelToolbar.vue";
 import MqSearchInput from "./shared/MqSearchInput.vue";
+import KafkaTableBody from "./shared/KafkaTableBody.vue";
+
+const GROUP_COLUMN_WIDTHS_STORAGE_KEY = "dbx-mq-kafka-consumer-group-column-widths";
+
+const groupColumns = [
+  { key: "groupId", labelKey: "mqKafkaConsumerGroups.groupId", minWidth: 160, defaultWidth: 280 },
+  { key: "state", labelKey: "mqKafkaConsumerGroups.state", minWidth: 80, defaultWidth: 110 },
+  { key: "members", labelKey: "mqKafkaConsumerGroups.members", minWidth: 80, defaultWidth: 110 },
+  { key: "topics", labelKey: "mqKafkaConsumerGroups.topics", minWidth: 140, defaultWidth: 240 },
+  { key: "totalLag", labelKey: "mqKafkaConsumerGroups.totalLag", minWidth: 90, defaultWidth: 120 },
+] as const;
+
+type GroupColumn = (typeof groupColumns)[number];
+type GroupColumnKey = GroupColumn["key"];
+
+function loadGroupColumnWidths(): Partial<Record<GroupColumnKey, number>> {
+  try {
+    const parsed: unknown = JSON.parse(safeLocalStorageGet(GROUP_COLUMN_WIDTHS_STORAGE_KEY) ?? "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const widths: Partial<Record<GroupColumnKey, number>> = {};
+    for (const column of groupColumns) {
+      const width = (parsed as Record<string, unknown>)[column.key];
+      if (typeof width === "number" && Number.isFinite(width) && width > 0) {
+        widths[column.key] = Math.max(column.minWidth, Math.round(width));
+      }
+    }
+    return widths;
+  } catch {
+    // Corrupt or unavailable storage must not prevent the consumer group list from opening.
+    return {};
+  }
+}
 
 interface Props {
   connectionId: string;
+  readOnly?: boolean;
+  confirmWrite?: (operation: string) => Promise<boolean>;
 }
 
 const props = defineProps<Props>();
@@ -17,12 +54,78 @@ const emit = defineEmits<{
 }>();
 const { t } = useI18n();
 
-const groups = ref<KafkaConsumerGroupSummary[]>([]);
+const groupViewport = ref<HTMLElement>();
+const partitionViewport = ref<HTMLElement>();
+const groups = shallowRef<KafkaConsumerGroupSummary[]>([]);
 const selectedGroupId = ref<string>();
 const searchKeyword = ref("");
 const loading = ref(false);
 const error = ref<string>();
+const deleteTarget = ref<string>();
+const deleteError = ref<string>();
+const deleting = ref(false);
 let loadSequence = 0;
+
+const groupColumnWidths = ref<Partial<Record<GroupColumnKey, number>>>(loadGroupColumnWidths());
+const resizingGroupColumn = ref<GroupColumnKey | null>(null);
+const groupsHeaderRow = ref<HTMLTableRowElement | null>(null);
+let stopGroupColumnResize: (() => void) | undefined;
+
+function effectiveGroupColumnWidth(column: GroupColumn): number {
+  return groupColumnWidths.value[column.key] ?? column.defaultWidth;
+}
+
+const groupsTableStyle = computed(() => ({
+  width: `${groupColumns.reduce((sum, column) => sum + effectiveGroupColumnWidth(column), 0)}px`,
+}));
+
+function startGroupColumnResize(column: GroupColumn, event: MouseEvent) {
+  if (event.button !== 0) return;
+  const headerRow = groupsHeaderRow.value;
+  if (!headerRow) return;
+  stopGroupColumnResize?.();
+  event.preventDefault();
+  const measured: Partial<Record<GroupColumnKey, number>> = {};
+  for (const cell of Array.from(headerRow.querySelectorAll<HTMLElement>("th[data-column]"))) {
+    const key = cell.dataset.column as GroupColumnKey | undefined;
+    const config = groupColumns.find((item) => item.key === key);
+    const width = Math.round(cell.getBoundingClientRect().width);
+    if (config && width > 0) measured[config.key] = Math.max(config.minWidth, width);
+  }
+  if (Object.keys(measured).length) groupColumnWidths.value = measured;
+  const startX = event.clientX;
+  const startWidth = effectiveGroupColumnWidth(column);
+  const previousCursor = document.body.style.cursor;
+  const previousUserSelect = document.body.style.userSelect;
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  resizingGroupColumn.value = column.key;
+
+  const onMove = (moveEvent: MouseEvent) => {
+    groupColumnWidths.value = {
+      ...groupColumnWidths.value,
+      [column.key]: Math.max(column.minWidth, Math.round(startWidth + moveEvent.clientX - startX)),
+    };
+  };
+  const cleanup = () => {
+    document.removeEventListener("mousemove", onMove);
+    document.removeEventListener("mouseup", onUp);
+    window.removeEventListener("blur", cleanup);
+    document.body.style.cursor = previousCursor;
+    document.body.style.userSelect = previousUserSelect;
+    resizingGroupColumn.value = null;
+    stopGroupColumnResize = undefined;
+  };
+  const onUp = (upEvent: MouseEvent) => {
+    onMove(upEvent);
+    safeLocalStorageSet(GROUP_COLUMN_WIDTHS_STORAGE_KEY, JSON.stringify(groupColumnWidths.value));
+    cleanup();
+  };
+  stopGroupColumnResize = cleanup;
+  document.addEventListener("mousemove", onMove);
+  document.addEventListener("mouseup", onUp);
+  window.addEventListener("blur", cleanup);
+}
 
 const sortedGroups = computed(() => {
   return [...groups.value].sort((left, right) => {
@@ -49,14 +152,16 @@ watch(filteredGroups, (nextGroups) => {
   selectedGroupId.value = nextGroups[0].groupId;
 });
 
-function syncSelection(nextGroups: KafkaConsumerGroupSummary[]) {
-  const currentId = selectedGroupId.value;
-  if (currentId && nextGroups.some((group) => group.groupId === currentId)) return;
-  selectedGroupId.value = [...nextGroups].sort((left, right) => {
-    if (left.lagAvailable !== right.lagAvailable) return left.lagAvailable ? -1 : 1;
-    return (right.totalLag ?? 0) - (left.totalLag ?? 0) || left.groupId.localeCompare(right.groupId);
-  })[0]?.groupId;
+function partitionKey(row: KafkaConsumerGroupPartitionLag) {
+  return `${row.topic}:${row.partition}`;
 }
+
+watch(searchKeyword, () => {
+  if (groupViewport.value) groupViewport.value.scrollTop = 0;
+});
+watch(selectedGroupId, () => {
+  if (partitionViewport.value) partitionViewport.value.scrollTop = 0;
+});
 
 async function loadGroups() {
   const sequence = ++loadSequence;
@@ -66,11 +171,32 @@ async function loadGroups() {
     const snapshot = await mqGetKafkaConsumerGroupSnapshot(props.connectionId);
     if (sequence !== loadSequence) return;
     groups.value = snapshot.groups;
-    syncSelection(snapshot.groups);
+    if (!selectedGroup.value) selectedGroupId.value = sortedGroups.value[0]?.groupId;
   } catch (e: unknown) {
     if (sequence === loadSequence) error.value = formatError(e);
   } finally {
     if (sequence === loadSequence) loading.value = false;
+  }
+}
+
+async function deleteGroup() {
+  const groupId = deleteTarget.value;
+  if (!groupId || props.readOnly || deleting.value || !props.confirmWrite) return;
+  const connectionId = props.connectionId;
+  deleting.value = true;
+  deleteError.value = undefined;
+  try {
+    const approved = await props.confirmWrite(t("mqKafkaConsumerGroups.confirmDelete", { name: groupId }));
+    if (!approved || props.readOnly || props.connectionId !== connectionId || deleteTarget.value !== groupId) return;
+    // The Kafka adapter deletes by group ID and ignores the topic reference.
+    await mqDeleteSubscription(connectionId, { tenant: "", namespace: "", topic: "", persistent: true }, groupId, false);
+    if (props.connectionId !== connectionId || deleteTarget.value !== groupId) return;
+    deleteTarget.value = undefined;
+    await loadGroups();
+  } catch (error: unknown) {
+    if (props.connectionId === connectionId && deleteTarget.value === groupId) deleteError.value = formatError(error);
+  } finally {
+    deleting.value = false;
   }
 }
 
@@ -87,11 +213,18 @@ watch(
   () => {
     groups.value = [];
     selectedGroupId.value = undefined;
+    deleteTarget.value = undefined;
+    deleteError.value = undefined;
     searchKeyword.value = "";
     void loadGroups();
   },
   { immediate: true },
 );
+
+onBeforeUnmount(() => {
+  deleteTarget.value = undefined;
+  stopGroupColumnResize?.();
+});
 </script>
 
 <template>
@@ -114,21 +247,23 @@ watch(
     <div v-else-if="!filteredGroups.length" class="panel-placeholder">{{ t("mqKafkaConsumerGroups.noMatches") }}</div>
 
     <div v-else class="consumer-groups-content">
-      <div class="groups-table-wrap">
-        <table data-testid="kafka-consumer-groups-table">
+      <div ref="groupViewport" class="groups-table-wrap">
+        <table :aria-rowcount="filteredGroups.length + 1" data-testid="kafka-consumer-groups-table" :style="groupsTableStyle">
+          <colgroup>
+            <col v-for="column in groupColumns" :key="column.key" :style="{ width: `${effectiveGroupColumnWidth(column)}px` }" />
+          </colgroup>
           <thead>
-            <tr>
-              <th>{{ t("mqKafkaConsumerGroups.groupId") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.state") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.members") }}</th>
-              <th>{{ t("mqKafkaConsumerGroups.topics") }}</th>
-              <th class="number-cell">{{ t("mqKafkaConsumerGroups.totalLag") }}</th>
+            <tr ref="groupsHeaderRow">
+              <th v-for="column in groupColumns" :key="column.key" :class="{ 'number-cell': column.key === 'totalLag' }" :data-column="column.key">
+                <span class="group-header-label">{{ t(column.labelKey) }}</span>
+                <div class="group-column-resize-handle" :class="{ resizing: resizingGroupColumn === column.key }" data-column-resize-handle :title="t('nacos.resizeColumn')" @mousedown.stop="startGroupColumnResize(column, $event)" @click.stop @dblclick.stop />
+              </th>
             </tr>
           </thead>
-          <tbody>
-            <tr v-for="group in filteredGroups" :key="group.groupId" :class="{ selected: group.groupId === selectedGroupId }" :data-group-id="group.groupId" @click="selectedGroupId = group.groupId">
+          <KafkaTableBody :rows="filteredGroups" :viewport="groupViewport" key-field="groupId" :columns="5" :row-height="42" #default="{ row: group, rowIndex }">
+            <tr :aria-rowindex="rowIndex" :class="{ selected: group.groupId === selectedGroupId }" :data-group-id="group.groupId" @click="selectedGroupId = group.groupId">
               <td class="group-id-cell">
-                <span>{{ group.groupId }}</span>
+                <TruncatedTextTooltip :text="group.groupId" class="group-id-text" side="top" :delay="150" />
                 <span v-if="group.error" class="partial-warning" :title="group.error" :aria-label="t('mqKafkaConsumerGroups.partialData')">!</span>
               </td>
               <td>
@@ -140,7 +275,7 @@ watch(
                 {{ group.lagAvailable ? formatNumber(group.totalLag) : "-" }}
               </td>
             </tr>
-          </tbody>
+          </KafkaTableBody>
         </table>
       </div>
 
@@ -150,23 +285,39 @@ watch(
             <h4>{{ selectedGroup.groupId }}</h4>
             <p>{{ t("mqKafkaConsumerGroups.partitionDetail") }}</p>
           </div>
-          <span v-if="selectedGroup.error" class="detail-warning" :title="selectedGroup.error">{{ t("mqKafkaConsumerGroups.partialData") }}</span>
+          <div class="flex shrink-0 items-center gap-2">
+            <span v-if="selectedGroup.error" class="detail-warning" :title="selectedGroup.error">{{ t("mqKafkaConsumerGroups.partialData") }}</span>
+            <button
+              v-if="confirmWrite"
+              type="button"
+              class="mq-btn-sm mq-btn-danger"
+              :disabled="readOnly || deleting"
+              @click="
+                deleteError = undefined;
+                deleteTarget = selectedGroup.groupId;
+              "
+            >
+              {{ t("mqKafkaConsumerGroups.deleteGroup") }}
+            </button>
+          </div>
         </div>
 
         <div v-if="!selectedGroup.partitions.length" class="detail-empty">{{ t("mqKafkaConsumerGroups.noCommittedOffsets") }}</div>
-        <div v-else class="partition-table-wrap">
-          <table>
+        <div v-else ref="partitionViewport" class="partition-table-wrap">
+          <table :aria-rowcount="selectedGroup.partitions.length + 1">
             <thead>
               <tr>
                 <th>{{ t("mqKafkaConsumerGroups.topic") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.partition") }}</th>
+                <th>{{ t("mqKafkaConsumerGroups.consumerHost") }}</th>
+                <th>{{ t("mqKafkaConsumerGroups.leaderHost") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.committedOffset") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.logEndOffset") }}</th>
                 <th class="number-cell">{{ t("mqKafkaConsumerGroups.lag") }}</th>
               </tr>
             </thead>
-            <tbody>
-              <tr v-for="partition in selectedGroup.partitions" :key="`${partition.topic}:${partition.partition}`">
+            <KafkaTableBody :rows="selectedGroup.partitions" :viewport="partitionViewport" :key-field="partitionKey" :columns="7" :row-height="40" #default="{ row: partition, rowIndex }">
+              <tr :aria-rowindex="rowIndex">
                 <td>
                   <button
                     type="button"
@@ -180,15 +331,30 @@ watch(
                   </button>
                 </td>
                 <td class="number-cell">{{ partition.partition }}</td>
+                <td class="host-cell" :title="partition.consumerHost || undefined">{{ partition.consumerHost || "-" }}</td>
+                <td class="host-cell" :title="partition.leaderHost || undefined">{{ partition.leaderHost || "-" }}</td>
                 <td class="number-cell">{{ formatNumber(partition.currentOffset) }}</td>
                 <td class="number-cell">{{ formatNumber(partition.endOffset) }}</td>
                 <td class="number-cell" :class="{ 'lag-positive': (partition.lag ?? 0) > 0 }">{{ formatNumber(partition.lag) }}</td>
               </tr>
-            </tbody>
+            </KafkaTableBody>
           </table>
         </div>
       </section>
     </div>
+    <DangerConfirmDialog
+      v-if="deleteTarget"
+      :open="true"
+      :title="t('mqKafkaConsumerGroups.deleteGroup')"
+      :message="t('mqKafkaConsumerGroups.confirmDelete', { name: deleteTarget ?? '' })"
+      :details-text="deleteError"
+      :confirm-label="t('mqKafkaConsumerGroups.deleteGroup')"
+      :loading="deleting"
+      :close-on-confirm="false"
+      initial-focus="cancel"
+      @update:open="(open) => !open && (deleteTarget = undefined)"
+      @confirm="deleteGroup"
+    />
   </div>
 </template>
 
@@ -232,6 +398,7 @@ watch(
 
 table {
   width: 100%;
+  min-width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -256,6 +423,47 @@ th {
   font-weight: 600;
 }
 
+th {
+  position: relative;
+}
+
+.group-header-label {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-column-resize-handle {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 2;
+}
+
+.group-column-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 3px;
+  width: 1px;
+  background: var(--color-border);
+  transition:
+    background 0.15s ease,
+    width 0.15s ease;
+}
+
+.group-column-resize-handle:hover::after,
+.group-column-resize-handle.resizing::after {
+  left: 2px;
+  width: 2px;
+  background: var(--color-primary);
+}
+
 .groups-table-wrap tbody tr {
   cursor: pointer;
 }
@@ -276,16 +484,22 @@ th {
   font-weight: 500;
 }
 
-.group-id-cell > span:first-child,
-.topics-cell {
+.group-id-text,
+.topics-cell,
+.host-cell {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.group-id-text {
+  min-width: 0;
+}
+
 .state-badge {
   display: inline-block;
   padding: 2px 7px;
+  line-height: 15px;
   border-radius: var(--dbx-radius-fixed-4);
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
@@ -358,6 +572,11 @@ th {
 }
 
 .topic-link {
+  max-width: 100%;
+  overflow: hidden;
+  vertical-align: middle;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   padding: 0;
   border: 0;
   background: transparent;

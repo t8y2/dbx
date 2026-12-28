@@ -485,7 +485,7 @@ import { useDataGridRows } from "@/composables/useDataGridRows";
 import { sourceRowItem, type GridRowItem as RowItem } from "@/lib/dataGrid/gridRowChanges";
 import { createGridRowModel, filterGridRowOrder, sourceRowStatus, type DisplayRowRef } from "@/lib/dataGrid/gridDisplayRows";
 import type { GridInsertRowPosition, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
-import type { DataGridJsonDocumentEditor } from "@/lib/dataGrid/insertJsonDocument";
+import type { DataGridJsonDocumentEditor, DataGridJsonDocumentSession } from "@/lib/dataGrid/insertJsonDocument";
 import { formatQueryDuration } from "@/lib/format/duration";
 import {
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
@@ -888,8 +888,9 @@ const emit = defineEmits<{
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
+const canReloadWithoutDiscardingEdits = computed(() => !props.databaseActionsDisabled && !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value);
 const autoRefresh = useDataGridAutoRefresh({
-  canRefresh: computed(() => !props.databaseActionsDisabled && !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value),
+  canRefresh: canReloadWithoutDiscardingEdits,
   refresh: () => reloadTableData("auto-refresh"),
 });
 const autoRefreshIntervalSeconds = autoRefresh.intervalSeconds;
@@ -1354,7 +1355,7 @@ const copyColumnNamesDialogOpen = ref(false);
 const copyColumnNamesDialogColumns = ref<string[]>([]);
 const insertRowsDialogOpen = ref(false);
 const jsonDocumentDialogOpen = ref(false);
-const jsonDocumentDialog = ref<{ mode: "insert" } | { mode: "update"; sourceIndex: number; text: string }>({ mode: "insert" });
+const jsonDocumentDialog = shallowRef<DataGridJsonDocumentSession>();
 // Configured placement for newly inserted rows; the dropdown exposes it as a
 // mutually-exclusive radio group and the main "add row" button inserts here.
 const insertPosition = ref<GridInsertRowPosition>("below");
@@ -6407,9 +6408,7 @@ async function handleAddRowMenuSelect(value: string) {
     return;
   }
   if (value === "insert-json") {
-    if (!canInsertJsonDocuments.value) return;
-    jsonDocumentDialog.value = { mode: "insert" };
-    jsonDocumentDialogOpen.value = true;
+    if (canInsertRows.value) openJsonDocumentDialog();
     return;
   }
   if (value === "position-above") {
@@ -6428,12 +6427,13 @@ async function handleAddRowMenuSelect(value: string) {
 }
 
 // Only MongoDB collection grids offer the Insert JSON Document / Edit Row dialogs.
-const canInsertJsonDocuments = computed(() => !!props.mongoCollectionGrid && !!props.jsonDocumentEditor);
+const supportsJsonDocuments = computed(() => !!props.mongoCollectionGrid && !!props.jsonDocumentEditor && !!effectiveEditable.value);
+const canWriteJsonDocuments = computed(() => supportsJsonDocuments.value && canReloadWithoutDiscardingEdits.value);
 
 // Edit Row needs exactly one selected, already-stored row; edits to it go
 // through the Document JSON Editor, so the row must not have pending changes.
 const editRowSourceIndex = computed(() => {
-  if (!canInsertJsonDocuments.value || !effectiveEditable.value) return undefined;
+  if (!canWriteJsonDocuments.value) return undefined;
   const rowIds = selectedOrCurrentRowIds();
   if (rowIds.length !== 1) return undefined;
   const item = getRowItem(rowIds[0]!);
@@ -6442,28 +6442,30 @@ const editRowSourceIndex = computed(() => {
   return item.sourceIndex;
 });
 
-function openEditRowDialog() {
-  const sourceIndex = editRowSourceIndex.value;
-  if (sourceIndex === undefined || !props.jsonDocumentEditor) return;
-  const text = props.jsonDocumentEditor.documentText(sourceIndex);
-  if (text === undefined) return;
-  jsonDocumentDialog.value = { mode: "update", sourceIndex, text };
+function openJsonDocumentDialog(sourceIndex?: number) {
+  if (!canWriteJsonDocuments.value) return;
+  const session = props.jsonDocumentEditor?.(sourceIndex);
+  if (!session) return;
+  jsonDocumentDialog.value = session;
   jsonDocumentDialogOpen.value = true;
 }
 
+function openEditRowDialog() {
+  const sourceIndex = editRowSourceIndex.value;
+  if (sourceIndex !== undefined) openJsonDocumentDialog(sourceIndex);
+}
+
 async function submitJsonDocumentDialog(text: string) {
-  const editor = props.jsonDocumentEditor;
-  if (!editor) return;
-  const dialog = jsonDocumentDialog.value;
-  if (dialog.mode === "update") await editor.update(dialog.sourceIndex, text);
-  else await editor.insert(text);
+  const session = jsonDocumentDialog.value;
+  if (!session || !canWriteJsonDocuments.value || (session.mode === "insert" && !canInsertRows.value)) throw new Error(t("grid.jsonDocumentReopen"));
+  await session.submit(text);
 }
 
 const editRowToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t("grid.editRow"),
   tooltip: editRowSourceIndex.value === undefined ? t("grid.editRowSelectHint") : t("grid.editRow"),
-  visible: canInsertJsonDocuments.value && !!effectiveEditable.value,
-  disabled: editRowSourceIndex.value === undefined || isSaving.value,
+  visible: supportsJsonDocuments.value,
+  disabled: editRowSourceIndex.value === undefined,
   onTrigger: openEditRowDialog,
 }));
 
@@ -6473,7 +6475,7 @@ const addRowToolbarCapability = computed<DataGridToolbarAddRowCapability>(() => 
   visible: canInsertRows.value,
   items: [
     { value: "insert-multiple", label: t("grid.insertMultipleRows") },
-    ...(canInsertJsonDocuments.value ? [{ value: "insert-json", label: t("grid.insertJsonDocument"), disabled: isSaving.value }] : []),
+    ...(supportsJsonDocuments.value ? [{ value: "insert-json", label: t("grid.insertJsonDocument"), disabled: !canWriteJsonDocuments.value }] : []),
     { value: "paste-new-rows", label: t("grid.pasteAsNewRows"), disabled: isSaving.value || isConditionalUpdateActive.value },
     {
       value: "position-above",
@@ -20046,14 +20048,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     </DataGridBulkEditDialog>
     <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
-    <DataGridJsonDocumentDialog
-      v-if="jsonDocumentDialogMounted && jsonDocumentEditor"
-      v-model:open="jsonDocumentDialogOpen"
-      :mode="jsonDocumentDialog.mode"
-      :initial-text="jsonDocumentDialog.mode === 'update' ? jsonDocumentDialog.text : undefined"
-      :breadcrumb="jsonDocumentEditor.breadcrumb"
-      :submit="submitJsonDocumentDialog"
-    />
+    <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>
         <DialogHeader>

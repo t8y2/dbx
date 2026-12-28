@@ -131,11 +131,12 @@ export function splitInsertJsonDocumentTexts(text: string): string[] {
   return Array.isArray(value) ? value.map((document) => stringifyJsonPreservingLargeNumbers(document)) : [text];
 }
 
-/** Document-store hooks behind the grid's Insert JSON Document and Edit Row dialogs (MongoDB). */
-export interface DataGridJsonDocumentEditor {
-  breadcrumb?: string[];
-  insert: (text: string) => Promise<void>;
-  /** Formatted JSON of the stored document behind a result row. */
-  documentText: (sourceIndex: number) => string | undefined;
-  update: (sourceIndex: number, text: string) => Promise<void>;
+/** The opened dialog owns its write target even if the grid reloads underneath it. */
+export interface DataGridJsonDocumentSession {
+  mode: "insert" | "update";
+  breadcrumb: string[];
+  initialText?: string;
+  submit: (text: string) => Promise<void>;
 }
+
+export type DataGridJsonDocumentEditor = (sourceIndex?: number) => DataGridJsonDocumentSession | undefined;

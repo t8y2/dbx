@@ -519,8 +519,11 @@ const { toast, dismissToast } = useToast();
 const mongoCreateCollectionTarget = ref<{ connectionId: string; database: string } | null>(null);
 const mongoCreateCollectionOpen = ref(false);
 
-function openMongoCreateCollection(node: TreeNode) {
-  if (!node.connectionId || !node.database) return;
+const canCreateMongoCollection = computed(() => supportsMongoCollectionCreation.value && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(activeNode.value.connectionId!)));
+
+function prepareCreateMongoCollectionDialog() {
+  const node = activeNode.value;
+  if (!node.connectionId || !node.database || !canCreateMongoCollection.value) return;
   mongoCreateCollectionTarget.value = { connectionId: node.connectionId, database: node.database };
   mongoCreateCollectionOpen.value = true;
 }
@@ -750,6 +753,7 @@ const {
   cloneMongoCollectionName,
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
+  canCreateMongoCollection: supportsMongoCollectionCreation,
   confirmCreateMongoCollection,
   showCreateMongoCollectionDialog,
   createMongoCollectionName,
@@ -9060,11 +9064,10 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
   if (node.type === "redis-db" || node.type === "mongo-db" || node.type === "vector-database") {
     items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
-    // A MongoDB database offers Add Collection here; Create Database stays on the connection.
-    if (node.type !== "mongo-db" && canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
-    if (node.type === "mongo-db" && canDropMongoDatabase.value && !connectionStore.getConfig(node.connectionId!)?.read_only) {
-      items.push({ label: t("contextMenu.createCollection"), action: () => openMongoCreateCollection(node), icon: FolderPlus });
+    if (canCreateMongoCollection.value) {
+      items.push({ label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
     }
+    if (node.type !== "mongo-db" && canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
     if (node.type === "mongo-db" && canOpenObjectBrowser.value) {
       items.push({ label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
     }

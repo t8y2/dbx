@@ -2004,9 +2004,10 @@ export interface QueryResult {
   batchExecutionTarget?: MultiDbExecutionTarget;
   /**
    * The result came from a batch that could not be attributed to one source
-   * statement (e.g. a mixed T-SQL batch or a partial result after rollback). Without
-   * a safe single-statement replay target, per-result actions must not fall
-   * back to the whole submitted script.
+   * statement (e.g. a mixed T-SQL batch or a partial result after rollback),
+   * or it is incomplete and running its SQL again would repeat a write or
+   * return another grid. Without a safe single-statement replay target,
+   * per-result actions must not fall back to the whole submitted script.
    */
   sourceStatementAmbiguous?: true;
   /** Absolute offsets in the editor document at execution time. */

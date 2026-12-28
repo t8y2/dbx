@@ -151,7 +151,17 @@ import { appendIndexedResultCells, appendLargeValueCells, canUseTableDataLargeVa
 import { simpleDataGridOrderByReferencesMissingColumn } from "@/lib/dataGrid/dataGridSort";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiveQueryResultMaxRows, limitQueryPagination, normalizeQueryResultMaxRows, queryResultLimitReached, resolveDiscreteQueryPaginationMaxRows, resolveQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
-import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
+import {
+  elasticsearchRestRequestRanges,
+  executableStatementRanges,
+  splitSqlStatementRanges,
+  sqlServerResultBatchRanges,
+  sqlServerSqlHasWrite,
+  sqlServerStatementHasVariableResults,
+  sqlStatementParameterOptionsForCompatibility,
+  stripMysqlClientDisplayCommand,
+  type MysqlDelimiterCommand,
+} from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
@@ -547,6 +557,17 @@ function isSqlServerImplicitBatch(sql: string | undefined, parameterOptions?: Sq
   return sql !== undefined && sqlServerResultBatchRanges(sql, parameterOptions)?.hasImplicitBoundary === true;
 }
 
+/** Per-result actions must not run the submitted SQL again to complete this grid. */
+function markResultSourceAmbiguous(result: QueryResult) {
+  result.sourceStatementAmbiguous = true;
+  // Without a cursor, loading more would require replay. Keep the
+  // snapshot incomplete so export cannot silently drop the missing rows.
+  if (result.has_more && !result.session_id) {
+    result.truncated = true;
+    result.has_more = false;
+  }
+}
+
 function annotateQueryResultSources(
   results: QueryResult[],
   sql: string,
@@ -595,13 +616,7 @@ function annotateQueryResultSources(
     // to the whole script, potentially repeating its writes.
     for (const result of results) {
       if (!result.columns.length || result.server_message || result.execution_error) continue;
-      result.sourceStatementAmbiguous = true;
-      // Without a cursor, loading more would require replay. Keep the
-      // snapshot incomplete so export cannot silently drop the missing rows.
-      if (result.has_more && !result.session_id) {
-        result.truncated = true;
-        result.has_more = false;
-      }
+      markResultSourceAmbiguous(result);
     }
     const switchedDatabase = batch.leadingUse ? useDatabaseFromStatement(batch.leadingUse, databaseType) : sqlServerUseDatabase;
     return { results, useDatabase: results.some((result) => result.execution_error) ? undefined : switchedDatabase };
@@ -616,6 +631,15 @@ function annotateQueryResultSources(
   const alignedExecutedStatements = executedStatements && executedStatements.length === statements.length ? executedStatements : undefined;
   const implicitNames = implicitBatch ? sqlServerQueryResultNames(sourceDocumentSql ?? sql) : undefined;
   const documentStatements = !implicitBatch && sourceDocumentSql && sourceOffset !== undefined ? (sourceOffset === 0 && sourceDocumentSql === sql ? statements : splitSqlStatementRanges(sourceDocumentSql, databaseType, parameterOptions)) : [];
+  // SQL Server returns one flat list of results. A block or procedure can add several
+  // or none, and then position no longer tells which statement a later result came from.
+  let unmatchedFrom = Infinity;
+  if (databaseType === "sqlserver" && !sqlServerSources && results.length !== statements.length) {
+    const variableIndex = statements.findIndex((statement) => sqlServerStatementHasVariableResults(statement.sql));
+    const returnedNothing = results.length < statements.length && !results.some((result) => result.execution_error);
+    if (variableIndex >= 0) unmatchedFrom = returnedNothing ? variableIndex : variableIndex + 1;
+  }
+  const gridSources = new Set<number>();
   let statementIndex = 0;
   for (const result of dataResults) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
@@ -633,7 +657,19 @@ function annotateQueryResultSources(
     delete result.sourceStatementAmbiguous;
     const sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
-    const statement = statements[sourceIndex];
+    let statement: (typeof statements)[number] | undefined = statements[sourceIndex];
+    if (databaseType === "sqlserver" && result.columns.length && !result.server_message && !result.execution_error) {
+      if (explicitIndex === undefined && sourceIndex >= unmatchedFrom) statement = undefined;
+      const isLaterGrid = statement ? gridSources.has(sourceIndex) : gridSources.size > 0;
+      gridSources.add(sourceIndex);
+      // Completing a cut-off grid means running its SQL again. That yields only the
+      // first grid and repeats any write the SQL contains.
+      const isIncomplete = result.truncated || result.has_more || result.page_has_more;
+      if (isIncomplete && (isLaterGrid || sqlServerSqlHasWrite(statement?.sql ?? sql))) {
+        markResultSourceAmbiguous(result);
+        continue;
+      }
+    }
     if (!statement) continue;
     const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
     if (executionTarget && statementDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {

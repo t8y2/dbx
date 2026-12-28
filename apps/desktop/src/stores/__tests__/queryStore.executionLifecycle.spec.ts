@@ -670,6 +670,73 @@ describe("query execution ownership", () => {
     expect(api.executeQuery).not.toHaveBeenCalled();
   });
 
+  describe("SQL Server grids whose statement returns an unpredictable number of results", () => {
+    const grid = (id: number, truncated = true) => ({ ...emptyResult(), columns: ["id"], rows: [[id]], truncated, has_more: false });
+    const count = () => ({ ...emptyResult(), affected_rows: 1 });
+    const writingBlock = "BEGIN TRY\n  INSERT INTO dbo.audit VALUES (1)\n  SELECT id FROM dbo.a\nEND TRY\nBEGIN CATCH\n  SELECT ERROR_MESSAGE()\nEND CATCH";
+    const readingBlock = "IF 1 = 1\nBEGIN\n  SELECT id FROM dbo.a\n  SELECT id FROM dbo.b\nEND";
+    const quotedBlock = "BEGIN\n  -- INSERT\n  SELECT [update], 'DELETE' AS note, @merge AS m FROM dbo.a\nEND";
+    const mergeJoin = "SELECT a.id FROM dbo.a AS a INNER MERGE JOIN dbo.b AS b ON b.id = a.id";
+
+    async function run(sql: string, results: ReturnType<typeof grid>[]) {
+      const context = setupSql("sqlserver");
+      vi.mocked(api.executeMulti).mockResolvedValueOnce(results);
+      await context.store.executeTabSql(context.id, sql);
+      vi.mocked(api.executeMulti).mockClear();
+      return { ...context, results: context.tab.results ?? [context.tab.result!] };
+    }
+
+    it.each([
+      ["a block that writes", writingBlock, [count(), grid(1)], 1],
+      ["a block that writes after its query", "BEGIN\n  SELECT id FROM dbo.a\n  DELETE dbo.audit\nEND", [grid(1), count()], 0],
+      ["a later grid of a block", readingBlock, [grid(1), grid(2)], 1],
+      ["a later grid of a procedure", "EXEC dbo.two_grids", [grid(1), grid(2)], 1],
+      ["a grid of a block before another query", `${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1), grid(2)], 1],
+      ["a query after a block", `${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1), grid(2)], 2],
+      ["a block that creates a table from a query", "BEGIN\n  SELECT id INTO dbo.copy FROM dbo.a\n  SELECT id FROM dbo.copy\nEND", [count(), grid(1)], 1],
+      ["a write returning rows", "DELETE dbo.audit OUTPUT deleted.id", [grid(1)], 0],
+      ["a CTE write returning rows", "WITH c AS (SELECT id FROM dbo.a) UPDATE c SET id = 1 OUTPUT inserted.id", [grid(1)], 0],
+    ])("refuses to export %s by running it again", async (_name, sql, response, index) => {
+      const { store, id, results } = await run(sql, response);
+      store.setActiveResultIndex(id, index);
+      expect(results[index]!.sourceStatement).toBeUndefined();
+      expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+      await expect(store.fetchTabResultForExport(id)).rejects.toThrow(i18n.global.t("grid.resultSourceAmbiguous"));
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["the first grid of a block without writes", readingBlock, [grid(1), grid(2)], 0, readingBlock],
+      ["a block that only mentions writes", quotedBlock, [grid(1)], 0, quotedBlock],
+      ["a query with a merge join hint", mergeJoin, [grid(1)], 0, mergeJoin],
+      ["the first grid of a procedure", "EXEC dbo.two_grids", [grid(1), grid(2)], 0, "EXEC dbo.two_grids"],
+      ["the first grid of a procedure that reports a row count", "EXEC dbo.report", [count(), grid(1)], 1, undefined],
+      ["a query after a procedure with one result", "EXEC dbo.refresh;\nSELECT id FROM dbo.a", [count(), grid(1)], 1, "SELECT id FROM dbo.a"],
+      ["a query after a block that returned nothing", `${readingBlock};\nSELECT id FROM dbo.b`, [grid(3)], 0, undefined],
+      ["a query after a procedure that returned nothing", "EXEC dbo.silent;\nSELECT id FROM dbo.b", [grid(3)], 0, undefined],
+      ["a grid of a procedure before a failed batch", "EXEC dbo.report;\nGO\nSELECT bad;\nGO\nSELECT 3", [grid(1), { ...grid(0), execution_error: true }], 0, "EXEC dbo.report"],
+      ["a query before a block", `SELECT id FROM dbo.b;\n${readingBlock}`, [grid(3), grid(1), grid(2)], 0, "SELECT id FROM dbo.b"],
+    ])("still exports %s", async (_name, sql, response, index, sourceStatement) => {
+      const { store, id, results } = await run(sql, response);
+      store.setActiveResultIndex(id, index);
+      expect(results[index]!.sourceStatement).toBe(sourceStatement);
+      expect(store.captureQueryResultExportRequest(id)).toBeDefined();
+    });
+
+    it("exports complete grids from the rows already loaded", async () => {
+      const write = "INSERT INTO dbo.audit OUTPUT inserted.id VALUES (1)";
+      const single = await run(write, [grid(1, false)]);
+      expect(single.tab.result?.sourceStatement).toBe(write);
+      expect((await single.store.fetchTabResultForExport(single.id))?.rows).toEqual([[1]]);
+      expect(api.executeMulti).not.toHaveBeenCalled();
+    });
+
+    it("does not name a grid of a block after the next query", async () => {
+      const { results } = await run(`${writingBlock};\nSELECT id FROM dbo.b`, [count(), grid(1, false), grid(2, false)]);
+      expect(results.map((result) => result.sourceStatement)).toEqual([writingBlock, undefined, undefined]);
+    });
+  });
+
   it("rejects direct full export of an ambiguous truncated SQL Server result", async () => {
     const { store, id, tab } = setupSql("sqlserver");
     tab.autoCommit = false;

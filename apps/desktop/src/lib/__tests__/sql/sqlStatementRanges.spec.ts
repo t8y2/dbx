@@ -3159,6 +3159,13 @@ begin
 });
 
 describe("SQL Server implicit SELECT batch ranges", () => {
+  it.each(["INNER MERGE JOIN", "LEFT OUTER merge /* hint */ JOIN", "INNER HASH JOIN"])("keeps a query with a %s hint in one statement", (join) => {
+    const sql = `SELECT a.id FROM dbo.a AS a ${join} dbo.b AS b ON b.id = a.id`;
+    expect(sqlServerResultBatchRanges(sql)).toBeUndefined();
+    expect(sqlServerResultBatchRanges(`${sql}\nSELECT 2 AS n`)?.statements?.map((range) => range.sql)).toEqual([sql, "SELECT 2 AS n"]);
+    expect(sqlServerResultBatchRanges(`${sql}\nMERGE dbo.a USING dbo.b ON a.id = b.id WHEN MATCHED THEN DELETE;`)).toEqual({ hasImplicitBoundary: true });
+  });
+
   it("splits same-line SELECTs while keeping a set operation, nested query and quoted text intact", () => {
     const first = "SELECT (SELECT 1) AS n UNION /* outer /* inner */ SELECT ignored */ ALL SELECT 2";
     const second = "SELECT [x]] SELECT y;] AS n, 'SELECT fake' AS note, @select FROM #select";

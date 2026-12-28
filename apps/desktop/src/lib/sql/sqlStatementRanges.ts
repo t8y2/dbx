@@ -1391,16 +1391,21 @@ function sqlServerWordAt(sql: string, pos: number): string | undefined {
   return SQLSERVER_WORD.exec(sql)?.[0];
 }
 
+/** `INNER MERGE JOIN` picks a join algorithm; it does not start a MERGE statement. */
+function isSqlServerMergeJoinHint(sql: string, pos: number, keyword: string): boolean {
+  return keyword === "MERGE" && nextSqlWord(sql, pos + keyword.length, "sqlserver") === "JOIN";
+}
+
 function sqlServerInlineStatementKeywordAt(sql: string, pos: number): string | undefined {
   const previous = sql[pos - 1];
   if (isSqlIdentifierPart(previous) || previous === "." || previous === ":") return;
   const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
-  return keyword && SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) ? keyword : undefined;
+  return keyword && SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) && !isSqlServerMergeJoinHint(sql, pos, keyword) ? keyword : undefined;
 }
 
 function sqlServerLineStatementKeywordAt(sql: string, pos: number, end: number, parameterOptions?: SqlParameterOptions): string | undefined {
   const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
-  if (!keyword) return;
+  if (!keyword || isSqlServerMergeJoinHint(sql, pos, keyword)) return;
   if (SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) || SQLSERVER_LINE_STATEMENT_KEYWORDS.has(keyword)) return keyword;
   if (keyword !== "WITH") return;
   const next = skipSqlTrivia(sql, pos + keyword.length, end, "sqlserver", parameterOptions);
@@ -3680,6 +3685,20 @@ export function isSqlServerSortableQuery(sql: string): boolean {
   if (splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length !== 1) return false;
   const { words } = topLevelWordsInRange(sql, statement.from, statement.to, "sqlserver");
   return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
+}
+
+const SQLSERVER_WRITE_KEYWORDS = new Set(["ALTER", "CREATE", "DELETE", "DROP", "INSERT", "INTO", "MERGE", "TRUNCATE", "UPDATE"]);
+
+/** Whether the SQL itself changes data or objects. A procedure's body is not visible here. */
+export function sqlServerSqlHasWrite(sql: string): boolean {
+  const { words } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
+  return words.some((word, index) => SQLSERVER_WRITE_KEYWORDS.has(word) && !(word === "MERGE" && words[index + 1] === "JOIN"));
+}
+
+/** A control-flow block or a procedure call returns any number of results. */
+export function sqlServerStatementHasVariableResults(sql: string): boolean {
+  const keyword = nextSqlWord(sql, 0, "sqlserver");
+  return keyword === "IF" || keyword === "WHILE" || keyword === "EXEC" || keyword === "EXECUTE" || opensSqlServerTopLevelBlock(sql, 0, "sqlserver");
 }
 
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */

@@ -4617,6 +4617,8 @@ export default withEnglishFallback({
     noMatches: "一致する項目がありません",
     processing: "処理中...",
     default: "既定",
+    quickLocateByName: "名前で検索",
+    quickLocatePlaceholder: "現在のリストを検索",
     searchHistory: "検索履歴",
     searchHistoryEmpty: "検索履歴はありません",
     clearSearchHistory: "検索履歴をクリア",

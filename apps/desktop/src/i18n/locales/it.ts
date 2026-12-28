@@ -4284,6 +4284,8 @@ export default withEnglishFallback({
     disabled: "Disabilitato",
     back: "Indietro",
     actions: "Azioni",
+    quickLocateByName: "Individua per nome",
+    quickLocatePlaceholder: "Individua nell'elenco corrente",
     searchHistory: "Cronologia di ricerca",
     searchHistoryEmpty: "Nessuna cronologia di ricerca",
     clearSearchHistory: "Cancella cronologia di ricerca",

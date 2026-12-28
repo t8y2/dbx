@@ -4625,6 +4625,8 @@ export default withEnglishFallback({
     loadFailed: "无法加载 DBX，请重试。",
   },
   common: {
+    quickLocateByName: "按名称定位",
+    quickLocatePlaceholder: "定位当前列表",
     searchHistory: "搜索历史",
     searchHistoryEmpty: "暂无搜索历史",
     clearSearchHistory: "清空搜索历史",

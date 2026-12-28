@@ -3513,6 +3513,8 @@ export default withEnglishFallback({
     delete: "Sil",
     disabled: "Devre dışı",
     back: "Geri",
+    quickLocateByName: "Ada göre konumlandır",
+    quickLocatePlaceholder: "Geçerli listede konumlandır",
     searchHistory: "Arama geçmişi",
     searchHistoryEmpty: "Henüz arama geçmişi yok",
     clearSearchHistory: "Arama geçmişini temizle",

@@ -4633,6 +4633,8 @@ export default withEnglishFallback({
     processing: "Traitement en cours...",
     default: "Par défaut",
     column: "Colonne",
+    quickLocateByName: "Localiser par nom",
+    quickLocatePlaceholder: "Localiser la liste actuelle",
     searchHistory: "Historique de recherche",
     searchHistoryEmpty: "Aucun historique de recherche",
     clearSearchHistory: "Effacer l'historique de recherche",

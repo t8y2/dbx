@@ -3537,6 +3537,8 @@ export default withEnglishFallback({
     delete: "Sil",
     disabled: "Deaktiv",
     back: "Geri",
+    quickLocateByName: "Ada görə tap",
+    quickLocatePlaceholder: "Cari siyahıda tap",
     searchHistory: "Axtarış tarixçəsi",
     searchHistoryEmpty: "Axtarış tarixçəsi yoxdur",
     clearSearchHistory: "Axtarış tarixçəsini təmizlə",

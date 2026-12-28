@@ -4447,6 +4447,8 @@ export default withEnglishFallback({
     noMatches: "Nenhuma correspondência",
     processing: "Processando...",
     default: "Padrão",
+    quickLocateByName: "Localizar por nome",
+    quickLocatePlaceholder: "Localizar na lista atual",
     searchHistory: "Histórico de pesquisa",
     searchHistoryEmpty: "Nenhum histórico de pesquisa",
     clearSearchHistory: "Limpar histórico de pesquisa",

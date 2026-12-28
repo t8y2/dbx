@@ -4231,6 +4231,8 @@ export default withEnglishFallback({
     unknown: "發生未預期的後端錯誤。",
   },
   common: {
+    quickLocateByName: "按名稱定位",
+    quickLocatePlaceholder: "定位目前清單",
     searchHistory: "搜尋歷史",
     searchHistoryEmpty: "暫無搜尋歷史",
     clearSearchHistory: "清空搜尋歷史",

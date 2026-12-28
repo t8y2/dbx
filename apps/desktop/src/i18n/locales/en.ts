@@ -4703,6 +4703,8 @@ export default {
     loadFailed: "Unable to load DBX. Please try again.",
   },
   common: {
+    quickLocateByName: "Locate by name",
+    quickLocatePlaceholder: "Locate in the current list",
     searchHistory: "Search history",
     searchHistoryEmpty: "No recent searches",
     clearSearchHistory: "Clear search history",

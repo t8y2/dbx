@@ -4390,6 +4390,8 @@ export default withEnglishFallback({
     disabled: "Отключено",
     back: "Назад",
     actions: "Действия",
+    quickLocateByName: "Найти по имени",
+    quickLocatePlaceholder: "Найти в текущем списке",
     searchHistory: "История поиска",
     searchHistoryEmpty: "История поиска пуста",
     clearSearchHistory: "Очистить историю поиска",

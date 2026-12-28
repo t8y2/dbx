@@ -3909,6 +3909,8 @@ export default withEnglishFallback({
     noMatches: "Brak wyników",
     processing: "Przetwarzanie...",
     default: "Domyślne",
+    quickLocateByName: "Lokalizuj według nazwy",
+    quickLocatePlaceholder: "Lokalizuj bieżącą listę",
     searchHistory: "Historia wyszukiwania",
     searchHistoryEmpty: "Brak historii wyszukiwania",
     clearSearchHistory: "Wyczyść historię wyszukiwania",

@@ -4576,6 +4576,8 @@ export default withEnglishFallback({
     noMatches: "ไม่ตรงกัน",
     processing: "กำลังประมวลผล...",
     default: "ค่าเริ่มต้น",
+    quickLocateByName: "ค้นหาตามชื่อ",
+    quickLocatePlaceholder: "ค้นหาในรายการปัจจุบัน",
     searchHistory: "ประวัติการค้นหา",
     searchHistoryEmpty: "ยังไม่มีประวัติการค้นหา",
     clearSearchHistory: "ล้างประวัติการค้นหา",

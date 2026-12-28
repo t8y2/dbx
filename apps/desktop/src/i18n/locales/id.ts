@@ -3860,6 +3860,8 @@ export default withEnglishFallback({
     disabled: "Dinonaktifkan",
     back: "Kembali",
     actions: "Aksi",
+    quickLocateByName: "Cari berdasarkan nama",
+    quickLocatePlaceholder: "Cari di daftar saat ini",
     searchHistory: "Riwayat pencarian",
     searchHistoryEmpty: "Belum ada riwayat pencarian",
     clearSearchHistory: "Hapus riwayat pencarian",

@@ -283,6 +283,19 @@ test("expanded-only search keeps visible partition matches and follows subsequen
   expect(visible()).toContain("child");
 });
 
+test("selecting a database hides unmatched navigation groups while keeping matching tables", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  database.children![0]!.children!.push({ id: "orders", type: "table", label: "orders", connectionId: "conn", database: database.database });
+  const visible = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  view.searchQuery.value = "orders";
+  expect(visible()).toContain(`${database.id}:procedures`);
+
+  view.activeSearchDatabase.value = database;
+  expect(visible()).toEqual(["conn", database.id, `${database.id}:tables`, "orders"]);
+});
+
 test("expanded branches intersect with the selected database and type without reviving hidden object-browser rows", () => {
   const view = fixture("simple");
   const current = view.databases[0]!;

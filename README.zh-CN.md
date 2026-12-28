@@ -51,6 +51,7 @@
     <a href="https://1panel.cn/" target="_blank" rel="noopener noreferrer"><img src="https://img.shields.io/badge/1Panel-Partner-005EEB?logo=1panel&amp;logoColor=white" alt="1Panel Partner" /></a>
     <a href="https://cnb.cool/dbxio.com/dbx"><img src="https://img.shields.io/badge/CNB-dbx-F76945?logo=data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAAXNSR0IArs4c6QAAAppJREFUOE9tk01rE1EUhs+5H5lJ0iQT3FRX2Yi4avoLkv4CWxBcNt11oZiuFKGmXQhFN6kuRESSgitXKf6A5g+I6cqFLiKCiptOkraZ5H4cuZOkH9oLw+UO8z7nvGfei3DFohoEQLAKCGWyGJCSbQZsD3ei7r+f45WATV6xmjdISyAlYLaDliveux+ti5ozwLAaFPhIlk6G6f18sxuO7l9bBiWbVoncDGCMWMl++PI/gJ7IohkmD0zkBxT5oRn5LTpN7ULqBByEtFywWvRyHz8Fx3dvN0UwuMPyR0uJFycddH7tKPHZRn7BjnwwkQcUud0HO/K7oOENcTYPRCEAFERmsCpyfZDZfpdnBosOUKGx13BC60QTIdjpmSzrEWDR+UagjsgMciLXAwfhc4MNpKfQtOPE6mVh0gEOaeTXtWXXEdADpJAR/GaZ/rrM9Us82wORPd5zHbRp7JVcyxR5PRP5LTPy6uo0HXIlG9awMgLuEUABkBYI7VLyxs+yyPW3+Nyg4zqoG+UV7TDRlMBbWA/D43u3qlbLGmgRWM2BjFxjQjWQGQBuu4bYYvrm14JMnQSXcjBcny9A5DXIiDJp9/8FWCXAAOaFUEfILTgIcttOvf+2NJnLdI0fBFUyskZKBGTEJEAmBuzr9LCSUDwGQAwwgMzu+m9/VWOAeZSsk+YP48C4li/sRok1nlBd5PogBjgxNw70PfHyqBADyEVXicasZXCVpxYiLfO+HxVZDHCVYwvu2ebPT7fOLNAm65AWLnEAzvsEcOi9/lPU1aACXDfOLdhD9kxNszGdweQGYstqXgItJwDFNxKvwrp57G8h0zVwldHuA0IFt8El83yIs2FSDcpgxDJpUUTwK7gTduN3AK5iG7ehc/E2/gUPD3q3eY4awwAAAABJRU5ErkJggg==" alt="CNB" /></a>
     <a href="https://mcptoplist.com/server/io.github.t8y2%2Fdbx"><img src="https://mcptoplist.com/badge/io.github.t8y2%2Fdbx.svg" alt="MCP Toplist" /></a>
+    <a href="https://hub.docker.com/r/t8y2/dbx"><img src="https://img.shields.io/badge/Docker-t8y2%2Fdbx-2496ED?logo=docker&amp;logoColor=white" alt="Docker Hub: t8y2/dbx" /></a>
   </p>
 	  <p>
     <a href="README.md">English</a> | 简体中文
@@ -79,6 +80,17 @@
   <a href="https://apinebula.ai/ref/8b5a4897ead99fda" target="_blank">访问 APINebula</a>
 </p>
 
+<p align="center">
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">
+    <img src="docs/public/sponsors/modelflare-banner-zh.jpg" alt="Modelflare" width="900" />
+  </a>
+</p>
+
+<p align="center">
+  Modelflare 是由美国 LLC 主体 Havenbyte LLC 运营的满血模型 API 平台，接入 GPT、Claude、Gemini、Grok 及图像、视频等 80+ 全球 SOTA 模型，稳定不掺水、低成本，支持全球（含中国大陆）正规商务合作、企业咨询与开票。部分 OpenAI 价格的优先、稳定和高级分组提供每日 65%、75%、85% 的缓存命中率保障，未达标由平台补偿差额。单笔充值 US$20 解锁 0.015 倍价格的 GPT 特惠分组，单笔充值 US$50 解锁 0.03 倍价格的 Claude 特惠分组。使用此链接注册领 0.25 美金。
+  <a href="https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx" target="_blank">访问 Modelflare</a>
+</p>
+
 <table>
   <tr>
     <td align="center" valign="middle" width="200">
@@ -100,6 +112,17 @@
     <td>
       HuaLongAI（华龙算力）是面向重度 AI 开发者的模型 API 中转服务商，主营 Codex 与 Claude 系列模型，100% 官方源直供、不掺假；计费透明，Token 级账单可逐笔核验，支持企业合同与发票。
       <a href="https://dbx.hualong.online/" target="_blank">访问 HuaLongAI</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">
+        <img src="docs/public/sponsors/modelgo.svg" alt="ModelGo" width="175" />
+      </a>
+    </td>
+    <td>
+      ModelGo 是一站式 AI 模型聚合平台，一个 API Key 即可调用 Claude、GPT、Gemini、DeepSeek 等热门模型和最新的图片、语音、视频多模态模型。兼容 OpenAI 和 Anthropic 协议，无缝接入 Claude Code、Codex、Cursor 等工具。服务可用性达 99.99%，提供 7×24 小时技术支持。调用费用逐笔可查，提供可视化看板，支持预算与消费上限管理。<br />🎁 注册即享最新版 DeepSeek V4.1 Flash 1214 五折优惠，首次充值最高还可获得 25 美元奖励。
+      <a href="https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=github&utm_adgroup=readme" target="_blank">访问 ModelGo</a>
     </td>
   </tr>
   <tr>
@@ -136,6 +159,17 @@
     <td>
       PackyCode 是一家稳定、高效的 API 中转服务商，一句话接入主流大模型。统一域名、统一密钥、智能容灾切换，97% 可用性；人民币 1:1 充值，无汇率无手续费坑，新用户首充立享折扣 + $1 免费体验额度，多分组折扣低至 2 折起，并提供专属 Codex/Claude Code 高速通道。
       <a href="https://www.packyapi.ai/register?aff=wyDA" target="_blank">访问 PackyCode</a>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://sass.huamiangan.ai/" target="_blank">
+        <img src="docs/public/sponsors/workaider-card.png" alt="WorkAider" width="175" />
+      </a>
+    </td>
+    <td>
+      WorkAider AI API 中转站，模型绝不掺水、倍率明明白白，国内直连无需翻墙。一个 API 入口轻松调用 GPT、Claude、Gemini、Grok 四大主流模型系列：GPT 计费倍率低至 0.08×，Claude 缓存命中率高达 99.9%，首次充值额外赠送 5 元额度。
+      <a href="https://sass.huamiangan.ai/" target="_blank">访问 WorkAider</a>
     </td>
   </tr>
   <tr>

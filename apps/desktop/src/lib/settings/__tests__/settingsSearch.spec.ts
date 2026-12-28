@@ -473,6 +473,7 @@ describe("settings search", () => {
       { titleKey: "settings.sqlFormatterOnLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterExpressionLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterNewlineBeforeJoinOn", category: "formatter", targetId: "formatter" },
+      { titleKey: "settings.sqlFormatterAlignJoinsWithFrom", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterCollapseShortStatements", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.routineSourceOpenMode", category: "navigation", targetId: "navigation" },
       { titleKey: "settings.disconnectTabHandlingMode", category: "navigation", targetId: "navigation" },
@@ -507,5 +508,19 @@ describe("settings search", () => {
   it("indexes the clauseNewline option under the SQL formatter layout style entry", () => {
     const layoutStyleDef = SETTINGS_SEARCH_DEFINITIONS.find((definition) => definition.id === "formatter-layout-style");
     expect(layoutStyleDef?.keywordKeys).toContain("settings.sqlFormatterLayoutStyleClauseNewline");
+  });
+
+  it("finds duplicate tab title mode by its 'none' option label", () => {
+    const entries = resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      { isWeb: false, visibleCategories: allCategories },
+      (key) =>
+        ({
+          "settings.duplicateTabTitleMode": "重名标签页的区分方式",
+          "settings.duplicateTabTitleModeNone": "不区分",
+        })[key] ?? key,
+      categoryLabels,
+    );
+    expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });

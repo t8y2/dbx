@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import DataGridColumnOptionLabel from "@/components/grid/DataGridColumnOptionLabel.vue";
 import DataGridDistinctValuePopover from "@/components/grid/DataGridDistinctValuePopover.vue";
+import DataGridFilterDateTimePicker from "@/components/grid/DataGridFilterDateTimePicker.vue";
 import { filterModeNeedsValue, filterModeUsesList, filterModeUsesRange } from "@/lib/dataGrid/dataGridColumnFilter";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { resolveDataGridFilterRuleDropPlacement } from "@/lib/dataGrid/dataGridFilterRuleDrag";
@@ -37,6 +38,7 @@ const props = withDefaults(
     columns: string[];
     filteredColumns: string[];
     commentByColumn?: ReadonlyMap<string, string>;
+    dateTimeColumns?: ReadonlySet<string>;
     modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
     columnSearch: string;
     disabled?: boolean;
@@ -728,6 +730,14 @@ function blurValueRule(id: string) {
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
                 @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`, rule)"
               />
+              <DataGridFilterDateTimePicker
+                v-if="props.dateTimeColumns?.has(rule.columnName)"
+                compact
+                :model-value="rule.rawValue"
+                :label="t('grid.filterBuilderRangeStart')"
+                :disabled="props.disabled || rule.disabled"
+                @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: value })"
+              />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
                 compact
@@ -755,6 +765,14 @@ function blurValueRule(id: string) {
                 :placeholder="t('grid.filterBuilderRangeEnd')"
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawEndValue: String(value ?? '') })"
                 @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`, rule)"
+              />
+              <DataGridFilterDateTimePicker
+                v-if="props.dateTimeColumns?.has(rule.columnName)"
+                compact
+                :model-value="rule.rawEndValue"
+                :label="t('grid.filterBuilderRangeEnd')"
+                :disabled="props.disabled || rule.disabled"
+                @update:model-value="(value) => emit('updateRule', rule.id, { rawEndValue: value })"
               />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -840,7 +858,7 @@ function blurValueRule(id: string) {
             </template>
             <span v-else class="px-1 text-xs text-muted-foreground">{{ t("grid.filterBuilderNoValue") }}</span>
           </div>
-          <div v-else-if="filterModeUsesRange(rule.mode)" class="col-start-2 col-span-3 flex gap-1.5">
+          <div v-else-if="filterModeUsesRange(rule.mode)" class="col-start-2 col-span-3 gap-1.5" :class="props.layout === 'popover' && props.dateTimeColumns?.has(rule.columnName) ? 'grid grid-cols-[minmax(0,1fr)_auto_auto]' : 'flex'">
             <Input
               data-filter-value-editor
               :model-value="rule.rawValue"
@@ -856,6 +874,7 @@ function blurValueRule(id: string) {
               @compositionstart="startImeComposition(`value-start:${rule.id}`)"
               @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`, rule)"
             />
+            <DataGridFilterDateTimePicker v-if="props.dateTimeColumns?.has(rule.columnName)" :model-value="rule.rawValue" :label="t('grid.filterBuilderRangeStart')" :disabled="props.disabled || rule.disabled" @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: value })" />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"
               :open="valueSuggestionsOpen(rule, 'value')"
@@ -874,7 +893,7 @@ function blurValueRule(id: string) {
             />
             <Input
               :model-value="rule.rawEndValue"
-              class="h-7 min-w-0 flex-1 text-xs"
+              class="col-start-1 h-7 min-w-0 flex-1 text-xs"
               :class="rule.disabled ? 'opacity-50' : ''"
               :readonly="rule.disabled"
               :aria-disabled="rule.disabled || undefined"
@@ -886,6 +905,7 @@ function blurValueRule(id: string) {
               @compositionstart="startImeComposition(`value-end:${rule.id}`)"
               @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`, rule)"
             />
+            <DataGridFilterDateTimePicker v-if="props.dateTimeColumns?.has(rule.columnName)" :model-value="rule.rawEndValue" :label="t('grid.filterBuilderRangeEnd')" :disabled="props.disabled || rule.disabled" @update:model-value="(value) => emit('updateRule', rule.id, { rawEndValue: value })" />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"
               :open="valueSuggestionsOpen(rule, 'end')"

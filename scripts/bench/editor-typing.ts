@@ -1,3 +1,4 @@
+import "@/styles/globals.css";
 import { createApp, h, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";

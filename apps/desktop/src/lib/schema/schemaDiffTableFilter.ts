@@ -3,7 +3,7 @@ import { reconcileSchemaDiffTableMappings } from "@/lib/schema/schemaDiffTableMa
 import type { SchemaDiffCompareOptions } from "@/types/schemaDiff";
 
 export interface CompiledSchemaDiffTableFilter {
-  include?: RegExp;
+  include?: RegExp[];
   exclude?: RegExp[];
   priority: SchemaDiffCompareOptions["tableFilterPriority"];
 }
@@ -24,16 +24,15 @@ function compilePattern(pattern: string, label: "include" | "exclude"): RegExp |
   }
 }
 
-function compileExcludePatterns(input: string): RegExp[] | undefined {
-  const patterns: RegExp[] = [];
+function splitExcludePatterns(input: string): string[] {
+  const patterns: string[] = [];
   let start = 0;
   let escaped = false;
   let inCharacterClass = false;
   let groupDepth = 0;
   let braceDepth = 0;
   const appendPattern = (end: number) => {
-    const pattern = compilePattern(input.slice(start, end), "exclude");
-    if (pattern) patterns.push(pattern);
+    patterns.push(input.slice(start, end));
   };
 
   // Split only outer commas; regex groups, character classes, quantifiers and
@@ -64,19 +63,27 @@ function compileExcludePatterns(input: string): RegExp[] | undefined {
     }
   }
   appendPattern(input.length);
-  return patterns.length > 0 ? patterns : undefined;
+  return patterns;
+}
+
+function compilePatterns(input: string, label: "include" | "exclude"): RegExp[] | undefined {
+  // Existing include rules treat commas literally. Only exclusions accept a comma-separated list.
+  const lines = input.split(/\r\n?|\n/);
+  const rules = label === "exclude" ? lines.flatMap(splitExcludePatterns) : lines;
+  const patterns = rules.map((rule) => compilePattern(rule, label)).filter((pattern) => pattern !== undefined);
+  return patterns.length ? patterns : undefined;
 }
 
 export function compileSchemaDiffTableFilter(options: SchemaDiffCompareOptions): CompiledSchemaDiffTableFilter {
   return {
-    include: compilePattern(options.tableIncludePattern, "include"),
-    exclude: compileExcludePatterns(options.tableExcludePattern),
+    include: compilePatterns(options.tableIncludePattern, "include"),
+    exclude: compilePatterns(options.tableExcludePattern, "exclude"),
     priority: options.tableFilterPriority,
   };
 }
 
 export function matchesSchemaDiffTableFilter(tableName: string, filter: CompiledSchemaDiffTableFilter): boolean {
-  const includeMatches = filter.include ? filter.include.test(tableName) : true;
+  const includeMatches = filter.include?.some((pattern) => pattern.test(tableName)) ?? true;
   const excludeMatches = filter.exclude?.some((pattern) => pattern.test(tableName)) ?? false;
 
   if (filter.include && filter.exclude && includeMatches && excludeMatches) {

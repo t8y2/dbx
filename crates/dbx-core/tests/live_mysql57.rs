@@ -1685,3 +1685,87 @@ async fn live_sql_file_mysql_disable_autocommit() {
     execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
     let _ = std::fs::remove_file(storage_path);
 }
+
+#[tokio::test]
+#[ignore = "requires DBX_LIVE_SQL_FILE_MYSQL_* with permission to create a scratch database"]
+async fn live_sql_file_mysql_insert_packet_error_boundaries() {
+    use dbx_core::sql::SqlFileStatus;
+
+    let config = live_mysql_sql_file_config("file-insert-packets");
+    let (state, storage) = app_state_with_config(config.clone()).await;
+    let database = format!("dbx_packets_{}", uuid::Uuid::new_v4().simple());
+    execute_sql_statement(&state, &config.id, "", &format!("CREATE DATABASE `{database}`"), None, None).await.unwrap();
+    execute_sql_statement(
+        &state,
+        &config.id,
+        &database,
+        "CREATE TABLE t(id INT AUTO_INCREMENT PRIMARY KEY, v INT UNIQUE) ENGINE=InnoDB",
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("inserts.sql");
+    let duplicate = "INSERT INTO t(v) VALUES (1)";
+    std::fs::write(
+        &path,
+        format!(
+            "INSERT INTO t(v) VALUES (1);
+         INSERT INTO t(v) VALUES (2);
+         {duplicate};
+         INSERT INTO t(v) VALUES (3);
+         INSERT INTO t(v) VALUES (4);
+         INSERT INTO t(v) VALUES (LAST_INSERT_ID() + 100);"
+        ),
+    )
+    .unwrap();
+
+    for (resume, cancel) in [(false, false), (true, true), (true, false)] {
+        let request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+            "executionId": uuid::Uuid::new_v4().to_string(),
+            "connectionId": config.id,
+            "database": database,
+            "filePath": path,
+            "mysqlDisableAutocommit": true,
+            "continueOnError": resume
+        }))
+        .unwrap();
+        let token = CancellationToken::new();
+        let mut failed = Vec::new();
+        let mut last = None;
+        let result = execute_sql_file_path(&state, &request, &path, token.clone(), Instant::now(), |event| {
+            if event.status == SqlFileStatus::StatementFailed {
+                failed.push((event.statement_index, event.failure_sql.clone()));
+                if cancel {
+                    token.cancel();
+                }
+            }
+            last = Some(event);
+        })
+        .await;
+        assert_eq!(failed, vec![(3, Some(duplicate.to_string()))]);
+        assert_eq!(result.is_ok(), resume, "{result:?}");
+        let last = last.unwrap();
+        let rows = execute_sql_statement(&state, &config.id, &database, "SELECT v, id FROM t ORDER BY id", None, None)
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(last.failure_count, 1);
+        if !resume || cancel {
+            assert_eq!(last.status, if cancel { SqlFileStatus::Cancelled } else { SqlFileStatus::Error });
+            assert_eq!((last.success_count, last.affected_rows), (2, 2));
+            assert!(rows.is_empty(), "{rows:?}");
+        } else {
+            assert_eq!(last.status, SqlFileStatus::Done);
+            assert_eq!((last.statement_index, last.success_count, last.affected_rows), (6, 5, 5));
+            assert_eq!(rows.len(), 5);
+            let values: Vec<_> = rows.iter().map(|row| json_cell_text(&row[0])).collect();
+            assert_eq!(values[..4], ["1", "2", "3", "4"]);
+            let last_id = json_cell_text(&rows[3][1]).parse::<u64>().unwrap();
+            assert_eq!(values[4], (last_id + 100).to_string());
+        }
+    }
+    execute_sql_statement(&state, &config.id, "", &format!("DROP DATABASE `{database}`"), None, None).await.unwrap();
+    let _ = std::fs::remove_file(storage);
+}

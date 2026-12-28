@@ -74,7 +74,9 @@ fn unpack(work: &Path, bytes: &[u8]) -> Result<PathBuf> {
         .filter(|name| !name.trim().is_empty() && Path::new(name).file_name() == Some(OsStr::new(name)))
         .ok_or(Error::InvalidUpdaterFormat)?;
     let metadata = path.join("Contents/MacOS").join(executable).symlink_metadata()?;
-    if !metadata.is_file() || metadata.len() == 0 || metadata.permissions().mode() & 0o111 == 0 {
+    // tar extracts as the updating user. Group/other execute bits do not
+    // grant that owner permission to launch the replacement.
+    if !metadata.is_file() || metadata.len() == 0 || metadata.permissions().mode() & 0o100 == 0 {
         return Err(Error::InvalidUpdaterFormat);
     }
     Ok(path)
@@ -211,7 +213,8 @@ mod tests {
         let unexpected_auth = |_| panic!("writable parent should not need authorization");
         let valid = package(0o755, Some(INFO));
         let non_executable = package(0o644, Some(INFO));
-        for bad in [non_executable.as_slice(), &valid[..valid.len() - 8]] {
+        let owner_cannot_execute = package(0o655, Some(INFO));
+        for bad in [non_executable.as_slice(), owner_cannot_execute.as_slice(), &valid[..valid.len() - 8]] {
             assert!(install(&app, bad, unexpected_auth).is_err());
             assert_eq!(fs::read(&executable).unwrap(), b"old");
         }

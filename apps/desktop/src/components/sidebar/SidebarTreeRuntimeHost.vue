@@ -5138,6 +5138,27 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   }
 }
 
+async function predictMysqlDatabaseName(connectionId: string, requested: string, timeoutSecs: number) {
+  const lower = requested.toLowerCase();
+  if (lower === requested) return requested;
+  // Mode 2 compares case-insensitively but preserves the original spelling on disk.
+  const result = await api.executeQuery(connectionId, "", "SELECT @@lower_case_table_names", undefined, undefined, { timeoutSecs }).catch(() => null);
+  if (!result || result.execution_error) return undefined;
+  const mode = result.rows[0]?.[0];
+  if (mode === 1 || mode === "1") return lower;
+  if (mode === 0 || mode === "0" || mode === 2 || mode === "2") return requested;
+  return undefined;
+}
+
+async function resolveRenamedMysqlDatabase(connectionId: string, requested: string) {
+  // Read the server list directly: the sidebar may still be filtered by the old name.
+  const databases = await api.listDatabases(connectionId);
+  if (databases.some(({ name }) => name === requested)) return requested;
+  const lower = requested.toLowerCase();
+  const matches = databases.filter(({ name }) => name.toLowerCase() === lower);
+  return matches.length === 1 ? matches[0].name : requested;
+}
+
 async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
   const { connectionId } = node;
   if (!connectionId || !node.database) return;
@@ -5201,6 +5222,7 @@ async function confirmRenameObject() {
     // Database rename path
     if (node.type === "database" && isMysqlDatabaseRenameNode(node)) {
       const connectionId = node.connectionId;
+      let storedName: string | undefined;
       let moveStarted = false;
       try {
         // Re-inventory at execution time: the dialog preview may be stale.
@@ -5209,7 +5231,9 @@ async function confirmRenameObject() {
         const executed = await executeTreeNodeSqlWithProductionGuard(node, plan.previewSql, {
           database: "",
           beforeExecute: () => connectionStore.closeDatabaseConnection(connectionId, node.label),
-          execute: async () => {
+          execute: async (timeoutSecs) => {
+            // Read the setting before dropping the old default database. Keep the approved SQL intact.
+            storedName = await predictMysqlDatabaseName(connectionId, newName, timeoutSecs);
             moveStarted = true;
             await executeMysqlDatabaseRename(plan);
             return { columns: [], rows: [], affected_rows: 0, execution_time_ms: 0 };
@@ -5222,7 +5246,13 @@ async function confirmRenameObject() {
         throw new Error(mysqlDatabaseRenameErrorMessage(error));
       }
       renameApplied = true;
-      await applyDatabaseRenameToTree(node, newName);
+      if (storedName === undefined) {
+        storedName = await resolveRenamedMysqlDatabase(connectionId, newName).catch((error) => {
+          toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, error) }), { persistent: true });
+          return newName;
+        });
+      }
+      await applyDatabaseRenameToTree(node, storedName);
       return;
     }
     if (node.type === "database") {

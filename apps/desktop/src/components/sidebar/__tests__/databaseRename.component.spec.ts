@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
 import { useToast } from "@/composables/useToast";
 import i18n from "@/i18n";
-import { checkConnectionHealth, deleteSchemaCachePrefix, executeScript, listDatabases, listSchemaInfos, listSchemas, listTables, saveConnections, saveSchemaCache, saveTableVGroups } from "@/lib/backend/api";
+import { checkConnectionHealth, deleteSchemaCachePrefix, executeQuery, executeScript, listDatabases, listSchemaInfos, listSchemas, listTables, saveConnections, saveSchemaCache, saveTableVGroups } from "@/lib/backend/api";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { executeMysqlDatabaseRename } from "@/lib/table/mysqlDatabaseRename";
@@ -26,7 +26,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   saveTableVGroups: vi.fn(async () => {}),
   saveConnections: vi.fn(async () => {}),
   buildRenameDatabasePreflightSql: async () => "SELECT 0, 0, true",
-  executeQuery: async () => ({ rows: [[0, 0, true]] }),
+  executeQuery: vi.fn(async () => ({ rows: [[0, 0, true]] })),
   buildRenameDatabaseSql: async () => 'ALTER DATABASE nacos RENAME TO "nacos-config";',
   executeScript: vi.fn(async () => ({})),
   listSchemaInfos: vi.fn(async () => [{ name: "public" }]),
@@ -149,6 +149,67 @@ it("keeps an explicitly selected database visible after a full reload without re
   expect(store.connections[1].visible_databases).toEqual(["nacos", "orders", "nacos-config"]);
   await store.loadDatabases("c", { force: true });
   expect(store.treeNodes[0].children!.find((item) => item.type === "table-vgroup")?.children?.[0]?.database).toBe("nacos-config");
+});
+
+it.each([
+  [1, "nacosconfig"],
+  ["1", "nacosconfig"],
+  [0, "NacosConfig"],
+  [2, "NacosConfig"],
+] as const)("keeps the stored MySQL name visible after reload with lower_case_table_names=%j", async (mode, expected) => {
+  const { store, confirm } = await prepareRename("mysql");
+  store.connections[0].database = "nacos";
+  store.connections[0].visible_databases = ["nacos"];
+  renameObjectName.value = "NacosConfig";
+  await nextTick();
+  vi.mocked(executeQuery).mockResolvedValueOnce({ columns: ["@@lower_case_table_names"], rows: [[mode]], affected_rows: 0, execution_time_ms: 0 });
+  await confirm();
+  expect(listDatabases).not.toHaveBeenCalled();
+  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ database: expected, visible_databases: [expected] })]);
+  vi.mocked(listDatabases).mockResolvedValueOnce([{ name: expected }]);
+  await store.loadDatabases("c", { force: true });
+  const renamed = store.treeNodes[0].children!.find((item) => item.type === "table-vgroup")?.children?.[0];
+  expect(renamed).toMatchObject({ id: `c:${expected}`, database: expected });
+  expect(store.isTreeNodePinned(renamed!)).toBe(true);
+});
+
+it.each([
+  { names: ["orders", "nacosconfig"], expected: "nacosconfig" },
+  { names: ["nacosconfig", "NacosConfig"], expected: "NacosConfig" },
+  { names: ["nacosconfig", "NACOSCONFIG"], expected: "NacosConfig" },
+  { names: ["orders"], expected: "NacosConfig" },
+])("resolves the renamed MySQL database from $names when the setting is unavailable", async ({ names, expected }) => {
+  const { store, confirm } = await prepareRename("mysql");
+  store.connections[0].database = "nacos";
+  store.connections[0].visible_databases = ["nacos"];
+  renameObjectName.value = "NacosConfig";
+  await nextTick();
+  vi.mocked(executeQuery).mockRejectedValueOnce(new Error("setting unavailable"));
+  vi.mocked(listDatabases).mockResolvedValueOnce(names.map((name) => ({ name })));
+  await confirm();
+  expect(executeMysqlDatabaseRename).toHaveBeenCalledBefore(vi.mocked(listDatabases));
+  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ database: expected, visible_databases: [expected] })]);
+  if (names.includes(expected)) {
+    vi.mocked(listDatabases).mockResolvedValueOnce(names.map((name) => ({ name })));
+    await store.loadDatabases("c", { force: true });
+  }
+  const renamed = store.treeNodes[0].children!.find((item) => item.type === "table-vgroup")?.children?.[0];
+  expect(renamed).toMatchObject({ id: `c:${expected}`, database: expected });
+  expect(store.isTreeNodePinned(renamed!)).toBe(true);
+});
+
+it("warns without retrying a successful MySQL rename when both metadata reads fail", async () => {
+  const { store, confirm } = await prepareRename("mysql");
+  store.connections[0].visible_databases = ["nacos"];
+  renameObjectName.value = "NacosConfig";
+  await nextTick();
+  vi.mocked(executeQuery).mockResolvedValueOnce({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0, execution_error: true });
+  vi.mocked(listDatabases).mockRejectedValueOnce(new Error("database list unavailable"));
+  await confirm();
+  expect(executeMysqlDatabaseRename).toHaveBeenCalledTimes(1);
+  expect(renameObjectError.value).toBe("");
+  expectRefreshWarning("database list unavailable");
+  expect(store.connections[0].visible_databases).toEqual(["NacosConfig"]);
 });
 
 it("leaves pattern-only selections alone", async () => {

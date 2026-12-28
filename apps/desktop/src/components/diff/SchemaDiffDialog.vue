@@ -1135,6 +1135,8 @@ function handleCompare(): SchemaDiffSession | undefined {
       targetSchema: target,
       sourceDbType,
       targetDbType,
+      sourceDriverProfile: sourceConfig?.driver_profile ?? undefined,
+      targetDriverProfile: targetConfig?.driver_profile ?? undefined,
       sourceEngineDbType: sourceEngineDbType.value,
       targetEngineDbType: targetEngineDbType.value,
       options,

@@ -14,6 +14,13 @@ export interface SqlExecutionSnapshot {
   selectionTo: number;
   /** selectionFrom/To bound the ranges, but selectedSql is not a single document slice. */
   disjointSelection?: true;
+  /**
+   * selectedSql was explicitly selected by the user in the editor rather than
+   * resolved as an execution target (cursor statement / picker / whole script).
+   * Result naming must then only read comments inside the selection, never the
+   * comment line above it in the document (#17237).
+   */
+  manualSelection?: true;
   syntaxDialect?: SqlStatementSyntaxDialect;
   editorViewportRequestId?: number;
   /** This run must not be stopped by the client-side query deadline. */

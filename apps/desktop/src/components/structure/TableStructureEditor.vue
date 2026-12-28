@@ -1233,6 +1233,7 @@ const selectedTriggerId = ref<string | null>(null);
 const selectedTrigger = computed(() => triggers.value.find((trigger) => trigger.id === selectedTriggerId.value) ?? null);
 const triggerEditorExpanded = ref(false);
 const triggerSourceOpen = ref(false);
+const triggerSourceDirty = ref(false);
 const triggerSourceDialog = ref<InstanceType<typeof ObjectSourceDialog>>();
 const triggerSourceTarget = shallowRef<{ draftId: string; loadedDraft: string; dirtyAtOpen: boolean; didWrite: boolean; tableKey: string; target: OracleTriggerTarget }>();
 const triggerSourceRefreshRequired = ref(new Set<string>());
@@ -1272,16 +1273,38 @@ watch(
     }
   },
 );
+function syncPendingTriggerSourceDraft(dirty: boolean) {
+  if (!props.originTabId) return;
+  const tab = queryStore.tabs?.find((candidate) => candidate.id === props.originTabId);
+  if (tab?.mode === "structure") tab.hasPendingNestedDraft = dirty || undefined;
+}
+watch(
+  [triggerSourceDirty, () => props.originTabId],
+  ([dirty], [, previousTabId]) => {
+    if (previousTabId && previousTabId !== props.originTabId) {
+      const previousTab = queryStore.tabs?.find((candidate) => candidate.id === previousTabId);
+      if (previousTab?.mode === "structure") previousTab.hasPendingNestedDraft = undefined;
+    }
+    syncPendingTriggerSourceDraft(dirty);
+  },
+  { immediate: true, flush: "sync" },
+);
 watch(triggerStructureKey, () => {
   triggerSourceOpen.value = false;
+  triggerSourceDirty.value = false;
   triggerSourceRefreshRequired.value.clear();
+});
+onBeforeUnmount(() => {
+  syncPendingTriggerSourceDraft(false);
 });
 
 function openTriggerFullSource(trigger: EditableStructureTrigger) {
   const metadata = exactOracleTriggerMetadata(trigger.original);
   if (!metadata || !oracleTriggerReadOptions(databaseType.value)) return;
   const next = { connectionId: props.connectionId, database: props.database, catalog: props.catalog, owner: metadata.owner, name: metadata.name, executionSchema: props.schema || metadataSchema.value };
-  if (triggerSourceTarget.value && triggerSourceKey(triggerSourceTarget.value.target) !== triggerSourceKey(next) && triggerSourceDialog.value?.hasUnsavedDraft() && !window.confirm(t("objects.refreshDiscardConfirm"))) return;
+  const switchingTarget = !!triggerSourceTarget.value && triggerSourceKey(triggerSourceTarget.value.target) !== triggerSourceKey(next);
+  if (switchingTarget && triggerSourceDialog.value?.hasUnsavedDraft() && !window.confirm(t("objects.refreshDiscardConfirm"))) return;
+  if (switchingTarget) triggerSourceDirty.value = false;
   triggerSourceTarget.value = { draftId: trigger.id, loadedDraft: JSON.stringify(trigger), dirtyAtOpen: triggerChanged(trigger), didWrite: false, tableKey: triggerStructureKey(), target: next };
   triggerSourceOpen.value = true;
 }
@@ -2192,7 +2215,7 @@ const colLabels = computed(() => {
     { key: "type", label: t("structureEditor.dataType"), widthIndex: 2 },
   ];
   if (columnEditorControls.value.length) labels.push({ key: "length", label: t("structureEditor.length"), widthIndex: 3 });
-  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.nullable"), widthIndex: 4 });
+  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.notNull"), widthIndex: 4 });
   if (columnEditorControls.value.primaryKey) labels.push({ key: "primaryKey", label: t("structureEditor.primaryKey"), widthIndex: 5 });
   if (columnEditorControls.value.defaultValue) labels.push({ key: "defaultValue", label: t("structureEditor.defaultValue"), widthIndex: 6 });
   if (columnEditorControls.value.comment) labels.push({ key: "comment", label: t("structureEditor.comment"), widthIndex: 7 });
@@ -2460,7 +2483,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
       return [dataTypeLengthInputValue(databaseType.value, column.dataType), dataTypeLengthUnitValue(databaseType.value, column.dataType)].filter(Boolean).join(" ");
     }
     case "nullable":
-      return column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
+      return !column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
     case "primaryKey":
       return column.isPrimaryKey ? t("structureEditor.yes") : t("structureEditor.no");
     case "defaultValue":
@@ -9064,6 +9087,7 @@ watch(
       :dialect="codeMirrorSqlDialect(databaseType)"
       :format-dialect="sqlFormatDialectForDbType(databaseType)"
       initial-editing
+      @dirty-change="triggerSourceDirty = $event"
       @trigger-read="mergeTriggerSourceSnapshot"
       @trigger-result="recordTriggerSourceResult"
     />
@@ -9876,7 +9900,7 @@ watch(
                             </div>
                           </td>
                           <td v-if="columnEditorControls.nullable" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('nullable')]">
-                            <input v-model="column.isNullable" type="checkbox" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.nullable')" />
+                            <input v-model="column.isNullable" type="checkbox" :true-value="false" :false-value="true" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.notNull')" />
                           </td>
                           <td v-if="columnEditorControls.primaryKey" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('primaryKey')]">
                             <input

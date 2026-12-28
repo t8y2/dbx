@@ -10985,6 +10985,8 @@ export default withEnglishFallback({
     duplicateTabTitleModeNone: "不區分",
     duplicateTabTitleModeNoneDescription: "不自動新增序號或連線名稱後綴，保留原始標題（已手動設定的自訂後綴仍會顯示）。",
     shortcutOpenPluginCenter: "開啟外掛中心",
+    sqlVariableSyntax_dollar: "美元工作階段變數",
+    sqlVariableSyntax_dollarDescription: "在 DuckDB 中透過內聯變數宣告展開 $name 參照。",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

@@ -13858,6 +13858,8 @@ export default withEnglishFallback({
     mcpCmdUnavailable: "CMD รองรับเฉพาะ Windows x64 เท่านั้น ต้องขอหมายเลขเวอร์ชันที่เสถียรก่อน",
     mcpVersionMismatch: "ไม่สามารถตรวจสอบ MCP {target} ได้ ตรวจพบ {actual} โปรดรีเฟรชแล้วลองอีกครั้ง",
     shortcutOpenPluginCenter: "เปิดศูนย์ปลั๊กอิน",
+    sqlVariableSyntax_dollar: "ตัวแปรเซสชันแบบดอลลาร์",
+    sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

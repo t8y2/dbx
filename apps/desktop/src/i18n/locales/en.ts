@@ -4076,6 +4076,7 @@ export default {
     insertJsonSyntaxErrorAt: "Invalid JSON at line {line}, column {column}: {message}",
     insertJsonValid: "Valid JSON ({count} document(s)).",
     insertJsonAdded: "Added {count} document(s).",
+    jsonDocumentReopen: "The grid or target changed. Finish any pending edits, then reopen the JSON editor.",
     insertJsonPartialFailure: "Inserted {inserted} of {total} documents, then failed: {message}",
     editRow: "Edit Row",
     editRowSelectHint: "Select one saved row to edit it as JSON",

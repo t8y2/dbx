@@ -4210,6 +4210,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON no válido (línea {line}, columna {column}): {message}",
     insertJsonValid: "JSON válido ({count} documentos).",
     insertJsonAdded: "Se agregaron {count} documentos.",
+    jsonDocumentReopen: "La tabla o el destino han cambiado. Finalice las ediciones pendientes y vuelva a abrir el editor JSON.",
     insertJsonPartialFailure: "Se insertaron {inserted}/{total} documentos y luego falló: {message}",
     editRow: "Editar fila",
     editRowSelectHint: "Selecciona una fila de datos guardados para editarla como JSON",

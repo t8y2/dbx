@@ -210,7 +210,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
       boundaries.windowFolded.add(statement.from);
       if (statement.to - statement.from > WINDOW_FOLD_MAX_STATEMENT_LENGTH) continue;
       const text = state.sliceDoc(statement.from, statement.to);
-      const folds = computeBlockFoldRanges(EditorState.create({ doc: text, extensions: [sqlRegionDialect.of(state.facet(sqlRegionDialect))] }), databaseType, parseWindowTree(text));
+      const folds = computeBlockFoldRanges(EditorState.create({ doc: text, extensions: [sqlRegionDialect.of(state.facet(sqlRegionDialect))] }), databaseType, parseWindowTree(text), [{ from: 0, to: text.length, sql: text }]);
       for (const range of folds.values()) {
         const absolute = { from: statement.from + range.from, to: statement.from + range.to };
         additions.push(foldRangeMarker.range(absolute.from, absolute.to));
@@ -232,7 +232,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     const tree = syntaxTree(state);
     if (boundaries.foldsTree === tree) return;
     boundaries.foldsTree = tree;
-    const folds = computeBlockFoldRanges(state, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), tree);
+    const folds = computeBlockFoldRanges(state, queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage), tree, cache.value?.ranges);
     boundaries.folds = foldRangeSet(folds.values());
     boundaries.endingFolds = foldEndingRangeSet(folds.values());
   }

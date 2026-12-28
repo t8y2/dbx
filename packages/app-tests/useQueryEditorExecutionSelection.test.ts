@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { ref } from "vue";
+import { test, vi } from "vitest";
+
+vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+
+const { useQueryEditorExecution } = await import("../../apps/desktop/src/components/editor/useQueryEditorExecution.ts");
+
+function editorView(doc: string, selection: EditorSelection) {
+  const state = EditorState.create({ doc, selection });
+  return {
+    state,
+    focus: () => undefined,
+    coordsAtPos: () => undefined,
+    dispatch: () => undefined,
+  };
+}
+
+function setup(view: ReturnType<typeof editorView>) {
+  const emitted: unknown[] = [];
+  const options = {
+    props: { modelValue: view.state.doc.toString(), databaseType: "mysql", isExecuting: false } as any,
+    view: ref(view as any),
+    editorRef: ref(undefined),
+    settingsStore: { editorSettings: { executeMode: "current", executeAllOnBlankLine: false, showExecutionTargetPicker: false } } as any,
+    executionViewportOwnership: { cancelPendingRequest: vi.fn(), beginRequest: vi.fn() } as any,
+    sqlStatementParameterOptions: () => undefined,
+    statementCache: () => null,
+    supportsMultiRangeExecution: () => true,
+    setPreviewRange: () => undefined,
+    emitExecutionRequest: (source) => emitted.push(source),
+    onExecute: (source) => emitted.push(source),
+  } satisfies Parameters<typeof useQueryEditorExecution>[0] & { statementCache: () => null };
+  return { execution: useQueryEditorExecution(options), emitted };
+}
+
+test("a manual selection snapshot is marked manualSelection", () => {
+  const doc = "-- SELECT * FROM commented_out_table\nSELECT * FROM orders;";
+  const from = doc.indexOf("SELECT * FROM orders");
+  const view = editorView(doc, EditorSelection.single(from, doc.length - 1));
+  const { execution } = setup(view);
+
+  const snapshot = execution.captureExecutionSnapshot();
+  assert.ok(snapshot);
+  assert.equal(snapshot.manualSelection, true);
+  assert.equal(snapshot.selectionFrom, from);
+  assert.equal(snapshot.selectedSql, "SELECT * FROM orders");
+});
+
+test("cursor target execution snapshot does not carry manualSelection", () => {
+  const doc = "SELECT 1;\nSELECT 2;";
+  const view = editorView(doc, EditorSelection.cursor(doc.indexOf("SELECT 2") + 3));
+  const { execution, emitted } = setup(view);
+
+  assert.equal(execution.requestExecute({ bypassPicker: true }), true);
+  assert.equal(emitted.length, 1);
+  const snapshot = emitted[0] as { selectedSql: string; manualSelection?: boolean };
+  assert.equal(snapshot.selectedSql, "SELECT 2");
+  assert.equal(snapshot.manualSelection, undefined);
+});

@@ -607,6 +607,11 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void includesColumnCommentsInTableDdl() {
+        Assertions.assertTrue(new YashandbAgent().includeColumnCommentsInTableDdl());
+    }
+
+    @Test
     void resultValueFormatsDateWithTimeAndPreservesNull() throws Exception {
         YashandbAgent agent = new YashandbAgent();
         ResultSet rs = (ResultSet) Proxy.newProxyInstance(

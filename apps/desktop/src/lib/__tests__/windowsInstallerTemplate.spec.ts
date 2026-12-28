@@ -168,9 +168,11 @@ describe("Windows 7 fixed WebView2 runtime bundle", () => {
     }
     expect(ciWin7Job).not.toMatch(/^\s+(?:CC|CXX):/m);
     expect(releaseWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "off"');
-    expect(releaseWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"');
+    expect(releaseWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"');
+    expect(releaseWin7Job).toContain('CARGO_BUILD_JOBS: "1"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_LTO: "off"');
     expect(ciWin7Job).toContain('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "8"');
+    expect(ciWin7Job).toContain('CARGO_BUILD_JOBS: "1"');
   });
 
   it("probes the fixed runtime through the Win7-compatible loader", () => {

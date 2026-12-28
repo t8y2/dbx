@@ -16,6 +16,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
+    # Linux plugin-dev-host checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -26,7 +28,6 @@ jobs:
       - run: npm run lint --prefix plugins/sdk/dev-host
       - run: npm run fmt:check --prefix plugins/sdk/dev-host
   test:
-    needs: checks
     strategy:
       fail-fast: false
       matrix:

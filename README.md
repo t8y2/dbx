@@ -54,7 +54,7 @@
     <a href="https://hub.docker.com/r/t8y2/dbx"><img src="https://img.shields.io/badge/Docker-t8y2%2Fdbx-2496ED?logo=docker&amp;logoColor=white" alt="Docker Hub: t8y2/dbx" /></a>
   </p>
 	  <p>
-    English | <a href="README.zh-CN.md">前往中文版本</a> | <a href="README.pl-PL.md">Polski</a>
+    English | <a href="README.zh-CN.md">前往中文版本</a> | <a href="README.pl-PL.md">Polski</a> | <a href="README.ar-EG.md">العربية</a>
   </p>
 
   <p>

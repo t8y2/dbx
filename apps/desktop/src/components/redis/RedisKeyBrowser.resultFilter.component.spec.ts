@@ -83,6 +83,8 @@ async function openBrowser() {
   });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh }, missingWarn: false, fallbackWarn: false }));
+  // Keep the first lazy HTTP module load outside the DOM assertion's timeout.
+  await import("@/lib/backend/http");
   app.mount(host);
   await waitElement(rowSelector("order-other"));
 }

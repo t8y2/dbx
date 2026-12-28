@@ -13,7 +13,7 @@ use dbx_core::{
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
     document_ops::CollectionInfo,
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
@@ -361,6 +361,9 @@ pub trait DbxBackend: Send + Sync {
             .into_iter()
             .map(|(connection_id, names)| (connection_id, McpConnectionGroupPath { ids: Vec::new(), names }))
             .collect())
+    }
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
+        Ok(McpGroupLayout { connections: self.load_connection_group_details().await?, ..Default::default() })
     }
     async fn execute_agent_tool(
         &self,
@@ -1532,12 +1535,16 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         self.state
             .storage
             .load_sidebar_layout()
             .await?
             .as_ref()
-            .map(connection_group_paths)
+            .map(connection_group_layout)
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -2197,13 +2204,17 @@ impl DbxBackend for WebBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         let layout = self
             .request(reqwest::Method::GET, "/api/layout/sidebar", None)
             .await?
             .json::<Option<Value>>()
             .await
             .map_err(|error| format!("Invalid sidebar layout response: {error}"))?;
-        layout.as_ref().map(connection_group_paths).transpose().map(Option::unwrap_or_default)
+        layout.as_ref().map(connection_group_layout).transpose().map(Option::unwrap_or_default)
     }
 
     async fn execute_agent_tool(
@@ -3678,6 +3689,7 @@ mod unavailable_backend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::mcp_policy::connection_group_paths;
     use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},

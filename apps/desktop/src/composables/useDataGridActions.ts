@@ -869,7 +869,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
         tab.orderByInput = undefined;
         tab.structuredOrderByInput = undefined;
       }
-      queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
+      await queryStore.sortTabResultLocally(tab.id, column, columnIndex, direction);
       return;
     }
 

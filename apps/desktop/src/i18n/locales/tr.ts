@@ -2097,6 +2097,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Değer eşleme",
     formatterEnumMappingInvalid: "Etiketleri boş olmayan metinlerden oluşan bir JSON nesnesi girin.",
     duplicateColumnTitle: "Yinelenen sütun adları",
+    duplicateColumnHideToday: "Bugün bir daha gösterme",
     duplicateColumnDisplay: "Yalnızca başlıklar değişti",
     duplicateColumnHint: "“{name}” sütun adı yineleniyor. AS ile benzersiz bir takma ad verin.",
     savingBulkChanges: "{count} değişiklik kaydediliyor",

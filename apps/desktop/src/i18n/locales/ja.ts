@@ -3199,6 +3199,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "列挙値のマッピング",
     formatterEnumMappingInvalid: "空でない文字列をラベルに持つ JSON オブジェクトを入力してください。",
     duplicateColumnTitle: "列名の重複",
+    duplicateColumnHideToday: "今日は表示しない",
     duplicateColumnDisplay: "列見出しの表示のみ変更",
     duplicateColumnHint: "結果の列名「{name}」が重複しています。AS で別の名前を指定してください。",
     savingBulkChanges: "{count} 件の変更を保存中",

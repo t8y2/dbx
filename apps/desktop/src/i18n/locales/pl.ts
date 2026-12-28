@@ -2429,6 +2429,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Mapowanie wartości",
     formatterEnumMappingInvalid: "Wpisz obiekt JSON z niepustymi etykietami tekstowymi.",
     duplicateColumnTitle: "Powtarzające się nazwy kolumn",
+    duplicateColumnHideToday: "Nie pokazuj dzisiaj",
     duplicateColumnDisplay: "Zmieniono tylko nagłówki",
     duplicateColumnHint: "Nazwa kolumny „{name}” się powtarza. Użyj AS, aby nadać jej unikatowy alias.",
     savingBulkChanges: "Zapisywanie {count} zmian",

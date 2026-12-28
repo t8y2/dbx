@@ -3025,6 +3025,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Mapeo de valores",
     formatterEnumMappingInvalid: "Introduce un objeto JSON con etiquetas de texto no vacías.",
     duplicateColumnTitle: "Nombres de columna duplicados",
+    duplicateColumnHideToday: "Ocultar por hoy",
     duplicateColumnDisplay: "Solo se ajustaron los encabezados",
     duplicateColumnHint: "El nombre de columna «{name}» está repetido. Usa AS para asignarle un alias único.",
     savingBulkChanges: "Guardando {count} cambios",

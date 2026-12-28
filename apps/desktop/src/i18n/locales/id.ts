@@ -2361,6 +2361,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Pemetaan Enum",
     formatterEnumMappingInvalid: "Masukkan objek JSON dengan label teks yang tidak kosong.",
     duplicateColumnTitle: "Nama kolom duplikat",
+    duplicateColumnHideToday: "Sembunyikan untuk hari ini",
     duplicateColumnDisplay: "Hanya judul kolom yang berubah",
     duplicateColumnHint: "Nama kolom “{name}” berulang. Gunakan AS untuk memberikan alias yang unik.",
     savingBulkChanges: "Menyimpan {count} perubahan",

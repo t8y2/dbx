@@ -2930,6 +2930,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "열거 값 매핑",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",
     duplicateColumnTitle: "중복된 열 이름",
+    duplicateColumnHideToday: "오늘 하루 보지 않기",
     duplicateColumnDisplay: "열 머리글만 변경됨",
     duplicateColumnHint: "결과 열 이름 ‘{name}’이 중복됩니다. AS로 다른 별칭을 지정하세요.",
     savingBulkChanges: "변경 사항 {count}개 저장 중",

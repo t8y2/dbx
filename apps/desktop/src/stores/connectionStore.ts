@@ -107,6 +107,7 @@ import { shouldStartSidebarLayoutAutoSync } from "@/lib/sidebar/sidebarLayoutAut
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
+import { normalizeProductionDatabase, productionDatabases } from "@/lib/database/productionSafety";
 import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionShouldDiscoverJdbcSchemas, connectionShouldLoadIdentifierQuote, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, gaussdbIdentifierQuoteOverride } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
@@ -605,6 +606,7 @@ export const useConnectionStore = defineStore("connection", () => {
     skippedSsh: Array<{ name: string; reason: "missing" | "incomplete" | "unreadable" }>;
   }>({ passwords: 0, skipped: 0, skippedSsh: [] });
   const dirtyTableVGroupScopeKeys = new Set<string>();
+  const tableVGroupWrites = new Map<string, Promise<void>>();
   let tableVGroupPersistTimer: ReturnType<typeof setTimeout> | null = null;
   const connectionGroupPaths = computed(() => buildConnectionGroupPathMap(sidebarLayout.value));
   const connectionGroupOptions = computed(() => connectionGroupDestinationRows(sidebarLayout.value));
@@ -4785,20 +4787,42 @@ export const useConnectionStore = defineStore("connection", () => {
     await updateVisibleDatabasesConfig(connectionId, visibleDatabases);
   }
 
-  async function updateVisibleDatabaseAfterRename(connectionId: string, oldName: string, newName: string) {
+  async function updateSidebarPreferencesAfterDatabaseRename(node: TreeNode, newName: string) {
+    const { connectionId, database: oldName } = node;
+    if (!connectionId || !oldName || !newName || oldName === newName) return;
+    // Refreshing the new node alone misses both the database list and the old name.
+    invalidateCompletionCache(connectionId);
     const config = getConfig(connectionId);
     if (!config) return;
     const rename = (names: string[]) => [...new Set(names.map((name) => (name === oldName ? newName : name)))];
     const knownNames = primaryVisibleObjectNames.value[connectionId];
     if (knownNames?.includes(oldName)) recordPrimaryVisibleObjectNames(connectionId, rename(knownNames));
-    if (!config.visible_databases?.includes(oldName)) return;
-
-    // The server has already renamed this database. Keep the in-session filter
-    // usable even if saving fails, and never replay an old connection list after the save.
-    const updated = { ...config, visible_databases: rename(config.visible_databases) };
-    connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
-    invalidateCompletionCache(connectionId);
-    if (!updated.one_time) await persistConnections([updated]);
+    const saves = moveDatabaseTableVGroups(node, newName);
+    const changes: Partial<ConnectionConfig> = {};
+    if (config.database === oldName) changes.database = newName;
+    if (config.visible_databases?.includes(oldName)) changes.visible_databases = rename(config.visible_databases);
+    if (config.production_databases?.length) {
+      // The safety check ignores quoting and case. Keep the previous marker
+      // in case it also protects a distinct database on a case-sensitive server.
+      const marked = productionDatabases(config);
+      if (marked.includes(normalizeProductionDatabase(oldName)) && !marked.includes(normalizeProductionDatabase(newName))) changes.production_databases = [...config.production_databases, newName];
+    }
+    const schemas = config.visible_schemas?.[oldName];
+    if (Array.isArray(schemas)) {
+      changes.visible_schemas = { ...config.visible_schemas, [newName]: schemas };
+      delete changes.visible_schemas[oldName];
+    }
+    if (Object.keys(changes).length) {
+      // The server has already renamed this database. Update this connection
+      // in memory first, without replaying a stale connection list after saving.
+      const updated = { ...config, ...changes };
+      connections.value = connections.value.map((item) => (item.id === connectionId ? updated : item));
+      // Saving a changed connection can retire its pool on the backend.
+      if (!updated.one_time) saves.push(persistConnections([updated]).then(() => clearConnectionPoolState(connectionId)));
+    }
+    // A failed folder write must not start a refresh against a stale default database.
+    const failure = (await Promise.allSettled(saves)).find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
   }
 
   async function updateVisibleDatabasesConfig(connectionId: string, visibleDatabases: string[] | undefined) {
@@ -8543,6 +8567,45 @@ export const useConnectionStore = defineStore("connection", () => {
     sidebarLayoutSyncTick = null;
   }
 
+  // A debounced edit can still be on its way to storage when a rename starts.
+  // Serialize writes to the same scope without blocking unrelated folders.
+  function persistTableVGroupLayout(key: string, layout: TableVGroupLayout): Promise<void> {
+    const previous = tableVGroupWrites.get(key);
+    const save = () => api.saveTableVGroups(key, layout);
+    const pending = (previous ? previous.then(save, save) : save()).finally(() => {
+      if (tableVGroupWrites.get(key) === pending) tableVGroupWrites.delete(key);
+    });
+    tableVGroupWrites.set(key, pending);
+    return pending;
+  }
+
+  function moveDatabaseTableVGroups(node: TreeNode, newName: string): Promise<void>[] {
+    // An empty schema leaves a trailing separator. This matches all schemas
+    // and object kinds in just this database, including unloaded folders.
+    const { connectionId, linkedServer, catalog } = node;
+    const oldPrefix = tableVGroupScopeKey({ connectionId, linkedServer, catalog, database: node.database });
+    const newPrefix = tableVGroupScopeKey({ connectionId, linkedServer, catalog, database: newName });
+    if (!oldPrefix || !newPrefix) return [];
+    const keys = Object.keys(tableVGroupLayouts.value).filter((key) => key.startsWith(oldPrefix));
+    if (!keys.length) return [];
+    const layouts = { ...tableVGroupLayouts.value };
+    const moves = keys.map((oldKey) => {
+      const newKey = newPrefix + oldKey.slice(oldPrefix.length);
+      const layout = layouts[oldKey];
+      layouts[newKey] = layout;
+      delete layouts[oldKey];
+      dirtyTableVGroupScopeKeys.delete(oldKey);
+      return { oldKey, newKey, layout };
+    });
+    tableVGroupLayouts.value = layouts;
+    return moves.map(async ({ oldKey, newKey, layout }) => {
+      // Save first. The API can clear one scope by saving an empty layout,
+      // whereas its delete operation removes every layout for the connection.
+      await persistTableVGroupLayout(newKey, layout);
+      if (!tableVGroupLayouts.value[oldKey]) await persistTableVGroupLayout(oldKey, emptyTableVGroupLayout());
+    });
+  }
+
   /** 表分组的 scope 一律从「解析到的容器」派生：simple 显示模式下表行带 schema
    * 而容器不带，直接用行字段算 key 会把读写劈成两份。入参可以是树行，也可以是
    * 只带身份字段的纯 scope 值（action 参数），后者按字段匹配容器。 */
@@ -8559,27 +8622,18 @@ export const useConnectionStore = defineStore("connection", () => {
       clearTimeout(tableVGroupPersistTimer);
       tableVGroupPersistTimer = null;
     }
-    if (!dirtyTableVGroupScopeKeys.size) return;
-    const pending = [...dirtyTableVGroupScopeKeys];
+    for (const key of dirtyTableVGroupScopeKeys) {
+      const layout = tableVGroupLayouts.value[key];
+      if (layout) void persistTableVGroupLayout(key, layout);
+    }
     dirtyTableVGroupScopeKeys.clear();
-    await Promise.all(
-      pending.map((key) => {
-        const layout = tableVGroupLayouts.value[key];
-        return layout ? api.saveTableVGroups(key, layout).catch(() => {}) : Promise.resolve();
-      }),
-    );
+    // A successful move can enqueue a second write to clear the old scope.
+    while (tableVGroupWrites.size) await Promise.allSettled(tableVGroupWrites.values());
   }
 
   function scheduleTableVGroupPersistFlush() {
     if (tableVGroupPersistTimer) clearTimeout(tableVGroupPersistTimer);
-    tableVGroupPersistTimer = setTimeout(() => {
-      tableVGroupPersistTimer = null;
-      for (const key of dirtyTableVGroupScopeKeys) {
-        const layout = tableVGroupLayouts.value[key];
-        if (layout) api.saveTableVGroups(key, layout).catch(() => {});
-      }
-      dirtyTableVGroupScopeKeys.clear();
-    }, 300);
+    tableVGroupPersistTimer = setTimeout(() => void flushTableVGroupPersist(), 300);
   }
 
   /** 分组节点是显示层投影：按已解析的作用域重建容器子节点，容器里不留投影副本。 */
@@ -9465,7 +9519,7 @@ export const useConnectionStore = defineStore("connection", () => {
     setVisibleDatabaseFilter,
     clearVisibleDatabases,
     ensureVisibleDatabase,
-    updateVisibleDatabaseAfterRename,
+    updateSidebarPreferencesAfterDatabaseRename,
     setVisibleSchemas,
     updateSidebarPreferencesAfterSchemaRename,
     clearVisibleSchemas,

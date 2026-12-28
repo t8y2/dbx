@@ -4,8 +4,10 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
 import { useToast } from "@/composables/useToast";
 import i18n from "@/i18n";
-import { listDatabases, listSchemaInfos, saveConnections } from "@/lib/backend/api";
+import { checkConnectionHealth, listDatabases, listSchemaInfos, listSchemas, saveConnections, saveTableVGroups } from "@/lib/backend/api";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
+import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { createTableVGroup, emptyTableVGroupLayout, moveTableToVGroup, tableVGroupScopeKey } from "@/lib/table/tableVGroup";
 import { useConnectionStore } from "@/stores/connectionStore";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
 import { renameObjectError, renameObjectName, resetSidebarTreeDialogState } from "../sidebarTreeDialogState";
@@ -15,17 +17,18 @@ vi.mock("@/lib/backend/api", async (original) => ({
   listPlugins: async () => [],
   listInstalledAgents: async () => [],
   listInstalledAgentsLocal: async () => [],
-  checkConnectionHealth: async () => {},
+  checkConnectionHealth: vi.fn(async () => {}),
   deleteSchemaCachePrefix: async () => {},
   saveSchemaCache: async () => {},
   loadSchemaCache: async () => null,
-  saveTableVGroups: async () => {},
+  saveTableVGroups: vi.fn(async () => {}),
   saveConnections: vi.fn(async () => {}),
   buildRenameDatabasePreflightSql: async () => "SELECT 0, 0, true",
   executeQuery: async () => ({ rows: [[0, 0, true]] }),
   buildRenameDatabaseSql: async () => 'ALTER DATABASE nacos RENAME TO "nacos-config";',
   executeScript: async () => ({}),
   listSchemaInfos: vi.fn(async () => [{ name: "public" }]),
+  listSchemas: vi.fn(async () => ["public"]),
   closeDatabaseConnection: async () => {},
   listDatabases: vi.fn(async () => [{ name: "nacos-config" }]),
 }));
@@ -39,6 +42,8 @@ vi.mock("@/lib/table/mysqlDatabaseRename", async (original) => ({
 
 async function prepareRename(db: "mysql" | "postgres") {
   vi.mocked(saveConnections).mockClear();
+  vi.mocked(listDatabases).mockClear();
+  vi.mocked(saveTableVGroups).mockReset();
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   store.connections = [{ id: "c", name: db, db_type: db, host: "localhost", port: db === "mysql" ? 3306 : 5432, username: "root", password: "" }];
@@ -144,6 +149,147 @@ it("leaves pattern-only selections alone", async () => {
   await confirm();
   expect(saveConnections).not.toHaveBeenCalled();
   expect(store.connections[0].visible_databases).toBeUndefined();
+});
+
+it("invalidates database completions even without an explicit visible list", async () => {
+  const { store, confirm } = await prepareRename("mysql");
+  vi.mocked(listDatabases).mockResolvedValueOnce([{ name: "nacos" }]);
+  expect(await store.listCompletionDatabases("c")).toEqual(["nacos"]);
+  await confirm();
+  expect(await store.listCompletionDatabases("c")).toEqual(["nacos-config"]);
+  expect(saveConnections).not.toHaveBeenCalled();
+});
+
+it("ignores stale database and schema completions returned after a rename", async () => {
+  const { store, confirm } = await prepareRename("postgres");
+  const databases = Promise.withResolvers<{ name: string }[]>();
+  const schemas = Promise.withResolvers<string[]>();
+  vi.mocked(listDatabases).mockReturnValueOnce(databases.promise);
+  vi.mocked(listSchemas).mockReturnValueOnce(schemas.promise);
+  const pending = Promise.all([store.listCompletionDatabases("c"), store.listCompletionSchemas("c", "nacos")]);
+  await vi.waitFor(() => expect(listDatabases).toHaveBeenCalledWith("c"));
+  await confirm();
+  databases.resolve([{ name: "nacos" }]);
+  schemas.resolve(["stale"]);
+  await pending;
+  expect(await store.listCompletionDatabases("c")).toEqual(["nacos-config"]);
+  expect(store.lookupLocalCompletionSchemas("c", "nacos")).toEqual([]);
+});
+
+it("saves the renamed default database and its exact schema filter without requiring a database filter", async () => {
+  const { store, confirm } = await prepareRename("postgres");
+  store.connections[0].database = "nacos";
+  store.connections[0].visible_schemas = { nacos: ["public"], nacos2: ["billing"] };
+  await confirm();
+  const updated = { database: "nacos-config", visible_schemas: { "nacos-config": ["public"], nacos2: ["billing"] } };
+  expect(store.connections[0]).toMatchObject(updated);
+  expect(store.connections[0].visible_schemas).not.toHaveProperty("nacos");
+  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining(updated)]);
+});
+
+it("keeps an empty schema selection and a different default on a temporary connection", async () => {
+  const { store, confirm } = await prepareRename("postgres");
+  Object.assign(store.connections[0], { one_time: true, database: "other", visible_schemas: { nacos: [] } });
+  await confirm();
+  expect(store.connections[0].visible_schemas).toEqual({ "nacos-config": [] });
+  expect(store.connections[0].database).toBe("other");
+  expect(saveConnections).not.toHaveBeenCalled();
+});
+
+it("carries production protection to the new name without unmarking case-sensitive siblings", async () => {
+  const { store, original } = await prepareRename("mysql");
+  store.connections[0].production_databases = ['"NACOS"', "orders"];
+  await store.updateSidebarPreferencesAfterDatabaseRename(original, "nacos-config");
+  for (const name of ["nacos-config", "NACOS", "orders"]) {
+    expect(productionContextForDatabase(store.connections[0], name).active).toBe(true);
+  }
+  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ production_databases: ['"NACOS"', "orders", "nacos-config"] })]);
+  await store.updateSidebarPreferencesAfterDatabaseRename(original, "NACOS-CONFIG");
+  expect(saveConnections).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks pool health after saving the new default database", async () => {
+  const { store, original } = await prepareRename("mysql");
+  store.connections[0].database = "nacos";
+  await store.ensureConnected("c");
+  vi.mocked(checkConnectionHealth).mockClear();
+  await store.updateSidebarPreferencesAfterDatabaseRename(original, "nacos-config");
+  await store.ensureConnected("c");
+  expect(checkConnectionHealth).toHaveBeenCalledWith("c");
+});
+
+it("moves even unloaded schema and view layouts on disk without affecting sibling databases, connections or catalogs", async () => {
+  const { store, confirm } = await prepareRename("postgres");
+  const scope = { connectionId: "c", database: "nacos", schema: "public" };
+  const group = createTableVGroup(emptyTableVGroupLayout(), "Development");
+  const layout = moveTableToVGroup(group.layout, "accounts", group.groupId);
+  const oldKey = tableVGroupScopeKey(scope)!;
+  const newKey = tableVGroupScopeKey({ ...scope, database: "nacos-config" })!;
+  const views = { ...scope, schema: "reports", objectType: "views" } as const;
+  const viewLayout = { ...createTableVGroup(emptyTableVGroupLayout(), "Archived").layout, enabled: false };
+  store.tableVGroupLayouts[oldKey] = layout;
+  store.tableVGroupLayouts[tableVGroupScopeKey(views)!] = viewLayout;
+  const unrelated = [
+    { ...scope, database: "nacos2" },
+    { ...scope, connectionId: "other" },
+    { ...scope, catalog: "other" },
+    { ...scope, linkedServer: "other" },
+  ].map((item) => tableVGroupScopeKey(item)!);
+  for (const key of unrelated) store.tableVGroupLayouts[key] = layout;
+  await confirm();
+  expect(store.tableVGroupLayouts[oldKey]).toBeUndefined();
+  expect(store.tableVGroupLayouts[newKey]).toEqual(layout);
+  expect(store.tableVGroupLayouts[tableVGroupScopeKey({ ...views, database: "nacos-config" })!]).toEqual(viewLayout);
+  expect(saveTableVGroups).toHaveBeenCalledWith(newKey, layout);
+  expect(saveTableVGroups).toHaveBeenCalledWith(oldKey, emptyTableVGroupLayout());
+  for (const key of unrelated) expect(store.tableVGroupLayouts[key]).toEqual(layout);
+});
+
+it("does not let an in-flight debounced folder save resurrect the old database layout", async () => {
+  const { store, confirm } = await prepareRename("mysql");
+  const scope = { connectionId: "c", database: "nacos" };
+  const oldKey = tableVGroupScopeKey(scope)!;
+  const newKey = tableVGroupScopeKey({ ...scope, database: "nacos-config" })!;
+  const finish = Promise.withResolvers<void>();
+  let savedGroups: number | undefined;
+  vi.mocked(saveTableVGroups).mockImplementation(async (key, layout) => {
+    if (key !== oldKey) return;
+    if (layout.groups.length) await finish.promise;
+    savedGroups = layout.groups.length;
+  });
+  store.createTableVGroup(scope, "Development");
+  const layout = store.tableVGroupLayouts[oldKey];
+  await vi.waitFor(() => expect(saveTableVGroups).toHaveBeenCalledWith(oldKey, layout));
+  const pending = confirm();
+  await vi.waitFor(() => expect(saveTableVGroups).toHaveBeenCalledWith(newKey, layout));
+  finish.resolve();
+  await pending;
+  expect(savedGroups).toBe(0);
+});
+
+it("retains the old saved table layout on failure and waits for the default database save before refreshing", async () => {
+  const { store, node, confirm } = await prepareRename("mysql");
+  const scope = { connectionId: "c", database: "nacos" };
+  const oldKey = tableVGroupScopeKey(scope)!;
+  const layout = createTableVGroup(emptyTableVGroupLayout(), "Development").layout;
+  store.tableVGroupLayouts[oldKey] = layout;
+  store.connections[0].database = "nacos";
+  const save = Promise.withResolvers<void>();
+  vi.mocked(saveConnections).mockReturnValueOnce(save.promise);
+  const newKey = tableVGroupScopeKey({ ...scope, database: "nacos-config" })!;
+  vi.mocked(saveTableVGroups).mockImplementation(async (key) => {
+    if (key === newKey) throw new Error("layout save failed");
+  });
+  const pending = confirm();
+  await vi.waitFor(() => expect(saveConnections).toHaveBeenCalled());
+  const beforeSave = node.id;
+  save.resolve();
+  await pending;
+  expect(beforeSave).toBe("c:nacos");
+  expect(node.id).toBe("c:nacos-config");
+  expect(store.tableVGroupLayouts[newKey]).toEqual(layout);
+  expect(saveTableVGroups).not.toHaveBeenCalledWith(oldKey, emptyTableVGroupLayout());
+  expectRefreshWarning("layout save failed");
 });
 
 it("does not overwrite newer connection edits when the visibility save completes", async () => {

@@ -5139,22 +5139,23 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
 }
 
 async function applyDatabaseRenameToTree(node: TreeNode, newName: string) {
-  if (!node.connectionId || !node.database) return;
+  const { connectionId } = node;
+  if (!connectionId || !node.database) return;
   toast(t("contextMenu.renameObjectSuccess", { oldName: node.label, newName }), 3000);
   showRenameObjectDialog.value = false;
   const previousDatabaseNode = createSidebarActionTarget(node);
   try {
-    await connectionStore.updateVisibleDatabaseAfterRename(node.connectionId, node.database, newName);
+    await connectionStore.updateSidebarPreferencesAfterDatabaseRename(previousDatabaseNode, newName);
   } catch (error) {
     toast(t("connection.saveFailed", { message: translateBackendError(t, error) }), { persistent: true });
   }
   const liveNode = findSidebarActionTarget(connectionStore.treeNodes, previousDatabaseNode);
   // Both table and schema loaders locate the database by its current connection:name key.
-  const renamed = { id: `${node.connectionId}:${newName}`, label: newName, database: newName };
+  const renamed = { id: `${connectionId}:${newName}`, label: newName, database: newName };
   if (liveNode) Object.assign(liveNode, renamed, { children: [], hiddenChildren: undefined });
   connectionStore.updateDatabaseVGroupMember(previousDatabaseNode, newName);
   try {
-    if (!liveNode) await connectionStore.loadDatabases(node.connectionId, { force: true, connectedOnly: true });
+    if (!liveNode) await connectionStore.loadDatabases(connectionId, { force: true, connectedOnly: true });
     const replacement = { ...previousDatabaseNode, ...renamed };
     connectionStore.replacePinnedTreeNode(previousDatabaseNode, replacement);
     if (liveNode || findSidebarActionTarget(connectionStore.treeNodes, replacement)) {

@@ -520,6 +520,17 @@ const settingsStore = useSettingsStore();
 const savedSqlStore = useSavedSqlStore();
 
 const { toast, dismissToast } = useToast();
+const mongoCreateCollectionTarget = ref<{ connectionId: string; database: string } | null>(null);
+const mongoCreateCollectionOpen = ref(false);
+
+const canCreateMongoCollection = computed(() => supportsMongoCollectionCreation.value && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(activeNode.value.connectionId!)));
+
+function prepareCreateMongoCollectionDialog() {
+  const node = activeNode.value;
+  if (!node.connectionId || !node.database || !canCreateMongoCollection.value) return;
+  mongoCreateCollectionTarget.value = { connectionId: node.connectionId, database: node.database };
+  mongoCreateCollectionOpen.value = true;
+}
 const installedPlugins = ref<InstalledPlugin[]>([]);
 const sidebarPluginRegistry = computed(() => createFrontendPluginRegistry(installedPlugins.value, appLocale.value));
 const pluginDialog = shallowRef<{ plugin: InstalledPlugin; contribution: PluginWorkbenchContribution; context: PluginWorkbenchContext; title: string } | null>(null);
@@ -557,6 +568,7 @@ const props = defineProps<{
 
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
+const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
@@ -746,8 +758,7 @@ const {
   cloneMongoCollectionName,
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
-  canCreateMongoCollection,
-  prepareCreateMongoCollectionDialog,
+  canCreateMongoCollection: supportsMongoCollectionCreation,
   confirmCreateMongoCollection,
   showCreateMongoCollectionDialog,
   createMongoCollectionName,
@@ -9186,7 +9197,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canCreateMongoCollection.value) {
       items.push({ sidebarActionId: "contextMenu.createCollection", label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
     }
-    if (canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
+    if (node.type !== "mongo-db" && canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
     if (node.type === "mongo-db" && canOpenObjectBrowser.value) {
       items.push({ sidebarActionId: "contextMenu.viewObjects", label: t("contextMenu.viewObjects"), action: openObjectBrowser, icon: TableProperties });
     }
@@ -10627,6 +10638,7 @@ defineExpose({
     @confirm="cloneDialog.confirm"
   />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
+  <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />

@@ -4031,6 +4031,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON이 유효하지 않습니다({line}행, {column}열): {message}",
     insertJsonValid: "JSON이 유효합니다({count}개 문서).",
     insertJsonAdded: "{count}개 문서를 추가했습니다.",
+    jsonDocumentReopen: "그리드 또는 대상이 변경되었습니다. 보류 중인 편집을 완료한 후 JSON 편집기를 다시 여세요.",
     insertJsonPartialFailure: "{inserted}/{total}개 문서를 삽입한 후 실패했습니다: {message}",
     editRow: "행 편집",
     editRowSelectHint: "저장된 데이터 행을 선택하여 JSON으로 편집하세요",

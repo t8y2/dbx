@@ -4169,6 +4169,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON inválido (linha {line}, coluna {column}): {message}",
     insertJsonValid: "JSON válido ({count} documentos).",
     insertJsonAdded: "{count} documentos adicionados.",
+    jsonDocumentReopen: "A grade ou o destino mudou. Conclua as edições pendentes e reabra o editor JSON.",
     insertJsonPartialFailure: "Foram inseridos {inserted}/{total} documentos; em seguida, ocorreu uma falha: {message}",
     editRow: "Editar linha",
     editRowSelectHint: "Selecione uma linha de dados salva para editar em JSON",

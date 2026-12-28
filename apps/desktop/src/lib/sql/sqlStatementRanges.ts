@@ -1787,9 +1787,18 @@ function isMergeActionContinuation(sql: string, statementFrom: number, lineStart
   // recognized, so UPDATE/DELETE action lines split the statement in two.
   if (keyword !== "INSERT" && keyword !== "UPDATE" && keyword !== "DELETE" && keyword !== "SET") return false;
   if (!startsWithSqlWords(sql, statementFrom, ["MERGE"], databaseType, parameterOptions)) return false;
-  const words = topLevelWordsBefore(sql, statementFrom, lineStartFrom, 5, databaseType, parameterOptions);
-  if (keyword === "SET") return words[words.length - 1] === "UPDATE" && words.includes("THEN") && words.includes("MATCHED");
-  return words[words.length - 1] === "THEN" && words.includes("WHEN") && words.includes("MATCHED");
+  const words = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions).words;
+  const actionWords = keyword === "SET" ? words.slice(0, -1) : words;
+  if (keyword === "SET" && words[words.length - 1] !== "UPDATE") return false;
+  if (actionWords[actionWords.length - 1] !== "THEN") return false;
+  // A `WHEN MATCHED AND <condition> THEN` line can put arbitrary words between
+  // MATCHED and THEN; find the WHEN clause that owns this THEN instead of
+  // looking only at a fixed-size word window (#18048).
+  for (let index = actionWords.length - 2; index >= 0; index -= 1) {
+    if (actionWords[index] !== "WHEN") continue;
+    if (actionWords[index + 1] === "MATCHED" || (actionWords[index + 1] === "NOT" && actionWords[index + 2] === "MATCHED")) return true;
+  }
+  return false;
 }
 
 function isInsertUpsertActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
@@ -1867,16 +1876,12 @@ function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean
   return /^CREATE\s+(?:TEMPORARY\s+)?TABLE\b/i.test(text);
 }
 
-function topLevelWordsBefore(sql: string, from: number, to: number, limit: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): string[] {
-  return topLevelWordsInRange(sql, from, to, databaseType, parameterOptions, limit).words;
-}
-
 /** Top-level (paren-depth 0) keywords of `sql[from, to)`, in order, each paired
  *  with the offset just after it.
  *
  * `tailLimit` keeps only the last N words (callers that only look at the words
- * right before a position, e.g. `MERGE ... THEN`), so scanning a long fragment
- * no longer allocates the whole word list. */
+ * right before a position), so scanning a long fragment no longer allocates the
+ * whole word list. */
 function topLevelWordsInRange(sql: string, from: number, to: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, tailLimit?: number): { words: string[]; ends: number[] } {
   const words: string[] = [];
   const ends: number[] = [];

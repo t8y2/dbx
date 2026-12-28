@@ -1021,6 +1021,23 @@ const columnTypeMap = computed(() => {
   return map;
 });
 const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.connectionId ?? ""));
+const PostgresTablePrivilegesDialog = defineAsyncComponent(() => import("@/components/admin/PostgresTablePrivilegesDialog.vue"));
+const tablePrivilegesOpen = ref(false);
+const tablePrivilegesTarget = computed(() => {
+  const connection = resolvedConnectionConfig.value;
+  const meta = props.tableMeta;
+  const database = meta?.database || props.database;
+  const schema = meta?.schema || props.schema;
+  const tableType = meta?.tableType?.toUpperCase() || "TABLE";
+  if (props.context !== "table-data" || connection?.db_type !== "postgres" || !database || !schema || !meta?.tableName || !["TABLE", "BASE TABLE", "PARTITIONED TABLE"].includes(tableType)) return undefined;
+  return { connection, database, schema, table: meta.tableName };
+});
+watch(
+  () => [tablePrivilegesTarget.value?.connection.id, tablePrivilegesTarget.value?.database, tablePrivilegesTarget.value?.schema, tablePrivilegesTarget.value?.table],
+  (next, previous) => {
+    if (next.some((value, index) => value !== previous[index])) tablePrivilegesOpen.value = false;
+  },
+);
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
 const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
@@ -10898,6 +10915,7 @@ const exportProgressState = ref({
   runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
+  webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   startedAt: undefined as number | undefined,
   finishedAt: undefined as number | undefined,
 });
@@ -16488,6 +16506,7 @@ onActivated(() => {
 });
 onDeactivated(() => {
   resultStatisticsOpen.value = false;
+  tablePrivilegesOpen.value = false;
   if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
@@ -19554,6 +19573,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <span class="table-info-action-label">{{ t("contextMenu.dropAllIndexes") }}</span>
                 </Button>
               </div>
+              <Button v-if="tablePrivilegesTarget" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :title="t('grid.postgresTablePrivileges')" :aria-label="t('grid.postgresTablePrivileges')" @click="tablePrivilegesOpen = true">
+                <ShieldCheck class="w-3 h-3" />
+              </Button>
               <Button v-if="canOpenTableStructureEditor" variant="ghost" size="sm" class="table-info-action-button h-6 px-2 text-xs" :title="t('contextMenu.editStructure')" :aria-label="t('contextMenu.editStructure')" @click="openTableStructureEditor(activeTableInfoTab)">
                 <PencilRuler class="w-3 h-3" />
                 <span class="table-info-action-label">{{ t("contextMenu.editStructure") }}</span>
@@ -20340,6 +20362,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         {{ resultCellHoverPreview.text }}
       </div>
     </Teleport>
+    <PostgresTablePrivilegesDialog v-if="tablePrivilegesOpen && tablePrivilegesTarget" v-model:open="tablePrivilegesOpen" v-bind="tablePrivilegesTarget" />
   </div>
 </template>
 

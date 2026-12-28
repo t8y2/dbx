@@ -3,6 +3,12 @@ import { COLUMN_NAME_COPY_SEPARATOR_VALUES, loadColumnNameCopySeparator, type Co
 import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { requiresClickhouseIdentifierQuote, requiresMysqlIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 
+import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
+
+export function isDraggableSchemaName(schema: unknown): schema is string {
+  return typeof schema === "string" && !!schema.trim() && !isXuguSyntheticScope(schema);
+}
+
 /** 智能引号使用反引号的方言族。 */
 const SMART_QUOTE_BACKTICK_TYPES = new Set<DatabaseType>(["mysql", "hive", "argo", "transwarp", "kyuubi", "impala", "spark", "databricks", "databend", "tdengine", "access", "doris", "starrocks", "goldendb"]);
 /** 智能引号使用双引号的方言族（SQL Server 方括号除外）。 */
@@ -124,8 +130,8 @@ export function createTableReferencePayload(options: {
   if (!options.connectionId || options.database == null) return null;
   const referenceType = options.referenceType ?? (options.columnName ? "column" : "table");
   if (referenceType === "schema") {
-    const schema = options.schema?.trim();
-    if (!schema) return null;
+    const schema = options.schema;
+    if (!isDraggableSchemaName(schema)) return null;
     const payload: QueryEditorTableReferencePayload = {
       kind: "dbx-table-reference",
       connectionId: options.connectionId,
@@ -225,8 +231,8 @@ export function parseTableReferencePayload(value: string | undefined | null): Qu
       return payload;
     }
     if (parsed.referenceType === "schema") {
-      const schema = typeof parsed.schema === "string" ? parsed.schema.trim() : "";
-      if (!schema) return null;
+      const schema = parsed.schema;
+      if (!isDraggableSchemaName(schema)) return null;
       const payload: QueryEditorTableReferencePayload = {
         kind: "dbx-table-reference",
         connectionId: parsed.connectionId,

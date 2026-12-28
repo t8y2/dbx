@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createColumnReferencePayload, createMultiTableReferencePayload, createTableReferencePayload, parseTableReferencePayload, tableReferenceInsertText } from "@/lib/editor/queryEditorTableDrop";
 
+import { XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
+
 const commaNewline = { columnNameSeparator: "comma-newline" as const };
 
 describe("query editor table reference drop", () => {
@@ -39,6 +41,17 @@ describe("query editor table reference drop", () => {
     })!;
 
     expect(parseTableReferencePayload(JSON.stringify(payload))).toEqual(payload);
+  });
+
+  it("keeps quoted schema whitespace and rejects synthetic scopes at both boundaries", () => {
+    const source = { connectionId: "conn", database: "db", databaseType: "xugu", referenceType: "schema" } as const;
+    for (const schema of [XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE]) {
+      expect(createTableReferencePayload({ ...source, schema })).toBeNull();
+      expect(parseTableReferencePayload(JSON.stringify({ ...source, kind: "dbx-table-reference", schema }))).toBeNull();
+    }
+    expect(createTableReferencePayload({ ...source, schema: "GUEST" })?.schema).toBe("GUEST");
+    const payload = createTableReferencePayload({ ...source, databaseType: "postgres", schema: " sales " })!;
+    expect(tableReferenceInsertText(parseTableReferencePayload(JSON.stringify(payload))!)).toBe('" sales "');
   });
 
   it("creates, round-trips and formats schema reference payloads", () => {

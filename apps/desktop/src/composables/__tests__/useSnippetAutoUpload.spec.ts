@@ -237,6 +237,7 @@ it("keeps a manually refreshed snapshot protected until a credential-free versio
 
 it("recognizes a protected first upload when the service assigns the ID", async () => {
   const create = { ...account, snippetId: undefined };
+  api.snippetSyncSettings.mockResolvedValue({}); // The dialog saves the first ID after accepting the response.
   writeSnippetAutoUploadFields("gitlab", instance, { enabled: false, intervalMinutes: 5 });
   const record = prepareManualSnippetSync(create, () => create);
   expect(await record({ ...manualResult, snippetId: "43" }, true)).toBe(true);
@@ -348,5 +349,28 @@ it.each(["protected", "missing"])("verifies the saved ID before pausing for a %s
   api.snippetSyncSettings.mockResolvedValueOnce({ snippetId: "42" }).mockResolvedValue({ snippetId: "43" });
   await useSnippetAutoUpload().runSnippetAutoUpload();
   expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it.each(["create", "plain update", "protected update while disabled"])("does not accept a late %s for a different saved ID", async (kind) => {
+  const original = kind === "create" ? { ...account, snippetId: undefined } : account;
+  if (kind !== "plain update") writeSnippetAutoUploadFields("gitlab", instance, { enabled: false, intervalMinutes: 5 });
+  const record = prepareManualSnippetSync(original, () => original);
+  api.snippetSyncSettings.mockResolvedValue({ snippetId: "44" });
+  const result = { ...manualResult, snippetId: original.snippetId ?? "43", encryptedSecretsPresent: kind !== "plain update" };
+  expect(await record(result, false)).toBe(false);
+  // The upload still happened. Keep its own version, but never let its caller
+  // assign the ID or export selection to the newly selected snippet.
+  expect(readSnippetRemoteContentHash("gitlab", instance, result.snippetId)).toBe("v2");
+  expect(readSnippetRemoteContentHash("gitlab", instance, "44")).toBeUndefined();
+  expect(readSnippetAutoUploadConfig().enabled).toBe(kind === "plain update");
+});
+
+it.each([true, false])("keeps only protected version evidence on a failed manual target recheck (protected=%s)", async (encryptedSecretsPresent) => {
+  const record = prepareManualSnippetSync(account, () => account);
+  api.snippetSyncSettings.mockRejectedValueOnce(new Error("settings unavailable"));
+  expect(await record({ ...manualResult, encryptedSecretsPresent }, false)).toBe(false);
+  expect(readSnippetRemoteContentHash(...target)).toBe(encryptedSecretsPresent ? "v2" : "v1");
+  expect(isSnippetAutoUploadProtected(...target)).toBe(encryptedSecretsPresent);
   expect(readSnippetAutoUploadConfig().enabled).toBe(true);
 });

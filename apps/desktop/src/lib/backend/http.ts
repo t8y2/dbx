@@ -3343,8 +3343,8 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   await post("/api/cloud-sync/snippet/save-id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config });
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return post("/api/cloud-sync/snippet/retry-legacy-cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {

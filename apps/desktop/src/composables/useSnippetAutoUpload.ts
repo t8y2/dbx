@@ -29,17 +29,21 @@ export function prepareManualSnippetSync({ provider, instanceUrl, snippetId, rep
       if (!snippetId || id === snippetId) return false;
     } else if (snippetId && id !== snippetId) return false;
     const hasSecrets = summary.encryptedSecretsPresent ?? fallbackSecretsPresent;
-    const checkSavedId = replaceLegacySnippet || (hasSecrets && snippetId && readSnippetAutoUploadConfig().enabled);
-    const saved = checkSavedId ? await snippetSyncSettings(provider, instanceUrl).catch(() => undefined) : undefined;
+    // Another window can change the saved ID without changing this dialog.
+    // Only migration has already persisted its new ID at this point.
+    const saved = await snippetSyncSettings(provider, instanceUrl).catch(() => undefined);
+    const expectedSavedId = replaceLegacySnippet ? id : snippetId;
     const current = currentAccount();
     const active = readSnippetAutoUploadConfig();
     const sameAccount = current.provider === provider && current.instanceUrl === instanceUrl && active.provider === provider && active.instanceUrl === instanceUrl;
-    const selected = sameAccount && current.snippetId === snippetId && (!saved || saved.snippetId?.trim() === id);
+    const savedIdMatches = saved ? (saved.snippetId?.trim() || undefined) === expectedSavedId : !!replaceLegacySnippet;
+    const selected = sameAccount && current.snippetId === snippetId && savedIdMatches;
     const readHash = () => readSnippetRemoteContentHash(provider, instanceUrl, id);
     if (readSourceHash() !== baseline || (id !== snippetId && readHash())) return false;
-    // Don't authorize writing local data over a migrated remote version if we
-    // cannot pause its timer. Still surface the new ID and any pending cleanup.
-    if (replaceLegacySnippet && !hasSecrets && (!saved || !selected)) return selected;
+    // A new baseline authorizes the next timer run. If the saved target cannot
+    // be verified, it might use an old export selection. Protected versions are
+    // still recorded because their marker blocks automatic uploads.
+    if (!hasSecrets && (!saved || (replaceLegacySnippet && !selected))) return selected;
     writeSnippetRemoteContentHash(provider, instanceUrl, id, summary.remoteContentHash);
     const protectedHash = hasSecrets && readHash() === summary.remoteContentHash ? summary.remoteContentHash : undefined;
     if (protectedHash) markSnippetAutoUploadProtected(provider, instanceUrl, id, protectedHash);

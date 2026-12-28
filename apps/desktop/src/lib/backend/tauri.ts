@@ -1480,8 +1480,8 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   return invoke("save_snippet_sync_id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return invoke("retry_snippet_legacy_cleanup", { config });
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return invoke("retry_snippet_legacy_cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {

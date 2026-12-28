@@ -2,6 +2,7 @@ import type { SnippetProvider, SyncSelection } from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 
 export const SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT = "dbx:snippet-auto-upload-config-changed";
+export const SNIPPET_VERSION_CHANGED_EVENT = "dbx:snippet-version-changed";
 export const SNIPPET_LAST_UPLOAD_CHANGED_EVENT = "dbx:snippet-last-upload-changed";
 export const SNIPPET_AUTO_UPLOAD_SELECTION_STORAGE_KEY_PREFIX = "dbx-snippet-auto-upload-selection-";
 const SNIPPET_LAST_UPLOAD_STORAGE_KEY_PREFIX = "dbx-snippet-last-upload-";
@@ -119,6 +120,7 @@ export function markSnippetAutoUploadProtected(provider: SnippetProvider, instan
   const key = protectedVersionKey(provider, instanceUrl, snippetId);
   if (safeLocalStorageSet(key, hash)) unsavedProtectedVersions.delete(key);
   else unsavedProtectedVersions.set(key, hash);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_VERSION_CHANGED_EVENT));
 }
 
 export function writeSnippetRemoteContentHash(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string, remoteContentHash: string | undefined) {
@@ -132,6 +134,7 @@ export function writeSnippetRemoteContentHash(provider: SnippetProvider, instanc
   const protectedKey = protectedVersionKey(provider, instanceUrl, snippetId);
   if (unsavedProtectedVersions.get(protectedKey) !== remoteContentHash) unsavedProtectedVersions.delete(protectedKey);
   if (safeLocalStorageGet(protectedKey) !== remoteContentHash) safeLocalStorageRemove(protectedKey);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_VERSION_CHANGED_EVENT));
 }
 
 function snippetLastUploadKey(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string): string {

@@ -28,7 +28,7 @@ import { isElasticsearchRestRequestText, parseElasticsearchRestRequestTarget, sp
 import { extractSqlParameterDescriptors, type SqlParameterDescriptor, type SqlParameterSyntax } from "@/lib/sql/sqlParameters";
 import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
-import { hasConnectionScript, scriptConnectionIdentity } from "@/lib/sql/sqlConnectionDirectives";
+import { hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
 import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
@@ -1119,7 +1119,9 @@ export function useSqlExecution(deps: {
         const maxRows = agentProtocolQueryResultMaxRows(effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
         const databaseType = effectiveDatabaseTypeForConnection(connection);
         const compatibility = databaseType === "opengauss" ? connectionStore.databaseCompatibilityMode(executionTab.connectionId, executionTab.database) : databaseType === "kingbase" ? connection?.database_info?.compatibilityMode : undefined;
-        const statements = splitSqlStatementRanges(sql, databaseType, { ...sqlStatementParameterOptionsForCompatibility(databaseType, compatibility), syntaxDialect: input.syntaxDialect });
+        const statements = input.connectionScript
+          ? splitConnectionScriptStatements(sql, connection, executionTab.database, connectionStore.databaseCompatibilityMode)
+          : splitSqlStatementRanges(sql, databaseType, { ...sqlStatementParameterOptionsForCompatibility(databaseType, compatibility), syntaxDialect: input.syntaxDialect });
         const results: NonNullable<QueryTab["results"]> = [];
         for (const [statementIndex, statement] of (statements.length ? statements : [{ sql, from: 0, to: sql.length }]).entries()) {
           if (cancelRequested()) return await failedManualResult("cancelled");

@@ -1,6 +1,6 @@
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { expect, it, vi } from "vitest";
-import { hasConnectionScript, parseConnectionSections, planConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
+import { hasConnectionScript, parseConnectionSections, planConnectionScript, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { useMultiDbExecution } from "@/composables/useMultiDbExecution";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -10,6 +10,18 @@ const connections = [
 ] as ConnectionConfig[];
 const sql = "-- title\r\n-- @dbx connection=A\r\n  SELECT ';';\r\n-- @DBX CONNECTION = B 两个字\r\nUSE tenant; UPDATE t SET x=1;\r\n-- @dbx connection=A\nSELECT 2";
 const source = { connectionId: "c1", database: "selected" };
+
+it.each(["\r", "\r\n", "\n"])("preserves routed statement data and offsets after a comment ending with %j", (newline) => {
+  const second = "SELECT 'a\rb'";
+  const text = ["-- @dbx connection=A", "SELECT 1;", "-- note", second + ";", "-- @dbx connection=B 两个字", "SELECT 3;"].join(newline);
+  const plan = planConnectionScript(text, "mysql", connections, "mysql", source)!;
+  expect(plan.steps.map((step) => step.name)).toEqual(["A", "B 两个字"]);
+  const step = plan.steps[0]!;
+  const statements = splitConnectionScriptStatements(step.sql, connections[0]!, step.target.database);
+  expect(statements.map((statement) => statement.sql)).toEqual(["SELECT 1", second]);
+  expect(statements.map(({ from, to }) => text.slice(step.offset + from, step.offset + to))).toEqual(["SELECT 1", second]);
+  expect(plan.steps[1]!.offset).toBe(text.indexOf("SELECT 3"));
+});
 
 it("routes exact names in source order, preserves offsets and never inherits the editor's database on another connection", () => {
   const plan = planConnectionScript(sql, "mysql", connections, "mysql", source)!;
@@ -415,6 +427,26 @@ it("keeps SQL Server escaped brackets quoted in both scans", () => {
   const body = "SELECT [a]]it's\n-- @dbx connection=hidden\n];";
   const sql = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
   expect(parseConnectionSections(sql, "sqlserver", "jdbc")).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it.each(["sqlserver", "clickhouse", "db2", "influxdb3", "duckdb", "redshift", "questdb"] as const)("keeps a nested %s block comment in its original section and routes the next real marker", (db) => {
+  const body = "SELECT 1; /* outer /* inner */\n-- @dbx connection=hidden\n*/";
+  const sql = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
+  expect(parseConnectionSections(sql, "mysql", db)).toEqual([
+    { name: "A", sql: body, offset: sql.indexOf(body) },
+    { name: "B", sql: "SELECT 2;", offset: sql.indexOf("SELECT 2;") },
+  ]);
+});
+
+it("routes a SQL Server module after batch comments without allowing a marker inside the module", () => {
+  const first = "SELECT [x]];\n-- @dbx connection=hidden\nGO\n] FROM t\nGO\n-- next batch";
+  const moduleSql = "CREATE OR ALTER PROCEDURE p AS BEGIN SELECT 1; SELECT 2; END;\nGO";
+  const sql = "-- @dbx connection=A\n" + first + "\n-- @dbx connection=B\n" + moduleSql;
+  expect(parseConnectionSections(sql, "sqlserver")).toEqual([
+    { name: "A", sql: first, offset: sql.indexOf(first) },
+    { name: "B", sql: moduleSql, offset: sql.indexOf(moduleSql) },
+  ]);
+  expect(parseConnectionSections(sql.replace("SELECT 1; ", "SELECT 1;\n-- @dbx connection=A\n"), "sqlserver")).toBe("invalid");
 });
 
 it("rejects a target change inside an unfinished Trino array", () => {

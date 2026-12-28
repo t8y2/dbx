@@ -1,6 +1,7 @@
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { isMysqlRoutineBlockDatabase, isOracleLikeDatabase, isSqliteTriggerBlockDatabase, splitSqlStatementRanges, statementParsingDatabaseType } from "./sqlStatementRanges";
+import { sqlSupportsNestedBlockComments } from "./sqlBlockComments";
 import { matchDollarQuoteTag, tokenizeSqlSemantic } from "./semantic/tokens";
 import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_IDENTIFIER_POLICIES, SQL_REGION_STRING_POLICIES } from "@/lib/editor/sqlRegionDialectPolicy";
 import type { SqlStatementSyntaxDialect } from "./sqlParameters";
@@ -73,6 +74,7 @@ function directiveParser(profile: DatabaseType | undefined, dialect: SqlStatemen
   if (!profile) return dialect;
   if (isOracleLikeDatabase(profile)) return profile === "gaussdb" || profile === "opengauss" ? "gaussdb" : "oracle";
   if (SQL_REGION_DOLLAR_QUOTES[profile] === "tagged" && SQL_REGION_STRING_POLICIES[profile] === "escape") return "postgres";
+  if (profile === "redshift" || profile === "questdb") return profile;
   if (isSqliteTriggerBlockDatabase(profile) || profile === "firebird" || profile === "saphana" || profile === "db2" || profile === "influxdb3" || profile === "sqlserver" || profile === "clickhouse") return profile;
   return dialect;
 }
@@ -84,16 +86,13 @@ function mysqlDirectiveDashComment(input: string, index: number): boolean {
   return next === input.length || /[\s\p{Cc}]/u.test(input[next]!) || /^@dbx\b/i.test(input.slice(next, next + 5));
 }
 
-// A directive is a standalone line comment, never a line inside a quoted
-// literal, dollar body or block comment. Ordinary SQL avoids tokenization.
-export function parseConnectionSections(sql: string, dialect: SqlStatementSyntaxDialect = "mysql", databaseType?: DatabaseType): SqlSection[] | "invalid" | undefined {
-  if (!/--[ \t]*@dbx\b/i.test(sql)) return;
+function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialect, databaseType?: DatabaseType) {
   // Both scans must agree on quoted data and the outer statement boundary.
   const profile = directiveProfile(databaseType, dialect);
   const parser = directiveParser(profile, dialect);
   const postgresTags = profile && SQL_REGION_DOLLAR_QUOTES[profile] === "tagged";
   const oracle = parser === "oracle" || parser === "gaussdb";
-  const backslashEscapes = parser === "mysql" || parser === "clickhouse" || parser === "saphana" || parser === "db2" || parser === "influxdb3";
+  const backslashEscapes = parser === "mysql" || parser === "clickhouse" || parser === "saphana" || parser === "db2" || parser === "influxdb3" || parser === "redshift" || parser === "questdb";
   // A fallback MySQL highlighter must not turn DB2 names or HANA local
   // temporary tables into comments and hide the statement terminator.
   const mysql = isMysqlRoutineBlockDatabase(profile);
@@ -110,7 +109,8 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
   // MySQL DELIMITER and BEGIN/END bodies) and reject embedded directives.
   // Reuse only the opener offsets seen by that scan, so DELIMITER $$ and
   // custom terminators can never hide comments from the semantic tokenizer.
-  const statements = splitSqlStatementRanges(sql, parser === "soql" ? undefined : parser, {
+  const rangeDialect = parser === "soql" ? undefined : parser;
+  const statements = splitSqlStatementRanges(sql, rangeDialect, {
     backslashEscapes,
     hashLineComments,
     dashCommentAt,
@@ -125,17 +125,34 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
       return tag;
     },
   });
-  const tokens = tokenizeSqlSemantic(sql, parser === "gaussdb" ? "postgres" : parser, {
-    mysqlBackslashEscape: backslashEscapes,
-    hashLineComments,
-    dashCommentAt,
-    bracketIdentifiers,
-    squareBracketsAsDelimiters,
-    oracleQQuotes: oracle || profile === "firebird",
-    nestedBlockComments: parser === "db2" || parser === "influxdb3",
-    dollarQuoteTagAt: (_, index) => tags.get(index),
-  });
+  const tokenize = () =>
+    tokenizeSqlSemantic(sql, parser === "gaussdb" ? "postgres" : parser, {
+      mysqlBackslashEscape: backslashEscapes,
+      hashLineComments,
+      dashCommentAt,
+      bracketIdentifiers,
+      squareBracketsAsDelimiters,
+      oracleQQuotes: oracle || profile === "firebird",
+      nestedBlockComments: sqlSupportsNestedBlockComments(rangeDialect),
+      dollarQuoteTagAt: (_, index) => tags.get(index),
+    });
+  return { parser, oracle, statements, tokenize };
+}
+
+// A manual transaction sends each statement separately. Apply the same
+// dialect rules as the preview, including MySQL subtraction and dollar names.
+export function splitConnectionScriptStatements(sql: string, connection: ConnectionConfig, database: string, lookup?: ModeLookup) {
+  const profile = compatibilityGrammar(connection, database, lookup) ?? effectiveDatabaseTypeForConnection(connection);
+  return scanConnectionStatements(sql, codeMirrorSqlDialectForConnection(connection), profile).statements;
+}
+
+// A directive is a standalone line comment, never a line inside a quoted
+// literal, dollar body or block comment. Ordinary SQL avoids tokenization.
+export function parseConnectionSections(sql: string, dialect: SqlStatementSyntaxDialect = "mysql", databaseType?: DatabaseType): SqlSection[] | "invalid" | undefined {
+  if (!/--[ \t]*@dbx\b/i.test(sql)) return;
+  const { parser, oracle, statements, tokenize } = scanConnectionStatements(sql, dialect, databaseType);
   let statementIndex = 0;
+  let lastSqlEnd = 0;
   const sections: SqlSection[] = [];
   let marker: { name: string; end: number } | undefined;
   let terminated = false;
@@ -146,10 +163,11 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
     sections.push({ name: marker.name, sql: text.trim(), offset: marker.end + text.length - text.trimStart().length });
     return true;
   }
-  for (const token of tokens) {
+  for (const token of tokenize()) {
     const { start, end } = token.span;
     while (statementIndex < statements.length && statements[statementIndex]!.to <= start) statementIndex++;
     if (token.kind !== "comment" || /^\/\*[!+]/.test(token.text)) {
+      lastSqlEnd = end;
       // Only a separator excluded from executable statement ranges can end a
       // section. A GO identifier or division operator belongs to its statement.
       const separator = (parser === "sqlserver" && token.normalized === "go") || (oracle && token.text === "/");
@@ -164,7 +182,10 @@ export function parseConnectionSections(sql: string, dialect: SqlStatementSyntax
       continue;
     }
     if (!/^--[ \t]*@dbx\b/i.test(token.text)) continue;
-    if (statementIndex < statements.length && statements[statementIndex]!.from < start) return "invalid";
+    // T-SQL attaches leading comments to module definitions. Reject a change
+    // inside the statement only once the batch contains executable text.
+    const boundary = parser === "sqlserver" ? lastSqlEnd : start;
+    if (statementIndex < statements.length && statements[statementIndex]!.from < boundary) return "invalid";
     let lineStart = start;
     while (lineStart > 0 && sql[lineStart - 1] !== "\n" && sql[lineStart - 1] !== "\r") lineStart--;
     const name = /^--[ \t]+@dbx[ \t]+connection[ \t]*=[ \t]*(.+)$/i.exec(token.text)?.[1].trim();

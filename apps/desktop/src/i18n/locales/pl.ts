@@ -1950,6 +1950,7 @@ export default withEnglishFallback({
       "Uruchomienie komponentu Agent nie powiodło się — być może oprogramowanie zabezpieczające skanuje lub blokuje pliki komponentu Agent aplikacji DBX. Dodaj poniższy katalog do zaufanych obszarów (listy dozwolonych) w oprogramowaniu zabezpieczającym, a następnie spróbuj ponownie: {dir}",
     disconnectSelectedPartialFailures: "Rozłączono {succeeded} połączeń; niepowodzenia ({failed}): {failures}",
     disconnectAllFailed: "Rozłączenie nie powiodło się: {failures}",
+    oraclePasswordExpiredHint: "Hasło tego konta Oracle wygasło (ORA-28001). Ustaw nowe hasło w oknie dialogowym lub zresetuj hasło po stronie serwera, a następnie spróbuj ponownie.",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -2433,6 +2434,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Mapowanie wartości",
     formatterEnumMappingInvalid: "Wpisz obiekt JSON z niepustymi etykietami tekstowymi.",
     duplicateColumnTitle: "Powtarzające się nazwy kolumn",
+    duplicateColumnHideToday: "Nie pokazuj dzisiaj",
     duplicateColumnDisplay: "Zmieniono tylko nagłówki",
     duplicateColumnHint: "Nazwa kolumny „{name}” się powtarza. Użyj AS, aby nadać jej unikatowy alias.",
     savingBulkChanges: "Zapisywanie {count} zmian",

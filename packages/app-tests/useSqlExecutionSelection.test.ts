@@ -8,6 +8,9 @@ const apiMock = vi.hoisted(() => ({
   prepareQueryPaginationExecutionPlan: vi.fn(async ({ sql }: { sql: string }) => ({ sqlToExecute: sql })),
   executeMultiWithProgress: vi.fn().mockResolvedValue([]),
   executeMulti: vi.fn().mockResolvedValue([]),
+  beginManualTransaction: vi.fn().mockResolvedValue("script-session"),
+  executeInManualTransaction: vi.fn().mockResolvedValue([{ rows: [], columns: [], affected_rows: 0 }]),
+  rollbackManualTransaction: vi.fn().mockResolvedValue(undefined),
   closeClientConnectionSession: vi.fn().mockResolvedValue(null),
   saveHistory: vi.fn(),
   unlockConnectionWrites: vi.fn(),
@@ -229,4 +232,23 @@ test.each(["unchanged", "replace", "duplicate", "delete", "pagination"])("a rout
   const calls = apiMock.executeMultiWithProgress.mock.calls.length + apiMock.executeMulti.mock.calls.length;
   assert.equal(calls, scenario === "unchanged" ? 1 : 0);
   assert.equal(result.status, scenario === "unchanged" ? "success" : "failed", result.errorMessage);
+});
+
+test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed manual transaction executes every previewed statement after %s", async (first) => {
+  const sql = first + "; SELECT 2;";
+  const config = connection();
+  const tab = { id: "tab-1", connectionId: config.id, database: "app", mode: "query", sql: "-- @dbx connection=Local\n" + sql, title: "Script" };
+  useConnectionStore().connections = [config] as any;
+  useQueryStore().tabs.push(tab as any);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => tab.sql), activeOutputView: ref("result") });
+  const result = await execution.executeTargetSql({ tab: tab as any, connection: config as any, sql, executionTarget: { connectionId: config.id, database: "app" }, scopeId: "s1", connectionScript: true, manualTransaction: true });
+  assert.equal(result.status, "pending_commit", result.errorMessage);
+  await result.transaction!.finish("rollback");
+  assert.deepEqual(
+    apiMock.executeInManualTransaction.mock.calls.map((args) => args.slice(0, 2)),
+    [
+      ["script-session", first],
+      ["script-session", "SELECT 2"],
+    ],
+  );
 });

@@ -11097,6 +11097,7 @@ onUnmounted(() => {
                     </SelectTrigger>
                     <SelectContent>
                       <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="structure">{{ t("contextMenu.editStructure") }}</SelectItem>
                       <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
                       <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
                     </SelectContent>

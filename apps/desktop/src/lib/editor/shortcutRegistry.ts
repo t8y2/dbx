@@ -70,6 +70,7 @@ export type ShortcutActionId =
   | "goToLastPage"
   | "newQuery"
   | "openSettings"
+  | "openPluginCenter"
   | "closeTab"
   | "reopenClosedTab"
   | "openRecentTabs"
@@ -611,6 +612,15 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutOpenSettings",
     scope: "global",
     defaultShortcut: "Mod+,",
+  },
+  {
+    // Unbound by default: quick open owns Mod+P and every other Mod+Alt
+    // surface-opening slot is taken (pickers Mod+Alt+C/D/S, search Mod+Alt+F),
+    // so the action waits for the user to pick a free key in settings.
+    id: "openPluginCenter",
+    labelKey: "settings.shortcutOpenPluginCenter",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "closeTab",

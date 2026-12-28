@@ -148,8 +148,11 @@ function compareFallbackValues(left: DataGridCellValue, right: DataGridCellValue
   if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
   if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
   if (typeof left === "boolean" && typeof right === "boolean") return Number(left) - Number(right);
+  // Comparing two dates by instant but a date and a label by their displayed
+  // text creates cycles when the UTC offsets differ. Keep dates together.
+  if (leftDate !== null) return rightDate === null ? -1 : compareDateSortValues(leftDate, rightDate);
+  if (rightDate !== null) return 1;
   if (typeof left === "string" && typeof right === "string") {
-    if (leftDate !== null && rightDate !== null) return compareDateSortValues(leftDate, rightDate);
     return collator.compare(left, right);
   }
 

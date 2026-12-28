@@ -64,6 +64,17 @@ describe("SHOW CREATE TABLE completion", () => {
     const ddl = "CREATE TABLE ";
     expect(getSqlCompletionContext(ddl, ddl.length, options).showCreateTableTarget).toBeUndefined();
   });
+
+  it("ends the target on the next line without a semicolon (#18063)", () => {
+    const options = { databaseType: "mysql" as const };
+    for (const sql of ["SHOW CREATE TABLE `dwd`.`t_dwd`\n\ndr", "SHOW CREATE TABLE dwd.t_dwd\n\ndr", "SHOW CREATE TABLE dwd.t_dwd\ndr"]) {
+      expect(getSqlCompletionContext(sql, sql.length, options).showCreateTableTarget).toBeUndefined();
+    }
+    const snippets = [{ id: "custom-dr", label: "drop table", prefix: "dr", body: "DROP TABLE ${1:table};", enabled: true }];
+    const sql = "SHOW CREATE TABLE `dwd`.`t_dwd`\n\ndr";
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "mysql", tables: [], columnsByTable: new Map(), snippets });
+    expect(items.some((item) => item.type === "snippet" && item.label === "drop table")).toBe(true);
+  });
 });
 
 describe("OceanBase quoted routine lookup context", () => {

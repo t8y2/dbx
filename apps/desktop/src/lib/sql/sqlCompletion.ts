@@ -4796,7 +4796,14 @@ function showCreateTableTarget(sql: string, nameStart: number, options: SqlSeman
   if (dialect !== "mysql" && dialect !== "doris") return undefined;
   const beforeName = maskSqlLiteralsAndComments(sql.slice(0, nameStart), options.databaseType, options.parameterOptions);
   if (/^\s*show\s+create\s+table\s+$/i.test(beforeName)) return "table";
-  if (/^\s*show\s+create\s+table(?:\s|$)/i.test(beforeName)) return "complete";
+  if (/^\s*show\s+create\s+table(?:\s|$)/i.test(beforeName)) {
+    // Once the target is followed by a new line the SHOW statement has ended
+    // without needing a semicolon; suggestions on the next line must not stay
+    // suppressed as if the cursor were still after the table name (#18063).
+    const rest = beforeName.replace(/^\s*show\s+create\s+table/i, "");
+    if (rest.includes("\n") || rest.includes("\r")) return undefined;
+    return "complete";
+  }
   return undefined;
 }
 const DROP_TABLE_IF_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table$/i;

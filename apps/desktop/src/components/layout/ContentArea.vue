@@ -4,7 +4,8 @@ import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStor
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { canReloadUnavailableDataTab, restoredDataTabReloadFilters } from "@/lib/table/tableDataRefresh";
 import { defaultViewForResult } from "@/lib/query/queryResultDefaultView";
-import { extractNeo4jNodeCells, projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
+import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
+import { projectNeo4jNodeResult } from "@/lib/neo4j/neo4jNodeResult";
 import { useNeo4jNodeTableResult } from "@/composables/useNeo4jNodeTableResult";
 import type { DataGridExportSheet } from "@/composables/useDataGridExport";
 import { extractGraphCells, graphPropertyFromUpdateResult, type GraphEdge, type GraphNode, type GraphProperty, type GraphResult } from "@/lib/graph/graphResult";
@@ -12,6 +13,7 @@ import { graphAdapterForDatabase } from "@/lib/graph/graphAdapters";
 import { queryResultMessages } from "@/lib/query/queryResultMessages";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { hasFocusableQueryResult, hasQueryOutput as tabHasQueryOutput } from "@/lib/query/queryOutput";
+import { isBatchResultIncomplete } from "@/lib/query/queryPaginationResult";
 import { batchResultInsertRequest } from "@/lib/query/queryResultBatchInsert";
 import { batchSqlRecoveryState, type BatchSqlRecoveryAction } from "@/lib/query/batchSqlRecovery";
 import type { CSSProperties } from "vue";
@@ -185,6 +187,7 @@ const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explai
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
 const GraphResultView = defineAsyncComponent(() => import("@/components/graph/GraphResultView.vue"));
 import { useQueryStore } from "@/stores/queryStore";
+import { planMaxComputeQueryExports } from "@/lib/sql/contextMenuExportSql";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import type { ContentAreaSurfaceEmits, ContentAreaSurfaceProps } from "@/components/layout/querySurfaces";
@@ -218,7 +221,7 @@ import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { dataTabExecutionDatabase } from "@/lib/table/dataTabExecutionDatabase";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, effectiveDatabaseTypeForConnection, isMaxComputeJdbcConnection, kingbaseSqlDatabaseType } from "@/lib/database/jdbcDialect";
 import { supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { chartableColumnIndexes } from "@/lib/dataGrid/chartData";
 import { elasticsearchJsonResponseForResult } from "@/lib/elasticsearch/elasticsearchJsonResponse";
@@ -419,8 +422,7 @@ const resultTabsScrollerRef = ref<HTMLElement | null>(null);
 const dataGridViewOptionsOpen = ref(false);
 // Data-mode header condensation (same measured-tier mechanism as the SQL
 // editor toolbar). The chips keep a min-width floor so scrollWidth reports
-// real overflow; tiers then drop button labels and move secondary actions
-// into the overflow menu instead of crushing the chips away.
+// real overflow before the compact layout lets the breadcrumb shrink.
 const dataToolbarRef = ref<HTMLElement | null>(null);
 const { tier: dataToolbarTier } = useToolbarOverflow(dataToolbarRef, [
   () => props.activeTab.id,
@@ -435,7 +437,7 @@ const { tier: dataToolbarTier } = useToolbarOverflow(dataToolbarRef, [
   () => props.activeConnection?.name,
 ]);
 const dataToolbarCompact = computed(() => dataToolbarTier.value >= 1);
-const showDataColumnsChip = computed(() => dataToolbarTier.value < 2);
+const dataToolbarTight = computed(() => dataToolbarTier.value >= 2);
 const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
@@ -811,7 +813,10 @@ const includeResultSourceDatabase = computed(() => settingsStore.editorSettings.
 const resultTabNamingMode = computed(() => settingsStore.editorSettings.resultTabNamingMode);
 const preferResultTabComments = computed(() => settingsStore.editorSettings.resultTabPreferComments);
 const visibleResultItems = computed(() =>
-  tabularResultItems(props.activeTab.results ?? (props.activeTab.result ? [props.activeTab.result] : undefined), { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }),
+  tabularResultItems(props.activeTab.results ?? (props.activeTab.result ? [props.activeTab.result] : undefined), { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }).map((item) => ({
+    ...item,
+    incomplete: isBatchResultIncomplete(item.result, props.activeTab),
+  })),
 );
 const tabularResults = computed(() => tabularResultItems(props.activeTab.results, { includeSourceDatabase: includeResultSourceDatabase.value, namingMode: resultTabNamingMode.value, preferComments: preferResultTabComments.value }));
 const allResultExportSheets = computed(() => {
@@ -836,6 +841,7 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
   const runId = tab.activeResultRunId;
   const databaseType = activeEffectiveDatabaseType.value;
   const identifierQuote = connectionStore.connectionIdentifierQuote(activeResultConnectionId.value);
+  const compatibilityMode = activeResultConnection.value?.database_info?.compatibilityMode;
   const extractorOptions = JSON.parse(JSON.stringify(settingsStore.editorSettings.dataGridExtractorOptions));
   extractorOptions.sql.includeDatabaseName = settingsStore.editorSettings.generateSqlIncludeDatabaseName;
   const isCurrent = () => props.activeTab === tab && tab.activeResultRunId === runId && tab.resultViewGeneration === generation && items.every((item) => (tab.results ?? [tab.result]).includes(item.result));
@@ -844,7 +850,7 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
     let bytes = 0;
     for (const item of items) {
       const metadata = await queryStore.resolveResultMetadataForBatch(tab.id, item.result);
-      const request = batchResultInsertRequest(item.result, metadata, databaseType, identifierQuote, extractorOptions);
+      const request = batchResultInsertRequest(item.result, metadata, databaseType, identifierQuote, extractorOptions, compatibilityMode);
       if (!request) throw new Error(t("tabs.batchCopyUnsupportedResult", { name: item.label || t("tabs.resultN", { n: item.n }) }));
       if (!request.rows.length) continue;
       const extraction = await api.extractDataGridSelection(request);
@@ -866,16 +872,32 @@ async function copySelectedResultSql(items: ResultSetItem[]) {
   }
 }
 
-async function exportSelectedResultSheets(items: ResultSetItem[]) {
+async function exportSelectedResultSheets(items: ResultSetItem[], allRows: boolean) {
   if (resultBatchBusy.value) return;
   const dataGrid = dataGridRef.value;
   if (!dataGrid) return;
   const tabId = props.activeTab.id;
-  const sheets = items.filter((item) => !item.result.execution_error && !item.result.server_message).map((item) => ({ sheetName: item.label || t("tabs.resultN", { n: item.n }), result: item.result, captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result) }));
-  if (!sheets.length) return;
   resultBatchBusy.value = true;
   try {
-    await dataGrid.exportResultSheetsXlsx(sheets);
+    const sheets: DataGridExportSheet[] = [];
+    for (const item of items) {
+      if (item.result.execution_error || item.result.server_message) continue;
+      const sheetName = item.label || t("tabs.resultN", { n: item.n });
+      const sheet: DataGridExportSheet = { sheetName, result: item.result, captureSourceValues: () => queryStore.captureResultLegacyValuesForExport(tabId, item.result) };
+      const settings = settingsStore.editorSettings;
+      if (allRows && !item.incomplete && settings.exportRowLimitEnabled && item.result.rows.length > settings.exportRowLimit) {
+        throw new Error(t("grid.exportDatabaseRowLimit", { limit: settings.exportRowLimit }));
+      }
+      if (allRows && item.incomplete) {
+        if (item.result.sourceStatementAmbiguous) throw new Error(t("grid.resultSourceAmbiguous"));
+        sheet.readFullResult = queryStore.captureTabResultForExport(tabId, item.result);
+        if (!sheet.readFullResult) throw new Error(t("tabs.batchExportUnavailable", { name: sheetName }));
+      }
+      sheets.push(sheet);
+    }
+    if (sheets.length) await dataGrid.exportResultSheetsXlsx(sheets);
+  } catch (error) {
+    toast(t("grid.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
   } finally {
     resultBatchBusy.value = false;
   }
@@ -935,8 +957,7 @@ async function fetchGridResultForExport(onProgress?: (info: { rowsExported: numb
   const isNeo4j = activeEffectiveDatabaseType.value === "neo4j";
   const result = await queryStore.fetchTabResultForExport(tabId, onProgress, probeRowLimit);
   if (!result || !isNeo4j) return result;
-  extractNeo4jNodeCells(result);
-  extractGraphCells(result);
+  markQueryResultRowsRaw(result);
   return projectNeo4jNodeResult(result);
 }
 function captureGridResultForExport() {
@@ -946,8 +967,7 @@ function captureGridResultForExport() {
   return async (onProgress?: (info: { rowsExported: number; totalRows: number | null }) => void, control?: ExportReadControl) => {
     const result = await fetch(onProgress, control);
     if (!result || !isNeo4j) return result;
-    extractNeo4jNodeCells(result);
-    extractGraphCells(result);
+    markQueryResultRowsRaw(result);
     return projectNeo4jNodeResult(result);
   };
 }
@@ -964,6 +984,14 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
 }
+function executeResultFilterInNewTab(sql: string) {
+  const connectionId = activeResultConnectionId.value;
+  if (!connectionId) return;
+  const catalog = activeResultExecutionTarget.value?.catalog ?? props.activeTab.catalog;
+  const tabId = queryStore.createTab(connectionId, activeResultDatabase.value, t("grid.filterValueOnServer"), "query", activeResultSchema.value, sql, catalog, { forceNew: true });
+  emit("executeSql", tabId, sql);
+}
+
 function openQueryResultTransfer() {
   if (props.activeTab.result) {
     queryResultTransferSourceTabId.value = props.activeTab.id;
@@ -1058,17 +1086,19 @@ watch(
     tabId: props.activeTab.id,
     displayMode: resultRunDisplayMode.value,
     runIds: resultRuns.value.map((run) => run.id),
-    activeRunId: props.activeTab.activeResultRunId,
+    activeRunId: activeResultRunItem.value?.id,
+    pending: activeResultRunItem.value?.pending,
   }),
   (current, previous) => {
     const switchedTab = current.tabId !== previous.tabId;
     const switchedDisplayMode = current.displayMode !== previous.displayMode;
     const activeRunChanged = current.activeRunId !== previous.activeRunId;
 
-    // Appending a fresh result must keep the user's horizontal position stable.
+    // Explicit new tabs should be visible immediately. Automatically appended
+    // results keep the user's horizontal position stable.
     // Reused result slots, tab/display-mode changes, and keyboard/close flows
     // still reveal the active run when it may be outside the visible strip.
-    if (switchedTab || switchedDisplayMode || (activeRunChanged && !resultRunIdsWereAppended(previous.runIds, current.runIds))) {
+    if (switchedTab || switchedDisplayMode || (activeRunChanged && (current.pending || !resultRunIdsWereAppended(previous.runIds, current.runIds)))) {
       revealActiveResultRunAfterRender();
       return;
     }
@@ -2096,11 +2126,11 @@ function openPluginResultView(pluginId: string, contributionId: string, label: s
   });
 }
 
-async function exportResultArchive() {
+async function exportResultArchive(compact = false) {
   if (resultArchiveExporting.value) return;
   resultArchiveExporting.value = true;
   try {
-    const bytes = await queryStore.exportResultArchive(props.activeTab.id);
+    const bytes = await queryStore.exportResultArchive(props.activeTab.id, compact);
     if (!bytes) {
       toast(t("tabs.resultArchiveUnavailable"), 4000);
       return;
@@ -2127,6 +2157,7 @@ function beginResultInteraction() {
 }
 
 async function removeResultRun(runId: string) {
+  if (props.activeTab.pendingResultRun?.id === runId) return;
   if (executionCompletion) executionCompletion.revoked = true;
   const removedActiveRun = props.activeTab.activeResultRunId === runId;
   const tab = props.activeTab;
@@ -2171,6 +2202,9 @@ function saveResultRunRename() {
 }
 
 function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): ContextMenuItem[] {
+  if (run.pending) return [];
+  const savedRuns = props.activeTab.resultRuns ?? [];
+  const index = savedRuns.findIndex((item) => item.id === run.id);
   return [
     {
       label: t("tabs.renameResultRun"),
@@ -2193,19 +2227,19 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
     {
       label: t("tabs.closeOtherResultRuns"),
       action: () => void closeResultRange(run.id, "closeOtherResultRuns"),
-      disabled: resultRuns.value.length <= 1,
+      disabled: savedRuns.length <= 1,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToLeft"),
       action: () => void closeResultRange(run.id, "closeResultRunsToLeft"),
-      disabled: resultRuns.value.findIndex((item) => item.id === run.id) <= 0,
+      disabled: index <= 0,
       icon: X,
     },
     {
       label: t("tabs.closeResultRunsToRight"),
       action: () => void closeResultRange(run.id, "closeResultRunsToRight"),
-      disabled: resultRuns.value.findIndex((item) => item.id === run.id) >= resultRuns.value.length - 1,
+      disabled: index >= savedRuns.length - 1,
       icon: X,
     },
   ];
@@ -2263,7 +2297,7 @@ async function focusResultRunByIndex(index: number) {
   const tab = props.activeTab;
   if (!(await selectResultRun(run.id))) return;
   await nextTick();
-  if (tab !== props.activeTab || tab.activeResultRunId !== run.id || resultRuns.value[index]?.id !== run.id) return;
+  if (tab !== props.activeTab || activeResultRunItem.value?.id !== run.id || resultRuns.value[index]?.id !== run.id) return;
   const runTabs = resultTabsScrollerRef.value?.querySelectorAll<HTMLElement>("[data-result-run-tab]");
   const runTab = runTabs?.[index];
   runTab?.focus({ preventScroll: true });
@@ -2403,7 +2437,10 @@ function unfoldAll(): boolean {
 async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" | "txt"; columnComments?: (string | null)[]; statements?: string[] }) {
   const tab = props.activeTab;
   if (!tab || tab.mode !== "query") return;
-  if (payload.statements && payload.statements.length > 1) {
+  const statements = payload.statements?.length ? payload.statements : [payload.sql];
+  const queries = isMaxComputeJdbcConnection(connectionStore.getConfig(tab.connectionId)) ? planMaxComputeQueryExports(statements) : statements.map((sql) => ({ sql, setupSql: undefined }));
+  if (queries.length === 0) return;
+  if (queries.length > 1) {
     // One file per selected statement; every export goes through the same tracker as a single-query export.
     let directory = "";
     if (isTauriRuntime()) {
@@ -2411,8 +2448,8 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
       if (!picked) return;
       directory = picked;
     }
-    const fileNames = multiQueryExportFileNames(payload.statements.length, payload.format);
-    for (const [index, statement] of payload.statements.entries()) await queryStore.exportQuerySqlDirect(tab.id, statement, payload.format, joinExportPath(directory, fileNames[index]!));
+    const fileNames = multiQueryExportFileNames(queries.length, payload.format);
+    for (const [index, query] of queries.entries()) await queryStore.exportQuerySqlDirect(tab.id, query.sql, payload.format, joinExportPath(directory, fileNames[index]!), undefined, query.setupSql);
     return;
   }
   let filePath = `query-result.${payload.format}`;
@@ -2426,7 +2463,7 @@ async function handleExportQuery(payload: { sql: string; format: "csv" | "xlsx" 
     if (!picked) return;
     filePath = picked;
   }
-  await queryStore.exportQuerySqlDirect(tab.id, payload.sql, payload.format, filePath, payload.columnComments);
+  await queryStore.exportQuerySqlDirect(tab.id, queries[0]!.sql, payload.format, filePath, payload.columnComments, queries[0]!.setupSql);
 }
 
 function pasteClipboardAsSqlInCondition() {
@@ -2845,19 +2882,23 @@ defineExpose({
                             type="button"
                             role="tab"
                             data-result-run-tab
+                            :aria-busy="run.pending"
                             :tabindex="run.active ? 0 : -1"
                             :aria-selected="run.active"
                             :data-active-result-run="run.active ? 'true' : undefined"
-                            class="flex h-full select-none items-center gap-1 whitespace-nowrap pl-2.5 pr-1 text-xs font-medium outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                            class="flex h-full select-none items-center gap-1 whitespace-nowrap pl-2.5 text-xs font-medium outline-none focus-visible:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50"
+                            :class="run.pending ? 'pr-2.5' : 'pr-1'"
                             @click="selectResultRunFromTab(run.id)"
                             @keydown="onResultRunTabKeydown($event, runIndex)"
                             @mousedown.middle.stop.prevent="removeResultRun(run.id)"
                           >
                             <span v-if="resultRunColor(run.id)" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: resultRunColor(run.id) }" aria-hidden="true" />
-                            <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
+                            <Loader2 v-if="run.pending" class="h-3 w-3 shrink-0 animate-spin text-primary" />
+                            <Pin v-else-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
                             {{ run.title || run.sourceLabel || resultRunFallbackLabel(run.sequence) }}
                           </button>
                           <button
+                            v-if="!run.pending"
                             type="button"
                             class="mr-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground/70 outline-none transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                             :title="t('tabs.removeRun', { n: run.sequence })"
@@ -2876,6 +2917,7 @@ defineExpose({
                     <DropdownMenuTrigger as-child>
                       <Button variant="ghost" size="sm" class="h-6 max-w-48 gap-1 px-2 text-xs">
                         <span v-if="activeResultColor" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: activeResultColor }" aria-hidden="true" />
+                        <Loader2 v-if="activeResultRunItem?.pending" class="h-3 w-3 shrink-0 animate-spin text-primary" />
                         <span class="min-w-0 truncate">{{ activeResultRunItem ? activeResultRunItem.title || activeResultRunItem.sourceLabel || resultRunFallbackLabel(activeResultRunItem.sequence) : t("tabs.resultRuns") }}</span>
                         <ChevronDown class="h-3.5 w-3.5 shrink-0" />
                       </Button>
@@ -2884,11 +2926,13 @@ defineExpose({
                       <CustomContextMenu v-for="run in resultRuns" :key="run.id" :items="() => resultRunContextMenuItems(run)" v-slot="{ onContextMenu }">
                         <DropdownMenuItem class="flex items-center gap-2 pr-1" @select="selectResultRunFromTab(run.id)" @contextmenu="onContextMenu" @mousedown.middle.stop.prevent="removeResultRun(run.id)">
                           <span v-if="resultRunColor(run.id)" data-result-connection-color class="h-2 w-2 shrink-0 rounded-full" :style="{ backgroundColor: resultRunColor(run.id) }" aria-hidden="true" />
-                          <Check v-if="run.active" class="h-3.5 w-3.5 shrink-0" />
+                          <Loader2 v-if="run.pending" class="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                          <Check v-else-if="run.active" class="h-3.5 w-3.5 shrink-0" />
                           <span v-else class="h-3.5 w-3.5 shrink-0" />
                           <Pin v-if="run.pinned" class="h-3 w-3 shrink-0 fill-current text-primary" />
                           <span class="min-w-0 flex-1 truncate">{{ run.title || run.sourceLabel || resultRunFallbackLabel(run.sequence) }}</span>
                           <button
+                            v-if="!run.pending"
                             type="button"
                             class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground"
                             :title="t('tabs.removeRun', { n: run.sequence })"
@@ -3362,6 +3406,7 @@ defineExpose({
               :source-sql="activeTab.lastExplainedSql"
               :explain-sql="activeTab.explainSql"
               :table-result="activeTab.explainTableResult"
+              :table-database-type="effectiveDatabaseTypeForConnection(activeConnection)"
               :table-error="activeTab.explainTableError"
               :default-view="settingsStore.editorSettings.defaultExplainView"
             />
@@ -3532,6 +3577,7 @@ defineExpose({
                 :allow-insert-rows="activeTab.queryAnalysis?.allowInsert ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 :allow-delete-rows="activeTab.queryAnalysis?.allowDelete ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 context="results"
+                :colorize-connection="settingsStore.editorSettings.dataGridConnectionColors"
                 :reveal-column-request="activeTab.gridRevealColumnRequest"
                 :auto-transpose-single-row="settingsStore.editorSettings.dataGridAutoTransposeSingleRow"
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
@@ -3558,6 +3604,7 @@ defineExpose({
                 :full-export-result="fetchGridResultForExport"
                 :capture-full-export-result="captureGridResultForExport"
                 :capture-query-result-export-request="hasNeo4jNodes ? undefined : (queued: boolean) => queryStore.captureQueryResultExportRequest(activeTab.id, queued)"
+                :on-execute-result-filter="executeResultFilterInNewTab"
                 :transfer-query-result="openQueryResultTransfer"
                 :query-result-export-request="
                   hasNeo4jNodes
@@ -3712,12 +3759,12 @@ defineExpose({
     <!-- Data mode: full-height grid -->
     <template v-else-if="activeTab.mode === 'data'">
       <div class="flex-1 min-h-0 flex flex-col">
-        <div ref="dataToolbarRef" data-toolbar-row class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center gap-2 text-xs overflow-hidden">
+        <div ref="dataToolbarRef" data-toolbar-row class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center text-xs overflow-hidden" :class="dataToolbarTight ? 'gap-1' : 'gap-2'">
           <!-- Context breadcrumb. The connection and database segments are
                capped so a long connection name can never eat half the row;
                the table name gets the remaining room and is the only filled
                segment, which keeps the hierarchy obvious at a glance. -->
-          <div class="flex min-w-[18rem] flex-1 items-center gap-1 overflow-hidden">
+          <div class="flex flex-1 items-center gap-1 overflow-hidden" :class="dataToolbarTight ? 'min-w-0' : 'min-w-[18rem]'">
             <button
               v-if="activeConnection?.name?.trim()"
               type="button"
@@ -3736,7 +3783,8 @@ defineExpose({
             <button
               type="button"
               data-data-header-database
-              class="inline-flex min-w-[2.5rem] max-w-[12rem] shrink items-center rounded px-1 py-0.5 text-muted-foreground cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none"
+              class="inline-flex max-w-[12rem] shrink items-center rounded px-1 py-0.5 text-muted-foreground cursor-pointer hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none"
+              :class="dataToolbarTight ? 'min-w-0' : 'min-w-[2.5rem]'"
               :title="[activeDataTabTableMeta?.schema, databaseDisplayNameForTab(activeTab.connectionId, activeTab.database, t)].filter(Boolean).join('@')"
               :disabled="!activeTab.connectionId || !activeTab.database"
               @click="queryStore.openObjectBrowser(activeTab.connectionId, activeTab.database, activeDataTabTableMeta?.schema, activeDataTabTableMeta?.catalog)"
@@ -3746,18 +3794,31 @@ defineExpose({
               >
             </button>
             <ChevronRight class="h-3 w-3 shrink-0 text-muted-foreground/40" aria-hidden="true" />
-            <span class="inline-flex min-w-[6rem] items-center rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground" :title="activeDataTabTableMeta?.tableName || activeTab.title">
+            <span class="inline-flex items-center rounded-md bg-muted/60 px-2 py-0.5 font-medium text-foreground" :class="dataToolbarTight ? 'min-w-0' : 'min-w-[6rem]'" :title="activeDataTabTableMeta?.tableName || activeTab.title">
               <span class="truncate">{{ activeDataTabTableMeta?.tableName || activeTab.title }}</span>
             </span>
-            <span v-if="showDataColumnsChip && activeDataTabTableMeta" class="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">{{ activeDataTabTableMeta.columns.length }} {{ t("tree.columns") }}</span>
+            <span v-if="!dataToolbarTight && activeDataTabTableMeta" class="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">{{ activeDataTabTableMeta.columns.length }} {{ t("tree.columns") }}</span>
           </div>
+          <Button
+            v-if="activeTab.result && activeDataTabTableMeta && activeTab.connectionId"
+            data-toolbar-action="tableInfo"
+            variant="ghost"
+            size="sm"
+            class="h-5 text-xs px-1.5 shrink-0"
+            :class="{ 'bg-accent': dataGridRef?.showDdl }"
+            :title="dataToolbarCompact || hideToolbarLabels ? t('grid.tableInfo') : undefined"
+            :aria-label="t('grid.tableInfo')"
+            :aria-pressed="!!dataGridRef?.showDdl"
+            @click="dataGridRef?.toggleDdl()"
+            ><TableProperties class="h-3.5 w-3.5" /><span v-if="!dataToolbarCompact && !hideToolbarLabels">{{ t("grid.tableInfo") }}</span></Button
+          >
           <LightTooltip v-if="dataGridRef?.canOpenTableStructureEditor" :text="t('contextMenu.editStructure')" side="bottom" nowrap>
             <Button data-edit-table-structure variant="ghost" size="sm" class="h-5 text-xs px-1.5 shrink-0" :aria-label="t('contextMenu.editStructure')" @click="dataGridRef?.openTableStructureEditor('columns')">
               <PencilRuler class="h-3.5 w-3.5" />
               <span v-if="!dataToolbarCompact && !hideToolbarLabels">{{ t("contextMenu.editStructure") }}</span>
             </Button>
           </LightTooltip>
-          <DataGridColumnLayoutPopover v-if="activeTab.result?.columns.length" :grid="dataGridRef" trigger-class="px-1.5" :compact="hideToolbarLabels" />
+          <DataGridColumnLayoutPopover v-if="activeTab.result?.columns.length" :grid="dataGridRef" trigger-class="px-1.5" :compact="dataToolbarCompact || hideToolbarLabels" />
           <LightTooltip v-if="dataGridRef?.goToColumnToolbarCapability?.visible" :text="dataGridRef.goToColumnToolbarCapability.tooltip ?? dataGridRef.goToColumnToolbarCapability.label" side="bottom" nowrap>
             <Button
               data-toolbar-action="navigation"
@@ -3772,17 +3833,6 @@ defineExpose({
               <Columns3 class="h-3.5 w-3.5" /><span v-if="!dataToolbarCompact && !hideToolbarLabels">{{ dataGridRef.goToColumnToolbarCapability.label }}</span>
             </Button>
           </LightTooltip>
-          <Button
-            v-if="activeTab.result && activeDataTabTableMeta && activeTab.connectionId"
-            variant="ghost"
-            size="sm"
-            class="h-5 text-xs px-1.5 shrink-0"
-            :class="{ 'bg-accent': dataGridRef?.showDdl }"
-            :title="dataToolbarCompact || hideToolbarLabels ? t('grid.tableInfo') : undefined"
-            :aria-label="t('grid.tableInfo')"
-            @click="dataGridRef?.toggleDdl()"
-            ><TableProperties class="h-3.5 w-3.5" /><span v-if="!dataToolbarCompact && !hideToolbarLabels">{{ t("grid.tableInfo") }}</span></Button
-          >
           <DropdownMenu v-if="activeTab.result && activeDataTabTableMeta && activeTab.connectionId">
             <DropdownMenuTrigger as-child>
               <Button variant="ghost" size="sm" class="h-5 text-xs px-1.5 shrink-0" :title="t('tableToolbox.title')" :aria-label="t('tableToolbox.title')"
@@ -4105,6 +4155,7 @@ defineExpose({
           :custom-save-handler="influxDbV1DeleteSaveHandler"
           :tab-id="activeTab.id"
           context="table-data"
+          :colorize-connection="settingsStore.editorSettings.dataGridConnectionColors"
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"

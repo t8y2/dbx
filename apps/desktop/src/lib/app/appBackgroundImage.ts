@@ -137,16 +137,20 @@ export function backgroundImageSurfaceAlpha(settings: Pick<BackgroundImageSettin
   return clampNumber(settings.opacity, BACKGROUND_IMAGE_MIN_OPACITY, BACKGROUND_IMAGE_MAX_OPACITY, BACKGROUND_IMAGE_DEFAULT_OPACITY);
 }
 
-/** Parses "#rgb", "#rrggbb", "rgb(r g b)", "rgb(r, g, b)" and "rgb(r g b / a)" into an rgb triplet; null when unparsable. */
+/**
+ * Parses "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "rgb(r g b)", "rgb(r g b / a)", "rgb(r, g, b)" and
+ * "rgba(r, g, b, a)" (with or without spaces after the commas) into an rgb triplet, dropping any alpha;
+ * null when unparsable.
+ */
 export function parseCssColorTriplet(value: string): [number, number, number] | null {
   const trimmed = value.trim();
   if (!trimmed) return null;
-  const rgbMatch = /^rgba?\((\d+)\s*,?\s+(\d+)\s*,?\s+(\d+)(?:\s*\/\s*[\d.]+)?\)$/i.exec(trimmed);
+  const rgbMatch = /^rgba?\(\s*(\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*,\s*|\s+)(\d+(?:\.\d+)?)(?:\s*[,/]\s*[\d.]+%?)?\s*\)$/i.exec(trimmed);
   if (rgbMatch) return [Number(rgbMatch[1]), Number(rgbMatch[2]), Number(rgbMatch[3])];
   const hex = trimmed.startsWith("#") ? trimmed.slice(1) : null;
-  if (hex && (hex.length === 3 || hex.length === 6)) {
+  if (hex && /^[\da-f]+$/i.test(hex) && [3, 4, 6, 8].includes(hex.length)) {
     const expand =
-      hex.length === 3
+      hex.length <= 4
         ? hex
             .split("")
             .map((char) => char + char)
@@ -177,7 +181,8 @@ export function surfaceColorWithAlpha(color: string, alpha: number): string | nu
     }
     if (inner.includes(",")) {
       const parts = inner.split(",").map((part) => part.trim());
-      if (parts.length !== 3 || parts.some((part) => !part)) return null;
+      // "hsla(h, s, l, a)" carries its own alpha as a 4th part: replace it
+      if (parts.length < 3 || parts.length > 4 || parts.some((part) => !part)) return null;
       return `${fn}(${parts[0]}, ${parts[1]}, ${parts[2]}, ${alpha})`;
     }
     const base = inner.split("/")[0].trim();

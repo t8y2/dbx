@@ -261,7 +261,7 @@ describe("shard groups", () => {
 
 describe("InfluxQL text", () => {
   it("builds an index-only series probe with an optional upper bound", () => {
-    expect(influxDbSeriesProbeSql("device_data", new Date("2024-05-19T00:00:00.500Z"), new Date("2024-05-20T00:00:00Z"))).toBe(`SHOW SERIES FROM "device_data" WHERE time >= '2024-05-19T00:00:00Z' AND time < '2024-05-20T00:00:00Z' LIMIT 1`);
+    expect(influxDbSeriesProbeSql("cpu", new Date("2024-05-19T00:00:00.500Z"), new Date("2024-05-20T00:00:00Z"))).toBe(`SHOW SERIES FROM "cpu" WHERE time >= '2024-05-19T00:00:00Z' AND time < '2024-05-20T00:00:00Z' LIMIT 1`);
     expect(influxDbSeriesProbeSql("cpu", new Date("2024-05-19T00:00:00Z"))).toBe(`SHOW SERIES FROM "cpu" WHERE time >= '2024-05-19T00:00:00Z' LIMIT 1`);
   });
 

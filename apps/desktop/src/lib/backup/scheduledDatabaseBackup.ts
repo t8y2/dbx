@@ -236,6 +236,7 @@ export interface DatabaseBackupRun {
   trigger: DatabaseBackupRunTrigger;
   source: DatabaseBackupRunSource;
   status: DatabaseBackupRunStatus;
+  desktopFallback?: boolean;
   startedAt: string;
   completedAt?: string;
   files: DatabaseBackupFile[];

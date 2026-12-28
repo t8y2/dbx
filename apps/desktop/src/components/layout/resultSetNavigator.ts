@@ -1,6 +1,6 @@
 import type { tabularResultItems } from "@/lib/tabs/tabPresentation";
 
-export type ResultItem = ReturnType<typeof tabularResultItems>[number];
+export type ResultItem = ReturnType<typeof tabularResultItems>[number] & { incomplete: boolean };
 
 export function filterResultItems(items: ResultItem[], rawQuery: string, t: (key: string, params?: Record<string, unknown>) => string): ResultItem[] {
   const query = rawQuery.trim().toLocaleLowerCase();

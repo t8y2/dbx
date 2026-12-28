@@ -148,6 +148,7 @@ mod tests {
             destination: dbx_sql::data_grid_extractors::DataGridExtractDestination::Clipboard,
             database_type: None,
             identifier_quote: None,
+            compatibility_mode: None,
             table_meta: None,
             source_table_name: None,
             columns: vec![DataGridExtractColumn {

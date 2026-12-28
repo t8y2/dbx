@@ -1,8 +1,11 @@
 import type { ConnectionConfig } from "@/types/database";
 import type { ConnectionDeepLinkUpdate } from "./connectionDeepLink";
+import { isNativePostgresProfile } from "./postgresProfile";
 
 function validateUpdateConfig(config: Omit<ConnectionConfig, "id">) {
-  if (!["mysql", "postgres", "sqlserver"].includes(config.db_type) || (config.driver_profile && config.driver_profile !== config.db_type) || config.connection_string?.trim()) {
+  const { db_type, driver_profile, connection_string } = config;
+  const standardDriver = (db_type === "mysql" || db_type === "sqlserver") && (!driver_profile || driver_profile === db_type);
+  if (connection_string?.trim() || (!standardDriver && !isNativePostgresProfile(db_type, driver_profile))) {
     throw new Error("Connection updates support built-in MySQL, PostgreSQL and SQL Server field-based connections only.");
   }
 }

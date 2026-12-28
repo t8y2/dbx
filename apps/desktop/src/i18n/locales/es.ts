@@ -12156,6 +12156,8 @@ export default withEnglishFallback({
     shortcutToggleLineCommentAndAdvance: "Alternar comentario de línea y pasar a la línea siguiente",
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
     duplicateTabTitleModeNone: "Sin distinción",
+    hideColumnHeaderActions: "Mover las herramientas del encabezado de columna al menú contextual",
+    hideColumnHeaderActionsDescription: "Haga clic derecho en el encabezado de la columna para usar ordenación, formato y filtrado por valor. El encabezado deja más espacio para mostrar los nombres de los campos.",
     duplicateTabTitleModeNoneDescription: "No añade automáticamente un número de orden ni un sufijo con el nombre de la conexión; conserva el título original (los sufijos personalizados establecidos manualmente seguirán apareciendo).",
     sidebarPreloadSqlServerLinkedServers: "Precargar servidores vinculados de SQL Server",
     colorizeConnectionSidebar: "Colorear el fondo de la barra lateral según el color de la conexión",

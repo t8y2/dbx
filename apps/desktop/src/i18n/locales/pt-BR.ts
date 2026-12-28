@@ -12272,6 +12272,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Coluna de chave primária",
     dataGridNotNullColumnColor: "Coluna não nula (NOT NULL)",
     duplicateTabTitleModeNone: "Não diferenciar",
+    hideColumnHeaderActions: "Mover ferramentas do cabeçalho da coluna para o menu de contexto",
+    hideColumnHeaderActionsDescription: "Clique com o botão direito no cabeçalho da coluna para usar ordenação, formatação e filtragem por valor. O cabeçalho ganha mais espaço para exibir o nome da coluna.",
     duplicateTabTitleModeNoneDescription: "Não adiciona automaticamente números de sequência nem sufixos com o nome da conexão; mantém o título original (sufixos personalizados definidos manualmente ainda serão exibidos).",
     sidebarPreloadSqlServerLinkedServers: "Pré-carregar servidores vinculados do SQL Server",
     colorizeConnectionSidebar: "Colorir o fundo da barra lateral pela cor da conexão",

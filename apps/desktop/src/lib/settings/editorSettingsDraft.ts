@@ -103,6 +103,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridFilterEditorView",
   "dataGridToolbarLayout",

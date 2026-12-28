@@ -12294,6 +12294,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "主キー列",
     dataGridNotNullColumnColor: "NOT NULL 列",
     duplicateTabTitleModeNone: "区別しない",
+    hideColumnHeaderActions: "列ヘッダーのツールを右クリックメニューに移動",
+    hideColumnHeaderActionsDescription: "列ヘッダーを右クリックすると、並べ替え、書式設定、値によるフィルタリングが使用できます。ヘッダーにフィールド名を表示するスペースが広がります。",
     duplicateTabTitleModeNoneDescription: "番号または接続名の接尾辞を自動的に追加せず、元のタイトルを保持します（手動で設定したカスタム接尾辞は引き続き表示されます）。",
     sidebarPreloadSqlServerLinkedServers: "SQL Server リンク サーバーを事前に読み込む",
     colorizeConnectionSidebar: "接続カラーでサイドバーの背景を色分けする",

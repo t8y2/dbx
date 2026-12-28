@@ -10674,6 +10674,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Əsas açar sütunu",
     dataGridNotNullColumnColor: "Boş olmayan (NOT NULL) sütun",
     duplicateTabTitleModeNone: "Fərqləndirmə yoxdur",
+    hideColumnHeaderActions: "Sütun başlığı alətlərini sağ klik menyusuna köçürün",
+    hideColumnHeaderActionsDescription: "Sütun başlığına sağ klikləməklə sıralama, formatlama və dəyərə görə filtrdən istifadə edə bilərsiniz. Başlıqda sahə adını göstərmək üçün daha çox yer qalır.",
     duplicateTabTitleModeNoneDescription: "Avtomatik olaraq nömrə və ya bağlantı adı şəkilçisi əlavə etmir və orijinal başlığı saxlayır (əl ilə təyin edilmiş fərdi şəkilçilər yenə də göstərilir).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server əlaqəli serverlərini əvvəlcədən yüklə",
     colorizeConnectionSidebar: "Yan panelin fonunu bağlantı rənginə görə fərqləndir",

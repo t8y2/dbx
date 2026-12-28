@@ -13478,6 +13478,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Столбец первичного ключа",
     dataGridNotNullColumnColor: "Столбец NOT NULL (не допускающий NULL)",
     duplicateTabTitleModeNone: "Не различать",
+    hideColumnHeaderActions: "Переместить инструменты заголовка столбца в контекстное меню",
+    hideColumnHeaderActionsDescription: "Щёлкните правой кнопкой мыши по заголовку поля, чтобы использовать сортировку, форматирование и фильтрацию по значению. В заголовке останется больше места для отображения имён полей.",
     duplicateTabTitleModeNoneDescription: "Не добавлять автоматически порядковый номер или суффикс с именем подключения, сохраняя исходный заголовок (вручную заданные пользовательские суффиксы всё равно будут отображаться).",
     sidebarPreloadSqlServerLinkedServers: "Предзагружать связанные серверы SQL Server",
     colorizeConnectionSidebar: "Окрашивать фон боковой панели по цвету подключения",

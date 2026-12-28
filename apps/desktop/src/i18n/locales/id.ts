@@ -11502,6 +11502,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Kolom kunci utama",
     dataGridNotNullColumnColor: "Kolom non-null (NOT NULL)",
     duplicateTabTitleModeNone: "Tidak dibedakan",
+    hideColumnHeaderActions: "Pindahkan alat header kolom ke menu klik kanan",
+    hideColumnHeaderActionsDescription: "Klik kanan header kolom untuk menggunakan pengurutan, pemformatan, dan pemfilteran berdasarkan nilai. Header menyediakan lebih banyak ruang untuk menampilkan nama kolom.",
     duplicateTabTitleModeNoneDescription: "Tidak menambahkan nomor urut atau akhiran nama koneksi secara otomatis, mempertahankan judul asli (akhiran kustom yang sudah diatur secara manual tetap ditampilkan).",
     sidebarPreloadSqlServerLinkedServers: "Pramuat Server Tertaut SQL Server",
     colorizeConnectionSidebar: "Bedakan latar belakang sidebar berdasarkan warna koneksi",

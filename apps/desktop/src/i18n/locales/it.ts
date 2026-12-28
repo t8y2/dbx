@@ -11871,6 +11871,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "Colonna chiave primaria",
     dataGridNotNullColumnColor: "Colonna non nulla (NOT NULL)",
     duplicateTabTitleModeNone: "Nessuna distinzione",
+    hideColumnHeaderActions: "Sposta gli strumenti dell'intestazione della colonna del campo nel menu contestuale",
+    hideColumnHeaderActionsDescription: "Fai clic con il pulsante destro del mouse sull'intestazione della colonna del campo per usare ordinamento, formattazione e filtro per valore. L'intestazione lascia più spazio per visualizzare il nome del campo.",
     duplicateTabTitleModeNoneDescription: "Non aggiunge automaticamente un numero progressivo o un suffisso con il nome della connessione; mantiene il titolo originale (i suffissi personalizzati impostati manualmente continuano a essere visualizzati).",
     sidebarPreloadSqlServerLinkedServers: "Precarica server collegati di SQL Server",
     colorizeConnectionSidebar: "Colora lo sfondo della barra laterale in base al colore della connessione",

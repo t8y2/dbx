@@ -11740,6 +11740,8 @@ export default {
     showIndexIndicatorsInHeaderDescription: "Use icons to indicate each column's index type in the grid header: primary key (orange), unique index (red), regular index (green).",
     compactColumnHeaderActions: "Compact column header tools",
     compactColumnHeaderActionsDescription: "Move formatter and local filter tools into a more menu so column names get priority.",
+    hideColumnHeaderActions: "Move column header tools to the context menu",
+    hideColumnHeaderActionsDescription: "Right-click a column header for sorting, formatting and value filters. Column headers keep more space for names.",
     queryResultHeaderClickOpensFilter: "Filter on result column name click",
     queryResultHeaderClickOpensFilterDescription: "Click a column name in query results to open the local value filter. The sort button stays available in the column header.",
     dataGridQuickEntry: "Quick grid entry",

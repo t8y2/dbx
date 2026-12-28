@@ -11979,6 +11979,8 @@ export default withEnglishFallback({
     dataGridPrimaryKeyColumnColor: "기본 키 열",
     dataGridNotNullColumnColor: "비어 있지 않은(NOT NULL) 열",
     duplicateTabTitleModeNone: "구분 안 함",
+    hideColumnHeaderActions: "필드 헤더 도구를 오른쪽 클릭 메뉴로 이동",
+    hideColumnHeaderActionsDescription: "필드 헤더를 마우스 오른쪽 버튼으로 클릭하면 정렬, 서식 지정, 값별 필터링을 사용할 수 있습니다. 헤더에 필드 이름을 표시할 공간이 더 많이 확보됩니다.",
     duplicateTabTitleModeNoneDescription: "순번이나 연결 이름 접미사를 자동으로 추가하지 않고 원래 제목을 유지합니다(수동으로 설정한 사용자 지정 접미사는 계속 표시됩니다).",
     sidebarPreloadSqlServerLinkedServers: "SQL Server 연결된 서버 미리 로드",
     colorizeConnectionSidebar: "연결 색상별로 사이드바 배경 구분",

@@ -12841,6 +12841,8 @@ export default withEnglishFallback({
     dataGridNotNullColumnColor: "Colonne non nulle (NOT NULL)",
     sqlFormatterLayoutStyleDataGrip: "DataGrip",
     duplicateTabTitleModeNone: "Aucune distinction",
+    hideColumnHeaderActions: "Déplacer les outils d'en-tête de champ vers le menu contextuel",
+    hideColumnHeaderActionsDescription: "Cliquez avec le bouton droit sur un en-tête de champ pour trier, mettre en forme et filtrer par valeur. L'en-tête dispose ainsi de plus d'espace pour afficher le nom du champ.",
     duplicateTabTitleModeNoneDescription: "Ne pas ajouter automatiquement de numéro d'ordre ni de suffixe de nom de connexion, et conserver le titre d'origine (les suffixes personnalisés définis manuellement restent affichés).",
     sidebarPreloadSqlServerLinkedServers: "Précharger les serveurs liés SQL Server",
     colorizeConnectionSidebar: "Colorer l’arrière-plan de la barre latérale selon la couleur de la connexion",

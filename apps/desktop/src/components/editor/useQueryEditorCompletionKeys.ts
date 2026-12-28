@@ -1,4 +1,5 @@
 import type { EditorView as EditorViewType } from "@codemirror/view";
+import type { Completion } from "@codemirror/autocomplete";
 import { Annotation } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import type { SyntaxNode } from "@lezer/common";
@@ -46,6 +47,21 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
   let pendingCompletionTabTimer: ReturnType<typeof setTimeout> | null = null;
 
   let cancelPendingCompletionEnter: (() => void) | null = null;
+  let manualSelection: Completion | null = null;
+
+  // A keyboard move can land back on the automatically highlighted first item.
+  // Remember the candidate, not its index, until the popup or input changes.
+  function moveCompletionSelection(forward: boolean, by?: "page") {
+    return (view: EditorViewType) => {
+      if (isEditorComposing(view) || !codeMirrorRuntime.codeMirrorMoveCompletionSelection?.(forward, by)(view)) return false;
+      manualSelection = codeMirrorRuntime.codeMirrorSelectedCompletion?.(view.state) ?? null;
+      return true;
+    };
+  }
+
+  function invalidateCompletionSelection(view: EditorViewType, inputChanged: boolean) {
+    if (manualSelection && (inputChanged || codeMirrorRuntime.codeMirrorSelectedCompletion?.(view.state) !== manualSelection)) manualSelection = null;
+  }
 
   // Resolve the indent unit (one Tab worth) from the SQL formatter settings so
   // the Tab key, multi-line indent and auto-indent all honor the configured width.
@@ -103,11 +119,20 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
     // top of the composition instead of committing the typed text (issue #8029).
     if (isEditorComposing(view)) return false;
     clearPendingCompletionEnter();
-    if (isBatchColumnSelectionCompletionActive(codeMirrorRuntime.codeMirrorCompletionStatus?.(view.state) ?? null) && applySelectedBatchColumnSelection(view)) return true;
-    // CodeMirror's default completion keymap is disabled so batch selection can
-    // take precedence. Preserve its normal single-item acceptance here.
+    clearPendingCompletionTab();
+    const status = codeMirrorRuntime.codeMirrorCompletionStatus?.(view.state) ?? null;
+    const selected = manualSelection;
+    manualSelection = null;
+    // Explicitly checked columns take precedence over the single-item policy.
+    if (isBatchColumnSelectionCompletionActive(status) && applySelectedBatchColumnSelection(view)) return true;
+    const mode = settingsStore.editorSettings.completionEnterMode;
+    if (mode === "newline") return insertNewlineWithoutCompletion(view);
+    if (mode !== "always") {
+      const stillSelected = selected && status === "active" && codeMirrorRuntime.codeMirrorSelectedCompletion?.(view.state) === selected;
+      if (!stillSelected) return insertNewlineWithoutCompletion(view);
+    }
     if (codeMirrorRuntime.codeMirrorAcceptCompletion?.(view)) return true;
-    if (settingsStore.editorSettings.selectFirstCompletionOnOpen && codeMirrorRuntime.codeMirrorCompletionStatus) {
+    if (mode === "always" && settingsStore.editorSettings.selectFirstCompletionOnOpen && codeMirrorRuntime.codeMirrorCompletionStatus) {
       let cancelRetry: (() => void) | null = null;
       const result = acceptSelectedCompletionWithRetry(view, {
         completionStatus: codeMirrorRuntime.codeMirrorCompletionStatus,
@@ -342,5 +367,5 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
     return true;
   }
 
-  return { editorIndentUnit, handleTab, handleEnter, acceptCompletionOrNextSnippetField, acceptSqlServerCompletionOnSpace, acceptSnippetCompletionOnSpace, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab };
+  return { editorIndentUnit, handleTab, handleEnter, moveCompletionSelection, invalidateCompletionSelection, acceptCompletionOrNextSnippetField, acceptSqlServerCompletionOnSpace, acceptSnippetCompletionOnSpace, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab };
 }

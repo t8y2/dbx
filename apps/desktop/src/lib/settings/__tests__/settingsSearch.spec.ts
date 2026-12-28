@@ -40,6 +40,14 @@ const translate = (key: string) => translations[key] ?? key;
 const allCategories = new Set(Object.keys(categoryLabels) as SettingsCategory[]);
 
 describe("settings search", () => {
+  it("finds the Enter policy by each localized completion option", () => {
+    const labels: Record<string, string> = { "settings.completionEnterManual": "仅手动选择后", "settings.completionEnterAlways": "始终接受选中项", "settings.completionEnterNewline": "始终换行" };
+    const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => labels[key] ?? key, categoryLabels);
+    for (const query of ["手动选择", "始终接受", "换行"]) {
+      expect(searchSettings(entries, query, "zh-CN").map((entry) => entry.id)).toContain("editor-completion-enter-mode");
+    }
+  });
+
   it.each([
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],

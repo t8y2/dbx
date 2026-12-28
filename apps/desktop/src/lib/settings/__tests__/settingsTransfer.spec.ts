@@ -24,17 +24,19 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
-  it("round-trips the compact completion opt-out and leaves it in place when an older file omits it", () => {
-    const disabled = { ...DEFAULT_EDITOR_SETTINGS, compactSqlCompletionSources: false };
-    const imported = parseSettingsTransferFile(serializeSettingsTransfer(disabled));
-    expect(imported).toMatchObject({ ok: true, value: { editorSettings: { compactSqlCompletionSources: false } } });
+  it("round-trips completion preferences and preserves them when an older file only sets highlighting", () => {
+    const preferences = { compactSqlCompletionSources: false, completionEnterMode: "newline" } as const;
+    const settings = { ...DEFAULT_EDITOR_SETTINGS, ...preferences };
+    const imported = parseSettingsTransferFile(serializeSettingsTransfer(settings));
+    expect(imported).toMatchObject({ ok: true, value: { editorSettings: preferences } });
+    expect(transferCategoryForKey("completionEnterMode")).toBe("editor");
     expect(transferCategoryForKey("compactSqlCompletionSources")).toBe("editor");
     expect(parseSettingsTransferFile(fileWith({ compactSqlCompletionSources: "false" })).ok).toBe(false);
 
     const legacy = parseSettingsTransferFile(fileWith({ selectFirstCompletionOnOpen: false }));
     if (!legacy.ok) throw new Error("Expected a valid partial older settings file");
-    const draft = { ...editorSettingsDraftFromSettings(disabled), ...editorSettingsDraftPatchFromSettings(legacy.value.editorSettings) };
-    expect(draft).toMatchObject({ compactSqlCompletionSources: false, selectFirstCompletionOnOpen: false });
+    const draft = { ...editorSettingsDraftFromSettings(settings), ...editorSettingsDraftPatchFromSettings(legacy.value.editorSettings) };
+    expect(draft).toMatchObject({ ...preferences, selectFirstCompletionOnOpen: false });
   });
 
   it("preserves enabled caps from upstream and current exports", () => {

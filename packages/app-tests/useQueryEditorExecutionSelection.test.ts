@@ -18,13 +18,13 @@ function editorView(doc: string, selection: EditorSelection) {
   };
 }
 
-function setup(view: ReturnType<typeof editorView>) {
+function setup(view: ReturnType<typeof editorView>, databaseType = "mysql", showExecutionTargetPicker = false) {
   const emitted: unknown[] = [];
   const options = {
-    props: { modelValue: view.state.doc.toString(), databaseType: "mysql", isExecuting: false } as any,
+    props: { modelValue: view.state.doc.toString(), databaseType, isExecuting: false } as any,
     view: ref(view as any),
     editorRef: ref(undefined),
-    settingsStore: { editorSettings: { executeMode: "current", executeAllOnBlankLine: false, showExecutionTargetPicker: false } } as any,
+    settingsStore: { editorSettings: { executeMode: "current", executeAllOnBlankLine: false, showExecutionTargetPicker } } as any,
     executionViewportOwnership: { cancelPendingRequest: vi.fn(), beginRequest: vi.fn() } as any,
     sqlStatementParameterOptions: () => undefined,
     statementCache: () => null,
@@ -59,4 +59,17 @@ test("cursor target execution snapshot does not carry manualSelection", () => {
   const snapshot = emitted[0] as { selectedSql: string; manualSelection?: boolean };
   assert.equal(snapshot.selectedSql, "SELECT 2");
   assert.equal(snapshot.manualSelection, undefined);
+});
+
+test("SQL Server runs the DECLARE scope from the caret and preserves an explicit selection", () => {
+  const sql = "DECLARE @x int=1; SELECT @x;";
+  const from = sql.indexOf("SELECT");
+  const cursor = setup(editorView(sql, EditorSelection.single(from + 2)), "sqlserver", true);
+  assert.equal(cursor.execution.requestExecute(), true);
+  assert.equal(cursor.emitted.length, 1);
+  assert.equal((cursor.emitted[0] as { selectedSql: string }).selectedSql, sql);
+
+  const manual = setup(editorView(sql, EditorSelection.single(from, sql.length - 1)), "sqlserver", true);
+  assert.equal(manual.execution.requestExecute(), true);
+  assert.equal((manual.emitted[0] as { selectedSql: string }).selectedSql, "SELECT @x");
 });

@@ -32,6 +32,45 @@ use crate::sql::{
 };
 use crate::types::QueryResult;
 
+fn is_sql_file_directive_line(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("--")
+        .and_then(|comment| comment.split_whitespace().next())
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx") || tag.eq_ignore_ascii_case("@include"))
+}
+
+/// Avoid probing a connection's compatibility mode for files without any possible directives.
+pub fn has_sql_file_directive_candidate(sql: &str) -> bool {
+    sql.contains('@') && sql.split(['\r', '\n']).any(is_sql_file_directive_line)
+}
+
+/// Detect reserved whole-line desktop directives without expanding includes or
+/// accessing a file. A directive inside an unfinished statement is also an
+/// error, but directive-like data in strings and block comments is ordinary SQL.
+pub fn contains_sql_file_directive(sql: &str, database_type: DatabaseType, compatibility_mode: Option<&str>) -> bool {
+    if !sql.contains('@') {
+        return false;
+    }
+    let options = SqlParsingOptions::for_database_type_and_compatibility(database_type, compatibility_mode);
+    let mut splitter = StreamingSqlFileSplitter::new(Some(database_type), options, false);
+    // Feed complete physical lines to the same lexer as desktop imports. Only
+    // the scan normalizes line endings, leaving the SQL to execute unchanged.
+    let normalized;
+    let sql = if sql.contains('\r') {
+        normalized = sql.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        sql
+    };
+    for line in sql.split_inclusive('\n') {
+        if splitter.can_start_file_directive() && is_sql_file_directive_line(line) {
+            return true;
+        }
+        splitter.push_chunk(line);
+    }
+    false
+}
+
 mod includes;
 mod mysql_insert_batch;
 use mysql_insert_batch::MySqlFilePacket;
@@ -2300,7 +2339,7 @@ impl StreamingSqlFileSplitterKind {
                 SqlServerLexicalState::SingleQuote => Some("unterminated string literal"),
                 SqlServerLexicalState::DoubleQuote => Some("unterminated quoted string"),
                 SqlServerLexicalState::BracketIdentifier => Some("unterminated bracket identifier"),
-                SqlServerLexicalState::BlockComment => Some("unclosed block comment"),
+                SqlServerLexicalState::BlockComment(_) => Some("unclosed block comment"),
             },
         }
     }
@@ -2336,7 +2375,7 @@ enum SqlServerLexicalState {
     DoubleQuote,
     BracketIdentifier,
     LineComment,
-    BlockComment,
+    BlockComment(usize),
 }
 
 impl SqlServerBatchSplitter {
@@ -2397,7 +2436,7 @@ impl SqlServerBatchSplitter {
                     }
                     '/' if chars.peek() == Some(&'*') => {
                         self.batch.push(chars.next().unwrap());
-                        self.lexical_state = SqlServerLexicalState::BlockComment;
+                        self.lexical_state = SqlServerLexicalState::BlockComment(1);
                     }
                     ';' if self.flush_semicolons && !starts_with_sqlserver_module_ddl(&self.batch) => {
                         self.push_batch(batches)
@@ -2425,9 +2464,17 @@ impl SqlServerBatchSplitter {
                         self.lexical_state = SqlServerLexicalState::Normal;
                     }
                 }
-                SqlServerLexicalState::BlockComment if ch == '*' && chars.peek() == Some(&'/') => {
-                    self.batch.push(chars.next().unwrap());
-                    self.lexical_state = SqlServerLexicalState::Normal;
+                SqlServerLexicalState::BlockComment(depth) if ch == '/' && chars.next_if_eq(&'*').is_some() => {
+                    self.batch.push('*');
+                    self.lexical_state = SqlServerLexicalState::BlockComment(depth + 1);
+                }
+                SqlServerLexicalState::BlockComment(depth) if ch == '*' && chars.next_if_eq(&'/').is_some() => {
+                    self.batch.push('/');
+                    self.lexical_state = if depth == 1 {
+                        SqlServerLexicalState::Normal
+                    } else {
+                        SqlServerLexicalState::BlockComment(depth - 1)
+                    };
                 }
                 _ => {}
             }
@@ -2693,6 +2740,12 @@ fn sql_file_execution_error_progress(
         "",
         Some(error),
     )
+}
+
+/// Resolve file lexical rules with the same database-specific probe as desktop imports.
+pub async fn sql_file_compatibility_mode(state: &AppState, connection_id: &str, database: &str) -> Option<String> {
+    let target = sql_file_import_target(state, connection_id, database).await?;
+    target.compatibility_mode.as_mode_str().map(str::to_owned)
 }
 
 async fn sql_file_import_target(state: &AppState, connection_id: &str, database: &str) -> Option<SqlFileImportTarget> {

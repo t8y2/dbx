@@ -1,6 +1,7 @@
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { expect, it, vi } from "vitest";
-import { hasConnectionScript, parseConnectionSections, planConnectionScript, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { connectionScriptStatementOptions, hasConnectionScript, parseConnectionSections, planConnectionScript, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { useMultiDbExecution } from "@/composables/useMultiDbExecution";
 import type { ConnectionConfig } from "@/types/database";
 
@@ -333,6 +334,18 @@ it("leaves directive-like text inside a Firebird alternative quote on the origin
   const body = "SELECT q'[it's;\n-- @dbx connection=fake\n]' FROM RDB$DATABASE;";
   const text = "-- @dbx connection=A\n" + body + "\n-- @dbx connection=B\nSELECT 2;";
   expect(parseConnectionSections(text, "mysql", "firebird")).toMatchObject([{ name: "A", sql: body }, { name: "B" }]);
+});
+
+it.each([
+  ["dm", ""],
+  ["dm6-custom", "__DBX_SAVED_CREDENTIAL__:url"],
+])("keeps %s blocks together in both preview and execution when JDBC uses a fallback highlighter", (driver_profile, connection_string) => {
+  const config: ConnectionConfig = { ...connections[0]!, db_type: "jdbc", driver_profile, connection_string };
+  const body = "BEGIN\n UPDATE t SET a=1;\n UPDATE t SET b=2;\nEND;\n/\nSELECT 1 FROM dual;";
+  const preview = splitConnectionScriptStatements(body, config, "app");
+  expect(preview).toHaveLength(2);
+  const options = { syntaxDialect: "mysql" as const, ...connectionScriptStatementOptions(config, "app") };
+  expect(splitSqlStatementRanges(body, effectiveDatabaseTypeForConnection(config), options)).toEqual(preview);
 });
 
 it.each(["dm", "dm6-custom"])("uses the %s driver profile for JDBC files with no visible URL", (driver_profile) => {

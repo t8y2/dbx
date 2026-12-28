@@ -108,7 +108,8 @@ function connectionStatementSyntax(dialect: SqlStatementSyntaxDialect, databaseT
     if (!postgresTags && /[\p{Alphabetic}\p{N}_$#]$/u.test(input.slice(Math.max(0, index - 2), index))) return;
     return postgresTags ? postgresTagAt(input, index) : matchDollarQuoteTag(input, index);
   }
-  const options = { backslashEscapes, hashLineComments, dashCommentAt, bracketIdentifiers, dollarQuoteTagAt };
+  const rangeDialect = parser === "soql" ? undefined : parser;
+  const options = { rangeDialect, backslashEscapes, hashLineComments, dashCommentAt, bracketIdentifiers, dollarQuoteTagAt };
   return { parser, oracle, profile, squareBracketsAsDelimiters, options };
 }
 
@@ -127,7 +128,7 @@ function scanConnectionStatements(sql: string, dialect: SqlStatementSyntaxDialec
   // MySQL DELIMITER and BEGIN/END bodies) and reject embedded directives.
   // Reuse only the opener offsets seen by that scan, so DELIMITER $$ and
   // custom terminators can never hide comments from the semantic tokenizer.
-  const rangeDialect = parser === "soql" ? undefined : parser;
+  const { rangeDialect } = options;
   const statements = splitSqlStatementRanges(sql, rangeDialect, {
     ...options,
     dollarQuoteTagAt(input, index) {

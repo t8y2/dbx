@@ -444,10 +444,11 @@ type SqlLineCommentOptions = SqlParameterOptions & {
 export function splitSqlStatementRanges(
   sql: string,
   databaseType?: DatabaseType,
-  parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
+  parameterOptions?: SqlLineCommentOptions & { rangeDialect?: DatabaseType; dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
   mysqlDelimiterCommands?: MysqlDelimiterCommand[],
 ): RawStatement[] {
-  databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
+  // Routed scripts already resolved the grammar from the target profile. The editor highlighter may only be a fallback.
+  databaseType = parameterOptions?.rangeDialect ?? statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
     if (requests) return requests;

@@ -572,6 +572,75 @@ async fn stopped_or_drained_startup_does_not_consume_existing_jobs() {
 }
 
 #[tokio::test]
+async fn claim_guard_keeps_a_job_queued_when_the_policy_is_no_longer_current() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BackupStore::new(dir.path());
+    let run = store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    let current = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard = current.clone();
+    // A stale guard refuses the claim and leaves the job queued.
+    assert!(store.claim_if(false, move || guard.load(std::sync::atomic::Ordering::Acquire)).await.unwrap().is_none());
+    assert_eq!(store.snapshot().await.unwrap().queued_run_ids, [run.id.as_str()]);
+    // Once the guard allows it (the next worker opened under the new policy),
+    // the same job is claimed exactly once.
+    current.store(true, std::sync::atomic::Ordering::Release);
+    let guard = current.clone();
+    assert_eq!(
+        store.claim_if(false, move || guard.load(std::sync::atomic::Ordering::Acquire)).await.unwrap().unwrap().run.id,
+        run.id
+    );
+    let guard = current.clone();
+    assert!(store.claim_if(false, move || guard.load(std::sync::atomic::Ordering::Acquire)).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn claim_guard_stops_a_running_scheduler_from_taking_new_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = service(dir.path(), None).await;
+    let queued = service.store.enqueue(request(schedule(dir.path()).config)).await.unwrap();
+    let stop = CancellationToken::new();
+    // The guard models a policy change observed after the service opened: the
+    // scheduler keeps ticking (it becomes leader and writes a heartbeat) but
+    // must not claim the queued job with the stale store.
+    let stale = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let guard = stale.clone();
+    let guard_called = called.clone();
+    let guarded = service.clone().with_claim_guard(move || {
+        guard_called.store(true, std::sync::atomic::Ordering::Release);
+        !guard.load(std::sync::atomic::Ordering::Acquire)
+    });
+    let worker = guarded.start(stop.clone());
+    // The heartbeat is written before enqueue_due/claim; wait for the guard
+    // itself to have run and refused the claim, not merely for the heartbeat.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !called.load(std::sync::atomic::Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Give the tick time to finish the refused claim transaction.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let snapshot = service.store.snapshot().await.unwrap();
+    assert_eq!(snapshot.queued_run_ids, [queued.id.as_str()]);
+    assert_eq!(snapshot.runs[0].status, queued.status);
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), worker).await.unwrap().unwrap();
+    // A replacement service opened under the current policy claims it once.
+    stale.store(false, std::sync::atomic::Ordering::Release);
+    let guard = stale.clone();
+    let claimed = service
+        .store
+        .claim_if(false, move || !guard.load(std::sync::atomic::Ordering::Acquire))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.run.id, queued.id);
+    assert!(service.store.claim(false).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn upgrade_reopen_recovers_interrupted_work_without_losing_queued_jobs_or_disabled_schedules() {
     let dir = tempfile::tempdir().unwrap();
     let store = BackupStore::new(dir.path());

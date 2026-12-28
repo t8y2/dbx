@@ -72,7 +72,7 @@ fn persist_recovery(directory: &std::path::Path, stem: &str, sql: &[u8]) -> Resu
 
 #[tauri::command]
 pub async fn save_open_tab_recovery(app: tauri::AppHandle, stem: String, sql: String) -> Result<String, String> {
-    let directory = app.path().app_data_dir().map_err(|e| e.to_string())?.join("open-tab-recovery");
+    let directory = app.state::<crate::data_dir::DataDirResolution>().data_dir.join("open-tab-recovery");
     tauri::async_runtime::spawn_blocking(move || persist_recovery(&directory, &stem, sql.as_bytes()))
         .await
         .map_err(|e| e.to_string())?

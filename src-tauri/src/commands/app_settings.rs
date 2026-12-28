@@ -223,7 +223,8 @@ pub async fn set_promoted_build(
     if build_version.is_empty() || build_version != normalize(env!("CARGO_PKG_VERSION")) {
         return Ok(());
     }
-    if !promoted_build.record(&build_version) {
+    let portable_mode = app.state::<crate::data_dir::DataDirResolution>().is_portable_mode();
+    if !promoted_build.record(&build_version, portable_mode) {
         return Ok(());
     }
     // `AppState` only exists once setup reaches storage; the renderer may call
@@ -580,8 +581,7 @@ const GLOBAL_SEARCH_SETTINGS_FILE: &str = "global-search-settings.json";
 
 #[tauri::command]
 pub async fn load_global_search_settings(app: AppHandle) -> Result<Option<serde_json::Value>, String> {
-    let default_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let data_dir = crate::data_dir::resolve_data_dir_with_mode(default_data_dir).data_dir;
+    let data_dir = app.state::<crate::data_dir::DataDirResolution>().data_dir.clone();
     let path = data_dir.join(GLOBAL_SEARCH_SETTINGS_FILE);
     if !path.exists() {
         return Ok(None);
@@ -592,8 +592,7 @@ pub async fn load_global_search_settings(app: AppHandle) -> Result<Option<serde_
 
 #[tauri::command]
 pub async fn save_global_search_settings(app: AppHandle, settings: serde_json::Value) -> Result<(), String> {
-    let default_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let data_dir = crate::data_dir::resolve_data_dir_with_mode(default_data_dir).data_dir;
+    let data_dir = app.state::<crate::data_dir::DataDirResolution>().data_dir.clone();
     std::fs::create_dir_all(&data_dir).map_err(|e| format!("Failed to create {}: {e}", data_dir.display()))?;
     let path = data_dir.join(GLOBAL_SEARCH_SETTINGS_FILE);
     let bytes = serde_json::to_vec_pretty(&settings).map_err(|e| e.to_string())?;
@@ -960,13 +959,11 @@ fn default_store_dirs(app: &AppHandle) -> Result<(PathBuf, PathBuf), String> {
 }
 
 fn default_plugin_store_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let default_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    Ok(crate::data_dir::resolve_data_dir_with_mode(default_data_dir).data_dir.join("plugins"))
+    Ok(app.state::<crate::data_dir::DataDirResolution>().data_dir.join("plugins"))
 }
 
 fn default_agent_store_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let default_data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let data_dir_resolution = crate::data_dir::resolve_data_dir_with_mode(default_data_dir);
+    let data_dir_resolution = app.state::<crate::data_dir::DataDirResolution>();
     Ok(if data_dir_resolution.uses_custom_data_dir() {
         data_dir_resolution.data_dir.join("agents")
     } else {

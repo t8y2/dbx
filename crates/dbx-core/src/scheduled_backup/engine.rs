@@ -124,7 +124,14 @@ impl BackupService {
         if stop.is_cancelled() {
             return Ok(());
         }
-        let Some(job) = self.store.claim(matches!(worker, Worker::Desktop)).await? else {
+        // Claim only while the conditions this service was started under still
+        // hold. The check runs inside the claim transaction, so a credential
+        // policy change (or a shutdown) that lands between enqueue_due and
+        // claim leaves the job queued for the next worker instead of running
+        // it with a stale key store or after shutdown began.
+        let guard = self.claim_guard.clone();
+        let still_current = move || guard.as_ref().is_none_or(|guard| guard());
+        let Some(job) = self.store.claim_if(matches!(worker, Worker::Desktop), still_current).await? else {
             return Ok(());
         };
         let state = Arc::new(AppState::new_with_plugin_dir(

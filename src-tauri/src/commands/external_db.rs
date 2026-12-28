@@ -26,7 +26,8 @@ impl ExternalDbOpenState {
 #[tauri::command]
 pub fn pending_open_db_files(state: tauri::State<'_, ExternalDbOpenState>) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut paths = db_file_paths_from_args(std::env::args().skip(1), &cwd);
+    // `--data-dir <profile>` is a desktop option, not a file to open.
+    let mut paths = db_file_paths_from_args(crate::data_dir::file_open_launch_args(), &cwd);
     paths.extend(state.drain());
     dedupe_paths(paths)
 }

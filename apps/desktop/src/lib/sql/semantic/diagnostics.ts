@@ -1,7 +1,7 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOracleFamilyCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, splitSqlStatementRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
 import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
@@ -282,6 +282,15 @@ function pushSqlServerDiagnosticBatchRanges(ranges: SqlTextRange[], sql: string,
 }
 
 function sqlServerStatementNeedsBatchContext(sql: string): boolean {
+  // The execution splitter can group variable declarations and the cursor loop
+  // into one range. Check the hard boundaries as well, without scanning literals.
+  if (/^\s*DECLARE\s+@/i.test(sql) && sql.includes(";")) {
+    return splitSqlStatementRanges(sql, "sqlserver").some((statement) => sqlServerControlStatement(statement.sql));
+  }
+  return sqlServerControlStatement(sql);
+}
+
+function sqlServerControlStatement(sql: string): boolean {
   return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 

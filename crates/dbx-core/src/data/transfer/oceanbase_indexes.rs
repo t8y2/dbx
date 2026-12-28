@@ -176,11 +176,11 @@ pub(super) fn append_to_ddl(
         for (offset, options) in insertions.into_iter().rev() {
             ddl.insert_str(offset, &options);
         }
-        // Let the executor detect a racing CREATE and validate that table
-        // before overwriting it. IF NOT EXISTS would report a successful no-op.
-        if ddl.starts_with("CREATE TABLE IF NOT EXISTS ") {
-            ddl.replace_range(.."CREATE TABLE IF NOT EXISTS ".len(), "CREATE TABLE ");
-        }
+    }
+    // Even when no secondary keys need adding, let the executor detect a
+    // racing CREATE and validate the existing table before an overwrite.
+    if ddl.starts_with("CREATE TABLE IF NOT EXISTS ") {
+        ddl.replace_range(.."CREATE TABLE IF NOT EXISTS ".len(), "CREATE TABLE ");
     }
     Ok(())
 }
@@ -334,6 +334,24 @@ mod tests {
             ddl,
             "CREATE TABLE `t` (`id` char(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin, PRIMARY KEY (`id`))"
         );
+    }
+
+    #[test]
+    fn detects_concurrent_create_without_indexes() {
+        let columns = [db::ColumnInfo { name: "id".into(), data_type: "int".into(), ..Default::default() }];
+        let mut ddl = "CREATE TABLE IF NOT EXISTS `t` (`id` int) COMMENT='IF NOT EXISTS'".to_owned();
+        append_to_ddl(&mut ddl, &metadata(json!([])), &columns, TransferColumnNameCase::Preserve).unwrap();
+        assert_eq!(ddl, "CREATE TABLE `t` (`id` int) COMMENT='IF NOT EXISTS'");
+    }
+
+    #[test]
+    fn detects_concurrent_create_with_only_an_integer_primary_key() {
+        let columns =
+            [db::ColumnInfo { name: "id".into(), data_type: "int".into(), is_primary_key: true, ..Default::default() }];
+        let mut ddl = "CREATE TABLE IF NOT EXISTS `t` (`id` int, PRIMARY KEY (`id`))".to_owned();
+        let result = metadata(json!([["PRIMARY", "id", 1, 0, "BTREE", null, "A"]]));
+        append_to_ddl(&mut ddl, &result, &columns, TransferColumnNameCase::Preserve).unwrap();
+        assert_eq!(ddl, "CREATE TABLE `t` (`id` int, PRIMARY KEY (`id`))");
     }
 
     #[test]

@@ -25,6 +25,7 @@ function mergeFixture(context) {
     return git("rev-parse", "HEAD");
   };
   git("init", "--initial-branch=main");
+  git("config", "commit.gpgsign", "false");
   git("config", "user.email", "fixture@example.invalid");
   git("config", "user.name", "CI Fixture");
   write("crates/dbx-core/tests/old.rs", "original source\n");

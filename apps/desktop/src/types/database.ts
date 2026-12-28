@@ -1998,9 +1998,13 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /** Execution target of this statement, independent of the editor's current database. */
+  sourceExecutionTarget?: MultiDbExecutionTarget;
+  /** Original execution target of the whole batch, stored on its first result. */
+  batchExecutionTarget?: MultiDbExecutionTarget;
   /**
    * The result came from a batch that could not be attributed to one source
-   * statement (a multi-statement SQL Server GO batch after a rollback). Without
+   * statement (e.g. a mixed T-SQL batch or a partial result after rollback). Without
    * a safe single-statement replay target, per-result actions must not fall
    * back to the whole submitted script.
    */

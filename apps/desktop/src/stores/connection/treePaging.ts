@@ -130,10 +130,10 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
    * and navigation. A refresh keeps how far the user paged and keeps children
    * that appeared since the previous list in view.
    */
-  function pageTreeChildren(parent: TreeNode, nodes: TreeNode[]): TreeNode[] {
+  function pageTreeChildren(parent: TreeNode, nodes: TreeNode[], continuingDirectory = false): TreeNode[] {
     const pageSize = sidebarObjectGroupPageSize();
     const previous = pagedTreeLists.get(parent.id);
-    if (previous) for (const id of newPagedTreeNodeIds(previous, nodes, pageSize)) requestPagedTreeNodeId(parent.id, id);
+    if (previous && !continuingDirectory) for (const id of newPagedTreeNodeIds(previous, nodes, pageSize)) requestPagedTreeNodeId(parent.id, id);
     const pending = pendingPagedTreeRequests.get(parent.id);
     if (pending) {
       pendingPagedTreeRequests.delete(parent.id);
@@ -198,6 +198,24 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
       requestPagedTreeChild(parentId, matches);
       await loadTreeNodeChildren(parent, { force: true });
     }
+  }
+
+  // Expanded rows are merged into fresh objects by setChildren. The backing
+  // page can therefore hold a separate copy even while the row is mounted.
+  function renamePagedDatabase(connectionId: string, oldName: string, newName: string) {
+    const oldId = `${connectionId}:${oldName}`;
+    // Only this database's schema page is obsolete. A sibling database can
+    // have a literal colon in its name and share the same id prefix.
+    pagedTreeLists.delete(oldId);
+    requestedPagedTreeNodeIds.delete(oldId);
+    pendingPagedTreeRequests.delete(oldId);
+    const list = pagedTreeLists.get(connectionId);
+    if (!list) return;
+    const id = `${connectionId}:${newName}`;
+    const nodes = list.nodes.map((node) => (node.type === "database" && node.database === oldName ? { ...node, id, database: newName, label: newName, children: [], hiddenChildren: undefined, isLoading: false } : node));
+    pagedTreeLists.set(connectionId, { ...list, nodes });
+    requestedPagedTreeNodeIds.get(connectionId)?.delete(oldId);
+    requestPagedTreeNodeId(connectionId, id);
   }
 
   function revealPagedDatabase(connectionId: string, database: string) {
@@ -271,10 +289,12 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     requestPagedTreeChild,
     isDatabaseFolderMemberType,
     forgetPagedTreeLists,
+    pagedTreeNodes: (id: string) => pagedTreeLists.get(id)?.nodes,
     pageTreeChildren,
     isPagedTreeLoadMore,
     showMorePagedTreeChildren,
     revealSidebarPagedSearchMatches,
+    renamePagedDatabase,
     revealPagedDatabase,
     revealPagedSchema,
     revealPagedMongoCollection,

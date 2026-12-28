@@ -4121,16 +4121,13 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   }
   const action = resolveTableClickAction(sourceKind, navigationTarget === "sidebar" ? "data" : navigationTarget);
   if (action.kind === "dialog") {
-    // Definition navigation for routines, sequences and synonyms; views only open their
-    // definition while the navigation setting is "ddl". A view falls back to its data view
-    // when the user explicitly disabled that setting, instead of running the (possibly
-    // expensive) view query behind their back.
+    // Views and materialized views open their definition for both "structure" and "ddl".
     queryEditorDdlTarget.value = { ...target, objectType: action.objectType };
     showQueryEditorDdlDialog.value = true;
     return;
   }
   if (navigationTarget === "structure") {
-    queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, undefined, undefined, target.catalog);
+    queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "columns", undefined, target.catalog);
     return;
   }
   if (navigationTarget === "ddl") {

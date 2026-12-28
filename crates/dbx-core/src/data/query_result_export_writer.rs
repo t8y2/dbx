@@ -72,7 +72,7 @@ impl<'a> QueryResultExportWriter<'a> {
                     &self.column_types,
                 )?));
             }
-            Output::Json(_) => {}
+            Output::Json(writer) => writer.set_columns(columns),
         }
         self.initialized = true;
         Ok(())

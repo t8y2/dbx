@@ -13,6 +13,8 @@ export interface AppCloseState {
 
 export interface AppClosePersistenceOptions {
   persist: () => Promise<void>;
+  settleWorkspaces?: (isCurrent: () => boolean) => Promise<boolean>;
+  canClose?: () => boolean;
   beforeQuit: () => Promise<void>;
   close: (action: AppCloseAction) => Promise<void>;
   cancelQuit: () => void;
@@ -40,11 +42,20 @@ export function createAppClosePersistence(state: AppCloseState, options: AppClos
 
   async function complete(attempt: { action: AppCloseAction }) {
     try {
+      const closing = attempt.action !== "hide";
+      if (attempt.action === "quit") state.isQuitPrepared = true;
+      // Discarding a failed draft save does not release live workspaces.
+      if (closing && options.settleWorkspaces) {
+        const settled = await options.settleWorkspaces(() => active === attempt);
+        if (active !== attempt) return;
+        if (!settled) return cancel();
+      }
       if (attempt.action === "quit") {
-        state.isQuitPrepared = true;
         await options.beforeQuit();
         if (active !== attempt) return;
       }
+      // A workspace may have opened while cleanup was in flight.
+      if (closing && options.canClose?.() === false) return cancel();
       await options.close(attempt.action);
       if (active !== attempt) return;
       // A successful quit stays prepared while other windows approve it.

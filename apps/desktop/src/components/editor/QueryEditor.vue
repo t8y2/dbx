@@ -1696,7 +1696,7 @@ function applyObjectSourceDiffMarkersNow() {
   const currentView = view.value;
   if (!currentView || !objectSourceDiffHandle) return;
   if (props.diffBaseline === undefined) {
-    objectSourceDiffHandle.setMarkers(currentView, new Map());
+    objectSourceDiffHandle.setMarkers(currentView, undefined);
     return;
   }
   const result = computeObjectSourceLineDiff(props.diffBaseline, sqlDocumentText(currentView.state.doc));

@@ -1,8 +1,9 @@
 import type { Extension } from "@codemirror/state";
-import type { DecorationSet, EditorView as EditorViewType } from "@codemirror/view";
+import type { DecorationSet, EditorView as EditorViewType, GutterMarker as GutterMarkerType } from "@codemirror/view";
 import type { ObjectSourceLineMarker } from "./objectSourceDiff";
 
 export interface ObjectSourceDiffModules {
+  Compartment: typeof import("@codemirror/state").Compartment;
   EditorView: typeof import("@codemirror/view").EditorView;
   StateField: typeof import("@codemirror/state").StateField;
   StateEffect: typeof import("@codemirror/state").StateEffect;
@@ -13,7 +14,7 @@ export interface ObjectSourceDiffModules {
 
 export interface ObjectSourceDiffExtensionHandle {
   extension: Extension;
-  setMarkers(view: EditorViewType, markers: ReadonlyMap<number, ObjectSourceLineMarker>): void;
+  setMarkers(view: EditorViewType, markers: ReadonlyMap<number, ObjectSourceLineMarker> | undefined): void;
 }
 
 export function createObjectSourceDiffExtension(modules: ObjectSourceDiffModules): ObjectSourceDiffExtensionHandle {
@@ -26,7 +27,7 @@ export function createObjectSourceDiffExtension(modules: ObjectSourceDiffModules
       super();
     }
 
-    override eq(other: GutterMarker): boolean {
+    override eq(other: GutterMarkerType): boolean {
       return other instanceof DiffGutterMarker && other.marker.kind === this.marker.kind && Boolean(other.marker.hasDeletedAbove) === Boolean(this.marker.hasDeletedAbove) && Boolean(other.marker.hasDeletedBelow) === Boolean(this.marker.hasDeletedBelow);
     }
 
@@ -54,7 +55,7 @@ export function createObjectSourceDiffExtension(modules: ObjectSourceDiffModules
           return effect.value;
         }
       }
-      return value;
+      return transaction.docChanged && value.size ? new Map() : value;
     },
   });
 
@@ -66,7 +67,7 @@ export function createObjectSourceDiffExtension(modules: ObjectSourceDiffModules
         if (effect.is(setDiffMarkersEffect)) nextMarkers = effect.value;
       }
       if (!nextMarkers) {
-        return transaction.docChanged ? value.map(transaction.changes) : value;
+        return transaction.docChanged ? Decoration.none : value;
       }
       if (nextMarkers.size === 0) return Decoration.none;
 
@@ -98,12 +99,18 @@ export function createObjectSourceDiffExtension(modules: ObjectSourceDiffModules
     },
   });
 
+  const compartment = new modules.Compartment();
   return {
-    extension: [diffMarkersField, diffLineDecorationsField, diffGutter],
+    extension: compartment.of([]),
     setMarkers(view, markers) {
       const current = view.state.field(diffMarkersField, false);
-      if (!current) return;
-      if (current.size === 0 && markers.size === 0) return;
+      // The same editor can switch between SQL and a persisted object source.
+      if (markers === undefined) {
+        if (current) view.dispatch({ effects: compartment.reconfigure([]) });
+        return;
+      }
+      if (!current) view.dispatch({ effects: compartment.reconfigure([diffMarkersField, diffLineDecorationsField, diffGutter]) });
+      if (!current?.size && !markers.size) return;
       view.dispatch({ effects: setDiffMarkersEffect.of(markers) });
     },
   };

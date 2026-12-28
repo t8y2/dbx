@@ -121,7 +121,7 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
-import { shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
+import { captureObjectSourceSavePreview, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
 import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
@@ -3394,8 +3394,13 @@ async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
   const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
   const skipConfirmForManagedType = !!tab.objectSource && isOracleFamilyTypeSource(databaseType, tab.objectSource.objectType);
   if (!skipConfirmForManagedType && shouldConfirmObjectSourceSave(tab)) {
-    const confirmed = await requestObjectSourceSaveConfirm(tab);
-    if (!confirmed) return false;
+    if (!connection) return false;
+    const previewIsCurrent = captureObjectSourceSavePreview(tab, connection);
+    if (!(await requestObjectSourceSaveConfirm(tab))) return false;
+    if (!queryStore.tabs.includes(tab) || !previewIsCurrent(connectionStore.getConfig(tab.connectionId))) {
+      toast(t("objects.sourceIdentityChanged"), 5000);
+      return false;
+    }
   }
   return saveObjectSourceTab(tab, { connection, queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { computeObjectSourceLineDiff, OBJECT_SOURCE_DIFF_MAX_CHARS, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
+import type { ConnectionConfig, QueryTab } from "@/types/database";
+import { captureObjectSourceSavePreview, computeObjectSourceLineDiff, OBJECT_SOURCE_DIFF_MAX_CHARS, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
 
 describe("computeObjectSourceLineDiff", () => {
   it("returns empty markers when baseline is undefined or unchanged", () => {
@@ -43,5 +44,29 @@ describe("shouldConfirmObjectSourceSave", () => {
     expect(shouldConfirmObjectSourceSave({ objectSource: { draft: true }, sql: "CREATE VIEW v AS SELECT 2", originalSql: "" })).toBe(false);
     expect(shouldConfirmObjectSourceSave({ objectSource: { draft: false }, sql: "CREATE VIEW v AS SELECT 1\n", originalSql: "CREATE VIEW v AS SELECT 1\r\n" })).toBe(false);
     expect(shouldConfirmObjectSourceSave({ objectSource: undefined, sql: "SELECT 1", originalSql: "SELECT 2" })).toBe(false);
+  });
+});
+
+describe("object source save preview", () => {
+  it("rejects a changed target, source or baseline even if the tab is reused", () => {
+    const connection = { id: "c", name: "DB", db_type: "postgres", host: "first" } as ConnectionConfig;
+    const tab = { connectionId: "c", database: "db", objectSource: { schema: "app", name: "f", objectType: "FUNCTION" }, sql: "new", originalSql: "old" } as QueryTab;
+    const current = captureObjectSourceSavePreview(tab, connection);
+    expect(current(connection)).toBe(true);
+    expect(current(undefined)).toBe(false);
+    expect(current({ ...connection, host: "second" })).toBe(false);
+    tab.sql = "another";
+    expect(current(connection)).toBe(false);
+    tab.sql = "new";
+    tab.originalSql = "reloaded";
+    expect(current(connection)).toBe(false);
+    tab.originalSql = "old";
+    tab.connectionId = "other";
+    expect(current(connection)).toBe(false);
+    tab.connectionId = "c";
+    tab.objectSource!.name = "renamed";
+    expect(current(connection)).toBe(false);
+    tab.objectSource = { ...tab.objectSource!, name: "f" };
+    expect(current(connection)).toBe(false);
   });
 });

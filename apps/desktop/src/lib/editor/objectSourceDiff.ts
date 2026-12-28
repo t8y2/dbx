@@ -1,3 +1,5 @@
+import type { ConnectionConfig, QueryTab } from "@/types/database";
+import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { diffLines, type Change } from "diff";
 
 export const OBJECT_SOURCE_DIFF_MAX_CHARS = 400_000;
@@ -135,4 +137,27 @@ export function shouldConfirmObjectSourceSave(tab: { objectSource?: { draft?: bo
   if (!tab.objectSource || tab.objectSource.draft) return false;
   if (tab.originalSql === undefined) return false;
   return normalizeLineEndings(tab.sql) !== normalizeLineEndings(tab.originalSql);
+}
+
+/** A confirmation covers only the source, baseline and target shown when it opened. */
+export function captureObjectSourceSavePreview(tab: QueryTab, connection: ConnectionConfig) {
+  const { objectSource, connectionId, database, schema, catalog, sql, originalSql } = tab;
+  if (!objectSource) return () => false;
+  const fingerprint = connectionConfigFingerprint(connection);
+  const { schema: owner, name, objectType, signature, draft } = objectSource;
+  return (current: ConnectionConfig | undefined) =>
+    !!current &&
+    tab.connectionId === connectionId &&
+    connectionConfigFingerprint(current) === fingerprint &&
+    tab.database === database &&
+    tab.schema === schema &&
+    tab.catalog === catalog &&
+    tab.objectSource === objectSource &&
+    objectSource.schema === owner &&
+    objectSource.name === name &&
+    objectSource.objectType === objectType &&
+    objectSource.signature === signature &&
+    objectSource.draft === draft &&
+    tab.sql === sql &&
+    tab.originalSql === originalSql;
 }

@@ -72,7 +72,7 @@ import { usePanelResize } from "@/composables/usePanelResize";
 import { loadUiTuning } from "@/lib/app/uiTuning";
 import { useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { useSqlExecution } from "@/composables/useSqlExecution";
-import MultiDbExecuteDialog from "@/components/editor/MultiDbExecuteDialog.vue";
+import { useMountedOnce } from "@/composables/useMountedOnce";
 import { useDialogSources } from "@/composables/useDialogSources";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
 import { useDataGridActions } from "@/composables/useDataGridActions";
@@ -80,6 +80,7 @@ import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { useTauriEvents } from "@/composables/useTauriEvents";
 import { useCloseActionPrompt, type AppCloseAction, type AppCloseRequestOptions } from "@/composables/useCloseActionPrompt";
 import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
+import { disconnectConnectionsBeforeQuit } from "@/lib/app/appQuitCleanup";
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
@@ -279,6 +280,7 @@ import { FLOATING_OPEN_FILESYSTEM_EVENT, FLOATING_OPEN_WORKBENCH_EVENT, type Flo
 import { OPEN_PLUGIN_AI_CONVERSATION, type AiPluginConversationRequest } from "@/lib/ai/aiPluginConversation";
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
 
+const MultiDbExecuteDialog = defineAsyncComponent(() => import("@/components/editor/MultiDbExecuteDialog.vue"));
 const AiAssistant = defineAsyncComponent(() => import("@/components/editor/AiAssistant.vue"));
 const PluginWorkbenchTab = defineAsyncComponent(() => import("@/components/plugins/PluginWorkbenchTab.vue"));
 const QueryHistory = defineAsyncComponent(() => import("@/components/editor/QueryHistory.vue"));
@@ -804,6 +806,8 @@ const sqlLibraryFlyAnimation = ref<{
 } | null>(null);
 let sqlLibraryFlyAnimationTimer = 0;
 const showMultiDbExecuteDialog = ref(false);
+// Keep the execution owner alive when an active batch is minimized.
+const multiDbExecuteMounted = useMountedOnce(() => showMultiDbExecuteDialog.value);
 const multiExecuteSql = ref("");
 const multiExecuteSourceTabId = ref("");
 const saveSqlName = ref("");
@@ -1519,6 +1523,14 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   compressSql: compressActiveSql,
   toggleSqlKeywordCase,
   saveSql: (tabId: string) => void openSaveSqlDialog(tabId),
+  ...(isDesktop
+    ? {
+        saveSqlAsLocalFile: (tabId: string) => {
+          const tab = queryStore.tabs.find((item) => item.id === tabId);
+          if (tab?.savedSqlId) void saveExternalSqlTabAs(tab, tab.title);
+        },
+      }
+    : {}),
   saveObjectSourceLocal: (tabId: string, replaceRoutine?: boolean) => void saveObjectSourceTabToLocal(tabId, replaceRoutine),
   saveObjectSourceToLibrary: (tabId: string) => openObjectSourceSaveToLibraryDialogForTab(tabId),
   saveObjectSourcePayloadToLibrary: (payload: ObjectSourceSavePayload) => openObjectSourceSaveToLibraryDialog(payload),
@@ -2796,8 +2808,15 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-function disposeRuntimeBeforeQuit() {
-  return disposeAllSqlServerActivityTraces().catch(() => undefined);
+async function disposeRuntimeBeforeQuit() {
+  await Promise.allSettled([
+    disposeAllSqlServerActivityTraces(),
+    disconnectConnectionsBeforeQuit({
+      enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
+      connectionIds: connectionStore.connectedIds,
+      disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
+    }),
+  ]);
 }
 
 function resetPendingAppClose() {
@@ -3482,7 +3501,7 @@ async function confirmSaveSqlToLibrary() {
   }
 }
 
-async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): Promise<boolean> {
+async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string, saveInDefaultDirectory = false): Promise<boolean> {
   if (!canSaveSqlTab(tab) || !isTauriRuntime()) return false;
   try {
     // Non-SQL external tabs (custom-filtered text files) keep their own file
@@ -3495,7 +3514,7 @@ async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): 
     const defaultName = localSqlSaveFileName({ typedName: preferredFileName, currentFileName, tabTitle: tab.title, databaseType });
     const defaultDirectory = getSqlFileDefaultSaveDirectory(tab.connectionId);
     // "auto" keeps an overwritten file's encoding and falls back to UTF-8 for a new one (#17041).
-    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding ?? "auto", defaultDirectory);
+    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding ?? "auto", defaultDirectory, saveInDefaultDirectory || undefined);
     if (!saved) return false;
     queryStore.linkExternalSqlPath(tab.id, saved.path, sqlFileTitleFromPath(saved.path), saved.version, tab.externalSqlEncoding);
     rememberExternalSqlFileTarget(saved.path, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
@@ -3510,7 +3529,9 @@ async function saveExternalSqlTabAs(tab: QueryTab, preferredFileName?: string): 
   }
 }
 
-async function saveActiveSqlAsLocalFile() {
+const defaultSqlSaveDirectory = computed(() => getSqlFileDefaultSaveDirectory(saveSqlDialogTab()?.connectionId));
+
+async function saveActiveSqlAsLocalFile(saveInDefaultDirectory = false) {
   if (saveSqlObjectSourcePayload.value) {
     const saved = await saveObjectSourcePayloadToLocal(saveSqlObjectSourcePayload.value, saveSqlName.value);
     if (saved) {
@@ -3520,8 +3541,8 @@ async function saveActiveSqlAsLocalFile() {
     }
     return;
   }
-  const tab = saveSqlDialogTabId.value ? queryStore.tabs.find((candidate) => candidate.id === saveSqlDialogTabId.value) : activeTab.value;
-  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value);
+  const tab = saveSqlDialogTab();
+  if (tab) await saveExternalSqlTabAs(tab, saveSqlName.value, saveInDefaultDirectory);
 }
 
 async function importResultArchive() {
@@ -4103,12 +4124,13 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   }
   const action = resolveTableClickAction(sourceKind, navigationTarget === "sidebar" ? "data" : navigationTarget);
   if (action.kind === "dialog") {
-    // Definition navigation for routines, sequences and synonyms; views only open their
-    // definition while the navigation setting is "ddl". A view falls back to its data view
-    // when the user explicitly disabled that setting, instead of running the (possibly
-    // expensive) view query behind their back.
+    // Views and materialized views open their definition for both "structure" and "ddl".
     queryEditorDdlTarget.value = { ...target, objectType: action.objectType };
     showQueryEditorDdlDialog.value = true;
+    return;
+  }
+  if (navigationTarget === "structure") {
+    queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "columns", undefined, target.catalog);
     return;
   }
   if (navigationTarget === "ddl") {
@@ -5697,7 +5719,7 @@ async function handleKeydown(e: KeyboardEvent) {
   if (activeTab.value?.mode === "query" && isExecuteSqlInNewResultTabShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
     e.preventDefault();
     e.stopPropagation();
-    if (!e.repeat && !activeTab.value.isExecuting && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) requestActiveEditorExecuteInNewResultTab();
+    if (!e.repeat && !contentAreaRef.value?.shouldBlockQueryEditorExecutionShortcut?.(e)) requestActiveEditorExecuteInNewResultTab();
     return;
   }
   if (activeTab.value?.mode === "query" && isExecuteAllSqlShortcut(e, shortcuts) && e.target instanceof Element && e.target.closest("[data-query-editor-root]")) {
@@ -6780,6 +6802,7 @@ onUnmounted(() => {
         />
         <TableCopyProgressDialog v-if="tableCopyTasks.open" />
         <MultiDbExecuteDialog
+          v-if="multiDbExecuteMounted"
           v-model:open="showMultiDbExecuteDialog"
           :sql="multiExecuteSql"
           :source-tab-id="multiExecuteSourceTabId"
@@ -6953,8 +6976,11 @@ onUnmounted(() => {
               </SearchableSelect>
             </div>
           </div>
-          <DialogFooter>
-            <Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile">{{ t("savedSql.saveToFile") }}</Button>
+          <DialogFooter class="flex-wrap">
+            <Button v-if="isDesktop && !saveSqlObjectSourcePayload && defaultSqlSaveDirectory" variant="secondary" :title="defaultSqlSaveDirectory" :disabled="!saveSqlName.trim()" @click="saveActiveSqlAsLocalFile(true)">
+              {{ t("savedSql.saveToDefaultDirectory") }}
+            </Button>
+            <Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile()">{{ t("savedSql.saveToFile") }}</Button>
             <Button variant="outline" @click="cancelPendingSaveAndClose()">{{ t("dangerDialog.cancel") }}</Button>
             <Button ref="saveSqlConfirmButtonRef" data-test="save-sql-dialog-confirm" :disabled="saveSqlFolderCreationPending || !saveSqlName.trim()" @click="confirmSaveSqlToLibrary">{{ t("savedSql.save") }}</Button>
           </DialogFooter>

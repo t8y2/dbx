@@ -200,6 +200,24 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     }
   }
 
+  // Expanded rows are merged into fresh objects by setChildren. The backing
+  // page can therefore hold a separate copy even while the row is mounted.
+  function renamePagedDatabase(connectionId: string, oldName: string, newName: string) {
+    const oldId = `${connectionId}:${oldName}`;
+    // Only this database's schema page is obsolete. A sibling database can
+    // have a literal colon in its name and share the same id prefix.
+    pagedTreeLists.delete(oldId);
+    requestedPagedTreeNodeIds.delete(oldId);
+    pendingPagedTreeRequests.delete(oldId);
+    const list = pagedTreeLists.get(connectionId);
+    if (!list) return;
+    const id = `${connectionId}:${newName}`;
+    const nodes = list.nodes.map((node) => (node.type === "database" && node.database === oldName ? { ...node, id, database: newName, label: newName, children: [], hiddenChildren: undefined, isLoading: false } : node));
+    pagedTreeLists.set(connectionId, { ...list, nodes });
+    requestedPagedTreeNodeIds.get(connectionId)?.delete(oldId);
+    requestPagedTreeNodeId(connectionId, id);
+  }
+
   function revealPagedDatabase(connectionId: string, database: string) {
     return revealPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === database);
   }
@@ -275,6 +293,7 @@ export function createTreePaging({ sidebarSearchQuery, isTreeNodeChildrenLoaded,
     isPagedTreeLoadMore,
     showMorePagedTreeChildren,
     revealSidebarPagedSearchMatches,
+    renamePagedDatabase,
     revealPagedDatabase,
     revealPagedSchema,
     revealPagedMongoCollection,

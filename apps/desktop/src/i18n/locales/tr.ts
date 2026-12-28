@@ -363,7 +363,7 @@ export default withEnglishFallback({
     copyMongoShell: "Oluşturulan shell'i kopyala",
     mongoShellCopied: "Mongo shell komutu kopyalandı",
     multiDbExecute: "Çoklu veritabanı yürütme",
-    confirmInterruptConnection: "\"{name}\" bağlantısında çalışan sorgular veya kapatılmamış işlemler var. Devam etmek sorguları kesebilir veya işlenmemiş değişiklikleri geri alabilir. Devam edilsin mi?",
+    confirmInterruptConnection: '"{name}" bağlantısında çalışan sorgular veya kapatılmamış işlemler var. Devam etmek sorguları kesebilir veya işlenmemiş değişiklikleri geri alabilir. Devam edilsin mi?',
   },
   multiDbExecute: {
     manualTransaction: "Manuel işlem",

@@ -493,7 +493,9 @@ function binaryCellDisplayLabel(columnType?: string): string {
 
 export function formatBinaryCellByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  const kb = (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0);
+  // Compared after rounding, so 1,048,575 bytes reads "1.0 MB", not "1024 KB".
+  if (Number(kb) < 1024) return `${kb} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 

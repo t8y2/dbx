@@ -4,25 +4,86 @@ use super::{
     DATA_GRID_EXTRACTOR_MAX_CLIPBOARD_OUTPUT_BYTES,
 };
 use crate::data_grid_sql::{
-    build_column_predicate, build_data_grid_copy_insert_statement_with_formatters,
+    build_column_predicate_with_context, build_data_grid_copy_insert_statement_with_formatters,
     build_data_grid_copy_insert_statements_with_formatters, build_data_grid_copy_update_statements, column_info_for,
     data_grid_delete_sql, data_grid_generated_table_name, data_grid_statement,
-    format_grid_copy_insert_sql_literal_with_spatial, format_grid_sql_literal_with_spatial, is_auto_generated_column,
+    format_grid_copy_insert_sql_literal_with_spatial, format_grid_sql_literal_with_context, is_auto_generated_column,
     is_generated_always_identity_column, is_grid_insert_omitted_column, is_non_identity_generated_column,
     is_primary_key_column, supports_overriding_system_value, supports_relational_copy_predicates, DataGridColumnInfo,
     DataGridCopyInsertMode, DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions,
-    DataGridPrimaryKeyMode, DataGridTableMeta,
+    DataGridPrimaryKeyMode, DataGridTableMeta, GridLiteralContext,
 };
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::uses_single_row_insert_statements;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use dbx_types::types::{is_opaque_aggregate_state_type, SpatialColumn};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::io::Write;
 
 #[path = "sql_identifiers.rs"]
 mod identifiers;
+
+impl ExtractContext<'_> {
+    fn literal_info<'a>(
+        &self,
+        info: Option<&'a DataGridColumnInfo>,
+        column: &super::DataGridExtractColumn,
+    ) -> Option<Cow<'a, DataGridColumnInfo>> {
+        info.map(Cow::Borrowed).or_else(|| self.result_bit_info(column).map(Cow::Owned))
+    }
+
+    fn result_bit_info(&self, column: &super::DataGridExtractColumn) -> Option<DataGridColumnInfo> {
+        if !self.literal_context().is_kingbase_sqlserver(self.request.database_type) {
+            return None;
+        }
+        let ty = column.data_type.as_deref()?.trim();
+        if !["bit", "sys.bit", "pg_catalog.bit"].iter().any(|name| ty.eq_ignore_ascii_case(name)) {
+            return None;
+        }
+        let name = column.source_name.as_deref().unwrap_or(&column.display_name);
+        Some(DataGridColumnInfo::from_result_type(name, ty))
+    }
+
+    fn selected_literal_info(&self) -> Vec<Option<Cow<'_, DataGridColumnInfo>>> {
+        self.selected_columns
+            .iter()
+            .zip(&self.selected_column_info)
+            .map(|(column, info)| self.literal_info(*info, column))
+            .collect()
+    }
+
+    // UPDATE and DELETE look up columns by source name, including keys that
+    // weren't selected. Don't infer a type for ambiguous or already known names.
+    fn key_statement_meta<'a>(&self, table: &'a DataGridTableMeta) -> Cow<'a, DataGridTableMeta> {
+        let mut meta = Cow::Borrowed(table);
+        if !self.literal_context().is_kingbase_sqlserver(self.request.database_type) {
+            return meta;
+        }
+        let mut candidates = HashMap::new();
+        for column in &self.request.columns {
+            let name = normalize_name(column.source_name.as_deref().unwrap_or(&column.display_name));
+            candidates.entry(name).and_modify(|entry| *entry = None).or_insert(Some(column));
+        }
+        for info in table.columns.iter().flatten() {
+            candidates.remove(&normalize_name(&info.name));
+        }
+        for column in candidates.into_values().flatten() {
+            if let Some(info) = self.result_bit_info(column) {
+                meta.to_mut().columns.get_or_insert_with(Vec::new).push(info);
+            }
+        }
+        meta
+    }
+
+    fn literal_context(&self) -> GridLiteralContext<'_> {
+        GridLiteralContext {
+            identifier_quote: self.request.identifier_quote.as_deref(),
+            compatibility_mode: self.request.compatibility_mode.as_deref(),
+        }
+    }
+}
 
 pub(super) fn write_sql_in_list(
     context: &ExtractContext<'_>,
@@ -30,6 +91,7 @@ pub(super) fn write_sql_in_list(
 ) -> Result<(), DataGridExtractError> {
     write_bytes(output, b"(")?;
     let mut seen_rows = HashMap::<Vec<u8>, ()>::new();
+    let literal_info = context.selected_literal_info();
     let mut has_output = false;
     let spatial_columns: HashMap<usize, Option<u32>> = context
         .request
@@ -49,7 +111,7 @@ pub(super) fn write_sql_in_list(
                 tuple.extend_from_slice(b", ");
             }
             let value = &row[*source_index];
-            let info = context.selected_column_info[column_index];
+            let info = literal_info[column_index].as_deref();
             let spatial_srid = context
                 .request
                 .spatial_values
@@ -60,11 +122,11 @@ pub(super) fn write_sql_in_list(
                 .flatten()
                 .or_else(|| spatial_columns.get(source_index).copied().flatten());
             tuple.extend_from_slice(
-                format_grid_sql_literal_with_spatial(
+                format_grid_sql_literal_with_context(
                     value,
                     context.request.database_type,
                     info,
-                    context.request.identifier_quote.as_deref(),
+                    context.literal_context(),
                     spatial_srid,
                 )
                 .as_bytes(),
@@ -103,6 +165,7 @@ pub(super) fn write_sql_inserts(
         DataGridCopyInsertStatementOptions {
             database_type: context.request.database_type,
             identifier_quote: context.request.identifier_quote.clone(),
+            compatibility_mode: context.request.compatibility_mode.clone(),
             table_meta: context.request.table_meta.clone(),
             columns: data.columns,
             column_types: Some(data.column_types),
@@ -126,13 +189,13 @@ pub(super) fn write_sql_inserts(
                 )
             }
         },
-        |value, database_type, info, identifier_quote, spatial_srid| {
+        |value, database_type, info, literals, spatial_srid| {
             if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
                 if let Some(literal) = portable_temporal_literal(value, database_type, info) {
                     return literal;
                 }
             }
-            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, identifier_quote, spatial_srid)
+            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid)
         },
     )
     .ok_or_else(|| {
@@ -222,7 +285,8 @@ pub(super) fn write_sql_updates(
     let statements = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
         database_type: context.request.database_type,
         identifier_quote: context.request.identifier_quote.clone(),
-        table_meta: table_meta.clone(),
+        compatibility_mode: context.request.compatibility_mode.clone(),
+        table_meta: context.key_statement_meta(table_meta).into_owned(),
         columns: data.columns,
         source_columns: Some(data.source_columns),
         rows: data.rows,
@@ -283,7 +347,8 @@ pub(super) fn write_sql_deletes(
         primary_key_indices.push((primary_key.as_str(), col.source_index));
     }
 
-    let column_info = table_meta.columns.as_deref().unwrap_or(&[]);
+    let key_meta = context.key_statement_meta(table_meta);
+    let column_info = key_meta.columns.as_deref().unwrap_or(&[]);
     let primary_key_info: Vec<Option<&DataGridColumnInfo>> =
         primary_key_indices.iter().map(|(pk_name, _)| column_info_for(column_info, pk_name)).collect();
     let table = data_grid_generated_table_name(
@@ -322,7 +387,14 @@ pub(super) fn write_sql_deletes(
             } else {
                 None
             };
-            predicates.push(build_column_predicate(context.request.database_type, pk_name, val, info, false, quote));
+            predicates.push(build_column_predicate_with_context(
+                context.request.database_type,
+                pk_name,
+                val,
+                info,
+                false,
+                GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+            ));
         }
         delete_statements.push(data_grid_statement(
             context.request.database_type,
@@ -394,6 +466,7 @@ pub(super) fn write_sql_deletes_inserts(
         DataGridCopyInsertStatementOptions {
             database_type: context.request.database_type,
             identifier_quote: context.request.identifier_quote.clone(),
+            compatibility_mode: context.request.compatibility_mode.clone(),
             table_meta: context.request.table_meta.clone(),
             columns: data.columns,
             column_types: Some(data.column_types),
@@ -417,13 +490,13 @@ pub(super) fn write_sql_deletes_inserts(
                 )
             }
         },
-        |value, database_type, info, identifier_quote, spatial_srid| {
+        |value, database_type, info, literals, spatial_srid| {
             if context.request.options.sql.temporal_format == DataGridTemporalFormat::String {
                 if let Some(literal) = portable_temporal_literal(value, database_type, info) {
                     return literal;
                 }
             }
-            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, identifier_quote, spatial_srid)
+            format_grid_copy_insert_sql_literal_with_spatial(value, database_type, info, literals, spatial_srid)
         },
     )
     .ok_or_else(|| {
@@ -452,7 +525,8 @@ pub(super) fn write_sql_deletes_inserts(
         )
     };
 
-    let column_info = table_meta.columns.as_deref().unwrap_or(&[]);
+    let key_meta = context.key_statement_meta(table_meta);
+    let column_info = key_meta.columns.as_deref().unwrap_or(&[]);
     let primary_key_info: Vec<Option<&DataGridColumnInfo>> =
         primary_key_indices.iter().map(|(pk_name, _)| column_info_for(column_info, pk_name)).collect();
 
@@ -472,7 +546,14 @@ pub(super) fn write_sql_deletes_inserts(
                     } else {
                         None
                     };
-                    build_column_predicate(context.request.database_type, pk_name, val, info, false, quote)
+                    build_column_predicate_with_context(
+                        context.request.database_type,
+                        pk_name,
+                        val,
+                        info,
+                        false,
+                        GridLiteralContext { identifier_quote: quote, ..context.literal_context() },
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(" AND ");
@@ -748,6 +829,7 @@ pub(super) fn write_where_clause(
             "WHERE-clause extraction is not supported for this database type.",
         ));
     }
+    let predicate_info = context.selected_literal_info();
     for (row_index, row) in context.request.rows.iter().enumerate() {
         if row_index > 0 {
             write_bytes(output, b" OR ")?;
@@ -764,13 +846,13 @@ pub(super) fn write_where_clause(
             let source_name = column.source_name.as_deref().unwrap_or(&column.display_name);
             // Reuse the UPDATE predicate builder so NULL -> IS NULL, MySQL BINARY,
             // and MySQL JSON CAST(...) stay consistent with copy-as-UPDATE.
-            let predicate = build_column_predicate(
+            let predicate = build_column_predicate_with_context(
                 context.request.database_type,
                 source_name,
                 value,
-                context.selected_column_info[column_index],
+                predicate_info[column_index].as_deref(),
                 true,
-                context.request.identifier_quote.as_deref(),
+                context.literal_context(),
             );
             write_bytes(output, predicate.as_bytes())?;
         }
@@ -877,13 +959,13 @@ pub(super) fn write_sql_select(
             .unwrap_or_default()
             .iter()
             .find(|info| normalized_name_eq(&info.name, source_name));
-        predicates.push(build_column_predicate(
+        predicates.push(build_column_predicate_with_context(
             context.request.database_type,
             source_name,
             value,
-            column_info,
+            context.literal_info(column_info, column).as_deref(),
             true,
-            context.request.identifier_quote.as_deref(),
+            context.literal_context(),
         ));
     }
     write_bytes(output, format!("SELECT * FROM {table} WHERE {};", predicates.join(" AND ")).as_bytes())

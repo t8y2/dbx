@@ -1124,6 +1124,11 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   }
 
   if (ranges.length === 0) return [statement];
+  // Guard bodies stay attached for editor execution ranges. The SQL Server
+  // batch detector instead needs the inner statement starts: a conditional
+  // SELECT may yield no grid (or several in a loop), so these boundaries let
+  // it mark the source ambiguous rather than replaying the entire guard.
+  if (options?.sqlServerImplicitBatch) return ranges;
   return mergeSqlServerGuardBodies(sql, ranges, databaseType, parameterOptions);
 }
 

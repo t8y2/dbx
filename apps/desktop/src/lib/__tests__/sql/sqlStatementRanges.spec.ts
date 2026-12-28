@@ -10,6 +10,7 @@ import {
   hasMultipleExecutionTargets,
   splitSqlStatementRanges,
   sqlServerResultBatchRanges,
+  isSqlServerSortableQuery,
   startsHashLineComment,
   statementRangeAtCursor,
   stripMysqlClientDisplayCommand,
@@ -3249,9 +3250,11 @@ describe("SQL Server IF/WHILE guard statements (#15717)", () => {
     expect(statementRangeAtCursor(sql, indexOf(sql, "SELECT 2"), "sqlserver")?.sql).toBe("SELECT 2");
   });
 
-  it("does not turn a conditional SELECT into an independent batch result", () => {
-    expect(sqlServerResultBatchRanges("IF UPDATE(c) SELECT 1")).toBeUndefined();
-    expect(sqlServerResultBatchRanges("IF UPDATE(c) SELECT 1 SELECT 2")).toEqual({ hasImplicitBoundary: true });
+  it.each(["IF @x = 1 SELECT 1", "IF UPDATE(c) SELECT 1", "IF\n  UPDATE(c)\nSELECT 1", "WHILE @x > 0\nSELECT 1"])("keeps a guarded editor range but marks a conditional batch result ambiguous (%s)", (sql) => {
+    expect(rangeSqlTexts(executableStatementRanges(sql, "sqlserver"))).toEqual([sql]);
+    expect(sqlServerResultBatchRanges(sql)).toEqual({ hasImplicitBoundary: true });
+    expect(sqlServerResultBatchRanges("USE next;\n" + sql)).toEqual({ hasImplicitBoundary: true, leadingUse: "USE next" });
+    expect(sqlServerResultBatchRanges(sql + "\nSELECT 2")).toEqual({ hasImplicitBoundary: true });
   });
 
   it("keeps the same guard statements when they are terminated by semicolons", () => {
@@ -3278,6 +3281,15 @@ describe("SQL Server IF/WHILE guard statements (#15717)", () => {
 });
 
 describe("SQL Server implicit SELECT batch ranges", () => {
+  it("only regards standalone SELECT queries as sortable, not a guarded result or mixed batch", () => {
+    expect(isSqlServerSortableQuery("SELECT * FROM t ORDER BY id")).toBe(true);
+    expect(isSqlServerSortableQuery("WITH c AS (SELECT * FROM t) SELECT * FROM c")).toBe(true);
+    expect(isSqlServerSortableQuery("IF UPDATE(c) SELECT 1")).toBe(false);
+    expect(isSqlServerSortableQuery("WHILE @x > 0 SELECT 1")).toBe(false);
+    expect(isSqlServerSortableQuery("SELECT 1 IF @x=1 SELECT 2")).toBe(false);
+    expect(isSqlServerSortableQuery("SELECT 1\nSELECT 2")).toBe(false);
+  });
+
   it("splits same-line SELECTs while keeping a set operation, nested query and quoted text intact", () => {
     const first = "SELECT (SELECT 1) AS n UNION /* outer /* inner */ SELECT ignored */ ALL SELECT 2";
     const second = "SELECT [x]] SELECT y;] AS n, 'SELECT fake' AS note, @select FROM #select";

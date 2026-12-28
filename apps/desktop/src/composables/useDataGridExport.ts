@@ -3062,7 +3062,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const valid = () => current() && store.isCurrentConnectionStateRevision(built.connectionId, revision);
         const plan = await recommendMysqlExport(built, async (statement) => {
           if (!valid()) throw new Error("Export result context changed");
-          return api.executeQuery(built.connectionId, built.database, statement, built.schema, uuid(), { maxRows: 8, timeoutSecs: 2, clientSessionId: built.sourceClientSessionId });
+          // executeMulti returns the physical session token used by the source
+          // result. The backend checks that token again after export checkout.
+          const results = await api.executeMulti(built.connectionId, built.database, statement, built.schema, uuid(), { maxRows: 8, timeoutSecs: 2, clientSessionId: built.sourceClientSessionId, preserveExplicitTransaction: true });
+          if (results.length !== 1) throw new Error("Unexpected EXPLAIN result");
+          return results[0]!;
         });
         if (plan && valid()) {
           const { chooseMysqlExportPlan } = await import("@/lib/export/mysqlExportChoice");

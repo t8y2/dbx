@@ -8,7 +8,7 @@ import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, type DataGridExtractorOptions } fr
 import type { DatabaseType, QueryResult } from "../../apps/desktop/src/types/database.ts";
 
 const apiMock = vi.hoisted(() => ({
-  executeQuery: vi.fn(),
+  executeMulti: vi.fn(),
   startQueryResultExport: vi.fn(),
   cancelQueryResultExport: vi.fn(),
   startTableExport: vi.fn(),
@@ -1680,36 +1680,46 @@ for (const choice of ["optimized", "original", "cancel"] as const) {
     const sql = "SELECT a.id, b.payload FROM a LEFT JOIN (SELECT k, payload FROM b WHERE id < 57000) b ON a.id=b.k";
     const { composable, queryResultExportRequest } = buildExportHarness({ databaseType: "mysql", sql, exportSql: sql });
     const base = await queryResultExportRequest({ exportId: "example", filePath: "test.csv", format: "csv" });
-    const source = { ...base, sql, queryBaseSql: sql, databaseType: "mysql", rowLimit: null, totalRows: null, sourceClientSessionId: "tab-1" };
+    const source = { ...base, sql, queryBaseSql: sql, databaseType: "mysql", rowLimit: null, totalRows: null, sourceClientSessionId: "tab-1", sourceClientSessionToken: "physical-a" };
     queryResultExportRequest.mockResolvedValueOnce(source as unknown as typeof base);
     const columns = ["select_type", "table", "type", "key", "rows", "filtered"];
-    apiMock.executeQuery
-      .mockResolvedValueOnce({
-        columns,
-        rows: [
-          ["SIMPLE", "a", "ALL", null, 40000, 100],
-          ["SIMPLE", "b", "ref", "k", 250, 100],
-        ],
-      })
-      .mockResolvedValueOnce({
-        columns,
-        rows: [
-          ["PRIMARY", "a", "ALL", null, 40000, 100],
-          ["PRIMARY", "<derived2>", "ref", "<auto_key0>", 10, 100],
-          ["DERIVED", "b", "range", "PRIMARY", 115746, 100],
-        ],
-      });
+    apiMock.executeMulti
+      .mockResolvedValueOnce([
+        {
+          mysql_source_session_token: "physical-a",
+          columns,
+          rows: [
+            ["SIMPLE", "a", "ALL", null, 40000, 100],
+            ["SIMPLE", "b", "ref", "k", 250, 100],
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          mysql_source_session_token: "physical-a",
+          columns,
+          rows: [
+            ["PRIMARY", "a", "ALL", null, 40000, 100],
+            ["PRIMARY", "<derived2>", "ref", "<auto_key0>", 10, 100],
+            ["DERIVED", "b", "range", "PRIMARY", 115746, 100],
+          ],
+        },
+      ]);
     choosePlan.mockResolvedValueOnce(choice);
     vi.stubGlobal("document", {});
     try {
       await composable.exportCsv();
       assert.equal(choosePlan.mock.calls.length, 1);
       assert.equal(source.sql, sql);
+      assert.equal(apiMock.executeMulti.mock.calls.length, 2);
+      for (const call of apiMock.executeMulti.mock.calls) assert.equal(call[5].clientSessionId, source.sourceClientSessionId);
       assert.equal(apiMock.startQueryResultExport.mock.calls.length, choice === "cancel" ? 0 : 1);
       if (choice !== "cancel") {
         const sent = apiMock.startQueryResultExport.mock.calls[0][0];
         assert.equal(sent.sql, choice === "original" ? sql : sql.replace("57000)", "57000 LIMIT 18446744073709551615)"));
         assert.equal(sent.queryBaseSql, sent.sql);
+        assert.equal(sent.sourceClientSessionToken, source.sourceClientSessionToken);
+        assert.equal(sent.sourceClientSessionId, source.sourceClientSessionId);
       }
     } finally {
       vi.unstubAllGlobals();

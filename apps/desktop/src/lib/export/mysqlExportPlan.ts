@@ -37,9 +37,10 @@ export function mysqlDerivedTableCandidate(sql: string) {
   return { original: sql, optimized: sql.slice(0, offset) + " " + MYSQL_EXPORT_LIMIT + sql.slice(offset), offset };
 }
 
-type Explain = Pick<QueryResult, "columns" | "rows" | "truncated" | "execution_error" | "has_more">;
+type Explain = Pick<QueryResult, "columns" | "rows" | "truncated" | "execution_error" | "has_more" | "mysql_source_session_token" | "auto_commit_open_transaction">;
 
-function steps(result: Explain) {
+function steps(result: Explain, sourceToken: string) {
+  if (result.mysql_source_session_token !== sourceToken || result.auto_commit_open_transaction) return [];
   if (result.execution_error || result.truncated || result.has_more) return [];
   const columns = result.columns.map((name) => name.toLowerCase());
   return result.rows.map((row) => {
@@ -52,20 +53,31 @@ function steps(result: Explain) {
 // row visits, including the one-time read to build the temporary index.
 // These estimates do not include disk spills or imply a wall-clock speedup.
 export async function recommendMysqlExport(request: QueryResultExportRequest, explain: (statement: string) => Promise<Explain>): Promise<MysqlExportPlan | undefined> {
-  if (request.databaseType !== "mysql" || !["csv", "xlsx"].includes(request.format) || request.txnSessionId || request.setupSql?.length || request.useAgentCursor || !request.sourceClientSessionId || request.rowLimit != null || request.catalog || request.sql.trim() !== request.queryBaseSql.trim())
+  if (
+    request.databaseType !== "mysql" ||
+    !["csv", "xlsx"].includes(request.format) ||
+    request.txnSessionId ||
+    request.setupSql?.length ||
+    request.useAgentCursor ||
+    !request.sourceClientSessionId?.trim() ||
+    !request.sourceClientSessionToken?.trim() ||
+    request.rowLimit != null ||
+    request.catalog ||
+    request.sql.trim() !== request.queryBaseSql.trim()
+  )
     return;
   const candidate = mysqlDerivedTableCandidate(request.sql);
   if (!candidate) return;
   try {
     const prefix = "EXPLAIN FORMAT=TRADITIONAL ";
-    const before = steps(await explain(prefix + candidate.original));
+    const before = steps(await explain(prefix + candidate.original), request.sourceClientSessionToken);
     const [outer, right] = before;
     if (before.length !== 2 || !outer || !right || !outer.name || !right.name || outer.kind !== "SIMPLE" || right.kind !== "SIMPLE" || right.access !== "ref") return;
     if (!(outer.filtered > 0 && outer.filtered <= 100 && outer.rows > 0 && right.rows > 0)) return;
     const probes = Math.ceil((outer.rows * outer.filtered) / 100);
     const originalReads = probes * right.rows;
     if (!Number.isSafeInteger(originalReads) || probes < 1000 || originalReads < 1000000) return;
-    const after = steps(await explain(prefix + candidate.optimized));
+    const after = steps(await explain(prefix + candidate.optimized), request.sourceClientSessionToken);
     const [left, temp, source] = after;
     if (after.length !== 3 || !left || !temp || !source || left.kind !== "PRIMARY" || left.name !== outer.name || left.rows !== outer.rows || left.filtered !== outer.filtered || left.access !== outer.access) return;
     if (source.kind !== "DERIVED" || source.name !== right.name || temp.kind !== "PRIMARY" || temp.access !== "ref" || !/^<auto_key\d+>$/.test(String(temp.key))) return;

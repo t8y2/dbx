@@ -234,3 +234,83 @@ async fn live_mysql_query_result_export_reads_through_open_manual_transaction() 
     assert!(lost_result.unwrap_err().starts_with("MYSQL_CLIENT_SESSION_LOST"));
     assert!(!lost_file_exists, "a lost source must not fall back to the permanent table");
 }
+
+#[tokio::test]
+#[ignore = "requires a disposable MySQL 8 endpoint"]
+async fn mysql_export_plan_probes_follow_the_physical_source_until_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let id = "plan-test";
+    let db = format!("dbx_plan_{}", uuid::Uuid::new_v4().simple());
+    state.configs.write().await.insert(id.into(), live_mysql_config(id));
+    execute_sql_statement(&state, id, "", &format!("CREATE DATABASE `{db}`"), None, None).await.unwrap();
+    for sql in [
+        "CREATE TABLE a (id INT PRIMARY KEY)",
+        "INSERT INTO a VALUES (1),(2)",
+        "CREATE TABLE t (id INT, v INT)",
+        "INSERT INTO t VALUES (1, 7)",
+    ] {
+        execute_sql_statement(&state, id, &db, sql, None, None).await.unwrap();
+    }
+    let tab = "tab:plan";
+    let query = |sql: String| {
+        let state = &state;
+        let db = &db;
+        async move {
+            let mut results = execute_multi_core_with_options_for_client(
+                state,
+                id,
+                db,
+                &sql,
+                None,
+                None,
+                QueryExecutionOptions {
+                    client_session_id: Some(tab.into()),
+                    preserve_explicit_transaction: true,
+                    max_rows: Some(8),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            assert_eq!(results.len(), 1);
+            results.remove(0)
+        }
+    };
+    query("CREATE TEMPORARY TABLE t (id INT, v INT)".into()).await;
+    query("INSERT INTO t VALUES (1, 42)".into()).await;
+    let sql = "SELECT a.id,b.v FROM a LEFT JOIN (SELECT id,v FROM t WHERE v>0) b ON a.id=b.id";
+    let optimized = sql.replace("v>0)", "v>0 LIMIT 18446744073709551615)");
+    let token = query(sql.into()).await.mysql_source_session_token.unwrap();
+    let explain = |statement: &str| query(format!("EXPLAIN FORMAT=TRADITIONAL {statement}"));
+    for statement in [sql, &optimized] {
+        let plan = explain(statement).await;
+        assert_eq!(plan.mysql_source_session_token, Some(token));
+        assert!(!plan.result.rows.is_empty());
+    }
+    let path = dir.path().join("optimized.csv");
+    let mut request = export_request(id, &db, path.to_str().unwrap(), "export:plan", None);
+    request.sql = optimized.clone();
+    request.query_base_sql = optimized.clone();
+    let source = MySqlExportSource { client_session_id: tab, token: Some(token) };
+    export_query_result_with_cleanup(&state, &request, None, |_| {}, false, Some(source), None).await.result.unwrap();
+    assert_eq!(csv_rows_with_value(&path, "42"), 1);
+    assert_eq!(csv_rows_with_value(&path, "7"), 0);
+
+    query("SET SESSION optimizer_switch='derived_merge=off'".into()).await;
+    let unmerged = explain(sql).await;
+    assert_eq!(unmerged.mysql_source_session_token, Some(token));
+    assert!(unmerged.result.rows.iter().any(|r| r[1] == "DERIVED"));
+    query("SET SESSION optimizer_switch='derived_merge=on'".into()).await;
+    assert_eq!(explain(&optimized).await.mysql_source_session_token, Some(token));
+    state.close_client_session_pool(id, Some(&db), tab).await.unwrap();
+    assert_ne!(query("SELECT 1".into()).await.mysql_source_session_token.unwrap(), token);
+    let lost = dir.path().join("lost.csv");
+    request.file_path = lost.to_string_lossy().into_owned();
+    let outcome =
+        export_query_result_with_cleanup(&state, &request, None, |_| {}, false, Some(source), None).await.result;
+    execute_sql_statement(&state, id, "", &format!("DROP DATABASE `{db}`"), None, None).await.unwrap();
+    assert!(outcome.unwrap_err().starts_with("MYSQL_CLIENT_SESSION_LOST"));
+    assert!(!lost.exists());
+}

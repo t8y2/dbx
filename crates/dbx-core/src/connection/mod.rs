@@ -222,7 +222,8 @@ struct MysqlClientSession {
     publication: PoolPublication,
     physical_connection_id: u32,
     export_token: uuid::Uuid,
-    database: String,
+    // None is unverified; Some("") is a verified connection without a default database.
+    database: Option<String>,
 }
 
 pub struct ConnectionPoolReceipt {
@@ -7074,11 +7075,12 @@ impl AppState {
         self.mysql_preserved_transactions.read().await.contains(pool_key)
     }
 
+    /// Identifies the physical session regardless of its current database: a
+    /// script's `USE` changes the database but keeps the session and its state.
     pub(crate) async fn mysql_client_session_identity(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
     ) -> Option<(u32, uuid::Uuid)> {
         let snapshot = self.pool_publication_snapshot(pool_key).await?;
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
@@ -7086,7 +7088,9 @@ impl AppState {
         }
         let sessions = self.mysql_client_sessions.read().await;
         let session = sessions.get(pool_key)?;
-        (session.publication.is_same_pool(&snapshot.publication) && session.database == database)
+        session
+            .publication
+            .is_same_pool(&snapshot.publication)
             .then_some((session.physical_connection_id, session.export_token))
     }
 
@@ -7126,10 +7130,10 @@ impl AppState {
                         publication: snapshot.publication,
                         physical_connection_id,
                         export_token: uuid::Uuid::new_v4(),
-                        database: String::new(),
+                        database: None,
                     },
                 );
-                return Ok(!database.is_empty());
+                return Ok(true);
             }
             if previous.physical_connection_id != physical_connection_id {
                 let has_transaction = self.mysql_preserved_transactions.read().await.contains(pool_key);
@@ -7147,17 +7151,17 @@ impl AppState {
                             publication: snapshot.publication,
                             physical_connection_id,
                             export_token: uuid::Uuid::new_v4(),
-                            database: String::new(),
+                            database: None,
                         },
                     );
-                    return Ok(!database.is_empty());
+                    return Ok(true);
                 }
                 sessions.remove(pool_key);
                 drop(sessions);
                 self.clear_preserved_explicit_transaction(pool_key).await;
                 return Err("MYSQL_CLIENT_SESSION_LOST: The original MySQL session was lost. The previous transaction outcome is unknown. This statement was not executed.".to_string());
             }
-            return Ok(previous.database != database && !database.is_empty());
+            return Ok(previous.database.as_deref() != Some(database));
         }
         sessions.insert(
             pool_key.to_string(),
@@ -7168,17 +7172,17 @@ impl AppState {
                 // A recycled physical connection starts with the pool's
                 // original database, which may predate the tab's latest USE.
                 // Record the requested database only after USE succeeds.
-                database: String::new(),
+                database: None,
             },
         );
-        Ok(!database.is_empty())
+        Ok(true)
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
         pool: &db::mysql::MySqlPool,
-        database: &str,
+        database: Option<&str>,
     ) {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
         if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
@@ -7186,7 +7190,7 @@ impl AppState {
         }
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
             if session.publication.is_same_pool(&snapshot.publication) {
-                session.database = database.to_string();
+                session.database = database.map(str::to_owned);
             }
         }
     }
@@ -14307,22 +14311,27 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "first").await;
-        let first_identity = state.mysql_client_session_identity(key, &pool, "first").await.unwrap();
+        state.record_mysql_client_session_database(key, &pool, Some("first")).await;
+        let first_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
         state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap());
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
-        assert_eq!(state.mysql_client_session_identity(key, &pool, "second").await, Some(first_identity));
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
+        // A script's USE leaves the database unknown but keeps the session.
+        state.record_mysql_client_session_database(key, &pool, None).await;
+        assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
+        assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap());
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "second").await;
-        let recycled_identity = state.mysql_client_session_identity(key, &pool, "second").await.unwrap();
+        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        let recycled_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert_ne!(recycled_identity.1, first_identity.1);
         state.mark_preserved_explicit_transaction(key).await;
         assert!(state
@@ -14337,8 +14346,8 @@ sleep 30
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/second", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "second").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "second").await;
-        let replacement_identity = state.mysql_client_session_identity(key, &replacement, "second").await.unwrap();
+        state.record_mysql_client_session_database(key, &replacement, Some("second")).await;
+        let replacement_identity = state.mysql_client_session_identity(key, &replacement).await.unwrap();
         assert_eq!(replacement_identity.0, recycled_identity.0);
         assert_ne!(replacement_identity.1, recycled_identity.1);
         // With a preserved explicit transaction the outcome is genuinely
@@ -14363,14 +14372,14 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
         assert!(state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &replacement, "app").await;
+        state.record_mysql_client_session_database(key, &replacement, Some("app")).await;
         // Steady state afterwards.
         assert!(!state.mysql_client_session_database_change(key, &replacement, 11, "app").await.unwrap());
     }
@@ -14383,7 +14392,7 @@ sleep 30
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "app").await.unwrap());
-        state.record_mysql_client_session_database(key, &pool, "app").await;
+        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
         assert!(state.mysql_client_session_database_change(key, &pool, 11, "app").await.unwrap());

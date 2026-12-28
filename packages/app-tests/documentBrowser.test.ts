@@ -5,10 +5,10 @@ import { test } from "vitest";
 
 function searchBarSlotSource(): string {
   const source = readFileSync(path.resolve("apps/desktop/src/components/document/DocumentBrowser.vue"), "utf8");
-  const start = source.indexOf("<template #search-bar");
-  const end = source.indexOf("\n    </DataGrid>", start);
-  assert.notEqual(start, -1, "expected DocumentBrowser search-bar slot");
-  assert.notEqual(end, -1, "expected DocumentBrowser DataGrid closing tag");
+  const start = source.indexOf("data-document-query-bar");
+  const end = source.indexOf("<!-- Table view -->", start);
+  assert.notEqual(start, -1, "expected DocumentBrowser query bar");
+  assert.notEqual(end, -1, "expected DataGrid section after query bar");
   return source.slice(start, end);
 }
 
@@ -97,7 +97,7 @@ test("document query inputs apply on Enter and reserve Shift+Enter for newlines"
   const source = documentBrowserSource();
   // Both bars route every key through one handler, because Enter has to pick a
   // pending completion before it may run the query.
-  assert.equal(source.match(/@keydown="onDocumentQueryKeydown\(\$event, '(?:filter|sort)'\)"/g)?.length, 2);
+  assert.equal(source.match(/@keydown="onDocumentQueryKeydown\(\$event, '(?:filter|sort|projection)'\)"/g)?.length, 3);
   assert.match(source, /const plainEnter = !event\.ctrlKey && !event\.metaKey && !event\.altKey && !event\.shiftKey;/);
   // Plain Enter and Ctrl/Cmd+Enter apply; Shift+Enter and Alt+Enter fall
   // through to the textarea so they still insert a newline.

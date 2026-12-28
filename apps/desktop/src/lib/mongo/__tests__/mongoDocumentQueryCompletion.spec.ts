@@ -89,6 +89,15 @@ describe("getMongoDocumentQueryCompletionContext", () => {
     expect(labelsAt("{ createdAt: ", "sortKeys")).toEqual(["-1", "1"]);
     expect(contextAt("{ createdAt: -1, ", "sortKeys")).toMatchObject({ mode: "field" });
   });
+
+  it("completes projection keys and include/exclude values", () => {
+    expect(contextAt("{ created", "projectionKeys")).toMatchObject({ mode: "field", prefix: "created" });
+    expect(labelsAt("{ created", "projectionKeys")).toEqual(["createdAt"]);
+    expect(contextAt("{ createdAt: ", "projectionKeys")).toMatchObject({ mode: "keyMapValue", keyMap: "projection" });
+    expect(labelsAt("{ createdAt: ", "projectionKeys")).toEqual(["0", "1"]);
+    expect(contextAt("{ createdAt: 1, ", "projectionKeys")).toMatchObject({ mode: "field" });
+    expect(labelsAt("{ createdAt: { $", "projectionKeys")).toContain("$slice");
+  });
 });
 
 describe("plainMongoCompletionInsertion", () => {

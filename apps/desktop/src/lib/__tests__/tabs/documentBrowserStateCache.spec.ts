@@ -160,3 +160,8 @@ describe("gridFsBrowserStateCache", () => {
     expect(restoreGridFsBrowserState("gridfs-closing")).toBeUndefined();
   });
 });
+
+it("round-trips the MongoDB projection input", () => {
+  saveDocumentBrowserState("projection", { ...snapshot(1), projectionInput: '{"name":1,"_id":0}' });
+  expect(restoreDocumentBrowserState("projection")?.projectionInput).toBe('{"name":1,"_id":0}');
+});

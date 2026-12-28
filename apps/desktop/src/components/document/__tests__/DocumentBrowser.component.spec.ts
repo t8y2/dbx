@@ -10,7 +10,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import DocumentBrowser from "../DocumentBrowser.vue";
 
 vi.mock("@/components/grid/DataGrid.vue", () => ({
-  default: { inheritAttrs: false, template: '<div><slot name="search-bar" :local-filter-count="0" /></div>' },
+  default: { inheritAttrs: false, methods: { visibleSourceIndexes: () => undefined }, template: "<div />" },
 }));
 
 const wideChildCount = 600_000;
@@ -44,7 +44,7 @@ function mountWideBrowser() {
   const tree = provider.documentFieldPathTreeFromDocuments(documents);
   const wide = tree.find((node) => node.path === "wide")!;
   wide.children = Array(wideChildCount).fill(wide.children[0]);
-  vi.spyOn(provider, "documentFieldPathTreeFromDocuments").mockReturnValue(tree);
+  vi.spyOn(provider, "documentFieldPathTreeFromDocumentsAndFieldNames").mockReturnValue(tree);
   return mountBrowser();
 }
 
@@ -135,4 +135,39 @@ it("expands a wide subtree without mounting its rows", async () => {
   expect(rows).toHaveLength(collapsedCount + wideChildCount);
   expect(rows.at(-2)).toMatchObject({ path: "wide.item", depth: 1 });
   expect(rows.at(-1)).toMatchObject({ path: "status", depth: 0 });
+});
+
+it("applies the MongoDB projection bar to document loads and disables editing", async () => {
+  const documents = [{ _id: "1", name: "Ada", profile: { city: "Paris" } }];
+  const find = vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents, total: 1 });
+  const browser = await mountBrowser();
+  find.mockClear();
+
+  const projection = host.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${i18n.global.t("mongo.projection")}"]`);
+  expect(projection).not.toBeNull();
+  projection!.value = "{ name: 1, _id: 0 }";
+  projection!.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  projection!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+
+  await vi.waitFor(() => expect(find).toHaveBeenCalled());
+  expect(find.mock.calls[0]?.[6]).toBe('{"name":1,"_id":0}');
+  const { setupState } = browser.$ as unknown as { setupState: { documentStoreEditable: boolean; documentStoreEditDisabledReason?: string } };
+  expect(setupState.documentStoreEditable).toBe(false);
+  expect(setupState.documentStoreEditDisabledReason).toBe(i18n.global.t("mongo.projectionReadOnly"));
+});
+
+it("renders the MongoDB JSON view as a searchable tree instead of a truncated text block", async () => {
+  vi.spyOn(api, "documentFindDocuments").mockResolvedValue({ documents: [{ _id: "1", name: "Ada", profile: { city: "Paris" } }], total: 1 });
+  const browser = await mountBrowser();
+  const { setupState } = browser.$ as unknown as { setupState: { openPageJson: () => void } };
+  setupState.openPageJson();
+  await nextTick();
+  expect(host.querySelector("[data-mongo-page-json] [data-json-tree-viewer]")).not.toBeNull();
+  const search = host.querySelector<HTMLInputElement>(`input[aria-label="${i18n.global.t("grid.jsonTreeSearch")}"]`);
+  expect(search).not.toBeNull();
+  search!.value = "Paris";
+  search!.dispatchEvent(new Event("input", { bubbles: true }));
+  await nextTick();
+  expect(host.querySelector("[data-json-tree-search-status]")?.textContent).toContain("1/1");
 });

@@ -671,9 +671,10 @@ export function shouldAutoOpenMongoCompletion(text: string, cursor: number): boo
 
 /**
  * Which bare document an input holds, and therefore how its keys read: the
- * document browser's filter bar is a query document, its sort bar a key map.
+ * document browser's filter bar is a query document, its sort and projection
+ * bars key maps.
  */
-export type MongoDocumentQueryKind = "filter" | "sortKeys";
+export type MongoDocumentQueryKind = "filter" | "sortKeys" | "projectionKeys";
 
 /**
  * Completion for an input holding one bare document rather than a shell
@@ -697,7 +698,7 @@ export function getMongoDocumentQueryCompletionContext(text: string, cursor: num
   const scan = scanMongoCallArguments(text, 0, safeCursor);
   if (!scan) return nothing;
 
-  const classified = kind === "filter" ? classifyFilter(scan, 0) : classifyKeyMap(scan, 0, "sort");
+  const classified = kind === "filter" ? classifyFilter(scan, 0) : classifyKeyMap(scan, 0, kind === "projectionKeys" ? "projection" : "sort");
   if (classified.mode === "none") return nothing;
 
   const rawPrefix = readMongoPropertyPrefix(text, safeCursor);

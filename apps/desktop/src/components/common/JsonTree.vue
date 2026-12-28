@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch, type VNodeChild } from "vue";
 import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
+import { useI18n } from "vue-i18n";
 import { ChevronDown, ChevronRight } from "@lucide/vue";
-import { createJsonTreeRoot, getJsonTreeChildren, getVisibleJsonTreeNodes, isJsonTreeClosingNode, isJsonTreeContainer, isJsonTreeInitiallyExpanded, jsonTreeContainerKind, jsonTreeContainerSummary, type JsonTreeNode } from "@/lib/common/jsonTree";
+import { createJsonTreeRoot, getJsonTreeChildren, getVisibleJsonTreeNodes, isJsonTreeClosingNode, isJsonTreeContainer, isJsonTreeInitiallyExpanded, jsonTreeContainerKind, jsonTreeContainerSummary, type JsonTreeEditPart, type JsonTreeNode } from "@/lib/common/jsonTree";
 import { isLosslessJsonNumber } from "@/lib/common/safeJsonFormat";
+import { appendJsonPointer, parseJsonPointer } from "@/lib/common/jsonTree";
 import { jsonTreeKeyText, jsonTreeScalarText, type JsonTreeSearchMatch } from "@/lib/common/jsonTreeSearch";
 import { renderTextContentMatchesHtml } from "@/lib/common/textContentSearch";
 
 defineOptions({ name: "JsonTree" });
+
+const { t } = useI18n();
 
 const props = withDefaults(
   defineProps<{
@@ -21,14 +25,27 @@ const props = withDefaults(
     initialExpandedDepth?: number;
     /** Render only viewport rows for large, scrollable JSON responses. */
     virtualized?: boolean;
+    /** Upper bound on flattened rows while expanded; guards against runaway expand-all. */
+    maxVisibleNodes?: number;
+    /** Inline editing hooks; omit both to keep the tree read-only. */
+    editText?: (node: JsonTreeNode, part: JsonTreeEditPart) => string;
+    canEdit?: (node: JsonTreeNode, part: JsonTreeEditPart) => boolean;
   }>(),
   {
     wordWrap: true,
     highlightJson: undefined,
     initialExpandedDepth: Number.POSITIVE_INFINITY,
     virtualized: false,
+    maxVisibleNodes: Number.POSITIVE_INFINITY,
+    editText: undefined,
+    canEdit: undefined,
   },
 );
+
+const emit = defineEmits<{
+  "edit-commit": [node: JsonTreeNode, part: JsonTreeEditPart, text: string];
+  "node-contextmenu": [node: JsonTreeNode, event: MouseEvent];
+}>();
 
 type ExpansionMode = "default" | "all" | "none";
 type DynamicScrollerHandle = {
@@ -38,7 +55,56 @@ type DynamicScrollerHandle = {
 };
 
 const treeRoot = ref<HTMLElement>();
+const editing = ref<{ path: string; part: JsonTreeEditPart } | null>(null);
+const editingDraft = ref("");
 const expansionMode = ref<ExpansionMode>("default");
+
+function beginEdit(node: JsonTreeNode, part: JsonTreeEditPart) {
+  if (!props.editText || !props.canEdit?.(node, part)) return;
+  editing.value = { path: node.path, part };
+  editingDraft.value = props.editText(node, part);
+  void nextTick(() => {
+    const input = treeRoot.value?.querySelector<HTMLInputElement>("input[data-json-tree-editing]");
+    if (!input) return;
+    input.focus();
+    input.select();
+  });
+}
+
+function isEditing(node: JsonTreeNode, part: JsonTreeEditPart): boolean {
+  return editing.value?.path === node.path && editing.value.part === part;
+}
+
+function finishEdit(commit: boolean) {
+  const current = editing.value;
+  if (!current) return;
+  editing.value = null;
+  if (!commit) return;
+  const node = findNodeByPath(current.path);
+  if (!node) return;
+  emit("edit-commit", node, current.part, editingDraft.value);
+}
+
+function onEditKeydown(event: KeyboardEvent) {
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    finishEdit(true);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    finishEdit(false);
+  }
+}
+
+function findNodeByPath(path: string): JsonTreeNode | undefined {
+  const segments = parseJsonPointer(path);
+  let node: JsonTreeNode | undefined = rootNode.value;
+  for (const segment of segments) {
+    if (!node) return undefined;
+    node = getJsonTreeChildren(node).find((child) => child.path === appendJsonPointer(node!.path, segment));
+  }
+  return node;
+}
+
 const expansionOverrides = shallowRef(new Map<string, boolean>());
 const virtualScroller = ref<DynamicScrollerHandle>();
 
@@ -172,6 +238,43 @@ function highlightedJsonSpan(className: string, text: string, node: JsonTreeNode
   return h("span", { class: className, innerHTML: highlightedJson(text, node, part) });
 }
 
+function editInput(node: JsonTreeNode, part: JsonTreeEditPart): VNodeChild {
+  return h("input", {
+    "data-json-tree-editing": "",
+    class: ["json-tree-inline-input", part === "key" ? "is-key" : "is-value"],
+    value: editingDraft.value,
+    "aria-label": `${part === "key" ? t("grid.jsonTreeEditKey") : t("grid.jsonTreeEditValue")} ${node.path || "$"}`,
+    spellcheck: "false",
+    autocapitalize: "off",
+    autocorrect: "off",
+    onInput: (event: Event) => {
+      editingDraft.value = (event.target as HTMLInputElement).value;
+    },
+    onBlur: () => finishEdit(true),
+    onKeydown: onEditKeydown,
+    onClick: (event: MouseEvent) => event.stopPropagation(),
+    onDblclick: (event: MouseEvent) => event.stopPropagation(),
+  });
+}
+
+function onRowDoubleClick(node: JsonTreeNode, event: MouseEvent) {
+  if (!props.editText) return;
+  const target = event.target;
+  if (target instanceof Element && target.closest("button, input, textarea")) return;
+  const selection = window.getSelection();
+  if (selection && !selection.isCollapsed && selection.toString()) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const keyEditable = node.parentKind !== "root" && !!props.canEdit?.(node, "key");
+  const valueEditable = !!props.canEdit?.(node, "value");
+  const onKeyText = target instanceof Element && target.closest(".json-tree-key, .json-tree-index") !== null;
+  if (onKeyText && keyEditable) {
+    beginEdit(node, "key");
+  } else if (!onKeyText && valueEditable) {
+    beginEdit(node, "value");
+  }
+}
+
 function renderJsonNode(node: JsonTreeNode): VNodeChild {
   const containerValue = isJsonTreeContainer(node.value) ? node.value : undefined;
   const expanded = containerValue !== undefined && isNodeExpanded(node);
@@ -199,7 +302,11 @@ function renderJsonNode(node: JsonTreeNode): VNodeChild {
   }
 
   if (node.parentKind !== "root") {
-    rowChildren.push(highlightedJsonSpan(node.parentKind === "array" ? "json-tree-index" : "json-tree-key", jsonTreeKeyText(node), node, "key"), h("span", { class: "json-tree-punctuation" }, ":"));
+    if (isEditing(node, "key")) {
+      rowChildren.push(editInput(node, "key"));
+    } else {
+      rowChildren.push(highlightedJsonSpan(node.parentKind === "array" ? "json-tree-index" : "json-tree-key", jsonTreeKeyText(node), node, "key"), h("span", { class: "json-tree-punctuation" }, ":"));
+    }
   }
 
   if (containerValue !== undefined) {
@@ -208,6 +315,8 @@ function renderJsonNode(node: JsonTreeNode): VNodeChild {
     if (!expanded) {
       rowChildren.push(h("span", { class: "json-tree-summary" }, jsonTreeContainerSummary(containerValue)), h("span", { class: `json-tree-bracket is-${kind}` }, kind === "array" ? "]" : "}"));
     }
+  } else if (isEditing(node, "value")) {
+    rowChildren.push(editInput(node, "value"));
   } else {
     rowChildren.push(highlightedJsonSpan(scalarClass(node.value), scalarText(node.value), node, "value"));
   }
@@ -220,7 +329,10 @@ function renderJsonNode(node: JsonTreeNode): VNodeChild {
         ])
       : null;
 
-  return h("div", { key: node.path, class: "json-tree-node", "data-json-path": node.path }, [h("div", { class: "json-tree-row", style: { paddingInlineStart: indent } }, rowChildren), children]);
+  return h("div", { key: node.path, class: "json-tree-node", "data-json-path": node.path }, [
+    h("div", { class: "json-tree-row", style: { paddingInlineStart: indent }, onDblclick: (event: MouseEvent) => onRowDoubleClick(node, event), onContextmenu: (event: MouseEvent) => emit("node-contextmenu", node, event) }, rowChildren),
+    children,
+  ]);
 }
 
 const JsonTreeRoot = defineComponent({
@@ -230,7 +342,7 @@ const JsonTreeRoot = defineComponent({
   },
 });
 
-const visibleNodes = computed(() => getVisibleJsonTreeNodes(rootNode.value, isNodeExpanded, props.virtualized));
+const visibleNodes = computed(() => getVisibleJsonTreeNodes(rootNode.value, isNodeExpanded, props.virtualized, props.maxVisibleNodes));
 
 function refresh(resetScroll = false) {
   if (!props.virtualized) return;
@@ -241,6 +353,7 @@ function refresh(resetScroll = false) {
 }
 
 watch([() => props.value, () => props.initialExpandedDepth], () => {
+  editing.value = null;
   resetExpansion();
   refresh(true);
 });
@@ -257,7 +370,7 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
       <template #default="{ item: node, active, index }">
         <DynamicScrollerItem :item="node" :active="active" :size-dependencies="[wordWrap, node.path, node.label, scalarText(node.value), isNodeExpanded(node), searchMatches, activeSearchIndex]" :data-index="index">
           <div class="json-tree-node" :data-json-path="node.path">
-            <div class="json-tree-row" :style="{ paddingInlineStart: `${node.depth * 16}px` }">
+            <div class="json-tree-row" :style="{ paddingInlineStart: `${node.depth * 16}px` }" @dblclick="onRowDoubleClick(node, $event)" @contextmenu="emit('node-contextmenu', node, $event)">
               <template v-if="isJsonTreeClosingNode(node)">
                 <span class="json-tree-bracket json-tree-closing" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "]" : "}" }}</span>
               </template>
@@ -269,8 +382,25 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
                 <span v-else class="json-tree-spacer" aria-hidden="true" />
 
                 <template v-if="node.parentKind !== 'root'">
-                  <span :class="node.parentKind === 'array' ? 'json-tree-index' : 'json-tree-key'" v-html="highlightedJson(jsonTreeKeyText(node), node, 'key')" />
-                  <span class="json-tree-punctuation">:</span>
+                  <input
+                    v-if="isEditing(node, 'key')"
+                    data-json-tree-editing
+                    class="json-tree-inline-input is-key"
+                    :value="editingDraft"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocorrect="off"
+                    :aria-label="t('grid.jsonTreeEditKey')"
+                    @input="editingDraft = ($event.target as HTMLInputElement).value"
+                    @blur="finishEdit(true)"
+                    @keydown="onEditKeydown"
+                    @click.stop
+                    @dblclick.stop
+                  />
+                  <template v-else>
+                    <span :class="node.parentKind === 'array' ? 'json-tree-index' : 'json-tree-key'" v-html="highlightedJson(jsonTreeKeyText(node), node, 'key')" />
+                    <span class="json-tree-punctuation">:</span>
+                  </template>
                 </template>
 
                 <template v-if="isJsonTreeContainer(node.value)">
@@ -280,6 +410,21 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
                     <span class="json-tree-bracket" :class="`is-${jsonTreeContainerKind(node.value)}`">{{ jsonTreeContainerKind(node.value) === "array" ? "]" : "}" }}</span>
                   </template>
                 </template>
+                <input
+                  v-else-if="isEditing(node, 'value')"
+                  data-json-tree-editing
+                  class="json-tree-inline-input is-value"
+                  :value="editingDraft"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  autocorrect="off"
+                  :aria-label="t('grid.jsonTreeEditValue')"
+                  @input="editingDraft = ($event.target as HTMLInputElement).value"
+                  @blur="finishEdit(true)"
+                  @keydown="onEditKeydown"
+                  @click.stop
+                  @dblclick.stop
+                />
                 <span v-else :class="scalarClass(node.value)" v-html="highlightedJson(scalarText(node.value), node, 'value')" />
               </template>
             </div>
@@ -395,6 +540,29 @@ defineExpose({ expandAll, collapseAll, resetExpansion, refresh, revealSearchMatc
 .json-tree-punctuation,
 .json-tree-summary {
   color: var(--muted-foreground);
+}
+
+.json-tree-inline-input {
+  min-width: 0;
+  border: 1px solid var(--ring);
+  border-radius: 3px;
+  background: var(--background);
+  padding: 0 4px;
+  color: var(--foreground);
+  font: inherit;
+  line-height: 18px;
+  outline: none;
+}
+
+.json-tree-inline-input.is-key {
+  flex: 0 1 auto;
+  width: 16ch;
+  color: var(--json-tree-key);
+  font-weight: 600;
+}
+
+.json-tree-inline-input.is-value {
+  flex: 1 1 auto;
 }
 
 .json-tree-bracket {

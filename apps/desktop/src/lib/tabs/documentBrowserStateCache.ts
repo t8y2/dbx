@@ -32,6 +32,8 @@ export interface DocumentBrowserStateSnapshot {
   elasticsearchTextSearch?: string;
   /** Manual JSON sort text from the collection sort input. */
   sortInput: string;
+  /** Manual JSON projection text from the MongoDB projection input. */
+  projectionInput?: string;
   /** Structured-filter contribution applied on top of the manual filter. */
   appliedDocumentFilter: Record<string, unknown> | null;
   /** Rules backing the structured filter builder. */

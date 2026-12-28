@@ -38,6 +38,7 @@ export type DocumentFieldPathNode = {
 export type DocumentStoreQueryPreviewOptions = {
   collection: string;
   filterJson?: string;
+  projectionJson?: string;
   sortJson?: string;
   skip: number;
   limit: number;
@@ -120,9 +121,10 @@ const mongoDocumentProvider: DocumentStoreProvider = {
   filterInputLabel: "find",
   sortInputLabel: "sort",
   documentsLabel: ({ total, totalIsExact, t }) => `${totalIsExact ? "" : "≈"}${t("mongo.documents", { count: total })}`,
-  queryPreview: ({ collection, filterJson, sortJson, skip, limit }) => {
+  queryPreview: ({ collection, filterJson, projectionJson, sortJson, skip, limit }) => {
     const collectionRef = `db.getCollection(${JSON.stringify(collection)})`;
-    const parts = [`${collectionRef}.find(${mongoShellPreviewLiteral(filterJson || "{}")})`];
+    const projectionArg = projectionJson?.trim() ? `, ${mongoShellPreviewLiteral(projectionJson)}` : "";
+    const parts = [`${collectionRef}.find(${mongoShellPreviewLiteral(filterJson || "{}")}${projectionArg})`];
     if (sortJson?.trim()) parts.push(`.sort(${mongoShellPreviewLiteral(sortJson)})`);
     parts.push(`.skip(${skip}).limit(${limit})`);
     return parts.join("");
@@ -352,7 +354,12 @@ function finalizeElasticsearchFieldPathNodes(nodes: readonly ElasticsearchFieldP
 }
 
 export function documentFieldPathTreeFromDocuments(documents: readonly Record<string, unknown>[]): DocumentFieldPathNode[] {
-  if (documents.length === 0) return [];
+  return documentFieldPathTreeFromDocumentsAndFieldNames(documents, []);
+}
+
+/** Adds sampled dotted field names so fields absent from the loaded page (filtered or projected out) remain selectable. */
+export function documentFieldPathTreeFromDocumentsAndFieldNames(documents: readonly Record<string, unknown>[], fieldNames: readonly string[]): DocumentFieldPathNode[] {
+  if (documents.length === 0 && fieldNames.length === 0) return [];
   const rootNodes: DocumentFieldPathAccumulatorNode[] = [];
   const rootByKey = new Map<string, DocumentFieldPathAccumulatorNode>();
   const idNode = ensureDocumentFieldPathNode(rootNodes, rootByKey, "_id", "_id", "scalar");
@@ -363,6 +370,22 @@ export function documentFieldPathTreeFromDocuments(documents: readonly Record<st
       if (key === "_id") continue;
       collectDocumentFieldPathNode(rootNodes, rootByKey, key, value);
     }
+  }
+  for (const fieldName of fieldNames) {
+    const segments = fieldName.split(".").filter(Boolean);
+    let siblingNodes = rootNodes;
+    let siblingByKey = rootByKey;
+    let path = "";
+    segments.forEach((segment, index) => {
+      path = path ? `${path}.${segment}` : segment;
+      let node = siblingByKey.get(segment);
+      if (!node) {
+        const kind = index === segments.length - 1 ? "scalar" : "object";
+        node = ensureDocumentFieldPathNode(siblingNodes, siblingByKey, segment, path, kind);
+      }
+      siblingNodes = node.children;
+      siblingByKey = node.childByKey;
+    });
   }
   return finalizeDocumentFieldPathNodes(rootNodes);
 }
@@ -907,6 +930,11 @@ export function currentDocumentFilterJson(input: string, structured: Record<stri
 export function currentDocumentSortJson(input: string): string | undefined {
   const sort = parseDocumentFilterInput(input);
   return Object.keys(sort).length ? JSON.stringify(sort) : undefined;
+}
+
+export function currentDocumentProjectionJson(input: string, kind?: DocumentStoreKind): string | undefined {
+  const projection = parseDocumentFilterInput(input, { kind });
+  return Object.keys(projection).length ? JSON.stringify(projection) : undefined;
 }
 
 export function formatDocumentQueryInput(input: string, kind?: DocumentStoreKind): string {

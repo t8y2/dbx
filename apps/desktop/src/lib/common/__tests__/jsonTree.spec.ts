@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendJsonPointer, createJsonTreeRoot, getJsonTreeChildren, getVisibleJsonTreeNodes, isJsonTreeClosingNode, isJsonTreeContainer, isJsonTreeInitiallyExpanded } from "../jsonTree";
+import { appendJsonPointer, countJsonTreeNodes, createJsonTreeRoot, getJsonTreeChildren, getVisibleJsonTreeNodes, isJsonTreeClosingNode, isJsonTreeContainer, isJsonTreeInitiallyExpanded } from "../jsonTree";
 import { parseJsonPreservingLargeNumbers } from "../safeJsonFormat";
 
 describe("jsonTree", () => {
@@ -42,6 +42,13 @@ describe("jsonTree", () => {
     expect(nodes.map((node) => node.path)).toEqual(["", "/first", "/first/nested", "/first/$close\0", "/second", "/second/0", "/second/$close\0", "/$close\0"]);
     expect(isJsonTreeClosingNode(nodes[3])).toBe(true);
     expect(isJsonTreeClosingNode(nodes[0])).toBe(false);
+  });
+
+  it("caps flattened rows and counts nodes with the same bound", () => {
+    const root = createJsonTreeRoot({ a: [1, 2, 3], b: { c: 4 } });
+    expect(countJsonTreeNodes(root)).toBe(7);
+    expect(countJsonTreeNodes(root, 4)).toBe(4);
+    expect(getVisibleJsonTreeNodes(root, () => true, false, 3)).toHaveLength(3);
   });
 
   it("handles deeply nested expanded JSON without recursive traversal", () => {

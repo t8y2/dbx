@@ -143,7 +143,6 @@ import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
 import {
   formatMongoPageJson,
-  MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH,
   MONGO_DOCUMENT_GRID_NULL,
   mongoDocumentGridClipboardText,
   mongoDocumentGridDisplayText,
@@ -237,18 +236,7 @@ import {
 } from "@/lib/dataGrid/binaryCellDownload";
 import { buildBinaryHexViewRows } from "@/lib/dataGrid/binaryHexViewer";
 import { canFormatCellDetailJson, defaultCellDetailTab, isGeometryColumnType, linkedCellDetailTarget, looksLikeJsonContainerText, visibleCellDetailTabs, type CellDetailTab } from "@/lib/dataGrid/cellDetailPresentation";
-import {
-  buildDataGridCellDetail,
-  buildDataGridColumnDetail,
-  buildDataGridRowDetail,
-  buildDeleteRowConfirmDetails,
-  CELL_DETAIL_VALUE_PREVIEW_MAX_LENGTH,
-  dataGridColumnDetailJson,
-  dataGridColumnDetailTsv,
-  dataGridRowDetailJson,
-  dataGridRowDetailTsv,
-  type DataGridCellDetail,
-} from "@/lib/dataGrid/dataGridDetail";
+import { buildDataGridCellDetail, buildDataGridColumnDetail, buildDataGridRowDetail, buildDeleteRowConfirmDetails, dataGridColumnDetailJson, dataGridColumnDetailTsv, dataGridRowDetailJson, dataGridRowDetailTsv, type DataGridCellDetail } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
 import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
@@ -8647,23 +8635,19 @@ function* visibleMongoDocuments() {
   }
 }
 
-function formatMongoJsonPreview(limit = Infinity): string {
-  if (!mongoJsonPreviewOpen.value) return "";
+const mongoJsonPreviewValue = computed<unknown>(() => {
+  if (!mongoJsonPreviewOpen.value) return undefined;
   try {
     if (mongoJsonPreviewScope.value === "selected") {
       const document = activeMongoJsonDocument.value;
-      return document === undefined ? "" : (JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2) ?? "").slice(0, limit);
+      return document === undefined ? undefined : mongoDocumentRelaxedExtendedJson(document);
     }
-    return formatMongoPageJson(visibleMongoDocuments(), limit);
+    return [...visibleMongoDocuments()];
   } catch {
-    return "";
+    return undefined;
   }
-}
-const mongoJsonPreviewLimit = computed(() => (mongoJsonPreviewScope.value === "page" ? MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH : CELL_DETAIL_VALUE_PREVIEW_MAX_LENGTH));
-const mongoJsonPreview = computed(() => formatMongoJsonPreview(mongoJsonPreviewLimit.value + 1));
-const mongoJsonPreviewText = computed(() => mongoJsonPreview.value.slice(0, mongoJsonPreviewLimit.value));
-const mongoJsonPreviewTruncated = computed(() => mongoJsonPreviewText.value.length < mongoJsonPreview.value.length);
-const mongoJsonPreviewUsesCodeEditor = computed(() => !!mongoJsonPreviewText.value && !mongoJsonPreviewTruncated.value);
+});
+const mongoJsonPreviewHasValue = computed(() => mongoJsonPreviewValue.value !== undefined);
 
 watch(canShowMongoJsonPreview, (available) => {
   if (!available) showMongoJsonPreview.value = false;
@@ -9087,7 +9071,18 @@ function closeMongoJsonPreview() {
 }
 
 function copyMongoJsonPreview() {
-  const text = mongoJsonPreviewTruncated.value ? formatMongoJsonPreview() : mongoJsonPreviewText.value;
+  if (!mongoJsonPreviewOpen.value) return;
+  let text = "";
+  try {
+    if (mongoJsonPreviewScope.value === "selected") {
+      const document = activeMongoJsonDocument.value;
+      text = document === undefined ? "" : (JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2) ?? "");
+    } else {
+      text = formatMongoPageJson(visibleMongoDocuments());
+    }
+  } catch {
+    text = "";
+  }
   if (text) copyText(text);
 }
 
@@ -16692,6 +16687,10 @@ defineExpose({
   copyPreferenceMenuItems,
   setDefaultCopyPreference,
   openExtractorConfiguration,
+  localFilterCount,
+  hasLocalColumnFilters,
+  localFilterSummaries,
+  clearLocalFilter,
 });
 
 // ---- CustomContextMenu ----
@@ -19720,8 +19719,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           <DataGridMongoJsonPreview
             v-if="mongoJsonPreviewOpen"
             v-model:scope="mongoJsonPreviewScope"
-            :text="mongoJsonPreviewText"
-            :uses-code-editor="mongoJsonPreviewUsesCodeEditor"
+            :value="mongoJsonPreviewValue"
+            :has-value="mongoJsonPreviewHasValue"
             :panel-style="mongoJsonPreviewStyle"
             :resizing="isResizingMongoJsonPreview"
             @copy="copyMongoJsonPreview"

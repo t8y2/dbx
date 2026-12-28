@@ -113,6 +113,7 @@ function buildExportHarness(
     tableMeta?: DataGridTableMeta;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
+    compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
     context?: "results" | "table-data";
     extractorOptions?: DataGridExtractorOptions;
     sql?: string;
@@ -178,6 +179,7 @@ function buildExportHarness(
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
     databaseType: computed(() => options.databaseType ?? "postgres"),
+    compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => options.context ?? "results"),
@@ -458,6 +460,32 @@ test("file export marks the request as file output without changing copy request
   } finally {
     capture.restore();
   }
+});
+
+test("Kingbase SQL copy reads the current connection mode without leaking it to non-SQL extractors", async () => {
+  const mode = ref<string | undefined>("sqlserver");
+  const { composable } = buildExportHarness({
+    databaseType: "kingbase",
+    compatibilityMode: computed(() => mode.value),
+    context: "table-data",
+    tableMeta: { tableName: "flags", primaryKeys: ["id"] },
+    columns: ["id", "flag"],
+    columnTypes: ["int", "bit"],
+    rows: [[7, false]],
+    selectedRowIds: new Set([1]),
+  });
+  apiMock.extractDataGridSelection.mockResolvedValue({ text: "copied", rowCount: 1, columnCount: 2, warnings: [] });
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "sqlserver");
+  mode.value = "pg";
+  await composable.copyWithExtractor("sql-updates");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "pg");
+  await composable.copyWithExtractor("json");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  mode.value = undefined;
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 4);
 });
 
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {
@@ -1596,4 +1624,40 @@ test("all-results merged XLSX accepts result sets exceeding the JavaScript argum
   const sheet = apiMock.exportQueryResultsXlsx.mock.calls[0][1][0];
   assert.equal(sheet.rows.length, rows.length + 1);
   assert.deepEqual(sheet.rows.at(-1), [139_999]);
+});
+
+test("postgres SQL export choices keep regular tsvector columns and omit generated expression columns", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/articles.sql");
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce(null);
+  const { composable } = buildExportHarness({
+    context: "table-data",
+    databaseType: "postgres",
+    columns: ["id", "title", "search_vector", "generated_vector"],
+    columnTypes: ["integer", "text", "tsvector", "tsvector"],
+    tableMeta: {
+      schema: "public",
+      tableName: "articles",
+      primaryKeys: ["id"],
+      columns: [
+        { name: "id", data_type: "integer", is_nullable: false, is_primary_key: true, extra: "generated always as identity" },
+        { name: "title", data_type: "text", is_nullable: false },
+        { name: "search_vector", data_type: "tsvector", is_nullable: false },
+        {
+          name: "generated_vector",
+          data_type: "tsvector",
+          is_nullable: true,
+          extra: "generated always as (to_tsvector('simple', title)) stored",
+        },
+      ],
+    },
+  });
+
+  await composable.exportSql();
+
+  const dialogArg = sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0];
+  assert.deepEqual(
+    dialogArg.columns.map((column: { name: string }) => column.name),
+    ["id", "title", "search_vector"],
+  );
 });

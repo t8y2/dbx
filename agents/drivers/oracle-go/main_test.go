@@ -1354,6 +1354,35 @@ func TestListConstraintsDisabledUniqueWithoutIndexMaintainsCompleteMetadata(t *t
 	}
 }
 
+func TestListConstraintsNullPositionOnlyAllowedForChecks(t *testing.T) {
+	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{{
+		queryContains: "FROM ALL_CONSTRAINTS ac",
+		args:          []driver.Value{"HR", "ORDERS"},
+		columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+		rows: [][]driver.Value{
+			{"DBX_CHECK_SN", "C", "SN>=0", "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"CK_NO_EXPRESSION", "C", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"PK_ORDERS", "P", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "ID", nil, "N"},
+			{"UQ_SN", "U", nil, "USER NAME", "DISABLED", "NOT DEFERRABLE", "IMMEDIATE", "NOT VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+		},
+	}})
+	s := newServer()
+	s.db = db
+	got, err := s.listConstraints("HR", "ORDERS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got[0].ConstraintType != "CHECK" || got[0].Definition != "SN>=0" || !reflect.DeepEqual(got[0].Columns, []string{"SN"}) {
+		t.Fatalf("unexpected constraints: %#v", got)
+	}
+	for _, item := range got {
+		want := item.Name == "DBX_CHECK_SN"
+		if item.OracleMetadata == nil || item.OracleMetadata.MetadataComplete != want {
+			t.Errorf("%s metadata = %#v, want MetadataComplete = %t", item.Name, item.OracleMetadata, want)
+		}
+	}
+}
+
 func TestListConstraintsReportsGeneratedNotNullChecksAsNotNull(t *testing.T) {
 	const schema = "HR"
 	const table = "ORDERS"

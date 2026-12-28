@@ -4,7 +4,8 @@ description: Sync DBX connections, settings, and saved SQL with WebDAV, GitHub G
 ---
 
 <Callout type="info">
-DBX can package connections, application settings, and saved SQL into a snapshot. Desktop can sync through WebDAV or private snippets, while Web/Docker can sync through WebDAV and restore the snapshot in another DBX instance.
+DBX can package connections, application settings, and saved SQL into a snapshot. Desktop and Web/Docker can sync through WebDAV or private snippets and restore the snapshot in another DBX instance.
+On Web and Docker, upload and download snippet snapshots manually. Snapshots are never merged automatically.
 </Callout>
 
 <Callout type="warn">Cloud Sync backs up DBX configuration. It does not read or back up the business databases behind your connections. Use [Database Export](/en/docs/database-export) for schema and data, or [Database Backup](/en/docs/database-backup) for scheduled Desktop MySQL/PostgreSQL backups.</Callout>

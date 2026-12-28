@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { ArrowLeft, DatabaseBackup, FolderCog, Loader2, ChevronDown, ChevronUp, Minimize2, Play, Plus, Server, Square, Trash2, X } from "@lucide/vue";
 import { Dialog, DialogFooter, DialogHeader, DialogScrollContent, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
@@ -79,7 +80,7 @@ const canStart = computed(
 );
 
 function defaultDumpfile() {
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  const stamp = dayjs().format("YYYY-MM-DD-HH-mm-ss");
   return `${props.database}-${stamp}.dmp`;
 }
 

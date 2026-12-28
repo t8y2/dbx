@@ -82,21 +82,29 @@ export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: read
     if (group) group.push(result);
     else byParent.set(id, [result]);
   }
-  return nodes.map(mergeNode);
+  return mergeLevel(nodes);
 
-  function mergeNode(node: TreeNode): TreeNode {
-    const children = node.children?.map(mergeNode);
-    const result = byParent.get(node.id)?.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
-    if (!result) return children === node.children ? node : { ...node, children };
-    const merged = [...(children ?? [])];
-    const identities = new Set(merged.map((child) => child.id));
-    for (const child of result.children) {
-      if (!identities.has(child.id)) {
-        merged.push(child);
-        identities.add(child.id);
+  function mergeLevel(level: TreeNode[]): TreeNode[] {
+    let changed = false;
+    const mergedNodes = level.map((node) => {
+      const children = node.children ? mergeLevel(node.children) : undefined;
+      const result = byParent.get(node.id)?.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
+      let merged = children;
+      if (result) {
+        const identities = new Set((children ?? []).map((child) => child.id));
+        for (const child of result.children) {
+          if (!identities.has(child.id)) {
+            if (merged === children) merged = [...(children ?? [])];
+            merged!.push(child);
+            identities.add(child.id);
+          }
+        }
       }
-    }
-    return { ...node, children: merged };
+      if (merged === node.children) return node;
+      changed = true;
+      return { ...node, children: merged };
+    });
+    return changed ? mergedNodes : level;
   }
 }
 

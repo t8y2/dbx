@@ -902,6 +902,7 @@ const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceC
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
+const editCompactSqlCompletionSources = ref(settingsStore.editorSettings.compactSqlCompletionSources);
 const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
 const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
@@ -971,6 +972,7 @@ const linuxFloatingFrameUnavailableHint = computed(() => {
   return key ? t(key) : null;
 });
 const editShowTrayIcon = ref(settingsStore.desktopSettings.show_tray_icon);
+const editMinimizeToTrayOnStart = ref(settingsStore.desktopSettings.minimize_to_tray_on_start);
 const editQuitOnClose = ref(settingsStore.desktopSettings.quit_on_close);
 const desktopCloseBehaviorResetPending = ref(false);
 const editIconTheme = ref<DesktopIconTheme>(settingsStore.desktopSettings.icon_theme);
@@ -1147,6 +1149,7 @@ const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation
 const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
 const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
+const editSidebarShowTreeTools = ref(settingsStore.editorSettings.sidebarShowTreeTools);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1519,6 +1522,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
+    compactSqlCompletionSources: editCompactSqlCompletionSources.value,
     completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
     completionMatchMode: editCompletionMatchMode.value,
@@ -1623,6 +1627,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
     sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
+    sidebarShowTreeTools: editSidebarShowTreeTools.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
@@ -2414,6 +2419,7 @@ function syncEditorSettingsDraftFromStore() {
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = settingsStore.editorSettings.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = settingsStore.editorSettings.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = settingsStore.editorSettings.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = settingsStore.editorSettings.completionAutoActivationDelayMs;
   editCompletionTriggerMode.value = settingsStore.editorSettings.completionTriggerMode;
   editCompletionMatchMode.value = settingsStore.editorSettings.completionMatchMode;
@@ -2519,6 +2525,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = settingsStore.editorSettings.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
@@ -2646,6 +2653,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
   sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically,
   selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen,
+  compactSqlCompletionSources: editCompactSqlCompletionSources,
   completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
@@ -2742,6 +2750,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
   sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
+  sidebarShowTreeTools: editSidebarShowTreeTools,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
@@ -2869,6 +2878,7 @@ watch(
       void historyRetention.load();
       void mcpHistoryRetention.load();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
+      editMinimizeToTrayOnStart.value = settingsStore.desktopSettings.minimize_to_tray_on_start;
       editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
       editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
       editIconTheme.value = settingsStore.desktopSettings.icon_theme;
@@ -3168,6 +3178,7 @@ function hasChanges(): boolean {
     hasEditorDraftChanges.value ||
     editLinuxFloatingFrameEnabled.value !== (settingsStore.desktopSettings.linux_floating_frame_enabled ?? true) ||
     editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon ||
+    editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start ||
     editQuitOnClose.value !== settingsStore.desktopSettings.quit_on_close ||
     editIconTheme.value !== settingsStore.desktopSettings.icon_theme ||
     editDebugLoggingEnabled.value !== settingsStore.desktopSettings.debug_logging_enabled ||
@@ -3235,6 +3246,7 @@ async function persistSettings() {
   const metadataCacheMaxMemoryMb = normalizeMetadataCacheMemoryMb(editMetadataCacheMaxMemoryMb.value);
   await settingsStore.updateDesktopSettings({
     show_tray_icon: editShowTrayIcon.value,
+    minimize_to_tray_on_start: editMinimizeToTrayOnStart.value,
     linux_floating_frame_enabled: editLinuxFloatingFrameEnabled.value,
     quit_on_close: editQuitOnClose.value,
     close_action_prompted: desktopCloseBehaviorResetPending.value ? false : true,
@@ -3252,8 +3264,9 @@ async function persistSettings() {
   desktopCloseBehaviorResetPending.value = false;
   hasImportedSettingsPendingApply.value = false;
   if (sidebarObjectDisplayChanged) {
-    await connectionStore.refreshAllTree();
-  } else if (sidebarTablePageSizeChanged) {
+    await Promise.all(connectionStore.connections.map((connection) => connectionStore.refreshNavigationPresentation(connection.id)));
+  }
+  if (sidebarTablePageSizeChanged) {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
@@ -3358,6 +3371,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
     editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
     editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+    editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
     editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
     editCompletionTriggerMode.value = DEFAULT_EDITOR_SETTINGS.completionTriggerMode;
     editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
@@ -3418,6 +3432,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+    editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
     editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
     editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
     desktopCloseBehaviorResetPending.value = true;
@@ -3430,6 +3445,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
     editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+    editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3617,6 +3633,7 @@ function resetAllDefaults() {
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
+  editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
   editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
@@ -3643,6 +3660,7 @@ function resetAllDefaults() {
   editWindowControlsStyle.value = DEFAULT_EDITOR_SETTINGS.windowControlsStyle;
   editDisconnectConnectionsOnExit.value = DEFAULT_EDITOR_SETTINGS.disconnectConnectionsOnExit;
   editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
+  editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
   desktopCloseBehaviorResetPending.value = true;
@@ -3715,6 +3733,7 @@ function resetAllDefaults() {
   editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
+  editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -4879,6 +4898,7 @@ function applyImportedEditorSettings(imported: EditorSettingsImportPatch) {
 function applyImportedDesktopSettings(desktop: Partial<TransferableDesktopSettings>) {
   if (isWeb) return;
   if (desktop.show_tray_icon !== undefined) editShowTrayIcon.value = desktop.show_tray_icon;
+  if (desktop.minimize_to_tray_on_start !== undefined) editMinimizeToTrayOnStart.value = desktop.minimize_to_tray_on_start;
   if (desktop.quit_on_close !== undefined) editQuitOnClose.value = desktop.quit_on_close;
   if (desktop.icon_theme !== undefined) editIconTheme.value = desktop.icon_theme;
   if (desktop.debug_logging_enabled !== undefined) editDebugLoggingEnabled.value = desktop.debug_logging_enabled;
@@ -4913,6 +4933,7 @@ function getDraftConflictCategories(imported: EditorSettingsImportPatch, extras?
 
 function importedDesktopKeysTouchDraft(desktop: Partial<TransferableDesktopSettings>): boolean {
   if (desktop.show_tray_icon !== undefined && editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon) return true;
+  if (desktop.minimize_to_tray_on_start !== undefined && editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start) return true;
   if (desktop.quit_on_close !== undefined && editQuitOnClose.value !== settingsStore.desktopSettings.quit_on_close) return true;
   if (desktop.icon_theme !== undefined && editIconTheme.value !== settingsStore.desktopSettings.icon_theme) return true;
   if (desktop.debug_logging_enabled !== undefined && editDebugLoggingEnabled.value !== settingsStore.desktopSettings.debug_logging_enabled) return true;
@@ -7106,7 +7127,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       }
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -7156,7 +7177,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
         const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
         const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
         const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
-        if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+        await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
         await applySyncedDesktopSettings(result.desktopSettings);
         await connectionStore.initFromDisk();
         await savedSqlStore.reloadFromStorage();
@@ -7194,7 +7215,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runS3Action("download", async () => {
       const config = currentS3Config();
       const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -7227,7 +7248,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+    await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
     await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();
@@ -7311,6 +7332,7 @@ watch(
       await settingsStore.initAiConfigs();
       await settingsStore.initDesktopSettings();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
+      editMinimizeToTrayOnStart.value = settingsStore.desktopSettings.minimize_to_tray_on_start;
       editLinuxFloatingFrameEnabled.value = settingsStore.desktopSettings.linux_floating_frame_enabled ?? true;
       editQuitOnClose.value = settingsStore.desktopSettings.quit_on_close;
       editIconTheme.value = settingsStore.desktopSettings.icon_theme;
@@ -9710,6 +9732,16 @@ onUnmounted(() => {
                   <Switch id="editor-select-first-completion-on-open" v-model="editSelectFirstCompletionOnOpen" class="mt-0.5" />
                 </div>
 
+                <div data-settings-search-id="editor-compact-sql-completion-sources" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-compact-sql-completion-sources">{{ t("settings.compactSqlCompletionSources") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.compactSqlCompletionSourcesDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="editor-compact-sql-completion-sources" v-model="editCompactSqlCompletionSources" class="mt-0.5" />
+                </div>
+
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="editor-completion-auto-activation-delay">{{ t("settings.completionAutoActivationDelay") }}</Label>
@@ -10775,6 +10807,14 @@ onUnmounted(() => {
 
               <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
+                  <Label for="minimize-to-tray-on-start">{{ t("settings.minimizeToTrayOnStart") }}</Label>
+                  <p id="minimize-to-tray-on-start-description" class="text-xs text-muted-foreground">{{ t("settings.minimizeToTrayOnStartDescription") }}</p>
+                </div>
+                <Switch id="minimize-to-tray-on-start" v-model="editMinimizeToTrayOnStart" :disabled="!editShowTrayIcon" aria-describedby="minimize-to-tray-on-start-description" />
+              </div>
+
+              <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
                   <Label for="quit-on-close">{{ t("settings.quitOnClose") }}</Label>
                   <p class="text-xs text-muted-foreground">
                     {{ t("settings.quitOnCloseDescription") }}
@@ -11162,6 +11202,10 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+              </div>
+              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sidebar-show-tree-tools">{{ t("settings.sidebarShowTreeTools") }}</Label>
+                <Switch id="sidebar-show-tree-tools" v-model="editSidebarShowTreeTools" />
               </div>
               <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>
@@ -13402,10 +13446,10 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-3' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
                   <TabsTrigger value="s3">S3</TabsTrigger>
-                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
                   <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
@@ -13699,7 +13743,7 @@ LIMIT 100;</pre>
                       </div>
                       <label class="flex items-center gap-2 text-xs text-muted-foreground">
                         <input v-model="snippetRememberToken" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                        <span>{{ t("settings.syncSnippetRememberToken") }}</span>
+                        <span>{{ isWeb ? t("settings.syncSnippetRememberTokenWeb") : t("settings.syncSnippetRememberToken") }}</span>
                       </label>
                       <p class="text-xs text-muted-foreground">
                         {{ t("settings.syncSnippetTokenDescription") }}
@@ -13711,7 +13755,7 @@ LIMIT 100;</pre>
                       <div class="flex items-center justify-between gap-3">
                         <label class="flex items-center gap-2 text-xs text-muted-foreground">
                           <input v-model="snippetRememberPassphrase" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
-                          <span>{{ t("settings.syncSnippetRememberPassphrase") }}</span>
+                          <span>{{ isWeb ? t("settings.syncSnippetRememberPassphraseWeb") : t("settings.syncSnippetRememberPassphrase") }}</span>
                         </label>
                         <Button v-if="snippetHasSavedPassphrase" type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :title="t('settings.syncClearSavedPassword')" @click="clearSnippetSavedPassphrase">
                           <X class="mr-1 size-3.5" />
@@ -13722,10 +13766,10 @@ LIMIT 100;</pre>
                         {{ t("settings.syncSnippetPassphraseDescription") }}
                       </p>
                       <p class="text-xs text-muted-foreground">
-                        {{ t("settings.syncSnippetRememberPassphraseDescription") }}
+                        {{ isWeb ? t("settings.syncSnippetRememberPassphraseDescriptionWeb") : t("settings.syncSnippetRememberPassphraseDescription") }}
                       </p>
                     </div>
-                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                    <div v-if="!isWeb" class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
                       <label class="flex items-center gap-2 text-xs">
                         <input v-model="snippetAutoUploadChecked" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" :disabled="!snippetAutoUploadReady && !snippetAutoUploadChecked" />
                         <span class="font-medium">{{ t("settings.syncSnippetAutoUpload") }}</span>

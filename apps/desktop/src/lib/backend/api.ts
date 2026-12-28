@@ -54,6 +54,13 @@ function forward<K extends keyof Backend>(name: K, logErrorDetails = true): Back
 // ---------------------------------------------------------------------------
 
 // PL/SQL debugger
+export const plRoutineSupports = forward("plRoutineSupports", false);
+export const plRoutineInspect = forward("plRoutineInspect", false);
+export const plRoutineExecute = forward("plRoutineExecute", false);
+export const plRoutineStatus = forward("plRoutineStatus", false);
+export const plRoutineCancel = forward("plRoutineCancel", false);
+export const plRoutineGetResultPage = forward("plRoutineGetResultPage", false);
+export const plRoutineReleaseResults = forward("plRoutineReleaseResults", false);
 export const plDebugBootstrap = forward("plDebugBootstrap", false);
 export const plDebugInspect = forward("plDebugInspect", false);
 export const plDebugCompile = forward("plDebugCompile", false);
@@ -65,6 +72,7 @@ export const plDebugHeartbeat = forward("plDebugHeartbeat", false);
 export const plDebugOperation = forward("plDebugOperation", false);
 export const plDebugOperate = forward("plDebugOperate", false);
 export const plDebugRead = forward("plDebugRead", false);
+export const plDebugDiscardResults = forward("plDebugDiscardResults", false);
 
 // Connection
 export const testConnection = forward("testConnection");
@@ -82,6 +90,8 @@ export const connectDb = forward("connectDb");
 export const connectDbWithInfo = forward("connectDbWithInfo");
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
+export const capturePostgresSchemaRenameTarget = forward("capturePostgresSchemaRenameTarget");
+export const savePostgresSchemaRenamePreferences = forward("savePostgresSchemaRenamePreferences");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");
 export const lockConnectionWrites = forward("lockConnectionWrites");
 export const connectionWriteUnlockState = forward("connectionWriteUnlockState");

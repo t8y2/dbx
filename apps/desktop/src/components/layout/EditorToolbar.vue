@@ -62,8 +62,9 @@ import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { formatShortcutDisplay, formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import { canSaveSqlTab } from "@/lib/tabs/sqlTabSaveTarget";
+import { exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { canSaveRoutineToDatabase } from "@/lib/table/routineDefinitionSave";
-import { resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
+import { objectSourceExportFileName, resolveObjectSourceTabTarget } from "@/lib/table/objectSourceExport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { canFormatSqlForDatabaseType } from "@/lib/sql/sqlFormatter";
 import { copyToClipboard } from "@/lib/common/clipboard";
@@ -413,6 +414,26 @@ const explainAnalyzeTooltip = computed(() => {
 const canSaveSql = computed(() => canSaveSqlTab(props.activeTab));
 const canSavePrimary = computed(() => canSaveSql.value && !isReadOnlyObjectSourceDbSave.value && !objectSourceRefreshing.value);
 const canExportObjectSource = computed(() => isObjectSourceTab.value && !objectSourceRefreshing.value && hasSqlText.value);
+const routineSourceForExport = computed(() => {
+  const source = props.activeTab.objectSource;
+  return source && ["PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE_BODY"].includes(source.objectType) ? source : undefined;
+});
+watch(
+  () => !!routineSourceForExport.value,
+  () => void nextTick(scheduleToolbarMeasurement),
+);
+
+async function exportRoutineSource() {
+  const tab = props.activeTab;
+  const source = routineSourceForExport.value;
+  if (!source || tab.sourceLoad || !tab.sql.trim() || isObjectDependencySection(tab)) return;
+  const name = objectSourceExportFileName(source.name, source.objectType);
+  try {
+    if ((await exportSavedSqlFileContent(tab.sql, name)) === "saved") toast(t("sqlLibrary.exported"), 2000);
+  } catch (error) {
+    toast(t("sqlLibrary.exportFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
 const showMysqlReplacement = computed(() => {
   const source = props.activeTab.objectSource;
   return props.activeConnection?.db_type === "mysql" && isEditableObjectSourceTab.value && !isReadOnlyObjectSourceDbSave.value && !source?.draft && (source?.objectType === "PROCEDURE" || source?.objectType === "FUNCTION");
@@ -940,6 +961,14 @@ defineExpose({
         </TooltipTrigger>
         <TooltipContent>{{ saveTooltip }}</TooltipContent>
       </Tooltip>
+      <Tooltip v-if="routineSourceForExport">
+        <TooltipTrigger as-child>
+          <Button variant="ghost" size="icon" class="h-6 w-6" :disabled="!!activeTab.sourceLoad || !activeTab.sql.trim()" :aria-label="t('toolbar.saveRoutineToFile')" @click="exportRoutineSource">
+            <Download class="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent>{{ t("toolbar.saveRoutineToFile") }}</TooltipContent>
+      </Tooltip>
       <Tooltip v-if="isEditableObjectSourceTab">
         <TooltipTrigger as-child>
           <Button
@@ -1146,6 +1175,7 @@ defineExpose({
         <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="connectionHoverTooltipDelayMs" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
+            :disabled="!!activeTab.queryCreation"
             :model-value="activeConnectionValue"
             :connections="connectionStore.connections"
             :layout="connectionStore.sidebarLayout"
@@ -1183,6 +1213,7 @@ defineExpose({
       </div>
       <div v-if="showCatalogSelector" class="flex min-w-7 items-center gap-1">
         <SearchableSelect
+          :disabled="!!activeTab.queryCreation"
           object-kind="CATALOG"
           :model-value="activeCatalogValue"
           :options="activeCatalogNames"
@@ -1227,6 +1258,7 @@ defineExpose({
         <SearchableSelect
           object-kind="DATABASE"
           ref="databasePickerRef"
+          :disabled="!!activeTab.queryCreation"
           :model-value="activeDatabaseValue"
           :options="activeDatabaseOptions.length ? activeDatabaseOptions : activeDatabaseValue ? [activeDatabaseValue] : []"
           :placeholder="t('editor.selectDatabase')"
@@ -1289,6 +1321,7 @@ defineExpose({
         <SearchableSelect
           object-kind="SCHEMA"
           ref="schemaPickerRef"
+          :disabled="!!activeTab.queryCreation"
           :model-value="activeSchemaValue"
           :options="activeSchemaOptions.length ? activeSchemaOptions : activeSchemaValue ? [activeSchemaValue] : []"
           :placeholder="t('editor.selectSchema')"

@@ -858,7 +858,7 @@ function blurValueRule(id: string) {
             </template>
             <span v-else class="px-1 text-xs text-muted-foreground">{{ t("grid.filterBuilderNoValue") }}</span>
           </div>
-          <div v-else-if="filterModeUsesRange(rule.mode)" class="col-start-2 col-span-3 gap-1.5" :class="props.layout === 'popover' && props.dateTimeColumns?.has(rule.columnName) ? 'grid grid-cols-[minmax(0,1fr)_auto_auto]' : 'flex'">
+          <div v-else-if="filterModeUsesRange(rule.mode)" class="col-start-2 col-span-3 row-start-2 gap-1.5" :class="props.layout === 'popover' && props.dateTimeColumns?.has(rule.columnName) ? 'grid grid-cols-[minmax(0,1fr)_auto_auto]' : 'flex items-center'">
             <Input
               data-filter-value-editor
               :model-value="rule.rawValue"
@@ -923,7 +923,7 @@ function blurValueRule(id: string) {
               @select="emit('selectValueSuggestion', $event)"
             />
           </div>
-          <div v-else-if="filterModeUsesList(rule.mode)" class="col-start-2 col-span-3 flex items-start gap-1.5">
+          <div v-else-if="filterModeUsesList(rule.mode)" class="col-start-2 col-span-3 row-start-2 flex items-start gap-1.5">
             <textarea
               data-filter-value-editor
               :value="rule.rawValue"
@@ -992,10 +992,10 @@ function blurValueRule(id: string) {
             />
           </div>
           <div v-else class="flex h-7 items-center rounded-md border border-dashed px-2 text-xs text-muted-foreground">{{ t("grid.filterBuilderNoValue") }}</div>
-          <div v-if="props.layout !== 'text' && shouldShowValueShortcutHint(rule, index)" class="text-[11px] leading-none text-muted-foreground" :class="usesExpandedLayout(rule.mode) ? 'col-start-2 col-span-3 -mt-0.5' : 'col-start-4 row-start-2 -mt-0.5'">
+          <div v-if="props.layout !== 'text' && shouldShowValueShortcutHint(rule, index)" class="text-[11px] leading-none text-muted-foreground" :class="usesExpandedLayout(rule.mode) ? 'col-start-2 col-span-3 row-start-3 -mt-0.5' : 'col-start-4 row-start-2 -mt-0.5'">
             {{ t("grid.filterBuilderValueShortcutHint") }}
           </div>
-          <div class="flex items-center gap-0.5" :class="props.layout === 'text' ? 'col-start-6 row-start-1' : usesExpandedLayout(rule.mode) ? 'col-start-5 row-start-1 row-span-2' : 'col-start-5 row-start-1'">
+          <div class="flex items-center gap-0.5" :class="props.layout === 'text' ? 'col-start-6 row-start-1' : usesExpandedLayout(rule.mode) ? 'col-start-5 row-start-2 self-start' : 'col-start-5 row-start-1'">
             <Button
               v-if="filterModeNeedsValue(rule.mode) && !usesExpandedLayout(rule.mode) && rule.rawValue.length >= LONG_FILTER_VALUE_LENGTH"
               type="button"

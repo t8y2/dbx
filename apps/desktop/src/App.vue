@@ -80,7 +80,6 @@ import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import { useTauriEvents } from "@/composables/useTauriEvents";
 import { useCloseActionPrompt, type AppCloseAction, type AppCloseRequestOptions } from "@/composables/useCloseActionPrompt";
 import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
-import { disconnectConnectionsBeforeQuit } from "@/lib/app/appQuitCleanup";
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
@@ -121,6 +120,8 @@ import { buildEditableObjectSource } from "@/lib/table/objectSourceEditor";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { oracleTypeManagementRequest } from "@/lib/table/oracleTypeManagementRequest";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
+import { captureObjectSourceSavePreview, shouldConfirmObjectSourceSave } from "@/lib/editor/objectSourceDiff";
+import ObjectSourceSaveConfirmDialog from "@/components/objects/ObjectSourceSaveConfirmDialog.vue";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { buildMysqlRoutineReplacementSql, buildReplayableObjectSourceSql, objectSourceExportFileName, resolveObjectSourceTabTarget, saveObjectSourceToLocalFile, type ObjectSourceSavePayload } from "@/lib/table/objectSourceExport";
 import { saveRoutineDefinitionToDatabase } from "@/lib/table/routineDefinitionSave";
@@ -180,6 +181,7 @@ import {
   isObjectSourceSaveShortcutTarget,
   isOpenConnectionPickerShortcut,
   isOpenDatabasePickerShortcut,
+  isOpenPluginCenterShortcut,
   isOpenSchemaPickerShortcut,
   isOpenSettingsShortcut,
   isQuickOpenShortcut,
@@ -835,6 +837,7 @@ const saveSqlNewFolderInputRef = ref<InstanceType<typeof Input> | null>(null);
 const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
+let pendingRoutineClosePlan: ReturnType<typeof queryStore.captureRoutineWorkspaceClose> | undefined;
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -1681,7 +1684,14 @@ const {
   requestClose: requestAppClose,
   onQuitCancelled: () => queryStore.cancelClosePendingTab(),
   persist: () => queryStore.flushPendingPersist(),
+  settleWorkspaces: isDesktop ? settlePendingRoutines : undefined,
+  canClose: isDesktop ? canCloseRoutineWorkspaces : undefined,
   beforeQuit: disposeRuntimeBeforeQuit,
+  quitConnections: () => ({
+    enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
+    connectionIds: connectionStore.connectedIds,
+    disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
+  }),
   onReset: resetPendingAppClose,
   onCloseError: (error) => toast(String(error), 8000),
 });
@@ -2816,18 +2826,24 @@ function cancelPendingSaveAndClose() {
   cancelPendingAppClose();
 }
 
-async function disposeRuntimeBeforeQuit() {
-  await Promise.allSettled([
-    disposeAllSqlServerActivityTraces(),
-    disconnectConnectionsBeforeQuit({
-      enabled: settingsStore.editorSettings.disconnectConnectionsOnExit,
-      connectionIds: connectionStore.connectedIds,
-      disconnect: (connectionId) => connectionStore.disconnect(connectionId, { skipTabHandling: true, markClosedByUser: true }),
-    }),
-  ]);
+function settlePendingRoutines(isCurrent: () => boolean) {
+  const plan = pendingRoutineClosePlan;
+  pendingRoutineClosePlan = undefined;
+  return queryStore.settleRoutineWorkspaceClose(isCurrent, plan ?? []);
+}
+
+function canCloseRoutineWorkspaces() {
+  if (!queryStore.hasRoutineWorkspaces()) return true;
+  toast(t("routineExecution.transactionBusy"), 5000);
+  return false;
+}
+
+function disposeRuntimeBeforeQuit() {
+  return disposeAllSqlServerActivityTraces().catch(() => undefined);
 }
 
 function resetPendingAppClose() {
+  pendingRoutineClosePlan = undefined;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2926,6 +2942,7 @@ function requestAppClose(action: AppCloseAction, options: AppCloseRequestOptions
     if (action === "quit") cancelAppQuit();
     return;
   }
+  pendingRoutineClosePlan = isDesktop && action !== "hide" ? queryStore.captureRoutineWorkspaceClose() : undefined;
   pendingCloseActionChoice.value = !!options.requireCloseActionChoice;
   if (action !== "hide" && queryStore.hasUnsavedWindowTabs) {
     pendingAppCloseAction.value = action;
@@ -3349,8 +3366,69 @@ function openObjectSourceSaveToLibraryDialogForTab(tabId?: string) {
   openObjectSourceSaveToLibraryDialog(payload);
 }
 
+interface ObjectSourceSaveConfirmState {
+  open: boolean;
+  objectLabel: string;
+  objectType: string;
+  beforeText: string;
+  afterText: string;
+  resolve?: (confirmed: boolean) => void;
+}
+
+const objectSourceSaveConfirm = ref<ObjectSourceSaveConfirmState>({
+  open: false,
+  objectLabel: "",
+  objectType: "",
+  beforeText: "",
+  afterText: "",
+});
+
+function resolveObjectSourceSaveConfirm(confirmed: boolean) {
+  const resolver = objectSourceSaveConfirm.value.resolve;
+  objectSourceSaveConfirm.value = {
+    open: false,
+    objectLabel: "",
+    objectType: "",
+    beforeText: "",
+    afterText: "",
+  };
+  resolver?.(confirmed);
+}
+
+function requestObjectSourceSaveConfirm(tab: QueryTab): Promise<boolean> {
+  const source = tab.objectSource;
+  if (!source) return Promise.resolve(true);
+  const schema = source.schema || tab.schema || tab.database;
+  const objectLabel = schema ? `${schema}.${source.name}` : source.name;
+  return new Promise<boolean>((resolve) => {
+    if (objectSourceSaveConfirm.value.resolve) {
+      objectSourceSaveConfirm.value.resolve(false);
+    }
+    objectSourceSaveConfirm.value = {
+      open: true,
+      objectLabel,
+      objectType: source.objectType,
+      beforeText: tab.originalSql ?? "",
+      afterText: tab.sql,
+      resolve,
+    };
+  });
+}
+
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
-  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
+  const connection = connectionStore.getConfig(tab.connectionId);
+  const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
+  const skipConfirmForManagedType = !!tab.objectSource && isOracleFamilyTypeSource(databaseType, tab.objectSource.objectType);
+  if (!skipConfirmForManagedType && shouldConfirmObjectSourceSave(tab)) {
+    if (!connection) return false;
+    const previewIsCurrent = captureObjectSourceSavePreview(tab, connection);
+    if (!(await requestObjectSourceSaveConfirm(tab))) return false;
+    if (!queryStore.tabs.includes(tab) || !previewIsCurrent(connectionStore.getConfig(tab.connectionId))) {
+      toast(t("objects.sourceIdentityChanged"), 5000);
+      return false;
+    }
+  }
+  return saveObjectSourceTab(tab, { connection, queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
 }
 
 function saveSqlFolderDisplayName(id: string) {
@@ -4268,7 +4346,7 @@ function onQueryEditorObjectSourceSaved() {
 
 async function changeActiveConnection(tabId: string, connectionId: string) {
   const tab = resolveToolbarTab(tabId);
-  if (!tab) return;
+  if (!tab || tab.queryCreation) return;
   const connection = connectionStore.getConfig(connectionId);
   if (!connection) return;
   if (connectionRequiredTabId.value === tab.id) {
@@ -5491,6 +5569,12 @@ async function handleKeydown(e: KeyboardEvent) {
     openSettings();
     return;
   }
+  if (isOpenPluginCenterShortcut(e, shortcuts)) {
+    e.preventDefault();
+    e.stopPropagation();
+    openPluginCenterPage();
+    return;
+  }
   if (workspaceRendered() && activeTab.value?.mode === "pl-debug") {
     const debug = usePlDebugStore();
     if (
@@ -6334,6 +6418,7 @@ onUnmounted(() => {
                 @export="dialogs.onExportClick"
                 @start-resize="startSidebarResize"
                 @collapse="setSidebarOpen(false)"
+                @new-connection="showConnectionDialog = true"
                 @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
                 @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
                 @add-to-ai="addToAi"
@@ -7027,6 +7112,15 @@ onUnmounted(() => {
         :format-dialect="queryEditorObjectSourceFormatDialect"
         @saved="onQueryEditorObjectSourceSaved"
         @open-object="onOpenDependencyObject"
+      />
+      <ObjectSourceSaveConfirmDialog
+        :open="objectSourceSaveConfirm.open"
+        :object-label="objectSourceSaveConfirm.objectLabel"
+        :object-type="objectSourceSaveConfirm.objectType"
+        :before-text="objectSourceSaveConfirm.beforeText"
+        :after-text="objectSourceSaveConfirm.afterText"
+        @confirm="resolveObjectSourceSaveConfirm(true)"
+        @cancel="resolveObjectSourceSaveConfirm(false)"
       />
     </TooltipProvider>
     <div id="dbx-query-editor-tooltip-root" class="fixed left-0 top-0 z-[70] h-0 w-0 overflow-visible" :style="editorFontFamilyStyle" />

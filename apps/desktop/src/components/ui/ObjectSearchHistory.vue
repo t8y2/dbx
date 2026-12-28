@@ -5,7 +5,7 @@ import { useI18n } from "vue-i18n";
 import { useElementBounding } from "@vueuse/core";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 
-const props = defineProps<{ scope: "sidebar" | "sidebar-regex" | "objects" }>();
+const props = defineProps<{ scope: "sidebar" | "sidebar-regex" | "objects"; disabled?: boolean }>();
 const emit = defineEmits<{ select: [query: string] }>();
 const { t } = useI18n();
 const limit = 12;
@@ -42,7 +42,7 @@ function close() {
   active.value = -1;
 }
 
-watch(storageKey, close);
+watch([storageKey, () => props.disabled], close);
 
 function show(input: HTMLInputElement) {
   if (open.value) return;
@@ -86,19 +86,23 @@ function onKeydown(event: KeyboardEvent) {
   event.stopPropagation();
 }
 
-const inputProps = computed(() => ({
-  role: "combobox",
-  autocomplete: "off",
-  "aria-expanded": open.value,
-  "aria-controls": open.value ? listId : undefined,
-  "aria-activedescendant": active.value >= 0 ? listId + "-" + active.value : undefined,
-  onFocus: showIfEmpty,
-  onClick: showIfEmpty,
-  onBlur: close,
-  onInput: close,
-  onCompositionstart: close,
-  onKeydown,
-}));
+const inputProps = computed(() =>
+  props.disabled
+    ? { autocomplete: "off" }
+    : {
+        role: "combobox",
+        autocomplete: "off",
+        "aria-expanded": open.value,
+        "aria-controls": open.value ? listId : undefined,
+        "aria-activedescendant": active.value >= 0 ? listId + "-" + active.value : undefined,
+        onFocus: showIfEmpty,
+        onClick: showIfEmpty,
+        onBlur: close,
+        onInput: close,
+        onCompositionstart: close,
+        onKeydown,
+      },
+);
 
 defineExpose({ record });
 </script>

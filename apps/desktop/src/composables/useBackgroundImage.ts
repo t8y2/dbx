@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch, watchPostEffect, type ComputedRef, type Ref } from "vue";
 import { BACKGROUND_IMAGE_INVERTED_TEXT_VARS, BACKGROUND_IMAGE_SURFACE_VARS, backgroundImageSolidVarName, backgroundImageStyle, backgroundImageSurfaceAlpha, surfaceColorWithAlpha, type BackgroundImageSettings } from "@/lib/app/appBackgroundImage";
+import { isNativeWindowTransparencyActive, shouldApplyTranslucentSurfaces, TRANSLUCENT_SURFACE_VARS, TRANSLUCENT_SURFACES_ACTIVE_CLASS, translucentSurfacesAlpha } from "@/lib/app/translucentSurfaces";
 import { APP_CUSTOM_UI_COLOR_DEFS, appCustomUiColorValue, deriveCustomUiColors } from "@/lib/app/appTheme";
 import { readBackgroundImage } from "@/lib/backend/api";
 import { useTheme } from "@/composables/useTheme";
@@ -9,7 +10,8 @@ type SettingsStoreLike = { editorSettings: EditorSettings };
 
 export const BACKGROUND_IMAGE_ACTIVE_CLASS = "dbx-bg-active";
 
-const SURFACE_VAR_NAMES = new Set<string>(BACKGROUND_IMAGE_SURFACE_VARS);
+const ALL_TINTABLE_SURFACE_VARS = Array.from(new Set<string>([...BACKGROUND_IMAGE_SURFACE_VARS, ...TRANSLUCENT_SURFACE_VARS]));
+const SURFACE_VAR_NAMES = new Set<string>(ALL_TINTABLE_SURFACE_VARS);
 
 function base64ToBlob(base64: string): Blob {
   const binary = atob(base64);
@@ -31,6 +33,7 @@ export function useBackgroundImage(settingsStore: SettingsStoreLike): Background
   const backgroundObjectUrl = ref<string | null>(null);
   let warnedOnce = false;
   const backgroundSettings = computed(() => settingsStore.editorSettings.backgroundImage);
+  const translucentSurfacesSettings = computed(() => settingsStore.editorSettings.translucentSurfaces);
   const { isDark, themePalette, activeCustomUiColors, cornerStyle, themeRevision } = useTheme();
 
   function setAndRevokeObjectUrl(next: string | null) {
@@ -85,13 +88,14 @@ export function useBackgroundImage(settingsStore: SettingsStoreLike): Background
   const resetSurfaceColors = () => {
     const doc = document.documentElement;
     const customBase = customSurfaceBaseColors();
-    for (const varName of [...BACKGROUND_IMAGE_SURFACE_VARS, ...BACKGROUND_IMAGE_INVERTED_TEXT_VARS.map(backgroundImageSolidVarName)]) {
+    for (const varName of [...ALL_TINTABLE_SURFACE_VARS, ...BACKGROUND_IMAGE_INVERTED_TEXT_VARS.map(backgroundImageSolidVarName)]) {
       doc.style.removeProperty(varName);
     }
     for (const [varName, color] of customBase) {
       doc.style.setProperty(varName, color);
     }
     doc.classList.remove(BACKGROUND_IMAGE_ACTIVE_CLASS);
+    doc.classList.remove(TRANSLUCENT_SURFACES_ACTIVE_CLASS);
     return customBase;
   };
 
@@ -107,14 +111,21 @@ export function useBackgroundImage(settingsStore: SettingsStoreLike): Background
     void cornerStyle.value;
     void themeRevision.value;
     const doc = document.documentElement;
-    const alpha = backgroundImageSurfaceAlpha(backgroundSettings.value);
-    const isActive = active.value;
+    const isWallpaperActive = active.value;
+    const isTranslucentActive = shouldApplyTranslucentSurfaces(translucentSurfacesSettings.value, {
+      nativeWindowTransparent: isNativeWindowTransparencyActive(),
+      wallpaperActive: isWallpaperActive,
+    });
     const customBase = resetSurfaceColors();
-    doc.classList.toggle(BACKGROUND_IMAGE_ACTIVE_CLASS, isActive);
-    if (!isActive) return;
+    doc.classList.toggle(BACKGROUND_IMAGE_ACTIVE_CLASS, isWallpaperActive);
+    doc.classList.toggle(TRANSLUCENT_SURFACES_ACTIVE_CLASS, isTranslucentActive);
+    if (!isWallpaperActive && !isTranslucentActive) return;
+
+    const targetVars = isWallpaperActive ? BACKGROUND_IMAGE_SURFACE_VARS : TRANSLUCENT_SURFACE_VARS;
+    const alpha = isWallpaperActive ? backgroundImageSurfaceAlpha(backgroundSettings.value) : translucentSurfacesAlpha(translucentSurfacesSettings.value);
     const computedStyle = getComputedStyle(doc);
-    const baseColors = new Map([...BACKGROUND_IMAGE_SURFACE_VARS, ...BACKGROUND_IMAGE_INVERTED_TEXT_VARS].map((varName) => [varName, (customBase.get(varName) ?? computedStyle.getPropertyValue(varName)).trim()]));
-    for (const varName of BACKGROUND_IMAGE_SURFACE_VARS) {
+    const baseColors = new Map([...targetVars, ...BACKGROUND_IMAGE_INVERTED_TEXT_VARS].map((varName) => [varName, (customBase.get(varName) ?? computedStyle.getPropertyValue(varName)).trim()]));
+    for (const varName of targetVars) {
       const base = baseColors.get(varName)!;
       const tinted = surfaceColorWithAlpha(base, alpha);
       if (tinted) doc.style.setProperty(varName, tinted);

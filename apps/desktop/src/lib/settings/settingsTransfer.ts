@@ -177,6 +177,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "customThemes",
     "activeCustomThemeId",
     "backgroundImage",
+    "translucentSurfaces",
     "toolbarItems",
     "toolbarItemOrder",
     "welcomePageMode",

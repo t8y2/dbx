@@ -405,6 +405,7 @@ import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDataba
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
 import { BACKGROUND_IMAGE_DISPLAY_MODES, BACKGROUND_IMAGE_STORAGE_LIMIT_BYTES, defaultBackgroundImageSettings, normalizeBackgroundImageDisplayMode, type BackgroundImageSettings } from "@/lib/app/appBackgroundImage";
+import { isNativeWindowTransparencyActive, normalizeTranslucentSurfacesSettings, TRANSLUCENT_SURFACES_MAX_OPACITY, TRANSLUCENT_SURFACES_MIN_OPACITY, type TranslucentSurfacesSettings } from "@/lib/app/translucentSurfaces";
 import {
   editorSettingsDraftChanged,
   editorSettingsDraftFromSettings,
@@ -842,6 +843,9 @@ const editUiScale = ref(settingsStore.editorSettings.uiScale);
 const editFontSmoothing = ref(settingsStore.editorSettings.fontSmoothing);
 const editTheme = ref(settingsStore.editorSettings.theme);
 const editBackgroundImage = ref<BackgroundImageSettings>(cloneBackgroundImageDraft(settingsStore.editorSettings.backgroundImage));
+const editTranslucentSurfaces = ref<TranslucentSurfacesSettings>(cloneTranslucentSurfacesDraft(settingsStore.editorSettings.translucentSurfaces));
+const translucentSurfacesOpacityPercent = computed(() => Math.round(editTranslucentSurfaces.value.opacity * 100));
+const nativeWindowTransparencyActive = computed(() => !isWeb && getPlatform() === "linux" && isNativeWindowTransparencyActive());
 const backgroundImageTransparencyPercent = computed(() => Math.round((1 - editBackgroundImage.value.opacity) * 100));
 const backgroundImageFileMissing = ref(false);
 // Set when the draft clears a configured image; the stored copy is only
@@ -1485,6 +1489,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     fontSmoothing: editFontSmoothing.value,
     theme: editTheme.value,
     backgroundImage: editBackgroundImage.value,
+    translucentSurfaces: editTranslucentSurfaces.value,
     customThemes: editCustomThemes.value,
     activeCustomThemeId: editActiveCustomThemeId.value,
     executeMode: editExecuteMode.value,
@@ -1732,6 +1737,19 @@ watch(
 // --- Background image draft state ---
 function cloneBackgroundImageDraft(settings: BackgroundImageSettings): BackgroundImageSettings {
   return JSON.parse(JSON.stringify(settings)) as BackgroundImageSettings;
+}
+
+function cloneTranslucentSurfacesDraft(settings: TranslucentSurfacesSettings): TranslucentSurfacesSettings {
+  return normalizeTranslucentSurfacesSettings(settings);
+}
+
+function updateTranslucentSurfacesEnabled(enabled: boolean) {
+  editTranslucentSurfaces.value = { ...editTranslucentSurfaces.value, enabled };
+}
+
+function updateTranslucentSurfacesOpacityPercent(percent: number) {
+  const opacity = Math.min(TRANSLUCENT_SURFACES_MAX_OPACITY, Math.max(TRANSLUCENT_SURFACES_MIN_OPACITY, Math.round(percent) / 100));
+  editTranslucentSurfaces.value = { ...editTranslucentSurfaces.value, opacity };
 }
 
 async function checkBackgroundImageFileExists() {
@@ -2379,6 +2397,7 @@ function syncEditorSettingsDraftFromStore() {
   editFontSmoothing.value = settingsStore.editorSettings.fontSmoothing;
   editTheme.value = settingsStore.editorSettings.theme;
   editBackgroundImage.value = cloneBackgroundImageDraft(settingsStore.editorSettings.backgroundImage);
+  editTranslucentSurfaces.value = cloneTranslucentSurfacesDraft(settingsStore.editorSettings.translucentSurfaces);
   pendingBackgroundImageCleanup = null;
   editCustomThemes.value = [...(settingsStore.editorSettings.customThemes.length > 0 ? settingsStore.editorSettings.customThemes : DEFAULT_CUSTOM_THEMES)];
   editActiveCustomThemeId.value = settingsStore.editorSettings.activeCustomThemeId || editCustomThemes.value[0]?.id || "default";
@@ -2619,6 +2638,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontSmoothing: editFontSmoothing,
   theme: editTheme,
   backgroundImage: editBackgroundImage,
+  translucentSurfaces: editTranslucentSurfaces,
   customThemes: editCustomThemes,
   activeCustomThemeId: editActiveCustomThemeId,
   executeMode: editExecuteMode,
@@ -2856,6 +2876,7 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
     sqlShortcuts: (value) => mergeDefaultSqlShortcuts((value as SqlShortcutAction[]).map(editableSqlShortcut)),
     sqlVariableSyntaxOverrides: (value) => normalizeSqlVariableSyntaxOverrides(value as EditorSettings["sqlVariableSyntaxOverrides"]),
     backgroundImage: (value) => cloneBackgroundImageDraft(value as BackgroundImageSettings),
+    translucentSurfaces: (value) => cloneTranslucentSurfacesDraft(value as TranslucentSurfacesSettings),
   });
 }
 // Sync from store when dialog opens
@@ -10651,6 +10672,38 @@ onUnmounted(() => {
                   </p>
                 </div>
                 <Switch id="linux-floating-frame" v-model="editLinuxFloatingFrameEnabled" />
+              </div>
+
+              <div v-if="!isWeb && getPlatform() === 'linux'" class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="flex items-center justify-between gap-4">
+                  <div class="space-y-1">
+                    <Label for="translucent-surfaces">{{ t("settings.translucentSurfaces") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.translucentSurfacesDescription") }}</p>
+                    <p v-if="editTranslucentSurfaces.enabled && !nativeWindowTransparencyActive" role="status" aria-live="polite" class="border-l-2 border-amber-500 pl-2 text-xs text-amber-700 dark:text-amber-300">
+                      {{ linuxFloatingFrameUnavailableHint ?? t("settings.translucentSurfacesRequiresWindowTransparency") }}
+                    </p>
+                    <p v-else-if="editTranslucentSurfaces.enabled && editBackgroundImage.filePath" role="status" aria-live="polite" class="border-l-2 border-amber-500 pl-2 text-xs text-amber-700 dark:text-amber-300">
+                      {{ t("settings.translucentSurfacesWallpaperHint") }}
+                    </p>
+                  </div>
+                  <Switch id="translucent-surfaces" :model-value="editTranslucentSurfaces.enabled" @update:model-value="updateTranslucentSurfacesEnabled" />
+                </div>
+                <div v-if="editTranslucentSurfaces.enabled" class="space-y-1 pt-1">
+                  <div class="flex items-center justify-between gap-2">
+                    <Label for="translucent-surfaces-opacity" class="text-xs text-muted-foreground">{{ t("settings.translucentSurfacesOpacity") }}</Label>
+                    <span class="text-xs tabular-nums text-muted-foreground">{{ translucentSurfacesOpacityPercent }}%</span>
+                  </div>
+                  <input
+                    id="translucent-surfaces-opacity"
+                    type="range"
+                    :min="Math.round(TRANSLUCENT_SURFACES_MIN_OPACITY * 100)"
+                    :max="Math.round(TRANSLUCENT_SURFACES_MAX_OPACITY * 100)"
+                    step="1"
+                    :value="translucentSurfacesOpacityPercent"
+                    class="w-full accent-primary"
+                    @input="updateTranslucentSurfacesOpacityPercent(Number(($event.target as HTMLInputElement).value))"
+                  />
+                </div>
               </div>
 
               <div v-if="!isWeb" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

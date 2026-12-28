@@ -14,6 +14,7 @@ import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP } from "@/lib/app/appFonts";
 import { emitAlwaysOnTopToolbarVisibilityChanged } from "@/lib/app/windowAlwaysOnTop";
 import { defaultBackgroundImageSettings, normalizeBackgroundImageSettings, type BackgroundImageSettings } from "@/lib/app/appBackgroundImage";
+import { defaultTranslucentSurfacesSettings, normalizeTranslucentSurfacesSettings, type TranslucentSurfacesSettings } from "@/lib/app/translucentSurfaces";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { setDebugLoggingEnabled } from "@/lib/backend/debugLog";
@@ -1117,6 +1118,7 @@ export interface EditorSettings {
   fontSmoothing: boolean;
   theme: EditorTheme;
   backgroundImage: BackgroundImageSettings;
+  translucentSurfaces: TranslucentSurfacesSettings;
   customThemeColors: CustomThemeColors;
   customThemes: CustomTheme[];
   activeCustomThemeId: string;
@@ -1628,6 +1630,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontSmoothing: false,
   theme: "app",
   backgroundImage: defaultBackgroundImageSettings(),
+  translucentSurfaces: defaultTranslucentSurfacesSettings(),
   customThemeColors: { ...DEFAULT_CUSTOM_THEME_COLORS },
   customThemes: [...DEFAULT_CUSTOM_THEMES],
   activeCustomThemeId: "default",
@@ -2864,6 +2867,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     defaultTransactionMode: normalizeDefaultTransactionMode(settings.defaultTransactionMode),
     keepExplicitTransactionInAutoCommit: settings.keepExplicitTransactionInAutoCommit === true,
     backgroundImage: normalizeBackgroundImageSettings(settings.backgroundImage),
+    translucentSurfaces: normalizeTranslucentSurfacesSettings(settings.translucentSurfaces),
   };
 }
 
@@ -3554,6 +3558,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.uiScale !== undefined) editorSettings.value.uiScale = normalizeUiScale(partial.uiScale);
     if (partial.fontSmoothing !== undefined) editorSettings.value.fontSmoothing = partial.fontSmoothing === true;
     if (partial.backgroundImage !== undefined) editorSettings.value.backgroundImage = normalizeBackgroundImageSettings(partial.backgroundImage);
+    if (partial.translucentSurfaces !== undefined) editorSettings.value.translucentSurfaces = normalizeTranslucentSurfacesSettings(partial.translucentSurfaces);
     if (partial.theme !== undefined) editorSettings.value.theme = partial.theme;
     if (partial.customThemeColors !== undefined) {
       editorSettings.value.customThemeColors = {

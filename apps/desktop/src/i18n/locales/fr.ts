@@ -2419,6 +2419,7 @@ export default withEnglishFallback({
     sshTotpSecret: "Clé TOTP",
     sshTotpSecretPlaceholder: "Clé Base32, par exemple JBSWY3DPEHPK3PXP",
     sshTotpSecretHint: "Facultatif. Une fois renseignée, DBX calculera lui-même le code dynamique à 6 chiffres, sans saisie manuelle à chaque fois. Obligatoire pour les connexions MCP à un bastion nécessitant une authentification à deux facteurs.",
+    oraclePasswordExpiredHint: "Le mot de passe de ce compte Oracle a expiré (ORA-28001). Veuillez définir un nouveau mot de passe dans la fenêtre contextuelle ou réinitialiser le mot de passe côté serveur, puis réessayer.",
   },
   editor: {
     duckdbDraining: "La requête DuckDB précédente est encore en cours d'arrêt. Veuillez réessayer dans un instant.",
@@ -2962,6 +2963,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "Correspondance des valeurs",
     formatterEnumMappingInvalid: "Saisissez un objet JSON dont les libellés sont des textes non vides.",
     duplicateColumnTitle: "Noms de colonnes en double",
+    duplicateColumnHideToday: "Masquer pour aujourd’hui",
     duplicateColumnDisplay: "Seuls les en-têtes ont changé",
     duplicateColumnHint: "Le nom de colonne « {name} » est en double. Utilisez AS pour lui donner un alias unique.",
     showStatusSql: "Afficher le SQL dans le pied de page",

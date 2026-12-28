@@ -2443,6 +2443,7 @@ export default withEnglishFallback({
     expiredPasswordSubmitting: "正在更新密碼...",
     disconnectSelectedPartialFailures: "已中斷 {succeeded} 個連線，{failed} 個失敗：{failures}",
     disconnectAllFailed: "中斷失敗：{failures}",
+    oraclePasswordExpiredHint: "該 Oracle 帳號密碼已過期（ORA-28001），請在彈出視窗中設定新密碼，或在伺服器端重設密碼後重試。",
   },
   editor: {
     duckdbDraining: "上一筆 DuckDB 查詢仍在停止，請稍後重試。",
@@ -2911,6 +2912,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "列舉映射",
     formatterEnumMappingInvalid: "請輸入 JSON 物件，標籤須為非空文字。",
     duplicateColumnTitle: "結果欄位重名",
+    duplicateColumnHideToday: "今天不再提示",
     duplicateColumnDisplay: "僅調整欄位標題顯示",
     duplicateColumnHint: "結果欄位名稱「{name}」重複，建議用 AS 指定不同的別名。",
     savingBulkChanges: "正在儲存 {count} 項變更",

@@ -2387,6 +2387,7 @@ export default withEnglishFallback({
     agentStartupTrustDirHint: "Agent 시작에 실패한 것은 보안 소프트웨어가 DBX의 Agent 파일을 검사하거나 차단하고 있기 때문일 수 있습니다. 아래 디렉터리를 보안 소프트웨어의 신뢰 영역(화이트리스트)에 추가한 후 다시 시도하세요: {dir}",
     disconnectSelectedPartialFailures: "연결 {succeeded}개를 해제했고 {failed}개가 실패했습니다: {failures}",
     disconnectAllFailed: "연결 해제 실패: {failures}",
+    oraclePasswordExpiredHint: "해당 Oracle 계정의 비밀번호가 만료되었습니다(ORA-28001). 팝업 창에서 새 비밀번호를 설정하거나 서버에서 비밀번호를 재설정한 후 다시 시도하세요.",
   },
   editor: {
     duckdbDraining: "이전 DuckDB 쿼리가 아직 중지 중입니다. 잠시 후 다시 시도해 주세요.",
@@ -2932,6 +2933,7 @@ export default withEnglishFallback({
     formatterEnumMapping: "열거 값 매핑",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",
     duplicateColumnTitle: "중복된 열 이름",
+    duplicateColumnHideToday: "오늘 하루 보지 않기",
     duplicateColumnDisplay: "열 머리글만 변경됨",
     duplicateColumnHint: "결과 열 이름 ‘{name}’이 중복됩니다. AS로 다른 별칭을 지정하세요.",
     savingBulkChanges: "변경 사항 {count}개 저장 중",

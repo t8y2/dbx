@@ -4061,6 +4061,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON 無效（第 {line} 行，第 {column} 欄）：{message}",
     insertJsonValid: "JSON 有效（{count} 個文件）。",
     insertJsonAdded: "已新增 {count} 個文件。",
+    jsonDocumentReopen: "表格或目標已變更。請處理未儲存的變更後重新開啟 JSON 編輯器。",
     insertJsonPartialFailure: "已插入 {inserted}/{total} 個文件，隨後失敗：{message}",
     editRow: "編輯列",
     editRowSelectHint: "選取一列已儲存的資料，以 JSON 編輯",

@@ -4000,6 +4000,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON 无效（第 {line} 行，第 {column} 列）：{message}",
     insertJsonValid: "JSON 有效（{count} 个文档）。",
     insertJsonAdded: "已添加 {count} 个文档。",
+    jsonDocumentReopen: "表格或目标已变化。请处理未保存的更改后重新打开 JSON 编辑器。",
     insertJsonPartialFailure: "已插入 {inserted}/{total} 个文档，随后失败：{message}",
     editRow: "编辑行",
     editRowSelectHint: "选择一行已保存的数据，以 JSON 编辑",

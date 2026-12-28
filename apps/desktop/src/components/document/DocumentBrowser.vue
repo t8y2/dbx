@@ -1800,10 +1800,11 @@ function documentRoutingFromGridRow(row: MongoInputValue[] | undefined, columns:
 }
 
 function documentStoreWriteApis(documentType?: string) {
+  const { connectionId, database, collection } = props;
   return {
-    insert: (docJson: string, routing?: string) => api.documentInsertDocument(props.connectionId, props.database, props.collection, docJson, routing),
-    update: (id: string, docJson: string, routing?: string) => api.documentUpdateDocument(props.connectionId, props.database, props.collection, id, docJson, routing),
-    delete: (id: string, routing?: string) => api.documentDeleteDocument(props.connectionId, props.database, props.collection, id, routing, documentType),
+    insert: (docJson: string, routing?: string) => api.documentInsertDocument(connectionId, database, collection, docJson, routing),
+    update: (id: string, docJson: string, routing?: string) => api.documentUpdateDocument(connectionId, database, collection, id, docJson, routing),
+    delete: (id: string, routing?: string) => api.documentDeleteDocument(connectionId, database, collection, id, routing, documentType),
   };
 }
 
@@ -2934,21 +2935,41 @@ function parseMongoJsonDocumentText(text: string): JsonRecord {
 // Insert JSON Document / Edit Row dialogs on the MongoDB grid. Text goes
 // through the same parser as the side-panel editor, so Extended JSON and
 // large numbers keep their types.
-const mongoJsonDocumentEditor = computed<DataGridJsonDocumentEditor | undefined>(() => {
-  if (documentStoreProvider.value.kind !== "mongodb") return undefined;
-  return {
-    breadcrumb: [breadcrumbConnectionName.value, breadcrumbDatabaseName.value, props.collection].filter(Boolean),
-    insert: insertMongoJsonDocumentsFromGrid,
-    documentText: (sourceIndex) => {
-      const document = documents.value[sourceIndex];
-      return document === undefined ? undefined : stringifyDocumentStoreValue(document, "mongodb", 2);
-    },
-    update: updateMongoJsonDocumentFromGrid,
+const openMongoJsonDocument: DataGridJsonDocumentEditor = (sourceIndex) => {
+  if (loading.value || isSavingDocument.value || !documentStoreEditable.value || documentStoreProvider.value.kind !== "mongodb") return;
+  const { connectionId, database, collection } = props;
+  const connectionFingerprint = () => {
+    const config = connectionStore.getConfig(connectionId);
+    return config && connectionConfigFingerprint(config);
   };
-});
+  const fingerprint = connectionFingerprint();
+  let generation = documentRequestGeneration;
+  const original = sourceIndex === undefined ? undefined : documents.value[sourceIndex];
+  const id = documentIdentity(original);
+  if (sourceIndex !== undefined && (!original || id === null)) return;
 
-async function insertMongoJsonDocumentsFromGrid(text: string) {
-  if (!documentStoreEditable.value) throw new Error(t("grid.batchAppendPasteNotEditable"));
+  const targetIsCurrent = () => generation === documentRequestGeneration && documentStoreProvider.value.kind === "mongodb" && props.connectionId === connectionId && props.database === database && props.collection === collection && connectionFingerprint() === fingerprint;
+  return {
+    mode: original ? "update" : "insert",
+    breadcrumb: [breadcrumbConnectionName.value, breadcrumbDatabaseName.value, collection].filter(Boolean),
+    initialText: original && stringifyDocumentStoreValue(original, "mongodb", 2),
+    async submit(text) {
+      if (loading.value || isSavingDocument.value || !documentStoreEditable.value || !targetIsCurrent()) throw new Error(t("grid.jsonDocumentReopen"));
+      if (sourceIndex === undefined) {
+        await insertMongoJsonDocumentsFromGrid(text, targetIsCurrent);
+        // "Add another" keeps this dialog open across its own successful reload.
+        generation = documentRequestGeneration;
+        return;
+      }
+      const current = documents.value[sourceIndex];
+      if (!current || current !== original || documentIdentity(current) !== id) throw new Error(t("grid.jsonDocumentReopen"));
+      await replaceStoredDocument(original, parseMongoJsonDocumentText(text));
+      if (targetIsCurrent()) await reloadDocumentsAfterMutationOrRefresh();
+    },
+  };
+};
+
+async function insertMongoJsonDocumentsFromGrid(text: string, targetIsCurrent: () => boolean) {
   const documentsToInsert = splitInsertJsonDocumentTexts(text).map(parseMongoJsonDocumentText);
   const apis = documentStoreWriteApis();
   let inserted = 0;
@@ -2962,14 +2983,8 @@ async function insertMongoJsonDocumentsFromGrid(text: string) {
     if (inserted === 0) throw new Error(message);
     throw new Error(t("grid.insertJsonPartialFailure", { inserted, total: documentsToInsert.length, message }));
   } finally {
-    if (inserted > 0) await reloadDocumentsAfterMutationOrRefresh();
+    if (inserted > 0 && targetIsCurrent()) await reloadDocumentsAfterMutationOrRefresh();
   }
-}
-
-async function updateMongoJsonDocumentFromGrid(sourceIndex: number, text: string) {
-  if (!documentStoreEditable.value) throw new Error(t("grid.batchAppendPasteNotEditable"));
-  await replaceStoredDocument(documents.value[sourceIndex], parseMongoJsonDocumentText(text));
-  await reloadDocumentsAfterMutationOrRefresh();
 }
 
 async function applyDeleteDoc(idx: number) {
@@ -3508,7 +3523,7 @@ defineExpose({ focusSearch });
       :mongo-update-target="mongoUpdateTarget"
       :editable="documentStoreEditable"
       :custom-save-handler="customSaveHandler"
-      :json-document-editor="mongoJsonDocumentEditor"
+      :json-document-editor="documentStoreProvider.kind === 'mongodb' ? openMongoJsonDocument : undefined"
       :sort-column="documentStoreProvider.kind === 'mongodb' ? documentPrimarySort?.columnName : undefined"
       :sort-column-index="documentStoreProvider.kind === 'mongodb' && documentPrimarySort ? gridResult.columns.indexOf(documentPrimarySort.columnName) : undefined"
       :sort-direction="documentStoreProvider.kind === 'mongodb' ? documentPrimarySort?.direction : undefined"

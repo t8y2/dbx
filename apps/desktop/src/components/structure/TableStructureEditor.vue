@@ -22,7 +22,17 @@ import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
 import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { executeOceanbasePrimaryKeyPlan, readOceanbasePrimaryKeySnapshot, prepareOraclePrimaryKeyChange, OceanbasePrimaryKeyValidationError, type ExistingPrimaryKeyChange, type OceanbasePrimaryKeyPlan, type PrimaryKeyTarget } from "@/lib/database/oceanbasePrimaryKey";
+import {
+  canQuickDropExistingPrimaryKey,
+  executeOceanbasePrimaryKeyPlan,
+  findExistingPrimaryKeyConstraint,
+  readOceanbasePrimaryKeySnapshot,
+  prepareOraclePrimaryKeyChange,
+  OceanbasePrimaryKeyValidationError,
+  type ExistingPrimaryKeyChange,
+  type OceanbasePrimaryKeyPlan,
+  type PrimaryKeyTarget,
+} from "@/lib/database/oceanbasePrimaryKey";
 import {
   executeOracleForeignKeyCreatePlan,
   executeOracleForeignKeyPlan,
@@ -2772,6 +2782,7 @@ watch(
   () => invalidateOracleIndexReady(),
 );
 const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle"));
+const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
@@ -2936,6 +2947,23 @@ async function editExistingPrimaryKey(constraint: ConstraintInfo, remove = false
   existingPrimaryKeyDraft.value = { name: current.name, originalColumns: [...current.columns], columns: remove ? [] : [...current.columns] };
   if (databaseType.value === "oracle") existingPrimaryKeyDraft.value.oracleIndex = { policy: "keep", owner: metadataSchema.value, name: "" };
   primaryKeyNewColumn.value = "";
+}
+
+async function startDropExistingPrimaryKey() {
+  if (!hasExistingOraclePrimaryKey.value || loading.value || saving.value || primaryKeyBusy.value || hasPendingStructureChanges(false)) return;
+  let pkConstraint = findExistingPrimaryKeyConstraint(constraints.value);
+  if (!pkConstraint) {
+    const target = JSON.stringify(primaryKeyTarget());
+    await loadStructure(true, { columns: true, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true });
+    if (primaryKeyUnmounted || target !== JSON.stringify(primaryKeyTarget())) return;
+    pkConstraint = findExistingPrimaryKeyConstraint(constraints.value);
+  }
+  activeTab.value = "constraints";
+  if (!pkConstraint) {
+    errorMessage.value = t("oceanbasePrimaryKey.incompleteMetadata");
+    return;
+  }
+  await editExistingPrimaryKey(pkConstraint, true);
 }
 
 function moveExistingPrimaryKeyColumn(index: number, direction: number) {
@@ -9500,6 +9528,20 @@ watch(
                 <span class="structure-toolbar-label">{{ t("grid.copyColumnNames") }}</span>
               </Button>
               <Button
+                v-if="activeTab === 'columns' && hasExistingOraclePrimaryKey"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary text-destructive hover:text-destructive']"
+                :disabled="loading || saving || primaryKeyBusy || hasPendingStructureChanges(false)"
+                :title="t('structureEditor.dropPrimaryKey')"
+                :aria-label="t('structureEditor.dropPrimaryKey')"
+                data-test="structure-drop-primary-key"
+                @click="startDropExistingPrimaryKey"
+              >
+                <KeyRound :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.dropPrimaryKey") }}</span>
+              </Button>
+              <Button
                 v-if="activeTab === 'columns'"
                 size="sm"
                 variant="outline"
@@ -9908,6 +9950,7 @@ watch(
                               type="checkbox"
                               :class="structureCheckboxClass"
                               :disabled="isPrimaryKeyDisabled(column)"
+                              :title="isPrimaryKeyDisabled(column) && hasExistingOraclePrimaryKey ? t('structureEditor.oraclePrimaryKeyManagedInConstraintsHint') : undefined"
                               :aria-label="t('structureEditor.primaryKey')"
                               @change="
                                 () => {
@@ -10635,6 +10678,10 @@ watch(
                       >
                     </Select>
                     <Button variant="outline" size="sm" :disabled="primaryKeyBusy || !primaryKeyNewColumn" @click="addExistingPrimaryKeyColumn">{{ t("structureEditor.addColumn") }}</Button>
+                    <Button v-if="existingPrimaryKeyChanged" size="sm" :variant="!existingPrimaryKeyDraft.columns.length ? 'destructive' : 'default'" :disabled="!canApply" data-test="existing-primary-key-apply" @click="applyChanges">
+                      <Check class="h-3.5 w-3.5" />
+                      {{ !existingPrimaryKeyDraft.columns.length ? t("structureEditor.dropPrimaryKey") : t("structureEditor.apply") }}
+                    </Button>
                     <Button variant="ghost" size="sm" :disabled="primaryKeyBusy" @click="existingPrimaryKeyDraft = undefined">{{ t("common.cancel") }}</Button>
                   </div>
                   <div v-if="existingPrimaryKeyDraft.oracleIndex" class="space-y-1">

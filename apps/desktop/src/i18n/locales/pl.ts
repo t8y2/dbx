@@ -6079,6 +6079,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Anuluj",
     copyColumnsApply: "Kopiuj pola ({count})",
     columnTemplates: "Wstaw predefiniowane pola",
+    dropPrimaryKey: "Usuń klucz główny",
+    oraclePrimaryKeyManagedInConstraintsHint: "Istniejące klucze główne Oracle można edytować lub usunąć na karcie Ograniczenia albo przyciskiem Usuń klucz główny.",
     configureColumnTemplates: "Konfiguruj predefiniowane pola",
     presetFieldsTemplate: "Zestaw predefiniowanych pól",
     searchColumns: "Szukaj kolumny/komentarza",

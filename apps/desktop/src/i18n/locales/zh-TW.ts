@@ -6326,6 +6326,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "取消",
     copyColumnsApply: "複製 {count} 個欄位",
     columnTemplates: "插入預設欄位",
+    dropPrimaryKey: "刪除主鍵",
+    oraclePrimaryKeyManagedInConstraintsHint: "Oracle 已有主鍵可在「約束」頁籤中編輯或刪除，或點擊工具列「刪除主鍵」快捷操作。",
     configureColumnTemplates: "設定預設欄位",
     presetFieldsTemplate: "預設欄位組合",
     hideCommonColumns: "隱藏公共欄位",

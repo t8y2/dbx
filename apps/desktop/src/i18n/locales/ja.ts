@@ -7213,6 +7213,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "キャンセル",
     copyColumnsApply: "{count} 列をコピー",
     columnTemplates: "プリセット列を挿入",
+    dropPrimaryKey: "主キーを削除",
+    oraclePrimaryKeyManagedInConstraintsHint: "既存の Oracle 主キーは「制約」タブまたはツールバーの「主キーを削除」から編集・削除できます。",
     configureColumnTemplates: "プリセット列を設定",
     presetFieldsTemplate: "プリセット列セット",
     hideCommonColumns: "共通フィールドを非表示",

@@ -7914,6 +7914,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "取消",
     copyColumnsApply: "复制 {count} 个字段",
     columnTemplates: "插入预设字段",
+    dropPrimaryKey: "删除主键",
+    oraclePrimaryKeyManagedInConstraintsHint: "Oracle 已有主键可在「约束」页签中编辑或删除，或点击工具栏「删除主键」快捷操作。",
     configureColumnTemplates: "配置预设字段",
     presetFieldsTemplate: "预设字段组合",
     hideCommonColumns: "隐藏公共字段",

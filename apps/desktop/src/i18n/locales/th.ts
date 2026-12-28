@@ -7791,6 +7791,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "ยกเลิก",
     copyColumnsApply: "คัดลอก Field {count} รายการ",
     columnTemplates: "แทรก Fields ที่ตั้งไว้ล่วงหน้า",
+    dropPrimaryKey: "ลบคีย์หลัก",
+    oraclePrimaryKeyManagedInConstraintsHint: "คีย์หลัก Oracle ที่มีอยู่สามารถแก้ไขหรือลบได้จากแท็บข้อจำกัด หรือปุ่มลบคีย์หลักบนแถบเครื่องมือ",
     configureColumnTemplates: "กำหนดค่า Fields ที่ตั้งไว้ล่วงหน้า",
     presetFieldsTemplate: "ชุด Field ที่ตั้งไว้ล่วงหน้า",
     hideCommonColumns: "ซ่อน Field ทั่วไป",

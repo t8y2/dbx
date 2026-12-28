@@ -6989,6 +6989,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "취소",
     copyColumnsApply: "{count}개 필드 복사",
     columnTemplates: "미리 정의된 필드 삽입",
+    dropPrimaryKey: "기본 키 삭제",
+    oraclePrimaryKeyManagedInConstraintsHint: "기존 Oracle 기본 키는 제약 조건 탭 또는 도구 모음의 '기본 키 삭제'에서 편집하거나 삭제할 수 있습니다.",
     configureColumnTemplates: "미리 정의된 필드 설정",
     presetFieldsTemplate: "미리 정의된 필드 세트",
     hideCommonColumns: "공통 필드 숨기기",

@@ -7531,6 +7531,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Отмена",
     copyColumnsApply: "Копировать поля ({count})",
     columnTemplates: "Вставить предустановленные поля",
+    dropPrimaryKey: "Удалить первичный ключ",
+    oraclePrimaryKeyManagedInConstraintsHint: "Существующий первичный ключ Oracle можно изменить или удалить на вкладке «Ограничения» или кнопкой «Удалить первичный ключ».",
     configureColumnTemplates: "Настроить предустановленные поля",
     presetFieldsTemplate: "Набор предустановленных полей",
     hideCommonColumns: "Скрыть общие поля",

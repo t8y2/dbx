@@ -5313,6 +5313,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "İptal",
     copyColumnsApply: "{count} alanı kopyala",
     columnTemplates: "Hazır Alanları Ekle",
+    dropPrimaryKey: "Birincil Anahtarı Sil",
+    oraclePrimaryKeyManagedInConstraintsHint: "Mevcut Oracle birincil anahtarları Kısıtlamalar sekmesinden veya Birincil Anahtarı Sil düğmesinden düzenlenebilir ya da silinebilir.",
     configureColumnTemplates: "Hazır Alanları Yapılandır",
     presetFieldsTemplate: "Hazır Alan Kümesi",
     searchColumns: "Sütun/açıklama ara",

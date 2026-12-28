@@ -6070,6 +6070,8 @@ export default withEnglishFallback({
     copyColumnsCancel: "Batal",
     copyColumnsApply: "Salin {count} field",
     columnTemplates: "Sisipkan Field Preset",
+    dropPrimaryKey: "Hapus Kunci Primer",
+    oraclePrimaryKeyManagedInConstraintsHint: "Kunci primer Oracle yang ada dapat diedit atau dihapus dari tab Batasan atau melalui tombol Hapus Kunci Primer.",
     configureColumnTemplates: "Konfigurasikan Field Preset",
     presetFieldsTemplate: "Set Field Preset",
     searchColumns: "Cari kolom/komentar",

@@ -2408,6 +2408,23 @@ VALUES (s.id, s.no)`;
     expect(rangeSqlTexts(executableStatementRanges(merge, "oracle"))).toEqual([merge]);
   });
 
+  it("keeps an Oracle MERGE action with a condition before THEN together (#18048)", () => {
+    for (const action of ["UPDATE SET price = np.price, updated_at = np.updated_at", "UPDATE\nSET price = np.price, updated_at = np.updated_at"]) {
+      const merge = `MERGE INTO products p USING new_products np ON p.product_id = np.product_id
+WHEN MATCHED AND np.price > p.price THEN
+${action}
+WHERE np.version = p.version
+      AND np.tenant_id = p.tenant_id
+WHEN NOT MATCHED THEN
+INSERT (product_id, product_name, price)
+VALUES (np.product_id, np.product_name, np.price)`;
+      for (const needle of ["MERGE INTO", "UPDATE", "WHERE np.version", "INSERT (", "VALUES ("]) {
+        expect(statementRangeAtCursor(merge, indexOf(merge, needle), "oracle")?.sql.trim()).toBe(merge);
+      }
+      expect(rangeSqlTexts(executableStatementRanges(merge, "oracle"))).toEqual([merge]);
+    }
+  });
+
   it("keeps an Oracle MERGE delete action that starts its own line together", () => {
     const merge = `MERGE INTO bom_template t USING (SELECT id FROM stage_bom) s ON (t.id = s.id)
 WHEN MATCHED THEN

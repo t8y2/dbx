@@ -3974,6 +3974,7 @@ export default withEnglishFallback({
     copyFailureDetail: "Salin detail kegagalan",
     failureDetailCopied: "Detail kegagalan disalin",
     failureDetailCopyFailed: "Gagal menyalin detail kegagalan: {message}",
+    downloadResult: "Hasil unduhan",
   },
   welcome: {
     introEyebrow: "Ruang kerja basis data",

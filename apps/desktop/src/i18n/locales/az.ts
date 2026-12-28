@@ -3657,6 +3657,7 @@ export default withEnglishFallback({
     copyFailureDetail: "Uğursuzluq təfərrüatlarını kopyala",
     failureDetailCopied: "Uğursuzluq təfərrüatları kopyalandı",
     failureDetailCopyFailed: "Uğursuzluq təfərrüatlarını kopyalamaq alınmadı: {message}",
+    downloadResult: "Yükləmə nəticəsi",
   },
   welcome: {
     introEyebrow: "Verilənlər bazası iş sahəsi",

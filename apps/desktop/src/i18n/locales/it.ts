@@ -4072,6 +4072,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON non valido (riga {line}, colonna {column}): {message}",
     insertJsonValid: "JSON valido ({count} documenti).",
     insertJsonAdded: "{count} documenti aggiunti.",
+    jsonDocumentReopen: "La griglia o la destinazione è cambiata. Completa le modifiche in sospeso e riapri l’editor JSON.",
     insertJsonPartialFailure: "Inseriti {inserted}/{total} documenti, quindi errore: {message}",
     editRow: "Modifica riga",
     editRowSelectHint: "Seleziona una riga di dati salvati da modificare in JSON",

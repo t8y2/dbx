@@ -4382,6 +4382,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON が無効です（{line} 行目、{column} 列目）：{message}",
     insertJsonValid: "JSON は有効です（{count} 件のドキュメント）。",
     insertJsonAdded: "{count} 件のドキュメントを追加しました。",
+    jsonDocumentReopen: "グリッドまたは対象が変更されました。保留中の編集を完了してから JSON エディターを開き直してください。",
     insertJsonPartialFailure: "{inserted}/{total} 件のドキュメントを挿入した後、失敗しました：{message}",
     editRow: "行を編集",
     editRowSelectHint: "保存済みのデータ行を選択して JSON で編集します",

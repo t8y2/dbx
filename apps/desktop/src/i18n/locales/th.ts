@@ -3874,6 +3874,7 @@ export default withEnglishFallback({
     insertJsonSyntaxErrorAt: "JSON ไม่ถูกต้องที่บรรทัด {line} คอลัมน์ {column}: {message}",
     insertJsonValid: "JSON ถูกต้อง ({count} เอกสาร)",
     insertJsonAdded: "เพิ่มแล้ว {count} เอกสาร",
+    jsonDocumentReopen: "ตารางหรือเป้าหมายเปลี่ยนไป โปรดจัดการการแก้ไขที่ค้างอยู่แล้วเปิดตัวแก้ไข JSON อีกครั้ง",
     insertJsonPartialFailure: "แทรกได้ {inserted} จาก {total} เอกสาร แล้วเกิดข้อผิดพลาด: {message}",
     editRow: "แก้ไขแถว",
     editRowSelectHint: "เลือกแถวที่บันทึกแล้ว 1 แถวเพื่อแก้ไขเป็น JSON",

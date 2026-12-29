@@ -253,6 +253,39 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void tableListingIncludesNicknamesAndAliases() {
+        Db2Agent agent = new Db2Agent();
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        TestSupport.setPrivateConnection(agent, preparedConnection(
+            executedSql,
+            row("TABNAME", "REMOTE_USERS", "TYPE", "N", "REMARKS", "federation nickname"),
+            row("TABNAME", "SYS_USER", "TYPE", "A", "REMARKS", null),
+            row("TABNAME", "LOCAL_USERS", "TYPE", "T", "REMARKS", null)
+        ));
+
+        List<TableInfo> tables = agent.listTables("APP");
+
+        assertTrue(executedSql.get().contains("TYPE IN ('T','N','A','V')"));
+        assertEquals(3, tables.size());
+        assertEquals("NICKNAME", tables.get(0).getTable_type());
+        assertEquals("ALIAS", tables.get(1).getTable_type());
+        assertEquals("TABLE", tables.get(2).getTable_type());
+    }
+
+    @Test
+    void constrainedTableMetadataCanRequestNicknameAndAliasTypes() {
+        Db2Agent agent = new Db2Agent();
+        TestSupport.setPrivateConnection(agent, JdbcMetadataSqlFake.connection());
+
+        agent.listTables("APP", new MetadataListConstraints(null, 25, null, List.of("TABLE", "NICKNAME", "ALIAS")));
+
+        String sql = JdbcMetadataSqlFake.statements.get(0);
+        assertTrue(sql.contains("FROM SYSCAT.TABLES"));
+        assertTrue(sql.contains("TYPE IN (?, ?, ?)"));
+        assertEquals(Arrays.asList("param:1=APP", "param:2=T", "param:3=N", "param:4=A"), JdbcMetadataSqlFake.statements.subList(1, 5));
+    }
+
+    @Test
     void doesNotWeakenCharacterEncoding() throws Exception {
         Method buildProperties = AbstractJdbcAgent.class.getDeclaredMethod(
             "buildConnectionProperties", ConnectParams.class);

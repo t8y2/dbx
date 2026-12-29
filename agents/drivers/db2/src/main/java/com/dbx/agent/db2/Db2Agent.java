@@ -108,7 +108,7 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TableInfo> listTables(String schema) {
         return unchecked(() -> {
             List<TableInfo> result = new ArrayList<>();
-            String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','V') ORDER BY TABNAME";
+            String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','N','A','V') ORDER BY TABNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 try (ResultSet rs = stmt.executeQuery()) {
@@ -116,6 +116,8 @@ public final class Db2Agent extends AbstractJdbcAgent {
                         String db2Type = rs.getString(2).trim();
                         String type = switch (db2Type) {
                             case "T" -> "TABLE";
+                            case "N" -> "NICKNAME";
+                            case "A" -> "ALIAS";
                             case "V" -> "VIEW";
                             default -> db2Type;
                         };
@@ -209,7 +211,7 @@ public final class Db2Agent extends AbstractJdbcAgent {
             List<Object> args = new ArrayList<>();
             if (constraints.includesTableLikeTypes()) {
                 StringBuilder tableSql = new StringBuilder(
-                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
+                    "SELECT TABNAME AS OBJECT_NAME, CASE TYPE WHEN 'T' THEN 'TABLE' WHEN 'N' THEN 'NICKNAME' WHEN 'A' THEN 'ALIAS' WHEN 'V' THEN 'VIEW' ELSE TYPE END AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT FROM SYSCAT.TABLES WHERE TABSCHEMA = ?"
                 );
                 args.add(schema);
                 appendDb2TableTypePredicate(tableSql, args, constraints);
@@ -659,6 +661,12 @@ public final class Db2Agent extends AbstractJdbcAgent {
         if (constraints.tableTypeAllowed("TABLE")) {
             types.add("T");
         }
+        if (constraints.tableTypeAllowed("NICKNAME")) {
+            types.add("N");
+        }
+        if (constraints.tableTypeAllowed("ALIAS")) {
+            types.add("A");
+        }
         if (constraints.tableTypeAllowed("VIEW")) {
             types.add("V");
         }
@@ -674,6 +682,8 @@ public final class Db2Agent extends AbstractJdbcAgent {
         String db2Type = value == null ? "" : value.trim();
         return switch (db2Type) {
             case "T" -> "TABLE";
+            case "N" -> "NICKNAME";
+            case "A" -> "ALIAS";
             case "V" -> "VIEW";
             default -> db2Type;
         };

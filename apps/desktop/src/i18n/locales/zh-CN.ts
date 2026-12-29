@@ -12293,6 +12293,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "在 SQL 编辑器左侧显示行号",
     showCurrentStatementFrame: "显示当前语句外框线",
     showCurrentStatementFrameDescription: "开启后，在 SQL 编辑器中用外框线标出当前可执行语句；关闭后不显示外框线。",
+    multilineInListPaste: "粘贴为 IN 条件时每个值单独一行",
     showInsertValueHints: "显示 INSERT 值列名提示",
     showInsertValueHintsDescription: "开启后，在 INSERT ... VALUES 或 INSERT ... SELECT 的每个值/投影旁显示对应列名提示。",
     showConnectionGroupPath: "显示查询连接完整分组路径",

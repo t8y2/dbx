@@ -10761,6 +10761,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Mostra i numeri di riga nel margine dell'editor SQL",
     showCurrentStatementFrame: "Mostra cornice istruzione corrente",
     showCurrentStatementFrameDescription: "Se attivo, l'editor SQL disegna un contorno intorno all'istruzione eseguibile corrente; se disattivato, il contorno è nascosto.",
+    multilineInListPaste: "Incolla gli elenchi IN con un valore per riga",
     showInsertValueHints: "Mostra suggerimenti colonne nei VALUES di INSERT",
     showInsertValueHintsDescription: "Se attivo, l'editor SQL mostra il nome della colonna accanto a ogni valore o proiezione SELECT nelle clausole INSERT ... VALUES e INSERT ... SELECT.",
     previewStatementRunButton: "Pulsante di esecuzione istruzione in anteprima",

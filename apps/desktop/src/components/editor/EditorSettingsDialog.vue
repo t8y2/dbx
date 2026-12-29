@@ -894,6 +894,7 @@ const editNotifySlowQueryCompletion = ref(settingsStore.editorSettings.notifySlo
 const editShowLineNumbers = ref(settingsStore.editorSettings.showLineNumbers);
 const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurrentStatementFrame);
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
+const editMultilineInListPaste = ref(settingsStore.editorSettings.multilineInListPaste);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
 const editAutoAliasTables = ref(settingsStore.editorSettings.autoAliasTables);
 const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableAlias);
@@ -1526,6 +1527,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showLineNumbers: editShowLineNumbers.value,
     showCurrentStatementFrame: editShowCurrentStatementFrame.value,
     showInsertValueHints: editShowInsertValueHints.value,
+    multilineInListPaste: editMultilineInListPaste.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
     autoAliasTables: editAutoAliasTables.value,
     preferredTableAlias: editPreferredTableAlias.value.trim(),
@@ -2426,6 +2428,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowLineNumbers.value = settingsStore.editorSettings.showLineNumbers;
   editShowCurrentStatementFrame.value = settingsStore.editorSettings.showCurrentStatementFrame;
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
+  editMultilineInListPaste.value = settingsStore.editorSettings.multilineInListPaste;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
   editAutoAliasTables.value = settingsStore.editorSettings.autoAliasTables;
   editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
@@ -2663,6 +2666,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showLineNumbers: editShowLineNumbers,
   showCurrentStatementFrame: editShowCurrentStatementFrame,
   showInsertValueHints: editShowInsertValueHints,
+  multilineInListPaste: editMultilineInListPaste,
   showConnectionGroupPath: editShowConnectionGroupPath,
   autoAliasTables: editAutoAliasTables,
   preferredTableAlias: editPreferredTableAlias,
@@ -3383,6 +3387,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
     editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
+    editMultilineInListPaste.value = DEFAULT_EDITOR_SETTINGS.multilineInListPaste;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
     editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
     editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
@@ -3648,6 +3653,7 @@ function resetAllDefaults() {
   editShowLineNumbers.value = DEFAULT_EDITOR_SETTINGS.showLineNumbers;
   editShowCurrentStatementFrame.value = DEFAULT_EDITOR_SETTINGS.showCurrentStatementFrame;
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
+  editMultilineInListPaste.value = DEFAULT_EDITOR_SETTINGS.multilineInListPaste;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
   editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
   editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
@@ -10243,6 +10249,11 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-show-insert-value-hints" v-model="editShowInsertValueHints" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-multiline-in-list-paste" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('editor-multiline-in-list-paste')]">
+                  <Label for="editor-multiline-in-list-paste">{{ t("settings.multilineInListPaste") }}</Label>
+                  <Switch id="editor-multiline-in-list-paste" v-model="editMultilineInListPaste" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

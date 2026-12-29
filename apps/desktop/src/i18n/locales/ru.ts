@@ -12397,6 +12397,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Показывать номера строк на полосе SQL-редактора",
     showCurrentStatementFrame: "Показывать рамку текущего оператора",
     showCurrentStatementFrameDescription: "Если включено, SQL-редактор обводит текущий исполняемый оператор; если выключено, рамка скрыта.",
+    multilineInListPaste: "Вставлять списки IN по одному значению на строку",
     showInsertValueHints: "Показывать подсказки столбцов в значениях INSERT",
     showInsertValueHintsDescription: "Если включено, SQL-редактор показывает подсказки имён столбцов рядом с каждым значением или проекцией SELECT в конструкциях INSERT ... VALUES и INSERT ... SELECT.",
     previewStatementRunButton: "Кнопка предпросмотра запуска оператора",

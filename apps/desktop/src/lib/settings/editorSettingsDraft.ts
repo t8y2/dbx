@@ -36,6 +36,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showLineNumbers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
+  "multilineInListPaste",
   "showConnectionGroupPath",
   "autoAliasTables",
   "preferredTableAlias",

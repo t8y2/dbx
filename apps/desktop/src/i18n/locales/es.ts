@@ -11033,6 +11033,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Mostrar números de línea en el margen del editor SQL",
     showCurrentStatementFrame: "Mostrar marco de la sentencia actual",
     showCurrentStatementFrameDescription: "Al activarlo, el editor SQL dibuja un contorno alrededor de la sentencia ejecutable actual; al desactivarlo, se oculta.",
+    multilineInListPaste: "Pegar listas IN con un valor por línea",
     showInsertValueHints: "Mostrar pistas de columnas en VALUES de INSERT",
     showInsertValueHintsDescription: "Al activarlo, el editor SQL muestra el nombre de columna junto a cada valor o proyección SELECT en cláusulas INSERT ... VALUES e INSERT ... SELECT.",
     previewStatementRunButton: "Botón de ejecución de sentencia en vista previa",

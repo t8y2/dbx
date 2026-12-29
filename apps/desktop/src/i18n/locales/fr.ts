@@ -11253,6 +11253,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Afficher les numéros de ligne dans la gouttière de l’éditeur SQL",
     showCurrentStatementFrame: "Afficher le cadre de l’instruction courante",
     showCurrentStatementFrameDescription: "Si activé, l’éditeur SQL dessine un contour autour de l’instruction exécutable courante ; si désactivé, le contour est masqué.",
+    multilineInListPaste: "Coller les listes IN avec une valeur par ligne",
     showInsertValueHints: "Afficher les indications de colonnes des valeurs INSERT",
     showInsertValueHintsDescription: "Si activé, l’éditeur SQL affiche le nom de la colonne à côté de chaque valeur ou projection SELECT dans les clauses INSERT ... VALUES et INSERT ... SELECT.",
     previewStatementRunButton: "Aperçu du bouton d’exécution d’instruction",

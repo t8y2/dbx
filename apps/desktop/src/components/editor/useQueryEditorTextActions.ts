@@ -1,6 +1,8 @@
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, computed, type ShallowRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
+import { syntaxTree } from "@codemirror/language";
+import type { EditorState } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
 import type { useSettingsStore } from "@/stores/settingsStore";
@@ -9,7 +11,7 @@ import type { ClipboardCompareSnapshot } from "./ClipboardCompareDialog.vue";
 import { copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
 import { blankLineDeletionChanges, replaceSelectedEditorText } from "@/lib/editor/queryEditorTextEdits";
 import { queryEditorClipboardPasteChange } from "@/lib/editor/queryEditorClipboardPaste";
-import { buildSqlInConditionFromPasteSource, insertTextForSqlInCondition } from "@/lib/sql/sqlInListPaste";
+import { buildSqlInConditionFromPasteSource, insertTextForSqlInCondition, sqlInConditionNeedsListOnly } from "@/lib/sql/sqlInListPaste";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
 import { convertSqlSelectionCase, type SqlSelectionCaseMode } from "@/lib/sql/sqlSelectionCase";
 import { convertToNextNamingStyle } from "@/lib/naming/namingStyleConverter";
@@ -27,6 +29,38 @@ interface QueryEditorTextActionsOptions {
   getEditorSelection: () => typeof import("@codemirror/state").EditorSelection | null;
   toggleLineComment: (view: EditorViewType) => void;
   toggleBlockComment: (view: EditorViewType) => void;
+}
+
+function previousContent(state: EditorState, end: number) {
+  const before = state.doc.iterRange(end, 0);
+  while (!before.next().done) {
+    const line = before.value.trimEnd();
+    end -= before.value.length - line.length;
+    if (line) {
+      const token = syntaxTree(state).resolveInner(end, -1);
+      return /Comment|String|QuotedIdentifier/.test(token.name) ? null : { line, end };
+    }
+  }
+  return null;
+}
+
+// IN, the parentheses and the selected values may all be on separate lines.
+// Replace only the whitespace around a selection that fills the whole list.
+function inListPasteContext(state: EditorState) {
+  let { from, to } = state.selection.main;
+  const before = previousContent(state, from);
+  if (!before) return null;
+  if (sqlInConditionNeedsListOnly(before.line)) return { from, to, prefix: before.line, wrapped: false };
+  if (!before.line.endsWith("(")) return null;
+  const keyword = previousContent(state, before.end - 1);
+  if (!keyword || !sqlInConditionNeedsListOnly(keyword.line)) return null;
+  const after = state.doc.iterRange(to);
+  while (!after.next().done) {
+    const tail = after.value.trimStart();
+    to += after.value.length - tail.length;
+    if (tail) return tail.startsWith(")") ? { from: before.end, to, prefix: keyword.line, wrapped: true } : null;
+  }
+  return null;
 }
 
 export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions) {
@@ -244,6 +278,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     const currentView = view.value;
     if (!currentView) return false;
 
+    const originalDoc = currentView.state.doc;
     const selection = currentView.state.selection.main;
     const selectedSource = selection.empty ? "" : currentView.state.sliceDoc(selection.from, selection.to);
     let source = selectedSource;
@@ -262,7 +297,21 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
       }
     }
 
-    const result = buildSqlInConditionFromPasteSource(source, settingsStore.editorSettings.sqlFormatter.keywordCase);
+    if (view.value !== currentView || props.readOnly) return false;
+    const state = currentView.state;
+    if (state.doc !== originalDoc || !state.selection.main.eq(selection)) return false;
+    const context = inListPasteContext(state);
+    const { from, to } = context ?? selection;
+    const line = state.doc.lineAt(from);
+    const prefix = state.sliceDoc(line.from, from);
+    const { sqlFormatter, multilineInListPaste } = settingsStore.editorSettings;
+    const layout = multilineInListPaste
+      ? {
+          baseIndent: /^[ \t]*/.exec(prefix)?.[0] ?? "",
+          indentUnit: sqlFormatter.useTabs ? "\t" : " ".repeat(sqlFormatter.tabWidth),
+        }
+      : undefined;
+    const result = buildSqlInConditionFromPasteSource(source, sqlFormatter.keywordCase, layout);
     if (!result.ok) {
       const key = result.reason === "too-large" ? "editor.exPasteTooLarge" : result.reason === "too-many-values" ? "editor.exPasteTooManyValues" : result.reason === "not-list" ? "editor.exPasteNotList" : "editor.exPasteNoValues";
       toast(t(key, { limit: result.limit ?? 0 }), 5000);
@@ -270,15 +319,11 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
       return false;
     }
 
-    if (view.value !== currentView || props.readOnly) return false;
-    const state = currentView.state;
-    const line = state.doc.lineAt(selection.from);
-    const prefix = state.sliceDoc(line.from, selection.from);
-    const insertText = insertTextForSqlInCondition(result.sql, prefix);
+    const insertText = state.toText(insertTextForSqlInCondition(result.sql, context?.prefix ?? prefix, context?.wrapped));
 
     currentView.dispatch({
-      changes: { from: selection.from, to: selection.to, insert: insertText },
-      selection: { anchor: selection.from + insertText.length },
+      changes: { from, to, insert: insertText },
+      selection: { anchor: from + insertText.length },
       scrollIntoView: true,
       userEvent: "input.paste",
     });

@@ -10601,6 +10601,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Wyświetlaj numery linii na marginesie edytora SQL",
     showCurrentStatementFrame: "Pokaż ramkę bieżącej instrukcji",
     showCurrentStatementFrameDescription: "Gdy włączone, edytor SQL rysuje obramowanie wokół bieżącej wykonywalnej instrukcji; gdy wyłączone, obramowanie jest ukryte.",
+    multilineInListPaste: "Wklejaj listy IN z jedną wartością w wierszu",
     showInsertValueHints: "Pokaż podpowiedzi kolumn wartości INSERT",
     showInsertValueHintsDescription: "Gdy włączone, edytor SQL wyświetla podpowiedzi z nazwami kolumn obok każdej wartości lub projekcji SELECT w klauzulach INSERT ... VALUES oraz INSERT ... SELECT.",
     previewStatementRunButton: "Podgląd przycisku uruchamiania instrukcji",

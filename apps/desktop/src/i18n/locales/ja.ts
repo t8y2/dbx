@@ -11135,6 +11135,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "SQLエディターのガターに行番号を表示します",
     showCurrentStatementFrame: "現在の文の枠線を表示",
     showCurrentStatementFrameDescription: "有効にすると、SQLエディターで現在実行可能な文を枠線で示します。無効にすると枠線を表示しません。",
+    multilineInListPaste: "IN 条件の貼り付け時に値を 1 行ずつ配置",
     showInsertValueHints: "INSERT 値の列名ヒントを表示",
     showInsertValueHintsDescription: "有効にすると、INSERT ... VALUES または INSERT ... SELECT の各値/投影の横に対応する列名ヒントを表示します。",
     previewStatementRunButton: "文の実行ボタンのプレビュー",

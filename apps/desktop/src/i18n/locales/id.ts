@@ -10198,6 +10198,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "Tampilkan nomor baris pada gutter editor SQL",
     showCurrentStatementFrame: "Tampilkan bingkai pernyataan saat ini",
     showCurrentStatementFrameDescription: "Jika diaktifkan, editor SQL menggambar garis bingkai di sekitar pernyataan yang dapat dieksekusi saat ini; jika dinonaktifkan, bingkai disembunyikan.",
+    multilineInListPaste: "Tempel daftar IN dengan satu nilai per baris",
     showInsertValueHints: "Tampilkan petunjuk kolom nilai INSERT",
     showInsertValueHintsDescription: "Jika diaktifkan, editor SQL menampilkan petunjuk nama kolom di samping setiap nilai atau proyeksi SELECT dalam klausa INSERT ... VALUES dan INSERT ... SELECT.",
     previewStatementRunButton: "Pratinjau tombol jalankan pernyataan",

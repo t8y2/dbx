@@ -12763,6 +12763,7 @@ export default withEnglishFallback({
     showLineNumbersDescription: "แสดงหมายเลขบรรทัดในรางของ SQL Editor",
     showCurrentStatementFrame: "แสดงกรอบ Statement ปัจจุบัน",
     showCurrentStatementFrameDescription: "เมื่อเปิดใช้ Editor จะวาดเส้นรอบ Statement ที่เรียกใช้ได้ปัจจุบัน เมื่อปิดจะซ่อนเส้นนี้",
+    multilineInListPaste: "วางรายการ IN โดยแยกแต่ละค่าไว้คนละบรรทัด",
     showInsertValueHints: "แสดงคำแนะนำคอลัมน์ค่าของ INSERT",
     showInsertValueHintsDescription: "เมื่อเปิดใช้ SQL Editor จะแสดงคำแนะนำชื่อคอลัมน์ข้างแต่ละค่า หรือ Projection ของ SELECT ในส่วนคำสั่ง INSERT ... VALUES และ INSERT ... SELECT",
     previewStatementRunButton: "ปุ่มแสดงตัวอย่างการเรียกใช้ Statement",

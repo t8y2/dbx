@@ -4364,6 +4364,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Henüz şablon yok. Başlamak için bir tane oluşturun.",
     templateSelectorNone: "Seçilmedi",
     templateSelectorLabel: "Şablonlar: {label}",
+    templateDropHint: "Bir kopyasını düzenlemek için şablonu ileti alanına sürükleyin. Seçiliyse seçimi kaldırılır.",
+    templateInsertPrompt: "“{name}” şablonunu ileti alanına ekle",
     templateSelectorDeselectAll: "Tüm Seçimleri Kaldır",
     templateSelectorLoading: "Yükleniyor...",
     skillsEntry: "Skills",

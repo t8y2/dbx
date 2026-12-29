@@ -5782,6 +5782,8 @@ export default {
     promptTemplateNoTemplates: "No templates yet. Create one to get started.",
     templateSelectorNone: "Not selected",
     templateSelectorLabel: "Templates: {label}",
+    templateDropHint: "Drag a template into the prompt to edit a copy. If selected, it will be deselected.",
+    templateInsertPrompt: "Insert “{name}” into the prompt",
     templateSelectorDeselectAll: "Deselect All",
     templateSelectorLoading: "Loading...",
     skillsEntry: "Skills",

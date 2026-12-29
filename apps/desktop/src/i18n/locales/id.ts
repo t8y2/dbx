@@ -4712,6 +4712,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Belum ada template. Buat satu untuk memulai.",
     templateSelectorNone: "Tidak dipilih",
     templateSelectorLabel: "Template: {label}",
+    templateDropHint: "Seret templat ke kolom pesan untuk mengedit salinannya. Jika dipilih, pilihannya akan dibatalkan.",
+    templateInsertPrompt: "Sisipkan “{name}” ke pesan",
     templateSelectorDeselectAll: "Batalkan Pilihan Semua",
     templateSelectorLoading: "Memuat...",
     skillsEntry: "Skill",

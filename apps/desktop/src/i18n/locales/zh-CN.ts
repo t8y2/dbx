@@ -5701,6 +5701,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "暂无模板，请新建一个。",
     templateSelectorNone: "未选择",
     templateSelectorLabel: "模板: {label}",
+    templateDropHint: "将模板拖入输入框即可编辑副本。已勾选的模板会自动取消勾选。",
+    templateInsertPrompt: "将“{name}”插入输入框",
     templateSelectorDeselectAll: "全不选",
     templateSelectorLoading: "加载中...",
     skillsEntry: "Skills",

@@ -5353,6 +5353,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Aún no hay plantillas. Crea una para empezar.",
     templateSelectorNone: "Sin seleccionar",
     templateSelectorLabel: "Plantillas: {label}",
+    templateDropHint: "Arrastra una plantilla al mensaje para editar una copia. Si está seleccionada, se desmarcará.",
+    templateInsertPrompt: "Insertar «{name}» en el mensaje",
     templateSelectorDeselectAll: "Deseleccionar todas",
     templateSelectorLoading: "Cargando...",
     skillsEntry: "Skills",

@@ -4390,6 +4390,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Hələ şablon yoxdur. Başlamaq üçün şablon yaradın.",
     templateSelectorNone: "Seçilməyib",
     templateSelectorLabel: "Şablonlar: {label}",
+    templateDropHint: "Şablonu redaktə etmək üçün giriş sahəsinə sürükləyin. Seçilibsə, seçimi ləğv ediləcək.",
+    templateInsertPrompt: "“{name}” şablonunu giriş sahəsinə əlavə et",
     templateSelectorDeselectAll: "Bütün seçimləri ləğv et",
     templateSelectorLoading: "Yüklənir...",
     skillsEntry: "Skills",

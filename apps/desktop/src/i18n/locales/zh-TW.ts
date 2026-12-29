@@ -5075,6 +5075,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "尚無範本，請新增一個。",
     templateSelectorNone: "未選取",
     templateSelectorLabel: "範本: {label}",
+    templateDropHint: "將範本拖曳至輸入框即可編輯副本。已勾選的範本會自動取消勾選。",
+    templateInsertPrompt: "將「{name}」插入輸入框",
     templateSelectorDeselectAll: "取消全選",
     templateSelectorLoading: "載入中...",
     skillsEntry: "Skills",

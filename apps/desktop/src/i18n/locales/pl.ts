@@ -4754,6 +4754,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Nie ma jeszcze szablonów. Utwórz pierwszy.",
     templateSelectorNone: "Nie wybrano",
     templateSelectorLabel: "Szablony: {label}",
+    templateDropHint: "Przeciągnij szablon do pola wiadomości, aby edytować kopię. Jeśli jest zaznaczony, zostanie odznaczony.",
+    templateInsertPrompt: "Wstaw „{name}” do wiadomości",
     templateSelectorDeselectAll: "Odznacz wszystko",
     templateSelectorLoading: "Wczytywanie...",
     skillsEntry: "Umiejętności (Skills)",

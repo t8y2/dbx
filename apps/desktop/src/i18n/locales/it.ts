@@ -5094,6 +5094,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Nessun modello ancora. Creane uno per iniziare.",
     templateSelectorNone: "Non selezionato",
     templateSelectorLabel: "Modelli: {label}",
+    templateDropHint: "Trascina un modello nel messaggio per modificarne una copia. Se selezionato, verrà deselezionato.",
+    templateInsertPrompt: "Inserisci «{name}» nel messaggio",
     templateSelectorDeselectAll: "Deseleziona tutto",
     templateSelectorLoading: "Caricamento...",
     skillsEntry: "Skills",

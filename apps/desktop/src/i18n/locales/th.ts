@@ -5577,6 +5577,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "ยังไม่มี Template สร้างรายการเพื่อเริ่มต้น",
     templateSelectorNone: "ไม่ได้เลือก",
     templateSelectorLabel: "Template: {label}",
+    templateDropHint: "ลากเทมเพลตลงในช่องข้อความเพื่อแก้ไขสำเนา ระบบจะยกเลิกการเลือกเทมเพลตนั้นหากเลือกอยู่",
+    templateInsertPrompt: "แทรก “{name}” ลงในช่องข้อความ",
     templateSelectorDeselectAll: "ยกเลิกการเลือกทั้งหมด",
     templateSelectorLoading: "กำลังโหลด...",
     skillsEntry: "Skills",

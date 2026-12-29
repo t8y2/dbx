@@ -5264,6 +5264,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "아직 템플릿이 없습니다. 시작하려면 하나를 만드세요.",
     templateSelectorNone: "선택 안 됨",
     templateSelectorLabel: "템플릿: {label}",
+    templateDropHint: "템플릿을 입력란으로 끌어 복사본을 편집하세요. 선택된 템플릿은 선택 해제됩니다.",
+    templateInsertPrompt: "입력란에 ‘{name}’ 삽입",
     templateSelectorDeselectAll: "모두 선택 해제",
     templateSelectorLoading: "불러오는 중...",
     skillsEntry: "Skills",

@@ -1601,13 +1601,15 @@ watch(showTemplateSelector, (open) => {
 const templateDbType = computed(() => (!pluginContext.value && boundConnection.value ? aiDatabaseTypeForConnection(boundConnection.value) : undefined));
 const aiTemplateNamespaceKey = computed(() => `${boundConnectionId.value}::${boundDatabase.value}::${boundSchema.value ?? ""}`);
 let autoTemplatesInitialized = false;
+// An editable copy can be inserted before the initial AI settings load finishes.
+const insertedBeforeAutoTemplates = new Set<string>();
 function applyResolvedTemplateIds(ids: string[]) {
   activeTemplateIds.value = capTemplateIdsToCharLimit(ids, promptTemplateStore.templates, ACTIVE_TEMPLATES_TOTAL_MAX);
 }
 async function maybeApplyAutoTemplates() {
   if (autoTemplatesInitialized || !settings.isAiConfigLoaded) return;
   const namespaceAtStart = aiTemplateNamespaceKey.value;
-  if (!(await promptTemplateStore.ensureLoaded())) return;
+  if (!(await promptTemplateStore.ensureLoaded()) || autoTemplatesInitialized) return;
   autoTemplatesInitialized = true;
   // A namespace switch during the await already ran the defaults-only
   // resolution below; applying defaults-or-last-used now would violate the
@@ -1619,8 +1621,9 @@ async function maybeApplyAutoTemplates() {
       dbType: templateDbType.value,
       defaultTemplatesByDbType: settings.aiDefaultTemplatesByDbType,
       lastUsedTemplatesByDbType: settings.aiLastUsedTemplatesByDbType,
-    }),
+    }).filter((id) => !insertedBeforeAutoTemplates.has(id)),
   );
+  insertedBeforeAutoTemplates.clear();
 }
 watch(
   () => settings.isAiConfigLoaded,
@@ -1643,6 +1646,7 @@ watch(
   // agent-run.
   aiTemplateNamespaceKey,
   () => {
+    insertedBeforeAutoTemplates.clear();
     if (!settings.isAiConfigLoaded || !promptTemplateStore.isLoaded) {
       activeTemplateIds.value = [];
       return;
@@ -1652,6 +1656,7 @@ watch(
 );
 
 function toggleTemplateId(id: string) {
+  insertedBeforeAutoTemplates.delete(id);
   if (activeTemplateIds.value.includes(id)) {
     activeTemplateIds.value = activeTemplateIds.value.filter((tid) => tid !== id);
   } else {
@@ -1704,6 +1709,67 @@ const shikiCodeHighlighter = ref<AiCodeHighlighter>();
 const promptHistory = ref<string[]>([]);
 const historyIndex = ref(-1);
 const draftBeforeHistory = ref("");
+
+const promptTemplateDragType = "application/x-dbx-prompt-template";
+const draggingTemplateId = ref<string | null>(null);
+let focusPromptOnSelectorClose = false;
+
+watch([conversationId, aiTemplateNamespaceKey, showTemplateSelector], () => {
+  draggingTemplateId.value = null;
+});
+
+function startTemplateDrag(event: DragEvent, id: string) {
+  if (!event.dataTransfer || promptCompositionActive.value) {
+    event.preventDefault();
+    return;
+  }
+  // Keep template contents out of other applications and unrelated drop targets.
+  event.dataTransfer.setData(promptTemplateDragType, id);
+  event.dataTransfer.effectAllowed = "copy";
+  draggingTemplateId.value = id;
+}
+
+function handlePromptTemplateDrag(event: DragEvent) {
+  const transfer = event.dataTransfer;
+  const id = draggingTemplateId.value;
+  if (!id || !transfer || hasDraggedFiles(event) || !Array.from(transfer.types).includes(promptTemplateDragType)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  transfer.dropEffect = "copy";
+  if (event.type !== "drop") return;
+  draggingTemplateId.value = null;
+  if (transfer.getData(promptTemplateDragType) === id) insertTemplateIntoPrompt(id);
+}
+
+function insertTemplateIntoPrompt(id: string) {
+  const textarea = promptTextareaRef.value;
+  const template = promptTemplateStore.templates.find((item) => item.id === id);
+  if (!textarea || !template?.content || promptCompositionActive.value || pluginContext.value) return;
+  // setRangeText uses the original textarea selection even after the selector
+  // takes focus. Preserve the rest of the draft and use the textarea's LF offsets.
+  const content = template.content.replace(/\r\n?/g, "\n");
+  const cursor = textarea.selectionStart + content.length;
+  textarea.setRangeText(content, textarea.selectionStart, textarea.selectionEnd, "end");
+  prompt.value = textarea.value;
+  historyIndex.value = -1;
+  // Do not also send the unedited copy as a selected instruction.
+  if (!autoTemplatesInitialized) insertedBeforeAutoTemplates.add(id);
+  activeTemplateIds.value = activeTemplateIds.value.filter((selected) => selected !== id);
+  focusPromptOnSelectorClose = true;
+  showTemplateSelector.value = false;
+  nextTick(() => {
+    if (textarea !== promptTextareaRef.value) return;
+    textarea.focus();
+    textarea.setSelectionRange(cursor, cursor);
+    refreshMentionState();
+  });
+}
+
+function onTemplateSelectorClose(event: Event) {
+  if (!focusPromptOnSelectorClose) return;
+  focusPromptOnSelectorClose = false;
+  event.preventDefault();
+}
 
 const editingMessageIndex = ref<number | null>(null);
 const editingContent = ref("");
@@ -8231,7 +8297,10 @@ async function openExternalUrl(url: string) {
                     <svg class="ai-template-selector-chevron h-3 w-3 shrink-0 opacity-60" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6" /></svg>
                   </button>
                 </PopoverTrigger>
-                <PopoverContent align="end" class="w-64 gap-0 p-1.5">
+                <!-- Keep the drag source hit-testable until drop. Chromium cancels a
+                     native drag when an ancestor loses pointer events during dragstart. -->
+                <PopoverContent side="top" align="end" class="w-64 gap-0 p-1.5" @close-auto-focus="onTemplateSelectorClose">
+                  <p v-if="promptTemplateStore.templates.length" class="border-b px-2 py-1.5 text-[11px] text-muted-foreground">{{ t("ai.templateDropHint") }}</p>
                   <div class="max-h-64 overflow-auto">
                     <div v-if="!promptTemplateStore.isLoaded" class="px-3 py-4 text-center text-xs text-muted-foreground">
                       {{ t("ai.templateSelectorLoading") }}
@@ -8240,8 +8309,16 @@ async function openExternalUrl(url: string) {
                       {{ t("ai.templateSelectorEmpty") }}
                     </div>
                     <template v-else>
-                      <template v-for="tpl in promptTemplateStore.templates" :key="tpl.id">
-                        <button type="button" class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-xs hover:bg-muted" @click="toggleTemplateId(tpl.id)">
+                      <div v-for="tpl in promptTemplateStore.templates" :key="tpl.id" class="flex items-center gap-1">
+                        <button
+                          type="button"
+                          draggable="true"
+                          class="flex min-w-0 flex-1 cursor-grab items-center gap-2 rounded-sm px-2 py-1.5 text-xs hover:bg-muted active:cursor-grabbing"
+                          :aria-pressed="activeTemplateIds.includes(tpl.id)"
+                          @dragstart="startTemplateDrag($event, tpl.id)"
+                          @dragend="draggingTemplateId = null"
+                          @click="toggleTemplateId(tpl.id)"
+                        >
                           <div class="flex h-4 w-4 shrink-0 items-center justify-center rounded-sm border" :class="activeTemplateIds.includes(tpl.id) ? 'border-primary bg-primary text-primary-foreground' : ''">
                             <Check v-if="activeTemplateIds.includes(tpl.id)" class="h-3 w-3" />
                           </div>
@@ -8253,7 +8330,17 @@ async function openExternalUrl(url: string) {
                             <div class="text-[10px] text-muted-foreground truncate">{{ tpl.content.slice(0, 60) }}</div>
                           </div>
                         </button>
-                      </template>
+                        <button
+                          type="button"
+                          data-ai-insert-template
+                          class="shrink-0 rounded-sm p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                          :title="t('ai.templateInsertPrompt', { name: tpl.name })"
+                          :aria-label="t('ai.templateInsertPrompt', { name: tpl.name })"
+                          @click="insertTemplateIntoPrompt(tpl.id)"
+                        >
+                          <ArrowDownToLine class="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </template>
                   </div>
                   <div v-if="promptTemplateStore.isLoaded && promptTemplateStore.templates.length > 0" class="border-t mt-1 pt-1 px-1">
@@ -8576,6 +8663,10 @@ async function openExternalUrl(url: string) {
             :style="{ height: `${textareaHeight}px`, maxHeight: `${maxTextareaHeight()}px` }"
             class="ai-conversation-text w-full resize-none bg-transparent text-xs outline-none placeholder:text-muted-foreground mb-1"
             :placeholder="activePlaceholder"
+            :class="{ 'rounded bg-primary/5 ring-1 ring-primary ring-inset': draggingTemplateId }"
+            @dragenter="handlePromptTemplateDrag"
+            @dragover="handlePromptTemplateDrag"
+            @drop="handlePromptTemplateDrag"
             @input="refreshMentionState"
             @click="refreshMentionState"
             @keyup="onPromptKeyup"

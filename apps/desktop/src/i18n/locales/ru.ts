@@ -5425,6 +5425,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "Шаблонов пока нет. Создайте один, чтобы начать.",
     templateSelectorNone: "Не выбрано",
     templateSelectorLabel: "Шаблоны: {label}",
+    templateDropHint: "Перетащите шаблон в поле ввода, чтобы изменить копию. Если он выбран, выделение снимется.",
+    templateInsertPrompt: "Вставить «{name}» в поле ввода",
     templateSelectorDeselectAll: "Снять выделение",
     templateSelectorLoading: "Загрузка...",
     skillsEntry: "Навыки",

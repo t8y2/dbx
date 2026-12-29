@@ -5524,6 +5524,8 @@ export default withEnglishFallback({
     promptTemplateNoTemplates: "テンプレートがありません。新規作成してください。",
     templateSelectorNone: "未選択",
     templateSelectorLabel: "テンプレート: {label}",
+    templateDropHint: "テンプレートを入力欄にドラッグしてコピーを編集できます。選択中の場合は選択が解除されます。",
+    templateInsertPrompt: "「{name}」を入力欄に挿入",
     templateSelectorDeselectAll: "すべて解除",
     templateSelectorLoading: "読み込み中...",
     skillsEntry: "スキル",

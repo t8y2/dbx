@@ -110,6 +110,7 @@ import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supp
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupportedForError, queryResultErrorText, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
+import { canUseSharedMysqlPool } from "@/lib/table/mysqlTableOpen";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
@@ -6973,7 +6974,7 @@ export const useQueryStore = defineStore("query", () => {
     await executeCurrentSql(tab.sql);
   }
 
-  type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number };
+  type EditorSqlOptions = { tabId?: string; skipRedisSafetyCheck?: boolean; sourceOffset?: number; manualSelection?: true; openInNewResultTab?: boolean; syntaxDialect?: SqlParameterOptions["syntaxDialect"]; onExecutionStarted?: () => void; timeoutSecsOverride?: number; continueOnError?: boolean };
   type EditorRead = { parallel?: boolean; output?: QueryTab; analyze?: (tabId: string, runId: string) => Promise<void> };
 
   // The generic statement and risk scanners can treat part of an identifier
@@ -8332,6 +8333,8 @@ export const useQueryStore = defineStore("query", () => {
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
+      /** Generated MySQL table open only. Never infer this from arbitrary SQL. */
+      sharedMysqlRead?: boolean;
       tablePreviewMetadata?: Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
       openInNewResultTab?: boolean;
       /**
@@ -8346,6 +8349,7 @@ export const useQueryStore = defineStore("query", () => {
       onExecutionStarted?: () => void;
       editorRead?: EditorRead;
       batchResume?: BatchSqlResumeOptions;
+      continueOnError?: boolean;
       /** A failed USE must not send the rest of a directed section to the default database. */
       stopOnStatementError?: boolean;
       /** Revalidate after async preparation and once more at the transport boundary. */
@@ -8433,7 +8437,7 @@ export const useQueryStore = defineStore("query", () => {
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
     const batchResume = options?.batchResume;
-    const continueOnBatchError = options?.stopOnStatementError ? false : (batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch);
+    const continueOnBatchError = options?.stopOnStatementError ? false : (batchResume?.continueOnError ?? options?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch);
     // Keep the last query result mounted while a replacement query is running.
     // Clearing it first unmounts DataGrid and its toolbar, so a slow query makes
     // the result actions disappear until the new response arrives (issue #10008).
@@ -8842,7 +8846,7 @@ export const useQueryStore = defineStore("query", () => {
 
         const current = execution.current();
         if (current) {
-          if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+          if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
@@ -9314,7 +9318,7 @@ export const useQueryStore = defineStore("query", () => {
           const failedPage = paginationResult && allResults.find(isQueryExecutionErrorResult);
           if (failedPage) throw queryResultFailure(failedPage);
           reconcileBatchSqlResults(current, executionId, allResults);
-          if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+          if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
           const activeGroupIndex = current.activeResultIndex;
           const activeGroupResults = current.results;
           const previousDisplayedResults = [current.result, ...(current.results ?? [])];
@@ -9617,7 +9621,8 @@ export const useQueryStore = defineStore("query", () => {
         useLargeValuePreview = !!meta && /^(?:BASE )?TABLE$/i.test(meta.tableType ?? "") && columnsAllowDeferredLobMarkers(meta.columns) && meta.columns.some((column) => /^(N?CLOB|BLOB)$/i.test(column.data_type.trim()));
       }
       const sourceLabelDatabase = targetDatabase || conn?.database;
-      const executionClientSessionId = options?.pagination?.clientSessionId ?? (tab.mode === "query" || tab.mode === "data" ? tabClientSessionId(tab) : undefined);
+      const sharedMysqlRead = options?.sharedMysqlRead && canUseSharedMysqlPool(conn, effectiveDbType, tab) && !options.pagination?.sessionId;
+      const executionClientSessionId = options?.pagination?.clientSessionId ?? (!sharedMysqlRead && (tab.mode === "query" || tab.mode === "data") ? tabClientSessionId(tab) : undefined);
       if (tab.mode === "query" && !usesExternalExecutionTarget && (effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle") && /\bcreate\b/i.test(sqlToExecute)) {
         const manualTransaction = tab.autoCommit === false ? { schema: executionSchema } : undefined;
         const isCurrentEditor = () =>
@@ -9645,6 +9650,23 @@ export const useQueryStore = defineStore("query", () => {
         };
       }
       const releaseDiscardedResponse = (results: QueryResult[]) => {
+        // A cancelled offset fetch or a local timeout can discard the rows
+        // even though MySQL rolled back the transaction. A later transaction
+        // on the same tab must keep its own session and pending work.
+        if (execution.waitForMysqlResponse) {
+          for (const result of results) {
+            if (!result.manual_transaction_session_ended) continue;
+            if (result.large_value_context?.txnSessionId) result.large_value_context = undefined;
+          }
+          // Every preserved statement is marked ended, but only the failing
+          // statement carries the rollback outcome. Keep it visible even when
+          // the page itself must remain unchanged.
+          const failure = results.find((result) => result.manual_transaction_session_ended && result.execution_error && result.manual_transaction_session_id === tab.txnSessionId);
+          if (failure && tab.txnSessionId && findExecutionTab(id) === tab) {
+            clearManualTransactionSession(tab);
+            tab.txnNotice = failure.error?.transactionOutcome === "rolled_back" ? i18n.global.t("backendErrors.transaction.executionFailed") + " " + i18n.global.t("toolbar.txnRollbackConfirmed") : i18n.global.t("backendErrors.transaction.rollbackFailed");
+          }
+        }
         void releaseResultLargeValues(...results);
         if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
         else if (editorRead?.parallel) closeDiscardedCursors(results);
@@ -9732,8 +9754,7 @@ export const useQueryStore = defineStore("query", () => {
       const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
         options?.assertScriptDestination?.();
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
-        // Query and data tabs use a tab-scoped pool so repeated executions keep
-        // connection-local state and avoid MySQL pool resets on every refresh.
+        // Omit the session key for stateless opens so the backend reuses the database pool.
         const useJdbcDriverRowOffset = tab.mode === "data" && jdbcConnectionUsesDriverRowOffset(conn, effectiveDbType);
         const executionOptions = {
           ...(deferLobs ? { deferLobs: true } : {}),
@@ -9876,7 +9897,8 @@ export const useQueryStore = defineStore("query", () => {
                   resultSessionId ? undefined : classificationSql,
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
-                const results = await (effectiveDbType === "sqlserver"
+                execution.waitForMysqlResponse = effectiveDbType === "mysql" && conn?.db_type === "mysql";
+                const results = await (effectiveDbType === "sqlserver" || execution.waitForMysqlResponse
                   ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, undefined, undefined, true)
                   : deferLobs
                     ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, reportCompilationErrors ? true : undefined, true)
@@ -10233,7 +10255,7 @@ export const useQueryStore = defineStore("query", () => {
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
         }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
-        if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+        if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
         if (successfulOracleSchemaChanges > 0) {
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulOracleSchemaChanges;
         }
@@ -10554,8 +10576,9 @@ export const useQueryStore = defineStore("query", () => {
       if (editorRead?.parallel && execution.cancelled()) return false;
       const current = publicationTarget();
       if (current) {
-        failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
-        const restoredRetainedResult = captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
+        const localCancellation = current.isCancelling === true && !execution.waitForMysqlResponse;
+        failBatchSqlExecution(current, executionId, e, localCancellation);
+        const restoredRetainedResult = captureResultRun && (localCancellation || !executionDispatched) && restorePendingResultRun(current, executionId);
         if (restoredRetainedResult) {
           queryExecutionLog("info", "retained-result:restored-after-abort", { traceId, elapsed: elapsed() });
           return false;
@@ -10648,7 +10671,7 @@ export const useQueryStore = defineStore("query", () => {
         if (!current.liveQueryMessages?.length) current.liveQueryMessages = undefined;
         const liveBatch = liveBatchSqlExecutions.get(current);
         if (liveBatch?.executionId === executionId) current.batchSqlExecution = liveBatch;
-        finishBatchSqlExecution(current, executionId, current.isCancelling === true);
+        finishBatchSqlExecution(current, executionId, current.isCancelling === true && !execution.waitForMysqlResponse);
         if (editorRead?.parallel && owner?.pendingResultRun) {
           if (producedResult && editorRead.output?.result) captureParallelResult(owner, editorRead.output, owner.pendingResultRun, editorRead.analyze);
           else if (!owner.activeResultRunId) restorePendingResultRun(owner, executionId);

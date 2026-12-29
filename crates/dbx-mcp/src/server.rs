@@ -11776,7 +11776,10 @@ mod tests {
         assert!(query.parameters.iter().any(|parameter| parameter.name == "sql" && !parameter.required));
         assert!(query.parameters.iter().any(|parameter| parameter.name == "cursor" && !parameter.required));
         let batch = tools.iter().find(|tool| tool.name == "dbx_execute_batch").unwrap();
-        assert!(batch.parameters.iter().any(|parameter| parameter.name == "sql" && parameter.required));
+        // 批处理在执行时要求二选一，目录不能把任一来源标成单独必填。
+        for name in ["sql", "sql_file"] {
+            assert!(batch.parameters.iter().any(|parameter| parameter.name == name && !parameter.required));
+        }
         let peek = tools.iter().find(|tool| tool.name == "dbx_peek_messages").unwrap();
         let start = peek.parameters.iter().find(|parameter| parameter.name == "start_position").unwrap();
         assert_eq!(start.value_type, "latest | earliest | offset", "local $defs references resolve");
@@ -18404,11 +18407,6 @@ mod tests {
 
     #[tokio::test]
     async fn http_cursor_rejects_rotation_after_authentication_before_snapshot() {
-        use rmcp::transport::{
-            streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
-        };
-        use rmcp::{model::CallToolRequestParams, service::ServiceExt};
-
         let mut snapshot = empty_query_result();
         snapshot.columns = vec!["id".to_string()];
         snapshot.rows = vec![vec![json!(1)], vec![json!(2)]];
@@ -18425,25 +18423,30 @@ mod tests {
             crate::streamable_http_router(backend.clone(), "/mcp", auth.clone(), vec![address.to_string()], false)
                 .unwrap();
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let transport = |token: &'static str| {
-            StreamableHttpClientTransport::from_config(
-                StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")).auth_header(token),
-            )
+        // 使用直连回环请求，避免环境代理或额外的初始化请求干扰认证与查询之间的同步点。
+        let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+        let call = |token: &str, arguments: serde_json::Value| {
+            let request = client
+                .post(format!("http://{address}/mcp"))
+                .bearer_auth(token)
+                .header("accept", "application/json, text/event-stream")
+                .header("mcp-protocol-version", "2025-11-25")
+                .json(&json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                    "params": { "name": "dbx_execute_query", "arguments": arguments }
+                }));
+            async move {
+                let response = request.send().await.unwrap().error_for_status().unwrap();
+                let body = response.text().await.unwrap();
+                let payload = body.lines().find_map(|line| line.strip_prefix("data:")).unwrap_or(&body);
+                serde_json::from_str::<rmcp::model::JsonRpcResponse<CallToolResult>>(payload).unwrap().result
+            }
         };
-        let query = || {
-            CallToolRequestParams::new("dbx_execute_query").with_arguments(
-                serde_json::from_value(json!({
-                    "connection_id": "pg", "sql": "SELECT id FROM items", "max_rows": 1
-                }))
-                .unwrap(),
-            )
-        };
-        let old = ().serve(transport("old-token")).await.unwrap();
+        let query = json!({ "connection_id": "pg", "sql": "SELECT id FROM items", "max_rows": 1 });
         // 连接解析发生在HTTP认证之后、生成游标归属信息之前。
         let gate = Arc::new(tokio::sync::Barrier::new(2));
         *backend.connection_gate.lock().unwrap() = Some(gate.clone());
-        let peer = old.peer().clone();
-        let pending = tokio::spawn(async move { peer.call_tool(query()).await.unwrap() });
+        let pending = tokio::spawn(call("old-token", query.clone()));
         tokio::time::timeout(Duration::from_secs(5), gate.wait()).await.unwrap();
         auth.reconfigure(Some("new-token".into()), [address.to_string()], Vec::<String>::new()).unwrap();
         gate.wait().await;
@@ -18452,17 +18455,9 @@ mod tests {
         assert!(result_text(&rejected).contains("CURSOR_EXPIRED"));
         assert!(rejected.structured_content.as_ref().and_then(|body| body.get("next_cursor")).is_none());
 
-        let new = ().serve(transport("new-token")).await.unwrap();
-        let first = new.call_tool(query()).await.unwrap();
+        let first = call("new-token", query).await;
         let cursor = first.structured_content.unwrap()["next_cursor"].as_str().unwrap().to_string();
-        let next = new
-            .call_tool(
-                CallToolRequestParams::new("dbx_execute_query").with_arguments(
-                    serde_json::from_value(json!({ "connection_id": "pg", "cursor": cursor })).unwrap(),
-                ),
-            )
-            .await
-            .unwrap();
+        let next = call("new-token", json!({ "connection_id": "pg", "cursor": cursor })).await;
         assert_eq!(next.structured_content.unwrap()["result"]["rows"], json!([[2]]));
         server.abort();
     }

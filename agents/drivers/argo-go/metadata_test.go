@@ -333,6 +333,8 @@ func TestListTablesFallsBackToShowTablesAndViews(t *testing.T) {
 		},
 		query: func(ctx context.Context, query string) (driver.Rows, error) {
 			switch query {
+			case "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics'":
+				return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, [][]driver.Value{{"events", "事件表"}, {"shared_name", "共享视图"}}), nil
 			case "SHOW TABLES IN `analytics`":
 				return newScriptedRows(
 					ctx,
@@ -360,9 +362,9 @@ func TestListTablesFallsBackToShowTablesAndViews(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := []tableInfo{
-		{Name: "events", TableType: "TABLE"},
+		{Name: "events", TableType: "TABLE", Comment: optionalString("事件表")},
 		{Name: "events_view", TableType: "VIEW"},
-		{Name: "shared_name", TableType: "VIEW"},
+		{Name: "shared_name", TableType: "VIEW", Comment: optionalString("共享视图")},
 	}
 	if !reflect.DeepEqual(values, expected) {
 		t.Fatalf("unexpected fallback tables: %#v", values)
@@ -378,6 +380,8 @@ func TestListTablesKeepsShowTablesResultsWhenShowViewsIsUnsupported(t *testing.T
 			switch query {
 			case "SHOW TABLES IN `analytics`":
 				return newScriptedRows(ctx, []string{"tab_name"}, []string{"STRING"}, [][]driver.Value{{"events"}}), nil
+			case "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events'":
+				return nil, errors.New("permission denied")
 			case "SHOW VIEWS IN `analytics`":
 				return nil, errors.New("SHOW VIEWS is unsupported")
 			default:
@@ -456,6 +460,9 @@ func TestListTablesFallbackHonorsExplicitTableType(t *testing.T) {
 			return gohive.MetadataResult{}, errors.New("metadata unsupported")
 		},
 		query: func(ctx context.Context, query string) (driver.Rows, error) {
+			if query == "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events'" {
+				return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, nil), nil
+			}
 			if query != "SHOW TABLES IN `analytics`" {
 				t.Fatalf("unexpected fallback query: %q", query)
 			}
@@ -480,6 +487,9 @@ func TestListViewsFallsBackToShowViews(t *testing.T) {
 			return gohive.MetadataResult{}, errors.New("metadata unsupported")
 		},
 		query: func(ctx context.Context, query string) (driver.Rows, error) {
+			if query == "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name = 'events_view'" {
+				return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, nil), nil
+			}
 			if query != "SHOW VIEWS IN `analytics`" {
 				t.Fatalf("unexpected fallback query: %q", query)
 			}
@@ -785,5 +795,39 @@ func TestListObjectsQueriesRoutineViewsUnconditionally(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("argo agent must surface routines regardless of database_type, got: %+v", values)
+	}
+}
+
+func TestArgoSingleTableCommentUsesCatalogOnlyForMissingRemarks(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		remark  any
+		comment any
+		want    string
+	}{
+		{"REMARKS preferred", "original", "secondary", "original"},
+		{"COMMENT fallback", nil, "secondary", "secondary"},
+		{"empty", " ", nil, "事件表"},
+		{"null", nil, nil, "事件表"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			behavior := &scriptedBehavior{
+				getTables: func(context.Context, string, string, []string) (gohive.MetadataResult, error) {
+					return metadataResult([]string{"TABLE_NAME", "REMARKS", "COMMENT"}, []driver.Value{"events_other", nil, nil}, []driver.Value{"Event's", tt.remark, tt.comment}), nil
+				},
+				query: func(ctx context.Context, sql string) (driver.Rows, error) {
+					if tt.want != "事件表" || sql != "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'dev''db' AND table_name = 'Event''s'" {
+						t.Fatalf("unexpected query %q", sql)
+					}
+					return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, [][]driver.Value{{"Event's", "事件表"}}), nil
+				},
+			}
+			server := newScriptedServer(t, behavior)
+			defer server.disconnect()
+			got, err := server.getTableComment("dev'db", "event's")
+			if err != nil || got == nil || *got != tt.want {
+				t.Fatalf("expected %q, got %v (%v)", tt.want, got, err)
+			}
+		})
 	}
 }

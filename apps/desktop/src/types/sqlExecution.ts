@@ -39,6 +39,7 @@ export interface MultiDbResultRunExecution {
 }
 
 export interface MultiDbTargetExecutionResult {
+  affectedRows?: number;
   status: Exclude<MultiDbExecutionItemStatus, "pending" | "running" | "not_executed">;
   errorMessage?: string;
   durationMs?: number;

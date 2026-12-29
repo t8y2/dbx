@@ -8,6 +8,7 @@ import { resultSqlForGrid } from "../../apps/desktop/src/lib/tabs/tabPresentatio
 import { dataGridColumnCommentFor } from "../../apps/desktop/src/lib/dataGrid/dataGridColumnLookup.ts";
 import { parseMongoCommand } from "../../apps/desktop/src/lib/mongo/mongoShellCommand.ts";
 import { useExportTracker } from "../../apps/desktop/src/composables/useExportTracker.ts";
+import { queryResultExportFileUrl } from "../../apps/desktop/src/lib/backend/http.ts";
 import { resolveHistorySqlRestoreTarget } from "../../apps/desktop/src/lib/history/historyRestoreTarget.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import * as tabResultCache from "../../apps/desktop/src/lib/tabs/tabResultCache.ts";
@@ -7480,39 +7481,18 @@ test("buildQueryResultExportRequest uses sorted SQL and independent row-limit se
   }
 });
 
-test("same-tab direct exports use isolated sessions and cancel handlers", async () => {
+test("same-tab direct web exports poll and cancel isolated jobs, with manual generation-scoped downloads", async () => {
   const restoreStorage = installMemoryStorage();
   const originalFetch = globalThis.fetch;
-  const originalEventSource = Object.getOwnPropertyDescriptor(globalThis, "EventSource");
   const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const startedRequests: Array<Record<string, any>> = [];
   const cancelRequests: Array<Record<string, any>> = [];
-  const createdExportIds: string[] = [];
   const generations = ["4b50be42-26c8-4d5c-ab1e-e59edec66caa", "e7030659-a9e1-448c-9325-1a75a9b8c997"];
+  const pollCounts = new Map<string, number>();
+  const completeStatus = new Map<string, (status: "Done" | "Cancelled") => void>();
   const downloads: string[] = [];
+  const statusPrefix = "/api/export/query-result/status/";
 
-  class FakeEventSource {
-    static instances: FakeEventSource[] = [];
-    onopen: ((event: Event) => void) | null = null;
-    onmessage: ((event: MessageEvent) => void) | null = null;
-    onerror: ((event: Event) => void) | null = null;
-
-    constructor(readonly url: string) {
-      FakeEventSource.instances.push(this);
-    }
-
-    close() {}
-
-    emitOpen() {
-      this.onopen?.({} as Event);
-    }
-
-    emitProgress(progress: Record<string, unknown>) {
-      this.onmessage?.({ data: JSON.stringify(progress) } as MessageEvent);
-    }
-  }
-
-  Object.defineProperty(globalThis, "EventSource", { configurable: true, value: FakeEventSource });
   setActivePinia(createPinia());
   const connectionStore = useConnectionStore();
   const store = useQueryStore();
@@ -7532,66 +7512,66 @@ test("same-tab direct exports use isolated sessions and cancel handlers", async 
       cancelRequests.push(JSON.parse(String(init?.body ?? "{}")));
       return Response.json({ cancelled: true });
     }
+    if (path.startsWith(statusPrefix)) {
+      const url = new URL(path, "http://dbx.test");
+      const exportId = decodeURIComponent(url.pathname.slice(statusPrefix.length));
+      const index = startedRequests.findIndex((entry) => entry.request.exportId === exportId);
+      const generation = generations[index];
+      assert.ok(generation);
+      assert.equal(url.searchParams.get("generation"), generation);
+      assert.equal(init?.cache, "no-store");
+      const attempt = (pollCounts.get(exportId) ?? 0) + 1;
+      pollCounts.set(exportId, attempt);
+      if (index === 1 && attempt === 1) return new Response("temporary gateway timeout", { status: 504 });
+      const progress = { exportId, generation, tableName: "", rowsExported: 1, totalRows: 1 };
+      if (attempt === (index === 1 ? 2 : 1)) return Response.json({ ...progress, status: "Running" });
+      return new Promise<Response>((resolve) => {
+        completeStatus.set(exportId, (status) => resolve(Response.json({ ...progress, status })));
+      });
+    }
     return new Response("unexpected request", { status: 500 });
   });
 
   try {
     await store.exportQuerySqlDirect(tabId, "SELECT 1", "csv", "/tmp/first.csv");
     await store.exportQuerySqlDirect(tabId, "SELECT 2", "csv", "/tmp/second.csv");
-    await waitFor(() => FakeEventSource.instances.length === 2);
-    FakeEventSource.instances.forEach((source) => source.emitOpen());
     await waitFor(() => startedRequests.length === 2);
 
     const first = startedRequests[0].request;
     const second = startedRequests[1].request;
-    createdExportIds.push(first.exportId, second.exportId);
     assert.equal(first.clientSessionId, `${tabId}:export:${first.exportId}`);
     assert.equal(second.clientSessionId, `${tabId}:export:${second.exportId}`);
     assert.notEqual(first.clientSessionId, second.clientSessionId);
     assert.notEqual(first.executionId, second.executionId);
+    await waitFor(() => completeStatus.has(first.exportId) && completeStatus.has(second.exportId), 5000);
+    assert.equal(startedRequests.length, 2);
+    assert.equal(pollCounts.get(second.exportId), 3);
 
-    const [firstStream, secondStream] = FakeEventSource.instances;
-    assert.equal(firstStream.url, `/api/export/query-result/progress/${first.exportId}?generation=${generations[0]}`);
-    assert.equal(secondStream.url, `/api/export/query-result/progress/${second.exportId}?generation=${generations[1]}`);
-    firstStream.emitProgress({ exportId: first.exportId, generation: generations[0], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
-    secondStream.emitProgress({ exportId: second.exportId, generation: generations[1], tableName: "", rowsExported: 1, totalRows: 1, status: "Running" });
     const task = (exportId: string) => tracker.tasks.value.find((item) => item.exportId === exportId);
-    await waitFor(() => task(first.exportId)?.rowsExported === 1 && task(second.exportId)?.rowsExported === 1);
-
+    assert.equal(task(first.exportId)?.rowsExported, 1);
+    assert.equal(task(second.exportId)?.rowsExported, 1);
     await tracker.cancelTask(first.exportId);
     assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
 
-    firstStream.emitProgress({
-      exportId: first.exportId,
-      generation: generations[0],
-      tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
-      status: "Cancelled",
-      errorMessage: "Export cancelled",
-    });
+    completeStatus.get(first.exportId)?.("Cancelled");
     await waitFor(() => task(first.exportId)?.status === "Cancelled");
+    assert.equal(task(first.exportId)?.webQueryResultDownloadGeneration, undefined);
     assert.equal(task(second.exportId)?.status, "Running");
-    assert.deepEqual(downloads, []);
 
     const anchor = { href: "", click: () => downloads.push(anchor.href) };
     Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => anchor } });
-    secondStream.emitProgress({
-      exportId: second.exportId,
-      generation: generations[1],
-      tableName: "",
-      rowsExported: 1,
-      totalRows: 1,
-      status: "Done",
-    });
+    completeStatus.get(second.exportId)?.("Done");
     await waitFor(() => task(second.exportId)?.status === "Done");
-    assert.deepEqual(downloads, [`/api/export/query-result/download/${second.exportId}?generation=${generations[1]}`]);
+    assert.deepEqual(downloads, []);
+    const generation = task(second.exportId)?.webQueryResultDownloadGeneration;
+    assert.ok(generation);
+    assert.equal(generation, generations[1]);
+    assert.equal(queryResultExportFileUrl(second.exportId, generation), `/api/export/query-result/download/${second.exportId}?generation=${generation}`);
     assert.deepEqual(cancelRequests, [{ exportId: first.exportId, generation: generations[0] }]);
   } finally {
-    createdExportIds.forEach((exportId) => tracker.removeTask(exportId));
+    completeStatus.forEach((complete) => complete("Cancelled"));
+    startedRequests.forEach(({ request }) => tracker.removeTask(request.exportId));
     globalThis.fetch = originalFetch;
-    if (originalEventSource) Object.defineProperty(globalThis, "EventSource", originalEventSource);
-    else Reflect.deleteProperty(globalThis, "EventSource");
     if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument);
     else Reflect.deleteProperty(globalThis, "document");
     restoreStorage();
@@ -10236,6 +10216,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
       [4, null],
       [3, null],
     ],
+    raw_blob_cells: [{ row_index: 1, column_index: 1, hex: "ab" }],
     raw_key_cells: [2, 1, 4, 3].map((value, row_index) => ({ row_index, column_index: 0, value })),
     large_value_cells: [{ row_index: 1, column_index: 1, original_bytes: 80 }],
     neo4j_node_cells: [{ row_index: 1, column_index: 0, properties: [] }],
@@ -10252,6 +10233,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
   assert.equal(tab.result?.neo4j_node_cells?.[0].row_index, 3);
   assert.equal(tab.result?.graph_data?.cells[0].row, 3);
   assert.equal(tab.result?.large_value_cells?.[0].row_index, 3);
+  assert.equal(tab.result?.raw_blob_cells?.[0].row_index, 3);
   assert.equal(tab.result?.raw_key_cells?.find((c) => c.value === 1)?.row_index, 3);
   assert.equal(tab.resultLocalSortOriginalRows, undefined);
   assert.equal(tab.resultLocalSortOriginalMongoDocuments, undefined);
@@ -10368,6 +10350,67 @@ test("clearing a local sort after append restores the source order and keeps the
   assert.deepEqual(tab.result.rows, [[2], [1], [4]]);
 });
 
+test.each(["oracle", "postgres"] as const)("DDL viewer retains local %s schema choices across raw and formatted modes without another fetch (#15020)", async (kind) => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const settings = useSettingsStore();
+  const connection = kind === "oracle" ? oracleConn("ddl-oracle") : conn("ddl-postgres");
+  useConnectionStore().addEphemeralConnection(connection);
+  settings.updateEditorSettings({ generateSqlIncludeDatabaseName: false, generateSqlQuoteIdentifiers: true, includeDdlSchema: true, ddlDisplayMode: "original" });
+  const owner = kind === "oracle" ? "SCOTT" : "app";
+  const raw = 'CREATE TABLE "EMP" ("ID" INT);\nCREATE INDEX "IDX" ON "EMP" ("ID");';
+  let loads = 0;
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    const url = String(input);
+    if (url.startsWith("/api/schema/ddl?")) {
+      loads++;
+      return Response.json(raw);
+    }
+    if (url.startsWith("/api/schema/cache")) return Response.json(null);
+    return new Response("unexpected request", { status: 500 });
+  });
+  try {
+    const id = store.createTab(connection.id, "db", "DDL", "query", owner, raw, undefined, { forceNew: true, sourceView: true });
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.ddlViewer = {
+      schema: owner,
+      explicitOwner: owner,
+      tableName: "EMP",
+      formatDialect: kind,
+      displayMode: "original",
+      preferences: { includeDdlStorage: false, compactDdlSql: false, separateDdlIndexes: false, includeDdlSchema: true },
+    };
+    tab.ddlLoad = { startedAt: Date.now() };
+    await store.loadDdlViewerTab(id, true);
+    assert.equal(tab.ddlLoad, undefined);
+    assert.equal(tab.ddlViewer.originalSource, raw);
+    assert.equal(tab.ddlViewer.formattedSource, undefined);
+    const qualified = tab.sql;
+    assert.ok(qualified.includes(`CREATE TABLE "${owner}"."EMP"`));
+    assert.ok(qualified.includes(kind === "oracle" ? 'CREATE INDEX "SCOTT"."IDX" ON "SCOTT"."EMP"' : 'CREATE INDEX "IDX" ON "app"."EMP"'));
+    assert.equal((await store.setDdlViewerDisplayMode(id, "formatted")).ok, true);
+    const formatted = tab.ddlViewer.formattedSource;
+    assert.ok(formatted?.includes(`"${owner}"."EMP"`));
+    tab.ddlViewer.preferences!.includeDdlSchema = false;
+    await store.setDdlViewerDisplayMode(id, "formatted");
+    assert.ok(!tab.sql.includes(`"${owner}".`));
+    await store.setDdlViewerDisplayMode(id, "original");
+    assert.equal(tab.sql, raw);
+    tab.ddlViewer.preferences!.includeDdlSchema = true;
+    await store.setDdlViewerDisplayMode(id, "original");
+    assert.equal(tab.sql, qualified);
+    assert.equal(tab.ddlViewer.formattedSource, formatted);
+    assert.equal(loads, 1);
+    assert.equal(settings.editorSettings.ddlDisplayMode, "original");
+    assert.equal(settings.editorSettings.includeDdlSchema, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a physical postgres formatDialect (#17260)", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
@@ -10404,7 +10447,7 @@ test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a phy
       tableName: "T_USER",
       formatDialect: "postgres",
       displayMode: "formatted",
-      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false, includeDdlSchema: true },
     };
     tab.ddlLoad = { startedAt: Date.now() };
     await store.loadDdlViewerTab(tabId);
@@ -10425,4 +10468,14 @@ test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a phy
     globalThis.fetch = originalFetch;
     restoreStorage();
   }
+});
+
+test("appending SQLite pages retains empty metadata and never upgrades an unknown page", () => {
+  const old = { columns: ["id"], rows: [["0xab"]], affected_rows: 0, execution_time_ms: 0 };
+  const text = { ...old, raw_blob_cells: [] };
+  const blob = { ...old, raw_blob_cells: [{ row_index: 0, column_index: 0, hex: "ab" }] };
+  assert.deepEqual(appendQueryResultSegment(text, text, 2).raw_blob_cells, []);
+  assert.deepEqual(appendQueryResultSegment(text, blob, 2).raw_blob_cells, [{ row_index: 1, column_index: 0, hex: "ab" }]);
+  assert.equal(appendQueryResultSegment(old, blob, 2).raw_blob_cells, undefined);
+  assert.equal(appendQueryResultSegment(blob, old, 2).raw_blob_cells, undefined);
 });

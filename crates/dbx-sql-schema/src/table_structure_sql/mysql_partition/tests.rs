@@ -521,6 +521,24 @@ fn partitioned_create_keeps_the_ordinary_mysql_options_and_all_indexes_inline() 
     ] {
         assert!(preview.sql.contains(part), "{part}: {}", preview.sql);
     }
+    // A partitioned CREATE must preserve per-key order in the inline unique index.
+    let mut ordered = options.clone();
+    ordered.indexes[1] = serde_json::from_value(json!({
+        "id": "i2", "name": "by_id", "columns": ["id", "label"], "isUnique": true,
+        "keyDirections": ["ASC", "DESC"], "mysqlOrderContext": {"version": "8.4.6", "engine": "InnoDB"}
+    }))
+    .unwrap();
+    ordered.columns[1].is_primary_key = true;
+    ordered.columns[1].is_nullable = false;
+    ordered.primary_key_columns = Some(vec!["label".into(), "id".into()]);
+    assert_eq!(validate::new_dependencies(&ordered).unwrap().unique_keys[0].columns, ["label", "id"]);
+    let sql = plan(&t, &create(ordered.clone())).unwrap().sql;
+    assert!(sql.contains("PRIMARY KEY (`label`, `id`)"), "{sql}");
+    assert!(sql.contains("UNIQUE INDEX `by_id` (`id`, `label` DESC)"), "{sql}");
+    assert_eq!(sql.matches("`by_id`").count(), 1);
+    ordered.indexes[1].key_directions.as_mut().unwrap().pop();
+    assert!(plan(&t, &create(ordered)).is_err());
+
     let plain = super::super::build_create_table_sql(options.clone());
     assert_eq!(plain.statements.len(), 3);
     assert!(!plain.statements[0].contains("PARTITION BY"));

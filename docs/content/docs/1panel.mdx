@@ -6,7 +6,7 @@ description: Install, access, and update the DBX web edition from the 1Panel app
 The 1Panel app store provides the official DBX Docker image, so you can install and update the DBX web edition without writing Docker commands manually.
 
 <Callout type="info">
-  1Panel installs DBX Web. Core database querying, object browsing, data editing, import/export, AI, and driver management run on the server. Local file pickers, deep links, the local CLI Agent, and scheduled Desktop database backups are not part of the Web runtime.
+  1Panel installs DBX Web. Core database querying, object browsing, data editing, import/export, AI, and driver management run on the server. Local file pickers, deep links, and the local CLI Agent are not part of the Web runtime.
 </Callout>
 
 ## Optional server choice
@@ -63,7 +63,7 @@ To update DBX, open it under **Installed** apps in 1Panel, select an available v
 </Callout>
 
 <Callout type="warning">
-  Backing up `/app/data` protects DBX application configuration and runtime data only. It does not back up business data inside MySQL, PostgreSQL, or other target databases. Web does not provide Desktop's scheduled database-backup jobs; use native database backups, cloud snapshots, or a dedicated backup system.
+  Backing up `/app/data` protects DBX application configuration and runtime data only. It does not back up business data inside MySQL, PostgreSQL, or other target databases. For scheduled database backups, check the `/app/backups` mount before upgrading. The new template uses `./dbx-backups:/app/backups`. If an older deployment has no backup mount, copy existing backups out of the container before recreating it.
 </Callout>
 
 DuckDB is not embedded in the `dbx-web` image. Install it separately from [Driver Manager](/en/docs/driver-management) after the first launch. The driver is stored under `/app/data/agents`, so it is preserved by the same data mount.
@@ -106,6 +106,6 @@ See [Production Safety](/en/docs/production-safety) for the database, write, AI,
     Install DuckDB, JDBC, and Agent drivers needed by Web, and inspect their runtime state.
   </Card>
   <Card title="Database Backup" href="/en/docs/database-backup">
-    Understand Desktop scheduled-backup support and why Web deployments need an external backup plan.
+    Configure backup directories and schedules in DBX Web.
   </Card>
 </Cards>

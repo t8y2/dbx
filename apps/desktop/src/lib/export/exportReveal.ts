@@ -40,7 +40,7 @@ export interface NotifyExportCompleteOptions {
 }
 
 export function notifyExportComplete(options: NotifyExportCompleteOptions): void {
-  const { filePath, message, openFolderLabel, toast } = options;
+  const { filePath, message, openFolderLabel, toast, duration } = options;
   const trimmed = filePath?.trim();
   const canReveal = Boolean(trimmed && isTauriRuntime());
 
@@ -51,16 +51,17 @@ export function notifyExportComplete(options: NotifyExportCompleteOptions): void
   if (canReveal && trimmed && openFolderLabel) {
     const action: ToastAction = {
       label: openFolderLabel,
-      onClick: () => {
-        void revealExportedFile(trimmed, (error) => {
+      onClick: async () => {
+        const opened = await revealExportedFile(trimmed, (error) => {
           const { t } = i18n.global;
-          toast(t("exportProgress.openFolderFailed", { message: translateBackendError(t, error) }), 5000);
+          toast(t("exportProgress.openFolderFailed", { message: translateBackendError(t, error) }), 5000, action);
         });
+        if (opened) toast(message, duration ?? 4000, action);
       },
     };
-    toast(message, options.duration ?? 4000, action);
-  } else if (options.duration !== undefined) {
-    toast(message, options.duration);
+    toast(message, duration ?? 4000, action);
+  } else if (duration !== undefined) {
+    toast(message, duration);
   } else {
     toast(message);
   }

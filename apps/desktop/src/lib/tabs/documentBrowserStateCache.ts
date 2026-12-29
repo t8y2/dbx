@@ -38,6 +38,8 @@ export interface DocumentBrowserStateSnapshot {
   documentFilterRules: DocumentFilterRule[];
   /** Zero-based page position; only meaningful for skip-based stores. */
   page: number;
+  /** Page size of this MongoDB tab, including any changes since it opened. */
+  pageSize?: number;
   /** DataGrid local value filters, keyed by column index. */
   localColumnFilters?: Record<string, string[]>;
   /** Column names corresponding to the local filter indexes. */

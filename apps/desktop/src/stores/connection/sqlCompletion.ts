@@ -1,8 +1,10 @@
+import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import { ref, toRaw, type Ref } from "vue";
 import type {
+  CatalogInfo,
   ColumnInfo,
   CompletionAssistantCandidate,
   CompletionAssistantMatchMode,
@@ -26,12 +28,13 @@ import { connectionDatabaseMetadataSchema, connectionUsesConnectionRootSchemaMod
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterDatabaseNamesForConnection } from "@/lib/database/visibleDatabases";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
+import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
 import { mergeRedisCommandDocumentation, parseRedisCommandCatalog, parseRedisCommandDocumentation, type RedisCommandDocumentation } from "@/lib/redis/redisCommandDocs";
 import { formatMongoIndexKeyPattern, inferMongoCompletionFields, type MongoCompletionField, type MongoCompletionIndex } from "@/lib/mongo/mongoCompletion";
 import type { SoqlCompletionField, SoqlCompletionObject } from "@/lib/soql/soqlCompletion";
 import type { SalesforceCurrentUser } from "@/types/salesforce";
 import { flattenElasticsearchMappingFields, type ElasticsearchCompletionField } from "@/lib/elasticsearch/elasticsearchCompletion";
-import { completionSchemasFromTree, completionTablesFromTree } from "@/lib/metadata/completionTreeIndex";
+import { completionSchemasFromTree, completionTableIdentity, completionTablesFromTree } from "@/lib/metadata/completionTreeIndex";
 import { REDIS_SCAN_PAGE_SIZE_DEFAULT } from "@/lib/redis/redisKeyPattern";
 import type { MetadataCacheInvalidation } from "@/lib/metadata/metadataResultCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
@@ -83,6 +86,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   const completionColumnsCache = ref<Record<string, ColumnInfo[]>>({});
   const completionForeignKeysCache = ref<Record<string, ForeignKeyInfo[]>>({});
   const completionDatabasesCache = ref<Record<string, string[]>>({});
+  const completionCatalogsCache = ref<Record<string, CatalogInfo[]>>({});
+  const completionCatalogDatabasesCache = ref<Record<string, string[]>>({});
   const sqlServerCompletionContextCache = ref<Record<string, SqlServerCompletionContext>>({});
   const elasticsearchCompletionIndicesCache = ref<Record<string, string[]>>({});
   const elasticsearchCompletionFieldsCache = ref<Record<string, ElasticsearchCompletionField[]>>({});
@@ -178,7 +183,13 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   function invalidateCompletionCache(connectionId: string, database?: string, options: { preservePersisted?: boolean } = {}) {
     bumpCompletionCacheRevision(connectionId, database);
     invalidateMetadataCaches({ connectionId, database });
-    if (database == null) delete completionDatabasesCache.value[connectionId];
+    if (database == null) {
+      delete completionDatabasesCache.value[connectionId];
+      delete completionCatalogsCache.value[connectionId];
+      for (const key of Object.keys(completionCatalogDatabasesCache.value)) {
+        if (key.startsWith(`${connectionId}:`)) delete completionCatalogDatabasesCache.value[key];
+      }
+    }
     // The editor's schema picker caches the same names the completion schema list
     // does, so the two must drop together: every caller of this function is a
     // metadata freshness boundary (disconnect, edit, visible-database change,
@@ -333,8 +344,31 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return `${connectionId}:${database}:${schema?.toLowerCase() ?? ""}`;
   }
 
-  function completionTableScopeKey(connectionId: string, database: string, schema?: string, catalog?: string): string {
-    return `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:${schema?.toLowerCase() ?? ""}`;
+  function completionTableScopeKey(connectionId: string, database: string, schema?: string, catalog?: string, exactSchema = false): string {
+    const schemaKey = exactSchema ? schema : schema?.toLowerCase();
+    return `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:${schemaKey ?? ""}`;
+  }
+
+  // Schema names reaching the store are physical metadata names. PostgreSQL
+  // can supply a mixed-case schema without any quotes in the original SQL.
+  function columnCacheContext(databaseType: DatabaseType | undefined, table: string, schema?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }) {
+    if (databaseType !== "postgres") return context;
+    const tableQuoted = context?.tableQuoted ?? table !== table.toLowerCase();
+    const schemaQuoted = context?.schemaQuoted || (!!schema && schema !== schema.toLowerCase());
+    return { tableQuoted, schemaQuoted };
+  }
+
+  // Older snapshots recorded the requested name even when the driver returned
+  // a different relation. Only PostgreSQL column snapshots need a new fingerprint.
+  function columnFingerprint(connectionId: string): string {
+    const fingerprint = completionConnectionFingerprint(connectionId);
+    return fingerprint && effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres" ? "pg-identity-v1:" + fingerprint : fingerprint;
+  }
+
+  function matchesPostgresRelation(actual: string | undefined, requested: string | undefined, quoted: boolean | undefined, upperFolding: boolean): boolean {
+    if (actual == null || actual === requested) return true;
+    // OpenTenBase can fold bare SQL names to uppercase. Never relax a quoted name.
+    return upperFolding && quoted === false && requested != null && requested === requested.toLowerCase() && actual === requested.toUpperCase();
   }
 
   function completionColumnsKey(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): string {
@@ -350,8 +384,9 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const normalizedSchema = schema && context?.schemaQuoted === false ? schema.toUpperCase() : (schema ?? "");
       return `${connectionId}:${database}:${catalog ?? ""}:${normalizedSchema}:${normalizedTable}`;
     }
-    const baseKey = `${completionTableScopeKey(connectionId, database, schema, catalog)}:${table.toLowerCase()}`;
-    if (databaseType !== "postgres" || (!context?.tableQuoted && !context?.schemaQuoted)) return baseKey;
+    const baseKey = `${completionTableScopeKey(connectionId, database, schema, catalog, effectiveDbType === "postgres")}:${table.toLowerCase()}`;
+    context = columnCacheContext(effectiveDbType, table, schema, context);
+    if (effectiveDbType !== "postgres" || (!context?.tableQuoted && !context?.schemaQuoted)) return baseKey;
     const quotedSchema = context.schemaQuoted ? encodeURIComponent(schema ?? "") : "";
     const quotedTable = context.tableQuoted ? encodeURIComponent(table) : "";
     return `${baseKey}:quoted:s=${quotedSchema}:t=${quotedTable}`;
@@ -387,7 +422,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   function invalidateCompletionTableCache(connectionId: string, database: string, tableName: string, schema?: string, catalog?: string): number {
     bumpCompletionCacheRevision(connectionId, database);
-    const matches = (key: string) => completionTableCacheKeyMatches(key, connectionId, database, tableName, schema, catalog);
+    const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
+    const exactScope = databaseType === "postgres" && schema ? completionTableScopeKey(connectionId, database, schema, catalog, true) : undefined;
+    const matches = (key: string) => {
+      if (exactScope && !key.startsWith(exactScope + ":")) return false;
+      return completionTableCacheKeyMatches(key, connectionId, database, tableName, schema, catalog);
+    };
     let removed = 0;
     for (const cache of [completionColumnsCache.value, completionForeignKeysCache.value, mongoCompletionFieldsCache.value, mongoCompletionIndexesCache.value]) {
       for (const key of Object.keys(cache)) {
@@ -416,7 +456,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     mongoCompletionCollectionsRevalidation.clear();
     mongoCompletionFieldsRevalidation.clear();
     mongoCompletionIndexesRevalidation.clear();
-    const scope = completionColumnsPersistScope(connectionId, tableName, schema);
+    const scope = completionColumnsPersistScope(connectionId, tableName, schema, columnCacheContext(databaseType, tableName, schema));
     const persistedPrefixes = new Set([completionColumnsCacheKeyPrefix(connectionId, database, scope.table, scope.schema, catalog), completionColumnsCacheKeyPrefix(connectionId, database, tableName, schema, catalog)]);
     for (const persistedPrefix of persistedPrefixes) {
       for (const key of persistedCompletionColumnsInFlight.keys()) {
@@ -590,6 +630,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   async function loadPersistedCompletionColumns(connectionId: string, database: string, table: string, schema?: string, catalog?: string, context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): Promise<SqlCompletionColumn[]> {
     const local = lookupLocalCompletionColumns(connectionId, database, table, schema, catalog, context);
     if (local.length > 0) return local;
+    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), table, schema, context);
     const scope = completionColumnsPersistScope(connectionId, table, schema, context);
     const cacheKey = completionColumnsCacheKey(connectionId, database, scope.table, scope.schema, catalog, context);
     const existing = persistedCompletionColumnsInFlight.get(cacheKey);
@@ -599,8 +640,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const payload = await loadSchemaCacheOptional<unknown>(cacheKey);
       if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       const decoded = decodeCompletionColumnsCache(payload);
-      const fingerprint = completionConnectionFingerprint(connectionId);
+      const fingerprint = columnFingerprint(connectionId);
       if (!decoded || !fingerprint || decoded.connectionFingerprint !== fingerprint || decoded.columns.length === 0) return [];
+      // Older snapshots could contain mixed-case columns under a folded schema key.
+      if (effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres" && decoded.columns.some((column) => column.schema != null && column.schema !== scope.schema)) return [];
       indexCompletionColumns(connectionId, database, table, schema, decoded.columns, catalog, context);
       return decoded.columns;
     })().finally(() => {
@@ -612,8 +655,9 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   function savePersistedCompletionColumns(connectionId: string, database: string, table: string, schema: string | undefined, catalog: string | undefined, columns: readonly SqlCompletionColumn[], context?: { tableQuoted?: boolean; schemaQuoted?: boolean }): void {
     if (columns.length === 0 || columns.length > COMPLETION_COLUMNS_PERSIST_MAX) return;
-    const fingerprint = completionConnectionFingerprint(connectionId);
+    const fingerprint = columnFingerprint(connectionId);
     if (!fingerprint) return;
+    context = columnCacheContext(effectiveDatabaseTypeForConnection(getConfig(connectionId)), table, schema, context);
     const scope = completionColumnsPersistScope(connectionId, table, schema, context);
     const cacheKey = completionColumnsCacheKey(connectionId, database, scope.table, scope.schema, catalog, context);
     saveSchemaCacheOptional(cacheKey, encodeCompletionColumnsCache(fingerprint, scope.table, scope.schema, catalog, columns));
@@ -1029,11 +1073,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   function indexCompletionTables(connectionId: string, database: string, schema: string | undefined, tables: SqlCompletionTable[], catalog?: string) {
+    const exactSchema = effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres";
     const groups = new Map<string, SqlCompletionTable[]>();
     for (const table of tables) {
       const tableSchema = table.schema ?? schema;
       const tableCatalog = table.catalog ?? catalog;
-      const key = completionTableScopeKey(connectionId, database, tableSchema, tableCatalog);
+      const key = completionTableScopeKey(connectionId, database, tableSchema, tableCatalog, exactSchema);
       const list = groups.get(key) ?? [];
       list.push({ ...table, catalog: tableCatalog, schema: tableSchema });
       groups.set(key, list);
@@ -1041,7 +1086,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     for (const [key, group] of groups) {
       const previous = completionTableIndex.get(key)?.tables ?? [];
       touchCompletionIndex(completionTableIndex, key, {
-        tables: dedupeCompletionTables([...previous, ...group]),
+        tables: dedupeCompletionTables([...previous, ...group], exactSchema),
       });
     }
   }
@@ -1121,6 +1166,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
     if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
     const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
+    const exactSchema = effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres";
     let indexedTables: SqlCompletionTable[];
     if (matchAnyDatabase) {
       // Connection-root-schema engines (Oracle, Dameng, OceanBase Oracle) share one database
@@ -1135,20 +1181,20 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     } else {
       const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
       const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
-      const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
+      const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog, exactSchema)) : undefined;
       const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
       indexedTables = scopes.flatMap((entry) => entry.tables);
     }
     // This synchronous snapshot is consumed by an editor event. Tracking
     // every property in a large tree would retain a dependency per field.
-    const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase });
+    const treeTables = completionTablesFromTree(toRaw(treeNodes.value), connectionId, database, schema, catalog, { matchAnyDatabase, exactSchema });
     // The tree snapshot already has distinct catalog/schema/name keys. Only merged
     // sources need another pass to reconcile duplicates and navigation types.
-    if (!indexedTables.length) return rankCompletionTables(treeTables, filter, limit ?? 200, { schema, unique: true });
-    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, { schema });
+    if (!indexedTables.length) return rankCompletionTables(treeTables, filter, limit ?? 200, { schema, unique: true, exactSchema });
+    return rankCompletionTables(indexedTables.concat(treeTables), filter, limit ?? 200, { schema, exactSchema });
   }
 
-  function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, options: { schema?: string; unique?: boolean } = {}): SqlCompletionTable[] {
+  function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, options: { schema?: string; unique?: boolean; exactSchema?: boolean } = {}): SqlCompletionTable[] {
     const normalized = filter.trim().toLowerCase();
     const schema = options.schema?.toLowerCase();
     const ranked: Array<{ table: SqlCompletionTable; score: number }> = [];
@@ -1158,7 +1204,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     }
     ranked.sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
     if (options.unique) return ranked.slice(0, limit).map((entry) => entry.table);
-    return dedupeCompletionTables(ranked.map((entry) => entry.table)).slice(0, limit);
+    return dedupeCompletionTables(
+      ranked.map((entry) => entry.table),
+      !!options.exactSchema,
+    ).slice(0, limit);
   }
 
   function lookupLocalCompletionObjects(connectionId: string, database: string, filter = "", limit?: number, schema?: string): SqlCompletionObject[] {
@@ -1178,7 +1227,8 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   function lookupLocalCompletionSchemas(connectionId: string, database: string, filter = "", limit = 50): string[] {
     const matchAnyDatabase = connectionUsesConnectionRootSchemaMode(getConfig(connectionId));
-    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase })]);
+    const exactSchema = effectiveDatabaseTypeForConnection(getConfig(connectionId)) === "postgres";
+    const schemas = dedupeCompletionQualifierNames([...(schemaListCache.value[`${connectionId}:${database}`] ?? []), ...completionSchemasFromTree(treeNodes.value, connectionId, database, { matchAnyDatabase, exactSchema })], exactSchema);
     const normalized = filter.trim().toLowerCase();
     return schemas
       .filter((schema) => fuzzyTextMatch(schema, normalized))
@@ -1186,8 +1236,19 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       .slice(0, limit);
   }
 
-  function lookupLocalCompletionDatabases(connectionId: string, filter = "", limit = 50): string[] {
-    const databases = completionDatabasesCache.value[connectionId] ?? databaseNamesFromTree(connectionId);
+  function normalizeCompletionCatalogForDatabases(connectionId: string, catalog?: string): string | undefined {
+    if (!catalog) return undefined;
+    if (!connectionIsDorisFamilyCatalogCapable(getConfig(connectionId))) return catalog;
+    return normalizeDorisExternalCatalogName(catalog, lookupLocalCompletionCatalogs(connectionId));
+  }
+
+  function lookupLocalCompletionCatalogs(connectionId: string): CatalogInfo[] {
+    return completionCatalogsCache.value[connectionId] ?? catalogsFromTree(connectionId);
+  }
+
+  function lookupLocalCompletionDatabases(connectionId: string, filter = "", limit = 50, catalog?: string): string[] {
+    const externalCatalog = normalizeCompletionCatalogForDatabases(connectionId, catalog);
+    const databases = externalCatalog ? (completionCatalogDatabasesCache.value[`${connectionId}:${externalCatalog.toLowerCase()}`] ?? databaseNamesFromTree(connectionId, externalCatalog)) : (completionDatabasesCache.value[connectionId] ?? databaseNamesFromTree(connectionId));
     const normalized = filter.trim().toLowerCase();
     return databases
       .filter((database) => fuzzyTextMatch(database, normalized))
@@ -1195,13 +1256,13 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       .slice(0, limit);
   }
 
-  function dedupeCompletionQualifierNames(names: string[]): string[] {
+  function dedupeCompletionQualifierNames(names: string[], exactSchema: boolean): string[] {
     const seen = new Set<string>();
     const result: string[] = [];
     for (const name of names) {
       const normalized = name.trim();
       if (!normalized) continue;
-      const key = normalized.toLowerCase();
+      const key = exactSchema ? normalized : normalized.toLowerCase();
       if (seen.has(key)) continue;
       seen.add(key);
       result.push(normalized);
@@ -1246,7 +1307,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (normalizedPrefix.length < 2) return [];
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
     if (databaseType !== "postgres" && databaseType !== "mysql") return [];
-    const completionTable = table;
+    const completionTable = databaseType === "postgres" && context?.tableQuoted === false ? table.toLowerCase() : table;
     const completionSchema = schema?.trim() || (databaseType === "mysql" ? database : undefined);
     const cacheKey = completionColumnPrefixKey(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
     // Prefer a complete/full column list; it is authoritative and cheap to
@@ -1259,22 +1320,36 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       fullColumns = await loadPersistedCompletionColumns(connectionId, database, completionTable, schema, catalog, context);
       fullColumnsSchema = schema;
     }
+    const normalized = normalizedPrefix.toLowerCase();
+    function cacheFullColumnMatches(columns: SqlCompletionColumn[], resolvedSchema: string | undefined): SqlCompletionColumn[] {
+      const filtered = columns.filter((column) => column.name.toLowerCase().startsWith(normalized) || Boolean(column.comment?.toLowerCase().startsWith(normalized)));
+      if (!filtered.length) return [];
+      // Editors retain this array across revalidation and external ALTERs.
+      const key = completionColumnPrefixKey(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, catalog, context);
+      const existing = completionColumnPrefixIndex.get(key);
+      if (existing) {
+        existing.columns.splice(0, existing.columns.length, ...filtered);
+        existing.complete = true;
+        existing.touched = Date.now();
+        return existing.columns;
+      }
+      indexCompletionColumnPrefix(connectionId, database, completionTable, resolvedSchema, normalizedPrefix, filtered, true, catalog, context);
+      return filtered;
+    }
+
+    // PostgreSQL needs the visible relation's schema before it can load columns.
+    const resolveSchema = databaseType === "postgres" && !completionSchema;
+    const cold = fullColumns.length === 0;
+    if (cold && !resolveSchema) {
+      fullColumns = await listCompletionColumns(connectionId, database, completionTable, fullColumnsSchema, context, catalog, { forceRefresh: true });
+    }
     if (fullColumns.length > 0) {
-      const normalized = normalizedPrefix.toLowerCase();
-      const filtered = fullColumns.filter((column) => column.name.toLowerCase().startsWith(normalized) || Boolean(column.comment?.toLowerCase().startsWith(normalized)));
+      const filtered = cacheFullColumnMatches(fullColumns, fullColumnsSchema);
+      if (cold) return filtered;
       if (filtered.length > 0) {
-        scheduleCompletionColumnsRevalidation(connectionId, database, completionTable, fullColumnsSchema, catalog, context);
-        // Keep one array per exact prefix. Replacing it while a refresh is
-        // pending would strand every tab that already received the old array.
-        const key = completionColumnPrefixKey(connectionId, database, completionTable, fullColumnsSchema, normalizedPrefix, catalog, context);
-        const existing = completionColumnPrefixIndex.get(key);
-        if (existing) {
-          existing.columns.splice(0, existing.columns.length, ...filtered);
-          existing.complete = true;
-          existing.touched = Date.now();
-          return existing.columns;
+        if (!completionColumnsCache.value[completionColumnsKey(connectionId, database, completionTable, fullColumnsSchema, catalog, context)]) {
+          scheduleCompletionColumnsRevalidation(connectionId, database, completionTable, fullColumnsSchema, catalog, context);
         }
-        indexCompletionColumnPrefix(connectionId, database, completionTable, fullColumnsSchema, normalizedPrefix, filtered, true, catalog, context);
         return filtered;
       }
       const cached = completionColumnPrefixEntry(connectionId, database, completionTable, completionSchema, normalizedPrefix, catalog, context);
@@ -1287,7 +1362,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       if (cached) return cached.columns;
     }
     const requestRevision = completionCacheRevision(connectionId, database);
-    return withCompletionInFlight(
+    const matches = await withCompletionInFlight(
       `column-prefix:${requestRevision}:${cacheKey}`,
       async () => {
         const existing = completionColumnPrefixIndex.get(cacheKey);
@@ -1307,32 +1382,161 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           },
           requestRevision,
         );
-        const columns = completionAssistantColumns(response.candidates, completionTable, completionSchema, context);
-        if (requestRevision === completionCacheRevision(connectionId, database)) {
+        const columns = completionAssistantColumns(response.candidates, completionTable, completionSchema, databaseType === "postgres" ? { tableQuoted: true, schemaQuoted: true } : context);
+        if ((!columns.length || (!fullColumns.length && !resolveSchema)) && requestRevision === completionCacheRevision(connectionId, database)) {
           indexCompletionColumnPrefix(connectionId, database, completionTable, completionSchema, normalizedPrefix, columns, !response.incomplete, catalog, context);
         }
         return columns;
       },
       { scope: completionLimiterScope(connectionId, database), kind: "column-prefix" },
     );
+    if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
+    if (!matches.length) return [];
+    if (resolveSchema) {
+      // The assistant resolves search_path. Never guess public or combine
+      // identically named tables from different schemas.
+      const visibleSchema = matches[0]?.schema;
+      if (!visibleSchema) return matches.every((column) => !column.schema) ? matches : [];
+      if (!matches.every((column) => column.schema === visibleSchema)) return [];
+      fullColumnsSchema = visibleSchema;
+    } else if (!fullColumns.length) {
+      return matches;
+    }
+
+    // The probe is limited to 128 rows. Refilter the whole table outside the
+    // prefix limiter so the column request can acquire its own slot.
+    const refreshed = await listCompletionColumns(connectionId, database, completionTable, fullColumnsSchema, context, catalog, { forceRefresh: true });
+    if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
+    return refreshed.length ? cacheFullColumnMatches(refreshed, fullColumnsSchema) : matches;
   }
 
-  function databaseNamesFromTree(connectionId: string): string[] {
+  function publishCompletionCatalogs(connectionId: string, catalogs: CatalogInfo[]) {
+    completionCatalogsCache.value[connectionId] = catalogs;
+    evictOldestCacheEntries(completionCatalogsCache.value, COMPLETION_CACHE_MAX);
+  }
+
+  function publishCompletionCatalogDatabases(connectionId: string, catalog: string, names: string[]) {
+    completionCatalogDatabasesCache.value[`${connectionId}:${catalog.toLowerCase()}`] = names;
+    evictOldestCacheEntries(completionCatalogDatabasesCache.value, COMPLETION_CACHE_MAX);
+  }
+
+  function collectDorisCatalogNodes(nodes: readonly TreeNode[] | undefined, result: TreeNode[]) {
+    if (!nodes) return;
+    for (const child of nodes) {
+      if (child.type === "doris-catalog" && child.catalog) {
+        result.push(child);
+      } else if (child.type === "table-vgroup") {
+        collectDorisCatalogNodes(child.children, result);
+      }
+    }
+  }
+
+  function catalogsFromTree(connectionId: string): CatalogInfo[] {
+    const node = findConnectionNode(connectionId);
+    if (!node?.children) return [];
+    const catalogNodes: TreeNode[] = [];
+    collectDorisCatalogNodes(node.children, catalogNodes);
+    const seen = new Set<string>();
+    const catalogs: CatalogInfo[] = [];
+    for (const child of catalogNodes) {
+      if (!child.catalog) continue;
+      const key = child.catalog.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      catalogs.push({
+        name: child.catalog,
+        catalog_type: child.catalogType ?? "",
+        comment: child.comment ?? null,
+        is_current: isInternalDorisCatalog(child.catalogType, child.catalog),
+      });
+    }
+    return catalogs;
+  }
+
+  function collectDatabaseNamesFromTreeNodes(nodes: readonly TreeNode[] | undefined, seen: Set<string>, names: string[]) {
+    if (!nodes) return;
+    for (const child of nodes) {
+      if (child.type === "database" && child.database) {
+        const key = child.database.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          names.push(child.database);
+        }
+        continue;
+      }
+      if (child.type === "table-vgroup") {
+        collectDatabaseNamesFromTreeNodes(child.children, seen, names);
+      }
+    }
+  }
+
+  function databaseNamesFromTree(connectionId: string, catalog?: string): string[] {
     const node = findConnectionNode(connectionId);
     if (!node?.children) return [];
     const seen = new Set<string>();
     const names: string[] = [];
-    for (const child of node.children) {
-      if (child.type !== "database" || !child.database) continue;
-      const key = child.database.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      names.push(child.database);
+    const catalogNodes: TreeNode[] = [];
+    collectDorisCatalogNodes(node.children, catalogNodes);
+    const externalCatalog = normalizeDorisExternalCatalogName(catalog, catalogsFromTree(connectionId));
+    if (externalCatalog) {
+      const catalogNode = catalogNodes.find((child) => child.catalog?.toLowerCase() === externalCatalog.toLowerCase());
+      collectDatabaseNamesFromTreeNodes(catalogNode?.children, seen, names);
+      return names;
     }
+    for (const child of catalogNodes) {
+      if (isInternalDorisCatalog(child.catalogType, child.catalog)) {
+        collectDatabaseNamesFromTreeNodes(child.children, seen, names);
+      }
+    }
+    collectDatabaseNamesFromTreeNodes(node.children, seen, names);
     return names;
   }
 
-  async function listCompletionDatabases(connectionId: string): Promise<string[]> {
+  async function listCompletionCatalogs(connectionId: string): Promise<CatalogInfo[]> {
+    const config = getConfig(connectionId);
+    if (!connectionIsDorisFamilyCatalogCapable(config)) return [];
+    if (completionCatalogsCache.value[connectionId]) {
+      return completionCatalogsCache.value[connectionId];
+    }
+    return withCompletionInFlight(
+      `${connectionId}:completion-catalogs`,
+      async () => {
+        await ensureConnected(connectionId);
+        const revision = completionCacheRevision(connectionId);
+        const catalogs = await api.listDorisCatalogs(connectionId);
+        if (revision !== completionCacheRevision(connectionId)) return [];
+        publishCompletionCatalogs(connectionId, catalogs);
+        return catalogs;
+      },
+      { scope: completionLimiterScope(connectionId), kind: "catalogs" },
+    );
+  }
+
+  async function listCompletionDatabases(connectionId: string, catalog?: string): Promise<string[]> {
+    const externalCatalog = normalizeCompletionCatalogForDatabases(connectionId, catalog);
+    if (externalCatalog) {
+      const cacheKey = `${connectionId}:${externalCatalog.toLowerCase()}`;
+      if (completionCatalogDatabasesCache.value[cacheKey]) {
+        return completionCatalogDatabasesCache.value[cacheKey];
+      }
+      return withCompletionInFlight(
+        `${cacheKey}:completion-catalog-databases`,
+        async () => {
+          await ensureConnected(connectionId);
+          const config = getConfig(connectionId);
+          const revision = completionCacheRevision(connectionId);
+          const databases = await api.listDorisCatalogDatabases(connectionId, externalCatalog);
+          if (revision !== completionCacheRevision(connectionId)) return [];
+          const names = filterDatabaseNamesForConnection(
+            databases.map((database) => database.name),
+            config,
+          );
+          publishCompletionCatalogDatabases(connectionId, externalCatalog, names);
+          return names;
+        },
+        { scope: completionLimiterScope(connectionId), kind: "databases" },
+      );
+    }
     if (completionDatabasesCache.value[connectionId]) {
       return completionDatabasesCache.value[connectionId];
     }
@@ -1340,8 +1544,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       `${connectionId}:completion-databases`,
       async () => {
         await ensureConnected(connectionId);
+        const revision = completionCacheRevision(connectionId);
         const config = getConfig(connectionId);
         const databases = await api.listDatabases(connectionId);
+        if (revision !== completionCacheRevision(connectionId)) return [];
         setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
         completionDatabasesCache.value[connectionId] = filterDatabaseNamesForConnection(
           databases.map((database) => database.name),
@@ -1373,8 +1579,11 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (schemaListCache.value[cacheKey]) {
       return schemaListCache.value[cacheKey];
     }
+    const revision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
+      await ensureConnected(connectionId, { activate: false });
       const schemas = await api.listSchemas(connectionId, database);
+      if (revision !== completionCacheRevision(connectionId, database)) return [];
       schemaListCache.value[cacheKey] = schemas;
       evictOldestCacheEntries(schemaListCache.value, COMPLETION_CACHE_MAX);
       return schemas;
@@ -1680,7 +1889,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   }
 
   function dorisCompletionTableListKey(connectionId: string, database: string, catalog?: string): string {
-    return `${connectionId}:${database}:${JSON.stringify(catalog ?? "")}`;
+    return `${connectionId}:${database}:${JSON.stringify((catalog ?? "").toLowerCase())}`;
   }
 
   async function listDorisCompletionTables(connectionId: string, database: string, filter: string, limit: number | undefined, catalog: string | undefined, options: { activateConnection?: boolean; allowConnection?: boolean }): Promise<SqlCompletionTable[]> {
@@ -1727,7 +1936,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       indexCompletionTables(connectionId, database, schema, matches, catalog);
       return matches;
     }
-    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+    if (config && isDorisFamilyCatalogCapable(config.db_type, config.driver_profile?.toLowerCase())) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();
@@ -1737,11 +1946,16 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     // case-insensitive because rankCompletionTables normalizes internally.
     const relaxedFilter = relaxedCompletionTableFilter(trimmedFilter);
     const cacheKey = `${connectionId}:${database}:${catalog ?? ""}:${trimmedFilter}:${limit ?? ""}:${schema ?? ""}:${globalSearch ? "global" : "scoped"}:${currentSchema ?? ""}:${options.verifySchemaMetadata ? "verified" : "indexed"}:${options.requireComplete ? "complete" : "best-effort"}`;
+    const exactSchema = effectiveDatabaseTypeForConnection(config) === "postgres";
+    const dedupeTables = (tables: SqlCompletionTable[]) => dedupeCompletionTables(tables, exactSchema);
+    const searchPathOnly = exactSchema && !schema && !globalSearch && !currentSchema;
     const cachedTables = completionTablesCache.value[cacheKey];
     if (cachedTables) {
+      // The local index also contains tables outside the active search_path.
+      if (searchPathOnly) return cachedTables;
       const localTables = lookupLocalCompletionTables(connectionId, database, trimmedFilter, limit, schema, catalog);
       if (localTables.length === 0) return cachedTables;
-      const mergedTables = dedupeCompletionTables([...localTables, ...cachedTables]);
+      const mergedTables = dedupeTables([...localTables, ...cachedTables]);
       completionTablesCache.value[cacheKey] = limit ? mergedTables.slice(0, limit) : mergedTables;
       indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
       return completionTablesCache.value[cacheKey];
@@ -1761,20 +1975,21 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           if (normalizedFilter || limit) {
             let results: SqlCompletionTable[] = [];
             let assistantCompleted = false;
+            const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
             try {
               results = await listCompletionAssistantTables(connectionId, database, trimmedFilter, limit, schema, globalSearch, currentSchema, requestRevision, "prefix", options);
               assistantCompleted = true;
               if (shouldWidenCompletionMatch(trimmedFilter, results.length, limit)) {
                 try {
                   const widenedTables = await listCompletionAssistantTables(connectionId, database, trimmedFilter, limit, schema, globalSearch, currentSchema, requestRevision, "contains", options);
-                  results = dedupeCompletionTables([...results, ...widenedTables]);
+                  results = dedupeTables([...results, ...widenedTables]);
                 } catch {
                   // Keep the prefix matches when the widened lookup is unavailable.
                 }
               }
             } catch (error) {
               if (options.requireComplete) throw error;
-              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
+              if (searchPathOnly) return [];
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
@@ -1782,26 +1997,30 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
                 results = lookupLocalCompletionTables(connectionId, database, normalizedFilter, limit, undefined, catalog);
               }
             }
-            if (assistantCompleted && schema && options.verifySchemaMetadata) {
+            const verifySchema = !!schema && options.verifySchemaMetadata;
+            // listTables applies subsequence fuzzy matching (`%Z%M%E%S%S%`), so try the full filter
+            // before relaxing to a 2-character prefix that can crowd out matching tables on large schemas.
+            const tryFullFilter = results.length === 0 && trimmedFilter.length >= 2 && !globalSearch && !searchPathOnly;
+            if (assistantCompleted && fallbackSchema && (verifySchema || tryFullFilter)) {
               try {
-                const tables = await listCompletionTableMetadata(connectionId, database, schema, trimmedFilter, limit, catalog);
-                results = dedupeCompletionTables([...tableInfosToCompletionTables(tables, schema, catalog), ...results]);
+                const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, verifySchema ? limit : expandedCompletionLimit(limit), catalog);
+                results = dedupeTables([...tableInfosToCompletionTables(tables, fallbackSchema, catalog), ...results]);
               } catch {
                 // The completion index still provides a best-effort result when
                 // authoritative metadata is temporarily unavailable.
               }
             }
-            if (results.length === 0 && relaxedFilter) {
+            if (results.length === 0 && relaxedFilter && !searchPathOnly) {
               if (globalSearch) {
                 try {
                   results = await listCompletionAssistantTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), schema, true, currentSchema, requestRevision, "prefix", options);
                 } catch {
                   results = [];
                 }
-              } else if (schema) {
+              } else if (fallbackSchema) {
                 try {
-                  const tables = await listCompletionTableMetadata(connectionId, database, schema, relaxedFilter, expandedCompletionLimit(limit), catalog);
-                  results = tableInfosToCompletionTables(tables, schema, catalog);
+                  const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
+                  results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
                 } catch {
                   results = [];
                 }
@@ -1809,7 +2028,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
                 results = lookupLocalCompletionTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), undefined, catalog);
               }
             }
-            const limitedTables = limit ? dedupeCompletionTables(results).slice(0, limit) : results;
+            const dedupedTables = dedupeTables(results);
+            let limitedTables = dedupedTables;
+            if (limit && dedupedTables.length > limit) {
+              const ranked = normalizedFilter ? rankCompletionTables(dedupedTables, trimmedFilter, limit, { schema: fallbackSchema, unique: true, exactSchema }) : [];
+              limitedTables = ranked.length === limit ? ranked : dedupeTables([...ranked, ...dedupedTables]).slice(0, limit);
+            }
             if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
             completionTablesCache.value[cacheKey] = limitedTables;
             indexCompletionTables(connectionId, database, undefined, limitedTables, catalog);
@@ -1852,7 +2076,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         }
         if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
         const broadMatches = tableInfosToCompletionTables(tables, undefined, catalog);
-        const matches = leadingMatches.length > 0 ? dedupeCompletionTables([...leadingMatches, ...broadMatches]) : broadMatches;
+        const matches = leadingMatches.length > 0 ? dedupeTables([...leadingMatches, ...broadMatches]) : broadMatches;
         completionTablesCache.value[cacheKey] = limit ? matches.slice(0, limit) : matches;
         indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
         evictOldestCacheEntries(completionTablesCache.value, COMPLETION_TABLE_CACHE_MAX);
@@ -1875,11 +2099,11 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return Math.min(Math.max(limit * 3, limit), 1000);
   }
 
-  function dedupeCompletionTables(tables: SqlCompletionTable[]): SqlCompletionTable[] {
+  function dedupeCompletionTables(tables: SqlCompletionTable[], exactSchema: boolean): SqlCompletionTable[] {
     const indexByKey = new Map<string, number>();
     const deduped: SqlCompletionTable[] = [];
     for (const table of tables) {
-      const key = `${table.catalog ?? ""}.${table.schema ?? ""}.${table.name}`.toLowerCase();
+      const key = completionTableIdentity(table, exactSchema);
       const existingIndex = indexByKey.get(key);
       if (existingIndex != null) {
         const existing = deduped[existingIndex];
@@ -2098,7 +2322,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const damengIdentifiers = effectiveDbType === "dameng" ? damengCompletionColumnIdentifiers(config, table, schema, context) : undefined;
     const oracleIdentifier = effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle";
     const uppercaseUnquotedIdentifier = oracleIdentifier || effectiveDbType === "saphana";
-    const completionTable = damengIdentifiers?.table ?? (uppercaseUnquotedIdentifier && context?.tableQuoted === false ? table.toUpperCase() : table);
+    const completionTable = damengIdentifiers?.table ?? (effectiveDbType === "postgres" && context?.tableQuoted === false ? table.toLowerCase() : uppercaseUnquotedIdentifier && context?.tableQuoted === false ? table.toUpperCase() : table);
     const normalizedSchema = schema?.trim();
     // DB2 defaults CURRENT SCHEMA to the session's authorization ID.
     const loginSchema = effectiveDbType === "db2" ? config?.username?.trim() || undefined : undefined;
@@ -2129,37 +2353,20 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       }
       if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return [];
       const requestRevision = completionCacheRevision(connectionId, database);
-      const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped">(
+      const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped" | SqlCompletionColumn[]>(
         `${cacheKey}:columns`,
         async () => {
           if (options.activateConnection === false && !connectedIds.value.has(connectionId)) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
-          // The completion assistant limits wide tables to 500 candidates, so a
-          // forced/revalidating fetch uses the canonical column query instead.
-          if (!options.requireComplete && !options.forceRefresh && !usesCurrentSchema && !catalog) {
+          // Assistant candidates lack key and nullability metadata. Only SQL Server
+          // temporary tables need its special name resolution. Keep unknowns unset.
+          if (effectiveDbType === "sqlserver" && completionTable.startsWith("#") && !options.requireComplete && !options.forceRefresh && !catalog) {
             try {
-              const assistantColumns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
-              if (assistantColumns.length > 0) {
-                const columns = assistantColumns.map((column) => ({
-                  name: column.name,
-                  data_type: column.dataType ?? "",
-                  is_nullable: column.isNullable ?? true,
-                  column_default: null,
-                  is_primary_key: false,
-                  extra: null,
-                  comment: column.comment ?? null,
-                  numeric_precision: null,
-                  numeric_scale: null,
-                  character_maximum_length: null,
-                }));
-                if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
-                completionColumnsCache.value[cacheKey] = columns;
-                loadedFromRemote = true;
-                evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);
-                return "cached";
-              }
+              const columns = await listCompletionAssistantColumns(connectionId, database, completionTable, completionSchema, context, requestRevision, options);
+              if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
+              if (columns.length > 0) return columns;
             } catch {
-              // Fall back to the existing metadata path below.
+              // Fall back to the regular column query.
             }
           }
           const querySchema = usesCurrentSchema ? "" : metadataQuerySchema(connectionId, database, completionSchema);
@@ -2168,6 +2375,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             : await tableReads.getColumns(connectionId, database, querySchema, completionTable, catalog, usesCurrentSchema ? context?.clientSessionId : undefined);
           if (requestRevision !== completionCacheRevision(connectionId, database)) return "stale";
           if (columns.length === 0) return "empty";
+          if (effectiveDbType === "postgres") {
+            const upperFolding = config?.driver_profile?.toLowerCase() === "opentenbase";
+            if (columns.some((column) => !matchesPostgresRelation(column.resolved_schema, completionSchema, context?.schemaQuoted, upperFolding) || !matchesPostgresRelation(column.resolved_table, completionTable, context?.tableQuoted, upperFolding))) {
+              // Never project the driver's fallback relation onto the requested name.
+              if (options.requireComplete) throw new Error("PostgreSQL metadata resolved to a different relation");
+              return [];
+            }
+          }
           completionColumnsCache.value[cacheKey] = columns;
           loadedFromRemote = true;
           evictOldestCacheEntries(completionColumnsCache.value, COMPLETION_COLUMN_CACHE_MAX);
@@ -2175,6 +2390,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
         },
         { scope: completionLimiterScope(connectionId, database), kind: "columns" },
       );
+      if (Array.isArray(outcome)) return outcome;
       if (!completionColumnsCache.value[cacheKey]) {
         if (outcome === "stale" && options.activateConnection !== false && !options.forceRefresh) {
           return listCompletionColumns(connectionId, database, table, schema, context, catalog, options);
@@ -2189,14 +2405,27 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const columns =
       projection && projection.table === completionTable && projection.schema === completionSchema
         ? projection.columns
-        : raw.map((column) => ({
-            name: column.name,
-            table: completionTable,
-            schema: completionSchema,
-            dataType: column.data_type,
-            isNullable: column.is_nullable,
-            comment: column.comment,
-          }));
+        : raw.map((column) => {
+            const displayDataType = column.data_type
+              ? formatMetadataColumnTypeLabel({
+                  dataType: column.data_type,
+                  characterMaximumLength: column.character_maximum_length,
+                  numericPrecision: column.numeric_precision,
+                  numericScale: column.numeric_scale,
+                  databaseType: effectiveDbType,
+                })
+              : undefined;
+            return {
+              name: column.name,
+              table: completionTable,
+              schema: completionSchema,
+              dataType: column.data_type,
+              ...(displayDataType && displayDataType !== column.data_type ? { displayDataType } : {}),
+              ...(column.is_primary_key ? { isPrimaryKey: true } : {}),
+              isNullable: column.is_nullable,
+              comment: column.comment,
+            };
+          });
     projectedColumns.set(raw, { table: completionTable, schema: completionSchema, columns });
     if (!usesCurrentSchema) {
       indexCompletionColumns(connectionId, database, completionTable, completionSchema, columns, catalog, context);
@@ -2254,8 +2483,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return listCompletionSchemas(connectionId, database);
   }
 
-  function refreshCompletionDatabases(connectionId: string): Promise<string[]> {
-    return listCompletionDatabases(connectionId);
+  function refreshCompletionCatalogs(connectionId: string): Promise<CatalogInfo[]> {
+    return listCompletionCatalogs(connectionId);
+  }
+
+  function refreshCompletionDatabases(connectionId: string, catalog?: string): Promise<string[]> {
+    return listCompletionDatabases(connectionId, catalog);
   }
 
   function refreshCompletionColumns(connectionId: string, database: string, table: string, schema?: string, context?: { clientSessionId?: string; version?: number; tableQuoted?: boolean; schemaQuoted?: boolean; currentSchema?: string }, catalog?: string): Promise<SqlCompletionColumn[]> {
@@ -2283,6 +2516,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -2291,12 +2525,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,
@@ -2311,5 +2547,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     invalidateCompletionTableCache,
     editorCompletionCaches,
     publishSidebarForeignKeys,
+    publishCompletionCatalogs,
+    publishCompletionCatalogDatabases,
   };
 }

@@ -18,15 +18,16 @@ pub(super) fn new_dependencies(options: &TableStructureSqlOptions) -> Result<Par
         has_foreign_keys: options.foreign_keys.iter().any(|f| !f.marked_for_drop),
         ..Default::default()
     };
-    let mut primary = Vec::new();
+    // Keep implicit KEY() and primary-index validation in the same order as CREATE TABLE.
+    let primary: Vec<_> = super::super::columns::ordered_primary_key_columns(options)?
+        .into_iter()
+        .map(|column| column.name.clone())
+        .collect();
     let mut names = HashSet::new();
     for c in options.columns.iter().filter(|c| !c.marked_for_drop) {
         id(&c.name)?;
         if !names.insert(c.name.to_lowercase()) {
             return Err("Duplicate column in MySQL partitioned table".into());
-        }
-        if c.is_primary_key {
-            primary.push(c.name.clone());
         }
         deps.columns.push(PartitionColumn {
             name: c.name.clone(),

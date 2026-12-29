@@ -1897,18 +1897,81 @@ fn emit_responses_function_call_item(
 // Validation helper
 // ---------------------------------------------------------------------------
 
-fn provider_requires_api_key(provider: &AiProvider) -> bool {
-    matches!(
-        provider,
-        AiProvider::Claude
-            | AiProvider::Openai
-            | AiProvider::Gemini
-            | AiProvider::Deepseek
-            | AiProvider::Kimi
-            | AiProvider::Qwen
-            | AiProvider::Zhipu
-            | AiProvider::MiniMax
-    )
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiApiKeyPolicy {
+    default_unknown_provider_requires_api_key: bool,
+    cli_providers: Vec<String>,
+    custom_endpoint_providers: Vec<String>,
+    official_provider_hosts: HashMap<String, Vec<String>>,
+    partner_preset_hosts: Vec<String>,
+}
+
+static AI_API_KEY_POLICY: LazyLock<AiApiKeyPolicy> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/ai-api-key-policy.json"))
+        .expect("crates/dbx-ai-provider/assets/ai-api-key-policy.json must be valid JSON")
+});
+
+fn normalize_policy_host(raw: &str) -> Option<String> {
+    let normalized = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
+    }
+}
+
+fn extract_http_endpoint_host(endpoint: &str) -> Option<String> {
+    let trimmed = endpoint.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let url = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    normalize_policy_host(url.host_str()?)
+}
+
+impl AiApiKeyPolicy {
+    fn contains_host(hosts: &[String], candidate: &str) -> bool {
+        hosts.iter().any(|entry| normalize_policy_host(entry).is_some_and(|host| host == candidate))
+    }
+
+    fn requires_api_key(&self, provider: &str, endpoint: &str) -> bool {
+        let normalized = provider.trim().to_ascii_lowercase();
+        if self.cli_providers.iter().any(|entry| entry.eq_ignore_ascii_case(&normalized)) {
+            return false;
+        }
+        let host = extract_http_endpoint_host(endpoint);
+        if self.custom_endpoint_providers.iter().any(|entry| entry.eq_ignore_ascii_case(&normalized)) {
+            return host.as_deref().is_some_and(|candidate| Self::contains_host(&self.partner_preset_hosts, candidate));
+        }
+        if let Some((_, official_hosts)) =
+            self.official_provider_hosts.iter().find(|(key, _)| key.eq_ignore_ascii_case(&normalized))
+        {
+            let has_valid_official_host = official_hosts.iter().any(|entry| normalize_policy_host(entry).is_some());
+            if !has_valid_official_host {
+                return self.default_unknown_provider_requires_api_key;
+            }
+            let Some(host) = host.as_deref() else {
+                return true;
+            };
+            return Self::contains_host(official_hosts, host) || Self::contains_host(&self.partner_preset_hosts, host);
+        }
+        self.default_unknown_provider_requires_api_key
+    }
+}
+
+fn provider_endpoint_requires_api_key(provider: &str, endpoint: &str) -> bool {
+    AI_API_KEY_POLICY.requires_api_key(provider, endpoint)
+}
+
+/// Evaluates whether an AI configuration requires a non-empty API key using
+/// the shared policy in `crates/dbx-ai-provider/assets/ai-api-key-policy.json`
+/// (consumed identically by the frontend `aiApiKeyPolicy.ts`) (#17136).
+fn config_requires_api_key(config: &AiConfig) -> bool {
+    provider_endpoint_requires_api_key(config.provider.as_str(), &config.endpoint)
 }
 
 fn normalized_api_key(config: &AiConfig) -> &str {
@@ -1924,7 +1987,7 @@ fn validate_config(config: &AiConfig) -> Result<(), String> {
         return Err("MiniMax currently supports the Chat Completions API style in DBX; select Completions and retry"
             .to_string());
     }
-    if provider_requires_api_key(&config.provider) && config.api_key.trim().is_empty() {
+    if config_requires_api_key(config) && config.api_key.trim().is_empty() {
         return Err("API key is required".to_string());
     }
     if config.endpoint.trim().is_empty() {
@@ -1940,7 +2003,7 @@ fn validate_model_list_config(config: &AiConfig) -> Result<(), String> {
     if is_cli_provider(&config.provider) {
         return Ok(());
     }
-    if provider_requires_api_key(&config.provider) && config.api_key.trim().is_empty() {
+    if config_requires_api_key(config) && config.api_key.trim().is_empty() {
         return Err("API key is required".to_string());
     }
     resolve_model_list_endpoint(config).map(|_| ())
@@ -5439,24 +5502,25 @@ mod tests {
         append_gemini_model_parts, apply_chat_completion_thinking_toggle, build_ai_http_client, build_gemini_contents,
         build_openai_chat_messages, build_responses_input_with_tools, build_responses_input_with_tools_variant,
         call_claude, call_openai_compatible, classify_error, claude_headers, claude_system_prompt, complete,
-        decorate_chat_completion_body, drain_next_stream_line, emit_gemini_tool_call_parts,
+        config_requires_api_key, decorate_chat_completion_body, drain_next_stream_line, emit_gemini_tool_call_parts,
         emit_responses_function_call_item, explicit_error_category, format_request_error, format_response_body_error,
         gemini_text, is_agens_endpoint, is_kimi_model, is_retryable_error, list_models_core, maybe_bearer_headers,
         maybe_tag_retry_after, measure_first_stream_chunk, merge_global_max_retries, minimax_stream_semantics,
         ollama_selected_model_tool_support, openai_message_content, openai_response_text, openai_stream_reasoning,
         openai_stream_text, output_limit_finish_reason, parse_dynamic_effort_capability,
         parse_gemini_model_list_response, parse_model_list_response, parse_retry_after, parse_retry_after_secs,
-        provider_requires_api_key, redact_secrets, redact_url_query, resolve_endpoint, resolve_gemini_stream_endpoint,
-        resolve_model_effort_core, resolve_model_list_endpoint, resolve_ollama_show_endpoint, responses_function_tool,
-        responses_max_output_tokens, responses_stream_text, responses_text, responses_token_usage,
-        retain_ollama_completion_models, retry_after_secs, set_chat_completion_token_limit, stream, stream_claude,
-        stream_claude_with_tools, stream_data_payload, stream_error, stream_openai_with_tools, stream_with_tools,
-        test_connection_core, uses_anthropic_messages_api, validate_config, validate_model_list_config, with_retry,
-        with_stream_retry, AiApiStyle, AiAssistantMode, AiAuthMethod, AiCapabilitySource, AiChatSelectionState,
-        AiCompletionRequest, AiConfig, AiEffortCapability, AiEffortOption, AiEffortSelection, AiInlineImage, AiMessage,
-        AiModelInfo, AiProvider, AiReasoningLevel, MiniMaxStreamDelta, MiniMaxStreamState, MiniMaxTextAccumulator,
-        StreamToolEvent, StreamingToolCallAccumulator, ToolCallRef, AUTHORIZATION, CLAUDE_DEFAULT_SYSTEM, CONTENT_TYPE,
-        MINIMAX_REASONING_CONTENT_PAYLOAD_KEY, MINIMAX_REASONING_DETAILS_PAYLOAD_KEY, TEST_PROMPT,
+        provider_endpoint_requires_api_key, redact_secrets, redact_url_query, resolve_endpoint,
+        resolve_gemini_stream_endpoint, resolve_model_effort_core, resolve_model_list_endpoint,
+        resolve_ollama_show_endpoint, responses_function_tool, responses_max_output_tokens, responses_stream_text,
+        responses_text, responses_token_usage, retain_ollama_completion_models, retry_after_secs,
+        set_chat_completion_token_limit, stream, stream_claude, stream_claude_with_tools, stream_data_payload,
+        stream_error, stream_openai_with_tools, stream_with_tools, test_connection_core, uses_anthropic_messages_api,
+        validate_config, validate_model_list_config, with_retry, with_stream_retry, AiApiKeyPolicy, AiApiStyle,
+        AiAssistantMode, AiAuthMethod, AiCapabilitySource, AiChatSelectionState, AiCompletionRequest, AiConfig,
+        AiEffortCapability, AiEffortOption, AiEffortSelection, AiInlineImage, AiMessage, AiModelInfo, AiProvider,
+        AiReasoningLevel, MiniMaxStreamDelta, MiniMaxStreamState, MiniMaxTextAccumulator, StreamToolEvent,
+        StreamingToolCallAccumulator, ToolCallRef, AI_API_KEY_POLICY, AUTHORIZATION, CLAUDE_DEFAULT_SYSTEM,
+        CONTENT_TYPE, MINIMAX_REASONING_CONTENT_PAYLOAD_KEY, MINIMAX_REASONING_DETAILS_PAYLOAD_KEY, TEST_PROMPT,
     };
     use super::{redacted_http_detail, sensitive_values};
 
@@ -6904,18 +6968,181 @@ mod tests {
             assert!(maybe_bearer_headers(&config).unwrap().get(AUTHORIZATION).is_none());
         }
 
-        for provider in [
+        for (provider, official_endpoint) in [
+            (AiProvider::Claude, "https://api.anthropic.com/v1/messages"),
+            (AiProvider::Openai, "https://api.openai.com/v1/chat/completions"),
+            (AiProvider::Gemini, "https://generativelanguage.googleapis.com"),
+            (AiProvider::Deepseek, "https://api.deepseek.com/v1"),
+            (AiProvider::Kimi, "https://api.kimi.com/coding/"),
+            (AiProvider::Qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+            (AiProvider::Zhipu, "https://open.bigmodel.cn/api/paas/v4"),
+            (AiProvider::MiniMax, "https://api.minimax.io/v1"),
+        ] {
+            let official = AiConfig {
+                max_output_tokens: None,
+                provider: provider.clone(),
+                endpoint: official_endpoint.to_string(),
+                ..base.clone()
+            };
+            assert_eq!(validate_config(&official).unwrap_err(), "API key is required");
+            assert_eq!(validate_model_list_config(&official).unwrap_err(), "API key is required");
+
+            // Custom / self-hosted endpoints pointed to by built-in providers must allow keyless access (#17136).
+            let custom = AiConfig { max_output_tokens: None, provider, ..base.clone() };
+            assert!(validate_config(&custom).is_ok());
+            assert!(validate_model_list_config(&custom).is_ok());
+            assert!(maybe_bearer_headers(&custom).unwrap().get(AUTHORIZATION).is_none());
+        }
+
+        for partner_endpoint in [
+            "https://apinebula.ai/v1",
+            "https://apinebula.ai/v1/chat/completions",
+            "https://api.modelgo.ai/v1",
+            "https://www.packyapi.ai/v1",
+        ] {
+            let partner = AiConfig {
+                max_output_tokens: None,
+                provider: AiProvider::OpenaiCompatible,
+                endpoint: partner_endpoint.to_string(),
+                ..base.clone()
+            };
+            assert_eq!(validate_config(&partner).unwrap_err(), "API key is required");
+            assert_eq!(validate_model_list_config(&partner).unwrap_err(), "API key is required");
+        }
+    }
+
+    #[test]
+    fn ai_api_key_policy_matches_shared_conformance_cases() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct PolicyCase {
+            provider: String,
+            endpoint: String,
+            requires_api_key: bool,
+        }
+
+        let cases: Vec<PolicyCase> =
+            serde_json::from_str(include_str!("../tests/ai-api-key-policy-cases.json")).unwrap();
+        assert!(!cases.is_empty());
+
+        for case in cases {
+            assert_eq!(
+                provider_endpoint_requires_api_key(&case.provider, &case.endpoint),
+                case.requires_api_key,
+                "provider={} endpoint={}",
+                case.provider,
+                case.endpoint
+            );
+
+            if let Ok(provider) = serde_json::from_value::<AiProvider>(serde_json::json!(case.provider)) {
+                let config = AiConfig {
+                    api_key: String::new(),
+                    endpoint: case.endpoint.clone(),
+                    model: "test-model".to_string(),
+                    ..test_config(provider)
+                };
+                assert_eq!(
+                    config_requires_api_key(&config),
+                    case.requires_api_key,
+                    "config_requires_api_key mismatch for provider={} endpoint={}",
+                    case.provider,
+                    case.endpoint
+                );
+                if case.requires_api_key {
+                    assert_eq!(
+                        validate_config(&config).unwrap_err(),
+                        "API key is required",
+                        "validate_config must require key for provider={} endpoint={}",
+                        case.provider,
+                        case.endpoint
+                    );
+                    assert_eq!(
+                        validate_model_list_config(&config).unwrap_err(),
+                        "API key is required",
+                        "validate_model_list_config must require key for provider={} endpoint={}",
+                        case.provider,
+                        case.endpoint
+                    );
+                } else if !case.endpoint.trim().is_empty() {
+                    assert!(
+                        validate_config(&config).is_ok(),
+                        "validate_config must allow keyless provider={} endpoint={}",
+                        case.provider,
+                        case.endpoint
+                    );
+                    assert!(
+                        validate_model_list_config(&config).is_ok(),
+                        "validate_model_list_config must allow keyless provider={} endpoint={}",
+                        case.provider,
+                        case.endpoint
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ai_api_key_policy_classifies_all_rust_providers_without_overlap_or_empty_official_hosts() {
+        let all_providers = [
             AiProvider::Claude,
+            AiProvider::AnthropicCompatible,
             AiProvider::Openai,
             AiProvider::Gemini,
             AiProvider::Deepseek,
+            AiProvider::Kimi,
             AiProvider::Qwen,
+            AiProvider::Zhipu,
             AiProvider::MiniMax,
-        ] {
-            let config = AiConfig { max_output_tokens: None, provider, ..base.clone() };
-            assert_eq!(validate_config(&config).unwrap_err(), "API key is required");
-            assert_eq!(validate_model_list_config(&config).unwrap_err(), "API key is required");
+            AiProvider::Ollama,
+            AiProvider::OpenaiCompatible,
+            AiProvider::CodexCli,
+            AiProvider::ClaudeCodeCli,
+            AiProvider::PiAgentCli,
+            AiProvider::OpenCodeCli,
+            AiProvider::CursorCli,
+            AiProvider::GrokCli,
+            AiProvider::CodeBuddyCli,
+            AiProvider::QoderCli,
+            AiProvider::Custom,
+        ];
+
+        assert!(AI_API_KEY_POLICY.default_unknown_provider_requires_api_key);
+        assert!(!AI_API_KEY_POLICY.partner_preset_hosts.is_empty());
+
+        for provider in all_providers {
+            let id = provider.as_str();
+            let in_cli = AI_API_KEY_POLICY.cli_providers.iter().any(|entry| entry == id);
+            let in_custom = AI_API_KEY_POLICY.custom_endpoint_providers.iter().any(|entry| entry == id);
+            let in_official = AI_API_KEY_POLICY.official_provider_hosts.contains_key(id);
+            let memberships = usize::from(in_cli) + usize::from(in_custom) + usize::from(in_official);
+            assert_eq!(memberships, 1, "provider `{id}` must belong to exactly one policy category");
         }
+
+        for (provider, hosts) in &AI_API_KEY_POLICY.official_provider_hosts {
+            assert!(!hosts.is_empty(), "officialProviderHosts.{provider} must not be empty");
+        }
+    }
+
+    #[test]
+    fn ai_api_key_policy_fails_closed_for_empty_official_hosts_and_unknown_providers() {
+        let policy = AiApiKeyPolicy {
+            default_unknown_provider_requires_api_key: true,
+            cli_providers: vec!["codex-cli".to_string()],
+            custom_endpoint_providers: vec!["openai-compatible".to_string()],
+            official_provider_hosts: HashMap::from([
+                ("empty-hosts-cloud".to_string(), Vec::new()),
+                ("blank-hosts-cloud".to_string(), vec!["   ".to_string(), "...".to_string()]),
+            ]),
+            partner_preset_hosts: vec!["apinebula.ai".to_string()],
+        };
+
+        assert!(policy.requires_api_key("empty-hosts-cloud", "http://localhost:8080/v1"));
+        assert!(policy.requires_api_key("blank-hosts-cloud", "http://localhost:8080/v1"));
+        assert!(policy.requires_api_key("unknown-provider", "http://localhost:8080/v1"));
+        assert!(policy.requires_api_key("unknown-provider", ""));
+        assert!(!policy.requires_api_key("codex-cli", "https://apinebula.ai/v1"));
+        assert!(policy.requires_api_key("openai-compatible", "https://apinebula.ai/v1"));
+        assert!(!policy.requires_api_key("openai-compatible", "http://localhost:8080/v1"));
     }
 
     #[test]
@@ -7147,7 +7374,7 @@ mod tests {
         assert!(!uses_anthropic_messages_api(&config));
         assert_eq!(resolve_endpoint(&config), "https://api.minimax.io/v1/chat/completions");
         assert_eq!(resolve_model_list_endpoint(&config).unwrap(), "https://api.minimax.io/v1/models");
-        assert!(provider_requires_api_key(&config.provider));
+        assert!(config_requires_api_key(&config));
 
         let china =
             AiConfig { max_output_tokens: None, endpoint: "https://api.minimaxi.com/v1".to_string(), ..config.clone() };
@@ -7182,7 +7409,7 @@ mod tests {
 
         assert_eq!(resolve_endpoint(&config), "https://api.moonshot.cn/v1/chat/completions");
         assert_eq!(resolve_model_list_endpoint(&config).unwrap(), "https://api.moonshot.cn/v1/models");
-        assert!(provider_requires_api_key(&config.provider));
+        assert!(config_requires_api_key(&config));
         assert_eq!(
             validate_config(&AiConfig { api_key: String::new(), ..config.clone() }).unwrap_err(),
             "API key is required"
@@ -10322,6 +10549,32 @@ mod tests {
             seen[0]
         );
         assert!(result.is_ok(), "the Responses stream must connect: {result:?}");
+    }
+
+    /// Built-in `openai` pointed at a keyless custom / self-hosted endpoint must
+    /// be testable directly during configuration and return OK (#17136).
+    #[tokio::test]
+    async fn test_connection_core_accepts_keyless_custom_openai_endpoint() {
+        let (url, count, _request_lines, server) =
+            spawn_scripted_stream_server(vec![Some(CHAT_STREAM_WITH_TEXT.to_string())]).await;
+        let config: AiConfig = serde_json::from_value(serde_json::json!({
+            "provider": "openai",
+            "apiKey": "",
+            "model": "qwen-local",
+            "endpoint": format!("{url}/v1/chat/completions"),
+            "apiStyle": "completions",
+            "maxRetries": 0,
+        }))
+        .unwrap();
+
+        let result = test_connection_core(&config).await;
+        let requests = count.load(std::sync::atomic::Ordering::SeqCst);
+        server.abort();
+
+        let ok = result.expect("keyless custom OpenAI endpoint must connect when server responds OK");
+        assert!(ok.success);
+        assert!(ok.message.starts_with("OK"), "unexpected message: {}", ok.message);
+        assert_eq!(requests, 1);
     }
 
     /// A dropped connection must be retried and must recover on the next

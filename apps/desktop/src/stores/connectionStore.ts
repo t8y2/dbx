@@ -860,7 +860,9 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateMetadataCaches,
     getConfig,
     connectedIds,
-    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true }),
+    // Diagnostics and queued completion reads may run after a user disconnect.
+    // Check again when the request actually starts, even if the tab is still open.
+    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true }),
     treeNodes,
     findConnectionNode,
     setDatabaseCompatibilityModesFromDatabases,

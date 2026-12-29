@@ -393,7 +393,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
 
   function requestInsertValueHintTableColumns(table: string, schema?: string, database?: string) {
     if (!props.connectionId || props.database == null) return;
-    if (!supportsInsertValueHints(props.databaseType)) return;
+    if (!supportsInsertValueHints(props.databaseType) || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
     const cacheKey = insertHintCacheKey({ name: table, schema, database });
     const hasCachedColumns = props.databaseType === "sqlserver" ? cache.value.cachedInsertValueHintColumnsByTable.has(cacheKey) : cache.value.cachedColumnsByTable.has(cacheKey);
     if (hasCachedColumns || pendingInsertValueHintColumnLoads.has(cacheKey)) return;
@@ -708,7 +708,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
    * unscoped listing and resolve the schema through `currentSchema` (#15630).
    */
   async function prefetchCompletionTables(): Promise<void> {
-    if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata()) return;
+    if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata() || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
     const owner = cache.value;
     if (owner.prefetch) return owner.prefetch;
     if (owner.warmed && owner.cachedTables.length) return;

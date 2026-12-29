@@ -11158,14 +11158,35 @@ WHERE u.id = picked.id;
 
     #[test]
     fn sqlserver_sequence_initializers_never_generate_replay_sql() {
-        for initializer in [
+        assert_sqlserver_replay_blocked(&[
             "DECLARE @id bigint = NEXT VALUE FOR dbo.ids",
             "DECLARE @id bigint; SET @id = (nExT/**/VaLuE -- sequence\n FoR [dbo].[ids])",
             "DECLARE @a int = 1, @id bigint = NEXT /* outer /* nested */ */ VALUE FOR dbo.ids",
             "DECLARE @id bigint\nSELECT @id = NEXT VALUE FOR dbo.ids",
             "SELECT @id = NEXT VALUE FOR dbo.ids",
-        ] {
-            let sql = format!("{initializer}; SELECT id FROM items WHERE id = @id");
+        ]);
+    }
+
+    #[test]
+    fn sqlserver_semicolonless_trigger_changes_and_uncertain_assignments_block_replay() {
+        assert_sqlserver_replay_blocked(&[
+            "DECLARE @id int = 7\nDISABLE TRIGGER dbo.audit ON dbo.items",
+            "DECLARE @id int\nDISABLE TRIGGER dbo.audit ON dbo.items;",
+            "DECLARE @a int = 1, @id int = 2 /* comment */ ENABLE TRIGGER ALL ON dbo.items",
+            "DECLARE @id int; SET @id += 1\nDISABLE TRIGGER ALL ON DATABASE",
+            "SELECT @id = id FROM dbo.items WHERE id = 1\nDISABLE TRIGGER ALL ON dbo.items",
+            "SELECT @id = 1\nDISABLE TRIGGER dbo.audit, dbo.log ON dbo.items",
+            "SELECT @id = 1 COMMIT",
+            "SELECT @id = id FROM dbo.items ROLLBACK",
+            "DECLARE @id int = 1 UNKNOWN COMMAND",
+            "SET @id =",
+            "SELECT @id = 1, @other =",
+        ]);
+    }
+
+    fn assert_sqlserver_replay_blocked(initializers: &[&str]) {
+        for initializer in initializers {
+            let sql = format!("{initializer}\nSELECT id FROM items WHERE id = @id");
             let database_type = Some(DatabaseType::SqlServer);
             assert_eq!(split_sql_server_variable_preamble(&sql), None, "{sql}");
             let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
@@ -11215,6 +11236,8 @@ WHERE u.id = picked.id;
             "DECLARE @id int;\nSET @id = 7 /* NEXT VALUE FOR dbo.ids */",
             "DECLARE @id nvarchar(100) = N'it''s NEXT VALUE FOR dbo.ids; truly'",
             "DECLARE @id int;\nSELECT @id = [NEXT VALUE FOR] FROM items",
+            "DECLARE @id int = 1;\nSELECT TOP (1) @id += i.id FROM dbo.items AS i ORDER BY i.id",
+            "DECLARE @id decimal(10, 2) = 1.5,\n@b nvarchar(max) = N'DISABLE TRIGGER';\nSET @id =\n  ABS(@id) + 1;\nSELECT @id = [DISABLE TRIGGER] FROM dbo.items",
         ] {
             let sql = format!("{initializer}; SELECT id FROM items WHERE id = @id");
             let (preamble, query) = split_sql_server_variable_preamble(&sql).expect(initializer);

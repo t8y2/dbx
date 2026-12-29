@@ -2718,6 +2718,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */

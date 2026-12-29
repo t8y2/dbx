@@ -130,6 +130,7 @@ import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
@@ -3420,7 +3421,7 @@ export const useQueryStore = defineStore("query", () => {
     return ddlFormattingTabs.value[tabId] === true;
   }
 
-  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>, identifierQuote?: string) {
     // Kingbase compatibility modes fold identifiers like their mode dialect;
     // removing optional quotes must follow that folding (#17260).
     const quoteFoldingDatabaseType = quoteFoldingDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)) ?? databaseType;
@@ -3429,7 +3430,9 @@ export const useQueryStore = defineStore("query", () => {
       databaseType,
       database: tab.database,
       catalog: tab.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      schema: ddlViewer.explicitOwner,
+      identifierQuote,
+      includeDatabaseName: supportsDdlSchemaPreference(databaseType) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseType),
     };
@@ -3480,7 +3483,8 @@ export const useQueryStore = defineStore("query", () => {
       const separateIndexes = currentSeparateIndexes();
       try {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
+        const identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
         const { ddl } = await loadObjectDdl(
           {
             connectionId,
@@ -3516,7 +3520,12 @@ export const useQueryStore = defineStore("query", () => {
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!isCurrent() || !current) return;
         const displaySource = finalMode === "formatted" ? (formattedSource ?? ddl) : ddl;
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+          dialect: formatOptions.dialect,
+          schema: explicitOwner,
+          quoteIdentifiers: formatOptions.quoteIdentifiers,
+          identifierQuote,
+        });
         ddlViewer.displayMode = finalMode;
         ddlViewer.originalSource = ddl;
         ddlViewer.formattedSource = formattedSource;
@@ -3551,12 +3560,19 @@ export const useQueryStore = defineStore("query", () => {
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+    const identifierQuote = connectionStore.connectionIdentifierQuote?.(tab.connectionId);
+    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
     const token = bumpDdlFormatToken(id);
 
     const publish = (target: QueryTab, source: string, nextMode: DdlDisplayMode) => {
       ddlViewer.displayMode = nextMode;
       ddlViewer.displaySource = source;
-      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+        dialect: formatOptions.dialect,
+        schema: ddlViewer.explicitOwner,
+        quoteIdentifiers: formatOptions.quoteIdentifiers,
+        identifierQuote,
+      });
       updateSql(id, displayed);
       markTabClean(target);
     };
@@ -3589,7 +3605,6 @@ export const useQueryStore = defineStore("query", () => {
 
     const rawDdl = ddlViewer.originalSource;
     const separateIndexes = ddlViewer.separateIndexes;
-    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
     ddlFormattingTabs.value = { ...ddlFormattingTabs.value, [id]: true };
     try {
       const formatted = await formatDdlForDisplay(rawDdl, formatOptions, settingsStore.editorSettings.sqlFormatter);

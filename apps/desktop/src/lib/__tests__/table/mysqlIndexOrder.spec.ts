@@ -108,6 +108,10 @@ describe("MySQL index order", () => {
 describe("MySQL prefix indexes", () => {
   it("distinguishes character lengths from byte limits and keeps unknown index definitions read-only", () => {
     expect(mysqlPrefixLimit("TEXT", "utf8mb4")).toBe(768);
+    expect(mysqlPrefixLimit("TEXT(100)", "utf8mb4")).toBe(768);
+    expect(mysqlPrefixLimit("TEXT(63)", "utf8mb4")).toBe(63);
+    expect(mysqlPrefixLimit("BLOB(100)")).toBe(255);
+    expect(mysqlPrefixLimit("BLOB(256)")).toBe(3072);
     expect(mysqlPrefixLimit("VARCHAR(2000)", "utf8mb4", 767)).toBe(191);
     expect(mysqlPrefixLimit("TINYTEXT", "utf8mb4")).toBe(63);
     expect(mysqlPrefixLimit("TINYBLOB", "utf8mb4")).toBe(255);
@@ -155,6 +159,7 @@ describe("MySQL prefix indexes", () => {
     expect(mysqlIndexForSql(draft, false).keyPrefixLengths).toEqual([null, 12]);
     const compact = mysqlIndexForSql(draft, false, undefined, 767);
     expect(compact.mysqlPrefixByteLimit).toBe(767);
+    expect(mysqlIndexForSql(compact, false, undefined, 3072).mysqlPrefixByteLimit).toBe(3072);
     expect(mysqlIndexForSql(compact, false)).not.toHaveProperty("mysqlPrefixByteLimit");
     const legacy = { statements: [], warnings: [], mysqlIndexOrderContract: 1 as const };
     expect(() => assertMysqlOrderPreview(legacy, "upgrade", true)).toThrow("upgrade");

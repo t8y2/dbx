@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult } from "@/types/database";
 import { buildObjectBrowserRows } from "@/lib/table/objectBrowserRows";
-import { mysqlIndexByteLimit, mysqlTableEngineDraft, mysqlTableEngineSqlOption, mysqlTableEngineSqlOptions, mysqlTableEngineSql, mysqlTableEngineChangeSql, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import {
+  mysqlIndexByteLimit,
+  mysqlTableEngineDraft,
+  mysqlTableEngineSqlOption,
+  mysqlTableEngineSqlOptions,
+  mysqlTableEngineSql,
+  mysqlTableEngineChangeSql,
+  parseMysqlTableEngineMetadata,
+  refreshMysqlTableEngineDraft,
+  supportsMysqlTableEngine,
+  supportsMysqlEngineMetadata,
+} from "@/lib/table/mysqlTableEngine";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
   return { columns, rows, affected_rows: 0, execution_time_ms: 1 };
@@ -22,6 +33,7 @@ describe("mysqlTableEngine", () => {
     expect(mysqlIndexByteLimit("MyISAM", "InnoDB", "Dynamic")).toBe(1000);
     expect(mysqlIndexByteLimit("InnoDB", "MyISAM", "Dynamic")).toBe(1000);
     expect(mysqlIndexByteLimit("InnoDB", "InnoDB", "Dynamic")).toBe(3072);
+    expect(mysqlIndexByteLimit("InnoDB", "InnoDB", "")).toBe(767);
   });
 
   it("keeps supported engines, the server default, and the current table engine", () => {
@@ -83,6 +95,9 @@ describe("mysqlTableEngine", () => {
     expect(supportsMysqlTableEngine({ db_type: "mysql", driver_profile: undefined })).toBe(true);
     expect(supportsMysqlTableEngine({ db_type: "jdbc", driver_profile: "mysql" })).toBe(false);
     expect(supportsMysqlTableEngine({ db_type: "mysql", driver_profile: "goldendb" })).toBe(false);
+    const polar = { db_type: "mysql", driver_profile: "polardb" } as const;
+    expect(supportsMysqlTableEngine(polar)).toBe(false);
+    expect(supportsMysqlEngineMetadata(polar)).toBe(true);
   });
 
   it("builds a quoted ALTER TABLE for the inline engine picker", () => {

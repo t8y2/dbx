@@ -1251,6 +1251,19 @@ fn mysql_index_prefix_length_only_change_preserves_order_and_quotes_identifiers(
     index.original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(8)];
     index.key_prefix_lengths = Some(vec![None, Some(8)]);
     assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    let mut shortened = options.clone();
+    shortened.columns[1].data_type = "VARCHAR(6)".into();
+    let invalid = build_table_structure_change_sql(shortened);
+    assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
+    let mut engine = options.clone();
+    engine.columns[1] = existing_pk_column("score", "TEXT", false, false);
+    engine.indexes[0].original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(1024)];
+    engine.indexes[0].key_prefix_lengths = None;
+    engine.original_mysql_engine = Some("InnoDB".into());
+    engine.indexes[0].mysql_prefix_byte_limit = Some(3072);
+    engine.mysql_engine = Some("MyISAM".into());
+    let invalid = build_table_structure_change_sql(engine);
+    assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
     options.indexes[0].key_prefix_lengths = Some(vec![None, Some(12)]);
     let plan = build_table_structure_change_sql_plan(options.clone(), None);
     assert_eq!(plan.mysql_index_order_contract, Some(2));
@@ -1282,6 +1295,10 @@ fn mysql_index_prefix_checks_column_types_and_byte_limits_before_ddl() {
         ("VARCHAR(12)", "utf8mb4", "InnoDB", 13, false),
         ("TEXT", "utf8mb4", "InnoDB", 769, false),
         ("TEXT", "utf8mb4", "InnoDB", 760, true),
+        ("TEXT(100)", "utf8mb4", "InnoDB", 760, true),
+        ("TEXT(63)", "utf8mb4", "InnoDB", 64, false),
+        ("BLOB(100)", "", "InnoDB", 255, true),
+        ("BLOB(100)", "", "InnoDB", 256, false),
         ("TINYTEXT", "utf8mb4", "InnoDB", 64, false),
         ("TINYBLOB", "utf8mb4", "InnoDB", 255, true),
         ("VARBINARY(1024)", "", "MyISAM", 1001, false),
@@ -1322,6 +1339,10 @@ fn mysql_index_prefix_rejects_invalid_or_missing_replacements_before_destructive
     compact.columns[1] = existing_pk_column("score", "TEXT", false, false);
     compact.table_collation = Some("utf8mb4_general_ci".into());
     compact.indexes[0].key_prefix_lengths = Some(vec![None, Some(192)]);
+    let mut missing = compact.clone();
+    missing.indexes[0].mysql_prefix_byte_limit = None;
+    let unknown = build_table_structure_change_sql(missing);
+    assert!(unknown.statements.is_empty() && !unknown.warnings.is_empty());
     let plan = build_table_structure_change_sql(compact);
     assert!(plan.statements.is_empty() && !plan.warnings.is_empty());
     for mutate in [

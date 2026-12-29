@@ -172,7 +172,7 @@ import {
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
-import { mysqlIndexByteLimit, MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { mysqlIndexByteLimit, MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine, supportsMysqlEngineMetadata } from "@/lib/table/mysqlTableEngine";
 import {
   assertMysqlOrderPreview,
   formatIndexKeys,
@@ -4895,7 +4895,7 @@ async function loadMysqlTableEngine(preserveDraft = false) {
   mysqlRowFormat.value = "";
   const connectionId = props.connectionId;
   const database = props.database;
-  if (!supportsMysqlEngine.value || !connectionId || !database) {
+  if (!supportsMysqlEngineMetadata(connection.value) || !connectionId || !database) {
     mysqlTableEngine.value = "";
     originalMysqlTableEngine.value = "";
     mysqlTableEngineOptions.value = [];
@@ -7344,9 +7344,21 @@ function schemaIndexDraftIsReadOnly(index: EditableStructureIndex): boolean {
 
 function schemaIndexWriteWarning(): string | undefined {
   if (!isCreateMode.value && !ddlDirty.value && indexMetadataReadError.value && indexes.value.some(indexChanged)) return indexMetadataReadError.value;
-  for (const index of indexes.value.filter(needsMysqlPrefixes)) {
-    if (!mysqlPrefixEditable(index, connection.value)) return t("structureEditor.indexOrderUnavailable");
-    if (!mysqlPrefixesValid(index, (name) => activeColumnByName.value.get(name)?.dataType ?? "", indexColumnCharset, mysqlPrefixBytes.value)) return `${index.name} · ${t("structureEditor.length")}`;
+  for (const index of indexes.value) {
+    const edited = needsMysqlPrefixes(index);
+    if (!edited) {
+      if (!supportsMysqlEngineMetadata(connection.value) || index.markedForDrop || !index.original?.key_prefix_lengths?.some((n) => n != null)) continue;
+      const affected =
+        mysqlTableEngine.value !== originalMysqlTableEngine.value ||
+        index.columns.some((name) => {
+          const c = activeColumnByName.value.get(name);
+          return c?.original && (c.dataType !== c.original.data_type || !sameText(c.characterSet, c.original.character_set) || !sameText(c.collation, c.original.collation));
+        });
+      if (!affected) continue;
+    }
+    if ((edited && !mysqlPrefixEditable(index, connection.value)) || mysqlTableEngineLoading.value || mysqlTableEngineLoadError.value || (!isCreateMode.value && !originalMysqlTableEngine.value)) return t("structureEditor.indexOrderUnavailable");
+    const draft = edited ? index : { ...index, keyPrefixLengths: index.original!.key_prefix_lengths! };
+    if (!mysqlPrefixesValid(draft, (name) => activeColumnByName.value.get(name)?.dataType ?? "", indexColumnCharset, mysqlPrefixBytes.value)) return `${index.name} · ${t("structureEditor.length")}`;
   }
   if (indexes.value.some((index) => needsMysqlOrder(index) && !mysqlOrderEditable(index, mysqlIndexContext.value))) return t("structureEditor.indexOrderUnavailable");
   const blocked = indexes.value.find((index) => schemaIndexDraftIsReadOnly(index) && indexChanged(index));
@@ -9055,7 +9067,7 @@ onActivated(() => {
   void loadCharsetMetadata();
   if (supportsTableOwner.value && !loadedMetadataFacets.has("owner")) void loadTableOwner(false, props.draft?.tableOwner !== undefined);
   if (supportsTableOwner.value && !tableOwnerRolesLoading.value && tableOwnerRoles.value.length === 0 && !tableOwnerRolesLoadError.value) void loadTableOwnerRoles();
-  if (supportsMysqlEngine.value && !mysqlTableEngineLoading.value && mysqlTableEngineOptions.value.length === 0 && !mysqlTableEngineLoadError.value) {
+  if (supportsMysqlEngineMetadata(connection.value) && !mysqlTableEngineLoading.value && mysqlTableEngineOptions.value.length === 0 && !mysqlTableEngineLoadError.value) {
     void loadMysqlTableEngine(props.draft?.mysqlTableEngine !== undefined);
   }
   if (props.draft?.initialized && !draftHydrated) {

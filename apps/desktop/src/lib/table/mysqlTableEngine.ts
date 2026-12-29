@@ -8,7 +8,7 @@ export interface MysqlTableEngineMetadata {
 }
 
 export function mysqlIndexByteLimit(engine: string, originalEngine: string, rowFormat: string) {
-  if (originalEngine.toLowerCase() === "innodb" && /^(compact|redundant)$/i.test(rowFormat)) return 767;
+  if (originalEngine.toLowerCase() === "innodb" && !/^(dynamic|compressed)$/i.test(rowFormat)) return 767;
   return [engine, originalEngine].some((name) => name.toLowerCase() === "myisam") ? 1000 : 3072;
 }
 
@@ -128,6 +128,11 @@ export function mysqlTableEngineSqlOptions(draft: MysqlTableEngineDraft, isCreat
     mysqlEngine: mysqlTableEngineSqlOption(draft, isCreateMode, true),
     ...(!isCreateMode && original ? { originalMysqlEngine: original } : {}),
   };
+}
+
+// PolarDB reports table metadata without exposing the engine picker.
+export function supportsMysqlEngineMetadata(connection: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {
+  return supportsMysqlTableEngine(connection) || (connection?.db_type === "mysql" && connection.driver_profile?.trim().toLowerCase() === "polardb");
 }
 
 export function supportsMysqlTableEngine(connection: Pick<ConnectionConfig, "db_type" | "driver_profile"> | undefined): boolean {

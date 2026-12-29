@@ -20,6 +20,11 @@ export function mysqlPrefixLimit(dataType: string, charset = "", byteLimit = 307
   if (!match) return 0;
   const type = match[1]!.toLowerCase();
   const width = /binary$|blob$/.test(type) ? 1 : type.startsWith("n") ? 3 : prefixWidth(charset);
+  // TEXT(M) and BLOB(M) select a storage class, not a column length.
+  if (type === "text" || type === "blob") {
+    const tiny = match[2] != null && Number(match[2]) * width <= 255;
+    return Math.floor(Math.min(byteLimit, tiny ? 255 : 3072) / width);
+  }
   const bytes = Math.min(byteLimit, type.startsWith("tiny") ? 255 : 3072);
   const length = ["char", "nchar", "binary"].includes(type) ? Math.min(255, Number(match[2] ?? 1)) : Number(match[2] ?? bytes);
   return Math.min(length, Math.floor(bytes / width));
@@ -71,10 +76,10 @@ export function mysqlDraftDirections(index: EditableStructureIndex): MysqlIndexD
   return originalMysqlDirections(original);
 }
 
-export function mysqlIndexForSql(index: EditableStructureIndex, needsOrder: boolean, context?: MysqlOrderContext, byteLimit = 3072): EditableStructureIndex {
-  if (index.mysqlPrefixByteLimit != null || (byteLimit < 3072 && mysqlHasPrefixes(index))) {
+export function mysqlIndexForSql(index: EditableStructureIndex, needsOrder: boolean, context?: MysqlOrderContext, byteLimit?: number): EditableStructureIndex {
+  if (index.mysqlPrefixByteLimit != null || (byteLimit != null && mysqlHasPrefixes(index))) {
     index = { ...index };
-    if (byteLimit < 3072 && mysqlHasPrefixes(index)) index.mysqlPrefixByteLimit = byteLimit;
+    if (byteLimit != null && mysqlHasPrefixes(index)) index.mysqlPrefixByteLimit = byteLimit;
     else delete index.mysqlPrefixByteLimit;
   }
   // All-null arrays matter only when explicitly clearing an existing prefix.

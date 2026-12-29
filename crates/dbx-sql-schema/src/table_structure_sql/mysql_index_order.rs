@@ -90,11 +90,21 @@ fn prefix_limit(column: &EditableStructureColumn, inherited: &str, bytes: u32) -
     };
     let limit = if kind.starts_with("tiny") { bytes.min(255) } else { bytes };
     let declared = parts.get(2).map(|n| n.as_str().parse::<u32>().unwrap_or(0));
+    // TEXT(M) and BLOB(M) choose a storage class, not a length constraint.
     let length = match kind.as_str() {
+        "text" | "blob" if declared.is_some_and(|n| n <= 255 / width) => 255 / width,
+        "text" | "blob" => limit / width,
         "char" | "nchar" | "binary" => declared.unwrap_or(1).min(255),
         _ => declared.unwrap_or(limit),
     };
     length.min(limit / width)
+}
+
+fn check_prefix(index: &str, key: &str, length: u32, limit: u32) -> Result<(), String> {
+    if length == 0 || length > limit {
+        return Err(format!("Invalid prefix length {length} for column {key:?} in index {index:?} (maximum {limit})."));
+    }
+    Ok(())
 }
 
 /// Resolve the replacement before column DDL (including AUTO_INCREMENT coverage)
@@ -129,12 +139,43 @@ pub(super) fn prepare_mysql_index_order(
     let mut uses_prefixes = false;
     let mut context = None;
     for index in &mut options.indexes {
-        if index.marked_for_drop
-            || (!creating
-                && index.original.is_some()
-                && !has_existing_index_change_for_database(index, options.database_type))
-        {
+        if index.marked_for_drop {
             continue;
+        }
+        // Older callers may have no row-format metadata. An existing
+        // InnoDB table can still use the smaller COMPACT/REDUNDANT limit.
+        let fallback =
+            if creating || options.original_mysql_engine.as_deref().is_some_and(|e| e.eq_ignore_ascii_case("myisam")) {
+                engine_limit
+            } else {
+                767
+            };
+        let bytes = index.mysql_prefix_byte_limit.unwrap_or(fallback).min(engine_limit);
+        if !creating && !has_existing_index_change_for_database(index, options.database_type) {
+            if let Some(original) = &index.original {
+                // A column or engine change can invalidate an untouched index.
+                // Read the catalog lengths even when a client omitted its draft.
+                if prefixes_supported {
+                    for (key, prefix) in original.columns.iter().zip(&original.key_prefix_lengths) {
+                        let Some(length) = *prefix else { continue };
+                        let column = options
+                            .columns
+                            .iter()
+                            .find(|c| c.original.as_ref().map_or(&c.name, |old| &old.name) == key);
+                        let Some(c) = column.filter(|c| !c.marked_for_drop) else { continue };
+                        if options.mysql_engine.is_some()
+                            || c.original.as_ref().is_some_and(|old| {
+                                c.data_type != old.data_type
+                                    || c.character_set != old.character_set.as_deref().unwrap_or_default()
+                                    || c.collation != old.collation.as_deref().unwrap_or_default()
+                            })
+                        {
+                            check_prefix(&index.name, key, length, prefix_limit(c, inherited, bytes))?;
+                        }
+                    }
+                }
+                continue;
+            }
         }
         let has_prefix = index.original.as_ref().is_some_and(|o| o.key_prefix_lengths.iter().any(Option::is_some));
         if index.key_prefix_lengths.is_some() || has_prefix {
@@ -156,7 +197,6 @@ pub(super) fn prepare_mysql_index_order(
             {
                 return Err(format!("Cannot safely apply key prefix lengths for MySQL index \"{}\".", index.name));
             }
-            let bytes = index.mysql_prefix_byte_limit.unwrap_or(engine_limit).min(engine_limit);
             if let Some(prefixes) = &index.key_prefix_lengths {
                 for (key, prefix) in index.columns.iter().zip(prefixes) {
                     let Some(length) = prefix else { continue };
@@ -165,12 +205,7 @@ pub(super) fn prepare_mysql_index_order(
                         .iter()
                         .find(|c| !c.marked_for_drop && c.name == *key)
                         .map_or(0, |c| prefix_limit(c, inherited, bytes));
-                    if *length > limit {
-                        return Err(format!(
-                            "Invalid prefix length {length} for column {key:?} in index {:?} (maximum {limit}).",
-                            index.name
-                        ));
-                    }
+                    check_prefix(&index.name, key, *length, limit)?;
                 }
             }
             uses_prefixes = true;

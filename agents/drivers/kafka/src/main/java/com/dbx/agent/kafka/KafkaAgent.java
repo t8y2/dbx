@@ -2494,13 +2494,6 @@ public final class KafkaAgent {
     ) {
         Map<TopicPartition, Long> rangeStartOffsets = new LinkedHashMap<>(initialSeekOffsets);
         Map<TopicPartition, Long> rangeEndOffsets = new LinkedHashMap<>(snapshotEndOffsets);
-        Map<TopicPartition, Long> rangeWidths = new LinkedHashMap<>();
-        for (TopicPartition partition : partitions) {
-            long rangeStart = rangeStartOffsets.getOrDefault(partition, 0L);
-            long rangeEnd = rangeEndOffsets.getOrDefault(partition, rangeStart);
-            rangeWidths.put(partition, Math.max(1L, rangeEnd - rangeStart));
-        }
-
         PeekCollectionState collection = new PeekCollectionState(partitions, messagesPerPartition);
         while (!collection.allPartitionQuotasSatisfied()) {
             PeekCollectionCompletionChecker rangeComplete = state -> allPeekPartitionsComplete(
@@ -2509,6 +2502,7 @@ public final class KafkaAgent {
                 currentPeekPositions(positionReader, partitions),
                 rangeEndOffsets
             );
+            int scannedBeforeRange = collection.scannedRecords;
             if (!collectLatestPeekRange(
                 poller,
                 rangeComplete,
@@ -2526,31 +2520,38 @@ public final class KafkaAgent {
                 break;
             }
 
-            boolean expanded = false;
+            List<TopicPartition> expandable = new ArrayList<>();
             for (TopicPartition partition : partitions) {
-                if (collection.remainingByPartition.getOrDefault(partition, 0) <= 0) {
+                if (collection.remainingByPartition.getOrDefault(partition, 0) <= 0
+                    || rangeStartOffsets.get(partition) <= beginningOffsets.getOrDefault(partition, 0L)) {
                     partitionPauser.pause(partition);
-                    continue;
+                } else {
+                    expandable.add(partition);
                 }
-                long beginningOffset = beginningOffsets.getOrDefault(partition, 0L);
-                long currentStart = rangeStartOffsets.getOrDefault(partition, beginningOffset);
-                if (currentStart <= beginningOffset) {
-                    partitionPauser.pause(partition);
-                    continue;
+            }
+            if (expandable.isEmpty()) {
+                break;
+            }
+            int remainingBudget = maxScanRecords - collection.scannedRecords;
+            if (remainingBudget <= 0) {
+                collection.incomplete = true;
+                break;
+            }
+
+            // Kafka 从 seek 位点正向拉取，窗口超过剩余额度会先读旧消息，漏掉更近的 key。
+            int perPartitionBudget = Math.max(1, remainingBudget / expandable.size());
+            for (TopicPartition partition : expandable) {
+                long currentStart = rangeStartOffsets.get(partition);
+                long rangeWidth = rangeEndOffsets.get(partition) - currentStart;
+                long floor = beginningOffsets.getOrDefault(partition, 0L);
+                // 整轮没有读到记录且窗口已覆盖分摊额度时，继续倍增以跨过压缩产生的空洞。
+                if (collection.scannedRecords > scannedBeforeRange || rangeWidth < perPartitionBudget) {
+                    floor = Math.max(floor, currentStart - perPartitionBudget);
                 }
-                long nextStart = previousLatestPeekStartOffset(
-                    beginningOffset,
-                    currentStart,
-                    rangeWidths.getOrDefault(partition, 1L)
-                );
+                long nextStart = previousLatestPeekStartOffset(floor, currentStart, rangeWidth);
                 rangeEndOffsets.put(partition, currentStart);
                 rangeStartOffsets.put(partition, nextStart);
-                rangeWidths.put(partition, Math.max(1L, currentStart - nextStart));
                 seeker.seek(partition, nextStart);
-                expanded = true;
-            }
-            if (!expanded) {
-                break;
             }
         }
         return collection;

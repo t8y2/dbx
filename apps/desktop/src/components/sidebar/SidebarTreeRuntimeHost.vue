@@ -4625,7 +4625,7 @@ function requestDropSelectedNode(): boolean {
     dropTable();
     return true;
   }
-  if (isManagedTypeNode(activeNode.value) || activeNode.value.type === "view" || activeNode.value.type === "procedure" || activeNode.value.type === "function" || activeNode.value.type === "sequence") {
+  if (isManagedTypeNode(activeNode.value) || activeNode.value.type === "view" || (activeNode.value.type === "materialized_view" && currentDatabaseType() === "doris") || activeNode.value.type === "procedure" || activeNode.value.type === "function" || activeNode.value.type === "sequence") {
     requestDropObject();
     return true;
   }

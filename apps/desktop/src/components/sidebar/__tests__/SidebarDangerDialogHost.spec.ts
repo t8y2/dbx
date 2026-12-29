@@ -72,12 +72,26 @@ function mountSidebar() {
     await request(label, action);
     await vi.waitFor(() => expect(dialog()?.textContent).toContain(label));
   }
-  return { open, request, requestNode, execute, query, cancel, remove, history, store, queryStore: useQueryStore(pinia), safety: useProductionSafetyStore(pinia) };
+  return { host, open, request, requestNode, execute, query, cancel, remove, history, store, queryStore: useQueryStore(pinia), safety: useProductionSafetyStore(pinia) };
 }
 
 function dorisView(database: string): TreeNode {
   return { id: database + ":sales", type: "materialized_view", connectionId: "pg", database, label: "sales", objectName: "sales" };
 }
+
+it("previews a qualified Doris materialized view before keyboard deletion", async () => {
+  const { host, store, execute } = mountSidebar();
+  store.connections[0].db_type = "doris";
+  const sql = "DROP MATERIALIZED VIEW `app`.`sales`;";
+  const build = vi.spyOn(api, "buildDropObjectSql").mockResolvedValue(sql);
+  const node = dorisView("app");
+  store.selectedTreeNodeId = node.id;
+  host.value!.handleRowKeydown(node, new KeyboardEvent("keydown", { key: "Delete" }));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(sql));
+  expect(build.mock.calls[0]![0].schema).toBe("app");
+  expect(execute).not.toHaveBeenCalled();
+  close();
+});
 
 it("keeps a dismissed Doris MV preview from changing the SQL of a same-name view in another database", async () => {
   const { requestNode, store, execute } = mountSidebar();

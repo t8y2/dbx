@@ -14,7 +14,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
-import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
+import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { insertResultRun } from "@/lib/query/results/resultRun";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
@@ -565,11 +565,13 @@ export function sourceStatementTooltip(statement: string | undefined, maxLength 
 }
 
 export function queryResultSqlWithPreamble(result: Pick<QueryResult, "sourceStatement" | "sourcePreamble"> | undefined): string | undefined {
-  if (!result?.sourceStatement) return undefined;
+  if (!result?.sourceStatement || queryResultHasAmbiguousSourceResult(result)) return undefined;
   return prependSqlServerBatchPreamble(result.sourcePreamble, result.sourceStatement);
 }
 
-function queryResultHasAmbiguousSourceResult(result: Pick<QueryResult, "sourceStatement" | "sourceStatementAmbiguous"> | undefined): boolean {
+function queryResultHasAmbiguousSourceResult(result: Pick<QueryResult, "sourceStatement" | "sourcePreamble" | "sourceStatementAmbiguous"> | undefined): boolean {
+  // 旧快照可能已保存了带序列取值的前置语句。
+  if (result?.sourcePreamble && hasSqlServerSequenceValue(result.sourcePreamble)) return true;
   return !!result && !result.sourceStatement && result.sourceStatementAmbiguous === true;
 }
 

@@ -30,7 +30,7 @@ import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuild
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource } from "@/lib/tabs/tabPresentation";
-import { prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
+import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { isSqlServerSortableQuery } from "@/lib/sql/sqlStatementRanges";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
@@ -594,6 +594,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if ((intent === "refresh" || intent === "auto-refresh" || intent === "row-identifier-change") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
       const resultGroupSql = tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
       if (!resultGroupSql.trim()) return;
+      const targetOptions = activeQueryTargetOptions(tab, "batch");
+      const target = connectionStore.getConfig(targetOptions.executionTarget?.connectionId ?? tab.connectionId);
+      if (effectiveDatabaseTypeForConnection(target) === "sqlserver" && hasSqlServerSequenceValue(resultGroupSql)) {
+        toast(t("grid.resultSourceAmbiguous"), 5000);
+        return;
+      }
       if (!(await allowResultGroupReload(tab, intent))) return;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
@@ -601,7 +607,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
       await queryStore.executeTabSql(tab.id, resultGroupSql, {
-        ...activeQueryTargetOptions(tab, "batch"),
+        ...targetOptions,
         ...refreshOptions,
         resultBaseSql: resultGroupSql,
         resultSortedSql: undefined,

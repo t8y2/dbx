@@ -160,7 +160,7 @@ import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiv
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
-import { sqlServerVariableBatchSources, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
+import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
 import { classifySqlRisk, sqlSafetyText } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
@@ -555,6 +555,18 @@ function isSqlServerImplicitBatch(sql: string | undefined, parameterOptions?: Sq
   return sql !== undefined && sqlServerResultBatchRanges(sql, parameterOptions)?.hasImplicitBoundary === true;
 }
 
+function markResultReplayUnavailable(result: QueryResult) {
+  delete result.sourceStatement;
+  delete result.sourcePreamble;
+  result.sourceStatementAmbiguous = true;
+  // Without a cursor, loading more would require replay. Keep the
+  // snapshot incomplete so export cannot silently drop the missing rows.
+  if (result.has_more && !result.session_id) {
+    result.truncated = true;
+    result.has_more = false;
+  }
+}
+
 function annotateQueryResultSources(
   results: QueryResult[],
   sql: string,
@@ -576,6 +588,7 @@ function annotateQueryResultSources(
   // up with the script. Only the backend's statement indexes can attribute them.
   const endedManualTransaction = results.some((result) => result.manual_transaction_session_ended === true);
   const batch = endedManualTransaction ? undefined : sqlServerBatch;
+  const endedWithSequence = endedManualTransaction && databaseType === "sqlserver" && hasSqlServerSequenceValue(sql);
   const variableSources = databaseType === "sqlserver" && !endedManualTransaction ? sqlServerVariableBatchSources(sql, parameterOptions) : undefined;
   const implicitBatch = batch?.hasImplicitBoundary === true;
   const sqlServerStatements = variableSources ?? batch?.statements;
@@ -584,7 +597,10 @@ function annotateQueryResultSources(
     ? (() => {
         let batchDatabase = sourceDatabase;
         return sqlServerStatements.flatMap((statement) => {
-          if (statement.keyword === "SELECT") return [{ ...statement, database: batchDatabase, preamble: "preamble" in statement ? statement.preamble : undefined }];
+          if (statement.keyword === "SELECT") {
+            const variableSource = "replayBlocked" in statement ? statement : undefined;
+            return [{ ...statement, database: batchDatabase, preamble: variableSource?.preamble, replayBlocked: variableSource?.replayBlocked }];
+          }
           // Apply any silent `USE db` statements that ran earlier in the batch
           // before this result (e.g. `USE FooDB; DECLARE @x = 1; SELECT ...`).
           if (statement.keyword === "USE") {
@@ -607,13 +623,7 @@ function annotateQueryResultSources(
     // to the whole script, potentially repeating its writes.
     for (const result of results) {
       if (!result.columns.length || result.server_message || result.execution_error) continue;
-      result.sourceStatementAmbiguous = true;
-      // Without a cursor, loading more would require replay. Keep the
-      // snapshot incomplete so export cannot silently drop the missing rows.
-      if (result.has_more && !result.session_id) {
-        result.truncated = true;
-        result.has_more = false;
-      }
+      markResultReplayUnavailable(result);
     }
     const switchedDatabase = batch?.leadingUse ? useDatabaseFromStatement(batch.leadingUse, databaseType) : sqlServerUseDatabase;
     return { results, useDatabase: results.some((result) => result.execution_error) ? undefined : switchedDatabase };
@@ -650,6 +660,10 @@ function annotateQueryResultSources(
     const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
     if (executionTarget && statementDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
       result.sourceExecutionTarget = statementDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: statementDatabase };
+    }
+    if (sqlServerSources?.[sourceIndex]?.replayBlocked || (endedWithSequence && !result.execution_error)) {
+      markResultReplayUnavailable(result);
+      continue;
     }
     const sourcePreamble = sqlServerSources?.[sourceIndex]?.preamble;
     annotateQueryResultSource(result, statement.sql, statementDatabase || labelDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to }, sourcePreamble);
@@ -11075,8 +11089,12 @@ export const useQueryStore = defineStore("query", () => {
         if (previous === batchResult) break;
         if (!previous.execution_error && previous.sourceStatement) location.database = useDatabaseFromStatement(previous.sourceStatement, databaseType) ?? location.database;
       }
+      if (queryResultHasAmbiguousSource({ result: batchResult })) return undefined;
       const sql = (source.result === batchResult && source.resultSortedSql) || batchResult.sourceStatement;
-      const assessment = classifySqlRisk(databaseType === "mysql" ? stripMysqlClientDisplayCommand(sql) : sql, { dialect: databaseType });
+      // 排序包装只允许携带当前结果已确认的前置语句，查询本身仍须通过单条只读检查。
+      const split = databaseType === "sqlserver" && batchResult.sourcePreamble ? splitSqlServerBatchPreamble(sql) : undefined;
+      const query = split && split.preamble === batchResult.sourcePreamble ? split.query : sql;
+      const assessment = classifySqlRisk(databaseType === "mysql" ? stripMysqlClientDisplayCommand(query) : query, { dialect: databaseType });
       if (assessment.risk !== "read" || assessment.statements.length !== 1 || !["select", "with"].includes(assessment.statements[0]?.firstKeyword ?? "")) return undefined;
     }
     const tab: QueryTab = {

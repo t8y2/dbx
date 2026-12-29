@@ -1,3 +1,4 @@
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { sqlServerResultStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import type { QueryResult } from "@/types/database";
@@ -403,12 +404,24 @@ function isVariableAssignmentSelect(sql: string, afterSelectPos: number): boolea
   return itemCount > 0;
 }
 
+// 序列取值可以嵌在表达式内。只忽略注释和空白，保留引号与标点形成的边界。
+export function hasSqlServerSequenceValue(sql: string): boolean {
+  if (!/next/i.test(sql)) return false;
+  const tokens = tokenizeSqlSemantic(sql, "sqlserver").filter((token) => token.kind !== "comment");
+  return tokens.some((token, index) => token.normalized === "next" && tokens[index + 1]?.normalized === "value" && tokens[index + 2]?.normalized === "for");
+}
+
 /**
  * True when `statement` is a side-effect-free T-SQL scalar variable declaration
  * or assignment (`DECLARE @x ...`, `SET @x = ...`, `SELECT @x = ...`) that can
  * be safely prepended before re-executing a dependent `SELECT` statement.
  */
 export function isSqlServerVariablePreambleStatement(statement: string): boolean {
+  return isSqlServerVariableStatement(statement) && !hasSqlServerSequenceValue(statement);
+}
+
+// 赋值即使不能重放也不产生数据结果，仍须跳过它才能对齐后续 SELECT。
+function isSqlServerVariableStatement(statement: string): boolean {
   const start = skipLeadingSemicolonsAndTrivia(statement, 0);
   const first = readWordAt(statement, start);
   if (!first) return false;
@@ -481,7 +494,7 @@ function isPlainSqlServerDmlWithoutOutput(statement: string): boolean {
  * row-count event inside a multi-statement T-SQL batch.
  */
 export function isSqlServerSilentBatchStatement(statement: string, nocountOn = false): boolean {
-  if (isSqlServerVariablePreambleStatement(statement)) return true;
+  if (isSqlServerVariableStatement(statement)) return true;
   const start = skipLeadingSemicolonsAndTrivia(statement, 0);
   const first = readWordAt(statement, start);
   if (!first) return true;
@@ -646,6 +659,7 @@ export function prependSqlServerBatchPreamble(preamble: string | undefined, sql:
  * preamble, if `GO` separates batches, or if non-preamble statements intervene.
  */
 export function splitSqlServerBatchPreamble(sql: string, parameterOptions?: SqlParameterOptions): SqlServerPreambleSplit | undefined {
+  if (!sql.includes("@")) return undefined;
   const batches = splitSqlServerGoBatches(sql);
   if (batches.length !== 1) return undefined;
   const [batch] = batches;
@@ -657,7 +671,7 @@ export function splitSqlServerBatchPreamble(sql: string, parameterOptions?: SqlP
   if (!preambleStatements.every((statement) => isSqlServerVariablePreambleStatement(statement.sql))) {
     return undefined;
   }
-  if (!isSqlServerSelectableQuery(queryRange.sql)) {
+  if (!isSqlServerSelectableQuery(queryRange.sql) || hasSqlServerSequenceValue(queryRange.sql)) {
     return undefined;
   }
 
@@ -678,6 +692,9 @@ function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParamet
   const emittingEntries: SqlServerAlignedResultSource[] = [];
 
   const allStatementsWithPreamble: SqlServerAlignedResultSource[] = [];
+  const sources: Array<SqlServerBatchStatementRange & { keyword: "SELECT" | "USE"; preamble?: string; replayBlocked?: boolean }> = [];
+  let needsVariableMapping = false;
+  let canMap = true;
   for (const [batchIndex, batch] of batches.entries()) {
     const ranges = sqlServerResultStatementRanges(batch.sql, parameterOptions);
     if (ranges.length === 0) continue;
@@ -701,6 +718,7 @@ function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParamet
     const variablePreamble: string[] = [];
     const batchEmitting: SqlServerAlignedResultSource[] = [];
     let nocountOn = false;
+    let replayBlocked = false;
 
     for (const statement of batchStatements) {
       const nocountToggle = sqlServerSetNocountToggle(statement.sql);
@@ -709,16 +727,30 @@ function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParamet
         allStatementsWithPreamble.push({ statement });
         continue;
       }
-      if (isSqlServerVariablePreambleStatement(statement.sql)) {
-        variablePreamble.push(statement.sql);
+      const consumesSequence = hasSqlServerSequenceValue(statement.sql);
+      if (isSqlServerVariableStatement(statement.sql)) {
+        needsVariableMapping = true;
+        // 不能跳过危险赋值后沿用旧变量值，直到下一个 GO 才能重新建立上下文。
+        replayBlocked ||= consumesSequence;
+        if (!replayBlocked) variablePreamble.push(statement.sql);
         allStatementsWithPreamble.push({ statement });
         continue;
+      }
+      const selectable = isSqlServerSelectableQuery(statement.sql);
+      const blocked = replayBlocked || consumesSequence;
+      const preamble = selectable && !blocked ? formatPreambleStatements(variablePreamble) : undefined;
+      needsVariableMapping ||= consumesSequence;
+      if (selectable) {
+        sources.push({ ...statement, keyword: "SELECT", preamble, replayBlocked: blocked });
+      } else if (/^USE\b/i.test(statement.sql)) {
+        sources.push({ ...statement, keyword: "USE" });
+      } else if (!/^PRINT\b/i.test(statement.sql)) {
+        canMap = false;
       }
       if (isSqlServerSilentBatchStatement(statement.sql, nocountOn)) {
         allStatementsWithPreamble.push({ statement });
         continue;
       }
-      const preamble = isSqlServerSelectableQuery(statement.sql) ? formatPreambleStatements(variablePreamble) : undefined;
       const entry: SqlServerAlignedResultSource = { statement, ...(preamble ? { preamble } : {}) };
       allStatementsWithPreamble.push(entry);
       batchEmitting.push(entry);
@@ -733,27 +765,15 @@ function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParamet
     }
   }
 
-  return { statements, emittingEntries, allStatementsWithPreamble };
+  return { statements, emittingEntries, allStatementsWithPreamble, sources, needsVariableMapping, canMap };
 }
 
-// 只在批次包含变量时补充结果来源，普通批次沿用原有的结果和消息匹配规则。
+// 只在批次包含变量或序列时补充结果来源，普通批次沿用原有的结果和消息匹配规则。
 export function sqlServerVariableBatchSources(sql: string, parameterOptions?: SqlParameterOptions) {
-  if (!sql.includes("@")) return undefined;
-  const { allStatementsWithPreamble } = collectSqlServerBatchSources(sql, parameterOptions);
-  const sources: Array<SqlServerBatchStatementRange & { keyword: "SELECT" | "USE"; preamble?: string }> = [];
-  let hasVariables = false;
-  for (const { statement, preamble } of allStatementsWithPreamble) {
-    if (isSqlServerVariablePreambleStatement(statement.sql)) {
-      hasVariables = true;
-    } else if (isSqlServerSelectableQuery(statement.sql)) {
-      sources.push({ ...statement, keyword: "SELECT", preamble });
-    } else if (/^USE\b/i.test(statement.sql)) {
-      sources.push({ ...statement, keyword: "USE" });
-    } else if (!/^PRINT\b/i.test(statement.sql) && sqlServerSetNocountToggle(statement.sql) === undefined) {
-      return undefined;
-    }
-  }
-  return hasVariables && sources.length ? sources : undefined;
+  if (!sql.includes("@") && !/next/i.test(sql)) return undefined;
+  const { sources, needsVariableMapping, canMap } = collectSqlServerBatchSources(sql, parameterOptions);
+  if (!needsVariableMapping) return undefined;
+  return canMap ? sources : [];
 }
 
 /**

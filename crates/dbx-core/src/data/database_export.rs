@@ -2915,6 +2915,23 @@ pub(crate) fn is_dameng_auto_increment_ddl(ddl: &str) -> bool {
     current_word.eq_ignore_ascii_case("auto_increment") || current_word.eq_ignore_ascii_case("autoincrement")
 }
 
+fn export_table_ddl_dialect(
+    db_type: DatabaseType,
+    metadata_pool: Option<&PoolKind>,
+    identifier_quote: Option<&str>,
+    has_functions: bool,
+) -> DatabaseType {
+    // 金仓驱动把索引和触发器附在表后。仅在 PG 模式且本次导出函数时按 PG 规则拆分。
+    if db_type != DatabaseType::Kingbase || !has_functions || identifier_quote == Some("`") {
+        return db_type;
+    }
+    let Some(PoolKind::Agent(client)) = metadata_pool else { return db_type };
+    match client.compatibility_mode().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("pg" | "postgres" | "postgresql") => DatabaseType::Postgres,
+        _ => db_type,
+    }
+}
+
 /// PostgreSQL database export: split the statements that may depend on
 /// schema-wide routines out of a relation's DDL, returning
 /// `(table, indexes, triggers)`.
@@ -6358,6 +6375,8 @@ async fn export_database_sql_core_inner_with_phases(
         // 建池失败时不预取，让写出循环的直查路径按原有方式报告错误
         Err(_) => None,
     };
+    let table_ddl_dialect =
+        export_table_ddl_dialect(db_type, metadata_prefetch_pool.as_ref(), identifier_quote, !functions.is_empty());
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
     let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
         && request.include_structure
@@ -6672,7 +6691,7 @@ async fn export_database_sql_core_inner_with_phases(
             match ddl_result {
                 Ok(ddl) => {
                     table_ddl_text = Some(ddl.clone());
-                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, db_type);
+                    let (ddl, indexes, triggers) = split_postgres_export_table_ddl(&ddl, table_ddl_dialect);
                     deferred_postgres_indexes.extend(indexes);
                     deferred_postgres_triggers.extend(triggers);
                     // Defer inline foreign keys so restore never has to satisfy

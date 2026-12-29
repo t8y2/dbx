@@ -9505,6 +9505,46 @@ mod tests {
     }
 
     #[test]
+    fn postgres_single_schema_backup_prepares_namespace_before_qualified_ddl() {
+        let mut request = export_request(true, true, true, vec!["orders".into()]);
+        request.schema = "tenant\"s'日志;".into();
+        let mut script = Vec::new();
+        super::write_postgres_export_schemas(
+            &mut script,
+            &request,
+            std::slice::from_ref(&request.schema),
+            DatabaseType::Postgres,
+            None,
+        )
+        .unwrap();
+        let preamble = String::from_utf8(script).unwrap();
+        let create = r#"CREATE TABLE "tenant""s'日志;"."orders" (id integer)"#;
+        let statements =
+            crate::sql::split_sql_statements_for_database(&format!("{preamble}{create};"), DatabaseType::Postgres);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert!(statements[0].contains("IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace"));
+        assert!(statements[0].contains("nspname = ''tenant\"s''''日志;''"));
+        assert!(statements[0].contains(r#"CREATE SCHEMA IF NOT EXISTS "tenant""s''日志;";"#));
+        assert_eq!(statements[1], create);
+    }
+
+    #[test]
+    fn postgres_single_schema_backup_skips_data_only_archives_and_compatibility_modes() {
+        let mut request = export_request(false, true, false, Vec::new());
+        let mut script = Vec::new();
+        let schemas = vec![request.schema.clone()];
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, None).unwrap();
+        request.include_structure = true;
+        request.output_compression = super::DatabaseExportOutputCompression::Nb3;
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, None).unwrap();
+        request.output_compression = super::DatabaseExportOutputCompression::None;
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::Postgres, Some("`"))
+            .unwrap();
+        super::write_postgres_export_schemas(&mut script, &request, &schemas, DatabaseType::OpenGauss, None).unwrap();
+        assert!(script.is_empty());
+    }
+
+    #[test]
     fn postgres_extension_member_filter_keeps_user_overload_with_same_name() {
         let mut members = PostgresExtensionMembers::default();
         members.function_keys.insert(("similarity".to_string(), "text, text".to_string()));

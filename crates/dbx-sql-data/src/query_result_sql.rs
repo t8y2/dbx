@@ -1637,7 +1637,8 @@ fn is_sql_server_selectable_query(statement: &str) -> bool {
     };
     match first.as_str() {
         "SELECT" => {
-            !is_sql_server_variable_assignment_select(statement, first_end) && !has_top_level_select_into(statement, true)
+            !is_sql_server_variable_assignment_select(statement, first_end)
+                && !has_top_level_select_into(statement, true)
         }
         "WITH" => cte_main_statement_is_select(statement, true) && !has_top_level_select_into(statement, true),
         _ => false,

@@ -53,7 +53,7 @@ vi.mock("vue-virtual-scroller", async () => {
           h(
             "div",
             attrs,
-            props.items.map((item) => slots.default?.({ item })),
+            props.items.map((item, index) => slots.default?.({ item, index })),
           );
       },
     }),
@@ -292,7 +292,7 @@ describe("DataGrid saved-change revert UI (#15818)", () => {
     expect(revertButton!.parentElement?.getAttribute("title")).toBe(i18n.global.t("grid.revertSavedUnavailableMissingPrimaryKey"));
     host.querySelector<HTMLButtonElement>('[data-toolbar-action="preview"]')!.click();
     await flushUi();
-    expect(host.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]')?.disabled).toBe(true);
+    await vi.waitFor(() => expect(host.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]')?.disabled).toBe(true));
     expect(host.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain(i18n.global.t("grid.revertSavedUnavailableMissingPrimaryKey"));
   });
 
@@ -312,7 +312,7 @@ describe("DataGrid saved-change revert UI (#15818)", () => {
     host.querySelector<HTMLButtonElement>('[data-toolbar-action="preview"]')!.click();
     await flushUi();
     const scope = previewDialog ? document.body : host;
-    expect(scope.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain(rollbackSql);
+    await vi.waitFor(() => expect(scope.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain(rollbackSql));
     const button = scope.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]');
     expect(button?.disabled).toBe(false);
     button!.click();

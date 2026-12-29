@@ -326,6 +326,64 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(editor.savedRevertHistory.value).toHaveLength(1);
   });
 
+  it("does not attach a completed save to a result that replaced its owner", async () => {
+    const { editor, tableName } = createTestEditor();
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE ledger SET note = 'v2' WHERE id = 1;"],
+      rollbackStatements: ["UPDATE ledger SET note = NULL WHERE id = 1 AND note = 'v2';"],
+    });
+    mocks.addHistory.mockImplementationOnce(async () => {
+      tableName.value = "other_table";
+    });
+    editor.applyCellValue(0, 1, "v2");
+    await editor.saveChanges();
+    expect(mocks.executeBatch).toHaveBeenCalledOnce();
+    expect(editor.savedRevertHistory.value).toHaveLength(0);
+    expect(editor.isSaving.value).toBe(false);
+  });
+
+  it("cancels a revert if a result is replaced while the guard is running", async () => {
+    const { editor, generation, emit } = createTestEditor();
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE ledger SET note = 'v2' WHERE id = 1;"],
+      rollbackStatements: ["UPDATE ledger SET note = NULL WHERE id = 1 AND note = 'v2';"],
+      rollbackGuards: [{ sql: "SELECT COUNT(*) FROM ledger WHERE id = 1 AND note = 'v2'", minMatchedRows: 1, maxMatchedRows: 1, message: "conflict" }],
+    });
+    editor.applyCellValue(0, 1, "v2");
+    await editor.saveChanges();
+    mocks.executeBatch.mockClear();
+    emit.mockClear();
+    mocks.executeQuery.mockImplementationOnce(async () => {
+      generation.value = "gen-2";
+      return { columns: ["dbx_keyless_row_matches"], rows: [[1]] };
+    });
+    expect(await editor.revertSavedChange()).toEqual({ status: "cancelled" });
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+    expect(editor.isRevertingSavedChange.value).toBe(false);
+  });
+
+  it("keeps edits started during confirmation and never submits the inverse SQL", async () => {
+    const confirmRevert = vi.fn().mockResolvedValue(true);
+    const { editor } = createTestEditor({ confirmRevertSavedChange: confirmRevert });
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE ledger SET note = 'v2' WHERE id = 1;"],
+      rollbackStatements: ["UPDATE ledger SET note = NULL WHERE id = 1 AND note = 'v2';"],
+    });
+    editor.applyCellValue(0, 1, "v2");
+    await editor.saveChanges();
+    mocks.executeBatch.mockClear();
+    const reverting = editor.revertSavedChange();
+    expect(confirmRevert).toHaveBeenCalledOnce();
+    editor.applyCellValue(0, 1, "v3");
+    expect(await reverting).toEqual({ status: "cancelled" });
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(editor.dirtyRows.value.get(0)?.get(1)).toBe("v3");
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
   it("isolates saved revert history from #13226 pending-edits cache and clears cleanly on tab close", async () => {
     mocks.prepareDataGridSave.mockResolvedValue({
       statements: ["UPDATE `app`.`ledger` SET `note` = 'saved' WHERE `id` = 9007199254740993;"],

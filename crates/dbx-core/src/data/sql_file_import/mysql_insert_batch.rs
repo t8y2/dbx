@@ -1,4 +1,4 @@
-//! Pack independent literal INSERTs into one COM_QUERY, not one multi-row
+//! Pack independent INSERTs into one COM_QUERY, not one multi-row
 //! INSERT: MySQL still sets LAST_INSERT_ID() and reports errors per statement.
 use super::*;
 use crate::query::{await_stream_with_progress_timeout, timeout_error_for, StreamProgressClock};
@@ -16,15 +16,27 @@ pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> Option<u
         .map(|bytes| bytes.min(crate::sql::SQL_FILE_INSERT_STATEMENT_MAX_BYTES))
 }
 
-fn is_literal_insert(sql: &str) -> bool {
+fn is_batchable_insert(sql: &str) -> bool {
     // Deliberately narrow. No session expressions, executable comments,
     // RETURNING, embedded delimiters or SQL-mode-dependent backslash escapes.
     static INSERT: LazyLock<regex::Regex> = LazyLock::new(|| {
         let name = r"(?:[a-z_][a-z0-9_$]*|`[a-z0-9_$]+`)";
         let value = r"(?:null|[+-]?[0-9]+(?:\.[0-9]+)?|'(?:[^'\\;\x00]|'')*')";
-        regex::Regex::new(&format!(
-            r"(?i)\Ainsert\s+into\s+{name}(?:\.{name})?\s*(?:\(\s*{name}(?:\s*,\s*{name})*\s*\)\s*)?values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)\z"
-        )).expect("valid literal INSERT pattern")
+        let qualified = format!(r"{name}(?:\.{name})?");
+        let columns = format!(r"\(\s*{name}(?:\s*,\s*{name})*\s*\)");
+        let target = format!(r"insert\s+(?:ignore\s+)?into\s+{qualified}\s*(?:{columns}\s*)?");
+        let values = format!(r"values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+
+        // Only simple filtered lookups. Keep each SELECT intact so zero or
+        // multiple matches and ignored duplicates have their own OK packet.
+        let item = format!(r"(?:{qualified}|{value}|now\(\))");
+        let table = format!(r"{qualified}(?:\s+(?:as\s+)?{name})?");
+        let join = format!(r"\s+(?:(?:left|inner)\s+)?join\s+{table}\s+on\s+{qualified}\s*=\s*{qualified}");
+        let predicate = format!(r"{qualified}\s*=\s*{value}");
+        let select = format!(
+            r"select\s+{item}(?:\s*,\s*{item})*\s+from\s+{table}(?:{join})*\s+where\s+{predicate}(?:\s+and\s+{predicate})*"
+        );
+        regex::Regex::new(&format!(r"(?i)\A{target}(?:{values}|{select})\z")).expect("valid INSERT pattern")
     });
     INSERT.is_match(sql)
 }
@@ -40,7 +52,7 @@ fn plan_packet(statements: &[ControlledSqlFileImportStatement], limit: usize) ->
             || stmt.kind != SqlFileImportStatementKind::Execute
             || stmt.source_statement_count != 1
             || sql.len() + separator.len() + stmt.sql.len() > limit
-            || !is_literal_insert(&stmt.sql)
+            || !is_batchable_insert(&stmt.sql)
         {
             break;
         }
@@ -54,14 +66,10 @@ fn plan_packet(statements: &[ControlledSqlFileImportStatement], limit: usize) ->
 pub(super) struct MySqlFilePacket<'a> {
     pub(super) sql: &'a str,
     pub(super) expected: usize,
-    pub(super) affected: Vec<u64>,
+    pub(super) on_result: &'a mut (dyn FnMut(u64) + Send),
 }
 
-impl<'a> MySqlFilePacket<'a> {
-    pub(super) fn new(sql: &'a str, expected: usize) -> Self {
-        Self { sql, expected, affected: Vec::with_capacity(expected) }
-    }
-
+impl MySqlFilePacket<'_> {
     pub(super) async fn execute_inserts(
         &mut self,
         conn: &mut mysql_async::Conn,
@@ -71,7 +79,7 @@ impl<'a> MySqlFilePacket<'a> {
         let clock = Arc::new(StreamProgressClock::new());
         let mut record = |_: usize, result: &QueryResult| {
             clock.mark();
-            self.affected.push(result.affected_rows);
+            (self.on_result)(result.affected_rows);
         };
         let outcome = await_stream_with_progress_timeout(
             db::mysql::execute_non_result_batch_on_conn(conn, self.sql, self.expected, &mut record),
@@ -84,11 +92,30 @@ impl<'a> MySqlFilePacket<'a> {
         if let Some(error) = outcome.error {
             return Err(error);
         }
-        if self.affected.len() != self.expected {
-            return Err(db::mysql::mysql_batch_fewer_results_error(self.expected, self.affected.len()));
+        if outcome.results.len() != self.expected {
+            return Err(db::mysql::mysql_batch_fewer_results_error(self.expected, outcome.results.len()));
         }
         Ok(())
     }
+}
+
+// The driver requires a Send callback but the progress sink can borrow
+// non-Send state. Poll both on this task, draining all confirmed rows (at most
+// MAX_STATEMENTS) before reporting an error at the next statement.
+async fn drive_packet(
+    execute: impl std::future::Future<Output = Result<(), String>>,
+    mut rows: tokio::sync::mpsc::UnboundedReceiver<u64>,
+    mut report: impl FnMut(usize, u64),
+) -> (Result<(), String>, usize) {
+    let progress = async {
+        let mut confirmed = 0;
+        while let Some(affected) = rows.recv().await {
+            report(confirmed, affected);
+            confirmed += 1;
+        }
+        confirmed
+    };
+    tokio::join!(execute, progress)
 }
 
 impl MySqlSqlFileExecutor {
@@ -115,7 +142,6 @@ impl MySqlSqlFileExecutor {
         progress: &mut SqlFileExecutionProgress,
         emit: &mut impl FnMut(SqlFileProgress),
     ) -> Result<usize, String> {
-        let mut packet = MySqlFilePacket::new(sql, statements.len());
         let id = &request.execution_id;
         emit(sql_file_progress(
             id,
@@ -131,8 +157,16 @@ impl MySqlSqlFileExecutor {
         if token.is_cancelled() {
             return Ok(0);
         }
-        let result = self.execute_packet(state, request, &mut packet, token, progress.statement_index + 1).await;
-        for (statement, rows) in statements.iter().zip(&packet.affected) {
+        let first_index = progress.statement_index + 1;
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let execute = async {
+            let mut report = move |rows| {
+                let _ = tx.send(rows);
+            };
+            let mut packet = MySqlFilePacket { sql, expected: statements.len(), on_result: &mut report };
+            self.execute_packet(state, request, &mut packet, token, first_index).await
+        };
+        let (result, confirmed) = drive_packet(execute, rx, |index, rows| {
             progress.statement_index += 1;
             progress.success_count += 1;
             progress.affected_rows += rows;
@@ -144,11 +178,11 @@ impl MySqlSqlFileExecutor {
                 progress.failure_count,
                 progress.affected_rows,
                 started_at,
-                &statement_summary(&statement.statement.sql),
+                &statement_summary(&statements[index].statement.sql),
                 None,
             ));
-        }
-        let confirmed = packet.affected.len();
+        })
+        .await;
         if let Err(error) = result {
             let Some(failed) = statements.get(confirmed) else {
                 emit(sql_file_execution_error_progress(id, started_at, progress, error.clone()));
@@ -187,19 +221,59 @@ impl MySqlSqlFileExecutor {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn reports_first_ack_before_packet_finishes_and_drains_before_error() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (first, reported) = tokio::sync::oneshot::channel();
+        let mut first = Some(first);
+        let mut seen = Vec::new();
+        let execute = async move {
+            tx.send(0).unwrap();
+            reported.await.unwrap();
+            tx.send(2).unwrap();
+            Err("third statement failed".to_string())
+        };
+        let drive = drive_packet(execute, rx, |index, rows| {
+            seen.push((index, rows));
+            if let Some(first) = first.take() {
+                first.send(()).unwrap();
+            }
+        });
+        let (result, confirmed) = tokio::time::timeout(Duration::from_secs(5), drive)
+            .await
+            .expect("first OK must not wait for the last statement");
+        assert_eq!(seen, [(0, 0), (1, 2)]);
+        assert_eq!(confirmed, 2);
+        assert_eq!(result.unwrap_err(), "third statement failed");
+    }
+
     #[test]
-    fn accepts_only_simple_single_row_values() {
+    fn accepts_only_simple_values_and_filtered_selects() {
         for sql in [
             "INSERT INTO `logs` (`id`, `text`) VALUES (42, '中文, it''s ok')",
             "insert into db.t values (NULL, -10.25, '')",
+            "INSERT IGNORE INTO t VALUES (1, 'ok')",
+            "INSERT INTO dst(id) SELECT s.id FROM db.src AS s WHERE s.id = 1",
+            "insert ignore into dst(id, amount, dt) SELECT id, 9.50, now() from src \
+             left join prices p on p.code = code where category = 'a' and code = 'b'",
         ] {
-            assert!(is_literal_insert(sql), "{sql}");
+            assert!(is_batchable_insert(sql), "{sql}");
         }
         for sql in [
             "INSERT INTO t VALUES (LAST_INSERT_ID())",
             "INSERT INTO t VALUES (@id)",
             "INSERT INTO t VALUES (1) RETURNING id",
             "INSERT INTO t SELECT * FROM u",
+            "INSERT IGNORE INTO t SELECT id FROM u",
+            "INSERT IGNORE INTO t SELECT @v FROM u WHERE id = 1",
+            "INSERT INTO t SELECT LAST_INSERT_ID() FROM u WHERE id = 1",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 RETURNING id",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 FOR UPDATE",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 ON DUPLICATE KEY UPDATE id=2",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1; COMMIT",
+            "INSERT INTO t SELECT id FROM u WHERE id = 1 /*! UNION SELECT 2 */",
+            "INSERT INTO t SELECT id FROM u WHERE id = (SELECT 1)",
+            "INSERT IGNORE INTO t SELECT id FROM u WHERE id = 'x; y'",
             "INSERT INTO t VALUES (1),(2)",
             "INSERT INTO t VALUES (1); DELETE FROM t",
             "INSERT INTO t VALUES (1) -- trailing comment",
@@ -209,8 +283,20 @@ mod tests {
             "INSERT INTO t VALUES ('a;b')",
             "COMMIT",
         ] {
-            assert!(!is_literal_insert(sql), "{sql}");
+            assert!(!is_batchable_insert(sql), "{sql}");
         }
+    }
+
+    #[test]
+    fn packs_lookup_inserts_verbatim_until_a_session_expression() {
+        let lookup = "INSERT IGNORE INTO dst(id,dt) SELECT s.id,NOW() FROM src s \
+                      LEFT JOIN tags t ON t.id=s.id WHERE s.kind='x' AND s.id=1";
+        let ignored = "INSERT IGNORE INTO dst VALUES (2, '2026-12-01')";
+        let input = [lookup, ignored, "INSERT INTO audit VALUES (ROW_COUNT())", lookup]
+            .map(|sql| SqlStatementWithControl { sql: sql.into(), stop_on_error: false });
+        let plan = plan_sql_file_statements(&input, Some(DatabaseType::Mysql), None, false, None);
+        assert_eq!(plan_packet(&plan, usize::MAX), Some((format!("{lookup}{SEPARATOR}{ignored}"), 2)));
+        assert_eq!(plan_packet(&plan[2..], usize::MAX), None);
     }
 
     #[test]

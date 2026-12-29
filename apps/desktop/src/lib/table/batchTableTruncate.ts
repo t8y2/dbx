@@ -20,7 +20,7 @@ export async function runBatchTableTruncate<T>(
         if (!options?.continueOnError) {
           const skipped = targets.length - succeeded.length - 1;
           if (!options?.stopped || skipped === 0) throw error;
-          throw new Error([options.label(target) + ": " + (error instanceof Error ? error.message : String(error)), options.stopped(succeeded.length, skipped)].join("\n"), { cause: error });
+          throw new Error([options.label(target) + ": " + (error instanceof Error ? error.message : String(error)), options.stopped(succeeded.length, skipped)].join("\n"));
         }
         failures.push(`${options.label(target)}: ${error instanceof Error ? error.message : String(error)}`);
       }

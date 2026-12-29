@@ -10389,6 +10389,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "能力",
     mcpOpenCallHistory: "檢視 MCP 呼叫記錄",
     mcpAccessTreeTitle: "存取控制",
+    mcpAccessTreeOneTimeHint: "MCP 僅支援已儲存的連線。一次性連線不會列在這裡，也無法透過 MCP 存取。",
     mcpAccessTreeDescription: "為群組、連線和資料庫單獨設定權限。選擇「繼承」時使用上級設定，「生效」欄顯示最終權限及來源。",
     mcpAccessTreeSummary: "可見連線 {visible}/{total} · 例外：{groups} 個分組、{connections} 個連線、{databases} 個資料庫",
     mcpAccessTreeScopeLabel: "連線可見範圍",

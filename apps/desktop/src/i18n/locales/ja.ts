@@ -11436,6 +11436,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "機能",
     mcpOpenCallHistory: "MCP 呼び出し履歴を表示",
     mcpAccessTreeTitle: "アクセス制御",
+    mcpAccessTreeOneTimeHint: "MCP は保存済みの接続のみをサポートします。一時接続はここには表示されず、MCP 経由では利用できません。",
     mcpAccessTreeDescription: "グループ、接続、データベースごとに権限を設定します。「継承」は上位の設定を使用し、有効な権限の列に最終的な権限と継承元を表示します。",
     mcpAccessTreeSummary: "表示可能な接続 {visible}/{total} · 個別設定: グループ {groups}、接続 {connections}、データベース {databases}",
     mcpAccessTreeScopeLabel: "接続の公開範囲",

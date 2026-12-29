@@ -9184,6 +9184,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Możliwości",
     mcpOpenCallHistory: "Pokaż historię wywołań MCP",
     mcpAccessTreeTitle: "Kontrola dostępu",
+    mcpAccessTreeOneTimeHint: "MCP obsługuje tylko zapisane połączenia. Połączenia jednorazowe nie są tu wyświetlane i są niedostępne przez MCP.",
     mcpAccessTreeDescription: "Ustaw uprawnienia grup, połączeń i baz danych. Dziedziczenie używa ustawienia nadrzędnego; efektywne uprawnienie pokazuje wynik i jego źródło.",
     mcpAccessTreeSummary: "Widoczne połączenia: {visible}/{total} · wyjątki: grupy {groups}, połączenia {connections}, bazy {databases}",
     mcpAccessTreeScopeLabel: "Widoczność połączeń",

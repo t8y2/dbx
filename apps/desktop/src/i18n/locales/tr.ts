@@ -9643,6 +9643,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Yetenekler",
     mcpOpenCallHistory: "MCP çağrı geçmişini görüntüle",
     mcpAccessTreeTitle: "Erişim denetimi",
+    mcpAccessTreeOneTimeHint: "MCP yalnızca kayıtlı bağlantıları destekler. Tek kullanımlık bağlantılar burada gösterilmez ve bu bağlantılara MCP üzerinden erişilemez.",
     mcpAccessTreeDescription: "Gruplar, bağlantılar ve veritabanları için izinleri ayarlayın. Devralma üst ayarı kullanır; geçerli izin sütunu sonucu ve kaynağını gösterir.",
     mcpAccessTreeSummary: "{visible}/{total} bağlantı görünür · istisnalar: {groups} grup, {connections} bağlantı, {databases} veritabanı",
     mcpAccessTreeScopeLabel: "Bağlantı görünürlüğü",

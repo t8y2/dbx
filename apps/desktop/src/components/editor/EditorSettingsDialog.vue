@@ -402,7 +402,7 @@ import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
 import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
-import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
+import { buildMcpResourceTree, selectMcpConnections } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
@@ -5114,7 +5114,7 @@ function stageMcpQueryTimeoutDraft() {
     queryTimeoutSecs: value,
   };
 }
-const mcpSelectableConnections = computed(() => connectionStore.connections);
+const mcpSelectableConnections = computed(() => selectMcpConnections(connectionStore.connections));
 const mcpGroupRows = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout));
 const mcpConnectionGroupIdPaths = computed(() => buildConnectionGroupIdPathMap(connectionStore.sidebarLayout));
 const mcpPolicyControlsDisabled = computed(() =>
@@ -15248,6 +15248,7 @@ LIMIT 100;</pre>
                   </div>
                   <McpDefaultAccessPanel v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-overrides" :mode="mcpExecutionMode" :disabled="mcpPolicyControlsDisabled" @set:mode="onMcpExecutionModeChange" />
                   <section v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
+                    <p v-if="mcpSelectableConnections.length < connectionStore.connections.length" class="mb-3 text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeOneTimeHint") }}</p>
                     <McpAccessTree
                       :policy="mcpPolicyDraft"
                       :layout="connectionStore.sidebarLayout"

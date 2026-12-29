@@ -108,6 +108,11 @@ function entryChildren(entry: Extract<SidebarOrderEntry, { type: "group" }>): Si
   return entry.children ?? entry.connectionIds?.map((id) => ({ type: "connection" as const, id })) ?? [];
 }
 
+/** The standalone MCP server loads saved connections from storage on each request. */
+export function selectMcpConnections(connections: readonly ConnectionConfig[]): readonly ConnectionConfig[] {
+  return connections.filter((connection) => connection.one_time !== true);
+}
+
 /** Sidebar order as a tree; connections missing from the layout are appended at the root. */
 export function buildMcpResourceTree(layout: SidebarLayout, connections: readonly ConnectionConfig[]): TreeNode[] {
   const byId = new Map(connections.map((connection) => [connection.id, connection]));

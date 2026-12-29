@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { McpConnectionPolicy, McpGlobalPolicy } from "@/lib/backend/tauri";
 import type { ConnectionConfig, SidebarLayout } from "@/types/database";
-import { buildMcpAccessTreeRows, countMcpTreeExceptions, mcpTreeRowHasException, type McpTreeConnectionRow, type McpTreeDatabaseRow, type McpTreeGroupRow } from "@/lib/mcp/mcpAccessTree";
+import { buildMcpAccessTreeRows, selectMcpConnections, countMcpTreeExceptions, mcpTreeRowHasException, type McpTreeConnectionRow, type McpTreeDatabaseRow, type McpTreeGroupRow } from "@/lib/mcp/mcpAccessTree";
 
 function connection(id: string, dbType = "mysql"): ConnectionConfig {
   return { id, name: `${id}-name`, db_type: dbType, host: "127.0.0.1", port: 3306, username: "u", password: "" } as ConnectionConfig;
@@ -43,6 +43,16 @@ function rowsBy(rows: ReturnType<typeof buildMcpAccessTreeRows>) {
 }
 
 describe("MCP access tree", () => {
+  it("excludes one-time connections from both the MCP selection and inherited access", () => {
+    const all = [{ ...connection("c1", "oracle"), one_time: true }, { ...connection("c2", "oracle"), one_time: false }, connection("c3"), { ...connection("preview"), one_time: true }];
+    const selectable = selectMcpConnections(all);
+    expect(selectable.map((item) => item.id)).toEqual(["c2", "c3"]);
+    const rows = buildMcpAccessTreeRows(policy({ allowedGroupIds: ["prod"], allowedConnectionIds: ["preview"] }), layout, selectable, expandAll);
+    expect(rows.map((row) => row.key)).toEqual(["group:prod", "group:eu", "connection:c2", "connection:c3"]);
+    expect(rows[0]).toMatchObject({ connectionCount: 1, visibleConnectionCount: 1 });
+    expect(selectMcpConnections([all[0]])).toEqual([]);
+  });
+
   it("lists sidebar order with orphans at the root and respects collapsed groups", () => {
     const collapsed = buildMcpAccessTreeRows(policy(), layout, connections, { expandedGroupIds: new Set(), expandedConnectionIds: new Set() });
     expect(collapsed.map((row) => row.key)).toEqual(["group:prod", "connection:c3", "connection:orphan"]);

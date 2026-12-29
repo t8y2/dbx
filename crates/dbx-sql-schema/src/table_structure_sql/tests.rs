@@ -6868,8 +6868,8 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
 
 #[test]
 fn sundb_quoted_metadata_names_keep_their_delimiters() {
-    // A table that exists as a delimited identifier (mixed case / special characters)
-    // must stay quoted so the statement still resolves to the exact stored name.
+    // Delimited names (spaces, embedded quotes, or reserved-word spellings) must stay
+    // quoted so the statement still resolves to the exact stored name instead of erroring.
     let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
     dropped.marked_for_drop = true;
     let batch = build_table_structure_change_sql(structure_change_options(
@@ -6890,6 +6890,56 @@ fn sundb_quoted_metadata_names_keep_their_delimiters() {
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         assert_eq!(result.statements, ["ALTER TABLE \"Sales Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"]);
     }
+}
+
+/// Reserved words keep their quotes in editor SQL (baring one is a syntax error), while
+/// the #18156 scenario (`t_demo`, `STATUS`) stays bare. The reserved set follows the
+/// Oracle words SUNDB's DDL surface is patterned on — the vendor driver keeps the real
+/// list server-side, so this errs toward quoting.
+#[test]
+fn sundb_reserved_word_names_keep_their_quotes() {
+    let mut order_col = existing_pk_column("ORDER", "VARCHAR(20)", false, false);
+    order_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    order_col.comment = "新注释".into();
+    let mut comment_col = existing_pk_column("COMMENT", "VARCHAR(20)", false, false);
+    comment_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    comment_col.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("USER"),
+        "SESSION",
+        vec![order_col, comment_col],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"ORDER\" IS '新注释';",
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"COMMENT\" IS '新注释';",
+        ]
+    );
+}
+
+/// A mixed-case name that was created quoted stays bare here too: the editor cannot
+/// distinguish a quoted-created `Orders` from an unquoted-created `t_demo` because both
+/// arrive spelled as the driver reports them (the stored case for quoted names, the
+/// creation spelling for folded names). This mirrors the accepted trade-off of the data
+/// layer's Sundb arm (#12002) — which prefers unquoted-created tables over quoted
+/// mixed-case ones — and #18156's own 非保留字 expectation; reserved spellings keep their
+/// quotes via `is_sundb_reserved_identifier`.
+#[test]
+fn sundb_mixed_case_simple_names_follow_the_data_layer_trade_off() {
+    let mut status = existing_pk_column("OrderCode", "VARCHAR(20)", false, false);
+    status.original.as_mut().unwrap().comment = Some("旧注释".into());
+    status.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("App"),
+        "Orders",
+        vec![status],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, ["COMMENT ON COLUMN App.Orders.OrderCode IS '新注释';"]);
 }
 
 /// Reproduces the report in #18156: editing a column comment in the structure

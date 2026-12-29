@@ -83,7 +83,17 @@ pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
             format!("`{}`", name.replace('`', "``"))
         }
         StructureDialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
-        StructureDialect::Informix | StructureDialect::Sundb if is_simple_informix_identifier(name) => name.to_string(),
+        StructureDialect::Informix if is_simple_informix_identifier(name) => name.to_string(),
+        // SUNDB folds unquoted identifiers to uppercase (storesUpperCaseIdentifiers=true /
+        // supportsMixedCaseIdentifiers=false), so quoting a simple lowercase name preserves
+        // its spelling and the statement finds no such object (#18156). Mirror the Informix
+        // arm and the data-layer `quote_table_identifier` Sundb branch (#12002): simple
+        // non-reserved names go out bare, names needing a delimiter keep the quoted form.
+        // Reserved words stay quoted — baring one is a syntax error, while a quoted
+        // reserved word still exact-matches the stored name.
+        StructureDialect::Sundb if is_simple_informix_identifier(name) && !is_sundb_reserved_identifier(name) => {
+            name.to_string()
+        }
         _ => quote_ansi_ident(name),
     }
 }
@@ -108,6 +118,130 @@ fn is_simple_informix_identifier(name: &str) -> bool {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
 }
 
+/// SUNDB keeps its reserved-word list server-side (the driver's `getSQLKeywords()` reads
+/// `DICTIONARY_SCHEMA.IMPLEMENTATION_INFO@LOCAL`), so it cannot be enumerated offline. This
+/// subset follows the Oracle reserved words SUNDB's DDL surface is patterned on (`DUAL`,
+/// `COMMENT ON`, `SET SCHEMA`, sequence DDL) and covers the words the structure editor can
+/// actually emit as bare identifiers. Quoting a non-reserved name is always safe (a quoted
+/// name exact-matches its stored spelling), so the list errs toward inclusion; baring a
+/// missed word only risks the pre-#18156 quoted form, which was the previous behavior.
+/// Notably *excluded* are names the editor legitimately meets that sqlparser would flag:
+/// `STATUS` (#18156's own column), `YEAR` (#12002), `NAME`, `TYPE`, `LEVEL`, `DATA`, `COUNT`.
+const SUNDB_RESERVED_IDENTIFIERS: &[&str] = &[
+    "ACCESS",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "AUDIT",
+    "BETWEEN",
+    "BY",
+    "CHAR",
+    "CHECK",
+    "CLUSTER",
+    "COLUMN",
+    "COMMENT",
+    "COMPRESS",
+    "CONNECT",
+    "CREATE",
+    "CURRENT",
+    "DATE",
+    "DECIMAL",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "FILE",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IDENTIFIED",
+    "IMMEDIATE",
+    "IN",
+    "INCREMENT",
+    "INDEX",
+    "INITIAL",
+    "INSERT",
+    "INTEGER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "LEVEL",
+    "LIKE",
+    "LOCK",
+    "LONG",
+    "MAXEXTENTS",
+    "MINUS",
+    "MLSLABEL",
+    "MODE",
+    "MODIFY",
+    "NOAUDIT",
+    "NOCOMPRESS",
+    "NOT",
+    "NOWAIT",
+    "NULL",
+    "NUMBER",
+    "OF",
+    "OFFLINE",
+    "ON",
+    "ONLINE",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "PCTFREE",
+    "PRIOR",
+    "PUBLIC",
+    "RAW",
+    "RENAME",
+    "RESOURCE",
+    "REVOKE",
+    "ROW",
+    "ROWID",
+    "ROWNUM",
+    "ROWS",
+    "SELECT",
+    "SESSION",
+    "SET",
+    "SHARE",
+    "SIZE",
+    "SMALLINT",
+    "START",
+    "SUCCESSFUL",
+    "SYNONYM",
+    "SYSDATE",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRIGGER",
+    "UID",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USER",
+    "VALIDATE",
+    "VALUES",
+    "VARCHAR",
+    "VARCHAR2",
+    "VIEW",
+    "WHENEVER",
+    "WHERE",
+    "WITH",
+];
+
+fn is_sundb_reserved_identifier(name: &str) -> bool {
+    SUNDB_RESERVED_IDENTIFIERS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
+}
+
 #[cfg(test)]
 mod quoting_tests {
     use super::*;
@@ -126,8 +260,15 @@ mod quoting_tests {
         assert_eq!(quote_ident(StructureDialect::Sundb, "user\"name"), "\"user\"\"name\"");
         assert_eq!(quote_ident(StructureDialect::Sundb, "Order\"Code"), "\"Order\"\"Code\"");
         assert_eq!(quote_ident(StructureDialect::Sundb, ""), "\"\"");
-        // The Informix arm keeps its original behavior.
+        // Reserved words stay quoted: baring one is a syntax error, while a quoted reserved
+        // word still exact-matches the stored name. `STATUS`/`YEAR` stay bare — they are not
+        // in the reserved subset, matching #18156's own report and #12002's assertion.
+        assert_eq!(quote_ident(StructureDialect::Sundb, "ORDER"), "\"ORDER\"");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "comment"), "\"comment\"");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "User"), "\"User\"");
+        // The Informix arm keeps its original behavior (no keyword gate, as before).
         assert_eq!(quote_ident(StructureDialect::Informix, "t_demo"), "t_demo");
+        assert_eq!(quote_ident(StructureDialect::Informix, "ORDER"), "ORDER");
         assert_eq!(quote_ident(StructureDialect::Informix, "user\"name"), "\"user\"\"name\"");
         // Other ANSI-quote dialects are unchanged.
         assert_eq!(quote_ident(StructureDialect::Postgres, "t_demo"), "\"t_demo\"");

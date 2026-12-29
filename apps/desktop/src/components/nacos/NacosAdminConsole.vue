@@ -5,36 +5,7 @@ import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemi
 import { ensureSyntaxTree } from "@codemirror/language";
 import { lintKeymap, setDiagnostics } from "@codemirror/lint";
 import { Decoration, EditorView, keymap } from "@codemirror/view";
-import {
-  Archive,
-  ArrowLeftRight,
-  CheckCircle2,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  Clipboard,
-  Columns3,
-  Download,
-  ExternalLink,
-  FileClock,
-  FileInput,
-  FileText,
-  Loader2,
-  Maximize2,
-  Minimize2,
-  Network,
-  Pin,
-  PinOff,
-  Plus,
-  RefreshCw,
-  ReplaceAll,
-  Save,
-  Search,
-  Send,
-  Server,
-  Trash2,
-  X,
-} from "@lucide/vue";
+import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Network, Pin, PinOff, Plus, RefreshCw, ReplaceAll, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
@@ -138,7 +109,6 @@ const props = defineProps<{
   targetKeyword?: string;
   targetRequestId?: number;
   readOnly?: boolean;
-  zenMode?: boolean;
 }>();
 
 interface NacosTabUiState {
@@ -162,10 +132,6 @@ interface NacosTabUiState {
 }
 
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<NacosTabUiState>({}, "NacosAdminConsole");
-
-const emit = defineEmits<{
-  toggleZenMode: [];
-}>();
 
 type AdminTab = "configs" | "services";
 
@@ -2970,11 +2936,6 @@ useUpdateBlocker(() =>
         <Button size="sm" variant="outline" class="h-8 gap-1.5" :title="nacosConsoleUrl ? t('nacos.openConsole') : t('nacos.consoleUrlMissing')" :aria-label="t('nacos.openConsole')" :disabled="!nacosConsoleUrl" @click="openNacosConsole">
           <ExternalLink class="h-3.5 w-3.5" />
           {{ t("nacos.openConsole") }}
-        </Button>
-        <Button size="sm" variant="outline" class="h-8 gap-1.5" :title="props.zenMode ? t('nacos.exitZenMode') : t('nacos.enterZenMode')" :aria-label="props.zenMode ? t('nacos.exitZenMode') : t('nacos.enterZenMode')" @click="emit('toggleZenMode')">
-          <Minimize2 v-if="props.zenMode" class="h-3.5 w-3.5" />
-          <Maximize2 v-else class="h-3.5 w-3.5" />
-          {{ props.zenMode ? t("nacos.exitZenMode") : t("nacos.enterZenMode") }}
         </Button>
         <Button v-if="connectionError" size="sm" variant="outline" class="h-8 w-8 px-0" :title="t('nacos.retryConnectionInfo')" :aria-label="t('nacos.retryConnectionInfo')" :disabled="infoLoading" @click="loadInfo">
           <Loader2 v-if="infoLoading" class="h-3.5 w-3.5 animate-spin" />

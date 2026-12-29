@@ -1023,12 +1023,16 @@ watch(() => [settingsStore.editorSettings.sidebarAllowHorizontalScroll, isRightA
 const paddingLeft = computed(() => treeItemPaddingLeft(props.depth, settingsStore.editorSettings.sidebarIndent));
 
 const tableSearchParentId = computed(() => activeNode.value.tableSearchParentId || "");
+const nacosNamespaceSearchConnectionId = computed(() => activeNode.value.nacosNamespaceSearchParentId || activeNode.value.connectionId || "");
+const isNacosNamespaceSearchControl = computed(() => activeNode.value.type === "nacos-namespace-search-control");
 
 const tableSearchValue = computed(() => {
   const parentId = tableSearchParentId.value;
   if (activeNode.value.indexSearchOnly) return sidebarTreeContext?.getIndexSearchQuery?.(parentId) ?? "";
   return parentId ? connectionStore.sidebarTableSearchQueries[parentId] || "" : "";
 });
+
+const nacosNamespaceSearchValue = computed(() => (nacosNamespaceSearchConnectionId.value ? connectionStore.sidebarNacosNamespaceSearchQueries[nacosNamespaceSearchConnectionId.value] || "" : ""));
 
 const isConnecting = computed(() => activeNode.value.type === "connection" && !!activeNode.value.connectionId && connectionStore.connectingIds.has(activeNode.value.connectionId));
 
@@ -1109,6 +1113,17 @@ function updateTableSearchQuery(value: string | number) {
   if (!settingsStore.editorSettings.sidebarTableSearchLocal) void connectionStore.refreshSidebarTableSearch(parentId);
 }
 
+function updateNacosNamespaceSearchQuery(value: string | number) {
+  const connectionId = nacosNamespaceSearchConnectionId.value;
+  if (!connectionId) return;
+  connectionStore.setSidebarNacosNamespaceSearchQuery(connectionId, String(value));
+}
+
+function updateSearchControlQuery(value: string | number) {
+  if (isNacosNamespaceSearchControl.value) updateNacosNamespaceSearchQuery(value);
+  else updateTableSearchQuery(value);
+}
+
 function updateTableSearchLocal(value: boolean) {
   settingsStore.updateEditorSettings({ sidebarTableSearchLocal: value });
   updateTableSearchQuery(tableSearchValue.value);
@@ -1123,18 +1138,25 @@ function clearTableSearchQuery() {
   updateTableSearchQuery("");
 }
 
+function clearNacosNamespaceSearchQuery() {
+  updateNacosNamespaceSearchQuery("");
+}
+
 function onTableSearchControlKeydown(event: KeyboardEvent) {
   if (isFocusSearchShortcut(event, settingsStore.editorSettings.shortcuts)) {
     event.preventDefault();
     const control = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
-    const input = control?.querySelector<HTMLInputElement>("[data-sidebar-table-search-parent-id]");
+    const input = control?.querySelector<HTMLInputElement>("[data-sidebar-table-search-parent-id], [data-nacos-namespace-search-connection-id]");
     input?.focus();
     input?.select();
     event.stopPropagation();
     return;
   }
   if (isCancelSearchShortcut(event)) {
-    if (tableSearchValue.value) {
+    if (isNacosNamespaceSearchControl.value && nacosNamespaceSearchValue.value) {
+      event.preventDefault();
+      clearNacosNamespaceSearchQuery();
+    } else if (tableSearchValue.value) {
       event.preventDefault();
       clearTableSearchQuery();
     }
@@ -1746,38 +1768,53 @@ function onKeydown(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="node.type === 'table-search-control'" data-sidebar-table-search-control class="tree-table-search-control" :class="isCompactSidebar ? 'h-6 py-0' : 'h-7 py-0.5'" :style="tableSearchStyle" @click.stop @dblclick.stop @mousedown.stop @keydown="onTableSearchControlKeydown">
-    <!-- Keep indentation inside the viewport-sized content so trailing controls fit. -->
-    <div class="tree-table-search-control__content flex w-full min-w-0 items-center gap-1.5 pr-2" :style="{ paddingLeft }">
+  <div
+    v-if="node.type === 'table-search-control' || node.type === 'nacos-namespace-search-control'"
+    data-sidebar-table-search-control
+    class="tree-table-search-control"
+    :class="isCompactSidebar ? 'h-6 py-0' : 'h-7 py-0.5'"
+    :style="tableSearchStyle"
+    @click.stop
+    @dblclick.stop
+    @mousedown.stop
+    @keydown="onTableSearchControlKeydown"
+  >
+    <!-- Keep indentation inside the viewport-sized content so trailing controls fit.
+         Nacos namespace rows are non-expandable leaves that render a w-3.5 expander
+         placeholder + gap-2 before their folder icon; mirror that exact leading
+         slot so the search box left edge aligns with the namespace row's icon. -->
+    <div class="tree-table-search-control__content flex w-full min-w-0 items-center pr-2" :class="isNacosNamespaceSearchControl ? 'gap-2' : 'gap-1.5'" :style="{ paddingLeft }">
+      <span v-if="isNacosNamespaceSearchControl" class="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
       <div class="relative min-w-0 flex-1">
         <Search class="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
         <Input
-          :model-value="tableSearchValue"
+          :model-value="isNacosNamespaceSearchControl ? nacosNamespaceSearchValue : tableSearchValue"
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
           class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1 dark:selection:bg-foreground dark:selection:text-background"
           :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
-          :placeholder="t(node.label)"
-          :aria-label="t(node.label)"
-          :data-sidebar-table-search-parent-id="tableSearchParentId"
-          @update:model-value="updateTableSearchQuery"
+          :placeholder="t(isNacosNamespaceSearchControl ? 'nacos.nacosSearchNamespaces' : node.label)"
+          :aria-label="t(isNacosNamespaceSearchControl ? 'nacos.nacosSearchNamespaces' : node.label)"
+          :data-sidebar-table-search-parent-id="isNacosNamespaceSearchControl ? undefined : tableSearchParentId"
+          :data-nacos-namespace-search-connection-id="isNacosNamespaceSearchControl ? nacosNamespaceSearchConnectionId : undefined"
+          @update:model-value="updateSearchControlQuery"
         />
         <button
-          v-if="tableSearchValue"
+          v-if="isNacosNamespaceSearchControl ? nacosNamespaceSearchValue : tableSearchValue"
           type="button"
           class="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
-          :aria-label="t(node.indexSearchOnly ? 'sidebar.clearIndexSearch' : 'sidebar.clearTableSearch')"
-          @click.stop="clearTableSearchQuery"
+          :aria-label="t(isNacosNamespaceSearchControl ? 'nacos.clear' : node.indexSearchOnly ? 'sidebar.clearIndexSearch' : 'sidebar.clearTableSearch')"
+          @click.stop="isNacosNamespaceSearchControl ? clearNacosNamespaceSearchQuery() : clearTableSearchQuery()"
         >
           <X class="h-3 w-3" />
         </button>
       </div>
-      <LightTooltip v-if="!node.indexSearchOnly" :text="t('sidebar.localTableSearchTooltip')" side="top" :delay="300">
+      <LightTooltip v-if="!isNacosNamespaceSearchControl && !node.indexSearchOnly" :text="t('sidebar.localTableSearchTooltip')" side="top" :delay="300">
         <Switch size="sm" :model-value="settingsStore.editorSettings.sidebarTableSearchLocal" :aria-label="t('sidebar.localTableSearch')" @update:model-value="updateTableSearchLocal(Boolean($event))" />
       </LightTooltip>
-      <LightTooltip v-if="!node.indexSearchOnly && settingsStore.editorSettings.sidebarTableSearchLocal" :text="t('sidebar.refreshLocalTableSearchIndex')" side="top" :delay="300">
+      <LightTooltip v-if="!isNacosNamespaceSearchControl && !node.indexSearchOnly && settingsStore.editorSettings.sidebarTableSearchLocal" :text="t('sidebar.refreshLocalTableSearchIndex')" side="top" :delay="300">
         <button type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('sidebar.refreshLocalTableSearchIndex')" @click.stop="refreshTableSearchIndex">
           <RefreshCw class="h-3 w-3" />
         </button>

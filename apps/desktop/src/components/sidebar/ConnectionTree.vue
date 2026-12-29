@@ -37,6 +37,7 @@ import {
 import { createSidebarHighlightMatcher, createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
+import { filterConnectionNacosNamespaces, insertConnectionNacosNamespaceSearchControls } from "@/lib/sidebar/sidebarNacosNamespaceSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
 import { resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
@@ -170,6 +171,7 @@ const savedSqlStore = useSavedSqlStore();
 const settingsStore = useSettingsStore();
 const connectionIndexSearchQueries = ref<Record<string, string>>({});
 const indexSearchConnectionIds = computed(() => new Set(store.connections.filter((connection) => connection.db_type === "elasticsearch" || connection.db_type === "easysearch").map((connection) => connection.id)));
+const nacosNamespaceSearchConnectionIds = computed(() => new Set(store.connections.filter((connection) => connection.db_type === "nacos").map((connection) => connection.id)));
 const { toast } = useToast();
 const searchQuery = ref("");
 const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
@@ -1029,7 +1031,10 @@ const filteredNodes = computed(() => {
     nodes = filterSidebarTreeToConnectedConnections(nodes, store.connectedIds);
   }
 
-  if (!isTreeSearchFiltering.value) nodes = filterConnectionIndexes(nodes, indexSearchConnectionIds.value, connectionIndexSearchQueries.value);
+  if (!isTreeSearchFiltering.value) {
+    nodes = filterConnectionIndexes(nodes, indexSearchConnectionIds.value, connectionIndexSearchQueries.value);
+    nodes = filterConnectionNacosNamespaces(nodes, nacosNamespaceSearchConnectionIds.value, store.sidebarNacosNamespaceSearchQueries ?? {});
+  }
   nodes = filterLocallySearchedTables(nodes, {
     enabled: settingsStore.editorSettings.sidebarTableSearchLocal,
     queries: store.sidebarTableSearchQueries,
@@ -1146,7 +1151,10 @@ const flatNodes = computed<FlatTreeNode[]>(() => {
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
   });
-  const visibleRows = isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  let visibleRows = isTreeSearchFiltering.value ? nodes : insertConnectionIndexSearchControls(nodes, indexSearchConnectionIds.value);
+  if (!isTreeSearchFiltering.value) {
+    visibleRows = insertConnectionNacosNamespaceSearchControls(visibleRows, nacosNamespaceSearchConnectionIds.value);
+  }
   if (settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-below") return visibleRows;
   const rowHeight = sidebarTreeRowHeight.value;
   const fontSize = settingsStore.editorSettings.sidebarFontSize;
@@ -1428,7 +1436,7 @@ watch(
 // Selection, scrolling and sticky headers then avoid repeated full-array scans.
 const flatTreeIndex = computed(() =>
   createFlatTreeIndex(flatNodes.value, {
-    isSelectable: (node) => !isSidebarTableSearchControlNode(node),
+    isSelectable: (node) => !isSidebarTableSearchControlNode(node) && node.type !== "nacos-namespace-search-control",
     isBoundary: (type) => type === "connection" || type === "connection-group",
     isDatabaseContainer: (type) => DATABASE_LEVEL_TYPES.has(type),
     isSchemaContainer: (type) => SCHEMA_LEVEL_TYPES.has(type),
@@ -2077,7 +2085,7 @@ provide(sidebarTreeContextKey, {
   getVisibleNodes: () => selectableVisibleNodes.value,
   getVisibleNodeIndex: (id: string) => selectableVisibleNodeIndexById.value.get(id) ?? -1,
   openOracleDatabaseLinks: openSidebarOracleDatabaseLinks,
-  getVisibleFlatNodes: () => flatNodes.value.filter((item) => !isSidebarTableSearchControlNode(item.node)),
+  getVisibleFlatNodes: () => flatNodes.value.filter((item) => !isSidebarTableSearchControlNode(item.node) && item.node.type !== "nacos-namespace-search-control"),
   focusTreeNode: (nodeId: string) => {
     void focusSidebarTreeNode(nodeId);
   },
@@ -3398,7 +3406,7 @@ function focusSearch(target: Element | null = null): boolean {
   const focusRequestId = ++latestLocalTableSearchFocusRequestId;
   const tableSearchControl = target?.closest<HTMLElement>("[data-sidebar-table-search-control]");
   if (tableSearchControl) {
-    const input = tableSearchControl.querySelector<HTMLInputElement>("[data-sidebar-table-search-parent-id]");
+    const input = tableSearchControl.querySelector<HTMLInputElement>("[data-sidebar-table-search-parent-id], [data-nacos-namespace-search-connection-id]");
     if (input) {
       input.focus();
       input.select();

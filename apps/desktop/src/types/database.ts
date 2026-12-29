@@ -2435,6 +2435,7 @@ export type TreeNodeType =
   | "saved-sql-folder"
   | "saved-sql-file"
   | "table-search-control"
+  | "nacos-namespace-search-control"
   | "load-more"
   | "column"
   | "type-attribute"
@@ -2520,6 +2521,7 @@ export interface TreeNode {
   mqInitialTab?: "topics";
   nacosNamespace?: string;
   nacosNamespaceName?: string;
+  nacosNamespaceSearchParentId?: string;
   schema?: string;
   tableName?: string;
   columnIndexKind?: "primary" | "unique" | "index";

@@ -290,7 +290,7 @@ describe("settings search", () => {
     expect(searchSettings(webEntries, "desktop", "en")).toEqual([]);
   });
 
-  it("exposes WebDAV and S3 sync in Web settings without exposing snippet sync", () => {
+  it("exposes WebDAV, S3, and manual snippet sync in Web settings", () => {
     const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["sync"]) }, translate, categoryLabels);
 
     expect(webEntries.map((entry) => entry.id)).toEqual([
@@ -311,10 +311,21 @@ describe("settings search", () => {
       "sync-s3-object-key",
       "sync-s3-force-path-style",
       "sync-s3-auto-upload",
+      "sync-snippet",
+      "sync-snippet-provider",
+      "sync-snippet-id",
+      "sync-snippet-token",
       "sync-secrets",
       "sync-secrets-passphrase",
       "sync-sync-remember-web-dav-password",
       "sync-sync-auto-upload",
+      "sync-sync-git-lab-instance",
+      "sync-sync-snippet-remember-token",
+      "sync-sync-snippet-passphrase",
+      "sync-sync-snippet-remember-passphrase",
+      "sync-sync-snippet-include-secrets",
+      "sync-sync-snippet-restore-secrets",
+      "sync-sync-snippet-secrets-passphrase",
     ]);
   });
 
@@ -474,6 +485,7 @@ describe("settings search", () => {
       { titleKey: "settings.sqlFormatterOnLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterExpressionLogicalOperatorNewline", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterNewlineBeforeJoinOn", category: "formatter", targetId: "formatter" },
+      { titleKey: "settings.sqlFormatterAlignJoinsWithFrom", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.sqlFormatterCollapseShortStatements", category: "formatter", targetId: "formatter" },
       { titleKey: "settings.routineSourceOpenMode", category: "navigation", targetId: "navigation" },
       { titleKey: "settings.disconnectTabHandlingMode", category: "navigation", targetId: "navigation" },
@@ -520,5 +532,19 @@ describe("settings search", () => {
       route: { formatterMode: "form" },
       keywordKeys: ["settings.sqlFormatterCaseWhenAuto", "settings.sqlFormatterCaseWhenInline", "settings.sqlFormatterCaseWhenNewLine"],
     });
+  });
+
+  it("finds duplicate tab title mode by its 'none' option label", () => {
+    const entries = resolveSettingsSearchEntries(
+      SETTINGS_SEARCH_DEFINITIONS,
+      { isWeb: false, visibleCategories: allCategories },
+      (key) =>
+        ({
+          "settings.duplicateTabTitleMode": "重名标签页的区分方式",
+          "settings.duplicateTabTitleModeNone": "不区分",
+        })[key] ?? key,
+      categoryLabels,
+    );
+    expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });

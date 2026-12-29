@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Signature selection follows the native Java PlDebugTarget adapter: dictionary
@@ -47,10 +48,17 @@ func (a plDebugNativeArgument) scalar() bool {
 	return a.Level == 0 && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil
 }
 func (a plDebugNativeArgument) cursorOutput() bool {
-	if a.Type != "REF CURSOR" || a.Level != 0 || a.Position <= 0 || a.Mode != "OUT" {
+	if a.Type != "REF CURSOR" || a.Level != 0 || a.Position < 0 || a.Mode != "OUT" || (a.Position == 0 && a.Name != nil) {
 		return false
 	}
-	return a.scalar() || a.TypeOwner != nil && *a.TypeOwner == "SYS" && a.TypeName != nil && *a.TypeName == "STANDARD" && a.TypeSubname != nil && *a.TypeSubname == "SYS_REFCURSOR"
+	if a.scalar() {
+		return true
+	}
+	if a.TypeOwner == nil || *a.TypeOwner != "SYS" || a.TypeName == nil {
+		return false
+	}
+	return (*a.TypeName == "SYS_REFCURSOR" && a.TypeSubname == nil) ||
+		(*a.TypeName == "STANDARD" && a.TypeSubname != nil && *a.TypeSubname == "SYS_REFCURSOR")
 }
 
 func (a plDebugNativeArgument) adapted() bool {
@@ -141,6 +149,11 @@ func plDebugNativeRows(ctx context.Context, conn *sql.Conn, query string, args [
 	if err != nil {
 		return err
 	}
+	return plDebugReadNativeRows(rows, read)
+}
+
+func plDebugReadNativeRows(rows *sql.Rows, read func(*sql.Rows) error) error {
+	var err error
 	for rows.Next() {
 		if err = read(rows); err != nil {
 			break
@@ -225,7 +238,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 	ctx, cancel := context.WithTimeout(context.Background(), plDebugCallTimeout)
 	defer cancel()
 	if !inspection {
-		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params))
+		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), time.Time{})
 	}
 	result := map[string]interface{}{"capabilities": session.server.plDebugProbeOnConnection(ctx, session.server.plConnection)}
 	if request != nil {
@@ -239,7 +252,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 			}
 			return result, nil
 		}
-		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params))
+		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), plDebugParameterDefaultsCutoff(params))
 		if err != nil {
 			return nil, err
 		}
@@ -266,10 +279,18 @@ func (s *server) previewNativeTarget(params map[string]json.RawMessage) (interfa
 		return nil, err
 	}
 	defer conn.Close()
-	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params))
+	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params), time.Time{})
 }
 
-func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci bool) (interface{}, error) {
+func plDebugParameterDefaultsCutoff(params map[string]json.RawMessage) time.Time {
+	var unixMillis int64
+	if json.Unmarshal(params["parameterDefaultsDeadlineUnixMs"], &unixMillis) != nil || unixMillis <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(unixMillis)
+}
+
+func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci bool, defaultSourceCutoff time.Time) (interface{}, error) {
 	owner, candidates, err := plDebugLoadNativeTargets(ctx, conn, request)
 	if err != nil {
 		return nil, err
@@ -305,8 +326,61 @@ func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plD
 	if len(candidates) == 0 {
 		result["message"] = "The current connection returned no visible matching signature; refresh metadata or check the target"
 	}
+	if request.MetadataPreparation == "" && !defaultSourceCutoff.IsZero() {
+		if source := plDebugFreezeParameterDefaultSource(ctx, conn, request, candidates, defaultSourceCutoff); source != nil {
+			result["_parameterDefaultSource"] = source
+		}
+	}
 	return result, nil
 }
+
+func plDebugFreezeParameterDefaultSource(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, candidates []plDebugNativeCandidate, cutoff time.Time) map[string]interface{} {
+	const readBudget = 2 * time.Second
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(cutoff) {
+		cutoff = deadline
+	}
+	deadline := time.Now().Add(readBudget)
+	if deadline.After(cutoff) {
+		return nil
+	}
+	hasDefault := false
+	for _, candidate := range candidates {
+		for _, arg := range candidate.parameters() {
+			if arg.Mode == "IN" && arg.Defaulted != nil && *arg.Defaulted == "Y" {
+				hasDefault = true
+				break
+			}
+		}
+	}
+	if !hasDefault {
+		return nil
+	}
+	candidate := candidates[0]
+	name, kind := candidate.ObjectName, candidate.ObjectType
+	if candidate.PackageName != nil {
+		name, kind = *candidate.PackageName, "PACKAGE"
+	}
+	// The declaration is optional. Keep the legacy preview if it cannot be confirmed promptly.
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	loader := plDebugNativeTypeLoader{ctx: ctx, conn: conn}
+	before, err := loader.containerVersion(candidate.Schema, name, kind)
+	if err != nil {
+		return nil
+	}
+	request.Schema = candidate.Schema
+	_, current, err := plDebugLoadNativeTargets(ctx, conn, request)
+	if err != nil || !reflect.DeepEqual(candidates, current) {
+		return nil
+	}
+	after, err := loader.containerVersion(candidate.Schema, name, kind)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		return nil
+	}
+	return map[string]interface{}{"owner": candidate.Schema, "name": name, "kind": kind, "targetVersion": before}
+}
+
+var plDebugMissingDefaulted = regexp.MustCompile(`(?i)\bORA-00904:[ \t]*(?:"DEFAULTED"|DEFAULTED)[ \t]*:`)
 
 func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDebugNativeStart) (string, []plDebugNativeCandidate, error) {
 	typedRows, typedBytes := 0, 0
@@ -371,6 +445,10 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 		return "", nil, err
 	}
 	candidates := []plDebugNativeCandidate{}
+	// Some legacy dictionaries lack DEFAULTED. Keep the flag unknown rather
+	// than allowing an input to be omitted without evidence of a default.
+	const argumentQuery = `SELECT ARGUMENT_NAME, POSITION, SEQUENCE, DATA_LEVEL, IN_OUT, DATA_TYPE, TYPE_OWNER, TYPE_NAME, TYPE_SUBNAME, %s FROM SYS.ALL_ARGUMENTS WHERE OWNER = :1 AND OBJECT_ID = :2 AND SUBPROGRAM_ID = :3 ORDER BY SEQUENCE`
+	defaultedColumn := "DEFAULTED"
 	for _, object := range objects {
 		filter := "PROCEDURE_NAME IS NULL"
 		args := []interface{}{owner, object.id, container, containerType}
@@ -401,14 +479,24 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 		for _, id := range subprograms {
 			arguments := []plDebugNativeArgument{}
 			positions, sequences, names := map[int64]bool{}, map[int64]bool{}, map[string]bool{}
-			err = plDebugNativeRows(ctx, conn, `SELECT ARGUMENT_NAME, POSITION, SEQUENCE, DATA_LEVEL, IN_OUT, DATA_TYPE, TYPE_OWNER, TYPE_NAME, TYPE_SUBNAME, DEFAULTED FROM SYS.ALL_ARGUMENTS WHERE OWNER = :1 AND OBJECT_ID = :2 AND SUBPROGRAM_ID = :3 ORDER BY SEQUENCE`, []interface{}{owner, object.id, id}, func(rows *sql.Rows) error {
+			rows, err := conn.QueryContext(ctx, fmt.Sprintf(argumentQuery, defaultedColumn), owner, object.id, id)
+			if err != nil && defaultedColumn == "DEFAULTED" && plDebugMissingDefaulted.MatchString(err.Error()) {
+				defaultedColumn = "NULL AS DEFAULTED"
+				rows, err = conn.QueryContext(ctx, fmt.Sprintf(argumentQuery, defaultedColumn), owner, object.id, id)
+			}
+			if err != nil {
+				return "", nil, err
+			}
+			legacy := defaultedColumn != "DEFAULTED"
+			err = plDebugReadNativeRows(rows, func(rows *sql.Rows) error {
 				var name, mode, kind, typeOwner, typeName, typeSubname, defaulted sql.NullString
 				var position, sequence, level sql.NullInt64
 				if err := rows.Scan(&name, &position, &sequence, &level, &mode, &kind, &typeOwner, &typeName, &typeSubname, &defaulted); err != nil {
 					return err
 				}
 				a := plDebugNativeArgument{Name: plDebugNativeOptional(name), Position: position.Int64, Sequence: sequence.Int64, Level: level.Int64, Mode: plDebugNativeMode(mode.String), Type: plDebugNativeToken(kind.String), TypeOwner: plDebugNativeOptional(typeOwner), TypeName: plDebugNativeOptional(typeName), TypeSubname: plDebugNativeOptional(typeSubname), Defaulted: plDebugNativeOptional(defaulted)}
-				if position.Valid && sequence.Valid && level.Valid && a.Position == 1 && a.Sequence == 0 && a.Level == 0 && a.Name == nil && a.Type == "" && a.Mode == "IN" && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil && a.Defaulted != nil && *a.Defaulted == "N" {
+				noDefault := (legacy && a.Defaulted == nil) || (a.Defaulted != nil && *a.Defaulted == "N")
+				if position.Valid && sequence.Valid && level.Valid && a.Position == 1 && a.Sequence == 0 && a.Level == 0 && a.Name == nil && a.Type == "" && a.Mode == "IN" && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil && noDefault {
 					arguments = append(arguments, a)
 					return consumeTyped(a)
 				}
@@ -444,7 +532,7 @@ func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDeb
 				if err != nil {
 					return "", nil, err
 				}
-				if len(arguments) != 1 || len(rows) != 1 || !plDebugLegacyNoArgumentsRow(rows[0]) {
+				if len(arguments) != 1 || len(rows) != 1 || !plDebugLegacyNoArgumentsRow(rows[0], legacy) {
 					return "", nil, errors.New("incomplete no-argument placeholder metadata")
 				}
 				candidate.NoArgumentPlaceholder = rows[0]
@@ -481,6 +569,8 @@ type plDebugNativePlan struct {
 	arguments            []plDebugNativeInput
 	typedSignature       *plDebugNativeTypedSignature
 	typesPrepared        bool
+	ordinary             bool
+	implicitResults      bool
 	compositeOutputNodes []plDebugNativeTypeNode
 }
 
@@ -568,13 +658,17 @@ func plDebugSelectNativeTarget(candidates []plDebugNativeCandidate, request plDe
 		if a.Level != 0 || target.NoArgumentPlaceholder != nil {
 			continue
 		}
-		if !a.adapted() && !(typedSignature != nil && plDebugNativeTypedRootAdapter(a)) {
+		if !a.adapted() && !(typedSignature != nil && (plDebugNativeTypedRootAdapter(a) || request.ordinary && plOrdinaryCursorOutput(a))) {
 			return nil, fmt.Errorf("debugger parameter transport is not yet implemented for position %d (%s)", a.Position, a.Type)
 		}
 	}
-	plan := &plDebugNativePlan{target: target, arguments: []plDebugNativeInput{}, typedSignature: typedSignature}
+	plan := &plDebugNativePlan{target: target, arguments: []plDebugNativeInput{}, typedSignature: typedSignature, ordinary: request.ordinary}
 	if typedSignature != nil {
-		plan.compositeOutputNodes, err = plDebugNativeTypedTransport(*typedSignature)
+		if request.ordinary {
+			plan.compositeOutputNodes, err = plNativeTypedCursorTransport(*typedSignature)
+		} else {
+			plan.compositeOutputNodes, err = plDebugNativeTypedTransport(*typedSignature)
+		}
 		if err != nil {
 			return nil, err
 		}

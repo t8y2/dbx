@@ -1,6 +1,9 @@
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar'])
-    implementation 'io.trino:trino-jdbc:471'
+    // 471 and later decode every result value through typed decoders whose DoubleDecoder rejects
+    // an integral DOUBLE token ({"x":68}) with "Unexpected token VALUE_NUMBER_INT", which the
+    // driver reports as "Error fetching results". 460 still decodes through the legacy path.
+    implementation 'io.trino:trino-jdbc:460'
 }
 
 tasks.named('shadowJar') {

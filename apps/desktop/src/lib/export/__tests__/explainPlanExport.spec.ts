@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: mocks.desktop }));
 vi.mock("../exportPath", () => ({ promptExportSavePath: mocks.save }));
 vi.mock("@/lib/backend/api", () => ({ exportQueryResultCsv: mocks.csv, exportQueryResultXlsx: mocks.xlsx, exportQueryResultHtml: mocks.html }));
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { csvQuoteMode: "all", csvNullMode: "marker", csvWithoutBom: false } }) }));
+vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { csvQuoteMode: "all", csvWithoutBom: false } }) }));
 vi.mock("../diagramFormats", () => ({ svgToPngBlob: mocks.raster }));
 vi.mock("../saveDiagramExport", () => ({ saveDiagramTextExport: mocks.saveText, saveDiagramBinaryExport: mocks.saveBinary }));
 
@@ -85,7 +85,7 @@ describe("Explain Plan Summary export", () => {
     expect(await saveExplainPlanExport(plan, format, columns, "Estimated time", "Explain Plan")).toBe(true);
     expect(mocks.save).not.toHaveBeenCalled();
     if (format === "html") expect(mocks.html).toHaveBeenCalledWith("explain-plan-oracle.html", "Explain Plan", columns, rows);
-    if (format === "csv") expect(mocks.csv).toHaveBeenCalledWith("explain-plan-oracle.csv", columns, rows, "all", "\\N", false);
+    if (format === "csv") expect(mocks.csv).toHaveBeenCalledWith("explain-plan-oracle.csv", columns, rows, "all", "", false);
     if (format === "xlsx") expect(mocks.xlsx).toHaveBeenCalledWith("explain-plan-oracle.xlsx", "Explain Plan", columns, Array(6).fill("TEXT"), undefined, rows);
   });
 
@@ -110,6 +110,35 @@ describe("Explain Plan Summary export", () => {
     expect(mocks.raster.mock.calls[0][0]).toContain('class="plan-node"');
     expect(mocks.raster).toHaveBeenCalledWith(expect.any(String), 2);
     expect(mocks.saveBinary).toHaveBeenCalledWith("explain-plan-oracle.png", png, "png");
+  });
+
+  it("keeps a SQL Server clustered index seek named correctly in SVG and PNG exports", async () => {
+    const plan: ParsedExplainPlan = {
+      databaseType: "sqlserver",
+      raw: "showplan",
+      nodes: [
+        {
+          id: "1",
+          title: "Clustered Index Seek on dbo.dtb_proProduct",
+          nodeType: "Clustered Index Seek",
+          relation: "dbo.dtb_proProduct",
+          index: "PK_dtb_proProduct",
+          cost: "0.0032831",
+          rows: "1",
+          details: [],
+          children: [],
+        },
+      ],
+    };
+
+    expect(await saveExplainPlanExport(plan, "svg", columns, "Estimated time", "Explain Plan · SQL Server", diagramLabels)).toBe(true);
+    const svg = mocks.saveText.mock.calls[0][1] as string;
+    expect(svg).toContain("Clustered Index Seek");
+    expect(svg).not.toContain("Index Scan");
+
+    expect(await saveExplainPlanExport(plan, "png", columns, "Estimated time", "Explain Plan · SQL Server", diagramLabels)).toBe(true);
+    expect(mocks.raster).toHaveBeenCalledWith(svg, 2);
+    expect(mocks.saveBinary).toHaveBeenCalledWith("explain-plan-sqlserver.png", expect.any(Blob), "png");
   });
 
   it("does not report a saved SVG when its save dialog is canceled", async () => {

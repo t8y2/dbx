@@ -221,6 +221,10 @@ export async function mqGetTopicStats(connectionId: string, topic: TopicRef): Pr
   return post("/api/mq/topics/stats", { connectionId, topic });
 }
 
+export async function mqGetTopicMessageCounts(connectionId: string, topicNames: string[]): Promise<Record<string, number>> {
+  return post("/api/mq/topics/message-counts", { connectionId, topicNames });
+}
+
 export async function mqGetTopicInternalStats(connectionId: string, topic: TopicRef): Promise<unknown> {
   return post("/api/mq/topics/internal-stats", { connectionId, topic });
 }

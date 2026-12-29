@@ -47,6 +47,7 @@ async function invoke({
   let historyReads = 0;
   const actions = {
     getWorkflow: async (args) => {
+      if (args.workflow_id === "pr-closed.yml") return { data: { id: 20 } };
       assert.deepEqual(args, { ...repo, workflow_id: "ci.yml" });
       return { data: { id: 10 } };
     },
@@ -195,8 +196,30 @@ test("accepts a cancel conflict only when the run has finished", async () => {
   await assert.rejects(invoke({ cancelError: Object.assign(new Error("forbidden"), { status: 403 }) }), /forbidden/);
 });
 
-test("the privileged workflow only handles PR CI requests and never executes PR code", () => {
-  assert.match(workflow, /workflow_run:\n    workflows: \[CI\]\n    types: \[requested\]/);
+const closeSignal = run({ name: "PR closed", workflow_id: 20, run_number: 1 });
+const closedPull = { ...pull, state: "closed" };
+
+test("close cancels old and current PR runs, including pending fork runs", async () => {
+  const pages = [[run(), run({ id: 101, status: "in_progress", head_sha: "new" }),
+    run({ id: 102, event: "push" }), run({ id: 103, pull_requests: [{ number: 43 }] })]];
+  const result = await invoke({ incoming: closeSignal, pulls: [closedPull], pages });
+  assert.deepEqual(result.cancelled, [100, 101]);
+});
+
+test("close preserves reopened PRs, reused branches and unrelated workflows", async () => {
+  assert.deepEqual((await invoke({ incoming: closeSignal, pulls: [closedPull, pull] })).cancelled, []);
+  const history = [[closedPull, { ...pull, number: 43 }]];
+  assert.deepEqual((await invoke({ incoming: closeSignal, pulls: [closedPull], history })).cancelled, []);
+  const incoming = { ...closeSignal, workflow_id: 30 };
+  assert.deepEqual((await invoke({ incoming, pulls: [closedPull] })).cancelled, []);
+});
+
+test("the privileged workflow only handles PR requests and never executes PR code", () => {
+  const signal = readFileSync(new URL("../workflows/pr-closed.yml", import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  assert.match(signal, /name: PR closed\n/);
+  assert.match(signal, /pull_request:\n    branches: \[ main \]\n    types: \[closed\]/);
+  assert.match(signal, /permissions: \{\}/);
+  assert.match(workflow, /workflow_run:\n    workflows: \[CI, PR closed\]\n    types: \[requested\]/);
   assert.match(workflow, /if: github\.event\.workflow_run\.event == 'pull_request'/);
   assert.match(workflow, /permissions:\n  actions: write\n  pull-requests: read\n/);
   assert.doesNotMatch(workflow, /\brun:|secrets\.|pull_request_target:|force-cancel|forceCancelWorkflowRun|\$\{\{/);

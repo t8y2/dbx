@@ -8,7 +8,7 @@ pub fn is_config(config: &ConnectionConfig) -> bool {
 
 pub fn is_profile(db_type: &DatabaseType, driver_profile: Option<&str>) -> bool {
     *db_type == DatabaseType::Mysql
-        && driver_profile.is_some_and(|profile| profile.eq_ignore_ascii_case(DRIVER_PROFILE))
+        && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(DRIVER_PROFILE))
 }
 
 pub fn preserves_leading_directives_for_database_type(db_type: DatabaseType) -> bool {
@@ -35,6 +35,7 @@ mod tests {
     #[test]
     fn profile_is_isolated_from_standard_mysql() {
         assert!(is_profile(&DatabaseType::Mysql, Some("TDSQL")));
+        assert!(is_profile(&DatabaseType::Mysql, Some(" tdsql ")));
         assert!(!is_profile(&DatabaseType::Mysql, None));
         assert!(!is_profile(&DatabaseType::Postgres, Some("tdsql")));
     }

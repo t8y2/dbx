@@ -1,6 +1,7 @@
 export type MigrationState = "pending" | "running" | "succeeded" | "failed" | "not_required";
 export type MigrationKeyStatus = "ready" | "will_create" | "unavailable" | "invalid" | "mismatch" | "missing_for_ciphertext";
 export interface MigrationPreflight {
+  temporaryWorkspace?: boolean;
   migrationId: string;
   state: MigrationState;
   needsMigration: boolean;
@@ -23,6 +24,7 @@ export interface MigrationPreflight {
   errorMessage?: string | null;
   errorCode?: string | null;
   errorDetail?: string | null;
+  failedStage?: string | null;
   dataDir?: string;
   backupDir?: string;
   keyFileConfigured?: boolean;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { createImeKeydownGuard } from "@/lib/common/imeKeydown";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
-import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import type { CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -9,6 +10,8 @@ import {
   ArrowUpAZ,
   ArrowUpDown,
   Calendar,
+  ChevronDown,
+  ChevronRight,
   ChevronsDownUp,
   Clipboard,
   Copy,
@@ -22,7 +25,6 @@ import {
   FolderOpen,
   FolderPlus,
   GripVertical,
-  Layers,
   Library,
   Loader2,
   LocateFixed,
@@ -31,6 +33,7 @@ import {
   Play,
   Trash2,
   Settings,
+  Undo2,
   Upload,
   X,
 } from "@lucide/vue";
@@ -43,14 +46,18 @@ import SqlPanelSearch from "@/components/layout/SqlPanelSearch.vue";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import CustomContextMenu, { type ContextMenuItem as CtxMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
-import HelpTooltip from "@/components/ui/tooltip/HelpTooltip.vue";
+import SqlLibraryStorageHelp from "./SqlLibraryStorageHelp.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import SqlLibrarySearchSnippet from "@/components/layout/SqlLibrarySearchSnippet.vue";
+import SqlSearchMatchSnippet from "@/components/layout/SqlSearchMatchSnippet.vue";
 import SqlFileInteractionSettingsDialog from "@/components/layout/SqlFileInteractionSettingsDialog.vue";
-import type { SavedSqlLineMatch } from "@/lib/savedSql/savedSqlSearch";
+import type { SavedSqlLineMatch, SavedSqlSearchMatchResult } from "@/lib/savedSql/savedSqlSearch";
+import { findSqlTodoComments } from "@/lib/savedSql/sqlTodoSearch";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { copyToClipboard } from "@/lib/common/clipboard";
+import { copySavedSqlFilesToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
+import { isCopySidebarSelectionShortcut, isPasteSidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { useSavedSqlStore, type SavedSqlFileSortMode, type SavedSqlFolderSortMode } from "@/stores/savedSqlStore";
@@ -70,6 +77,7 @@ import { buildSavedSqlTreeRows, savedSqlFolderBranchMatches, type SavedSqlTreeRo
 import { savedSqlExecutionTargetFromTab, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { downloadSavedSqlArchive, uniqueSavedSqlExportFileName, exportSavedSqlFileContent } from "@/lib/savedSql/savedSqlExport";
 import { orderedListRangeAnchorIndex, orderedListSelectionIntent } from "@/lib/selection/orderedListSelection";
+import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { resolveExternalSqlFileTarget, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { catalogDatabaseOptionsKey, normalizedQueryTabCatalog, queryCatalogSelectorVisible, useDatabaseOptions } from "@/composables/useDatabaseOptions";
 import { formatDatabaseLabel } from "@/lib/database/defaultDatabase";
@@ -94,7 +102,6 @@ const emit = defineEmits<{
 }>();
 
 const UNFILED_DROP_TARGET_ID = "__sql-library-unfiled__";
-const DRAG_THRESHOLD = 5;
 
 type DragItemType = "folder" | "file" | "unfiled";
 type DropPosition = "before" | "after" | "inside";
@@ -104,12 +111,32 @@ const searchInput = ref<InstanceType<typeof SqlPanelSearch> | null>(null);
 const directoryInput = ref<HTMLInputElement | null>(null);
 let browserImportFolder: SavedSqlFolder | undefined;
 const searchInputPending = ref(false);
-const searchQuery = ref("");
+const typedSearchQuery = ref("");
 
 const searchMode = useSqlPanelSearchMode("library");
+const todoMode = computed(() => searchMode.value === "todo");
+const searchQuery = computed(() => (todoMode.value ? "todo" : typedSearchQuery.value));
 const loadingSearchContent = ref(false);
 const unloadedSearchFiles = computed(() => savedSqlStore.allFiles.filter((file) => file.sqlLoaded === false));
-const contentSearchActive = computed(() => searchMode.value === "content" && !!searchQuery.value);
+const contentSearchActive = computed(() => searchMode.value !== "name" && !!searchQuery.value);
+type SavedSqlTodoMatch = { sql: string; dialect: string; result: SavedSqlSearchMatchResult };
+let todoMatchCache = new Map<string, SavedSqlTodoMatch>();
+const todoMatchesByFile = computed(() => {
+  const matches = new Map<string, SavedSqlSearchMatchResult>();
+  if (!todoMode.value) return matches;
+  const nextCache = new Map<string, SavedSqlTodoMatch>();
+  for (const file of savedSqlStore.allFiles) {
+    if (file.sqlLoaded === false) continue;
+    const sql = file.sql;
+    const dialect = resolveSqlDialectId({ databaseType: connectionStore.getConfig(file.connectionId)?.db_type });
+    const cached = todoMatchCache.get(file.id);
+    const entry = cached && cached.sql === sql && cached.dialect === dialect ? cached : { sql, dialect, result: findSqlTodoComments(sql, 100, dialect) };
+    nextCache.set(file.id, entry);
+    if (entry.result.totalMatches) matches.set(file.id, entry.result);
+  }
+  todoMatchCache = nextCache;
+  return matches;
+});
 let lastClickedKey: string | null = null;
 
 async function loadSearchContent() {
@@ -130,6 +157,7 @@ watch(
     lastClickedKey = null;
     void loadSearchContent();
   },
+  { immediate: true },
 );
 
 const sortMode = ref<SavedSqlTreeSortMode>("folder");
@@ -169,6 +197,17 @@ function getConnectionLabel(connectionId: string) {
   if (!connectionId) return t("sqlLibrary.unassociated");
   const conn = connectionStore.connections.find((c) => c.id === connectionId);
   return conn?.name || t("sqlLibrary.deletedConnection");
+}
+
+function fileLocationLabel(file: SavedSqlFile) {
+  if (displayMode.value === "folder") return getConnectionLabel(file.connectionId);
+  const connection = connectionStore.getConfig(file.connectionId);
+  if (!connection && !file.database) return getConnectionLabel(file.connectionId);
+  const database = formatDatabaseLabel(connection, file.database, {
+    defaultDatabase: t("editor.defaultDatabase"),
+    noDatabase: t("editor.noDatabase"),
+  });
+  return file.catalog && file.database ? `${file.catalog}.${database}` : database;
 }
 
 function connectionColor(connectionId: string) {
@@ -447,6 +486,7 @@ async function openSqlStorageDirectory() {
 }
 
 function fileMatchesQuery(file: SavedSqlFile) {
+  if (todoMode.value) return todoMatchesByFile.value.has(file.id);
   const q = searchQuery.value;
   if (!q) return true;
   return (searchMode.value === "name" ? file.name : file.sql).toLowerCase().includes(q);
@@ -697,6 +737,7 @@ async function locateFile(fileId: string) {
   const file = savedSqlStore.getFile(fileId);
   if (!file) return;
   if (searchInputPending.value || !selectableTreeRows.value.some((row) => row.type === "file" && row.file.id === file.id)) {
+    if (todoMode.value) searchMode.value = "name";
     searchInput.value?.clear();
   }
   const expanded = new Set(expandedFolders.value);
@@ -1005,7 +1046,32 @@ function fileTitleStyle(file: SavedSqlFile): CSSProperties | undefined {
 const renamingTarget = ref<{ type: "folder" | "file"; id: string } | null>(null);
 const renameValue = ref("");
 const renameInputRef = ref<HTMLInputElement | null>(null);
+const renameImeGuard = createImeKeydownGuard();
 let renameBlurTimer: number | undefined;
+
+function startRenameComposition() {
+  renameImeGuard.start();
+}
+
+function endRenameComposition() {
+  renameImeGuard.end();
+}
+
+function clearRenameCompositionEnd() {
+  renameImeGuard.clear();
+}
+
+function handleRenameEnter(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  void confirmRename();
+}
+
+function handleRenameEscape(event: KeyboardEvent) {
+  if (renameImeGuard.ownsKeydown(event)) return;
+  event.preventDefault();
+  cancelRename();
+}
 
 function cancelPendingRenameBlur() {
   if (renameBlurTimer === undefined) return;
@@ -1041,6 +1107,7 @@ function prepareRenameInput() {
   resetDragState();
   clearSelection();
   markSuppressedClick();
+  renameImeGuard.reset();
   renameInputRef.value = null;
 }
 
@@ -1079,6 +1146,7 @@ function startRenameFile(file: SavedSqlFile, options: { restoreFocusAfterEditorM
 async function confirmRename() {
   if (!renamingTarget.value) return;
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   const { type, id } = renamingTarget.value;
   const name = renameValue.value.trim();
   renamingTarget.value = null;
@@ -1097,6 +1165,7 @@ async function confirmRename() {
 
 function cancelRename() {
   cancelPendingRenameBlur();
+  renameImeGuard.reset();
   renamingTarget.value = null;
   renameValue.value = "";
 }
@@ -1134,9 +1203,7 @@ async function executeBatchDelete() {
   const folderIds = Array.from(selectedFolderIds.value);
 
   // Delete files first, then folders
-  for (const fileId of fileIds) {
-    await savedSqlStore.deleteFile(fileId);
-  }
+  await savedSqlStore.deleteFiles(fileIds);
   for (const folderId of folderIds) {
     await savedSqlStore.deleteFolder(folderId);
   }
@@ -1144,6 +1211,16 @@ async function executeBatchDelete() {
   showBatchDeleteConfirm.value = false;
   clearSelection();
   toast(t("sqlLibrary.batchDeleteSuccess", { count: fileIds.length + folderIds.length }), 2000);
+}
+
+async function undoFileOperation() {
+  try {
+    const failures = await savedSqlStore.undoFileOperation();
+    if (failures.length > 0) toast(savedSqlBatchErrorMessage(failures, t), 5000);
+  } catch (error) {
+    console.warn("[DBX][saved-sql:undo:error]", error);
+    toast(t("sqlLibrary.undoFileOperationFailed", { message: savedSqlErrorMessage(error, t) }), 5000);
+  }
 }
 
 async function moveFilesToFolder(fileIds: string[], folderId?: string) {
@@ -1197,6 +1274,7 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
     selectRangeTo(currentIndex);
+    focusLibraryTree();
   } else if (selectionIntent === "toggle") {
     // Toggle selection
     event.preventDefault();
@@ -1209,12 +1287,17 @@ function handleFileClick(file: SavedSqlFile, event: MouseEvent) {
     }
     selectedFileIds.value = next;
     lastClickedItemIndex.value = currentIndex;
+    focusLibraryTree();
   } else {
     // A plain click exits batch selection and makes this the single active item.
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(file.id, "file");
-    if (openMode.value === "single" && !repeatedClick) void openFile(file);
+    if (openMode.value === "single" && !repeatedClick) {
+      void openFile(file);
+    } else {
+      focusLibraryTree();
+    }
   }
 }
 
@@ -1240,6 +1323,7 @@ function handleFolderClick(folder: SavedSqlFolder, event: MouseEvent) {
     event.preventDefault();
     event.stopPropagation();
     selectRangeTo(currentIndex);
+    focusLibraryTree();
   } else if (selectionIntent === "toggle") {
     // Toggle selection
     event.preventDefault();
@@ -1252,11 +1336,13 @@ function handleFolderClick(folder: SavedSqlFolder, event: MouseEvent) {
     }
     selectedFolderIds.value = next;
     lastClickedItemIndex.value = currentIndex;
+    focusLibraryTree();
   } else {
     // A plain click exits batch selection and makes this the single active item.
     clearSelection();
     lastClickedItemIndex.value = currentIndex;
     setActiveItem(folder.id, "folder");
+    focusLibraryTree();
     if (openMode.value === "single" && !repeatedClick) toggleFolder(folder.id);
   }
 }
@@ -1302,21 +1388,119 @@ function pasteTargetForLibraryContext(target: SavedSqlFolder | SavedSqlFile | "p
   };
 }
 
+const pointerInsideLibraryTree = ref(false);
+let lastLibraryPasteAt = 0;
+
+const shortcutCopyFile = computed(() => settingsStore.editorSettings.shortcuts.copySidebarSelection);
+const shortcutPasteFile = computed(() => settingsStore.editorSettings.shortcuts.pasteSidebarSelection);
+
+function focusLibraryTree() {
+  if (renamingTarget.value) return;
+  window.getSelection()?.removeAllRanges();
+  libraryTree.value?.focus({ preventScroll: true });
+}
+
+function selectedCopyableFileIds(): string[] {
+  const visibleFileIds = new Set(allSelectableItems.value.filter((item) => item.type === "file").map((item) => item.id));
+  const visibleFolderIds = new Set(allSelectableItems.value.filter((item) => item.type === "folder").map((item) => item.id));
+  if (hasSelection.value) {
+    return [
+      ...new Set([
+        ...Array.from(selectedFileIds.value).filter((id) => visibleFileIds.has(id)),
+        ...Array.from(selectedFolderIds.value)
+          .filter((folderId) => visibleFolderIds.has(folderId))
+          .flatMap((folderId) => allFilesInFolderBranch(folderId).map((f) => f.id)),
+      ]),
+    ];
+  }
+  if (activeItemType.value === "file" && activeItemId.value && visibleFileIds.has(activeItemId.value)) {
+    return [activeItemId.value];
+  }
+  return [];
+}
+
+function activePasteTarget(): SavedSqlFolder | SavedSqlFile | "panel" {
+  if (activeItemType.value === "folder" && activeItemId.value) {
+    return savedSqlStore.allFolders.find((folder) => folder.id === activeItemId.value) ?? "panel";
+  }
+  if (activeItemType.value === "file" && activeItemId.value) {
+    return savedSqlStore.getFile(activeItemId.value) ?? "panel";
+  }
+  return "panel";
+}
+
+function isLibraryClipboardActive(): boolean {
+  const tree = libraryTree.value;
+  if (!tree || tree.offsetParent === null) return false;
+  if (renamingTarget.value || showDeleteConfirm.value || showBatchDeleteConfirm.value || showChangeTargetDialog.value || interactionSettingsOpen.value) return false;
+  if (window.getSelection()?.toString()) return false;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("input, textarea, select, [contenteditable='true'], .cm-content, [role='dialog'], [role='alertdialog']")) {
+    return false;
+  }
+  if (active instanceof Node && tree.contains(active)) return true;
+  return pointerInsideLibraryTree.value && (!active || active === document.body);
+}
+
+function onWindowLibraryKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || !isLibraryClipboardActive()) return;
+  if (isCopySidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) {
+    const fileIds = selectedCopyableFileIds();
+    if (fileIds.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    markFileClipboardCopyHandled();
+    void copyLibraryFiles(fileIds);
+    return;
+  }
+  if (isPasteSidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) {
+    if (connectionStore.treeClipboard?.kind !== "saved-sql-copy" || connectionStore.treeClipboard.fileIds.length === 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    lastLibraryPasteAt = Date.now();
+    void pasteLibraryFiles(activePasteTarget());
+  }
+}
+
+function onWindowLibraryCopy(event: ClipboardEvent) {
+  if (event.defaultPrevented || !isLibraryClipboardActive()) return;
+  const fileIds = selectedCopyableFileIds();
+  if (fileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (isRecentFileClipboardCopy()) return;
+  markFileClipboardCopyHandled();
+  void copyLibraryFiles(fileIds);
+}
+
+function onWindowLibraryPaste(event: ClipboardEvent) {
+  if (event.defaultPrevented || !isLibraryClipboardActive()) return;
+  if (connectionStore.treeClipboard?.kind !== "saved-sql-copy" || connectionStore.treeClipboard.fileIds.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  const now = Date.now();
+  if (now - lastLibraryPasteAt < 150) return;
+  lastLibraryPasteAt = now;
+  void pasteLibraryFiles(activePasteTarget());
+}
+
 async function copyLibraryFiles(fileIds: readonly string[]) {
   const uniqueIds = [...new Set(fileIds)].filter((id) => !!savedSqlStore.getFile(id));
   if (uniqueIds.length === 0) return;
   connectionStore.treeClipboard = { kind: "saved-sql-copy", fileIds: uniqueIds };
+  let copiedCount = 0;
   try {
-    await copyToClipboard(
-      uniqueIds
-        .map((id) => savedSqlStore.getFile(id)?.name)
-        .filter(Boolean)
-        .join("\n"),
-    );
-  } catch {
-    // The internal clipboard remains available when the system clipboard is denied.
+    const files = (await Promise.all(uniqueIds.map((id) => savedSqlStore.ensureFileContent(id)))).filter((file): file is NonNullable<typeof file> => Boolean(file));
+    if (files.length === 0) return;
+    copiedCount = files.length;
+    await copySavedSqlFilesToSystemClipboard(files.map((file) => ({ fileName: file.name, sql: file.sql })));
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    return;
   }
-  toast(t("savedSql.copied", { count: uniqueIds.length }), 2000);
+  toast(t("savedSql.copied", { count: copiedCount }), 2000);
 }
 
 async function pasteLibraryFiles(target: SavedSqlFolder | SavedSqlFile | "panel") {
@@ -1408,6 +1592,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         label: t("savedSql.copyFile"),
         action: () => copyLibraryFiles(selectedFiles),
         icon: Copy,
+        shortcut: shortcutCopyFile.value,
         visible: selectedFiles.length > 0,
       },
       {
@@ -1445,6 +1630,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         label: t("savedSql.pasteFile"),
         action: () => pasteLibraryFiles("panel"),
         icon: Clipboard,
+        shortcut: shortcutPasteFile.value,
         disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
       },
       { label: t("sqlLibrary.importDirectory"), action: () => importDirectoryIntoLibrary(), icon: Download },
@@ -1506,11 +1692,12 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
         disabled: !hasCurrentSavedSqlExecutionTarget.value,
       },
       { label: t("sqlLibrary.changeTarget", { count: 1 }), action: () => openChangeTarget([target.id]), icon: ArrowRightLeft },
-      { label: t("savedSql.copyFile"), action: () => copyLibraryFiles([target.id]), icon: Copy },
+      { label: t("savedSql.copyFile"), action: () => copyLibraryFiles([target.id]), icon: Copy, shortcut: shortcutCopyFile.value },
       {
         label: t("savedSql.pasteFile"),
         action: () => pasteLibraryFiles(target),
         icon: Clipboard,
+        shortcut: shortcutPasteFile.value,
         disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
       },
       { label: t("sqlLibrary.exportFile"), action: () => exportSingleFile(target), icon: Upload },
@@ -1536,6 +1723,7 @@ const contextMenuItems = computed<CtxMenuItem[]>(() => {
       label: t("savedSql.pasteFile"),
       action: () => pasteLibraryFiles(target),
       icon: Clipboard,
+      shortcut: shortcutPasteFile.value,
       disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy",
     },
     {
@@ -1608,17 +1796,61 @@ let pendingDrag: {
 } | null = null;
 let dragGhostEl: HTMLElement | null = null;
 let clearSuppressTimer: number | undefined;
+let dragListenersAttached = false;
 const suppressNextRowClick = ref(false);
 
-function markSuppressedClick() {
-  suppressNextRowClick.value = true;
+function releaseSuppressedClickOnMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  markSuppressedClick();
+}
+
+function clearSuppressedClick() {
   window.clearTimeout(clearSuppressTimer);
+  clearSuppressTimer = undefined;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  suppressNextRowClick.value = false;
+}
+
+function markSuppressedClick(waitForRelease = false) {
+  window.clearTimeout(clearSuppressTimer);
+  clearSuppressTimer = undefined;
+  document.removeEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+  suppressNextRowClick.value = true;
+  if (waitForRelease) {
+    document.addEventListener("mouseup", releaseSuppressedClickOnMouseUp, true);
+    return;
+  }
   clearSuppressTimer = window.setTimeout(() => {
+    clearSuppressTimer = undefined;
     suppressNextRowClick.value = false;
   }, 0);
 }
 
+function attachDragListeners() {
+  if (dragListenersAttached) return;
+  document.addEventListener("mousemove", onDocumentMouseMove, true);
+  document.addEventListener("mouseup", onDocumentMouseUp, true);
+  document.addEventListener("keydown", onDocumentDragKeydown, true);
+  document.addEventListener("pointercancel", onDragInterrupted, true);
+  document.addEventListener("contextmenu", onDragInterrupted, true);
+  window.addEventListener("blur", onDragInterrupted);
+  dragListenersAttached = true;
+}
+
+function detachDragListeners() {
+  if (!dragListenersAttached) return;
+  document.removeEventListener("mousemove", onDocumentMouseMove, true);
+  document.removeEventListener("mouseup", onDocumentMouseUp, true);
+  document.removeEventListener("keydown", onDocumentDragKeydown, true);
+  document.removeEventListener("pointercancel", onDragInterrupted, true);
+  document.removeEventListener("contextmenu", onDragInterrupted, true);
+  window.removeEventListener("blur", onDragInterrupted);
+  dragListenersAttached = false;
+}
+
 function resetDragState() {
+  detachDragListeners();
   dragState.active = false;
   dragState.draggedId = null;
   dragState.draggedType = null;
@@ -1671,10 +1903,13 @@ function moveDragGhost(x: number, y: number) {
 function onDocumentMouseMove(event: MouseEvent) {
   if (!pendingDrag && !dragState.active) return;
 
+  if (!isPrimaryDragButtonHeld(event)) {
+    resetDragState();
+    return;
+  }
+
   if (pendingDrag && !dragState.active) {
-    const dx = event.clientX - pendingDrag.startX;
-    const dy = event.clientY - pendingDrag.startY;
-    if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return;
+    if (!hasExceededTreeNodeDragThreshold(pendingDrag.startX, pendingDrag.startY, event.clientX, event.clientY)) return;
 
     dragState.active = true;
     dragState.draggedId = pendingDrag.id;
@@ -1728,7 +1963,8 @@ async function performDrop() {
   }
 }
 
-function onDocumentMouseUp() {
+function onDocumentMouseUp(event: MouseEvent) {
+  if (event.button !== 0) return;
   const hadActiveDrag = dragState.active;
   const dropPromise = hadActiveDrag ? performDrop() : Promise.resolve();
   if (hadActiveDrag) markSuppressedClick();
@@ -1736,24 +1972,42 @@ function onDocumentMouseUp() {
   void dropPromise.catch((error) => toast(t("sqlLibrary.moveFailed", { message: savedSqlErrorMessage(error, t) }), 5000));
 }
 
-document.addEventListener("mousemove", onDocumentMouseMove, true);
-document.addEventListener("mouseup", onDocumentMouseUp, true);
+function onDocumentDragKeydown(event: KeyboardEvent) {
+  if (event.key !== "Escape" || (!pendingDrag && !dragState.active)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (dragState.active) markSuppressedClick(true);
+  resetDragState();
+}
+
+function onDragInterrupted() {
+  if (!pendingDrag && !dragState.active) return;
+  resetDragState();
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onWindowLibraryKeydown, true);
+  window.addEventListener("copy", onWindowLibraryCopy, true);
+  window.addEventListener("paste", onWindowLibraryPaste, true);
+});
 
 onBeforeUnmount(() => {
-  document.removeEventListener("mousemove", onDocumentMouseMove, true);
-  document.removeEventListener("mouseup", onDocumentMouseUp, true);
-  window.clearTimeout(clearSuppressTimer);
+  window.removeEventListener("keydown", onWindowLibraryKeydown, true);
+  window.removeEventListener("copy", onWindowLibraryCopy, true);
+  window.removeEventListener("paste", onWindowLibraryPaste, true);
+  clearSuppressedClick();
   cancelPendingRenameBlur();
   resetDragState();
 });
 
 function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragItemType, "folder" | "file">) {
-  if (event.button !== 0) return;
+  clearSuppressedClick();
+  if (!isPrimaryDragStartEvent(event)) return;
   // Batch actions use the context menu. Starting a single-item drag here can
   // suppress the plain click that is supposed to exit batch selection.
-  if (hasSelection.value || event.shiftKey || event.metaKey || event.ctrlKey) return;
-  const target = event.target as HTMLElement | null;
-  if (target?.closest("[data-no-drag='true']")) return;
+  if (hasSelection.value || hasDragBlockingModifier(event)) return;
+  if (isInteractiveDragExclusionTarget(event.target)) return;
+  resetDragState();
   pendingDrag = {
     id,
     type,
@@ -1761,6 +2015,7 @@ function handleDragMouseDown(event: MouseEvent, id: string, type: Extract<DragIt
     startY: event.clientY,
     sourceEl: event.currentTarget as HTMLElement,
   };
+  attachDragListeners();
 }
 
 function updateDropTarget(event: MouseEvent, targetId: string, targetType: DragItemType) {
@@ -1824,11 +2079,14 @@ defineExpose({
     <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
       <span class="text-[13px] font-medium">{{ t("sqlLibrary.title") }}</span>
-      <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
-        {{ t("sqlLibrary.storageHelp") }}
-      </HelpTooltip>
+      <SqlLibraryStorageHelp />
       <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
+      <LightTooltip :text="t('sqlLibrary.undoFileOperation')" side="bottom" :delay="0" nowrap :disabled="!savedSqlStore.canUndoFileOperation">
+        <Button variant="ghost" size="icon" class="h-5 w-5" :aria-label="t('sqlLibrary.undoFileOperation')" :disabled="!savedSqlStore.canUndoFileOperation" @click="undoFileOperation">
+          <Undo2 class="h-3 w-3" />
+        </Button>
+      </LightTooltip>
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!hasAnyFolder()" @click="collapseAllFolders">
           <ChevronsDownUp class="h-3 w-3" />
@@ -1888,7 +2146,7 @@ defineExpose({
     </div>
 
     <div class="border-b shrink-0 px-2 py-1">
-      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="library" @query="searchQuery = $event" @pending="searchInputPending = $event" />
+      <SqlPanelSearch ref="searchInput" v-model:mode="searchMode" panel="library" @query="typedSearchQuery = $event" @pending="searchInputPending = $event" />
       <p v-if="searchInputPending || (contentSearchActive && loadingSearchContent)" class="mt-1 text-xs text-muted-foreground" role="status" aria-live="polite">{{ t("sqlFileTree.searching") }}</p>
       <p v-else-if="contentSearchActive && unloadedSearchFiles.length" class="mt-1 text-xs text-destructive" role="status">
         {{ t("sqlLibrary.searchContentIncomplete", { count: unloadedSearchFiles.length }) }}
@@ -1896,8 +2154,8 @@ defineExpose({
       </p>
     </div>
 
-    <div ref="libraryTree" class="min-h-0 flex-1 overflow-y-auto py-1">
-      <CustomContextMenu :items="contextMenuItems" @close="clearContextTarget">
+    <div ref="libraryTree" tabindex="0" class="min-h-0 flex-1 overflow-y-auto py-1 focus:outline-none" @mouseenter="pointerInsideLibraryTree = true" @mouseleave="pointerInsideLibraryTree = false">
+      <CustomContextMenu :items="() => contextMenuItems" @close="clearContextTarget">
         <template #default="{ onContextMenu }">
           <div
             class="h-full"
@@ -1960,8 +2218,11 @@ defineExpose({
                     data-preserve-editor-focus
                     data-no-drag="true"
                     class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                    @keydown.enter.prevent="confirmRename"
-                    @keydown.escape.prevent="cancelRename"
+                    @keydown.enter="handleRenameEnter"
+                    @compositionstart="startRenameComposition"
+                    @compositionend="endRenameComposition"
+                    @keyup="clearRenameCompositionEnd"
+                    @keydown.escape="handleRenameEscape"
                     @focus="handleRenameInputFocus"
                     @blur="handleRenameInputBlur"
                     @mousedown.stop
@@ -2015,8 +2276,11 @@ defineExpose({
                       data-preserve-editor-focus
                       data-no-drag="true"
                       class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
-                      @keydown.enter.prevent="confirmRename"
-                      @keydown.escape.prevent="cancelRename"
+                      @keydown.enter="handleRenameEnter"
+                      @compositionstart="startRenameComposition"
+                      @compositionend="endRenameComposition"
+                      @keyup="clearRenameCompositionEnd"
+                      @keydown.escape="handleRenameEscape"
                       @focus="handleRenameInputFocus"
                       @blur="handleRenameInputBlur"
                       @mousedown.stop
@@ -2025,9 +2289,10 @@ defineExpose({
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
-                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
+                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="fileLocationLabel(row.file)">[{{ fileLocationLabel(row.file) }}]</span>
                 </div>
-                <SqlLibrarySearchSnippet v-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
+                <SqlSearchMatchSnippet v-if="todoMode" :matches="todoMatchesByFile.get(row.file.id)?.matches ?? []" :total-matches="todoMatchesByFile.get(row.file.id)?.totalMatches ?? 0" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
+                <SqlLibrarySearchSnippet v-else-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
               </template>
             </div>
 
@@ -2101,6 +2366,7 @@ defineExpose({
           <div v-if="showChangeTargetCatalog" class="space-y-1.5">
             <label class="text-sm font-medium">{{ t("sqlLibrary.targetCatalog") }}</label>
             <SearchableSelect
+              object-kind="CATALOG"
               :model-value="changeTargetCatalog"
               :options="changeTargetCatalogNames"
               :placeholder="t('editor.selectCatalog')"
@@ -2113,7 +2379,6 @@ defineExpose({
               @update:open="(open: boolean) => open && loadChangeTargetCatalogs()"
             >
               <template #trigger-label="{ label, loading }">
-                <Layers class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
               </template>
             </SearchableSelect>
@@ -2121,6 +2386,7 @@ defineExpose({
           <div v-if="showChangeTargetDatabase" class="space-y-1.5">
             <label class="text-sm font-medium">{{ t("sqlLibrary.targetDatabase") }}</label>
             <SearchableSelect
+              object-kind="DATABASE"
               :model-value="changeTargetDatabase"
               :options="changeTargetDatabaseNames"
               :placeholder="t('editor.selectDatabase')"
@@ -2134,7 +2400,6 @@ defineExpose({
               @update:open="(open: boolean) => open && loadChangeTargetDatabases()"
             >
               <template #trigger-label="{ label, loading }">
-                <Database class="h-3.5 w-3.5 shrink-0" />
                 <span class="truncate">{{ loading ? t("common.loading") : label }}</span>
               </template>
             </SearchableSelect>

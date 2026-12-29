@@ -4,9 +4,9 @@ use crate::ai::{
     AiTestConnectionResult,
 };
 use crate::ai_cli_agent::{
-    append_config_overrides, build_cli_agent_prompt, cli_command, dbx_mcp_enabled_tools, dbx_mcp_scope_env,
-    model_infos, parse_cli_jsonl_event, run_cli_jsonl_agent, toml_string, toml_string_array, CliAgentCommandSpec,
-    CliAgentJsonlDialect, CliAgentProcessSpec, CliAgentRunOptions,
+    append_config_overrides, build_cli_agent_prompt, cli_command, dbx_mcp_enabled_tools,
+    dbx_mcp_enabled_tools_for_options, dbx_mcp_scope_env, model_infos, parse_cli_jsonl_event, run_cli_jsonl_agent,
+    toml_string, toml_string_array, CliAgentCommandSpec, CliAgentJsonlDialect, CliAgentProcessSpec, CliAgentRunOptions,
 };
 use base64::Engine;
 use serde_json::{json, Value};
@@ -501,16 +501,22 @@ pub fn codex_enabled_tools(agent_mode: bool) -> Vec<&'static str> {
     dbx_mcp_enabled_tools(agent_mode)
 }
 
+pub fn codex_enabled_tools_for_options(options: &CodexRunOptions) -> Vec<String> {
+    dbx_mcp_enabled_tools_for_options(options)
+}
+
 fn codex_mcp_config_overrides(options: &CodexRunOptions) -> Vec<String> {
     let mcp_command =
         options.mcp_server_command.as_ref().map(|command| command.program.as_str()).unwrap_or("dbx-mcp-server");
+    let enabled_tools = codex_enabled_tools_for_options(options);
+    let enabled_tool_refs = enabled_tools.iter().map(String::as_str).collect::<Vec<_>>();
     let mut overrides = vec![
         format!("mcp_servers.dbx.command={}", toml_string(mcp_command)),
         "mcp_servers.dbx.required=true".to_string(),
         "mcp_servers.dbx.startup_timeout_sec=20".to_string(),
         "mcp_servers.dbx.tool_timeout_sec=120".to_string(),
         "mcp_servers.dbx.default_tools_approval_mode=\"approve\"".to_string(),
-        format!("mcp_servers.dbx.enabled_tools={}", toml_string_array(&dbx_mcp_enabled_tools(options.agent_mode))),
+        format!("mcp_servers.dbx.enabled_tools={}", toml_string_array(&enabled_tool_refs)),
     ];
     if let Some(command) = options.mcp_server_command.as_ref().filter(|command| !command.args.is_empty()) {
         let args = command.args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -1156,6 +1162,7 @@ mod tests {
             allow_dangerous: false,
             confirmed_write_sql: None,
             mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
         }
     }
 
@@ -1855,5 +1862,44 @@ mod tests {
 
         let failed = parse_codex_jsonl_event(r#"{"type":"turn.failed","message":"boom"}"#).unwrap();
         assert!(matches!(&failed[0], AgentEvent::Error { message } if message == "boom"));
+    }
+
+    #[test]
+    fn codex_command_includes_authorized_plugin_external_tools_and_rejects_non_plugin_injection() {
+        let base_spec = build_codex_exec_command(&codex_config("default"), "check remote file", &run_options());
+        let base_enabled = base_spec.args.iter().find(|arg| arg.starts_with("mcp_servers.dbx.enabled_tools=")).unwrap();
+        assert!(base_enabled.contains("\"dbx_list_connections\""));
+        assert!(!base_enabled.contains("\"dbx_ssh__sftp_stat\""));
+        assert!(!base_enabled.contains("\"dbx_ssh__sftp_list_dir\""));
+
+        let mut ssh_options = run_options();
+        ssh_options.connection_id = "ssh-1".to_string();
+        ssh_options.connection_name = "prod-ssh".to_string();
+        ssh_options.database = String::new();
+        ssh_options.plugin_enabled_tools = vec![
+            "dbx_ssh__sftp_stat".to_string(),
+            "dbx_ssh__sftp_list_dir".to_string(),
+            "dbx_ssh__sftp_stat".to_string(),
+            "dbx_salesforce_prepare_write".to_string(),
+            "dbx_remove_connection".to_string(),
+        ];
+
+        let spec = build_codex_exec_command(&codex_config("default"), "check remote file", &ssh_options);
+        let enabled = spec.args.iter().find(|arg| arg.starts_with("mcp_servers.dbx.enabled_tools=")).unwrap();
+        assert!(enabled.contains("\"dbx_list_connections\""));
+        assert!(enabled.contains("\"dbx_ssh__sftp_stat\""));
+        assert!(enabled.contains("\"dbx_ssh__sftp_list_dir\""));
+        assert_eq!(enabled.matches("\"dbx_ssh__sftp_stat\"").count(), 1);
+        assert!(!enabled.contains("dbx_salesforce_prepare_write"));
+        assert!(!enabled.contains("dbx_remove_connection"));
+        assert!(spec.args.contains(&"mcp_servers.dbx.env.DBX_MCP_ALLOW_WRITES=\"0\"".to_string()));
+        assert!(spec.args.contains(&"mcp_servers.dbx.env.DBX_MCP_SCOPE_CONNECTION_ID=\"ssh-1\"".to_string()));
+
+        ssh_options.agent_mode = false;
+        let ask_spec = build_codex_exec_command(&codex_config("default"), "check remote file", &ssh_options);
+        let ask_enabled = ask_spec.args.iter().find(|arg| arg.starts_with("mcp_servers.dbx.enabled_tools=")).unwrap();
+        assert!(ask_enabled.contains("\"dbx_ssh__sftp_stat\""));
+        assert!(ask_enabled.contains("\"dbx_ssh__sftp_list_dir\""));
+        assert!(!ask_enabled.contains("\"dbx_execute_query\""));
     }
 }

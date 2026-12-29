@@ -170,6 +170,11 @@ test("accepts config versions 1 and 2 and defaults a missing layoutStyle to dbx"
   assert.equal(version2.ok, true);
   if (version2.ok) assert.equal(version2.settings.layoutStyle, "classic");
 
+  const clauseNewlineConfig = parseSqlFormatterConfig(serializeSqlFormatterConfig({ ...DEFAULT_SQL_FORMATTER_SETTINGS, layoutStyle: "clauseNewline" }));
+  assert.equal(clauseNewlineConfig.ok, true);
+  if (clauseNewlineConfig.ok) assert.equal(clauseNewlineConfig.settings.layoutStyle, "clauseNewline");
+  assert.equal("layoutStyle" in sqlFormatterOptions({ layoutStyle: "clauseNewline" }), false);
+
   const invalidStyle = parseSqlFormatterConfig(JSON.stringify({ version: 2, formatter: "sql-formatter", options: { layoutStyle: "upstream" } }));
   assert.equal(invalidStyle.ok, false);
   if (!invalidStyle.ok) assert.match(invalidStyle.message, /layoutStyle/);
@@ -303,4 +308,10 @@ test("maps DBX formatter settings to sql-formatter options", () => {
       },
     },
   );
+
+  assert.equal(sqlFormatterOptions({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" }).indentStyle, "tabularRight");
+  assert.equal(normalizeSqlFormatterSettings({ indentStyle: "tabularRightFirstKeyword" }).indentStyle, "tabularRightFirstKeyword");
+  const roundTrip = parseSqlFormatterConfig(serializeSqlFormatterConfig({ ...DEFAULT_SQL_FORMATTER_SETTINGS, indentStyle: "tabularRightFirstKeyword" }));
+  assert.equal(roundTrip.ok, true);
+  if (roundTrip.ok) assert.equal(roundTrip.settings.indentStyle, "tabularRightFirstKeyword");
 });

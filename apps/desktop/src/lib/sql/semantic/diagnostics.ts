@@ -1,9 +1,10 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { executableStatementRanges, firstStatementStartingAfter, keepsOracleStyleBlockTogether, sqlServerDiagnosticBatchRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
-import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan } from "@/types/database";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
+import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
   span: SqlTextSpan;
@@ -33,16 +34,27 @@ export interface SqlSemanticDiagnosticVisibleRange {
  */
 export const MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH = 100_000;
 
-export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }): SqlTextRange[] {
+export function sqlSemanticDiagnosticRangesForViewport(sql: string, visibleRanges: readonly SqlSemanticDiagnosticVisibleRange[], databaseType?: DatabaseType, cachedStatements?: readonly SqlTextRange[], parameterOptions?: { compatibilityMode?: string }, limit = Infinity): SqlTextRange[] {
   const statements = databaseType === "sqlserver" ? sqlServerSemanticDiagnosticRanges(sql) : (cachedStatements ?? executableStatementRanges(sql, databaseType, parameterOptions));
   if (statements.length === 0 || visibleRanges.length === 0) return [];
 
   const selected: SqlTextRange[] = [];
   const seen = new Set<string>();
-  for (const statement of statements) {
+  let from = sql.length,
+    to = 0;
+  for (const visible of visibleRanges) {
+    from = Math.min(from, visible.from);
+    to = Math.max(to, visible.to);
+  }
+  // Executable statements are ordered and disjoint. A statement beginning
+  // before the viewport can extend into it, so include its predecessor.
+  const start = Math.max(0, firstStatementStartingAfter(statements, from) - 1);
+  for (let index = start; index < statements.length && selected.length < limit; index++) {
+    const statement = statements[index];
+    if (statement.from >= to) break;
+    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     if (statement.to - statement.from > MAX_SQL_SEMANTIC_DIAGNOSTIC_STATEMENT_LENGTH) continue;
     if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) continue;
-    if (!visibleRanges.some((visibleRange) => rangesIntersect(statement, visibleRange))) continue;
     const key = `${statement.from}:${statement.to}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -77,12 +89,9 @@ function sqlServerSemanticDiagnosticRanges(sql: string): SqlTextRange[] {
   const ranges: SqlTextRange[] = [];
   for (const batch of sqlServerBatchRanges(sql)) {
     if (isSqlServerRoutineDefinitionBatch(batch.sql)) continue;
-    const statements = executableStatementRanges(batch.sql, "sqlserver").map((statement) => ({
-      from: batch.from + statement.from,
-      to: batch.from + statement.to,
-      sql: statement.sql,
-    }));
-    pushSqlServerDiagnosticBatchRanges(ranges, sql, statements);
+    for (const statement of sqlServerDiagnosticBatchRanges(batch.sql)) {
+      ranges.push({ from: batch.from + statement.from, to: batch.from + statement.to, sql: statement.sql });
+    }
   }
   return ranges;
 }
@@ -259,20 +268,6 @@ function updateSqlServerBatchScanState(line: string, state: SqlServerBatchScanSt
   }
 }
 
-function pushSqlServerDiagnosticBatchRanges(ranges: SqlTextRange[], sql: string, batch: readonly SqlTextRange[]) {
-  if (batch.length > 1 && batch.some((statement) => sqlServerStatementNeedsBatchContext(statement.sql))) {
-    const from = batch[0].from;
-    const to = batch[batch.length - 1].to;
-    ranges.push({ from, to, sql: sql.slice(from, to) });
-  } else {
-    ranges.push(...batch);
-  }
-}
-
-function sqlServerStatementNeedsBatchContext(sql: string): boolean {
-  return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
-}
-
 function irisArrowPropertyOffsets(sql: string): Set<number> {
   const offsets = new Set<number>();
   const tokens = tokenizeSqlSemantic(sql, "iris").filter((token) => token.kind !== "comment");
@@ -310,7 +305,7 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
   for (const table of tables) {
     if (isSqlVirtualTableReference(table, schema.databaseType)) continue;
-    if (!schema.missingTables?.has(tableReferenceKey(table))) continue;
+    if (!schema.missingTables?.has(tableReferenceKey(table, schema.databaseType))) continue;
     diagnostics.push({
       span: trimSqlTextSpanWhitespace(schema.sql, table.span),
       message: `Unknown table ${displayTableName(table)}`,
@@ -331,21 +326,25 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
   for (const column of analysis.columns) {
     if (isUnquotedOracleBuiltinReference(column, schema)) continue;
+    const scope = column.scope_id == null ? undefined : scopesById.get(column.scope_id);
+    if (schema.databaseType === "sqlserver" && !column.qualifier && scope?.direct_table_sources_only === false) continue;
     const table = resolveColumnTable(column, tables, knownTables, schema.sql, scopesById);
-    if (!table) continue;
-    if (schema.missingTables?.has(tableReferenceKey(table))) continue;
+    if (!table) {
+      if (!isMissingSqlServerJoinColumn(column, tables, schema, scope)) continue;
+    } else {
+      if (schema.missingTables?.has(tableReferenceKey(table, schema.databaseType)) || (schema.databaseType === "sqlserver" && isSqlVirtualTableReference(table, schema.databaseType))) continue;
+      const columns = columnsForTable(table, schema);
+      if (!columns) continue;
 
-    const columns = columnsForTable(table, schema);
-    if (!columns) continue;
-
-    const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
-    if (columnNames.has(normalizeName(column.name))) continue;
-    // Caché/IRIS arrow syntax refers to another table. The base-table
-    // columns cannot establish whether that property exists.
-    if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
-    if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
-      tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
-      if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
+      if (columnNames.has(normalizeName(column.name))) continue;
+      // Caché/IRIS arrow syntax refers to another table. The base-table
+      // columns cannot establish whether that property exists.
+      if (sql && arrowPropertyOffsets?.size && isIrisArrowPropertyOffset(sql, column.span, arrowPropertyOffsets)) continue;
+      if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
+        tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
+        if (tdengineStableTables.has(tableReferenceKey(table))) continue;
+      }
     }
 
     // SQL engines allow SELECT projection aliases in ORDER BY/GROUP BY (and,
@@ -412,7 +411,21 @@ function isUnquotedOracleBuiltinReference(column: SqlColumnReference, schema: Sq
 }
 
 export function isSqlVirtualTableReference(table: { name: string; schema?: string | null }, databaseType?: DatabaseType): boolean {
+  if (databaseType === "sqlserver") return /^[#@]/.test(table.name);
   return databaseType === "mysql" && !table.schema && normalizeName(table.name) === "dual";
+}
+
+function isMissingSqlServerJoinColumn(column: SqlColumnReference, tables: SqlTableReference[], schema: SqlSemanticDiagnosticSchema, scope?: SqlReferenceScope): boolean {
+  if (schema.databaseType !== "sqlserver" || column.qualifier || !scope?.direct_table_sources_only || scope.parent_id != null) return false;
+  const sources = tables.filter((table) => table.scope_id === scope.id);
+  if (sources.length < 2) return false;
+  const name = normalizeName(column.name);
+  return sources.every((table) => {
+    if (isSqlVirtualTableReference(table, schema.databaseType) || schema.missingTables?.has(tableReferenceKey(table, schema.databaseType))) return false;
+    const key = displayTableName(table);
+    const columns = schema.columnsByTable.get(key) ?? schema.columnsByTable.get(normalizeName(key));
+    return !!columns?.length && columns.every((item) => normalizeName(item.name) !== name);
+  });
 }
 
 function isVisibleProjectionAlias(sql: string, span: SqlTextSpan, name: string, databaseType?: DatabaseType): boolean {
@@ -542,6 +555,64 @@ function codePointColumn(line: string, units: number): number {
     column += 1;
   }
   return column;
+}
+/**
+ * Semantic diagnostics carry the editor's coordinate system, where a column is
+ * a UTF-16 code unit inside the line, not the parser's Unicode scalar column.
+ * Everything that reads `SqlSemanticDiagnostic.span` (`lineColumnToOffset`,
+ * `sqlTextSpanToDocRange`) assumes UTF-16 units, so parser spans are converted
+ * once here. `sqlTextSpanToOffsetRange` is the opposite helper: it only serves
+ * spans that are still in parser coordinates (analysis results, parser errors).
+ */
+function syntaxSpanToUtf16(sql: string, span: SqlTextSpan): SqlTextSpan {
+  const start = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.start_line, span.start_column));
+  const end = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.end_line, span.end_column));
+  return { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+}
+
+function utf16PositionAtOffset(sql: string, offset: number): { line: number; column: number } {
+  let line = 1;
+  let column = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (sql[index] === "\n") {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+}
+export function sqlSyntaxDiagnosticToSemantic(diagnostic: SqlSyntaxDiagnostic, sql?: string): SqlSemanticDiagnostic {
+  const mapped: SqlSemanticDiagnostic = { message: diagnostic.message, span: sql ? syntaxSpanToUtf16(sql, diagnostic.span) : diagnostic.span, severity: diagnostic.severity };
+  if (!sql || sqlTextSpanToOffsetRange(sql, mapped.span)) return mapped;
+  const lines = sql.split(/\r?\n/);
+  const line = Math.max(1, Math.min(mapped.span.start_line, lines.length));
+  const lineStart = lines.slice(0, line - 1).reduce((sum, value) => sum + value.length + 1, 0);
+  const requested = lineStart + Math.max(0, mapped.span.start_column - 1);
+  const from = Math.max(0, Math.min(requested, sql.length - 1));
+  const start = offsetToSqlTextStartPosition(sql, from);
+  const end = offsetToSqlTextEndPosition(sql, from + 1);
+  if (start && end) mapped.span = { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+  return mapped;
+}
+
+export function appendUniqueSqlSemanticDiagnostics(target: SqlSemanticDiagnostic[], additions: readonly SqlSemanticDiagnostic[]): void {
+  for (const diagnostic of additions) {
+    if (
+      target.some(
+        (existing) =>
+          existing.message === diagnostic.message &&
+          existing.severity === diagnostic.severity &&
+          existing.span.start_line === diagnostic.span.start_line &&
+          existing.span.start_column === diagnostic.span.start_column &&
+          existing.span.end_line === diagnostic.span.end_line &&
+          existing.span.end_column === diagnostic.span.end_column,
+      )
+    )
+      continue;
+    target.push(diagnostic);
+  }
 }
 
 export function buildSqlParserErrorDiagnostic(error: unknown, sql: string): SqlSemanticDiagnostic | null {
@@ -708,9 +779,13 @@ function statementIndexAt(sql: string, offset: number): number {
 }
 
 export function oracleDiagnosticTableReference(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, sql: string) {
+  return diagnosticTableReferenceWithQuotes(table, sql, "oracle");
+}
+
+export function diagnosticTableReferenceWithQuotes(table: SqlTableReference & { nameQuoted?: boolean; schemaQuoted?: boolean }, sql: string, dialect: "oracle" | "postgres") {
   if (table.nameQuoted !== undefined) return table;
   const range = sqlTextSpanToOffsetRange(sql, table.span);
-  const identifiers = range ? tokenizeSqlSemantic(sql.slice(range.from, range.to), "oracle").filter(tokenIsIdentifier) : [];
+  const identifiers = range ? tokenizeSqlSemantic(sql.slice(range.from, range.to), dialect).filter(tokenIsIdentifier) : [];
   return { ...table, nameQuoted: !!identifiers[table.schema ? 1 : 0]?.quote, schemaQuoted: !!table.schema && !!identifiers[0]?.quote };
 }
 
@@ -723,6 +798,20 @@ function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; sche
       table: table.name,
       schema: table.schema ?? undefined,
     }));
+  }
+  if (schema.databaseType === "postgres") {
+    const owner = postgresCompletionSchema(table, currentSchema);
+    const exact = columnsByTable.get(postgresCompletionCacheKey(table, currentSchema));
+    if (exact) return exact;
+    if (owner) {
+      const name = postgresCompletionTableName(table);
+      const scoped = columnsByTable.get(owner + "." + name);
+      if (scoped) return scoped;
+      const bare = columnsByTable.get(name);
+      return bare?.every((column) => !column.schema || column.schema === owner) ? bare : null;
+    }
+    // A global cache hit does not prove that the relation is visible on search_path.
+    return null;
   }
   if (schema.databaseType === "oracle") {
     const columns = columnsByTable.get(oracleCompletionCacheKey(table, currentSchema));
@@ -752,7 +841,12 @@ function rangesIntersect(left: SqlSemanticDiagnosticVisibleRange, right: SqlSema
   return left.from < right.to && right.from < left.to;
 }
 
-export function tableReferenceKey(table: Pick<SqlTableReference, "name" | "database" | "schema">): string {
+export function tableReferenceKey(table: Pick<SqlTableReference, "name" | "database" | "schema"> & { schemaQuoted?: boolean; nameQuoted?: boolean }, databaseType?: DatabaseType): string {
+  if (databaseType === "postgres") {
+    const schema = postgresCompletionSchema(table);
+    const name = postgresCompletionTableName(table);
+    return schema ? JSON.stringify([table.database ?? null, schema, name]) : name;
+  }
   return normalizeName(table.schema ? `${table.database ? `${table.database}.` : ""}${table.schema}.${table.name}` : table.name);
 }
 

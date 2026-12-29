@@ -52,6 +52,11 @@ export interface SqlLayoutOptions {
    * "FROM clause" setting.
    */
   fromClauseSourceOnSameLine: boolean;
+  /**
+   * Whether major SQL clause keywords sit on their own line with their body
+   * indented on the next line (`layoutStyle: "clauseNewline"`).
+   */
+  clauseOnOwnLine: boolean;
   /** Whether the terminating semicolon is placed on its own line. */
   newlineBeforeSemicolon: boolean;
 }
@@ -59,6 +64,8 @@ export interface SqlLayoutOptions {
 export interface SqlLayoutContext {
   renderers: SqlLayoutRenderers;
   options: SqlLayoutOptions;
+  /** Dialect clauses (e.g. `UPDATE`, `DELETE FROM`, `CREATE TABLE`) whose target stays on the keyword line. */
+  onelineClauses?: Readonly<Record<string, boolean>>;
   /**
    * Parentheses that must not be glued to the name before them, even though it
    * is an identifier. Set only for an `INSERT` target's column list; see
@@ -77,6 +84,15 @@ export interface SqlLayoutContext {
   logicalContext?: "where" | "on" | "expression";
   /** Same-level keyword width, never shared with a nested query block. */
   keywordWidth?: number;
+  /** Left margin column of the enclosing statement or subquery block. */
+  blockBaseColumn?: number;
+  /**
+   * Left margin column for top-level logical operators (`AND`/`OR`/`XOR`) in
+   * `WHERE`/`HAVING`/`ON` when `tabularRightFirstKeyword` is active. Cleared
+   * inside nested parentheses and sub-expressions so inner conditions stay
+   * aligned to their own group.
+   */
+  logicalKeywordBaseColumn?: number;
 }
 
 /**
@@ -168,7 +184,7 @@ export class Writer {
   }
 
   /** Display columns taken by the indentation of the current line. */
-  private lineIndent(): number {
+  lineIndent(): number {
     const indentWidth = Math.max(1, this.options.indentWidth);
     let columns = 0;
     for (const character of this.lines[this.lines.length - 1]) {
@@ -461,6 +477,10 @@ function hasMultipleStatementHeads(nodes: AstNode[]): boolean {
  * `logicalOperatorNewline` asks for it, so a condition stays on its clause's line
  * while it fits; the printer splits the operators onto their own lines otherwise.
  */
+function isClauseNewlineActive(ctx: SqlLayoutContext): boolean {
+  return ctx.options.clauseOnOwnLine && (!ctx.options.rules || ctx.options.rules.indentStyle === "standard");
+}
+
 export function renderInline(ctx: SqlLayoutContext, nodes: AstNode[], width: number): string | null {
   if (nodes.length === 0 || width <= 0 || hasMultipleStatementHeads(nodes)) return null;
   if (ctx.options.rules && hasRuleLineBreak(ctx, nodes)) return null;
@@ -473,7 +493,8 @@ export function renderInline(ctx: SqlLayoutContext, nodes: AstNode[], width: num
 
   const caseAt = nodes.findIndex((node) => node.type === "case_expression");
   if (caseAt >= 0) {
-    const prefix = caseAt === 0 ? "" : renderInline(collapsedContext(ctx), nodes.slice(0, caseAt), width);
+    const outerCtx = isClauseNewlineActive(ctx) ? ctx : collapsedContext(ctx);
+    const prefix = caseAt === 0 ? "" : renderInline(outerCtx, nodes.slice(0, caseAt), width);
     if (prefix === null) return null;
     const caseText = renderCompactCaseExpression(ctx, nodes[caseAt] as CaseExpressionNode, width - prefix.length - (prefix ? 1 : 0));
     if (!caseText) return null;
@@ -481,7 +502,7 @@ export function renderInline(ctx: SqlLayoutContext, nodes: AstNode[], width: num
     let text = prefix ? `${prefix}${separatorBefore(nodes[caseAt], ctx)}${caseText}` : caseText;
     const tailNodes = nodes.slice(caseAt + 1);
     if (tailNodes.length > 0) {
-      const tail = renderInline(collapsedContext(ctx), tailNodes, width - text.length - 1);
+      const tail = renderInline(outerCtx, tailNodes, width - text.length - 1);
       if (!tail) return null;
       text += `${separatorBefore(tailNodes[0], ctx)}${tail}`;
     }
@@ -499,6 +520,7 @@ export function renderInline(ctx: SqlLayoutContext, nodes: AstNode[], width: num
   if (joined) return joined;
 
   if (!nodes.some(isBodyNode)) return null;
+  if (isClauseNewlineActive(ctx)) return null;
 
   const parts: string[] = [];
   let used = 0;
@@ -532,7 +554,10 @@ function renderParenGroup(ctx: SqlLayoutContext, nodes: AstNode[], at: number, w
   // A group that fits is a collapsed statement in its own right, so its contents
   // join their logical operators whatever the caller's operator placement is.
   const groupCtx = collapsedContext(ctx);
-  const head = at === 0 ? "" : renderInline(groupCtx, nodes.slice(0, at), width);
+  // In clause-newline mode, keep outer logical operators outside the parens
+  // governed by the caller's logicalOperatorNewline instead of collapsing them.
+  const outerCtx = isClauseNewlineActive(ctx) ? ctx : groupCtx;
+  const head = at === 0 ? "" : renderInline(outerCtx, nodes.slice(0, at), width);
   if (head === null) return null;
 
   const call = isCallParen(nodes, at, ctx);
@@ -545,7 +570,7 @@ function renderParenGroup(ctx: SqlLayoutContext, nodes: AstNode[], at: number, w
   const rest = nodes.slice(at + 1);
   if (rest.length === 0) return group.length <= width ? group : null;
 
-  const tail = renderInline(groupCtx, rest, width - group.length - 1);
+  const tail = renderInline(outerCtx, rest, width - group.length - 1);
   if (!tail) return null;
   const text = `${group}${separatorBefore(rest[0], ctx)}${tail}`;
   return text.length <= width ? text : null;

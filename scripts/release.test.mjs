@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
+import { parse } from "yaml";
 import { isDesktopVersionOnlyCargoLockChange } from "./release-lock.mjs";
 
 const repoRoot = new URL("..", import.meta.url).pathname;
@@ -74,6 +75,25 @@ test("rollback dry-run prints all affected channels without invoking GitHub", ()
   assert.match(result.stdout, /does not downgrade clients/);
 });
 
+test("R2 uploads and maintenance never inherit the runner's AWS region", () => {
+  const workflows = join(repoRoot, ".github/workflows");
+  const missing = [];
+  for (const file of readdirSync(workflows).filter((name) => /\.ya?ml$/.test(name))) {
+    const source = readFileSync(join(workflows, file), "utf8");
+    if (!source.includes("R2_ACCESS_KEY_ID")) continue;
+    const workflow = parse(source);
+    for (const [name, job] of Object.entries(workflow.jobs)) {
+      for (const step of job.steps ?? []) {
+        const env = { ...workflow.env, ...job.env, ...step.env };
+        if (env.AWS_ACCESS_KEY_ID?.includes("R2_ACCESS_KEY_ID") && env.AWS_REGION !== "auto") {
+          missing.push(`${file} / ${name} / ${step.name}`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(missing, []);
+});
+
 test("app release workflows preserve beta tags and stable package URLs", () => {
   const release = readFileSync(releaseWorkflow, "utf8");
   const publish = readFileSync(appPublishWorkflow, "utf8");
@@ -105,6 +125,9 @@ test("app release workflows preserve beta tags and stable package URLs", () => {
   assert.match(publish, /imagetools create -t "\$\{image\}:\$\{STABLE_VERSION\}" -t "\$\{image\}:latest" "\$\{image\}:\$\{source_version\}"/);
   assert.doesNotMatch(publish, /Stable publication requires a non-prerelease/);
   assert.doesNotMatch(publish, /no promotion needed/);
+  assert.match(release, /prepare-macos-plist-config\.mjs "\$\{RELEASE_TAG\}" src-tauri\/tauri\.macos-version\.conf\.json src-tauri\/Info\.release-version\.plist/);
+  assert.match(release, /--config src-tauri\/tauri\.macos-version\.conf\.json/);
+  assert.match(release, /prepare-macos-plist-config\.mjs --verify "\$\{RELEASE_TAG\}" "target\/\$\{\{ matrix\.target \}\}\/release\/bundle\/macos\/DBX\.app\/Contents\/Info\.plist" src-tauri\/Info\.plist/);
   assert.match(release, /prepare-msi-config\.mjs "\$\{env:RELEASE_TAG\}" src-tauri\/tauri\.msi-version\.conf\.json/);
   assert.match(release, /--config src-tauri\/tauri\.msi-version\.conf\.json/);
   assert.doesNotMatch(release, /--bundles nsis' \|\| ''/);

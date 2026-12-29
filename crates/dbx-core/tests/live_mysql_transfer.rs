@@ -97,6 +97,8 @@ fn transfer_request(
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 2,
     }
@@ -111,6 +113,100 @@ async fn query_text(pool: &mysql::MySqlPool, sql: &str) -> String {
 /// does the column exist, was the index rebuilt, is the foreign key back).
 async fn schema_count(pool: &mysql::MySqlPool, from_and_where: &str) -> String {
     query_text(pool, &format!("SELECT CAST(COUNT(*) AS CHAR) FROM information_schema.{from_and_where}")).await
+}
+
+#[tokio::test]
+#[ignore = "requires writable MySQL via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_to_dameng_structure_preview_keeps_secondary_indexes() {
+    use dbx_core::transfer::{preview_transfer_ownership, TransferStructureOperationKind};
+
+    let source = format!("dbx_dm_{}", uuid::Uuid::new_v4().simple());
+    let config = live_mysql_config("mysql-source");
+    let setup = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(config.id.clone(), config);
+    // Use an in-memory target for the subset of Dameng DDL also accepted by SQLite.
+    let target: ConnectionConfig = serde_json::from_value(json!({
+        "id": "empty-target", "name": "empty-target", "db_type": DatabaseType::Sqlite,
+        "host": ":memory:", "port": 0, "username": "", "password": ""
+    }))
+    .unwrap();
+    state.configs.write().await.insert(target.id.clone(), target);
+    let mut request = transfer_request("index-preview".into(), "mysql-source", &source, "main", TransferMode::Append);
+    request.target_connection_id = "empty-target".into();
+    request.target_schema.clear();
+    request.tables = vec!["orders".into()];
+    request.target_table_names.insert("orders".into(), "NEW_ORDERS".into());
+    request.target_column_name_case = TransferColumnNameCase::Upper;
+    request.content = TransferContent::StructureOnly;
+    request.create_table = true;
+    let target_pool = state.get_or_create_pool(&request.target_connection_id, None).await.unwrap();
+
+    mysql::execute_query(&setup, &format!("CREATE DATABASE {source}"), false).await.unwrap();
+    let preview = async {
+        let ddl = format!(
+            "CREATE TABLE {source}.orders (id INT PRIMARY KEY, order_no BIGINT, tenant_id INT, status INT, \
+             KEY idx_status (status), UNIQUE KEY uk_tenant_order (tenant_id, order_no)) ENGINE=InnoDB"
+        );
+        mysql::execute_query(&setup, &ddl, false).await?;
+        let source_pool = state.get_or_create_pool(&request.source_connection_id, Some(&source)).await?;
+        let preview = Box::pin(preview_transfer_ownership(
+            &state,
+            &request,
+            &DatabaseType::Mysql,
+            &DatabaseType::Dameng,
+            &source_pool,
+            &target_pool,
+        ))
+        .await?;
+        Box::pin(transfer_table(
+            &state,
+            &request,
+            "orders",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Dameng,
+            &source_pool,
+            &target_pool,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        ))
+        .await?;
+        Ok::<_, String>(preview)
+    }
+    .await;
+    mysql::execute_query(&setup, &format!("DROP DATABASE {source}"), false).await.unwrap();
+
+    let structure = preview.unwrap().structure.unwrap();
+    let indexes = structure.operations.iter().filter(|op| op.kind == TransferStructureOperationKind::CreateIndex);
+    let tables = indexes.map(|op| op.target_table.as_deref()).collect::<Vec<_>>();
+    assert_eq!(tables, [Some("NEW_ORDERS"), Some("NEW_ORDERS")], "{}", structure.sql);
+    let sql = &structure.sql;
+    let statements =
+        sql.lines().filter(|line| line.starts_with("CREATE ") || line.starts_with("ALTER ")).collect::<Vec<_>>();
+    let [create, plain, unique, rename] = statements.as_slice() else { panic!("{sql}") };
+    let stage = create.strip_prefix("CREATE TABLE ").unwrap().strip_suffix(" (").unwrap();
+    assert!(stage.starts_with("\"DBX_STAGE_"), "{sql}");
+    assert!(plain.starts_with("CREATE INDEX \"IX_NEW_ORDERS_idx_status_"), "{sql}");
+    assert!(plain.ends_with(&format!(" ON {stage} (\"STATUS\");")), "{sql}");
+    assert!(unique.starts_with("CREATE UNIQUE INDEX \"IX_NEW_ORDERS_uk_tenant_order_"), "{sql}");
+    assert!(unique.ends_with(&format!(" ON {stage} (\"TENANT_ID\", \"ORDER_NO\");")), "{sql}");
+    assert_eq!(*rename, format!("ALTER TABLE {stage} RENAME TO \"NEW_ORDERS\";"));
+
+    // Execution generates fresh staging and index names. Inspect the keys on the published table.
+    let installed = execute_on_pool(
+        &state,
+        &target_pool,
+        "SELECT idx.\"unique\", col.name FROM pragma_index_list('NEW_ORDERS') AS idx \
+         JOIN pragma_index_info(idx.name) AS col WHERE idx.origin = 'c' ORDER BY idx.\"unique\", col.seqno",
+    )
+    .await
+    .unwrap();
+    assert_eq!(json!(installed.rows), json!([[0, "STATUS"], [1, "TENANT_ID"], [1, "ORDER_NO"]]));
 }
 
 #[test]
@@ -207,6 +303,8 @@ async fn run_live_mysql_cross_version_transfer_completes_on_small_stack() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -366,6 +464,8 @@ async fn live_mysql_transfer_keeps_columns_whose_comment_mentions_foreign_key() 
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -529,6 +629,8 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -597,6 +699,8 @@ async fn live_mysql_transfer_downgrades_unsupported_source_collations() {
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -908,6 +1012,8 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -968,6 +1074,8 @@ async fn live_mysql_transfer_structure_overwrite_rejects_incompatible_target_col
             target_table_name_case: TransferTableNameCase::Preserve,
             target_column_name_case: TransferColumnNameCase::Preserve,
             quote_target_column_names: true,
+            strip_not_null: false,
+            transaction_per_table: false,
             ownership_policy: TransferOwnershipPolicy::Preserve,
             batch_size: 10,
         };
@@ -1069,6 +1177,8 @@ async fn live_mysql_transfer_structure_only_rejects_incompatible_target_columns(
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1172,6 +1282,8 @@ async fn live_mysql_transfer_drop_target_parent_child_foreign_key() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1369,6 +1481,8 @@ async fn live_mysql_transfer_drop_target_rebuilds_incompatible_structure() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1561,6 +1675,8 @@ async fn live_mysql_transfer_drop_target_rejects_external_incoming_fk() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1656,6 +1772,8 @@ async fn live_mysql_transfer_drop_target_circular_foreign_keys() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -1889,6 +2007,8 @@ async fn live_mysql_transfer_drop_target_retains_backup_on_failure() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -2071,6 +2191,8 @@ async fn live_mysql_keyset_pagination_copies_every_row() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -2199,6 +2321,8 @@ async fn live_mysql_progress_read_survives_total_duration_beyond_timeout() {
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -2303,6 +2427,8 @@ async fn live_mysql_transfer_drop_target_inspects_dependent_views_without_the_us
         target_table_name_case: TransferTableNameCase::Preserve,
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
+        strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10,
     };
@@ -2556,4 +2682,175 @@ async fn live_mysql_transfer_copies_zero_dates_under_strict_target_sql_mode() {
     let _ = std::fs::remove_dir_all(dir);
     test_result.unwrap();
     cleanup.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires writable MySQL via DBX_LIVE_MYSQL_TRANSFER_* and row-based binlogging (or binlogging off)"]
+async fn live_mysql_transfer_same_connection_copies_native_values() {
+    use mysql_async::prelude::Queryable;
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let source = format!("dbx_copy_src_{}", &suffix[..12]);
+    let target = format!("dbx_copy_dst_{}", &suffix[..12]);
+    let connection_id = "native-copy";
+    let config = live_mysql_config(connection_id);
+    let setup_pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let mut setup = setup_pool.get_conn().await.unwrap();
+    setup.query_drop(format!("CREATE DATABASE `{source}`; CREATE DATABASE `{target}`")).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(connection_id.into(), config);
+    let outcome: Result<(), String> = async {
+        let setup_sql = format!(
+            "CREATE TABLE `{source}`.`sample` (id INT PRIMARY KEY, payload VARBINARY(20), d DATE, \
+             doubled INT GENERATED ALWAYS AS (id * 2) STORED, KEY key_date (d)) ENGINE=InnoDB; \
+             INSERT INTO `{source}`.`sample` (id,payload,d) VALUES (1, X'00FFAB', '2026-01-01'), \
+             (2, NULL, NULL), (3, X'C3A9', '2026-02-01')"
+        );
+        setup.query_drop(setup_sql).await.map_err(|error| error.to_string())?;
+        let src = state.get_or_create_pool(connection_id, Some(&source)).await?;
+        let dst = state.get_or_create_pool(connection_id, Some(&target)).await?;
+        async fn copy_count(setup: &mut mysql_async::Conn) -> u64 {
+            let (_, count): (String, String) =
+                setup.query_first("SHOW GLOBAL STATUS LIKE 'Com_insert_select'").await.unwrap().unwrap();
+            count.parse().unwrap()
+        }
+        let before = copy_count(&mut setup).await;
+        let mut request =
+            transfer_request(format!("native-copy-{suffix}"), connection_id, &source, &target, TransferMode::Append);
+        request.create_table = true;
+        request.tables = vec!["sample".into()];
+        let copied = transfer_table(
+            &state,
+            &request,
+            "sample",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &src,
+            &dst,
+            &Default::default(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await?;
+        assert_eq!(copied, 3);
+        assert_eq!(
+            copy_count(&mut setup).await,
+            before + 1,
+            "must exercise INSERT … SELECT; run on an idle fixture server"
+        );
+        let rows: Vec<(i32, Option<String>, Option<String>, i32)> = setup
+            .query(format!("SELECT id, HEX(payload), CAST(d AS CHAR), doubled FROM `{target}`.`sample` ORDER BY id"))
+            .await
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (1, Some("00FFAB".into()), Some("2026-01-01".into()), 2),
+                (2, None, None, 4),
+                (3, Some("C3A9".into()), Some("2026-02-01".into()), 6)
+            ]
+        );
+
+        request.target_table_names.insert("sample".into(), "filtered".into());
+        request.table_filters.insert("sample".into(), "id > 1".into());
+        let filtered = transfer_table(
+            &state,
+            &request,
+            "sample",
+            0,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &src,
+            &dst,
+            &Default::default(),
+            &mut Vec::new(),
+            None,
+            |_| {},
+        )
+        .await?;
+        assert_eq!(filtered, 2);
+        assert_eq!(copy_count(&mut setup).await, before + 1);
+        Ok(())
+    }
+    .await;
+    let cleanup = setup.query_drop(format!("DROP DATABASE `{source}`; DROP DATABASE `{target}`")).await;
+    outcome.unwrap();
+    cleanup.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires disposable MySQL 8 via DBX_LIVE_MYSQL_TRANSFER_*"]
+async fn live_mysql_table_transaction() {
+    use dbx_core::transfer::{clear_cancelled, set_cancelled};
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let src = format!("dbx_tx_src_{id}");
+    let dst = format!("dbx_tx_dst_{id}");
+    let config = live_mysql_config(&id);
+    let pool = mysql::connect(&mysql_url(&config), Duration::from_secs(10)).await.unwrap();
+    let dir = std::env::temp_dir().join(&id);
+    std::fs::create_dir_all(&dir).unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+    let state = Arc::new(AppState::new(storage));
+    state.configs.write().await.insert(id.clone(), config);
+    for db in [&src, &dst] {
+        mysql::execute_query(&pool, &format!("CREATE DATABASE `{db}`"), false).await.unwrap();
+    }
+    let source = state.get_or_create_pool(&id, Some(&src)).await.unwrap();
+    let target = state.get_or_create_pool(&id, Some(&dst)).await.unwrap();
+    let mut req = transfer_request(id.clone(), &id, &src, &dst, TransferMode::Append);
+    req.transaction_per_table = true;
+    req.content = TransferContent::DataOnly;
+    req.tables = ["good", "conflict", "cancelled", "unsupported"].map(String::from).to_vec();
+    let mut results = Vec::new();
+    for (index, table) in req.tables.iter().enumerate() {
+        let engine = if table == "unsupported" { "MyISAM" } else { "InnoDB" };
+        let seed = if table == "conflict" { 4 } else { 99 };
+        let ddl = format!(
+            "CREATE TABLE {src}.{table} (id INT PRIMARY KEY) ENGINE=InnoDB;
+            INSERT INTO {src}.{table} VALUES (1),(2),(3),(4),(5);
+            CREATE TABLE {dst}.{table} (id INT PRIMARY KEY) ENGINE={engine};
+            INSERT INTO {dst}.{table} VALUES ({seed})"
+        );
+        mysql::execute_query(&pool, &ddl, false).await.unwrap();
+        let mut saw_batch = false;
+        let result = transfer_table(
+            &state,
+            &req,
+            table,
+            index,
+            &DatabaseType::Mysql,
+            &DatabaseType::Mysql,
+            &source,
+            &target,
+            &std::collections::HashMap::new(),
+            &mut Vec::new(),
+            None,
+            |p| {
+                if p.rows_transferred > 0 {
+                    saw_batch = true;
+                    if table == "cancelled" {
+                        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(set_cancelled(&id)));
+                    }
+                }
+            },
+        )
+        .await;
+        clear_cancelled(&id).await;
+        results.push((result, saw_batch));
+    }
+    let mut rows = Vec::new();
+    for table in &req.tables {
+        rows.push(query_text(&pool, &format!("SELECT GROUP_CONCAT(id ORDER BY id) FROM {dst}.{table}")).await);
+    }
+    mysql::execute_query(&pool, &format!("DROP DATABASE {src}; DROP DATABASE {dst}"), false).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(rows, ["1,2,3,4,5,99", "4", "99", "99"], "{results:?}");
+    assert_eq!(results[0].0, Ok(5));
+    assert!(results[1].1 && results[1].0.as_ref().unwrap_err().contains("Duplicate"));
+    assert!(results[2].1 && results[2].0.as_ref().unwrap_err().contains("Cancelled"));
+    assert!(results[3].0.as_ref().unwrap_err().contains("InnoDB"));
 }

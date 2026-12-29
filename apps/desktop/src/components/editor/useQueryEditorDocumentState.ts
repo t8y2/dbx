@@ -1,4 +1,5 @@
-import { watch, nextTick } from "vue";
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
+import { computed, watch, nextTick } from "vue";
 import { foldEffect, foldedRanges, unfoldEffect } from "@codemirror/language";
 import { Transaction, type StateEffect } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
@@ -68,6 +69,11 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
 
   let viewportOwnerTabId = props.tabId;
   let changingDocument = false;
+  // CodeMirror normalizes every line separator inside the document to "\n", so
+  // the model text can only be compared with — and dispatched into — the
+  // document with its "\r" stripped. Which separator style the tab uses is
+  // restored on the way out in QueryEditor's emitModelValue (#16230).
+  const lfModelValue = computed(() => props.modelValue.replace(/\r\n/g, "\n"));
 
   function recordBookmarks(currentView: EditorViewType) {
     if (changingDocument || isEditorComposing(currentView)) return;
@@ -157,7 +163,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
   function swapEditorDocument(doc: string) {
     const currentView = view.value;
     if (!currentView || !runtime.historyResetComp || !runtime.codeMirrorHistory) return;
-    if (doc !== currentView.state.doc.toString()) {
+    if (doc !== sqlDocumentText(currentView.state.doc)) {
       currentView.dispatch({
         changes: { from: 0, to: currentView.state.doc.length, insert: doc },
         annotations: Transaction.addToHistory.of(false),
@@ -175,10 +181,10 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     latestViewport = props.initialViewport;
     lastEmittedViewport = props.initialViewport;
     const currentView = view.value;
-    if (currentView && currentEditorDocText(currentView) !== savedSqlFoldDocument(props.modelValue)) {
+    if (currentView && currentEditorDocText(currentView) !== savedSqlFoldDocument(lfModelValue.value)) {
       changingDocument = true;
       try {
-        swapEditorDocument(props.modelValue);
+        swapEditorDocument(lfModelValue.value);
       } finally {
         changingDocument = false;
       }
@@ -199,6 +205,10 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     viewportOwnerTabId = tabId;
     lastEmittedViewport = undefined;
     clearScheduledPreviewContextRefresh();
+    // Take the incoming state out before evicting. The active view owns it
+    // now, and its old snapshot must not displace an inactive tab's undo stack.
+    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
+    if (tabId !== undefined) tabStateCache.delete(tabId);
     if (prevTabId !== undefined) {
       tabStateCache.set(prevTabId, {
         state: currentView.state,
@@ -209,9 +219,8 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
         if (!oldest.done) tabStateCache.delete(oldest.value);
       }
     }
-    const cached = tabId === undefined ? undefined : tabStateCache.get(tabId);
     if (!cached) {
-      swapEditorDocument(doc);
+      swapEditorDocument(lfModelValue.value);
       restoreBookmarks();
       // First activation in this editor instance (or a cache-evicted tab, e.g.
       // beyond MAX_CACHED_TAB_STATES): restore the tab's saved cursor and scroll
@@ -240,14 +249,14 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
     applyEditorShortcutKeymaps();
     applyEditorIndentExtension();
     applyEditorCompletionExtension();
-    const previousDoc = currentView.state.doc.toString();
-    const documentChanged = doc !== previousDoc;
+    const previousDoc = sqlDocumentText(currentView.state.doc);
+    const documentChanged = lfModelValue.value !== previousDoc;
     const hydrating = !previousDoc.length && !!props.bookmarkLines?.length;
     if (documentChanged) {
       // Content changed while the tab was inactive (external file change, AI
       // edit, another split group): apply it as a regular undoable edit.
       currentView.dispatch({
-        changes: bookmarkDocumentChange(previousDoc, doc),
+        changes: bookmarkDocumentChange(previousDoc, lfModelValue.value),
       });
     }
     // Store-mapped positions take precedence over a cached editor's net diff:
@@ -288,13 +297,13 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
       if (props.autoFocus) restoreEditorFocus();
       return;
     }
-    if (val !== currentEditorDocText(view.value)) {
+    if (lfModelValue.value !== currentEditorDocText(view.value)) {
       if (isEditorComposing(view.value)) return;
       const wasEmpty = !view.value.state.doc.length;
       const hydrating = wasEmpty && !!props.bookmarkLines?.length;
       changingDocument = true;
       try {
-        view.value.dispatch({ changes: bookmarkDocumentChange(currentEditorDocText(view.value), val) });
+        view.value.dispatch({ changes: bookmarkDocumentChange(currentEditorDocText(view.value), lfModelValue.value) });
         if (hydrating || props.bookmarkDocument === val) restoreBookmarks();
         if (wasEmpty && props.initialFolds) restoreFolds();
       } finally {
@@ -518,6 +527,7 @@ export function useQueryEditorDocumentState(options: QueryEditorDocumentStateOpt
 
   return {
     initializeDocument,
+    isSyncingDocument: () => changingDocument,
     normalizedEditorSelection,
     restoreEditorSelection,
     performEditorReveal,

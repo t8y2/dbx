@@ -278,6 +278,398 @@ async fn duplicate_connection_preserves_secrets_ssh_and_sidebar_group() {
 }
 
 #[tokio::test]
+async fn update_connection_updates_jdbc_by_id_and_batch_refreshes_by_host_without_leaking_passwords() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let initial_policy = dbx_core::storage::McpGlobalPolicy {
+        read_only: false,
+        allow_dangerous_sql: false,
+        allowed_connection_ids: Some(vec![
+            "jdbc-oracle".to_string(),
+            "mysql-primary".to_string(),
+            "pg-primary".to_string(),
+        ]),
+        ..Default::default()
+    };
+    storage.save_mcp_global_policy(&initial_policy).await.expect("enable MCP write policy with scope");
+
+    let jdbc: ConnectionConfig = serde_json::from_value(json!({
+        "id": "jdbc-oracle",
+        "name": "Oracle Prod JDBC",
+        "note": "preserve jdbc metadata",
+        "db_type": "jdbc",
+        "driver_profile": "jdbc",
+        "host": "",
+        "port": 0,
+        "username": "ora_old",
+        "password": "ora-old-password",
+        "database": "ORCL",
+        "default_schema": "APP",
+        "connection_string": "jdbc:oracle:thin:@//10.10.0.5:1521/ORCLPDB1",
+        "jdbc_driver_class": "oracle.jdbc.OracleDriver",
+        "jdbc_driver_paths": ["/drivers/ojdbc11.jar"],
+        "save_password": true,
+        "ssl": true,
+        "transport_layers": [{
+            "type": "ssh",
+            "id": "bastion",
+            "name": "Bastion",
+            "enabled": true,
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "ops",
+            "password": "ssh-keep-password",
+            "key_path": "/keys/ops",
+            "key_passphrase": "ssh-keep-passphrase",
+            "auth_method": "key+password"
+        }]
+    }))
+    .expect("jdbc connection");
+    let mysql: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-primary",
+        "name": "MySQL Shared Host",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "my_old",
+        "password": "my-old-password",
+        "database": "shop",
+        "save_password": true
+    }))
+    .expect("mysql connection");
+    let pg: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-primary",
+        "name": "Postgres Shared Host",
+        "db_type": "postgres",
+        "host": "10.10.0.5",
+        "port": 5432,
+        "username": "pg_old",
+        "password": "pg-old-password",
+        "database": "analytics",
+        "save_password": true
+    }))
+    .expect("postgres connection");
+    let out_of_scope: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-restricted",
+        "name": "MySQL Out Of Scope",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "restricted_user",
+        "password": "restricted-secret-must-stay",
+        "database": "finance",
+        "save_password": true
+    }))
+    .expect("out-of-scope connection");
+    storage.save_connections(&[jdbc.clone(), mysql.clone(), pg.clone(), out_of_scope.clone()]).await.unwrap();
+
+    let sidebar = json!({
+        "groups": [{ "id": "prod", "name": "Production", "collapsed": false }],
+        "order": [{
+            "type": "group",
+            "id": "prod",
+            "children": [
+                { "type": "connection", "id": "jdbc-oracle" },
+                { "type": "connection", "id": "mysql-primary" }
+            ]
+        }, { "type": "connection", "id": "pg-primary" }, { "type": "connection", "id": "mysql-restricted" }]
+    });
+    storage.save_sidebar_layout(&sidebar).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Update JDBC connection by connection_id.
+    let jdbc_new_secret = "ora-rotated-secret-42";
+    let single_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "jdbc-oracle",
+                    "username": "ora_rotated",
+                    "password": jdbc_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("single update call");
+    assert_ne!(single_result.is_error, Some(true), "unexpected error: {:?}", single_result.content);
+    let single_text = &single_result.content[0].as_text().expect("text result").text;
+    assert!(single_text.contains("Oracle Prod JDBC"));
+    assert!(single_text.contains("ora_rotated"));
+    assert!(!single_text.contains(jdbc_new_secret), "raw password must never appear in tool text");
+    let single_structured = single_result.structured_content.as_ref().expect("structured result");
+    assert_eq!(single_structured["updated_count"], 1);
+    assert_eq!(single_structured["updated"][0]["id"], "jdbc-oracle");
+    assert_eq!(single_structured["updated"][0]["host"], "10.10.0.5");
+    assert_eq!(single_structured["updated"][0]["port"], 1521);
+    assert!(!single_structured.to_string().contains(jdbc_new_secret));
+
+    // 2) Batch update by host + optional port + optional database_type.
+    let mysql_new_secret = "mysql-rotated-secret-99";
+    let batch_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "port": 3306,
+                    "database_type": "mysql",
+                    "username": "my_rotated",
+                    "password": mysql_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("batch update call");
+    assert_ne!(batch_result.is_error, Some(true), "unexpected error: {:?}", batch_result.content);
+    let batch_text = &batch_result.content[0].as_text().expect("text result").text;
+    assert!(batch_text.contains("mysql-primary"));
+    assert!(!batch_text.contains("mysql-restricted"));
+    assert!(!batch_text.contains(mysql_new_secret), "raw password must never appear in batch output");
+    let batch_structured = batch_result.structured_content.as_ref().expect("structured batch result");
+    assert_eq!(batch_structured["updated_count"], 1);
+    assert_eq!(batch_structured["updated"][0]["id"], "mysql-primary");
+    assert!(!batch_structured.to_string().contains(mysql_new_secret));
+
+    // 3) Out-of-scope connection_id is blocked with CONNECTION_OUT_OF_SCOPE.
+    let out_of_scope_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "mysql-restricted",
+                    "password": "must-not-apply"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("out-of-scope update call");
+    assert_eq!(out_of_scope_res.is_error, Some(true));
+    assert!(out_of_scope_res.content[0].as_text().unwrap().text.contains("CONNECTION_OUT_OF_SCOPE"));
+
+    // 4) Switching to read-only policy immediately blocks updates.
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..initial_policy.clone() })
+        .await
+        .unwrap();
+    let ro_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "password": "must-not-apply-ro"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("read-only update call");
+    assert_eq!(ro_res.is_error, Some(true));
+    assert!(ro_res.content[0].as_text().unwrap().text.contains("MCP_READ_ONLY"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // Verify persisted state on reopened storage.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+
+    let mut expected_jdbc = jdbc.clone();
+    expected_jdbc.username = "ora_rotated".to_string();
+    expected_jdbc.password = jdbc_new_secret.to_string();
+    assert_eq!(by_id("jdbc-oracle"), &expected_jdbc);
+
+    assert_eq!(by_id("mysql-primary").username, "my_rotated");
+    assert_eq!(by_id("mysql-primary").password, mysql_new_secret);
+    assert_eq!(by_id("pg-primary").username, "pg_old");
+    assert_eq!(by_id("pg-primary").password, "pg-old-password");
+    assert_eq!(by_id("mysql-restricted").username, "restricted_user");
+    assert_eq!(by_id("mysql-restricted").password, "restricted-secret-must-stay");
+    assert_eq!(reopened.load_sidebar_layout().await.unwrap(), Some(sidebar));
+}
+
+#[tokio::test]
+async fn update_connection_blocks_read_only_connection_group_and_empty_credentials_end_to_end() {
+    use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpVisibilityMode};
+
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+
+    let writable: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-writable",
+        "name": "PG Writable",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_write",
+        "password": "p-write-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let conn_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-conn-ro",
+        "name": "PG Conn ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_conn_ro",
+        "password": "p-conn-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let grp_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-grp-ro",
+        "name": "PG Group ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_grp_ro",
+        "password": "p-grp-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    storage.save_connections(&[writable, conn_ro, grp_ro]).await.unwrap();
+    storage
+        .save_sidebar_layout(&json!({
+            "groups": [{ "id": "ro-group", "name": "ReadOnly Group", "collapsed": false }],
+            "order": [
+                { "type": "connection", "id": "pg-writable" },
+                { "type": "connection", "id": "pg-conn-ro" },
+                {
+                    "type": "group",
+                    "id": "ro-group",
+                    "children": [{ "type": "connection", "id": "pg-grp-ro" }]
+                }
+            ]
+        }))
+        .await
+        .unwrap();
+
+    let mut v2 = McpAccessPolicy {
+        default_access: McpAccessLevel::Write,
+        visibility: McpVisibilityMode::All,
+        ..Default::default()
+    };
+    v2.rules.insert(
+        McpRuleTarget::Connection { id: "pg-conn-ro".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    v2.rules.insert(
+        McpRuleTarget::Group { id: "ro-group".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    storage.save_mcp_access_policy(&v2).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Empty password and empty username must fail with INVALID_ARGUMENTS (single & batch).
+    for args in [
+        json!({ "connection_id": "pg-writable", "password": "" }),
+        json!({ "host": "10.10.0.9", "password": "" }),
+        json!({ "connection_id": "pg-writable", "username": "" }),
+        json!({ "host": "10.10.0.9", "username": "  " }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("empty credential call");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
+
+    // 2) Single-connection updates on access=read connection and group-inherited access=read connection are rejected.
+    for args in [
+        json!({ "connection_id": "pg-conn-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Conn ReadOnly", "password": "blocked-secret" }),
+        json!({ "connection_id": "pg-grp-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Group ReadOnly", "password": "blocked-secret" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("read-only target call");
+        assert_eq!(res.is_error, Some(true));
+        let text = &res.content[0].as_text().unwrap().text;
+        assert!(text.contains("MCP_READ_ONLY"), "{text}");
+        assert!(!text.contains("blocked-secret"));
+    }
+
+    // 3) Host-batch updates ONLY writable connection and skips both read-only connections.
+    let batch_secret = "pg-batch-rotated-secret";
+    let batch = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.9",
+                    "port": 5432,
+                    "username": "u_write_rotated",
+                    "password": batch_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("host batch call");
+    assert_ne!(batch.is_error, Some(true), "unexpected batch error: {:?}", batch.content);
+    let batch_text = &batch.content[0].as_text().unwrap().text;
+    assert!(!batch_text.contains(batch_secret));
+    let structured = batch.structured_content.as_ref().expect("structured batch output");
+    assert_eq!(structured["updated_count"], 1);
+    assert_eq!(structured["updated"][0]["id"], "pg-writable");
+    assert_eq!(structured["skipped_count"], 2);
+    assert!(!structured.to_string().contains(batch_secret));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // 4) Reopen storage and confirm persisted secrets on read-only targets were never altered or cleared.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(by_id("pg-writable").username, "u_write_rotated");
+    assert_eq!(by_id("pg-writable").password, batch_secret);
+    assert_eq!(by_id("pg-conn-ro").username, "u_conn_ro");
+    assert_eq!(by_id("pg-conn-ro").password, "p-conn-ro-initial");
+    assert_eq!(by_id("pg-grp-ro").username, "u_grp_ro");
+    assert_eq!(by_id("pg-grp-ro").password, "p-grp-ro-initial");
+}
+
+#[tokio::test]
 async fn local_backend_picks_up_connections_added_after_startup_without_reload() {
     // Regression for issue #5428: after an agent connects to MCP, a connection created in the DBX
     // desktop UI is not reflected in the MCP server's AppState.configs in-memory cache, so the
@@ -743,4 +1135,272 @@ async fn call_query(client: &rmcp::service::RunningService<rmcp::RoleClient, ()>
     let text = result.content[0].as_text().expect("text result").text.clone();
     assert_ne!(result.is_error, Some(true), "MongoDB command failed: {text}");
     text
+}
+
+#[tokio::test]
+async fn local_backend_explain_query_returns_structured_sqlite_plan_and_blocks_writes() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("explain.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-explain",
+        "name": "sqlite-explain",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..Default::default() })
+        .await
+        .expect("save read-only policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    for ddl_or_seed in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)",
+        "CREATE INDEX idx_orders_user ON orders(user_id)",
+        "INSERT INTO users VALUES (1, 'Alice')",
+        "INSERT INTO orders VALUES (10, 1, 99)",
+    ] {
+        backend.execute_query(&connection, database, ddl_or_seed, None, None).await.expect("seed sqlite database");
+    }
+    let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1. Full table scan plan on users.
+    let full_scan = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT * FROM users",
+                    "timeout_secs": 10
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain full scan");
+    assert_ne!(full_scan.is_error, Some(true), "unexpected explain error: {:?}", full_scan.content);
+    let structured = full_scan.structured_content.as_ref().expect("structuredContent on dbx_explain_query");
+    assert_eq!(structured["mode"], json!("estimated"));
+    assert_eq!(structured["db_type"], json!("sqlite"));
+    assert_eq!(structured["format"], json!("json"));
+    assert_eq!(structured["summary"]["has_full_scan"], json!(true));
+    assert_eq!(structured["summary"]["tables"], json!(["users"]));
+    assert!(structured["raw_plan"].as_array().is_some_and(|rows| !rows.is_empty()));
+
+    // 2. Indexed lookup plan on orders.
+    let indexed = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT id FROM orders WHERE user_id = 1"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain indexed lookup");
+    assert_ne!(indexed.is_error, Some(true), "unexpected explain error: {:?}", indexed.content);
+    let indexed_structured = indexed.structured_content.as_ref().expect("structuredContent");
+    assert_eq!(indexed_structured["summary"]["has_full_scan"], json!(false));
+    assert_eq!(indexed_structured["summary"]["indexes"], json!(["idx_orders_user"]));
+
+    // 3. Reject write / EXPLAIN ANALYZE / invalid timeout and confirm data is untouched.
+    for (args, expected_code) in [
+        (json!({ "connection_id": "sqlite-explain", "sql": "DELETE FROM users" }), "EXPLAIN_QUERY_REJECTED"),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "EXPLAIN ANALYZE SELECT * FROM users" }),
+            "EXPLAIN_QUERY_REJECTED",
+        ),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "SELECT * FROM users", "timeout_secs": 0 }),
+            "INVALID_TIMEOUT",
+        ),
+    ] {
+        let rejected = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_explain_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_explain_query");
+        assert_eq!(rejected.is_error, Some(true));
+        let text = rejected.content[0].as_text().expect("error text").text.as_str();
+        assert!(text.contains(expected_code), "expected {expected_code}, got: {text}");
+    }
+
+    let check = backend
+        .execute_query(&connection, database, "SELECT COUNT(*) FROM users", None, None)
+        .await
+        .expect("count users");
+    assert_eq!(check.rows[0][0], json!(1), "dbx_explain_query must never mutate data");
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("timeout.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-timeout",
+        "name": "sqlite-timeout",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "query_timeout_secs": 60,
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    backend.execute_query(&connection, database, "SELECT 1", None, None).await.expect("initialize sqlite file");
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // Infinite recursive CTE triggers a real 1s per-call timeout and interrupts SQLite.
+    let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
+    let started = std::time::Instant::now();
+    let timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": slow_sql,
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_query");
+    assert_eq!(timed_out.is_error, Some(true));
+    let timeout_text = timed_out.content[0].as_text().expect("timeout text").text.as_str();
+    assert!(timeout_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {timeout_text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "timeout took too long: {:?}", started.elapsed());
+
+    // A follow-up query must succeed promptly, proving SQLite was actually interrupted.
+    let follow_up = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 42 AS answer"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("follow-up query must not hang after interrupt")
+    .expect("call follow-up query");
+    assert_ne!(follow_up.is_error, Some(true), "follow-up failed: {:?}", follow_up.content);
+    assert!(follow_up.content[0].as_text().expect("follow-up text").text.contains("42"));
+
+    // Batch per-call timeout must interrupt the slow statement (either via
+    // per-statement timeout in structured `results` or via overall `QUERY_TIMEOUT`)
+    // and keep the connection healthy.
+    let batch_started = std::time::Instant::now();
+    let batch_timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_batch").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": format!("SELECT 1; {slow_sql}"),
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_batch");
+    let batch_text = batch_timed_out.content[0].as_text().expect("batch timeout text").text.as_str();
+    if batch_timed_out.is_error == Some(true) {
+        assert!(batch_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {batch_text}");
+    } else {
+        let structured = batch_timed_out.structured_content.as_ref().expect("structured batch results");
+        let results = structured["results"].as_array().expect("batch results array");
+        assert_eq!(results.len(), 2, "expected 2 statement results, got: {structured}");
+        assert!(results[0].get("execution_error").is_none(), "statement 1 should succeed: {structured}");
+        assert_eq!(results[1]["execution_error"], json!(true));
+        let stmt_error = results[1]["error_message"].as_str().expect("statement 2 timeout message");
+        assert!(
+            dbx_core::query::is_dbx_query_timeout_error(&stmt_error.to_ascii_lowercase()),
+            "expected timeout error for statement 2, got: {stmt_error}"
+        );
+    }
+    assert!(
+        batch_started.elapsed() < std::time::Duration::from_secs(5),
+        "batch timeout took too long: {:?}",
+        batch_started.elapsed()
+    );
+
+    let after_batch = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 99 AS after_batch"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("query after timed-out batch must not hang")
+    .expect("call query after batch");
+    assert_ne!(after_batch.is_error, Some(true), "after-batch query failed: {:?}", after_batch.content);
+    assert!(after_batch.content[0].as_text().expect("after-batch text").text.contains("99"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
 }

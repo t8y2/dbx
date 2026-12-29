@@ -15,12 +15,14 @@ export const TAB_MENU_ACTIONS = {
   pin: ["contextMenu.pinTab", "top"],
   saveAll: ["contextMenu.saveAllTabs", "top"],
   reopen: ["contextMenu.reopenClosedTab", "top"],
+  recentTabs: ["tabs.recentTabsTitle", "top"],
   recentTables: ["tabs.recentTablesTitle", "top"],
   close: ["contextMenu.closeTab", "top"],
   closeOthers: ["contextMenu.closeOtherTabs", "group"],
   closeBefore: ["contextMenu.closeLeftTabs", "group"],
   closeAfter: ["contextMenu.closeRightTabs", "group"],
   closeAll: ["contextMenu.closeAllTabs", "group"],
+  closeGroupOthers: ["contextMenu.closeOtherTabsInGroup", "group"],
   closeGroup: ["contextMenu.closeTabGroup", "group"],
   compactTitle: ["contextMenu.compactTabTitle", "top"],
   procedureSignature: ["contextMenu.hideProcedureTabSignatures", "top"],
@@ -36,7 +38,7 @@ export interface TabMenuItem extends ContextMenuItem {
   children?: TabMenuItem[];
 }
 
-export const tabMenuPreferenceModel = createMenuPreferenceModel<TabMenuActionId>(TAB_MENU_ACTIONS, ["close", "closeAll"]);
+export const tabMenuPreferenceModel = createMenuPreferenceModel<TabMenuActionId>(TAB_MENU_ACTIONS, ["close"]);
 export const normalizeTabMenuPreferences = tabMenuPreferenceModel.normalize;
 
 function trimSeparators(items: TabMenuItem[]): TabMenuItem[] {
@@ -88,6 +90,7 @@ export function applyTabMenuPreferences(items: TabMenuItem[], preferences: TabMe
     if (slot === lastSlot) return ordered.slice(index);
     return [ordered[index++]!];
   });
+  if (lastSlot === -1 && ordered.length) result.unshift(...ordered);
   if (grouped.length) result.push({ ...more, children: grouped });
   return trimSeparators(result);
 }

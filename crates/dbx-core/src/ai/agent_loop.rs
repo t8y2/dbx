@@ -484,6 +484,8 @@ async fn run_agent_loop_inner(
                 .map(|config| config.name.clone())
                 .unwrap_or_else(|| agent_ctx.connection_id.clone())
         };
+        let plugin_enabled_tools =
+            crate::plugin_mcp::cli_readonly_external_tool_names(&agent_ctx.state, &agent_ctx.connection_id).await;
         let options = crate::ai_cli_agent::CliAgentRunOptions {
             connection_id: agent_ctx.connection_id.clone(),
             connection_name,
@@ -495,6 +497,7 @@ async fn run_agent_loop_inner(
             allow_dangerous: agent_ctx.sql_permissions.allow_dangerous,
             confirmed_write_sql: agent_ctx.sql_permissions.confirmed_write_sql.clone(),
             mcp_server_command: agent_ctx.cli_mcp_server_command.clone(),
+            plugin_enabled_tools,
         };
         if matches!(config.provider, AiProvider::ClaudeCodeCli) {
             let prompt = crate::ai_claude_code_cli::build_claude_code_prompt(
@@ -2976,5 +2979,223 @@ mod tests {
         };
         let answer = "你好！我是 DBX 的数据库助手。有什么可以帮你的吗？";
         assert_eq!(validate_final_answer(Some(&contract), answer), FinalAnswerCheck::Satisfied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_cli_run_receives_authorized_readonly_sftp_tools_in_enabled_tools() {
+        use crate::ai::{AiApiStyle, AiAuthMethod, AiReasoningLevel};
+        use crate::models::connection::ConnectionConfig;
+        use crate::storage::{McpGlobalPolicy, PluginMcpAccessLevel, PluginMcpGrant};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_root = plugins_dir.join("io.dbx.ssh");
+        std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+        std::fs::write(plugin_root.join("bin").join("ssh-backend"), b"fake").unwrap();
+        std::fs::write(
+            plugin_root.join("manifest.json"),
+            serde_json::to_vec(&json!({
+                "manifest_version": 1,
+                "id": "io.dbx.ssh",
+                "name": "SSH Terminal",
+                "version": "1.2.0",
+                "publisher": "dbx",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+                "contributions": [{
+                    "type": "mcp",
+                    "id": "io.dbx.ssh.mcp",
+                    "external_tools": true,
+                    "toolsets": [{ "id": "files", "title": "SFTP" }],
+                    "tools": {
+                        "sftp_stat": { "toolset": "files", "access": "read" },
+                        "sftp_list_dir": { "toolset": "files", "access": "read" },
+                        "sftp_write_file": { "toolset": "files", "access": "write" },
+                        "ssh_exec": { "access": "full" }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            plugins_dir,
+            dir.path().join("agents"),
+            "1.0.0",
+        ));
+
+        let ssh_allowed: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-1",
+            "name": "Prod SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.1",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        let ssh_denied: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-2",
+            "name": "Blocked SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.2",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        state.storage.save_connections(&[ssh_allowed.clone(), ssh_denied.clone()]).await.unwrap();
+        state.configs.write().await.insert(ssh_allowed.id.clone(), ssh_allowed);
+        state.configs.write().await.insert(ssh_denied.id.clone(), ssh_denied);
+        // Even with a Full external grant saved, Codex CLI must only receive read-only SFTP tools.
+        state
+            .storage
+            .save_plugin_mcp_grant(
+                "io.dbx.ssh",
+                PluginMcpGrant {
+                    external: true,
+                    ceiling: PluginMcpAccessLevel::Full,
+                    approved_tools: [
+                        ("sftp_stat".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_list_dir".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_write_file".to_string(), PluginMcpAccessLevel::Write),
+                        ("ssh_exec".to_string(), PluginMcpAccessLevel::Full),
+                    ]
+                    .into(),
+                    disabled_tools: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["ssh-1".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let captured_args = dir.path().join("codex-args.txt");
+        let fake_codex = dir.path().join("codex");
+        std::fs::write(
+            &fake_codex,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" > \"{}\"\n\
+                 cat >/dev/null\n\
+                 printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\n\
+                 printf '%s\\n' '{{\"type\":\"turn.completed\"}}'\n",
+                captured_args.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&fake_codex).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, permissions).unwrap();
+
+        let config = AiConfig {
+            provider: AiProvider::CodexCli,
+            api_key: String::new(),
+            auth_method: AiAuthMethod::Bearer,
+            endpoint: String::new(),
+            model: "default".to_string(),
+            models: Vec::new(),
+            api_style: AiApiStyle::Completions,
+            custom_headers: Default::default(),
+            proxy_enabled: false,
+            proxy_url: String::new(),
+            skip_tls_verify: false,
+            enable_thinking: true,
+            reasoning_level: AiReasoningLevel::Default,
+            max_output_tokens: None,
+            runtime_effort: None,
+            context_window: None,
+            max_retries: None,
+            codex_cli_path: Some(fake_codex.to_string_lossy().to_string()),
+            codex_cli_env: Default::default(),
+            claude_code_cli_path: None,
+            claude_code_cli_env: Default::default(),
+            pi_agent_cli_path: None,
+            pi_agent_cli_env: Default::default(),
+            opencode_cli_path: None,
+            opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
+            cursor_cli_path: None,
+            cursor_cli_env: Default::default(),
+            grok_cli_path: None,
+            grok_cli_env: Default::default(),
+            codebuddy_cli_path: None,
+            codebuddy_cli_env: Default::default(),
+            qoder_cli_path: None,
+            qoder_cli_env: Default::default(),
+        };
+        let messages = vec![AiMessage {
+            role: "user".to_string(),
+            content: "check /etc/hosts".to_string(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }];
+
+        let run_for = |connection_id: &str| {
+            let state = state.clone();
+            let config = config.clone();
+            let messages = messages.clone();
+            let captured_args = captured_args.clone();
+            let connection_id = connection_id.to_string();
+            async move {
+                let ctx = AgentLoopContext {
+                    state,
+                    connection_id,
+                    database: String::new(),
+                    selected_databases: Vec::new(),
+                    plugin_connection_ids: Vec::new(),
+                    schema: None,
+                    db_type: DatabaseType::Plugin,
+                    cli_mcp_server_command: None,
+                    sql_permissions: agent_tools::AgentSqlPermissions::default(),
+                    max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+                    prompt_cache_key: None,
+                    session_id: None,
+                    host_runtime: None,
+                    allow_skills: false,
+                };
+                let answer = run_agent_loop(&config, "sys", &messages, &ctx, |_| {}, &Notify::new(), None, None, true)
+                    .await
+                    .unwrap();
+                assert_eq!(answer, "ok");
+                std::fs::read_to_string(&captured_args).unwrap()
+            }
+        };
+
+        let allowed_args = run_for("ssh-1").await;
+        let enabled_line = allowed_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(enabled_line.contains("\"dbx_list_connections\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_stat\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_list_dir\""), "{enabled_line}");
+        assert!(!enabled_line.contains("sftp_write_file"), "{enabled_line}");
+        assert!(!enabled_line.contains("ssh_exec"), "{enabled_line}");
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_SCOPE_CONNECTION_ID=\"ssh-1\""));
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_ALLOW_WRITES=\"0\""));
+
+        let denied_args = run_for("ssh-2").await;
+        let denied_enabled_line = denied_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(!denied_enabled_line.contains("dbx_ssh__"), "{denied_enabled_line}");
     }
 }

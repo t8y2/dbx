@@ -30,6 +30,10 @@ and cancels only earlier runs for the same PR on different commits. Fork runs
 without a PR association require a unique PR in the source branch's history.
 Manual CI reruns do not emit the `requested` event.
 
+Closing a PR to `main` requests the read-only `PR closed` workflow outside the
+author queue. The same default-branch cleanup checks that the PR is still
+closed before cancelling each active CI run, including runs on the final commit.
+
 The repository owner (`t8y2` here, compared with `github.repository_owner`) is
 exempt from author-level limits. Owner PRs retain one cancellation group per PR,
 so separate owner PRs run independently and a new commit cancels that PR's old

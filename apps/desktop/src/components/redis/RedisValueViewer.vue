@@ -5,7 +5,7 @@ import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
 import { onClickOutside } from "@vueuse/core";
 import { DynamicScroller, DynamicScrollerItem, RecycleScroller } from "vue-virtual-scroller";
-import { ChevronDown, Copy, ClipboardCopy, Eye, Trash2, Save, Plus, Loader2, Pencil, WrapText, ArrowUp, ArrowDown, ArrowUpDown, Search, Pause, X, FileArchive, Download } from "@lucide/vue";
+import { ChevronDown, Copy, ClipboardCopy, Eye, Trash2, Save, Plus, Loader2, Pencil, WrapText, ArrowUp, ArrowDown, ArrowUpDown, Search, Pause, X, FileArchive, Download, TerminalSquare } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -105,7 +105,12 @@ const redisExpiryTransport = {
   setExpireAt: api.redisSetExpireAt,
 };
 
-const emit = defineEmits<{ deleted: [keyRaw: string]; loaded: [value: RedisValue]; renamed: [oldKeyRaw: string, newKeyRaw: string, newKeyDisplay: string] }>();
+const emit = defineEmits<{
+  deleted: [keyRaw: string];
+  loaded: [value: RedisValue];
+  renamed: [oldKeyRaw: string, newKeyRaw: string, newKeyDisplay: string];
+  queryCollection: [keyRaw: string, kind: "list" | "zset"];
+}>();
 
 const REDIS_JSON_WRAP_STORAGE_KEY = "dbx-redis-json-word-wrap";
 const REDIS_JSON_UNICODE_MODE_STORAGE_KEY = "dbx-redis-json-unicode-mode";
@@ -126,6 +131,8 @@ const exportFormat = ref<"json" | "csv">("json");
 const exportScope = ref<RedisExportScope>("loaded");
 /** Items read so far by a running full-value export; null while idle. */
 const exportProgress = ref<number | null>(null);
+/** True from the click until the file is saved, so a second click cannot start another export. */
+const exporting = ref(false);
 let exportAbortController: AbortController | null = null;
 /** The last failed read. Without it a failed first read leaves the panel empty. */
 const loadError = ref("");
@@ -568,6 +575,14 @@ interface RedisDecodedDetail {
   value: unknown;
 }
 
+// A PHP string may wrap a JSON container. Keep the original string for other views and editing.
+function phpDetailForView(detail: RedisDecodedDetail, view: RedisValueFormat): RedisDecodedDetail {
+  if (view !== "json" || typeof detail.value !== "string") return detail;
+  const text = detail.value.trimStart();
+  if (!text.startsWith("{") && !text.startsWith("[")) return detail;
+  return parseRedisJsonDetail(text) ?? detail;
+}
+
 /** Structured codec results are pre-computed by formatRedisMemberDetail; just route by codec. */
 const activeStructuredStringDetail = computed<RedisDecodedDetail | null>(() => {
   const detail = stringValueDetail.value;
@@ -575,7 +590,7 @@ const activeStructuredStringDetail = computed<RedisDecodedDetail | null>(() => {
   if (!detail || !isStructuredCodec(codec)) return null;
   if (codec === "pickle" && stringBlob.value) return detail.pickle ?? decodePickle(decodeRedisBlob(stringBlob.value));
   if (codec === "msgpack" && detail.msgpack) return detail.msgpack;
-  if (codec === "phpserialize" && detail.phpSerialized) return detail.phpSerialized;
+  if (codec === "phpserialize" && detail.phpSerialized) return phpDetailForView(detail.phpSerialized, stringValueView.value);
   if (codec === "javaserialize" && detail.javaSerialized) return detail.javaSerialized;
   // Protobuf is schema-less and false-positives on arbitrary bytes, so it is
   // decoded lazily here instead of being pre-computed by formatRedisMemberDetail.
@@ -589,7 +604,7 @@ const activeStructuredMemberDetail = computed<RedisDecodedDetail | null>(() => {
   if (!isStructuredCodec(codec)) return null;
   if (codec === "pickle" && isRedisBlob(selectedMemberRaw.value)) return detail.pickle ?? decodePickle(decodeRedisBlob(selectedMemberRaw.value));
   if (codec === "msgpack" && detail.msgpack) return detail.msgpack;
-  if (codec === "phpserialize" && detail.phpSerialized) return detail.phpSerialized;
+  if (codec === "phpserialize" && detail.phpSerialized) return phpDetailForView(detail.phpSerialized, memberValueView.value);
   if (codec === "javaserialize" && detail.javaSerialized) return detail.javaSerialized;
   if (codec === "protobuf" && isRedisBlob(selectedMemberRaw.value)) return decodeProtobuf(decodeRedisBlob(selectedMemberRaw.value));
   return null;
@@ -1034,7 +1049,19 @@ let zsetResizeStartWidth = 0;
 function shouldPauseAutoValueRefresh(): boolean {
   const loadedPageSize = data.value ? redisValueCollectionItems(data.value).length : 0;
   const hasExpandedCollectionPage = collectionItems.value.length > loadedPageSize;
-  return showMemberDetail.value || editingZsetMemberKey.value !== null || showHashFieldTtlDialog.value || valueSearchOpen.value || Boolean(collectionSearchQuery.value.trim()) || Boolean(activeCollectionSearchQuery.value) || searchLoading.value || loadingMore.value || hasExpandedCollectionPage;
+  return (
+    showExportDialog.value ||
+    exporting.value ||
+    showMemberDetail.value ||
+    editingZsetMemberKey.value !== null ||
+    showHashFieldTtlDialog.value ||
+    valueSearchOpen.value ||
+    Boolean(collectionSearchQuery.value.trim()) ||
+    Boolean(activeCollectionSearchQuery.value) ||
+    searchLoading.value ||
+    loadingMore.value ||
+    hasExpandedCollectionPage
+  );
 }
 
 const connectionStore = getActivePinia() ? useConnectionStore() : undefined;
@@ -2099,7 +2126,6 @@ const exportLoadedState = computed(() => {
 });
 const exportHasUnloadedItems = computed(() => Boolean(exportLoadedState.value?.hasMore));
 const exportFullBlocked = computed(() => (exportLoadedState.value?.total ?? 0) > REDIS_FULL_EXPORT_MAX_ITEMS);
-const exporting = computed(() => exportProgress.value !== null);
 const exportHint = computed(() => {
   const state = exportLoadedState.value;
   if (!state) return "";
@@ -2180,6 +2206,7 @@ async function runExport() {
   if (scope === "full" && exportFullBlocked.value) return;
   const controller = new AbortController();
   exportAbortController = controller;
+  exporting.value = true;
   try {
     let value: RedisValue;
     let summary: RedisExportSummary | undefined;
@@ -2204,6 +2231,7 @@ async function runExport() {
     if (exportAbortController === controller) {
       exportAbortController = null;
       exportProgress.value = null;
+      exporting.value = false;
     }
   }
 }
@@ -3295,6 +3323,19 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
       <div class="shrink-0 border-b bg-background">
         <div class="flex h-9 items-center gap-2 px-4">
           <span class="dbx-editor-font-family min-w-0 flex-1 truncate text-sm font-semibold">{{ formatValue(data.key_display) }}</span>
+          <Button
+            v-if="data.data.kind === 'list' || data.data.kind === 'zset'"
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :disabled="hasUnsavedRedisDraft || editingTtl"
+            :title="t('redis.runCollectionInNewQuery')"
+            :aria-label="t('redis.runCollectionInNewQuery')"
+            data-redis-key-query
+            @click="emit('queryCollection', data.key_raw, data.data.kind)"
+          >
+            <TerminalSquare class="h-3.5 w-3.5" />
+          </Button>
           <AutoRefreshControl
             :enabled="autoRefreshEnabled"
             :interval-seconds="autoRefreshIntervalSeconds"
@@ -4209,7 +4250,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           <Button data-redis-export-apply :disabled="loading || exporting || isStringValueTruncated || (exportHasUnloadedItems && exportScope === 'full' && exportFullBlocked)" @click="runExport">
             <Loader2 v-if="exporting" class="h-4 w-4 mr-1 animate-spin" />
             <Download v-else class="h-4 w-4 mr-1" />
-            {{ exporting ? t("redis.export.progress", { count: (exportProgress ?? 0).toLocaleString() }) : t("redis.export.apply") }}
+            {{ exportProgress !== null ? t("redis.export.progress", { count: (exportProgress ?? 0).toLocaleString() }) : t("redis.export.apply") }}
           </Button>
         </DialogFooter>
       </DialogContent>

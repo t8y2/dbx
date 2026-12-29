@@ -21,8 +21,8 @@ pub fn clamp_sql_file_upload_max_mb(value: u32) -> u32 {
 }
 use crate::query::{
     execute_in_manual_transaction, execute_sql_statement_with_options, keep_manual_transaction_alive,
-    pool_error_action, rollback_manual_transaction, wait_for_query_opt, DbOperationBudget, PoolErrorAction,
-    QueryExecutionOptions,
+    pool_error_action, rollback_manual_transaction, wait_for_query_opt, wait_for_result_opt, DbOperationBudget,
+    PoolErrorAction, QueryExecutionOptions,
 };
 use crate::sql::{
     optimize_sql_file_import_statements, optimize_sql_file_import_statements_with_max_insert_batch_statements,
@@ -32,7 +32,48 @@ use crate::sql::{
 };
 use crate::types::QueryResult;
 
+fn is_sql_file_directive_line(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("--")
+        .and_then(|comment| comment.split_whitespace().next())
+        .is_some_and(|tag| tag.eq_ignore_ascii_case("@dbx") || tag.eq_ignore_ascii_case("@include"))
+}
+
+/// Avoid probing a connection's compatibility mode for files without any possible directives.
+pub fn has_sql_file_directive_candidate(sql: &str) -> bool {
+    sql.contains('@') && sql.split(['\r', '\n']).any(is_sql_file_directive_line)
+}
+
+/// Detect reserved whole-line desktop directives without expanding includes or
+/// accessing a file. A directive inside an unfinished statement is also an
+/// error, but directive-like data in strings and block comments is ordinary SQL.
+pub fn contains_sql_file_directive(sql: &str, database_type: DatabaseType, compatibility_mode: Option<&str>) -> bool {
+    if !sql.contains('@') {
+        return false;
+    }
+    let options = SqlParsingOptions::for_database_type_and_compatibility(database_type, compatibility_mode);
+    let mut splitter = StreamingSqlFileSplitter::new(Some(database_type), options, false);
+    // Feed complete physical lines to the same lexer as desktop imports. Only
+    // the scan normalizes line endings, leaving the SQL to execute unchanged.
+    let normalized;
+    let sql = if sql.contains('\r') {
+        normalized = sql.replace("\r\n", "\n").replace('\r', "\n");
+        normalized.as_str()
+    } else {
+        sql
+    };
+    for line in sql.split_inclusive('\n') {
+        if splitter.can_start_file_directive() && is_sql_file_directive_line(line) {
+            return true;
+        }
+        splitter.push_chunk(line);
+    }
+    false
+}
+
 mod includes;
+mod mysql_insert_batch;
+use mysql_insert_batch::MySqlFilePacket;
 mod table_restore;
 pub use table_restore::SqlFileTable;
 use table_restore::TableRestoreFilter;
@@ -88,8 +129,22 @@ impl SqlCompatibilityMode {
 #[derive(Debug, Clone)]
 struct SqlFileImportTarget {
     db_type: DatabaseType,
+    // The desktop may recognize a different grammar from driver metadata.
+    parsing_dialect: DatabaseType,
     driver_profile: Option<String>,
     compatibility_mode: SqlCompatibilityMode,
+}
+
+impl SqlFileImportTarget {
+    // Never let a stale profile split a known driver's batch (e.g. SQL Server GO).
+    // Only a generic JDBC driver needs the editor's dialect for execution.
+    fn execution_dialect(&self) -> DatabaseType {
+        if self.db_type == DatabaseType::Jdbc {
+            self.parsing_dialect
+        } else {
+            self.db_type
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -263,6 +318,9 @@ struct MySqlSqlFileExecutor {
     budget: DbOperationBudget,
     conn: Option<mysql_async::Conn>,
     constraints_disabled: bool,
+    disable_autocommit: bool,
+    session_interrupted: bool,
+    insert_packet_limit: Option<usize>,
 }
 
 impl MySqlSqlFileExecutor {
@@ -271,6 +329,18 @@ impl MySqlSqlFileExecutor {
         request: &SqlFileRequest,
         import_target: Option<&SqlFileImportTarget>,
     ) -> Result<Option<Self>, String> {
+        if request.mysql_disable_autocommit
+            && !import_target.is_some_and(|target| {
+                target.db_type == DatabaseType::Mysql
+                    && target
+                        .driver_profile
+                        .as_deref()
+                        .map(str::trim)
+                        .is_none_or(|profile| profile.is_empty() || profile.eq_ignore_ascii_case("mysql"))
+            })
+        {
+            return Err("Disabling SQL file autocommit requires a native MySQL connection".into());
+        }
         if request.txn_session_id.is_some() {
             return Ok(None);
         }
@@ -290,6 +360,9 @@ impl MySqlSqlFileExecutor {
         let (db_type, driver_profile, bare) = {
             let pool_handle = state.pool_handle(&pool_key).await;
             let Some(PoolKind::Mysql(_, mode)) = pool_handle.as_ref() else {
+                if request.mysql_disable_autocommit {
+                    return Err("Disabling SQL file autocommit requires a native MySQL connection".into());
+                }
                 return Ok(None);
             };
             (Some(target.db_type), target.driver_profile.as_deref(), *mode == crate::connection::MysqlMode::Bare)
@@ -313,17 +386,20 @@ impl MySqlSqlFileExecutor {
             budget,
             conn: None,
             constraints_disabled: false,
+            disable_autocommit: request.mysql_disable_autocommit,
+            session_interrupted: false,
+            insert_packet_limit: None,
         }))
     }
 
-    async fn execute_statement(
+    async fn execute_packet(
         &mut self,
         state: &AppState,
         request: &SqlFileRequest,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         token: &CancellationToken,
         statement_index: usize,
-    ) -> Result<QueryResult, String> {
+    ) -> Result<(), String> {
         let execution_id = sql_file_statement_execution_id(&request.execution_id, statement_index);
         let registered = state.running_queries.register(execution_id.clone());
         let child_token = registered.token();
@@ -337,19 +413,21 @@ impl MySqlSqlFileExecutor {
             })
         };
 
-        let result = self.execute_statement_inner(state, sql, &child_token, &execution_id).await;
+        let result =
+            self.execute_packet_inner(state, packet, &child_token, &execution_id, request.continue_on_error).await;
 
         cancel_task.abort();
         result
     }
 
-    async fn execute_statement_inner(
+    async fn execute_packet_inner(
         &mut self,
         state: &AppState,
-        sql: &str,
+        packet: &mut MySqlFilePacket<'_>,
         child_token: &CancellationToken,
         execution_id: &str,
-    ) -> Result<QueryResult, String> {
+        continue_on_error: bool,
+    ) -> Result<(), String> {
         // Mirror `execute_sql_statement_with_options`: on a transient
         // connection error the pool is reconnected and the statement is
         // retried once instead of failing the whole import. The pinned
@@ -375,12 +453,22 @@ impl MySqlSqlFileExecutor {
                 });
             });
 
-            let result = wait_for_query_opt(
-                Some(child_token.clone()),
-                self.budget.query_timeout,
-                db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
-            )
-            .await;
+            let before = (self.disable_autocommit && continue_on_error)
+                .then(|| db::mysql::session_status_from_last_ok(conn))
+                .flatten();
+            let sql = packet.sql;
+            let result = if packet.expected > 1 {
+                // Only enabled on the pinned, non-retrying import transaction.
+                packet.execute_inserts(conn, child_token, self.budget.query_timeout).await
+            } else {
+                wait_for_query_opt(
+                    Some(child_token.clone()),
+                    self.budget.query_timeout,
+                    db::mysql::execute_query_on_conn_with_max_rows(conn, sql, self.bare, None, self.dialect),
+                )
+                .await
+                .map(|result| (packet.on_result)(result.affected_rows))
+            };
 
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
@@ -391,7 +479,29 @@ impl MySqlSqlFileExecutor {
                 return result;
             }
 
-            let action = pool_error_action(self.db_type, result.as_ref().unwrap_err());
+            let error = result.as_ref().unwrap_err();
+            let action = pool_error_action(self.db_type, error);
+            if self.disable_autocommit {
+                // Reconnecting would lose the transaction. Continue only after a server
+                // error when the same session still holds any transaction it had before.
+                self.session_interrupted =
+                    if continue_on_error && action == PoolErrorAction::Keep && error.starts_with("Server error:") {
+                        match wait_for_result_opt(Some(child_token.clone()), self.budget.query_timeout, async {
+                            db::mysql::ping_session_status_on_conn(conn).await.map_err(|error| format!("{error:?}"))
+                        })
+                        .await
+                        {
+                            Ok(after) => before.is_none_or(|before| {
+                                before.autocommit != after.autocommit
+                                    || (before.in_transaction && !after.in_transaction)
+                            }),
+                            Err(_) => true,
+                        }
+                    } else {
+                        true
+                    };
+                return result;
+            }
             match action {
                 PoolErrorAction::Keep => return result,
                 PoolErrorAction::Discard => {
@@ -426,6 +536,38 @@ impl MySqlSqlFileExecutor {
             }
         }
         unreachable!("MySQL SQL file executor retry loop runs at most twice")
+    }
+
+    async fn start_import_transaction(&mut self, state: &AppState, token: &CancellationToken) -> Result<(), String> {
+        self.ensure_conn(state, token).await?;
+        let conn = self.conn.as_mut().expect("ensure_conn succeeded");
+        // Also reset on pool return if the import future is dropped.
+        conn.reset_connection(true);
+        wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+            conn.query_drop("SET SESSION autocommit = 0").await.map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    async fn finish_import_transaction(&mut self, commit: bool) -> Result<(), String> {
+        let Some(mut conn) = self.conn.take() else {
+            return Ok(());
+        };
+        let result = if commit {
+            // Once sent, wait for COMMIT rather than guessing its outcome if the
+            // client races it with cancellation.
+            wait_for_result_opt(None, self.budget.query_timeout, async {
+                conn.query_drop("COMMIT").await.map_err(|error| error.to_string())
+            })
+            .await
+            .map_err(|error| format!("MySQL could not confirm the final SQL file commit: {error}"))
+        } else {
+            Ok(())
+        };
+        // Closing rolls back any outstanding transaction and keeps session settings
+        // (including autocommit and FOREIGN_KEY_CHECKS) out of the connection pool.
+        let _ = tokio::time::timeout(self.budget.cleanup_timeout, conn.disconnect()).await;
+        result
     }
 
     async fn set_foreign_key_checks(
@@ -467,6 +609,20 @@ impl MySqlSqlFileExecutor {
             )
             .await?,
         );
+        if self.disable_autocommit
+            && !self.bare
+            && !pool.is_stateless_http_tunnel()
+            && pool.data_charset().is_none()
+            && pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+        {
+            // Probe before SET autocommit and user SQL, never between statements
+            // that may inspect ROW_COUNT() or other session diagnostics.
+            let conn = self.conn.as_mut().expect("connection just acquired");
+            self.insert_packet_limit = wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+                Ok(mysql_insert_batch::probe_packet_limit(conn).await)
+            })
+            .await?;
+        }
         Ok(())
     }
 }
@@ -639,6 +795,9 @@ async fn with_sql_file_transaction<T>(
     token: &CancellationToken,
     execution: impl std::future::Future<Output = Result<T, String>>,
 ) -> Result<T, String> {
+    if request.mysql_disable_autocommit && request.txn_session_id.is_some() {
+        return Err("Disabling SQL file autocommit cannot be combined with a manual transaction".into());
+    }
     let Some(session_id) = request.txn_session_id.as_deref() else {
         return execution.await;
     };
@@ -767,9 +926,14 @@ async fn execute_sql_file_content_inner(
 ) -> Result<(), String> {
     let import_target = sql_file_import_target(state, &request.connection_id, &request.database).await;
     validate_table_restore_target(request, import_target.as_ref(), 1)?;
+    let mut check = SqlFileDirectiveCheck::new(import_target.as_ref(), false);
+    if let Err(error) = check.push(file_content).and_then(|()| check.finish()) {
+        emit(sql_file_error_progress(&request.execution_id, started_at, error.clone()));
+        return Err(error);
+    }
     let mut statements = split_sql_file_import_statements_with_control(
         file_content,
-        import_target.as_ref().map(|target| target.db_type),
+        import_target.as_ref().map(SqlFileImportTarget::execution_dialect),
         import_target.as_ref().and_then(|target| target.compatibility_mode.as_mode_str()),
     );
 
@@ -808,6 +972,7 @@ async fn execute_sql_file_content_inner(
         set_relational_constraints_enabled(state, request, kind, &token, false).await?;
     }
     let mut progress = SqlFileExecutionProgress::new();
+    start_mysql_import_transaction(mysql_executor.as_mut(), state, request, &token, started_at, &mut emit).await?;
     let import_result = execute_planned_statements_with_progress(
         state,
         request,
@@ -841,9 +1006,8 @@ async fn execute_sql_file_content_inner(
             );
         }
     }
-    import_result?;
-    emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
-    Ok(())
+    finish_sql_file_import(mysql_executor.as_mut(), request, &token, started_at, &progress, import_result, &mut emit)
+        .await
 }
 
 pub async fn execute_sql_file_path(
@@ -916,7 +1080,7 @@ async fn execute_sql_file_paths_with_options(
                 .as_ref()
                 .map(|target| {
                     SqlParsingOptions::for_database_type_and_compatibility(
-                        target.db_type,
+                        target.execution_dialect(),
                         target.compatibility_mode.as_mode_str(),
                     )
                 })
@@ -927,7 +1091,7 @@ async fn execute_sql_file_paths_with_options(
             includes::prepare_sql_file_includes(
                 file_paths,
                 request.encoding,
-                target.as_ref().map(|target| target.db_type),
+                target.as_ref().map(SqlFileImportTarget::execution_dialect),
                 options,
                 normalize_mysql_binary_literals,
                 &token,
@@ -1016,16 +1180,10 @@ async fn execute_sql_file_paths_inner(
     emit(sql_file_progress(&request.execution_id, SqlFileStatus::Started, 0, 0, 0, 0, started_at, "", None));
 
     let import_target = sql_file_import_target(state, &request.connection_id, &request.database).await;
-    let options = import_target
-        .as_ref()
-        .map(|target| {
-            SqlParsingOptions::for_database_type_and_compatibility(
-                target.db_type,
-                target.compatibility_mode.as_mode_str(),
-            )
-        })
-        .unwrap_or_default();
     let database_type = import_target.as_ref().map(|target| target.db_type);
+    let normalize_mysql_binary_literals = import_target.as_ref().is_some_and(|target| {
+        crate::sql::is_mysql_compatible_import_target(&target.db_type, target.driver_profile.as_deref())
+    });
     // Included statements retain individual source/error boundaries, even across adjacent INSERTs.
     let max_insert_batch_statements = if request.resolve_includes {
         Some(1)
@@ -1037,6 +1195,15 @@ async fn execute_sql_file_paths_inner(
     // identifies view placeholders whose final CREATE VIEW appears later.
     let restore_filter = async {
         validate_table_restore_target(request, import_target.as_ref(), file_paths.len())?;
+        preflight_connection_directives(
+            file_paths,
+            request.encoding,
+            import_target.as_ref(),
+            normalize_mysql_binary_literals,
+            zip_package,
+            &token,
+        )
+        .await?;
         let Some(selected) = &request.selected_tables else {
             return Ok(None);
         };
@@ -1049,7 +1216,7 @@ async fn execute_sql_file_paths_inner(
         Ok(filter) => filter,
         Err(error) => {
             if token.is_cancelled() {
-                emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
+                emit_sql_file_terminal_progress(request, true, started_at, &progress, &mut emit);
                 return Ok(());
             }
             emit(sql_file_execution_error_progress(&request.execution_id, started_at, &progress, error.clone()));
@@ -1089,17 +1256,18 @@ async fn execute_sql_file_paths_inner(
             return Err(error);
         }
     }
+    start_mysql_import_transaction(mysql_executor.as_mut(), state, request, &token, started_at, &mut emit).await?;
     let file_count = file_paths.len();
     let mut prev_statement_index = 0usize;
     let mut prev_success_count = 0usize;
     let mut prev_failure_count = 0usize;
     let mut prev_affected_rows = 0u64;
-    let mut splitter = zip_package.then(|| StreamingSqlFileSplitter::new(database_type, options, true));
+    let mut splitter = zip_package.then(|| StreamingSqlFileSplitter::for_import(import_target.as_ref(), true));
     let mut pending_statements = Vec::with_capacity(SQL_FILE_STATEMENT_BATCH_SIZE);
     let import_result = async {
         for (file_index, file_path) in file_paths.iter().enumerate() {
             if !zip_package {
-                splitter = Some(StreamingSqlFileSplitter::new(database_type, options, false));
+                splitter = Some(StreamingSqlFileSplitter::for_import(import_target.as_ref(), false));
             }
             let file_name = file_path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
 
@@ -1125,9 +1293,6 @@ async fn execute_sql_file_paths_inner(
                 });
             }
 
-            let normalize_mysql_binary_literals = import_target.as_ref().is_some_and(|target| {
-                crate::sql::is_mysql_compatible_import_target(&target.db_type, target.driver_profile.as_deref())
-            });
             let mut decoder = match SqlFileStreamDecoder::open_for_import(
                 file_path,
                 request.encoding.to_encoding(),
@@ -1170,7 +1335,6 @@ async fn execute_sql_file_paths_inner(
                     break;
                 };
                 if token.is_cancelled() {
-                    emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
                     return Ok(());
                 }
                 emit(sql_file_progress(
@@ -1184,10 +1348,21 @@ async fn execute_sql_file_paths_inner(
                     "",
                     None,
                 ));
-                let mut next_statements = splitter
+                let current = splitter
                     .as_mut()
-                    .expect("splitter is only taken by finish() on the last file, after this loop exits")
-                    .push_chunk(&chunk);
+                    .expect("splitter is only taken by finish() on the last file, after this loop exits");
+                let mut next_statements = current.push_chunk(&chunk);
+                // The filesystem may have changed since preflight. Never dispatch
+                // a routed section even if its marker appeared after that pass.
+                if let Err(error) = current.reject_connection_directives(false) {
+                    emit(sql_file_execution_error_progress(
+                        &request.execution_id,
+                        started_at,
+                        &progress,
+                        error.clone(),
+                    ));
+                    return Err(error);
+                }
                 if let Some(filter) = restore_filter.as_mut() {
                     if let Err(error) = filter_restore_statements(
                         &mut next_statements,
@@ -1231,6 +1406,15 @@ async fn execute_sql_file_paths_inner(
             if should_finish_splitter {
                 let streaming_splitter =
                     splitter.take().expect("splitter is finished at each ordinary file or the last ZIP part");
+                if let Err(error) = streaming_splitter.reject_connection_directives(true) {
+                    emit(sql_file_execution_error_progress(
+                        &request.execution_id,
+                        started_at,
+                        &progress,
+                        error.clone(),
+                    ));
+                    return Err(error);
+                }
                 // Never hand the database a trailing fragment left by a file that
                 // was cut off mid-statement: the server would only answer with a
                 // syntax error near the cut, which reads like a problem in the
@@ -1312,18 +1496,16 @@ async fn execute_sql_file_paths_inner(
             if file_index + 1 < file_count && request.part_cooldown_ms > 0 {
                 tokio::select! {
                     _ = token.cancelled() => {
-                        emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
                         return Ok(());
                     }
                     _ = tokio::time::sleep(Duration::from_millis(request.part_cooldown_ms)) => {}
                 }
             }
         }
-        emit_sql_file_terminal_progress(request, &token, started_at, &progress, &mut emit);
         Ok(())
     }
     .await;
-    if constraints_disabled {
+    if constraints_disabled && !request.mysql_disable_autocommit {
         if let Some(executor) = mysql_executor.as_mut() {
             let _ = executor.set_foreign_key_checks(state, &token, true).await;
         }
@@ -1346,7 +1528,51 @@ async fn execute_sql_file_paths_inner(
             );
         }
     }
-    import_result
+    finish_sql_file_import(mysql_executor.as_mut(), request, &token, started_at, &progress, import_result, &mut emit)
+        .await
+}
+
+async fn start_mysql_import_transaction(
+    executor: Option<&mut MySqlSqlFileExecutor>,
+    state: &AppState,
+    request: &SqlFileRequest,
+    token: &CancellationToken,
+    started_at: Instant,
+    emit: &mut impl FnMut(SqlFileProgress),
+) -> Result<(), String> {
+    let Some(executor) = executor.filter(|executor| executor.disable_autocommit) else {
+        return Ok(());
+    };
+    if let Err(error) = executor.start_import_transaction(state, token).await {
+        let _ = executor.finish_import_transaction(false).await;
+        emit(sql_file_error_progress(&request.execution_id, started_at, error.clone()));
+        return Err(error);
+    }
+    Ok(())
+}
+
+async fn finish_sql_file_import(
+    executor: Option<&mut MySqlSqlFileExecutor>,
+    request: &SqlFileRequest,
+    token: &CancellationToken,
+    started_at: Instant,
+    progress: &SqlFileExecutionProgress,
+    result: Result<(), String>,
+    emit: &mut impl FnMut(SqlFileProgress),
+) -> Result<(), String> {
+    let mut cancelled = token.is_cancelled();
+    if let Some(executor) = executor.filter(|executor| executor.disable_autocommit) {
+        let commit = result.is_ok() && !cancelled;
+        if let Err(error) = executor.finish_import_transaction(commit).await {
+            emit(sql_file_execution_error_progress(&request.execution_id, started_at, progress, error.clone()));
+            return Err(error);
+        }
+    } else {
+        cancelled = token.is_cancelled();
+    }
+    result?;
+    emit_sql_file_terminal_progress(request, cancelled, started_at, progress, emit);
+    Ok(())
 }
 
 pub async fn inspect_sql_file_tables(file_path: &Path) -> Result<Vec<SqlFileTable>, String> {
@@ -1943,6 +2169,21 @@ async fn detect_sql_file_encoding(
     file_path: &Path,
     detection_limit: Option<usize>,
 ) -> Result<(&'static encoding_rs::Encoding, usize, bool), String> {
+    if crate::navicat_nb3::is_nb3_path(file_path) {
+        // The restore script is synthesized from validated UTF-8. A preview
+        // only needs its requested prefix; execution validates every chunk.
+        if detection_limit.is_none() {
+            let path = file_path.to_path_buf();
+            tokio::task::spawn_blocking(move || {
+                crate::navicat_nb3::Nb3SqlReader::open(&path, None)?
+                    .validate()
+                    .map_err(|error| format!("Failed to read Navicat backup: {error}"))
+            })
+            .await
+            .map_err(|error| format!("Failed to validate Navicat backup: {error}"))??;
+        }
+        return Ok((encoding_rs::UTF_8, 0, false));
+    }
     let mut file = SqlFileByteReader::open(file_path).await?;
     let mut prefix = [0u8; 3];
     let prefix_len = file.read(&mut prefix).await.map_err(|error| error.to_string())?;
@@ -2046,7 +2287,73 @@ async fn validate_utf8_with_mysql_binary_literals(
     }
 }
 
+// Preflight every decoded file before dispatching even the first statement.
+// ZIP parts form one logical script; ordinary files start fresh lexical contexts.
+async fn preflight_connection_directives(
+    paths: &[&Path],
+    encoding: SqlFileEncoding,
+    target: Option<&SqlFileImportTarget>,
+    normalize_mysql_binary_literals: bool,
+    zip_package: bool,
+    token: &CancellationToken,
+) -> Result<(), String> {
+    let mut check = SqlFileDirectiveCheck::new(target, zip_package);
+    for (index, path) in paths.iter().enumerate() {
+        if token.is_cancelled() {
+            return Err("SQL file preparation cancelled".into());
+        }
+        let mut decoder =
+            SqlFileStreamDecoder::open_for_import(path, encoding.to_encoding(), normalize_mysql_binary_literals, None)
+                .await?;
+        while let Some(chunk) = decoder.next_chunk().await? {
+            if token.is_cancelled() {
+                return Err("SQL file preparation cancelled".into());
+            }
+            check.push(&chunk)?;
+        }
+        if !zip_package || index + 1 == paths.len() {
+            check.finish()?;
+            check = SqlFileDirectiveCheck::new(target, zip_package);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct StreamingSqlFileSplitter(StreamingSqlFileSplitterKind);
+
+// A stale profile may hide a directive from one lexer. Only the actual
+// execution dialect can decide whether the final statement is complete.
+struct SqlFileDirectiveCheck {
+    execution: StreamingSqlFileSplitter,
+    editor: Option<StreamingSqlFileSplitter>,
+}
+
+impl SqlFileDirectiveCheck {
+    fn new(target: Option<&SqlFileImportTarget>, zip_package: bool) -> Self {
+        let execution = StreamingSqlFileSplitter::for_import(target, zip_package);
+        let editor = target.filter(|t| t.execution_dialect() != t.parsing_dialect).map(|target| {
+            let dialect = target.parsing_dialect;
+            StreamingSqlFileSplitter::new(Some(dialect), SqlParsingOptions::for_database_type(dialect), zip_package)
+        });
+        Self { execution, editor }
+    }
+
+    fn push(&mut self, chunk: &str) -> Result<(), String> {
+        self.execution.check_directive_chunk(chunk, false)?;
+        if let Some(editor) = &mut self.editor {
+            editor.check_directive_chunk(chunk, false)?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self) -> Result<(), String> {
+        self.execution.finish_directive_check()?;
+        if let Some(editor) = &self.editor {
+            editor.reject_connection_directives(true)?;
+        }
+        Ok(())
+    }
+}
 
 enum StreamingSqlFileSplitterKind {
     Statements(Box<SqlStatementSplitter>),
@@ -2054,6 +2361,62 @@ enum StreamingSqlFileSplitterKind {
 }
 
 impl StreamingSqlFileSplitter {
+    fn for_import(target: Option<&SqlFileImportTarget>, zip_package: bool) -> Self {
+        let options = target
+            .map(|target| {
+                SqlParsingOptions::for_database_type_and_compatibility(
+                    target.execution_dialect(),
+                    target.compatibility_mode.as_mode_str(),
+                )
+            })
+            .unwrap_or_default();
+        Self::new(target.map(SqlFileImportTarget::execution_dialect), options, zip_package)
+    }
+
+    // The editor ends a line comment on either CR or LF. Normalize only the
+    // preflight input: the SQL sent to the driver must retain its original text.
+    fn check_directive_chunk(&mut self, chunk: &str, eof: bool) -> Result<(), String> {
+        if chunk.contains('\r') {
+            self.push_chunk(&chunk.replace('\r', "\n"));
+        } else {
+            self.push_chunk(chunk);
+        }
+        if eof {
+            self.finish_directive_check()
+        } else {
+            self.reject_connection_directives(false)
+        }
+    }
+
+    fn finish_directive_check(&self) -> Result<(), String> {
+        self.reject_connection_directives(true)?;
+        // An unfinished quote can hide a later directive. Fail the whole set
+        // before sending any earlier file, even with continue-on-error.
+        if let Some(reason) = self.incomplete_tail_reason() {
+            return Err(format!("SQL file may be truncated ({reason}). No statements were sent."));
+        }
+        Ok(())
+    }
+
+    fn reject_connection_directives(&self, eof: bool) -> Result<(), String> {
+        let found = match &self.0 {
+            StreamingSqlFileSplitterKind::Statements(splitter) => splitter.has_connection_directive(eof),
+            StreamingSqlFileSplitterKind::SqlServerBatches(splitter) => {
+                if eof && !splitter.partial_line.is_empty() {
+                    splitter.final_line_probe().saw_connection_directive
+                } else {
+                    splitter.saw_connection_directive
+                }
+            }
+        };
+        if found {
+            return Err(
+                "Use Multi-db execute in the SQL editor to review scripts with -- @dbx connection directives.".into()
+            );
+        }
+        Ok(())
+    }
+
     pub(crate) fn new(
         db_type: Option<DatabaseType>,
         options: SqlParsingOptions,
@@ -2137,7 +2500,7 @@ impl StreamingSqlFileSplitterKind {
                 SqlServerLexicalState::SingleQuote => Some("unterminated string literal"),
                 SqlServerLexicalState::DoubleQuote => Some("unterminated quoted string"),
                 SqlServerLexicalState::BracketIdentifier => Some("unterminated bracket identifier"),
-                SqlServerLexicalState::BlockComment => Some("unclosed block comment"),
+                SqlServerLexicalState::BlockComment(_) => Some("unclosed block comment"),
             },
         }
     }
@@ -2157,6 +2520,7 @@ struct SqlServerBatchSplitter {
     lexical_state: SqlServerLexicalState,
     flush_semicolons: bool,
     batch_has_sql: bool,
+    saw_connection_directive: bool,
 }
 
 impl Default for SqlServerBatchSplitter {
@@ -2173,7 +2537,7 @@ enum SqlServerLexicalState {
     DoubleQuote,
     BracketIdentifier,
     LineComment,
-    BlockComment,
+    BlockComment(usize),
 }
 
 impl SqlServerBatchSplitter {
@@ -2184,6 +2548,7 @@ impl SqlServerBatchSplitter {
             lexical_state: SqlServerLexicalState::default(),
             flush_semicolons,
             batch_has_sql: false,
+            saw_connection_directive: false,
         }
     }
 
@@ -2230,11 +2595,12 @@ impl SqlServerBatchSplitter {
                     '[' => self.lexical_state = SqlServerLexicalState::BracketIdentifier,
                     '-' if chars.peek() == Some(&'-') => {
                         self.batch.push(chars.next().unwrap());
+                        self.saw_connection_directive |= crate::sql::is_dbx_directive_body(chars.clone());
                         self.lexical_state = SqlServerLexicalState::LineComment;
                     }
                     '/' if chars.peek() == Some(&'*') => {
                         self.batch.push(chars.next().unwrap());
-                        self.lexical_state = SqlServerLexicalState::BlockComment;
+                        self.lexical_state = SqlServerLexicalState::BlockComment(1);
                     }
                     ';' if self.flush_semicolons && !starts_with_sqlserver_module_ddl(&self.batch) => {
                         self.push_batch(batches)
@@ -2262,9 +2628,17 @@ impl SqlServerBatchSplitter {
                         self.lexical_state = SqlServerLexicalState::Normal;
                     }
                 }
-                SqlServerLexicalState::BlockComment if ch == '*' && chars.peek() == Some(&'/') => {
-                    self.batch.push(chars.next().unwrap());
-                    self.lexical_state = SqlServerLexicalState::Normal;
+                SqlServerLexicalState::BlockComment(depth) if ch == '/' && chars.next_if_eq(&'*').is_some() => {
+                    self.batch.push('*');
+                    self.lexical_state = SqlServerLexicalState::BlockComment(depth + 1);
+                }
+                SqlServerLexicalState::BlockComment(depth) if ch == '*' && chars.next_if_eq(&'/').is_some() => {
+                    self.batch.push('/');
+                    self.lexical_state = if depth == 1 {
+                        SqlServerLexicalState::Normal
+                    } else {
+                        SqlServerLexicalState::BlockComment(depth - 1)
+                    };
                 }
                 _ => {}
             }
@@ -2278,13 +2652,17 @@ impl SqlServerBatchSplitter {
     /// Lexical state after consuming the trailing partial line, without
     /// flushing the pending batch (which resets the state to `Normal`).
     fn final_lexical_state(&self) -> SqlServerLexicalState {
+        self.final_line_probe().lexical_state
+    }
+
+    fn final_line_probe(&self) -> Self {
         let mut probe = self.clone();
         if !probe.partial_line.is_empty() {
             let line = std::mem::take(&mut probe.partial_line);
             let mut ignored = Vec::new();
             probe.push_line(line.trim_end_matches('\r'), &mut ignored);
         }
-        probe.lexical_state
+        probe
     }
 
     fn push_batch(&mut self, batches: &mut Vec<String>) {
@@ -2339,14 +2717,14 @@ async fn execute_sql_file_statement_batch(
 
 fn emit_sql_file_terminal_progress(
     request: &SqlFileRequest,
-    token: &CancellationToken,
+    cancelled: bool,
     started_at: Instant,
     progress: &SqlFileExecutionProgress,
     emit: &mut impl FnMut(SqlFileProgress),
 ) {
     emit(sql_file_progress(
         &request.execution_id,
-        if token.is_cancelled() { SqlFileStatus::Cancelled } else { SqlFileStatus::Done },
+        if cancelled { SqlFileStatus::Cancelled } else { SqlFileStatus::Done },
         progress.statement_index,
         progress.success_count,
         progress.failure_count,
@@ -2532,6 +2910,12 @@ fn sql_file_execution_error_progress(
     )
 }
 
+/// Resolve file lexical rules with the same database-specific probe as desktop imports.
+pub async fn sql_file_compatibility_mode(state: &AppState, connection_id: &str, database: &str) -> Option<String> {
+    let target = sql_file_import_target(state, connection_id, database).await?;
+    target.compatibility_mode.as_mode_str().map(str::to_owned)
+}
+
 async fn sql_file_import_target(state: &AppState, connection_id: &str, database: &str) -> Option<SqlFileImportTarget> {
     let config = state.configs.read().await.get(connection_id).cloned()?;
     // Probing must never drop db_type: even when the pool is unavailable the file
@@ -2574,12 +2958,14 @@ async fn sql_file_import_target(state: &AppState, connection_id: &str, database:
     } else {
         SqlCompatibilityMode::NotApplicable
     };
+    let db_type = crate::query::statement_split_database_type(&config);
     Some(SqlFileImportTarget {
         // Split with the connection's statement-splitting dialect, not its
         // routing `db_type`: a JDBC SQL Server connection keeps control-flow
         // batches whole (#13514), a JDBC Oracle connection keeps PL/SQL units
         // whole. The rest of the import still routes on the raw `db_type`.
-        db_type: crate::query::statement_split_database_type(&config),
+        db_type,
+        parsing_dialect: crate::sql::sql_file_parsing_dialect(&config, db_type),
         driver_profile: config.driver_profile,
         compatibility_mode,
     })
@@ -2809,11 +3195,31 @@ async fn execute_planned_statements_with_progress(
     progress: &mut SqlFileExecutionProgress,
     emit: &mut impl FnMut(SqlFileProgress),
 ) -> Result<(), String> {
-    for planned_statement in planned_statements {
+    let mut remaining = planned_statements;
+    while let Some((planned_statement, rest)) = remaining.split_first() {
         if token.is_cancelled() {
             return Ok(());
         }
 
+        if let Some(executor) = mysql_executor.as_deref_mut() {
+            if let Some((sql, count)) = executor.insert_packet(remaining) {
+                let consumed = executor
+                    .execute_inserts_with_progress(
+                        state,
+                        request,
+                        token,
+                        started_at,
+                        &remaining[..count],
+                        &sql,
+                        progress,
+                        emit,
+                    )
+                    .await?;
+                remaining = &remaining[consumed..];
+                continue;
+            }
+        }
+        remaining = rest;
         let next_statement_index = progress.statement_index + planned_statement.statement.source_statement_count;
         if execute_statement_with_progress(
             state,
@@ -2929,7 +3335,7 @@ async fn execute_statement_with_progress(
     match result {
         Ok(result) => {
             *success_count += statement.source_statement_count;
-            *affected_rows += result.affected_rows;
+            *affected_rows += result;
             emit(sql_file_progress(
                 &request.execution_id,
                 SqlFileStatus::StatementDone,
@@ -2944,6 +3350,8 @@ async fn execute_statement_with_progress(
             Ok(false)
         }
         Err(error) => {
+            let continue_on_error =
+                continue_on_error && !mysql_executor.as_ref().is_some_and(|executor| executor.session_interrupted);
             if statement.source_statement_count > 1 && !token.is_cancelled() {
                 // A merged batch is an optimization, never a contract: replay the
                 // source statements one by one. Log it because the replay is
@@ -3053,7 +3461,7 @@ async fn execute_merged_statement_fallback_with_progress(
         {
             Ok(result) => {
                 *success_count += 1;
-                *affected_rows += result.affected_rows;
+                *affected_rows += result;
                 emit(sql_file_progress(
                     &request.execution_id,
                     SqlFileStatus::StatementDone,
@@ -3103,11 +3511,16 @@ async fn execute_sql_file_statement_with_executor(
     statement_index: usize,
     mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     pinned_session_id: Option<&str>,
-) -> Result<QueryResult, String> {
+) -> Result<u64, String> {
     if let Some(mysql_executor) = mysql_executor {
-        mysql_executor.execute_statement(state, request, sql, token, statement_index).await
+        let mut affected = 0;
+        let mut packet = MySqlFilePacket { sql, expected: 1, on_result: &mut |rows| affected = rows };
+        mysql_executor.execute_packet(state, request, &mut packet, token, statement_index).await?;
+        Ok(affected)
     } else {
-        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id).await
+        execute_sql_file_statement(state, request, sql, token, statement_index, pinned_session_id)
+            .await
+            .map(|result| result.affected_rows)
     }
 }
 
@@ -3250,6 +3663,107 @@ mod tests {
     static TEMP_SQL_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
     #[test]
+    fn connection_directive_guard_uses_file_lexical_state_and_survives_decoder_boundaries() {
+        for (db, ordinary) in [
+            (DatabaseType::Postgres, "SELECT $body$\n-- @dbx connection=X\n$body$;"),
+            (DatabaseType::Oracle, "SELECT q'[a'b\n-- @dbx connection=X\n]' FROM dual;"),
+            (DatabaseType::Mysql, "SELECT 'a\n-- @dbx connection=X\nb';"),
+            (DatabaseType::SqlServer, "SELECT [a\n-- @dbx connection=X\nb];\nGO"),
+        ] {
+            let options = SqlParsingOptions::for_database_type(db);
+            for end in ["", "\r\nUPDATE t SET x=1;"] {
+                let mut splitter = StreamingSqlFileSplitter::new(Some(db), options, false);
+                splitter.push_chunk(ordinary);
+                splitter.push_chunk("\n/*\n-- @dbx connection=X\n*/\n-- @dbx");
+                splitter.reject_connection_directives(false).unwrap();
+                splitter.push_chunk("_notes\n-- ordinary -- @dbx connection=X\n");
+                splitter.reject_connection_directives(true).unwrap();
+                for part in ["\t-", "-", "\t@D", "bX connection=other", end] {
+                    splitter.push_chunk(part);
+                }
+                assert!(splitter.reject_connection_directives(true).unwrap_err().contains("Multi-db"));
+            }
+        }
+    }
+
+    #[test]
+    fn connection_directive_guard_respects_nested_sqlserver_comments() {
+        for zip in [false, true] {
+            let mut splitter =
+                StreamingSqlFileSplitter::new(Some(DatabaseType::SqlServer), SqlParsingOptions::default(), zip);
+            splitter.push_chunk("/* outer /");
+            splitter.push_chunk("* inner */\n-- @dbx connection=ignored\nGO\n");
+            assert_eq!(splitter.incomplete_tail_reason(), Some("unclosed block comment"));
+            splitter.reject_connection_directives(true).unwrap();
+            // The apostrophe belongs to the outer comment, not a string that
+            // could swallow the next directive until the trailing comment.
+            splitter.push_chunk("' */\n-- @dbx connection=other\nUPDATE dbo.t SET x=1; -- '\nGO\n");
+            assert_eq!(splitter.incomplete_tail_reason(), None);
+            assert!(splitter.reject_connection_directives(false).is_err());
+        }
+    }
+
+    #[test]
+    fn connection_directive_preflight_never_approves_an_unresolved_dollar_quote() {
+        let db = DatabaseType::Postgres;
+        let mut splitter = StreamingSqlFileSplitter::new(Some(db), SqlParsingOptions::for_database_type(db), false);
+        splitter.check_directive_chunk("SELECT $tag$content$ta", false).unwrap();
+        // Whether or not the splitter recognizes the closing tag across
+        // chunks, it must not approve the directive as part of a literal.
+        assert!(splitter.check_directive_chunk("g$;\n-- @dbx connection=other\nUPDATE t SET x=1;", true).is_err());
+    }
+
+    #[test]
+    fn connection_directive_preflight_recognizes_mixed_line_endings() {
+        for db in [DatabaseType::Mysql, DatabaseType::Postgres, DatabaseType::SqlServer] {
+            let mut splitter = StreamingSqlFileSplitter::new(Some(db), SqlParsingOptions::for_database_type(db), false);
+            splitter
+                .check_directive_chunk("SELECT 'a\r-- @dbx connection=ignored\r\nb';\n-- ordinary\r", false)
+                .unwrap();
+            splitter.check_directive_chunk("-- @db", false).unwrap();
+            assert!(splitter.check_directive_chunk("x connection=other\r\nUPDATE t SET x=1;\n", true).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_directive_in_late_file_blocks_every_statement_even_with_continue_on_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let first = directory.path().join("first.sql");
+        let second = directory.path().join("second.sql");
+        std::fs::write(&first, "UPDATE never_dispatched SET value=1;\n").unwrap();
+        let script = format!("-- {}\n-- @dbx connection=other\nSELECT 2;", "x".repeat(SQL_FILE_READ_CHUNK_BYTES));
+        std::fs::write(&second, &script).unwrap();
+        let mut request: SqlFileRequest = serde_json::from_value(serde_json::json!({
+            "executionId": "connection-directive-check", "connectionId": "not-configured",
+            "database": "", "filePath": first, "continueOnError": true
+        }))
+        .unwrap();
+        for mode in ["paths", "zip", "inline", "includes"] {
+            let mut events = Vec::new();
+            let mut emit = |event| events.push(event);
+            let token = CancellationToken::new();
+            let start = Instant::now();
+            let paths = [first.as_path(), second.as_path()];
+            let result = match mode {
+                "paths" => execute_sql_file_paths(&state, &request, &paths, token, start, &mut emit).await,
+                "zip" => execute_sql_file_zip_package_paths(&state, &request, &paths, token, start, &mut emit).await,
+                "inline" => execute_sql_file_content(&state, &request, &script, token, start, &mut emit).await,
+                _ => {
+                    request.resolve_includes = true;
+                    std::fs::write(&first, "SELECT 1;\n-- @include second.sql\n").unwrap();
+                    execute_sql_file_path(&state, &request, &first, token, start, &mut emit).await
+                }
+            };
+            let error = result.unwrap_err();
+            assert!(error.contains("Multi-db"), "{mode}: {error}");
+            assert_eq!(events.last().unwrap().status, SqlFileStatus::Error);
+            assert!(events.iter().all(|event| event.statement_index == 0));
+        }
+    }
+
+    #[test]
     fn streaming_splitter_flags_a_file_cut_mid_statement() {
         let options = SqlParsingOptions::for_database_type(DatabaseType::Mysql);
         let mut truncated = StreamingSqlFileSplitter::new(Some(DatabaseType::Mysql), options, false);
@@ -3319,6 +3833,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         // Non-MySQL auto-commit files must keep BEGIN/COMMIT on one connection.
@@ -3348,6 +3863,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         let mut events = Vec::new();
@@ -3516,6 +4032,7 @@ mod tests {
             &request,
             Some(&SqlFileImportTarget {
                 db_type: DatabaseType::Postgres,
+                parsing_dialect: DatabaseType::Postgres,
                 driver_profile: None,
                 compatibility_mode: SqlCompatibilityMode::NotApplicable
             }),
@@ -3526,6 +4043,7 @@ mod tests {
             &request,
             Some(&SqlFileImportTarget {
                 db_type: DatabaseType::Mysql,
+                parsing_dialect: DatabaseType::Mysql,
                 driver_profile: None,
                 compatibility_mode: SqlCompatibilityMode::NotApplicable
             }),
@@ -3705,6 +4223,7 @@ mod tests {
                 skip_relational_constraints: false,
                 failure_log_enabled: true,
                 resolve_includes: false,
+                mysql_disable_autocommit: false,
                 encoding: Default::default(),
             };
             let token = CancellationToken::new();
@@ -3974,6 +4493,29 @@ mod tests {
         batches.extend(splitter.finish());
 
         assert_eq!(batches, vec!["CREATE PROCEDURE dbo.demo AS\nBEGIN\nSELECT 1;\nEND", "SELECT 2;"]);
+    }
+
+    #[test]
+    fn jdbc_editor_hints_cannot_split_a_resolved_sqlserver_batch() {
+        let target = SqlFileImportTarget {
+            db_type: DatabaseType::SqlServer,
+            parsing_dialect: DatabaseType::Postgres,
+            driver_profile: Some("postgres".into()),
+            compatibility_mode: SqlCompatibilityMode::NotApplicable,
+        };
+        let mut splitter = StreamingSqlFileSplitter::for_import(Some(&target), false);
+        let batch = "DECLARE @x INT;\nSET @x = 1;\nSELECT @x;";
+        let statements = splitter.push_chunk(&format!("{batch}\nGO\n"));
+        assert_eq!(statements.len(), 1);
+        assert_eq!(statements[0].sql, batch);
+        let mut check = SqlFileDirectiveCheck::new(Some(&target), false);
+        check.push("SELECT 1 AS [O'").unwrap();
+        check.push("Brien];\nGO\n").unwrap();
+        check.finish().unwrap();
+        for sql in ["SELECT $$\n-- @dbx connection=B\n$$;", "SELECT [first\n-- @dbx connection=B\nlast];"] {
+            let mut check = SqlFileDirectiveCheck::new(Some(&target), false);
+            assert!(check.push(sql).and_then(|()| check.finish()).is_err(), "{sql}");
+        }
     }
 
     #[test]
@@ -4375,6 +4917,7 @@ mod tests {
             skip_relational_constraints: false,
             failure_log_enabled: true,
             resolve_includes: false,
+            mysql_disable_autocommit: false,
             encoding: Default::default(),
         };
         let mut progress = Vec::new();
@@ -4718,6 +5261,7 @@ mod tests {
     fn relational_constraint_bypass_kind_covers_postgres_family_and_sqlserver() {
         let target = |db_type| SqlFileImportTarget {
             db_type,
+            parsing_dialect: db_type,
             driver_profile: None,
             compatibility_mode: SqlCompatibilityMode::NotApplicable,
         };
@@ -4737,5 +5281,131 @@ mod tests {
             Some(RelationalConstraintBypassKind::SqlServer)
         );
         assert_eq!(relational_constraint_bypass_kind(&target(DatabaseType::Oracle)), None);
+    }
+
+    #[test]
+    fn oracle_mode_sql_file_with_prompt_and_plsql_splits_and_plans_cleanly() {
+        let plsql = "\
+declare
+  v_rowcount number(5);
+begin
+  select count(1) into v_rowcount from rdata_query_function;
+end;";
+        let script = format!(
+            "prompt 表rdata_query_function数据变更...\n{plsql}\n/\nprompt 插入记录\nINSERT INTO T (ID) VALUES (1);\nPROMPT 第二条记录\nINSERT INTO T (ID) VALUES (2);\nPROMPT 完成\n"
+        );
+
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            let statements = split_sql_file_import_statements_with_control(&script, Some(db_type), None);
+            assert_eq!(statements.len(), 3, "{db_type:?}: {statements:?}");
+            assert_eq!(statements[0].sql, plsql);
+            assert_eq!(statements[1].sql, "INSERT INTO T (ID) VALUES (1)");
+            assert_eq!(statements[2].sql, "INSERT INTO T (ID) VALUES (2)");
+
+            let planned = plan_sql_file_statements(&statements, Some(db_type), None, false, None);
+            assert_eq!(planned.len(), 2, "{db_type:?}");
+            assert_eq!(planned[0].statement.sql, plsql);
+            assert_eq!(
+                planned[1].statement.sql,
+                "INSERT ALL\nINTO T (ID) VALUES (1)\nINTO T (ID) VALUES (2)\nSELECT 1 FROM dual"
+            );
+        }
+
+        let gauss = split_sql_file_import_statements_with_control(&script, Some(DatabaseType::Gaussdb), None);
+        assert_eq!(gauss.len(), 3);
+        assert_eq!(gauss[0].sql, plsql);
+
+        let opengauss_a =
+            split_sql_file_import_statements_with_control(&script, Some(DatabaseType::OpenGauss), Some("A"));
+        assert_eq!(opengauss_a.len(), 3);
+        assert_eq!(opengauss_a[0].sql, plsql);
+
+        let opengauss_b = split_sql_file_import_statements_with_control(
+            "PROMPT hello\nSELECT 1;",
+            Some(DatabaseType::OpenGauss),
+            Some("B"),
+        );
+        assert!(opengauss_b[0].sql.starts_with("PROMPT hello"));
+    }
+
+    #[tokio::test]
+    async fn streaming_oracle_mode_sql_file_ignores_prompt_directives_and_executes_statements() {
+        for db_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Gaussdb] {
+            let dir = std::env::temp_dir().join(format!("dbx-sql-file-oracle-prompt-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let storage = crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap();
+            let state = crate::connection::AppState::new(storage);
+            let config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "oracle-prompt-stream",
+                "name": "Oracle prompt stream test",
+                "db_type": db_type,
+                "host": "localhost",
+                "port": 1521,
+                "username": "",
+                "password": "",
+                "database": null
+            }))
+            .unwrap();
+            state.configs.write().await.insert(config.id.clone(), config);
+
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            let session_pool_key =
+                state.session_pool_key_for_test("oracle-prompt-stream", None, "sql-file-oracle-prompt").await;
+            state
+                .update_connection_pools(|connections| {
+                    connections
+                        .insert("oracle-prompt-stream".to_string(), crate::connection::PoolKind::Sqlite(pool.clone()));
+                    connections.insert(session_pool_key, crate::connection::PoolKind::Sqlite(pool.clone()));
+                })
+                .await;
+
+            let path = temporary_sql_file(
+                "prompt 表side_effects数据变更...\n\
+                 CREATE TABLE side_effects(value INTEGER);\n\
+                 PROMPT Don't fail; /* display text\n\
+                 INSERT INTO side_effects VALUES (1);\n\
+                 prompt 更新数据\n\
+                 UPDATE side_effects SET value = 42 WHERE value = 1;\n\
+                 PROMPT 变更完成 'unclosed_eof"
+                    .as_bytes(),
+            )
+            .await;
+            let request = SqlFileRequest {
+                txn_session_id: None,
+                execution_id: "oracle-prompt".to_string(),
+                connection_id: "oracle-prompt-stream".to_string(),
+                database: String::new(),
+                schema: None,
+                file_path: path.to_string_lossy().to_string(),
+                continue_on_error: false,
+                selected_tables: None,
+                part_cooldown_ms: 0,
+                skip_relational_constraints: false,
+                failure_log_enabled: true,
+                resolve_includes: false,
+                mysql_disable_autocommit: false,
+                encoding: Default::default(),
+            };
+            let mut progress = Vec::new();
+
+            let result =
+                execute_sql_file_path(&state, &request, &path, CancellationToken::new(), Instant::now(), |event| {
+                    progress.push(event)
+                })
+                .await;
+
+            assert!(result.is_ok(), "{db_type:?} failed: {result:?}");
+            let terminal = progress.last().expect("terminal progress");
+            assert_eq!(terminal.status, SqlFileStatus::Done, "{db_type:?}");
+            assert_eq!(terminal.success_count, 3, "{db_type:?}");
+            assert_eq!(terminal.failure_count, 0, "{db_type:?}");
+            let value = crate::db::sqlite::execute_query(&pool, "SELECT value FROM side_effects").await.unwrap().rows
+                [0][0]
+                .as_i64();
+            assert_eq!(value, Some(42), "{db_type:?}");
+
+            let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_dir_all(dir).await;
+        }
     }
 }

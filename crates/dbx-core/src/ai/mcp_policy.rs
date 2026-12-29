@@ -46,10 +46,22 @@ enum SidebarOrderEntry {
 /// Resolve each connection's stable group ids and display names from the
 /// persisted sidebar tree. Legacy `connectionIds` group entries remain valid.
 pub fn connection_group_paths(layout: &Value) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+    Ok(connection_group_layout(layout)?.connections)
+}
+
+/// Use a single snapshot for path disambiguation and membership. The connection
+/// map alone cannot distinguish siblings when one of them is empty.
+#[derive(Default)]
+pub struct McpGroupLayout {
+    pub connections: HashMap<String, McpConnectionGroupPath>,
+    pub groups: Vec<McpConnectionGroupPath>,
+}
+
+pub fn connection_group_layout(layout: &Value) -> Result<McpGroupLayout, String> {
     let layout = serde_json::from_value::<SidebarLayout>(layout.clone())
         .map_err(|error| format!("INVALID_SIDEBAR_LAYOUT: {error}"))?;
     let groups = layout.groups.into_iter().map(|group| (group.id, group.name)).collect::<HashMap<_, _>>();
-    let mut paths = HashMap::new();
+    let mut paths = McpGroupLayout::default();
     collect_connection_group_paths(&layout.order, &groups, &mut McpConnectionGroupPath::default(), &mut paths)?;
     Ok(paths)
 }
@@ -58,23 +70,24 @@ fn collect_connection_group_paths(
     entries: &[SidebarOrderEntry],
     groups: &HashMap<String, String>,
     path: &mut McpConnectionGroupPath,
-    paths: &mut HashMap<String, McpConnectionGroupPath>,
+    paths: &mut McpGroupLayout,
 ) -> Result<(), String> {
     for entry in entries {
         match entry {
             SidebarOrderEntry::Connection { id } => {
-                paths.insert(id.clone(), path.clone());
+                paths.connections.insert(id.clone(), path.clone());
             }
             SidebarOrderEntry::Group { id, children, connection_ids } => {
                 let name =
                     groups.get(id).ok_or_else(|| format!("INVALID_SIDEBAR_LAYOUT: group '{id}' has no metadata"))?;
                 path.ids.push(id.clone());
                 path.names.push(name.clone());
+                paths.groups.push(path.clone());
                 if let Some(children) = children {
                     collect_connection_group_paths(children, groups, path, paths)?;
                 } else if let Some(connection_ids) = connection_ids {
                     for connection_id in connection_ids {
-                        paths.insert(connection_id.clone(), path.clone());
+                        paths.connections.insert(connection_id.clone(), path.clone());
                     }
                 }
                 path.ids.pop();
@@ -100,6 +113,22 @@ pub fn policy_allows_connection(
                 path.ids.iter().any(|id| policy.allowed_group_ids.iter().any(|allowed| allowed == id))
             })
     })
+}
+
+pub fn policy_allows_tool(policy: &McpGlobalPolicy, tool_name: &str) -> bool {
+    let Some(allowed) = policy.allowed_tool_names.as_ref() else { return true };
+    if allowed.iter().any(|name| name == tool_name) {
+        return true;
+    }
+    // Plugin wildcard entries: plugin tool names are discovered from sidecars
+    // at runtime, so a static settings list cannot name them individually —
+    // `dbx_<prefix>__*` exposes every tool of one plugin, `dbx_*__*` every
+    // plugin. Static tools never contain the `__` separator, so a wildcard
+    // cannot widen their access.
+    let Some((prefix, _)) = tool_name.strip_prefix("dbx_").and_then(|rest| rest.split_once("__")) else {
+        return false;
+    };
+    !prefix.is_empty() && allowed.iter().any(|name| name == "dbx_*__*" || name == &format!("dbx_{prefix}__*"))
 }
 
 /// Resolve an omitted or blank request database to the connection default.

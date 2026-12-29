@@ -3,10 +3,19 @@ import type { DataGridColumnInfo, DataGridContextFilterMode, GridCellValue } fro
 import { buildDataGridColumnValueFilterCondition, buildDataGridColumnValuesFilterCondition } from "@/lib/dataGrid/dataGridSql";
 import { normalizeWhereInput } from "@/lib/table/tableSelectSql";
 
-export function buildColumnValueFilterCondition(options: { databaseType?: DatabaseType; identifierQuote?: string; columnName: string; columnInfo?: Pick<ColumnInfo, "data_type">; rawValue: string }): Promise<string | undefined> {
+interface ColumnFilterOptions {
+  databaseType?: DatabaseType;
+  identifierQuote?: string;
+  compatibilityMode?: string;
+  columnName: string;
+  columnInfo?: Pick<ColumnInfo, "data_type">;
+}
+
+export function buildColumnValueFilterCondition(options: ColumnFilterOptions & { rawValue: string }): Promise<string | undefined> {
   return buildDataGridColumnValueFilterCondition({
     databaseType: options.databaseType,
     identifierQuote: options.identifierQuote,
+    compatibilityMode: options.compatibilityMode,
     columnName: options.columnName,
     columnInfo: options.columnInfo
       ? {
@@ -19,10 +28,11 @@ export function buildColumnValueFilterCondition(options: { databaseType?: Databa
   });
 }
 
-export function buildColumnValuesFilterCondition(options: { databaseType?: DatabaseType; identifierQuote?: string; columnName: string; columnInfo?: Pick<ColumnInfo, "data_type">; values: GridCellValue[] }): Promise<string | undefined> {
+export function buildColumnValuesFilterCondition(options: ColumnFilterOptions & { values: GridCellValue[] }): Promise<string | undefined> {
   return buildDataGridColumnValuesFilterCondition({
     databaseType: options.databaseType,
     identifierQuote: options.identifierQuote,
+    compatibilityMode: options.compatibilityMode,
     columnName: options.columnName,
     columnInfo: options.columnInfo
       ? {
@@ -334,7 +344,7 @@ function unwrapMatchingQuotes(text: string): string {
 
 export function isNumericType(dataType: string): boolean {
   const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
-  return tokens.some((token) => /^(?:u?int|float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
+  return tokens.some((token) => /^(?:u?int|b?float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
 }
 
 export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {

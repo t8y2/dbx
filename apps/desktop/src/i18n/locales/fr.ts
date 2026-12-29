@@ -12539,6 +12539,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
+    sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
     sidebarEmacsNavigation: "Navigation Emacs dans la barre latérale",
     sidebarEmacsNavigationDescription: "Lorsqu’une ligne de l’arborescence des objets de la barre latérale a le focus, appuyez sur Ctrl+N pour sélectionner l’élément visible suivant et sur Ctrl+P pour sélectionner le précédent.",
     mcpWindowsNative: "Installation directe sur le bureau, sans PowerShell ni CMD.",

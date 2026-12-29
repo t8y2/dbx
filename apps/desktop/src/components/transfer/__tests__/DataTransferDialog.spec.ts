@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { listSchemas, listTables } from "@/lib/backend/api";
 import DataTransferDialog from "../DataTransferDialog.vue";
 
-const { startDataTransferTask, toast } = vi.hoisted(() => ({ startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })), toast: vi.fn() }));
+const { startDataTransferTask, toast, preview } = vi.hoisted(() => ({ startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })), toast: vi.fn(), preview: vi.fn(async (..._args: unknown[]) => ({ missingOwners: [], targetOwner: "" })) }));
 vi.mock("@/composables/useExportTracker", () => ({ useExportTracker: () => ({ startDataTransferTask }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
@@ -21,7 +21,7 @@ vi.mock("@/lib/backend/api", () => ({
   listSchemas: vi.fn(async () => ["public"]),
   listTables: vi.fn(async (_id: string, database: string) => [{ name: database === "archive" ? "history" : "orders", table_type: "TABLE" }]),
   listObjects: async () => [],
-  previewTransferOwnership: async () => ({ missingOwners: [], targetOwner: "" }),
+  previewTransferOwnership: preview,
 }));
 vi.mock("@/components/transfer/DataTransferProgressDialog.vue", () => ({ default: () => null }));
 vi.mock("@/components/editor/SqlPreviewPanel.vue", () => ({ default: () => null }));
@@ -141,4 +141,32 @@ describe("data transfer window preference", () => {
     expect(open.value).toBe(true);
     expect(toast).toHaveBeenCalledWith("Target busy", 5000);
   });
+});
+
+it("shows preview progress and cancels only the pending review when closed", async () => {
+  let finish!: () => void;
+  preview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({ missingOwners: [], targetOwner: "" });
+      }),
+  );
+  const open = mountDialog();
+  await vi.waitFor(() => expect(startButtons()[0]?.disabled).toBe(false));
+  startButtons()[0].click();
+  await vi.waitFor(() => expect(preview).toHaveBeenCalledOnce());
+  const [, report, signal] = preview.mock.calls[0] as [unknown, (v: { foreignKeys: boolean; completed: number; total: number }) => void, AbortSignal];
+  report({ foreignKeys: true, completed: 64, total: 720 });
+  await nextTick();
+  expect(document.querySelector('[role="status"]')?.textContent).toContain("objectRelations.foreignKeys 64 / 720");
+  report({ foreignKeys: false, completed: 4, total: 720 });
+  await nextTick();
+  expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("4");
+  expect(document.querySelector('[role="progressbar"]')?.getAttribute("aria-valuemax")).toBe("720");
+  open.value = false;
+  await nextTick();
+  expect(signal.aborted).toBe(true);
+  finish();
+  await nextTick();
+  expect(startDataTransferTask).not.toHaveBeenCalled();
 });

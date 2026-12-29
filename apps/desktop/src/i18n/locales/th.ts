@@ -13824,6 +13824,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",
+    sidebarObjectInfoModeCommentBelow: "คอมเมนต์ (แสดงใต้ชื่อ)",
     sidebarEmacsNavigation: "การนำทาง Emacs ในแถบด้านข้าง",
     sidebarEmacsNavigationDescription: "เมื่อแถวในแผนผังออบเจ็กต์ของแถบด้านข้างมีโฟกัส ให้กด Ctrl+N เพื่อเลือกรายการที่มองเห็นถัดไป และกด Ctrl+P เพื่อเลือกรายการก่อนหน้า",
     mcpWindowsNative: "ติดตั้งโดยตรงบนเดสก์ท็อป ไม่ต้องใช้ PowerShell หรือ CMD",

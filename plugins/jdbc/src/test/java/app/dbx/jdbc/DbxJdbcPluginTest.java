@@ -874,6 +874,8 @@ final class DbxJdbcPluginTest {
 
             assertTrue(response.has("error"), response.toString());
             assertTrue(calls.contains("rollback"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "rollback"), calls.toString());
+            assertEquals(1, java.util.Collections.frequency(calls, "setAutoCommit:true"), calls.toString());
             assertFalse(calls.contains("commit"), calls.toString());
         } finally {
             closeAndDeregister(connection, driver);

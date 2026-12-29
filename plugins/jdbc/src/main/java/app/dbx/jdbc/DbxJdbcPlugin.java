@@ -2126,6 +2126,7 @@ public final class DbxJdbcPlugin {
             restorePagedQueryTransaction(conn, restoreAutoCommit);
             throw error;
         }
+        QuerySession session;
         try {
             if (connectionState().closing) throw new SQLException("JDBC logical session is closed");
             applyStatementOptions(statement, maxRows, fetchSize, timeoutSecs, quirks);
@@ -2159,7 +2160,7 @@ public final class DbxJdbcPlugin {
                 columns.add(label == null || label.isBlank() ? meta.getColumnName(i) : label);
             }
             String sessionId = UUID.randomUUID().toString();
-            QuerySession session = new QuerySession(
+            session = new QuerySession(
                 sessionId,
                 statement,
                 rs,
@@ -2177,12 +2178,6 @@ public final class DbxJdbcPlugin {
                 deferredLobMode(connection, conn)
             );
             connectionState().querySessions.put(sessionId, session);
-            try {
-                return readQuerySessionPage(session, pageSize);
-            } catch (Exception | LinkageError error) {
-                connectionState().querySessions.remove(sessionId);
-                throw error;
-            }
         } catch (Exception | LinkageError error) {
             try {
                 statement.close();
@@ -2191,6 +2186,8 @@ public final class DbxJdbcPlugin {
             restorePagedQueryTransaction(conn, restoreAutoCommit);
             throw error;
         }
+        // 游标已交给分页会话，首屏读取失败也由会话统一关闭并回滚。
+        return readQuerySessionPage(session, pageSize);
     }
 
     private static Statement createPagedQueryStatement(Connection connection) throws SQLException {
@@ -2293,14 +2290,14 @@ public final class DbxJdbcPlugin {
     }
 
     private static JsonNode readQuerySessionPage(QuerySession session, int pageSize) throws SQLException {
-        trackActiveStatement(session.statement);
-        if (connectionState().closing) throw new SQLException("JDBC logical session is closed");
         int effectivePageSize = Math.max(1, pageSize);
         ArrayNode rows = MAPPER.createArrayNode();
         ArrayNode largeCells = MAPPER.createArrayNode();
         boolean truncated = false;
 
         try {
+        trackActiveStatement(session.statement);
+        if (connectionState().closing) throw new SQLException("JDBC logical session is closed");
         while (rows.size() < effectivePageSize && session.rowsReturned < session.maxRows) {
             ResultRow row;
             if (session.pendingRow != null) {

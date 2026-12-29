@@ -5,6 +5,7 @@ import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
 import { clearAllDataGridSavedRevertHistory } from "@/lib/dataGrid/dataGridSavedRevertHistory";
+import i18n from "@/i18n";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -375,6 +376,78 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(editor.savedRevertHistory.value).toHaveLength(1);
   });
 
+  it.each([
+    { engine: "MyISAM", rows: [["MyISAM", "NO", "NO"]] },
+    { engine: "unknown", rows: [["unknown", null, null]] },
+    { engine: "missing", rows: [] },
+    {
+      engine: "ambiguous",
+      rows: [
+        ["InnoDB", "YES", "YES"],
+        ["MyISAM", "NO", "NO"],
+      ],
+    },
+    { engine: "denied", rows: undefined },
+  ])("blocks both DELETEs before writing when engine metadata is $engine", async ({ rows }) => {
+    const { editor } = createTestEditor();
+    await saveTwoInserts(editor);
+    mocks.executeInTransaction.mockClear();
+    if (rows) mocks.executeInManualTransaction.mockResolvedValueOnce([{ rows }]);
+    else mocks.executeInManualTransaction.mockRejectedValueOnce(new Error("metadata denied"));
+
+    const outcome = await editor.revertSavedChange();
+    expect(outcome).toEqual({ status: "blocked", reason: editor.saveError.value });
+    expect(editor.saveError.value).toContain(i18n.global.t("grid.revertSavedUnavailableUnsupportedEngine"));
+    if (!rows) expect(editor.saveError.value).toContain("metadata denied");
+    expect(mocks.executeInManualTransaction.mock.calls).toEqual([["revert-txn", expect.stringContaining("t.TABLE_SCHEMA = DATABASE()"), "app", undefined]]);
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.executeInTransaction).not.toHaveBeenCalled();
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
+  it("checks every qualified target in the user session before any savepoint or write", async () => {
+    const session = ref<string>();
+    const { editor } = createTestEditor({ manualSession: () => session.value });
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE ledger SET note = 'saved' WHERE id = 1;"],
+      rollbackStatements: ["UPDATE ledger SET note = NULL WHERE id = 1;", "UPDATE `a'b`.`x``y` SET note = NULL WHERE id = 2;"],
+    });
+    editor.applyCellValue(0, 1, "saved");
+    await editor.saveChanges();
+    session.value = "user-txn";
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce(innodb)
+      .mockResolvedValueOnce(ledgerDefinition)
+      .mockResolvedValueOnce([{ rows: [["Other", "YES", "NO"]] }]);
+
+    expect((await editor.revertSavedChange()).status).toBe("blocked");
+    expect(editor.saveError.value).toContain("SAVEPOINTS=NO");
+    expect(mocks.executeInManualTransaction.mock.calls).toEqual([
+      ["user-txn", expect.stringContaining("t.TABLE_SCHEMA = DATABASE()"), "app", undefined],
+      ["user-txn", "SHOW CREATE TABLE `ledger`", "app", undefined],
+      ["user-txn", expect.stringContaining("t.TABLE_SCHEMA = CONVERT(X'612762' USING utf8mb4) AND t.TABLE_NAME = CONVERT(X'786079' USING utf8mb4)"), "app", undefined],
+    ]);
+    expect(mocks.executeInManualTransaction.mock.calls[2]![1]).toContain("FROM `a'b`.`x``y` LIMIT 0");
+    expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to batch writes when browser-only MySQL cannot start a transaction", async () => {
+    const { editor } = createTestEditor();
+    await saveTwoInserts(editor);
+    mocks.executeInTransaction.mockClear();
+    mocks.beginManualTransaction.mockImplementationOnce((await import("@/lib/backend/http")).beginManualTransaction);
+    expect(await editor.revertSavedChange()).toMatchObject({ status: "error", message: expect.stringContaining("desktop app") });
+    expect(mocks.executeInManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.executeInTransaction).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
   it.each([0, 2, undefined])("rolls back the whole MySQL revert on a per-statement count of %s", async (count) => {
     const { editor } = createTestEditor();
     await saveTwoInserts(editor);
@@ -439,11 +512,16 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
   });
 
   // 用本地 mysql 客户端连接指定的临时测试库，两个会话在预检与 DELETE 之间交错执行。
-  it.runIf(process.env.DBX_TEST_MYSQL_REVERT).each([false, true])("preserves a concurrent MySQL update after preflight and rolls back the first DELETE (manual=%s)", async (manual) => {
+  it.runIf(process.env.DBX_TEST_MYSQL_REVERT).each([false, true])("preserves a concurrent MySQL update after preflight and rolls back the first DELETE (manual=%s)", (manual) => checkLiveRevert("InnoDB", manual));
+
+  it.runIf(process.env.DBX_TEST_MYSQL_REVERT).each(["MyISAM", "VIEW", "TEMPORARY"] as const)("runs no DELETE for a nontransactional or unknown MySQL engine (%s)", (engine) => checkLiveRevert(engine, engine !== "MyISAM"));
+
+  async function checkLiveRevert(engine: "InnoDB" | "MyISAM" | "VIEW" | "TEMPORARY", manual: boolean) {
     const args = ["--batch", "--skip-column-names", "--unbuffered", `--database=${process.env.DBX_TEST_MYSQL_REVERT}`];
-    const table = `dbx_revert_${process.pid}_${Date.now()}`;
+    const base = `dbx_revert_${process.pid}_${Date.now()}`;
+    const table = engine === "VIEW" ? `${base}_view` : base;
     const other = (input: string) => execFileSync("mysql", args, { input, encoding: "utf8" }).trim();
-    other(`CREATE TABLE ${table} (id INT PRIMARY KEY, note VARCHAR(32)) ENGINE=InnoDB;`);
+    other(`CREATE TABLE ${base} (id INT PRIMARY KEY, note VARCHAR(32)) ENGINE=${engine === "MyISAM" ? "MyISAM" : "InnoDB"};`);
     const client = spawn("mysql", args);
     const lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]();
     const query = async (sql: string) => {
@@ -459,6 +537,8 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     const readRows = `SELECT GROUP_CONCAT(note ORDER BY id) FROM ${table};`;
     const session = ref<string>();
     try {
+      // 可更新视图能通过行预检，但 MySQL 不提供其存储引擎。
+      if (engine === "VIEW") other(`CREATE VIEW ${table} AS SELECT id, note FROM ${base};`);
       mocks.executeInTransaction.mockImplementation(async (_conn, _db, statements) => {
         await write("START TRANSACTION");
         for (const sql of statements) await write(sql);
@@ -502,14 +582,22 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
       mocks.commitManualTransaction.mockImplementation(() => write("COMMIT"));
       const { editor } = createTestEditor({ tableName: table, manualSession: () => session.value });
       await saveTwoInserts(editor, table);
+      mocks.executeInTransaction.mockClear();
+      if (engine === "TEMPORARY") {
+        await write(`CREATE TEMPORARY TABLE ${table} (id INT PRIMARY KEY, note VARCHAR(32)) ENGINE=MyISAM`);
+        await write(`INSERT INTO ${table} VALUES (1, 'first'), (2, 'saved ')`);
+      }
       if (manual) {
         session.value = "user-txn";
         await write("START TRANSACTION");
         await write(`INSERT INTO ${table} VALUES (3, 'pending')`);
       }
-      expect((await editor.revertSavedChange()).status).toBe("conflict");
+      const outcome = await editor.revertSavedChange();
+      expect(outcome.status).toBe(engine === "InnoDB" ? "conflict" : "blocked");
       expect(matches).toEqual([1, 1]);
-      expect(counts).toEqual([1, 0]);
+      expect(metadata).toEqual([engine === "VIEW" ? "NULL\tNULL\tNULL" : engine === "MyISAM" ? "MyISAM\tNO\tNO" : "InnoDB\tYES\tYES"]);
+      if (engine === "TEMPORARY") expect(definitions).toEqual([expect.stringMatching(/^CREATE TEMPORARY TABLE .*ENGINE=MyISAM/)]);
+      expect(counts).toEqual(engine === "InnoDB" ? [1, 0] : []);
       expect(mocks.rollbackManualTransaction).toHaveBeenCalledTimes(manual ? 0 : 1);
       expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
       const committed = other(readRows);
@@ -518,7 +606,15 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
         expect(await query(`SELECT GROUP_CONCAT(note ORDER BY id) FROM ${table} WHERE id IN (1, 3);`)).toBe("first,pending");
         await write("ROLLBACK");
       }
-      console.info({ manual, matches, counts, committed });
+      console.info({ manual, metadata, matches, counts, committed });
+      if (engine !== "InnoDB") {
+        expect(mocks.executeInManualTransaction.mock.calls.every(([, sql]) => /^(SELECT|SHOW CREATE TABLE) /.test(sql))).toBe(true);
+        expect(mocks.executeInTransaction).not.toHaveBeenCalled();
+        expect(mocks.executeBatch).not.toHaveBeenCalled();
+        expect(await query("SHOW SESSION STATUS LIKE 'Com_delete';")).toBe("Com_delete\t0");
+        expect(editor.savedRevertHistory.value).toHaveLength(1);
+        return;
+      }
 
       await write(`UPDATE ${table} SET note = 'saved ' WHERE id = 2`);
       if (manual) await write("START TRANSACTION");
@@ -531,9 +627,10 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
       console.info({ manual, visible, commits: mocks.commitManualTransaction.mock.calls.length });
     } finally {
       client.stdin.end("ROLLBACK;\n");
-      other(`DROP TABLE IF EXISTS ${table};`);
+      if (engine === "VIEW") other(`DROP VIEW IF EXISTS ${table};`);
+      other(`DROP TABLE IF EXISTS ${base};`);
     }
-  });
+  }
 
   it("does not attach a completed save to a result that replaced its owner", async () => {
     const { editor, tableName } = createTestEditor();

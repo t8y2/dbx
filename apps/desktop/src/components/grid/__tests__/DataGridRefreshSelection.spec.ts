@@ -142,6 +142,66 @@ function setScrollableSize(scroller: HTMLElement) {
   Object.defineProperties(scroller, { clientHeight: { value: 200 }, scrollHeight: { value: 3000 }, clientWidth: { value: 100 }, scrollWidth: { value: 500 } });
 }
 
+it("ignores blank clicks while the DOM grid is scrolling", async () => {
+  const { grid, scroller, dispose } = await mountGrid("dom");
+  try {
+    grid.selectRow(3);
+    setScrollableSize(scroller);
+    scroller.dispatchEvent(new Event("scroll"));
+    await nextTick();
+    expect(scroller.classList.contains("is-scrolling")).toBe(true);
+    scroller.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(grid.hasRowSelection).toBe(true);
+    await vi.waitFor(() => expect(scroller.classList.contains("is-scrolling")).toBe(false));
+    scroller.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(grid.hasRowSelection).toBe(false);
+  } finally {
+    dispose();
+  }
+});
+
+it.each(["canvas", "dom"] as const)("clears transpose selections on blank click and Escape in %s", async (mode) => {
+  const { grid, root, dispose } = await mountGrid(mode);
+  try {
+    const { setupState } = grid.$ as unknown as { setupState: { toggleTranspose(rowIndex: number): void } };
+    grid.selectSingleCell(2, 0);
+    setupState.toggleTranspose(2);
+    await nextTick();
+    const transposeScroller = root.querySelector<HTMLElement>(".transpose-grid-scroller")!;
+    transposeScroller.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 2 }));
+    expect(grid.selectedStoredRowIndex()).toBe(2);
+    transposeScroller.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(grid.selectedStoredRowIndex()).toBeUndefined();
+
+    grid.selectSingleCell(2, 0);
+    transposeScroller.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    expect(grid.selectedStoredRowIndex()).toBeUndefined();
+  } finally {
+    dispose();
+  }
+});
+
+it("clears the transpose selection on Escape after cancelling an inline edit", async () => {
+  const { grid, root, dispose } = await mountGrid("dom", { editable: true });
+  try {
+    const { setupState } = grid.$ as unknown as { setupState: { toggleTranspose(rowIndex: number): void } };
+    grid.selectSingleCell(0, 0);
+    setupState.toggleTranspose(0);
+    await nextTick();
+    press(root, "x");
+    await vi.waitFor(() => expect(root.querySelector(".cell-edit-input")).not.toBeNull());
+    press(root.querySelector(".cell-edit-input")!, "Escape");
+    await nextTick();
+    const transposeScroller = root.querySelector<HTMLElement>(".transpose-grid-scroller")!;
+    expect(grid.selectedStoredRowIndex()).toBe(0);
+    expect(document.activeElement).toBe(transposeScroller);
+    press(transposeScroller, "Escape");
+    expect(grid.selectedStoredRowIndex()).toBeUndefined();
+  } finally {
+    dispose();
+  }
+});
+
 function press(target: Element, key: string, modifiers: KeyboardEventInit = {}) {
   return target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers }));
 }
@@ -155,6 +215,7 @@ it.each(["canvas", "dom"] as const)("commits the entire inline edit before a bla
     scroller.dispatchEvent(new Event("scroll"));
     press(root, "x");
     await vi.waitFor(() => expect(root.querySelector(".cell-edit-input")).not.toBeNull());
+    if (mode === "dom") await vi.waitFor(() => expect(scroller.classList.contains("is-scrolling")).toBe(false));
     const surface = mode === "canvas" ? scroller.querySelector("canvas")! : scroller;
     surface.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, clientX: 5000 }));
     root.focus();

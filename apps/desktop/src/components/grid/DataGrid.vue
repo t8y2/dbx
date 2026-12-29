@@ -5635,6 +5635,7 @@ const editor = useDataGridEditor({
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,
   normalizeEditorInput: (value) => (usesMongoDocumentGridValues.value ? mongoDocumentGridInputValue(value) : value),
+  getEditingScrollerElement: () => (showTranspose.value ? (transposeScrollElement() ?? null) : null),
   getRowItem,
   pageSize,
   currentPage,
@@ -10357,9 +10358,9 @@ function clearSelectionOnBlankClick() {
 }
 
 function onGridBackgroundMouseDown(event: MouseEvent) {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || isScrolling.value) return;
   const target = event.target;
-  if (!(target instanceof HTMLElement) || (target !== event.currentTarget && !target.matches(".vue-recycle-scroller__item-wrapper, .vue-recycle-scroller__item-view, .vue-recycle-scroller__item-spacer, .data-grid-row"))) return;
+  if (!(target instanceof HTMLElement) || (target !== event.currentTarget && !target.matches(".vue-recycle-scroller__item-wrapper, .vue-recycle-scroller__item-view, .vue-recycle-scroller__item-spacer, .data-grid-row, .data-grid-transpose-row"))) return;
   clearSelectionOnBlankClick();
 }
 
@@ -13585,7 +13586,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
 
   const target = event.target;
   // Cancelling an inline edit returns focus to the scroller instead of the grid root.
-  const escapeFromGrid = isEscape && (target === gridRef.value || target === dataGridSelectionScroller());
+  const escapeFromGrid = isEscape && (target === gridRef.value || target === dataGridSelectionScroller() || target === transposeScrollElement());
   if (isEscape && cellDetailPanelActive.value && target instanceof Element && (escapeFromGrid || target.closest("[data-cell-detail-panel]"))) {
     if (escapeCellDetails(escapeFromGrid)) {
       event.preventDefault();
@@ -18252,6 +18253,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :item-size="transposeRowHeight"
                   :buffer="400"
                   key-field="id"
+                  @mousedown="onGridBackgroundMouseDown"
                   @scroll="onTransposeScroll"
                   @resize="updateTransposeViewport"
                 >

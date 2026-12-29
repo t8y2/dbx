@@ -168,6 +168,8 @@ export interface UseDataGridEditorOptions {
   cellEditorText?: (value: CellValue, columnIndex: number) => string;
   /** Normalizes user-entered editor text before cell type coercion. */
   normalizeEditorInput?: (value: string, columnIndex: number) => string;
+  /** Scroller that owns the edit surface when a non-default view such as transpose is active. */
+  getEditingScrollerElement?: () => HTMLElement | null;
   getRowItem: (rowId: number) => RowItem | undefined;
   pageSize: Ref<number>;
   currentPage: Ref<number>;
@@ -835,6 +837,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   let resetScrollAfterResult = false;
 
   function getScrollerElement(): HTMLElement | null {
+    const activeScroller = options.getEditingScrollerElement?.();
+    if (activeScroller) return activeScroller;
     const scroller = scrollerRef.value;
     if (!scroller) return null;
     if (scroller instanceof HTMLElement) return scroller;

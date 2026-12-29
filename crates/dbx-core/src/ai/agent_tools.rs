@@ -1190,11 +1190,6 @@ async fn execute_execute_query_with_result_inner(
             .map(|text| (text, None));
     }
 
-    let fetch_limit = match snapshot_row_limit {
-        Some(snapshot_cap) => snapshot_cap.clamp(limit.max(1), dbx_drivers::execution::MAX_ROWS),
-        None => limit,
-    };
-
     // Classify SQL risk using the concrete database dialect.
     let risk = crate::sql_risk::classify_sql_risk_for_database(sql, *db_type)?;
     let connection_config = state.configs.read().await.get(connection_id).cloned();
@@ -1275,13 +1270,14 @@ async fn execute_execute_query_with_result_inner(
         execution_id: (risk == SqlRisk::ReadOnly).then(|| execution_id.clone()),
     };
     let options = QueryExecutionOptions {
-        max_rows: Some(fetch_limit),
+        // 不支持逐行预算的驱动始终只读取调用方请求的一页。
+        max_rows: Some(limit),
         timeout_secs: Some(resolved_timeout_secs),
         client_session_id: client_session_id.map(str::to_string),
         execution_id: Some(execution_id.clone()),
         ..Default::default()
     };
-    let executed = crate::query::execute_sql_statement_with_options(
+    let query = crate::query::execute_sql_statement_with_options(
         state,
         connection_id,
         database,
@@ -1289,8 +1285,15 @@ async fn execute_execute_query_with_result_inner(
         default_schema,
         Some(cancel_token),
         options,
-    )
-    .await;
+    );
+    let executed = match snapshot_row_limit {
+        Some(rows) => {
+            use crate::db::QuerySnapshotBudget;
+            let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
+            QuerySnapshotBudget::new(rows, bytes).scope(query).await
+        }
+        None => query.await,
+    };
     if risk == SqlRisk::ReadOnly {
         if let Err(ref error) = executed {
             if crate::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {

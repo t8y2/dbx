@@ -21,6 +21,8 @@
 
 use super::*;
 
+mod dameng;
+
 /// Emitted when the request asks for no structure DDL at all (`createTable = false`).
 const CREATE_TABLE_DISABLED_NOTE: &str =
     "-- This transfer has structure DDL disabled (createTable = false): no structure statements will run.";
@@ -48,6 +50,7 @@ pub(super) async fn build_structure_preview(
     target_db_type: &DatabaseType,
     source_pool_key: &str,
     target_pool_key: &str,
+    progress: &PreviewCallback<'_>,
 ) -> Result<TransferStructurePreview, String> {
     let xugu_plan = if *source_db_type == DatabaseType::Xugu
         && *target_db_type == DatabaseType::Xugu
@@ -120,7 +123,23 @@ pub(super) async fn build_structure_preview(
     };
 
     // Same order and same foreign key metadata the create pass uses.
-    let (tables, known_foreign_keys) = sorted_source_tables_with_foreign_keys(state, request).await;
+    let mut dm = dameng::Preview::default();
+    let dm_preview = matches!((source_db_type, target_db_type), (DatabaseType::Dameng, DatabaseType::Dameng))
+        && request.tables.len() >= dameng::WIDTH
+        && !request.drop_target_before_create;
+    if dm_preview {
+        progress(TransferPreviewProgress { foreign_keys: true, completed: 0, total: request.tables.len() })?;
+        dm.load_catalogs(state, request).await;
+        dm.open(state, request).await;
+    }
+    let (tables, known_foreign_keys) = if dm_preview {
+        match dm.sorted_tables(state, request, progress).await? {
+            Some(sorted) => sorted,
+            None => sorted_source_tables_with_foreign_keys(state, request).await,
+        }
+    } else {
+        sorted_source_tables_with_foreign_keys(state, request).await
+    };
 
     let mut sections: Vec<String> = Vec::new();
     if let Some(plan) = &xugu_plan {
@@ -140,78 +159,116 @@ pub(super) async fn build_structure_preview(
     let mut table_sections: Vec<String> = Vec::new();
     let mut deferred_fk_alters: Vec<String> = Vec::new();
 
-    for table in &tables {
-        let ResolvedTransferTargetTable { name: target_table, preexisting } = resolve_transfer_target_table_name(
-            state,
-            request,
-            table,
-            target_pool_key,
-            target_db_type,
-            request.source_catalog.as_deref(),
-            request.target_catalog.as_deref(),
-        )
+    // Poll at most one read per session. join_all retains the FK order even
+    // when the JDBC requests complete in a different order.
+    for chunk in tables.chunks(dm.width()) {
+        if dm_preview {
+            progress(TransferPreviewProgress {
+                foreign_keys: false,
+                completed: planned_tables.len(),
+                total: tables.len(),
+            })?;
+        }
+        let plans = futures::future::join_all(chunk.iter().enumerate().map(|(i, table)| {
+            let dm = &dm;
+            let known_foreign_keys = &known_foreign_keys;
+            let pg_capabilities = &pg_capabilities;
+            let source_quote = source_quote.as_deref();
+            async move {
+                let resolved = if let Some(names) = &dm.targets {
+                    let name = request.target_table_name(table);
+                    ResolvedTransferTargetTable { preexisting: names.contains(&name), name }
+                } else {
+                    resolve_transfer_target_table_name(
+                        state,
+                        request,
+                        table,
+                        target_pool_key,
+                        target_db_type,
+                        request.source_catalog.as_deref(),
+                        request.target_catalog.as_deref(),
+                    )
+                    .await
+                };
+                let ResolvedTransferTargetTable { name: target_table, preexisting } = resolved;
+                if preexisting && !request.drop_target_before_create {
+                    return Ok::<_, String>((target_table, None));
+                }
+                let planned = plan_table_structure(
+                    state,
+                    request,
+                    table,
+                    &target_table,
+                    preexisting && request.drop_target_before_create,
+                    source_db_type,
+                    target_db_type,
+                    source_pool_key,
+                    target_pool_key,
+                    known_foreign_keys,
+                    pg_compat_transfer,
+                    index_if_not_exists,
+                    pg_capabilities,
+                    source_quote,
+                    dm.session(i),
+                    dm.comments.get(table),
+                )
+                .await?;
+
+                Ok((target_table, Some(planned)))
+            }
+        }))
         .await;
-        // A rebuild renames every preexisting target aside before the create pass runs, so
-        // those tables are created fresh — the same reset the create pass performs.
-        if preexisting && !request.drop_target_before_create {
-            operations.push(TransferStructureOperation::table(
-                TransferStructureOperationKind::SkipExistingTable,
+        for (table, plan) in chunk.iter().zip(plans) {
+            let (target_table, planned) = plan?;
+            let Some(planned) = planned else {
+                operations.push(TransferStructureOperation::table(
+                    TransferStructureOperationKind::SkipExistingTable,
+                    table,
+                    &target_table,
+                ));
+                let note = format!(
+                    "-- {table} -> {target_table}: the target table already exists, so this transfer plans no structure \
+                     DDL for it"
+                );
+                planned_tables.push(TransferStructurePreviewTable {
+                    oracle_plan: None,
+                    source_table: table.clone(),
+                    target_table,
+                    preexisting: true,
+                    sql: note.clone(),
+                });
+                table_sections.push(note);
+                continue;
+            };
+            deferred_fk_alters.extend(planned.deferred_fk_alters);
+            operations.extend(planned.operations);
+            deferred_fk_operations.extend(planned.deferred_fk_operations);
+
+            let block = statement_block(&planned.statements);
+            let section = format!(
+                "-- {} -> {}\n{}",
                 table,
-                &target_table,
-            ));
-            let note = format!(
-                "-- {table} -> {target_table}: the target table already exists, so this transfer plans no structure \
-                 DDL for it"
+                target_table,
+                opengauss::quote_postgres_ddl(&block, target_quote.as_deref())
             );
             planned_tables.push(TransferStructurePreviewTable {
-                oracle_plan: None,
+                oracle_plan: planned.oracle_plan,
                 source_table: table.clone(),
                 target_table,
-                preexisting: true,
-                sql: note.clone(),
+                preexisting: false,
+                sql: section.clone(),
             });
-            table_sections.push(note);
-            continue;
+            table_sections.push(section);
         }
-
-        let planned = plan_table_structure(
-            state,
-            request,
-            table,
-            &target_table,
-            preexisting && request.drop_target_before_create,
-            source_db_type,
-            target_db_type,
-            source_pool_key,
-            target_pool_key,
-            &known_foreign_keys,
-            pg_compat_transfer,
-            index_if_not_exists,
-            &pg_capabilities,
-            source_quote.as_deref(),
-        )
-        .await?;
-        deferred_fk_alters.extend(planned.deferred_fk_alters);
-        operations.extend(planned.operations);
-        deferred_fk_operations.extend(planned.deferred_fk_operations);
-
-        let block = statement_block(&planned.statements);
-        let section = format!(
-            "-- {} -> {}\n{}",
-            table,
-            target_table,
-            opengauss::quote_postgres_ddl(&block, target_quote.as_deref())
-        );
-        planned_tables.push(TransferStructurePreviewTable {
-            oracle_plan: planned.oracle_plan,
-            source_table: table.clone(),
-            target_table,
-            preexisting: false,
-            sql: section.clone(),
-        });
-        table_sections.push(section);
     }
-
+    if dm_preview {
+        progress(TransferPreviewProgress {
+            foreign_keys: false,
+            completed: planned_tables.len(),
+            total: tables.len(),
+        })?;
+    }
+    dm.finish(state, request).await;
     sections.extend(table_sections);
     if pg_compat_transfer && !request.tables.is_empty() {
         sections.push(POSTGRES_TABLE_DEPENDENCIES_NOTE.to_string());
@@ -417,10 +474,28 @@ async fn plan_table_structure(
     index_if_not_exists: bool,
     capabilities: &PostgresTransferCatalogCapabilities,
     source_quote: Option<&str>,
+    session: Option<&str>,
+    cached_comment: Option<&Option<String>>,
 ) -> Result<PlannedTableStructure, String> {
     let preserves_target_table_name = target_table == table && request.preserves_column_names();
+    let pool_key;
+    let source_pool_key = if session.is_some() {
+        pool_key = state
+            .get_or_create_metadata_pool_for_session(
+                &request.source_connection_id,
+                Some(&request.source_database),
+                session,
+            )
+            .await?;
+        pool_key.as_str()
+    } else {
+        source_pool_key
+    };
     let columns = source_transfer_columns(state, request, table, source_pool_key).await?;
-    let table_comment = source_table_comment(state, request, table, source_db_type).await;
+    let table_comment = match cached_comment {
+        Some(comment) => comment.clone(),
+        None => source_table_comment(state, request, table, source_db_type).await,
+    };
 
     // Planned here, created by the execution pass.
     let owned_sequences = plan_postgres_owned_sequences_for_transfer(
@@ -439,7 +514,7 @@ async fn plan_table_structure(
     )
     .await?;
     // Shared with `create_transfer_target_table`: the same helper renders the DDL that runs.
-    let prepared = ddl_plan::prepare_table_ddl(
+    let prepared = ddl_plan::prepare_table_ddl_for_session(
         state,
         request,
         table,
@@ -451,6 +526,7 @@ async fn plan_table_structure(
         table_comment.as_deref(),
         known_foreign_keys,
         source_quote,
+        session,
     )
     .await?;
     let oracle_plan = request.has_package_selection().then(|| prepared.clone());
@@ -977,6 +1053,48 @@ mod tests {
         .await
         .unwrap();
         result.rows.iter().filter_map(|row| json_string_cell(row, 0)).collect()
+    }
+
+    // SQLite supplies the two catalogs without an Agent. This also exercises
+    // the single-reader fallback when no extra Dameng sessions can be opened.
+    #[tokio::test]
+    async fn dameng_preview_keeps_mapped_targets_in_order_and_honors_cancellation() {
+        let (_directory, state, source, target) = sqlite_fixture().await;
+        let names = ["a", "b", "c", "d", "e"];
+        for name in names {
+            execute_on_pool(&state, &source, &format!("CREATE TABLE {name}(id INTEGER)")).await.unwrap();
+            execute_on_pool(&state, &target, &format!("CREATE TABLE dst_{name}(id INTEGER)")).await.unwrap();
+        }
+        let mut request = structure_request(json!({"tables":names}));
+        request.target_table_names = names.iter().map(|name| (name.to_string(), format!("dst_{name}"))).collect();
+        let dm = DatabaseType::Dameng;
+        let stopped = build_structure_preview(&state, &request, &dm, &dm, &source, &target, &|event| {
+            if event.foreign_keys && event.completed > 0 {
+                Err("Cancelled".into())
+            } else {
+                Ok(())
+            }
+        })
+        .await;
+        assert_eq!(stopped.unwrap_err(), "Cancelled");
+
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = build_structure_preview(&state, &request, &dm, &dm, &source, &target, &|event| {
+            assert_eq!(event.total, names.len());
+            events.lock().unwrap().push((event.foreign_keys, event.completed));
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let expected: Vec<_> =
+            [true, false].into_iter().flat_map(|phase| (0..=names.len()).map(move |n| (phase, n))).collect();
+        assert_eq!(events.into_inner().unwrap(), expected);
+        assert_eq!(result.tables.len(), names.len());
+        for (planned, name) in result.tables.iter().zip(names) {
+            assert!(planned.preexisting);
+            assert_eq!(planned.source_table, name);
+            assert_eq!(planned.target_table, format!("dst_{name}"));
+        }
     }
 
     #[tokio::test]

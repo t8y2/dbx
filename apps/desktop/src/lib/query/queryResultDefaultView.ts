@@ -7,28 +7,30 @@ import { queryResultMessages } from "./queryResultMessages";
  * messages view; routine DML like a MySQL INSERT also carries an INFO message
  * ("Records: N ...") but keeps the established summary view.
  *
- * `statementSql` tells the two apart when the statement did report affected
- * rows: a procedural block that writes rows still owns its `DBMS_OUTPUT` /
- * `RAISE NOTICE` lines, so they open the messages view (issue #16539). Without
- * it any result reporting affected rows keeps the summary view as before.
+ * A procedural block that writes rows reports affected rows too, so the
+ * statement decides: `DBMS_OUTPUT` / `RAISE NOTICE` lines were written by the
+ * code the user ran and still open the messages view (issue #16539).
+ * `statementSql` overrides the statement recorded on the result itself.
  */
-export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message">, statementSql?: string): "messages" | "summary" {
+export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message" | "sourceStatement">, statementSql?: string): "messages" | "summary" {
   if (result.server_message === true && queryResultMessages(result).length > 0) return "messages";
   if (result.columns.length > 0 || result.rows.length > 0 || (result.messages?.length ?? 0) === 0) return "summary";
   if (result.affected_rows === 0) return "messages";
-  return statementSql !== undefined && !statementIsRoutineDml(statementSql) ? "messages" : "summary";
+  return statementIsProceduralBlock(statementSql ?? result.sourceStatement) ? "messages" : "summary";
 }
 
 /**
- * A single row-changing statement, whose server message is the driver's own
- * summary of it. `BEGIN ... END;`, `DO $$ ... $$` and `CALL` are deliberately
- * absent: their messages are written by the code the user ran.
+ * A block of code the user ran, which wrote its own messages. Recognised by
+ * listing the block forms rather than by excluding known DML, so a row-changing
+ * statement that is not a block (`WITH ... UPDATE`, `LOAD DATA`, and whatever a
+ * dialect adds next) keeps the summary view instead of being read as output.
  */
-const ROUTINE_DML_KEYWORDS = new Set(["insert", "update", "delete", "merge", "upsert", "replace"]);
+const PROCEDURAL_BLOCK_KEYWORDS = new Set(["begin", "declare", "do", "call", "exec", "execute"]);
 
-function statementIsRoutineDml(sql: string): boolean {
+function statementIsProceduralBlock(sql: string | undefined): boolean {
+  if (sql === undefined) return false;
   const keyword = leadingSqlKeyword(sql);
-  return keyword !== null && ROUTINE_DML_KEYWORDS.has(keyword);
+  return keyword !== null && PROCEDURAL_BLOCK_KEYWORDS.has(keyword);
 }
 
 /**

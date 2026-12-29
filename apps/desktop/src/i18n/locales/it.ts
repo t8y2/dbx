@@ -11858,6 +11858,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
     sidebarMetadataManualRefresh: "Mantieni la cache dell'albero degli oggetti fino all'aggiornamento manuale",
     sidebarMetadataManualRefreshDescription: "Quando è presente una cache, riutilizza l'albero degli oggetti e l'indice di ricerca dei nomi delle tabelle. Dopo che altri client hanno modificato la struttura, puoi aggiornare manualmente l'albero degli oggetti.",
     sidebarEmacsNavigation: "Navigazione Emacs nella barra laterale",

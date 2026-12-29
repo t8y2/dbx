@@ -10256,6 +10256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
+    sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
     sidebarMetadataManualRefresh: "Nesne ağacı önbelleğini manuel yenileyene kadar koru",
     sidebarMetadataManualRefreshDescription: "Önbellek varsa nesne ağacını ve tablo adı arama dizinini yeniden kullanın. Diğer istemciler yapıyı değiştirdikten sonra nesne ağacını manuel olarak yenileyebilirsiniz.",
     sidebarEmacsNavigation: "Kenar çubuğu Emacs gezinme",

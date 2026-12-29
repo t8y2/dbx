@@ -12537,6 +12537,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
+    sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
     sidebarMetadataManualRefresh: "Conserver le cache de l'arbre d'objets jusqu'à actualisation manuelle",
     sidebarMetadataManualRefreshDescription: "En présence d'un cache, réutiliser l'arbre d'objets et l'index de recherche des noms de tables. Après modification de la structure par d'autres clients, l'arbre d'objets peut être actualisé manuellement.",
     sidebarEmacsNavigation: "Navigation Emacs dans la barre latérale",

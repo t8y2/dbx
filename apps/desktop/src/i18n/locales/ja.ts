@@ -12281,6 +12281,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
+    sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
     sidebarMetadataManualRefresh: "手動で更新するまでオブジェクトツリーのキャッシュを保持",
     sidebarMetadataManualRefreshDescription: "キャッシュがある場合は、オブジェクトツリーとテーブル名検索インデックスを再利用します。他のクライアントで構造を変更した後は、オブジェクトツリーを手動で更新できます。",
     sidebarEmacsNavigation: "サイドバー Emacs ナビゲーション",

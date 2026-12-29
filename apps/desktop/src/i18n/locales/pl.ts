@@ -11256,6 +11256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
+    sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
     sidebarMetadataManualRefresh: "Zachowuj pamięć podręczną drzewa obiektów do ręcznego odświeżenia",
     sidebarMetadataManualRefreshDescription: "Gdy istnieje pamięć podręczna, używaj ponownie drzewa obiektów i indeksu wyszukiwania nazw tabel. Po zmianie struktury przez innych klientów możesz ręcznie odświeżyć drzewo obiektów.",
     sidebarEmacsNavigation: "Nawigacja Emacs w pasku bocznym",

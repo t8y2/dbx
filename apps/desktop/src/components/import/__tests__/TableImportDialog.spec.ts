@@ -140,6 +140,22 @@ describe("TableImportDialog", () => {
     expect(backend.executeSqlFiles).not.toHaveBeenCalled();
   });
 
+  it("keeps the selected schema when a non-SQL extension is manually interpreted as SQL", async () => {
+    const preview = { fileName: "incoming.csv", filePath: "upload.sql", cleanupToken: "preview" };
+    backend.previewSqlFile.mockResolvedValue(preview);
+    await openWithCsv();
+    await selectArchiveSchema();
+    backend.previewTableImportFile.mockRejectedValueOnce(new Error("Cannot import DDL as rows"));
+    const trigger = dialog()!.querySelector<HTMLButtonElement>('button[role="combobox"]')!;
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    const sql = () => Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((option) => option.textContent?.trim() === "SQL");
+    await vi.waitFor(() => expect(sql()).toBeDefined());
+    sql()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await click("Execute SQL File");
+    await vi.waitFor(() => expect(backend.openSqlFile).toHaveBeenCalledWith({ connectionId: "db", database: "test", schema: "archive", preview }));
+    expect(backend.importTableFile).not.toHaveBeenCalled();
+  });
+
   it("releases an uploaded SQL preview if the selected schema changes while uploading", async () => {
     const pending = Promise.withResolvers<{ cleanupToken: string }>();
     backend.previewSqlFile.mockReturnValue(pending.promise);

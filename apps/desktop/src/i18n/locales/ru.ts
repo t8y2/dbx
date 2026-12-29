@@ -13465,6 +13465,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Шифруется и хранится на текущем сервере DBX",
     syncSnippetRememberPassphraseWeb: "Сохранять зашифрованный пароль на текущем сервере DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Пароль будет зашифрован и сохранён на сервере и не попадёт в снимок.",
+    sidebarObjectInfoModeCommentBelow: "Комментарий (отображается под именем)",
     dataTabShowConnectionName: "Показывать имя подключения на вкладках данных",
     dataTabShowConnectionNameDescription: "На вкладках данных использовать «Имя таблицы{'@'}Имя подключения» в качестве заголовка, в том числе при включённом сокращении заголовков вкладок.",
     sidebarEmacsNavigation: "Emacs-навигация в боковой панели",

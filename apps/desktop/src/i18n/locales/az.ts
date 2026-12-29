@@ -10362,6 +10362,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
+    sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
     dataTabShowConnectionName: "Məlumat nişanında bağlantı adını göstər",
     dataTabShowConnectionNameDescription: "Məlumat nişanı «cədvəl adı{'@'}bağlantı adı» başlığından istifadə edir, qısaldılmış nişan başlıqları aktivləşdirildikdə də.",
     sidebarEmacsNavigation: "Yan panel Emacs naviqasiyası",

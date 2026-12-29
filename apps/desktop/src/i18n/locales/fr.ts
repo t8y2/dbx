@@ -12537,6 +12537,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
+    sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
     dataTabShowConnectionName: "Afficher le nom de la connexion dans l'onglet de données",
     dataTabShowConnectionNameDescription: "L'onglet de données utilise « nom de table{'@'}nom de connexion » comme titre, y compris lorsque la réduction des titres d'onglets est activée.",
     sidebarEmacsNavigation: "Navigation Emacs dans la barre latérale",

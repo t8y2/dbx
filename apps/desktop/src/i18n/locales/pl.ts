@@ -11256,6 +11256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
+    sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
     dataTabShowConnectionName: "Pokaż nazwę połączenia na karcie danych",
     dataTabShowConnectionNameDescription: "Karta danych używa „nazwa tabeli{'@'}nazwa połączenia” jako tytułu, również gdy włączone jest skracanie tytułów kart.",
     sidebarEmacsNavigation: "Nawigacja Emacs w pasku bocznym",

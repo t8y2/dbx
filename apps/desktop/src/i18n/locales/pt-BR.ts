@@ -12259,6 +12259,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Armazenado criptografado no servidor DBX atual",
     syncSnippetRememberPassphraseWeb: "Salvar a senha criptografada no servidor DBX atual",
     syncSnippetRememberPassphraseDescriptionWeb: "A senha será salva criptografada no servidor e não será gravada no snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Comentário (exibido abaixo do nome)",
     dataTabShowConnectionName: "Mostrar nome da conexão na aba de dados",
     dataTabShowConnectionNameDescription: "A aba de dados usa \"nome da tabela{'@'}nome da conexão\" como título, inclusive quando a opção de encurtar títulos das abas está ativada.",
     sidebarEmacsNavigation: "Navegação Emacs na barra lateral",

@@ -12143,6 +12143,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",
+    sidebarObjectInfoModeCommentBelow: "Comentario (se muestra debajo del nombre)",
     dataTabShowConnectionName: "Mostrar el nombre de conexión en la pestaña de datos",
     dataTabShowConnectionNameDescription: "La pestaña de datos usa «nombre de tabla{'@'}nombre de conexión» como título, incluso cuando está activada la opción de acortar los títulos de las pestañas.",
     sidebarEmacsNavigation: "Navegación Emacs en la barra lateral",

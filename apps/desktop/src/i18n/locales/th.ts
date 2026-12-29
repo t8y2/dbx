@@ -13822,6 +13822,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",
+    sidebarObjectInfoModeCommentBelow: "คอมเมนต์ (แสดงใต้ชื่อ)",
     dataTabShowConnectionName: "แสดงชื่อการเชื่อมต่อในแท็บข้อมูล",
     dataTabShowConnectionNameDescription: "แท็บข้อมูลใช้「ชื่อตาราง{'@'}ชื่อการเชื่อมต่อ」เป็นชื่อเรื่อง รวมถึงเมื่อเปิดใช้งานการย่อชื่อแท็บ",
     sidebarEmacsNavigation: "การนำทาง Emacs ในแถบด้านข้าง",

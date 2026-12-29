@@ -2999,21 +2999,34 @@ impl AppState {
         self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
-            let connect_params =
-                agent_connect_params(&legacy_config, host, port, legacy_config.effective_database().unwrap_or(""))?;
             let mut client = self
                 .agent_manager
                 .spawn(&legacy_config.db_type, legacy_config.driver_profile.as_deref())
                 .await
                 .map_err(|err| sqlserver_legacy_driver_error(&err))?;
-            let response = client
-                .call_method_with_timeout::<serde_json::Value>(
-                    AgentMethod::TestConnection,
-                    connect_params,
-                    Some(agent_connect_timeout(&legacy_config)),
-                )
-                .await
-                .map_err(|err| sqlserver_legacy_driver_error(&err))?;
+            let response = self
+                .http_tunnels
+                .with_connection_errors(host, port, |attempt_port| {
+                    let legacy_config = &legacy_config;
+                    let client = &mut client;
+                    async move {
+                        let connect_params = agent_connect_params(
+                            legacy_config,
+                            host,
+                            attempt_port,
+                            legacy_config.effective_database().unwrap_or(""),
+                        )?;
+                        client
+                            .call_method_with_timeout::<serde_json::Value>(
+                                AgentMethod::TestConnection,
+                                connect_params,
+                                Some(agent_connect_timeout(legacy_config)),
+                            )
+                            .await
+                            .map_err(|err| sqlserver_legacy_driver_error(&err))
+                    }
+                })
+                .await?;
             client.disconnect().await.ok();
             return Ok(ConnectionTestResult::success(
                 "Connection successful (via SQL Server legacy compatibility driver)",
@@ -3053,22 +3066,35 @@ impl AppState {
         self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
-            let connect_params =
-                agent_connect_params(&legacy_config, host, port, legacy_config.effective_database().unwrap_or(""))?;
             let mut client = self
                 .agent_manager
                 .spawn(&legacy_config.db_type, legacy_config.driver_profile.as_deref())
                 .await
                 .map_err(|err| sqlserver_legacy_driver_error(&err))?;
-            client
-                .call_method_with_timeout::<serde_json::Value>(
-                    AgentMethod::Connect,
-                    connect_params,
-                    Some(agent_connect_timeout(&legacy_config)),
-                )
-                .await
-                .map_err(|err| sqlserver_legacy_driver_error(&err))?;
-            return Ok(PoolKind::agent(client));
+            // Keep the persistent tunnel port in the agent's saved ConnectParams so automatic
+            // reconnects keep reaching the tunnel listener while still surfacing HTTP tunnel errors.
+            let (client, listener) = self
+                .http_tunnels
+                .with_persistent_connection_errors(host, port, |attempt_port| async move {
+                    let connect_params = agent_connect_params(
+                        &legacy_config,
+                        host,
+                        attempt_port,
+                        legacy_config.effective_database().unwrap_or(""),
+                    )?;
+                    client
+                        .call_method_with_timeout::<serde_json::Value>(
+                            AgentMethod::Connect,
+                            connect_params,
+                            Some(agent_connect_timeout(&legacy_config)),
+                        )
+                        .await
+                        .map_err(|err| sqlserver_legacy_driver_error(&err))?;
+                    Ok(client)
+                })
+                .await?;
+            let pool = db::agent_driver::PooledAgentClient::new(client).with_tunnel_listener(listener);
+            return Ok(PoolKind::Agent(Arc::new(pool)));
         }
 
         let client = self
@@ -16628,7 +16654,7 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn legacy_sqlserver_metadata_close_finds_role_isolated_pool() {
+    async fn legacy_sqlserver_metadata_close_finds_role_isolated_pool_and_releases_only_its_listener() {
         let (state, dir) = test_app_state().await;
         let mut config = mysql_config(Some("master"));
         config.id = "conn".to_string();
@@ -16648,10 +16674,18 @@ for line in sys.stdin:
         };
         assert_eq!(metadata_pool_key, "conn:session:metadata-session:role:metadata");
         let workload_pool_key = "conn".to_string();
+        let metadata_listener = tokio_util::sync::CancellationToken::new();
+        let workload_listener = tokio_util::sync::CancellationToken::new();
+        let pool_with_listener = |listener: &tokio_util::sync::CancellationToken| {
+            let client = db::agent_driver::AgentDriverClient::test_stub();
+            let pool = db::agent_driver::PooledAgentClient::new(client)
+                .with_tunnel_listener(Some(listener.clone().drop_guard()));
+            PoolKind::Agent(Arc::new(pool))
+        };
         {
             let mut connections = state.connections.write().await;
-            connections.insert(metadata_pool_key.clone(), agent_pool_stub());
-            connections.insert(workload_pool_key.clone(), agent_pool_stub());
+            connections.insert(metadata_pool_key.clone(), pool_with_listener(&metadata_listener));
+            connections.insert(workload_pool_key.clone(), pool_with_listener(&workload_listener));
         }
         {
             let mut activity = state.pool_activity.write().await;
@@ -16667,6 +16701,8 @@ for line in sys.stdin:
         assert!(!state.pool_activity.read().await.contains_key(&metadata_pool_key));
         assert!(state.connections.read().await.contains_key(&workload_pool_key));
         assert!(state.pool_activity.read().await.contains_key(&workload_pool_key));
+        assert!(metadata_listener.is_cancelled());
+        assert!(!workload_listener.is_cancelled());
 
         state.shutdown(Duration::from_secs(1)).await;
         let _ = std::fs::remove_dir_all(dir);

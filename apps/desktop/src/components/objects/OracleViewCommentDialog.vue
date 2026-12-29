@@ -52,7 +52,7 @@ async function submit() {
       }
     "
   >
-    <DialogContent class="max-w-lg" @keydown.stop>
+    <DialogContent class="max-w-lg" @escape-key-down="saving && $event.preventDefault()" @interact-outside="saving && $event.preventDefault()">
       <DialogHeader>
         <DialogTitle>{{ t("structureEditor.editComment") }}</DialogTitle>
         <DialogDescription class="break-all font-mono">{{ target.schema }}.{{ target.name }}</DialogDescription>

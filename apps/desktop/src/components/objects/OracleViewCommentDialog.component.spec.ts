@@ -24,6 +24,10 @@ describe("Oracle view comment editor", () => {
     try {
       const input = root.querySelector<HTMLTextAreaElement>("[data-view-comment-input]")!;
       expect(input.value).toBe("old");
+      const escape = vi.fn();
+      root.addEventListener("keydown", escape);
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(escape).toHaveBeenCalledOnce();
       expect(button.disabled).toBe(true);
       input.value = "";
       input.dispatchEvent(new Event("input"));

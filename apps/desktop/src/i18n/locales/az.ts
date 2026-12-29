@@ -2059,6 +2059,10 @@ export default withEnglishFallback({
       deleteEmptyLines: "Boş sətirləri sil",
       selectAll: "Hamısını seç",
       executeAllWithoutTimeout: "Hamısını icra et (bu dəfə müştəri tərəfində vaxt məhdudiyyəti yoxdur)",
+      executeCodeBlock: "Kod blokunu icra et",
+      executeCodeBlockNamed: "Kod blokunu icra et: {name}",
+      defineCodeBlock: "Kod bloku kimi təyin et",
+      removeCodeBlock: "Kod blokunu ləğv et",
       createViewDraft: "Görünüş qaralaması yarat",
     },
     delimitedList: {
@@ -2130,6 +2134,12 @@ export default withEnglishFallback({
       allCommands: "Bütün əmrlər",
     },
     scriptExecutionNoTimeout: "Skript icrası başladı; müştəri tərəfində timeout təyin edilmir. Lazım olduqda ləğv etmək üçün «Dayandır» düyməsini basın.",
+    codeBlock: {
+      execute: "Kod blokunu icra et",
+      executeNamed: "Kod blokunu icra et: {name}",
+      defaultName: "Kod bloku",
+      invalidSelection: "Başlanğıc və son mövqeləri literal və şərhlərdən kənarda olan sətirləri seçin; mövcud kod blokunun yalnız bir tərəfindəki sərhədi keçməkdən çəkinin.",
+    },
   },
   tabs: {
     sql: "SQL",

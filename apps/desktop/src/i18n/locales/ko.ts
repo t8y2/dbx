@@ -2597,6 +2597,10 @@ export default withEnglishFallback({
       executeScriptFromHere: "여기서 SQL 스크립트 실행",
       compareWithClipboard: "클립보드와 비교",
       executeAllWithoutTimeout: "모두 실행(이번에는 클라이언트 시간 제한 없음)",
+      executeCodeBlock: "코드 블록 실행",
+      executeCodeBlockNamed: "코드 블록 실행: {name}",
+      defineCodeBlock: "코드 블록으로 정의",
+      removeCodeBlock: "코드 블록 해제",
       createViewDraft: "뷰 초안 생성",
     },
     delimitedList: {
@@ -2697,6 +2701,12 @@ export default withEnglishFallback({
       clipboardEmpty: "클립보드가 비어 있습니다.",
     },
     scriptExecutionNoTimeout: "스크립트 실행이 시작되었으며 클라이언트 시간 제한이 없습니다. 필요할 때 「중지」를 눌러 취소하세요.",
+    codeBlock: {
+      execute: "코드 블록 실행",
+      executeNamed: "코드 블록 실행: {name}",
+      defaultName: "코드 블록",
+      invalidSelection: "리터럴과 주석 외부에 시작 및 끝 위치가 있는 줄을 선택하고, 기존 코드 블록의 경계를 한쪽만 넘는 일이 없도록 하세요.",
+    },
   },
   tabs: {
     sql: "SQL",

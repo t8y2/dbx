@@ -1,0 +1,66 @@
+// @vitest-environment happy-dom
+import { createPinia, setActivePinia } from "pinia";
+import { createApp, h, nextTick, shallowRef } from "vue";
+import { expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import i18n from "@/i18n";
+import * as clipboard from "@/lib/common/clipboard";
+import { useSettingsStore } from "@/stores/settingsStore";
+import type { QueryResult } from "@/types/database";
+import DataGrid from "../DataGrid.vue";
+
+it("pins a transposed record independently of selection and clears pins when the result changes", async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom", dataGridMultiRowTranspose: true, dataGridShowTransposeFieldMetadata: true, dataGridTransposeMetadataInInfoColumn: false, showColumnTypesInHeader: true, showColumnCommentsInHeader: true });
+  const copy = vi.spyOn(clipboard, "copyToClipboard").mockResolvedValue(undefined);
+  const result = shallowRef<QueryResult>({
+    columns: ["name", "name"],
+    rows: [
+      ["Ada", "Rome"],
+      ["Bea", "Paris"],
+      ["Cai", "London"],
+    ],
+    column_types: ["VARCHAR", "TEXT"],
+    has_more: false,
+    affected_rows: 0,
+    execution_time_ms: 0,
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "results", result: result.value, resultTransposeEnabled: true, resultColumnComments: ["User name", "City name"] })));
+  app.use(pinia);
+  app.use(i18n);
+  app.mount(host);
+  try {
+    const pins = () => host.querySelectorAll<HTMLButtonElement>("[data-grid-transpose-pin-highlight]");
+    const header = (index: number) => pins()[index]!.closest<HTMLElement>("[data-grid-transpose-record-header]")!;
+    await vi.waitFor(() => expect(pins().length).toBeGreaterThanOrEqual(2));
+    pins()[0]!.click();
+    header(1).click();
+    await nextTick();
+    expect(pins()[0]!.getAttribute("aria-pressed")).toBe("true");
+    expect(header(0).classList.contains("transpose-record-header-active")).toBe(true);
+    expect(header(0).classList.contains("transpose-record-header-selected")).toBe(false);
+    pins()[0]!.click();
+    await nextTick();
+    expect(header(0).classList.contains("transpose-record-header-active")).toBe(false);
+    expect(host.querySelector("[data-grid-transpose-type-line]")?.textContent).toMatch(/varchar/i);
+    host.querySelectorAll<HTMLButtonElement>("[data-grid-transpose-copy-comment]")[1]!.click();
+    expect(copy).toHaveBeenCalledWith("City name");
+    pins()[1]!.click();
+    await nextTick();
+    expect(pins()[1]!.getAttribute("aria-pressed")).toBe("true");
+    result.value = {
+      ...result.value,
+      rows: [
+        ["One", "Two"],
+        ["Three", "Four"],
+      ],
+    };
+    await vi.waitFor(() => expect(pins()[1]?.getAttribute("aria-pressed")).toBe("false"));
+  } finally {
+    app.unmount();
+    host.remove();
+    copy.mockRestore();
+  }
+});

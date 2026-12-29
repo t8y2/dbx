@@ -4459,6 +4459,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "无法获取",
     tableInfoNoResults: "无匹配结果",
     goToColumn: "跳转列",
+    pinRecordHighlight: "固定记录高亮",
+    unpinRecordHighlight: "取消固定记录高亮",
     pinGoToColumn: "固定跳转列面板",
     unpinGoToColumn: "取消固定跳转列面板",
     columnWidth: "列宽",

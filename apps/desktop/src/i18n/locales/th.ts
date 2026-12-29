@@ -4286,6 +4286,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "ไม่พร้อมใช้งาน",
     tableInfoNoResults: "ไม่มีผลลัพธ์",
     goToColumn: "ไปยังคอลัมน์",
+    pinRecordHighlight: "ตรึงการเน้นระเบียน",
+    unpinRecordHighlight: "เลิกตรึงการเน้นระเบียน",
     pinGoToColumn: "ปักหมุดแผงค้นหาคอลัมน์",
     unpinGoToColumn: "เลิกปักหมุดแผงค้นหาคอลัมน์",
     columnWidth: "ความกว้างคอลัมน์",

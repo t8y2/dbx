@@ -3908,6 +3908,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "Indisponible",
     tableInfoNoResults: "Aucun résultat",
     goToColumn: "Aller à la colonne",
+    pinRecordHighlight: "Épingler la surbrillance de l’enregistrement",
+    unpinRecordHighlight: "Détacher la surbrillance de l’enregistrement",
     pinGoToColumn: "Épingler le panneau de recherche de colonne",
     unpinGoToColumn: "Désépingler le panneau de recherche de colonne",
     columnWidth: "Largeur des colonnes",

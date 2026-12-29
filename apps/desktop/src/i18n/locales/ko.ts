@@ -3967,6 +3967,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "사용할 수 없음",
     tableInfoNoResults: "결과 없음",
     goToColumn: "컬럼으로 이동",
+    pinRecordHighlight: "레코드 강조 표시 고정",
+    unpinRecordHighlight: "레코드 강조 표시 고정 해제",
     pinGoToColumn: "열 검색 패널 고정",
     unpinGoToColumn: "열 검색 패널 고정 해제",
     columnWidth: "컬럼 너비",

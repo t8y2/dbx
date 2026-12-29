@@ -3251,6 +3251,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "Kullanılamıyor",
     tableInfoNoResults: "Sonuç yok",
     goToColumn: "Sütuna git",
+    pinRecordHighlight: "Kayıt vurgusunu sabitle",
+    unpinRecordHighlight: "Kayıt vurgusunu kaldır",
     pinGoToColumn: "Sütun arama panelini sabitle",
     unpinGoToColumn: "Sütun arama panelinin sabitlemesini kaldır",
     columnWidth: "Sütun Genişliği",

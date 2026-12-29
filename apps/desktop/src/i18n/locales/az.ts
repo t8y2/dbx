@@ -3258,6 +3258,8 @@ export default withEnglishFallback({
     tableOwnerUnavailable: "Əlçatan deyil",
     tableInfoNoResults: "Nəticə yoxdur",
     goToColumn: "Sütuna keç",
+    pinRecordHighlight: "Qeydin vurğulanmasını sabitlə",
+    unpinRecordHighlight: "Qeydin vurğulanmasını sərbəst burax",
     pinGoToColumn: "Sütun axtarış panelini bərkid",
     unpinGoToColumn: "Sütun axtarış panelinin bərkidilməsini ləğv et",
     columnWidth: "Sütun eni",

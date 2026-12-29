@@ -4765,13 +4765,12 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     state.touch_pool_activity(&pool_key).await;
     let _activity_touch = state.pool_activity_touch(pool_key.as_str());
 
-    let (is_sqlserver, is_sqlserver_agent) = {
-        match state.pool_handle(&pool_key).await {
-            Some(PoolKind::SqlServer(_)) => (true, false),
-            Some(PoolKind::Agent(_)) if db_type == Some(DatabaseType::SqlServer) => (false, true),
-            _ => (false, false),
-        }
+    let (is_sqlserver, agent_db_type) = match state.pool_handle(&pool_key).await {
+        Some(PoolKind::SqlServer(_)) => (true, None),
+        Some(PoolKind::Agent(_)) => (false, db_type),
+        _ => (false, None),
     };
+    let is_sqlserver_agent = agent_db_type == Some(DatabaseType::SqlServer);
 
     let compatibility_mode = connection_sql_compatibility_mode(state, &pool_key, db_type).await;
     let complete_sqlserver_agent_batch =
@@ -4853,8 +4852,20 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         }
     };
 
+    let complete_agent_results = |stmt: &str| match agent_db_type {
+        Some(DatabaseType::SqlServer) if complete_sqlserver_agent_batch => Some(DatabaseType::SqlServer),
+        Some(DatabaseType::Oracle) if sqlserver_agent_batch::oracle_implicit_results(stmt, &options) => {
+            Some(DatabaseType::Oracle)
+        }
+        Some(kind @ (DatabaseType::Kingbase | DatabaseType::Dameng))
+            if sqlserver_agent_batch::procedure_call(stmt, &options) =>
+        {
+            Some(kind)
+        }
+        _ => None,
+    };
     if statements.len() == 1
-        && !complete_sqlserver_agent_batch
+        && complete_agent_results(&statements[0]).is_none()
         && !mysql_single_statement_uses_batch_route(
             db_type,
             mysql_pool.is_some(),
@@ -4891,7 +4902,9 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     // from the progress reports. The generic sequential loop below re-enters
     // `execute_sql_statement_with_options_typed` for each statement and is
     // already covered by the funnel; wrapping it again would double count.
-    let native_batch = mysql_pool.is_some() || complete_sqlserver_agent_batch;
+    let native_batch = mysql_pool.is_some()
+        || complete_sqlserver_agent_batch
+        || (statements.len() == 1 && complete_agent_results(&statements[0]).is_some());
     let batch_observation = if native_batch && state.host_observations.is_enabled(KIND_QUERY_STARTED) {
         Some(BatchObservation::start(
             &state.host_observations,
@@ -5010,8 +5023,9 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             } else {
                 (database, schema)
             };
-            let execution = if complete_sqlserver_agent_batch {
+            let execution = if let Some(batch_type) = complete_agent_results(stmt) {
                 Box::pin(sqlserver_agent_batch::execute(
+                    batch_type,
                     state,
                     &pool_key,
                     stmt_database,
@@ -11485,6 +11499,59 @@ for line in sys.stdin:
                 matches!(request["method"].as_str(), Some("execute_query" | "execute_query_page" | "fetch_query_page"))
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn kingbase_procedure_keeps_all_result_sets_at_one_statement_index() {
+        check_procedure_result_sets(DatabaseType::Kingbase).await;
+    }
+
+    #[tokio::test]
+    async fn dameng_procedure_keeps_all_result_sets_at_one_statement_index() {
+        check_procedure_result_sets(DatabaseType::Dameng).await;
+    }
+
+    async fn check_procedure_result_sets(db_type: DatabaseType) {
+        let (state, dir, runtime) = query_agent_test_state(
+            db_type,
+            r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    with open(sys.argv[1], 'a') as calls:
+        calls.write(json.dumps(req) + '\n')
+    if req['method'] == 'handshake':
+        result = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    elif req['method'] == 'execute_query' and req['params'].get('returnAllResults'):
+        result = [{'columns': [name], 'rows': rows, 'affected_rows': 0, 'execution_time_ms': 1}
+                  for name,rows in [('a', [[1],[2]]), ('b', []), ('c', [[3]])]]
+    else:
+        result = {}
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':result}), flush=True)
+"#,
+        )
+        .await;
+        let results = execute_multi_core_with_options_for_client_and_progress_typed(
+            &state,
+            "conn-1",
+            "",
+            "CALL run_proc()",
+            None,
+            None,
+            QueryExecutionOptions { max_rows: Some(1), page_size: Some(10), ..Default::default() },
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|r| r.statement_index == Some(0)));
+        assert!(results[0].result.truncated);
+        assert!(results[1].result.rows.is_empty());
+        assert_eq!(results[2].result.rows, vec![vec![serde_json::json!(3)]]);
+        assert_eq!(query_agent_calls(&dir).len(), 1);
+        runtime.kill();
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

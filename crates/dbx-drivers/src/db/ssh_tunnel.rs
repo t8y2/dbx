@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use crate::path_utils::expand_tilde;
@@ -489,7 +490,32 @@ pub async fn connect_and_authenticate(
     let connect_fut = async move {
         match proxy_stream {
             Some(stream) => client::connect_stream(config, stream, handler).await,
-            None => client::connect(config, (direct_host.as_str(), connect_port), handler).await,
+            None => {
+                let socket = match dbx_driver_support::dns_cache::connect_tcp_cached(
+                    &direct_host,
+                    connect_port,
+                    connect_timeout,
+                )
+                .await
+                {
+                    Ok(socket) => socket,
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Timeout) => {
+                        return Err(russh::Error::from(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "SSH TCP connection timed out",
+                        )));
+                    }
+                    Err(dbx_driver_support::dns_cache::TcpConnectError::Io(err)) => {
+                        return Err(russh::Error::from(err));
+                    }
+                };
+                if config.as_ref().nodelay {
+                    if let Err(err) = socket.set_nodelay(true) {
+                        log::warn!("SSH set_nodelay() failed: {err}");
+                    }
+                }
+                client::connect_stream(config, socket, handler).await
+            }
         }
     };
     tokio::pin!(connect_fut);
@@ -2356,12 +2382,8 @@ async fn bind_tunnel_listener(
     expose_to_lan: bool,
     requested_local_port: Option<u16>,
 ) -> Result<(TcpListener, u16), String> {
-    let local_port = match requested_local_port {
-        Some(port) => port,
-        None => portpicker::pick_unused_port().ok_or("No available port")?,
-    };
-
-    let bind_addr = if expose_to_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let local_port = requested_local_port.unwrap_or(0);
+    let bind_addr = if expose_to_lan { Ipv4Addr::UNSPECIFIED } else { Ipv4Addr::LOCALHOST };
     let bind_error = |error: std::io::Error| {
         if requested_local_port.is_some() {
             format!("Failed to bind requested local port {local_port}: {error}")
@@ -2380,8 +2402,7 @@ async fn bind_tunnel_listener(
     if requested_local_port.is_some() {
         probe_sibling_bind_address(bind_addr, local_port).map_err(bind_error)?;
     }
-    let listener = TcpListener::bind((bind_addr, local_port)).await.map_err(bind_error)?;
-    Ok((listener, local_port))
+    dbx_driver_support::bind_ipv4_tunnel_listener(bind_addr, local_port).await.map_err(bind_error)
 }
 
 /// BSD and macOS let a bind succeed next to a listener on the other of
@@ -2398,9 +2419,8 @@ async fn bind_tunnel_listener(
     target_os = "openbsd",
     target_os = "dragonfly"
 ))]
-fn probe_sibling_bind_address(bind_addr: &str, port: u16) -> std::io::Result<()> {
-    let sibling: std::net::Ipv4Addr =
-        if bind_addr == "0.0.0.0" { std::net::Ipv4Addr::LOCALHOST } else { std::net::Ipv4Addr::UNSPECIFIED };
+fn probe_sibling_bind_address(bind_addr: Ipv4Addr, port: u16) -> std::io::Result<()> {
+    let sibling = if bind_addr.is_unspecified() { Ipv4Addr::LOCALHOST } else { Ipv4Addr::UNSPECIFIED };
     let socket = tokio::net::TcpSocket::new_v4()?;
     socket.set_reuseaddr(true)?;
     socket.bind(std::net::SocketAddr::from((sibling, port)))
@@ -2639,6 +2659,19 @@ mod tests {
         push_ssh_string(&mut bytes, b"fake-public-key");
         push_ssh_string(&mut bytes, private_blob);
         bytes
+    }
+
+    #[tokio::test]
+    async fn automatic_local_port_uses_the_tunnel_listening_scope() {
+        for (expose_to_lan, address) in [(false, "127.0.0.1"), (true, "0.0.0.0")] {
+            let (listener, port) = bind_tunnel_listener(expose_to_lan, None).await.unwrap();
+
+            assert_ne!(port, 0);
+            assert_eq!(
+                listener.local_addr().unwrap(),
+                format!("{address}:{port}").parse::<std::net::SocketAddr>().unwrap()
+            );
+        }
     }
 
     #[tokio::test]
@@ -3513,10 +3546,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = PasswordThenTotpServer;
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         (port, task)
@@ -3636,10 +3669,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     async fn start_accept_none_server() -> (u16, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = AcceptNoneServer;
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         (port, task)
@@ -3866,11 +3899,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", ssh_port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -3955,11 +3988,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
     ) -> (u16, Arc<std::sync::Mutex<Option<(String, u32)>>>, tokio::task::JoinHandle<()>) {
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let ssh_port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, ssh_port) = bind_tunnel_listener(false, None).await.unwrap();
         let target = Arc::new(std::sync::Mutex::new(None));
         let mut server = DirectEchoServer { target: target.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", ssh_port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(Duration::from_millis(100)).await;
         HostKeyVerifier::new(data_dir.join("known_hosts"))
@@ -4173,11 +4206,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -4230,11 +4263,11 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         ssh_prompt::clear_ssh_prompt_gateway();
         let server_key = decode_secret_key(TEST_SERVER_KEY_PEM, None).expect("decode test server key");
         let server_config = server::Config { keys: vec![server_key], ..Default::default() };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let command = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut server = NetcatFallbackServer { command: command.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
 
@@ -4486,12 +4519,12 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         // ever reached the authentication phase.
         let server_config = server::Config { keys: vec![server_key], methods: MethodSet::all(), ..Default::default() };
 
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = MitmServer { password_attempted: password_attempted.clone() };
         let server_task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
-        // Let the listener bind before the client connects.
+        // Let the SSH server task start before the client connects.
         tokio::time::sleep(Duration::from_millis(300)).await;
 
         // Point the verifier at a path whose parent is a file, so the unknown
@@ -4597,10 +4630,10 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
             auth_rejection_time_initial: Some(std::time::Duration::ZERO),
             ..Default::default()
         };
-        let port = portpicker::pick_unused_port().expect("no free port");
+        let (listener, port) = bind_tunnel_listener(false, None).await.unwrap();
         let mut server = KeyOnceThenRejectServer { publickey_attempts };
         let task = tokio::spawn(async move {
-            let _ = server.run_on_address(Arc::new(server_config), ("127.0.0.1", port)).await;
+            let _ = server.run_on_socket(Arc::new(server_config), &listener).await;
         });
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         (port, task)

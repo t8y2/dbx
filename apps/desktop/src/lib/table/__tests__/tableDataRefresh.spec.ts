@@ -47,6 +47,13 @@ describe("restoredDataTabReloadFilters", () => {
     });
   });
 
+  it("keeps one copy when a tab persisted before #16809 holds the same header sort in both fields", () => {
+    expect(restoredDataTabReloadFilters({ whereInput: undefined, orderByInput: '"name" DESC', structuredOrderByInput: '"name" DESC' })).toEqual({
+      whereInput: undefined,
+      orderBy: '"name" DESC',
+    });
+  });
+
   it("reports blank filters as absent so the reload does not emit an empty WHERE/ORDER BY", () => {
     expect(restoredDataTabReloadFilters({ whereInput: "", orderByInput: undefined })).toEqual({ whereInput: undefined, orderBy: undefined });
     expect(restoredDataTabReloadFilters({ whereInput: "   ", orderByInput: "  " })).toEqual({ whereInput: undefined, orderBy: undefined });

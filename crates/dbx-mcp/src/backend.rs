@@ -11,8 +11,9 @@ use dbx_core::{
     agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
     connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
+    document_ops::CollectionInfo,
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
@@ -297,6 +298,13 @@ impl DbxBackend for UnavailableBackend {
         Err(self.reason.clone())
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err(self.reason.clone())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -353,6 +361,9 @@ pub trait DbxBackend: Send + Sync {
             .into_iter()
             .map(|(connection_id, names)| (connection_id, McpConnectionGroupPath { ids: Vec::new(), names }))
             .collect())
+    }
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
+        Ok(McpGroupLayout { connections: self.load_connection_group_details().await?, ..Default::default() })
     }
     async fn execute_agent_tool(
         &self,
@@ -448,6 +459,15 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, schema, sql, options);
         Err("SQL batch execution is not supported by this backend.".to_string())
     }
+    /// Backends without a local pool can only use metadata for the selected database.
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        let info = connection.database_info.as_ref()?;
+        let known_database = info.current_database.as_deref().or(connection.database.as_deref());
+        if known_database.unwrap_or_default() != database {
+            return None;
+        }
+        info.compatibility_mode.clone()
+    }
     /// Dialect-aware execution plan for a batch script, computed the way the core
     /// will split it (including the SQL Server agent `GO`-batch splitter), so the
     /// MCP pre-check's transaction-entry decision never diverges from the core.
@@ -463,6 +483,10 @@ pub trait DbxBackend: Send + Sync {
         dbx_core::sql::sql_execution_plan_for_database(sql, connection.db_type)
     }
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String>;
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String>;
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -555,6 +579,12 @@ pub trait DbxBackend: Send + Sync {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
         Err(DBX_NOT_RUNNING_MESSAGE.to_string())
+    }
+    /// Best-effort hint that schema-changing SQL executed, so a running
+    /// desktop UI can drop its in-memory object metadata/DDL caches and
+    /// refresh the visible tree. Headless and Web backends ignore it.
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        let _ = (connection_id, database, sql);
     }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
@@ -845,6 +875,27 @@ impl WebBackend {
         }
     }
 
+    async fn list_mongo_collections(&self, connection_id: &str, database: &str) -> Result<Vec<CollectionInfo>, String> {
+        let values: Vec<Value> = self
+            .request(
+                reqwest::Method::POST,
+                "/api/mongo/list-collections",
+                Some(json!({ "connectionId": connection_id, "database": database })),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid collection list response: {error}"))?;
+        Ok(values
+            .iter()
+            .filter_map(|value| {
+                let name = value.as_str().or_else(|| value.get("name").and_then(Value::as_str))?;
+                let kind = value.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
+                Some(CollectionInfo { name: name.to_owned(), kind, ..CollectionInfo::default() })
+            })
+            .collect())
+    }
+
     async fn ensure_connected(&self, connection: &ConnectionConfig) -> Result<(), String> {
         let mut connected = self.connected.lock().await;
         if connected.get(&connection.id) == Some(connection) {
@@ -871,6 +922,22 @@ fn plugin_lacks_mcp_surface(err: &str) -> bool {
 /// aligned with the AI surface's discovery timeout so one hung sidecar
 /// cannot stall `tools/list` beyond a few seconds.
 const PLUGIN_TOOLS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+// Generated desktop configurations carry only the profile policy. Explicit
+// DBX_SECRET_KEY_FILE / DBX_SECRET_KEY still take precedence in SecretCodec.
+fn local_key_policy(
+    data_dir: &Path,
+    hint: Option<&std::ffi::OsStr>,
+) -> Result<dbx_core::persistence::secret_codec::SecretKeyPolicy, String> {
+    use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+    match hint {
+        Some(value) if value == "platform" => Ok(SecretKeyPolicy::PlatformDefault),
+        Some(value) if value == "managed" => Ok(SecretKeyPolicy::ManagedDataDir),
+        Some(_) => Err("Invalid DBX_LOCAL_KEY_POLICY: expected platform or managed".into()),
+        None if managed_key_path(data_dir).is_file() => Ok(SecretKeyPolicy::ManagedDataDir),
+        None => Ok(SecretKeyPolicy::PlatformDefault),
+    }
+}
 
 impl LocalBackend {
     async fn notify_connections_changed(&self) {
@@ -947,28 +1014,25 @@ impl LocalBackend {
         // Keychain/credential-store key. Preflight only reads that provider;
         // it never provisions a key or migrates legacy credentials.
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut storage = Storage::open_unmigrated(path).await?.with_secret_key_creation(false);
-        if dbx_core::persistence::secret_codec::managed_key_path(data_dir).is_file() {
-            storage =
-                storage.with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
-        }
+        let policy = local_key_policy(data_dir, std::env::var_os("DBX_LOCAL_KEY_POLICY").as_deref())?;
+        let storage =
+            Storage::open_unmigrated(path).await?.with_secret_key_policy(policy).with_secret_key_creation(false);
         let migration = storage.inspect_data_migration().await?;
         if !migration.is_ready() {
-            // The migration wizard may have already completed on Desktop with
-            // the key provisioned in the OS keychain, which a keyring-less
-            // CLI/MCP build cannot read. Pointing those users back at the
-            // wizard loops forever, so separate the two failure shapes.
-            let migration_data_remaining = migration.database_plaintext_count > 0
-                || migration.sync_credential_count > 0
-                || migration.legacy_json_files.iter().any(|file| file.exists);
-            if !migration_data_remaining && !migration.key_provider_available {
+            // Use the same decision as Desktop, including interrupted attempts
+            // and profiles which never needed a legacy migration.
+            if migration.key_recovery_required {
+                let code = migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE");
+                let advice = match code {
+                    "SECRET_RECORD_UNREADABLE" | "SECRET_STORE_READ_FAILED" => {
+                        "Check the credential database in DBX Desktop. Keep the original database and key."
+                    }
+                    "KEYRING_ACCESS_FAILED" => "Check access to the credential store in this process's login session.",
+                    _ => "Check the active DBX data directory, original key and account in DBX Desktop.",
+                };
                 return Err(format!(
-                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({}). \
-                     If the data security upgrade was completed in DBX Desktop, its key may live in the OS \
-                     keychain: use an MCP/CLI build with OS keychain support, or expose the key to headless \
-                     tools via the DBX_SECRET_KEY_FILE / DBX_SECRET_KEY environment variables. Otherwise open \
-                     DBX Desktop or Web to complete the data security upgrade first.",
-                    migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE")
+                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({code}). Key source: {}. {advice}",
+                    migration.key_source
                 ));
             }
             return Err("DATA_MIGRATION_REQUIRED: open DBX Desktop or Web to complete the data security upgrade".into());
@@ -1105,13 +1169,9 @@ impl LocalBackend {
         // Validate the saved provider before starting its transport. Keep the
         // logical endpoint intact for SSH host-key checks and let the shared
         // host transport resolve profiles, proxy chains and tunnel reuse.
-        let mut lifecycle = self.state.plugin_host.connection_params_standalone(config)?;
+        self.state.plugin_host.validate_connection_provider(config)?;
         let endpoint = self.state.plugin_connection_endpoint(&config.id, config).await?;
-        lifecycle["runtime"] = json!({ "host": endpoint.host, "port": endpoint.port });
-        if let Some(proxy) = endpoint.proxy {
-            lifecycle["runtime"]["proxy"] = serde_json::to_value(proxy).map_err(|error| error.to_string())?;
-        }
-        Ok(lifecycle)
+        self.state.plugin_host.connection_params(config, &endpoint.host, endpoint.port, endpoint.proxy.as_ref())
     }
 
     /// Opt-in, parallel `mcp/tools` discovery for the external surface:
@@ -1484,12 +1544,16 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         self.state
             .storage
             .load_sidebar_layout()
             .await?
             .as_ref()
-            .map(connection_group_paths)
+            .map(connection_group_layout)
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -1784,6 +1848,10 @@ impl DbxBackend for LocalBackend {
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
     }
 
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        dbx_core::data::sql_file_import::sql_file_compatibility_mode(&self.state, &connection.id, database).await
+    }
+
     async fn execution_plan(
         &self,
         connection: &ConnectionConfig,
@@ -1808,6 +1876,30 @@ impl DbxBackend for LocalBackend {
         self.state.configs.write().await.insert(config.id.clone(), config.clone());
         self.notify_connections_changed().await;
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let outcome = self.state.storage.update_connection_credentials_for_mcp(update).await?;
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = self.state.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                self.state.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                self.transaction_owners.invalidate_connection(&config.id);
+                self.state.remove_connection_pools_detached(&config.id).await;
+                self.state.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                self.state.mq_registry.drop_connection(&config.id).await;
+            }
+            self.notify_connections_changed().await;
+        }
+        Ok(outcome.result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -1987,6 +2079,24 @@ impl DbxBackend for LocalBackend {
             Err(response.text().await.unwrap_or_else(|_| "DBX bridge request failed.".to_string()))
         }
     }
+
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        // Persisted object caches were already invalidated by the core query
+        // path; the desktop renderer still holds in-memory copies. Never delay
+        // or fail the MCP result when no desktop bridge is listening.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request(
+                "/metadata-changed",
+                json!({
+                    "connection_id": connection_id,
+                    "database": database,
+                    "sql": sql,
+                }),
+            ),
+        )
+        .await;
+    }
 }
 
 #[async_trait]
@@ -2107,13 +2217,17 @@ impl DbxBackend for WebBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         let layout = self
             .request(reqwest::Method::GET, "/api/layout/sidebar", None)
             .await?
             .json::<Option<Value>>()
             .await
             .map_err(|error| format!("Invalid sidebar layout response: {error}"))?;
-        layout.as_ref().map(connection_group_paths).transpose().map(Option::unwrap_or_default)
+        layout.as_ref().map(connection_group_layout).transpose().map(Option::unwrap_or_default)
     }
 
     async fn execute_agent_tool(
@@ -2366,6 +2480,25 @@ impl DbxBackend for WebBackend {
             .map_err(|error| format!("Invalid MCP connection response: {error}"))
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let result: dbx_core::storage::McpUpdateConnectionsResult = self
+            .request(reqwest::Method::POST, "/api/connection/mcp/update", Some(json!(update)))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid MCP connection update response: {error}"))?;
+        if !result.updated.is_empty() {
+            let mut connected = self.connected.lock().await;
+            for item in &result.updated {
+                connected.remove(&item.id);
+            }
+        }
+        Ok(result)
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -2408,31 +2541,16 @@ impl DbxBackend for WebBackend {
     ) -> Result<Vec<TableInfo>, String> {
         self.ensure_connected(connection).await?;
         if connection.db_type == DatabaseType::MongoDb {
-            let values: Vec<Value> = self
-                .request(
-                    reqwest::Method::POST,
-                    "/api/mongo/list-collections",
-                    Some(json!({ "connectionId": connection.id, "database": database })),
-                )
-                .await?
-                .json()
-                .await
-                .map_err(|error| format!("Invalid collection list response: {error}"))?;
-            return Ok(values
+            let collections = self.list_mongo_collections(&connection.id, database).await?;
+            return Ok(collections
                 .into_iter()
-                .filter_map(|value| {
-                    let name = value
-                        .as_str()
-                        .map(ToOwned::to_owned)
-                        .or_else(|| value.get("name").and_then(Value::as_str).map(ToOwned::to_owned))?;
-                    Some(TableInfo {
-                        name,
-                        table_type: "COLLECTION".to_string(),
-                        valid: None,
-                        comment: None,
-                        parent_schema: None,
-                        parent_name: None,
-                    })
+                .map(|collection| TableInfo {
+                    name: collection.name,
+                    table_type: "COLLECTION".to_string(),
+                    valid: None,
+                    comment: None,
+                    parent_schema: None,
+                    parent_name: None,
                 })
                 .collect());
         }
@@ -2665,6 +2783,10 @@ impl DbxBackend for WebBackend {
                     .await
                     .map_err(|error| format!("Invalid MongoDB listDatabases response: {error}"))?;
                 dbx_core::mongo_ops::mongo_show_databases_query_result(result.documents, 100)
+            }
+            MongoCommand::ShowCollections => {
+                let collections = self.list_mongo_collections(connection_id, database).await?;
+                Ok(dbx_core::mongo_ops::mongo_show_collections_query_result(collections, 100))
             }
             MongoCommand::RunCommand { .. } => {
                 Err("MongoDB runCommand is not available through the DBX MCP backend".to_string())
@@ -3539,6 +3661,19 @@ mod unavailable_backend_tests {
         assert_eq!(backend.load_connections().await.unwrap_err(), REASON);
         assert_eq!(backend.remove_connection_for_mcp("any").await.unwrap_err(), REASON);
         assert_eq!(backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap_err(), REASON);
+        assert_eq!(
+            backend
+                .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                    target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                        connection_id: "source".to_string(),
+                    },
+                    username: Some("next".to_string()),
+                    password: None,
+                })
+                .await
+                .unwrap_err(),
+            REASON
+        );
         assert_eq!(backend.add_connection_for_mcp(sample_connection()).await.unwrap_err(), REASON);
     }
 
@@ -3567,6 +3702,7 @@ mod unavailable_backend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::mcp_policy::connection_group_paths;
     use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},
@@ -3755,6 +3891,130 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn plugin_mcp_endpoint_only_plugin_tunnels_and_rewrites_endpoint() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_dir = plugins_dir.join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("unused.exe"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "unused.exe"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir_and_app_version(storage, plugins_dir, "0.7.0");
+        let backend = LocalBackend::from_app_state(Arc::new(state), dir.path().to_path_buf());
+
+        let proxy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let mut config = mutation_test_connection();
+        config.db_type = DatabaseType::Plugin;
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.external_config = Some(json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        config.transport_layers = serde_json::from_value(json!([{
+            "type": "proxy", "id": "test-proxy", "enabled": true,
+            "proxy_type": "socks5", "host": "127.0.0.1", "port": proxy_port
+        }]))
+        .unwrap();
+
+        let fake_proxy = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 2];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting[0], 5);
+                let mut methods = vec![0; greeting[1] as usize];
+                stream.read_exact(&mut methods).await.unwrap();
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 4];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..3], &[5, 1, 0]);
+                assert_eq!(request[3], 3);
+                let len = stream.read_u8().await.unwrap();
+                let mut host = vec![0; len as usize];
+                stream.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, b"minio.internal");
+                assert_eq!(stream.read_u16().await.unwrap(), 9000);
+                stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).await.unwrap();
+                let mut req = [0; 4];
+                stream.read_exact(&mut req).await.unwrap();
+                assert_eq!(&req, b"HEAD");
+                stream.write_all(b"OK\r\n").await.unwrap();
+            })
+            .await
+            .expect("S3 proxy tunnel was not exercised");
+        });
+
+        let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+        let runtime = &lifecycle["runtime"];
+        assert!(runtime.get("proxy").is_none());
+        assert_eq!(runtime["host"], "127.0.0.1");
+        let local_port = u16::try_from(runtime["port"].as_u64().unwrap()).unwrap();
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint"], format!("127.0.0.1:{local_port}"));
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+        client.write_all(b"HEAD").await.unwrap();
+        let mut reply = [0; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"OK\r\n");
+        drop(client);
+        fake_proxy.await.unwrap();
+        backend.state.reset_connection_transport_for_config(&config.id, &config).await;
+    }
+
     #[test]
     fn connection_summary_preserves_notes() {
         let mut config = mutation_test_connection();
@@ -3842,6 +4102,81 @@ mod tests {
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].id, "copy");
         assert_eq!(connections[0].password, "test-password");
+    }
+
+    #[tokio::test]
+    async fn web_backend_update_connection_credentials_posts_and_clears_connected_cache() {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured_for_route = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/auth/check",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "authenticated": true, "required": false, "setup_required": false }))
+                }),
+            )
+            .route(
+                "/api/connection/mcp/update",
+                axum::routing::post(move |axum::Json(payload): axum::Json<Value>| {
+                    let captured = captured_for_route.clone();
+                    async move {
+                        captured.lock().await.push(payload);
+                        axum::Json(json!({
+                            "updated": [{
+                                "id": "conn-1",
+                                "name": "Primary",
+                                "dbType": "mysql",
+                                "host": "10.0.0.12",
+                                "port": 3306,
+                                "database": "app",
+                                "username": "rotator",
+                                "usernameUpdated": true,
+                                "passwordUpdated": true
+                            }],
+                            "skipped": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.connected.lock().await.insert("conn-1".to_string(), mutation_test_connection());
+        backend.connected.lock().await.insert("conn-2".to_string(), mutation_test_connection());
+
+        let result = backend
+            .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(3306),
+                    db_type: Some(DatabaseType::Mysql),
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-remote-secret".to_string()),
+            })
+            .await
+            .expect("web backend update succeeds");
+
+        assert_eq!(result.updated.len(), 1);
+        assert_eq!(result.updated[0].id, "conn-1");
+        assert_eq!(result.updated[0].username, "rotator");
+        let connected = backend.connected.lock().await;
+        assert!(!connected.contains_key("conn-1"), "updated connection must be evicted from connected cache");
+        assert!(connected.contains_key("conn-2"), "unrelated connected connection stays cached");
+        drop(connected);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["mode"], "host");
+        assert_eq!(sent[0]["target"]["host"], "10.0.0.12");
+        assert_eq!(sent[0]["target"]["port"], 3306);
+        assert_eq!(sent[0]["target"]["dbType"], "mysql");
+        assert_eq!(sent[0]["username"], "rotator");
+        assert_eq!(sent[0]["password"], "rotated-remote-secret");
+
+        server.abort();
     }
 
     #[tokio::test]
@@ -4578,6 +4913,7 @@ mod tests {
                     timestamp: None,
                     end_timestamp: None,
                     sort_order: None,
+                    keyword: None,
                 },
             )
             .await
@@ -5661,6 +5997,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_backend_reports_credential_failure_without_migrating_or_disclosing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let storage = Storage::open_unmigrated(&path)
+            .await
+            .unwrap()
+            .with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        storage.set_secret("portable", "password", "private-test-value").await.unwrap();
+        let key = dbx_core::persistence::secret_codec::managed_key_path(dir.path());
+        let original = std::fs::read(&key).unwrap();
+        std::fs::write(&key, "ab".repeat(32)).unwrap();
+        let error = LocalBackend::open(&path).await.err().unwrap();
+        assert!(error.starts_with("SECRET_KEY_UNAVAILABLE") && error.contains("SECRET_KEY_MISMATCH"));
+        assert!(error.contains("managed_data_dir"));
+        assert!(!error.contains("private-test-value") && !error.contains(&*dir.path().to_string_lossy()));
+        std::fs::write(key, original).unwrap();
+        assert!(LocalBackend::open(&path).await.is_ok());
+    }
+
+    #[test]
+    fn local_backend_honors_desktop_policy_and_preserves_legacy_detection() {
+        use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+        let dir = tempfile::tempdir().unwrap();
+        let resolve = |hint: Option<&str>| super::local_key_policy(dir.path(), hint.map(std::ffi::OsStr::new));
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(resolve(Some("managed")).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        let path = managed_key_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "ab".repeat(32)).unwrap();
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        assert_eq!(resolve(Some("platform")).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert!(resolve(Some("unknown")).is_err());
+    }
+
+    #[tokio::test]
     async fn local_backend_uses_portable_data_directory_key() {
         let data_dir = tempfile::tempdir().unwrap();
         let database_path = data_dir.path().join("dbx.db");
@@ -5941,6 +6312,12 @@ mod tests {
         }
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
         }
         async fn duplicate_connection_for_mcp(
             &self,

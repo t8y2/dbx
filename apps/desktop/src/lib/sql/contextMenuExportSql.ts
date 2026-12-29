@@ -1,3 +1,5 @@
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import type { DatabaseType } from "@/types/database";
 
 export interface ContextMenuExportSqlOptions {
@@ -36,4 +38,31 @@ export async function resolveContextMenuExportSql(options: ContextMenuExportSqlO
   }
 
   return (options.statementAtPosition(options.position) ?? options.documentSql).trim();
+}
+
+/**
+ * Statements of an explicit multi-statement selection, in document order.
+ *
+ * The streaming export backend accepts one query per request, so a selection
+ * holding several statements is exported as one file per statement. A
+ * selection with fewer than two statements returns an empty list and keeps
+ * the single-query export path unchanged.
+ */
+export function splitContextMenuExportStatements(selectedSql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): string[] {
+  if (!selectedSql.trim()) return [];
+  const statements = splitSqlStatementRanges(selectedSql, databaseType, parameterOptions)
+    .map((statement) => statement.sql.trim())
+    .filter(Boolean);
+  return statements.length > 1 ? statements : [];
+}
+
+/** Each exported query opens a separate session, so repeat the preceding settings in order. */
+export function planMaxComputeQueryExports(statements: readonly string[]): { sql: string; setupSql: string[] }[] {
+  const settings: string[] = [];
+  const exports: { sql: string; setupSql: string[] }[] = [];
+  for (const sql of statements) {
+    if (/^(?:\s+|--[^\r\n]*[\r\n]|\/\*(?:[^*]|\*+[^*/])*\*+\/)*set(?=\s|$)/i.test(sql)) settings.push(sql);
+    else exports.push({ sql, setupSql: [...settings] });
+  }
+  return exports;
 }

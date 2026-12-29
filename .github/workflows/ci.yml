@@ -17,7 +17,8 @@ env:
 jobs:
   frontend-checks:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # The workspace intentionally contains platform-specific CLI/MCP packages for every release target.
@@ -76,7 +77,8 @@ jobs:
 
   frontend-typecheck:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       NPM_CONFIG_LOGLEVEL: error
@@ -104,7 +106,8 @@ jobs:
 
   frontend-test:
     needs: changes
-    if: needs.changes.outputs.frontend == 'true'
+    # Linux frontend tests are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       NPM_CONFIG_LOGLEVEL: error
@@ -113,8 +116,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
-    name: frontend-test (${{ matrix.shard }}/2)
+        shard: [1, 2, 3, 4]
+    name: frontend-test (${{ matrix.shard }}/4)
     steps:
       - uses: actions/checkout@v7
 
@@ -134,10 +137,10 @@ jobs:
 
       - name: Run frontend test shard
         env:
-          VITEST_SHARD: ${{ matrix.shard }}/2
+          VITEST_SHARD: ${{ matrix.shard }}/4
         run: >-
           pnpm exec vitest run
-          --shard=${{ matrix.shard }}/2
+          --shard=${{ matrix.shard }}/4
           --reporter=default
           --reporter=github-actions
           --reporter=./.github/scripts/ci-vitest-file-timing-reporter.mjs
@@ -148,7 +151,8 @@ jobs:
       - frontend-checks
       - frontend-typecheck
       - frontend-test
-    if: always() && !cancelled()
+    # The frontend aggregate is covered by the CNB frontend route.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -159,7 +163,8 @@ jobs:
 
   github-scripts:
     needs: changes
-    if: needs.changes.outputs.github_scripts == 'true'
+    # GitHub script checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -208,7 +213,8 @@ jobs:
 
   packages:
     needs: changes
-    if: needs.changes.outputs.packages == 'true'
+    # Linux package checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # Unsupported-platform package warnings are expected while validating cross-platform package metadata.
@@ -341,6 +347,10 @@ jobs:
         uses: dtolnay/rust-toolchain@1.97.1
         with:
           targets: aarch64-pc-windows-msvc
+
+      - name: CMD MCP installer tests
+        shell: cmd
+        run: node --test .github/scripts/install-mcp-cmd.test.mjs
 
       - name: Windows PE stack reserve audit tests
         shell: pwsh
@@ -861,9 +871,13 @@ jobs:
     if: needs.changes.outputs.duckdb_windows == 'true'
     runs-on: windows-2022
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [duckdb, duckdb-2]
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/duckdb-driver-${{ matrix.driver }}
       # An env RUSTFLAGS replaces .cargo/config.toml target rustflags, so the
       # 8 MiB main-thread stack must be repeated here: without it the Windows PE
       # keeps the 1 MiB linker default and deep connect/serde call stacks abort
@@ -873,7 +887,7 @@ jobs:
       # Prefer S3 when available; GitHub's 10 GB cache quota evicts the shared
       # Linux target caches when thousands of GHA sccache entries pile up.
       SCCACHE_GHA_ENABLED: ${{ secrets.SCCACHE_S3_BUCKET == '' && 'true' || 'false' }}
-      SCCACHE_GHA_VERSION: duckdb-windows-v1
+      SCCACHE_GHA_VERSION: duckdb-windows-v1-${{ matrix.driver }}
       # libduckdb-sys uses cc-rs for its bundled C++ sources.
       CC: "sccache cl.exe"
       CXX: "sccache cl.exe"
@@ -922,13 +936,13 @@ jobs:
 
       - name: Build DuckDB Windows driver
         shell: pwsh
-        working-directory: agents/drivers/duckdb
+        working-directory: agents/drivers/${{ matrix.driver }}
         run: cargo build --locked --release --bin dbx-duckdb-driver --target x86_64-win7-windows-msvc -Z build-std=std,panic_abort
 
       - name: Validate DuckDB Windows driver
         shell: bash
         run: |
-          DRIVER="target/duckdb-driver/x86_64-win7-windows-msvc/release/dbx-duckdb-driver.exe"
+          DRIVER="target/duckdb-driver-${{ matrix.driver }}/x86_64-win7-windows-msvc/release/dbx-duckdb-driver.exe"
           python agents/scripts/validate_windows_pe_dependencies.py "$DRIVER"
           "$DRIVER" < /dev/null
 
@@ -936,7 +950,8 @@ jobs:
     needs:
       - changes
       - fast-checks
-    if: needs.changes.outputs.rust == 'true'
+    # Linux Rust checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
@@ -1024,15 +1039,17 @@ jobs:
     needs:
       - changes
       - fast-checks
-    if: needs.changes.outputs.rust == 'true'
+    # Linux Rust tests are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
       CARGO_INCREMENTAL: "0"
-      # Test binaries default to full debug info; the workspace-wide test build
-      # then fills the runner disk during linking (mold: failed to write).
-      # Backtraces stay usable via the minimal line tables.
-      CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      # Nextest links every workspace test binary before running any tests.
+      # Omit line tables and strip native dependency debug sections for this group.
+      RUSTFLAGS: ${{ matrix.group == 'workspace' && '-C debuginfo=0' || '-C debuginfo=line-tables-only' }}
+      CARGO_PROFILE_TEST_DEBUG: ${{ matrix.group == 'workspace' && '0' || 'line-tables-only' }}
+      CARGO_PROFILE_TEST_STRIP: ${{ matrix.group == 'workspace' && 'debuginfo' || 'none' }}
       # Deep async export tests exceed the Rust test harness's default thread stack on Linux.
       RUST_MIN_STACK: 8388608
       RUSTC_WRAPPER: sccache
@@ -1176,7 +1193,8 @@ jobs:
       - fast-checks
       - rust-fmt-clippy
       - rust-test
-    if: always() && !cancelled()
+    # The Rust aggregate is covered by the CNB Rust route.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1187,7 +1205,8 @@ jobs:
 
   jdbc:
     needs: changes
-    if: needs.changes.outputs.jdbc == 'true'
+    # JDBC checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1214,11 +1233,12 @@ jobs:
         run: python3 .github/scripts/ci-gradle.py jdbc -- ./package.sh
 
       - name: JDBC response recovery tests
-        run: bash ./plugins/jdbc/gradlew -p plugins/jdbc --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
+        run: python3 .github/scripts/ci-gradle.py jdbc-test -- ./gradlew --no-daemon test --tests app.dbx.jdbc.LargeResponseRecoveryTest --tests app.dbx.jdbc.StatementCancelTest --tests app.dbx.jdbc.DeferredLobValuesTest
 
   offline-jdbc-release:
     needs: changes
-    if: needs.changes.outputs.offline_jdbc == 'true'
+    # Offline JDBC checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1258,7 +1278,8 @@ jobs:
 
   nix-packaging:
     needs: changes
-    if: needs.changes.outputs.nix == 'true'
+    # Nix packaging checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
@@ -1391,6 +1412,7 @@ jobs:
               - '.github/workflows/ci.yml'
             duckdb_windows:
               - 'agents/drivers/duckdb/**'
+              - 'agents/drivers/duckdb-2/**'
               - 'agents/scripts/validate_windows_pe_dependencies.py'
               - '.github/workflows/agents-release.yml'
               - '.github/workflows/ci.yml'
@@ -1417,10 +1439,9 @@ jobs:
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'
               - '.github/workflows/contributors.yml'
-              - '.github/workflows/issue-claim.yml'
+              - '.github/workflows/issue-automation.yml'
               - '.github/workflows/notify.yml'
               - '.github/workflows/plugin-dev-host.yml'
-              - '.github/workflows/spam-comment-guard.yml'
               - '.github/workflows/mcp-release.yml'
               - '.github/workflows/publish-packages.yml'
               - '.github/workflows/plugin-release-reusable.yml'
@@ -1444,7 +1465,8 @@ jobs:
       - agent-rust
       - agent-go
       - agent-integration
-    if: always() && !cancelled()
+    # Linux Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1454,7 +1476,8 @@ jobs:
         run: node .github/scripts/ci-gate.mjs agents
   fast-checks:
     needs: changes
-    if: needs.changes.outputs.fast == 'true'
+    # Fast checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -1495,7 +1518,8 @@ jobs:
         run: node .github/scripts/ci-rust-coverage.mjs
   agent-checks:
     needs: changes
-    if: needs.changes.outputs.agents == 'true'
+    # Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1516,7 +1540,8 @@ jobs:
         run: python3 scripts/validate_agents.py
   agent-java:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_java == 'true'
+    # Linux Java Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1544,7 +1569,8 @@ jobs:
         run: python3 scripts/validate_agent_jars.py
   agent-rust:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_rust_changed == 'true'
+    # Linux Rust Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     env:
       # sccache cannot reuse Cargo incremental artifacts, so avoid generating them in CI.
@@ -1556,7 +1582,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install system dependencies
-        if: matrix.driver == 'duckdb'
+        if: startsWith(matrix.driver, 'duckdb')
         run: sudo python3 ../.github/scripts/ci-install-system-deps.py --group duckdb
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@1.97.1
@@ -1647,7 +1673,8 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.agent_rust) }}
   agent-go:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_go_changed == 'true'
+    # Linux Go Agent checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1690,13 +1717,30 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
           go version -m "$output" | tee "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
           grep -q ': go1\.20\.14$' "$RUNNER_TEMP/oracle-windows-x64-build-info.txt"
+      - name: Setup Hive Windows-compatible Go
+        if: matrix.driver == 'hive-go'
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.20.14"
+          cache-dependency-path: agents/drivers/hive-go/go.sum
+      - name: Test Hive Windows-compatible native build
+        if: matrix.driver == 'hive-go'
+        run: |
+          cd drivers/hive-go
+          export GOTOOLCHAIN=local
+          go test -mod=readonly ./...
+          output="$RUNNER_TEMP/dbx-agent-hive-windows-x64.exe"
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$output" .
+          go version -m "$output" | tee "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
+          grep -q ': go1\.20\.14$' "$RUNNER_TEMP/hive-windows-x64-build-info.txt"
     strategy:
       fail-fast: false
       max-parallel: 4
       matrix: ${{ fromJSON(needs.changes.outputs.agent_go) }}
   agent-integration:
     needs: [changes, fast-checks, agent-checks]
-    if: needs.changes.outputs.agent_integration_changed == 'true'
+    # Linux Agent integration checks are executed by CNB through gcrelay.
+    if: ${{ false }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -1764,23 +1808,14 @@ jobs:
   ci:
     needs:
       - changes
-      - fast-checks
-      - rust
-      - agents
-      - frontend
-      - github-scripts
-      - packages
       - windows-standard-check
       - windows-win7-bundle
       - duckdb-windows-driver
-      - jdbc
-      - offline-jdbc-release
-      - nix-packaging
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Check selected all jobs
+      - name: Check selected GitHub-native jobs
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-        run: node .github/scripts/ci-gate.mjs all
+        run: node .github/scripts/ci-gate.mjs github-native

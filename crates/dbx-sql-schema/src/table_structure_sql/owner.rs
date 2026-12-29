@@ -1,6 +1,6 @@
 use super::dialect::StructureDialect;
 use super::types::{TableOwnerChangeSqlOptions, TableStructureSqlResult};
-use super::util::{qualified_table, quote_ident};
+use super::util::{qualified_table_with, quote_ident_with};
 use crate::models::connection::DatabaseType;
 
 pub fn build_table_owner_change_sql(options: TableOwnerChangeSqlOptions) -> TableStructureSqlResult {
@@ -21,8 +21,9 @@ pub fn build_table_owner_change_sql(options: TableOwnerChangeSqlOptions) -> Tabl
         };
     }
 
-    let table = qualified_table(StructureDialect::Postgres, options.schema.as_deref(), &options.table_name);
-    let owner = quote_ident(StructureDialect::Postgres, owner);
+    let quote = options.identifier_quote.as_deref();
+    let table = qualified_table_with(StructureDialect::Postgres, options.schema.as_deref(), &options.table_name, quote);
+    let owner = quote_ident_with(StructureDialect::Postgres, owner, quote);
     TableStructureSqlResult { statements: vec![format!("ALTER TABLE {table} OWNER TO {owner};")], warnings: Vec::new() }
 }
 
@@ -33,6 +34,7 @@ mod tests {
     fn options(owner: &str, original_owner: &str) -> TableOwnerChangeSqlOptions {
         TableOwnerChangeSqlOptions {
             database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
             schema: Some("app schema".to_string()),
             table_name: "order\"items".to_string(),
             owner: owner.to_string(),
@@ -47,6 +49,19 @@ mod tests {
         assert_eq!(
             result.statements,
             vec!["ALTER TABLE \"app schema\".\"order\"\"items\" OWNER TO \"reporting\"\"role\";".to_string()]
+        );
+    }
+
+    #[test]
+    fn builds_backtick_quoted_owner_change_when_identifier_quote_is_backtick() {
+        let mut opts = options("reporting`role", "app_user");
+        opts.table_name = "order`items".to_string();
+        opts.identifier_quote = Some("`".to_string());
+        let result = build_table_owner_change_sql(opts);
+        assert!(result.warnings.is_empty());
+        assert_eq!(
+            result.statements,
+            vec!["ALTER TABLE `app schema`.`order``items` OWNER TO `reporting``role`;".to_string()]
         );
     }
 

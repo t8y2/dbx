@@ -98,6 +98,32 @@ test("collectExpandedGroupIds and flattenVisibleRedisKeyTree expand all search p
   assert.ok(rows.every((row) => row.id === row.node.id));
 });
 
+test("compact rows retain the branching group and original keys, including with a custom separator", async () => {
+  const keys = [makeKey("app//config//singleton", "single"), makeKey("queue//daily//ready//1", "ready"), makeKey("queue//daily//waiting//1", "waiting")];
+  const separator = "//";
+  const tree = buildRedisKeyTree(keys, 0, separator);
+  const queue = findGroup(tree, "queue");
+  const daily = findGroup(queue.children, "daily");
+  const expanded = new Set([daily.id]);
+  const rows = flattenVisibleRedisKeyTree(tree, expanded, 0, separator);
+  assert.deepEqual(
+    rows.map(({ node, depth, displayLabel }) => [depth, node.kind, displayLabel]),
+    [
+      [0, "leaf", "app//config//singleton"],
+      [0, "group", "queue//daily"],
+      [1, "leaf", "ready//1"],
+      [1, "leaf", "waiting//1"],
+    ],
+  );
+  assert.equal(rows[1]?.node, daily);
+  assert.deepEqual(collectRedisGroupKeyRaws(daily), ["ready", "waiting"]);
+  assert.equal(redisKeyNameCopyText(rows[2]!.node), "queue//daily//ready//1");
+  assert.equal(flattenVisibleRedisKeyTree(tree, new Set(), 0, separator).length, 2);
+  assert.equal(flattenVisibleRedisKeyTree(tree, expanded)[1]?.node, queue);
+  const snapshot = await buildRedisKeySnapshotCooperatively([keys], { db: 0, separator, flatRows: false, expandAll: false, expandedGroupIds: expanded, compactPaths: true });
+  assert.deepEqual(snapshot?.visibleRows, rows);
+});
+
 test("flattenVisibleRedisKeyTree handles very large expanded groups without stack overflow", () => {
   const keys = Array.from({ length: 150_000 }, (_, index) => {
     const id = String(index).padStart(6, "0");

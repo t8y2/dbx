@@ -38,13 +38,13 @@ function formatStars(count: number) {
 function metrics(starLabel: string) {
   return {
     en: [
-      { value: "~25 MB", label: "desktop installer" },
+      { value: "~30 MB", label: "desktop installer (varies by platform)" },
       { value: "100+", label: "database engines" },
       { value: "3 modes", label: "desktop, Docker and CLI" },
       { value: starLabel, label: "GitHub stars, fully open-source" },
     ],
     cn: [
-      { value: "~25 MB", label: "桌面安装包" },
+      { value: "~30 MB", label: "桌面安装包（因平台而异）" },
       { value: "100+", label: "数据库引擎" },
       { value: "3 种模式", label: "桌面、Docker 与 CLI" },
       { value: starLabel, label: "GitHub Star，完全开源" },
@@ -358,7 +358,7 @@ const localizedTestimonials = testimonials;
 
 const i18nText = {
   en: {
-    heroTitle: "25 MB to manage 100+ databases!",
+    heroTitle: "30 MB to manage 100+ databases!",
     heroSubtitle: "DBX brings connections, SQL editing, data grids, schema tools, AI assistance, and self-hosted access into one lightweight product.",
     download: "Download DBX",
     downloadName: "Download DBX",
@@ -384,7 +384,7 @@ const i18nText = {
     docker: "Docker setup",
   },
   cn: {
-    heroTitle: "25MB，管理100+种数据库！",
+    heroTitle: "30MB，管理100+种数据库！",
     heroSubtitle: "DBX 将连接管理、SQL 编辑、数据表格、结构工具、AI 助手和自托管访问放进一个轻量产品里。",
     download: "下载 DBX",
     downloadName: "下载 DBX",
@@ -413,11 +413,11 @@ const i18nText = {
 
 const landingMeta = {
   en: {
-    title: "DBX - 25 MB to manage 100+ databases!",
+    title: "DBX - 30 MB to manage 100+ databases!",
     description: "Manage MySQL, PostgreSQL, SQLite, Redis and 100+ data systems with DBX, a free open-source database client. Desktop, Docker self-hosting, optional AI and MCP.",
   },
   cn: {
-    title: "DBX - 25MB，管理100+种数据库！",
+    title: "DBX - 30MB，管理100+种数据库！",
     description: "DBX 是免费开源的数据库管理工具，支持 MySQL、PostgreSQL、SQLite、Redis 等 100+ 种数据系统，提供 SQL 编辑、可选 AI 助手、MCP 和 Docker 自托管，覆盖 Windows、macOS 与 Linux。",
   },
 };
@@ -453,17 +453,20 @@ export default async function LandingPage({ params }: { params: Promise<{ lang: 
   const softwareStructuredData = buildSoftwareApplicationStructuredData(l, initialDownloadVersion);
   const sponsorItems = [
     { name: "APINebula", href: "https://apinebula.ai/ref/8b5a4897ead99fda", logo: "/sponsors/apinebula-tight.png" },
-    { name: "JumpServer", href: "https://www.jumpserver.org/", logo: "/sponsors/jumpserver-tight.png" },
-    { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
+    { name: "Modelflare", href: "https://modelflare.dev/sign-up?utm_source=github&utm_campaign=dbx", logo: "/sponsors/modelflare-tight.png" },
     { name: "HuaLongAI", href: "https://dbx.hualong.online/", logo: "/sponsors/hualong-tight.png" },
+    { name: "ModelGo", href: "https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=website&utm_adgroup=homepage", logo: "/sponsors/modelgo.svg" },
+    { name: "RainYun", href: "https://www.rainyun.com/MTE5Mjc4Ng==_", logo: "/sponsors/rainyun-tight.png" },
     { name: "AstraFlow", href: "https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx", logo: "/sponsors/astraflow-tight.png" },
     { name: "x6.ai", href: "https://console.x6.ai/register?code=EKNZzDPn", logo: "/sponsors/x6ai-tight.png" },
     { name: "PackyCode", href: "https://www.packyapi.ai/register?aff=wyDA", logo: "/sponsors/packyapi-tight.png" },
-    { name: "太一企业版", href: "https://mate.vip/ee/", logo: "/sponsors/taiyi-tight.png" },
+    { name: "WorkAider", href: "https://sass.huamiangan.ai/", logo: "/sponsors/workaider-tight.png" },
+    { name: l === "cn" ? "胜算云" : "Shengsuanyun", href: "https://www.shengsuanyun.com/?from=dbx", logo: "/sponsors/shengsuanyun-tight.png" },
     { name: "TrustAsia", href: "https://www.trustasia.com/ssl/trustasia/code-signing", logo: "/sponsors/trustasia.png" },
     { name: l === "cn" ? "七牛云" : "Qiniu Cloud", href: "https://www.qiniu.com/", logo: "/sponsors/qiniu-card.png" },
   ];
   const partnerItems = [
+    { name: "JumpServer", href: "https://www.jumpserver.org/", logo: "/sponsors/jumpserver-tight.png" },
     { name: "1Panel", href: "https://1panel.cn/", logo: "/sponsors/1panel-tight.png" },
     { name: "Easysearch", href: "https://easysearch.cn", logo: "/sponsors/easysearch.png" },
   ];

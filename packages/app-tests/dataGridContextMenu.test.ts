@@ -53,3 +53,9 @@ test("editable cell selections expose generation after bulk edit", () => {
     ],
   );
 });
+
+test("clicking a column header ends a bulk edit before the selection moves", () => {
+  const handler = dataGridSource.match(/function onHeaderClick\([^]*?\n\}/)?.[0] ?? "";
+
+  assert.match(handler, /commitInlineBulkEdit\([^]*selectColumn\(/);
+});

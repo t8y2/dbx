@@ -10,7 +10,9 @@ import {
   binaryCellTextPreview,
   canDownloadBinaryCellValue,
   formatBinaryCellByteSize,
+  formatBinaryColumnValue,
   isBinaryCellColumnType,
+  isBinaryFormattableColumnType,
   binaryCellUtf8Text,
   isBlobCellColumnType,
   isBlobTextPreviewDatabase,
@@ -366,4 +368,32 @@ test("formatBinaryCellByteSize formats human-readable sizes for the import toast
   assert.equal(formatBinaryCellByteSize(2048), "2.0 KB");
   // bytes >= 10 MB 时按整数 MB 显示（对齐 binaryCellDisplayText 既有格式）。
   assert.equal(formatBinaryCellByteSize(20 * 1024 * 1024), "20 MB");
+});
+
+test("isBinaryFormattableColumnType recognizes BINARY/VARBINARY and Oracle RAW columns", () => {
+  for (const type of ["BINARY(16)", "binary", "VARBINARY(16)", "varbinary(255)", "RAW(16)", "raw(16)", "RAW( 16 )", "RAW", "raw", "RAW(32)", "RAW(2000)"]) {
+    assert.equal(isBinaryFormattableColumnType(type), true, type);
+  }
+  for (const type of ["", undefined, "LONG RAW", "BLOB", "BYTEA", "VARCHAR2(32)", "BINARY_FLOAT", "BINARY_DOUBLE", "RAW_TEXT", "RAW(16)[]", "NUMBER"]) {
+    assert.equal(isBinaryFormattableColumnType(type), false, String(type));
+  }
+});
+
+test("formatBinaryColumnValue converts 16-byte Oracle RAW hex values to UUID and preserves non-16-byte values", () => {
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0X2AA8E2903AB140C7B5889CED0009E8C1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2AA8E2903AB140C7B5889CED0009E8C1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid"), "2aa8e290-3ab1-40c7-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1", "binary-uuid-swapped"), "3ab140c7-e290-2aa8-b588-9ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("2AA8E2903AB140C7B5889CED0009E8C1", "binary-hex"), "0x2aa8e2903ab140c7b5889ced0009e8c1");
+  assert.equal(formatBinaryColumnValue("0x48656c6c6f", "binary-text"), "Hello");
+  // Non-16-byte binary values stay hex instead of turning into invalid UUIDs.
+  assert.equal(formatBinaryColumnValue("0x1234", "binary-uuid"), "0x1234");
+  assert.equal(formatBinaryColumnValue(`0x${"ab".repeat(20)}`, "binary-uuid"), `0x${"ab".repeat(20)}`);
+  assert.equal(formatBinaryColumnValue("0x", "binary-uuid"), "0x");
+  // Null, truncated, odd-length, or non-hex inputs return undefined so callers keep their original display.
+  assert.equal(formatBinaryColumnValue(null, "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("0x2aa8e2903ab140c7b5889ced0009e8c1...", "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("0x123", "binary-uuid"), undefined);
+  assert.equal(formatBinaryColumnValue("not-hex", "binary-uuid"), undefined);
 });

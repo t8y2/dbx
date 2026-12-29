@@ -724,6 +724,34 @@ impl PluginHost {
         plugin_connection_params(config, &provider, &config.host, config.port, None)
     }
 
+    /// Validates that a plugin connection maps to an installed, compatible
+    /// connection provider before starting transport layers.
+    pub fn validate_connection_provider(&self, config: &ConnectionConfig) -> Result<(), String> {
+        self.resolve_connection_provider(config).map(|_| ())
+    }
+
+    /// Builds the plugin connection lifecycle payload for a resolved runtime
+    /// dial endpoint (after DBX transport layers).
+    pub fn connection_params(
+        &self,
+        config: &ConnectionConfig,
+        runtime_host: &str,
+        runtime_port: u16,
+        runtime_proxy: Option<&PluginRuntimeProxy>,
+    ) -> Result<serde_json::Value, String> {
+        let (_, provider) = self.resolve_connection_provider(config)?;
+        plugin_connection_params(config, &provider, runtime_host, runtime_port, runtime_proxy)
+    }
+
+    /// Resolves the remote `(host, port)` target for a plugin connection over a
+    /// static transport layer, inspecting `config.host`/`config.port` first and
+    /// falling back to endpoint fields in `external_config` (plus visible
+    /// provider defaults) for hostless providers such as S3.
+    pub fn resolve_remote_endpoint(&self, config: &ConnectionConfig) -> Result<Option<(String, u16)>, String> {
+        let provider = self.resolve_connection_provider(config).ok().map(|(_, provider)| provider);
+        super::endpoint::resolve_plugin_remote_endpoint(config, provider.as_ref())
+    }
+
     /// Reports whether the connection's provider declared
     /// `proxy_route` (multi-endpoint targets that want a SOCKS5
     /// runtime route over transport layers instead of a static tunnel).
@@ -1059,12 +1087,31 @@ fn plugin_connection_params(
     if let Some(proxy) = runtime_proxy {
         runtime["proxy"] = serde_json::to_value(proxy).map_err(|error| error.to_string())?;
     }
+    let mut connection = serde_json::to_value(config).map_err(|error| error.to_string())?;
+    // Hostless endpoint-based plugins (such as S3 Browser) read
+    // `external_config.endpoint` instead of `runtime.host`/`runtime.port`.
+    // Rewrite only the ephemeral lifecycle payload when a static tunnel is active.
+    if config.host.trim().is_empty() && runtime_proxy.is_none() && !runtime_host.trim().is_empty() && runtime_port > 0 {
+        if let Some((field_key, rewritten)) =
+            super::endpoint::rewrite_plugin_endpoint_for_tunnel(config, Some(provider), runtime_host, runtime_port)?
+        {
+            if let Some(conn_obj) = connection.as_object_mut() {
+                let external = conn_obj.entry("external_config").or_insert_with(|| serde_json::json!({}));
+                if !external.is_object() {
+                    *external = serde_json::json!({});
+                }
+                if let Some(external_obj) = external.as_object_mut() {
+                    external_obj.insert(field_key, serde_json::Value::String(rewritten));
+                }
+            }
+        }
+    }
     Ok(serde_json::json!({
         "provider": {
             "id": provider.id,
             "databaseType": provider.database_type,
         },
-        "connection": serde_json::to_value(config).map_err(|error| error.to_string())?,
+        "connection": connection,
         "runtime": runtime,
         "operationId": uuid::Uuid::new_v4().to_string(),
     }))
@@ -1265,7 +1312,7 @@ fn plugin_field_condition_matches(
 /// field's stored default (e.g. `krb_credential_type: "password"` while auth is
 /// simple) must not mark grandchild fields visible + required, otherwise
 /// non-dialog write paths reject connections the dialog accepts.
-fn plugin_field_is_visible(
+pub(super) fn plugin_field_is_visible(
     field: &PluginFormFieldDefinition,
     config: &ConnectionConfig,
     provider: &PluginConnectionProviderContribution,
@@ -1605,6 +1652,84 @@ mod tests {
         assert_eq!(with["runtime"]["proxy"]["host"], "127.0.0.1");
         assert_eq!(with["runtime"]["proxy"]["port"], 1080);
         assert_eq!(with["runtime"]["proxy"]["username"], "user");
+    }
+
+    #[test]
+    fn connection_params_rewrites_hostless_endpoint_only_for_static_tunnels() {
+        let provider: PluginConnectionProviderContribution = serde_json::from_value(serde_json::json!({
+            "id": "io.github.t8y2.s3.connection",
+            "label": "S3 connection",
+            "database_type": "s3",
+            "fields": [
+                {
+                    "key": "endpoint_protocol",
+                    "label": "Endpoint protocol",
+                    "type": "select",
+                    "default": "https",
+                    "binding": "config",
+                    "options": [{ "value": "https", "label": "HTTPS" }, { "value": "http", "label": "HTTP" }]
+                },
+                {
+                    "key": "endpoint",
+                    "label": "Endpoint host",
+                    "type": "text",
+                    "default": "s3.amazonaws.com",
+                    "binding": "config"
+                }
+            ]
+        }))
+        .unwrap();
+
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "s3-conn",
+            "name": "Internal MinIO",
+            "db_type": "plugin",
+            "host": "",
+            "port": 0,
+            "username": "minioadmin",
+            "password": "",
+            "database": null,
+            "plugin_id": "io.github.t8y2.s3",
+            "plugin_connection_provider": "io.github.t8y2.s3.connection",
+            "plugin_connection_type": "s3",
+            "external_config": {
+                "endpoint_protocol": "http",
+                "endpoint": "minio.internal:9000"
+            }
+        }))
+        .unwrap();
+
+        // Direct (no tunnel): endpoint stays untouched.
+        let direct = plugin_connection_params(&config, &provider, "", 0, None).unwrap();
+        assert_eq!(direct["connection"]["external_config"]["endpoint"], "minio.internal:9000");
+        assert_eq!(direct["connection"]["external_config"]["endpoint_protocol"], "http");
+
+        // Static tunnel: ephemeral payload rewrites endpoint, saved config stays intact.
+        let tunneled = plugin_connection_params(&config, &provider, "127.0.0.1", 54321, None).unwrap();
+        assert_eq!(tunneled["runtime"]["host"], "127.0.0.1");
+        assert_eq!(tunneled["runtime"]["port"], 54321);
+        assert_eq!(tunneled["connection"]["external_config"]["endpoint"], "127.0.0.1:54321");
+        assert_eq!(tunneled["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        // SOCKS5 proxy route: logical endpoint stays untouched.
+        let proxy = PluginRuntimeProxy::socks5("127.0.0.1".to_string(), 1080, String::new(), String::new());
+        let proxied = plugin_connection_params(&config, &provider, "127.0.0.1", 54321, Some(&proxy)).unwrap();
+        assert_eq!(proxied["connection"]["external_config"]["endpoint"], "minio.internal:9000");
+
+        // Full URL endpoint preserves scheme and path when rewritten.
+        let mut url_config = config.clone();
+        url_config.external_config = Some(serde_json::json!({ "endpoint": "https://s3.internal:9443/v1" }));
+        let url_tunneled = plugin_connection_params(&url_config, &provider, "127.0.0.1", 54322, None).unwrap();
+        assert_eq!(url_tunneled["connection"]["external_config"]["endpoint"], "https://127.0.0.1:54322/v1");
+
+        // Host-bound connection preserves logical host and external_config.
+        let mut host_config = config;
+        host_config.host = "ssh.internal".to_string();
+        host_config.port = 22;
+        let host_tunneled = plugin_connection_params(&host_config, &provider, "127.0.0.1", 54323, None).unwrap();
+        assert_eq!(host_tunneled["connection"]["host"], "ssh.internal");
+        assert_eq!(host_tunneled["connection"]["external_config"]["endpoint"], "minio.internal:9000");
     }
 
     #[test]

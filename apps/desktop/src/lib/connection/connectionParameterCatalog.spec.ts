@@ -17,6 +17,10 @@ describe("transport-specific connection parameter catalog", () => {
     expect(supported).toContain("sessionVariables");
   });
   it("limits TLS and catalog overrides to the compatible profiles that implement them", () => {
+    expect(names("mysql")).toContain("tlsServerName");
+    expect(names("mysql", "tidb")).toContain("tlsServerName");
+    expect(names("mysql", "oceanbase")).not.toContain("tlsServerName");
+    expect(names("jdbc")).not.toContain("tlsServerName");
     expect(names("mysql", "oceanbase")).not.toContain("ssl-mode");
     expect(names("mysql", "selectdb")).not.toContain("ssl-cert");
     expect(names("mysql", "selectdb")).toContain("catalog");

@@ -3,6 +3,7 @@ import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbar
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   ChevronsRight,
   DatabaseZap,
@@ -50,6 +51,7 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { isSystemAppThemeMode, type AppThemeMode } from "@/lib/app/appTheme";
 import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { isWindows } from "@/lib/backend/platform";
 
 const RecentClosedTabsDialog = defineAsyncComponent(() => import("@/components/tabs/RecentClosedTabsDialog.vue"));
 const showRecentClosedTabs = ref(false);
@@ -146,6 +148,8 @@ watch(orderedToolbarKeys, resetToolbarMeasurement, { deep: true });
 const webLogoPosition = computed(() => settingsStore.editorSettings.webLogoPosition ?? "left");
 const showToolbarUpdateEntry = computed(() => toolbarItems.value.checkUpdates);
 const { isMac, isDesktop, showControls, isMaximized, isFullscreen, isAlwaysOnTop, minimize, toggleMaximize, toggleAlwaysOnTop, close } = useWindowControls();
+const useWindowsToolbarDrag = isDesktop && isWindows();
+const nativeToolbarDragRegion = useWindowsToolbarDrag ? undefined : "";
 const workspaceWindowLabels = computed(() => [...new Set([props.workspaceWindowLabel, ...(props.workspaceWindowTargets ?? []).map((window) => window.label)])].filter((label): label is string => !!label));
 const detachedWindowLabels = computed(() => workspaceWindowLabels.value.filter((label) => label !== "main").sort());
 function defaultWorkspaceWindowName(label: string) {
@@ -205,10 +209,10 @@ function saveWorkspaceWindowRename() {
   workspaceWindowRenameTarget.value = undefined;
 }
 // The always-on-top control is opt-in (外观 → 工具栏): the right side of the
-// toolbar is the most crowded strip in the app. It stays visible while the
-// window is actually pinned even with the setting off, so turning the setting
-// off can never leave the user with a pinned window and no way to unpin it.
+// toolbar is the most crowded strip in the app. Keep the command available
+// while the window is pinned, even when its toolbar setting is off.
 const showAlwaysOnTopButton = computed(() => isDesktop && (toolbarItems.value.alwaysOnTop || isAlwaysOnTop.value));
+const alwaysOnTopLabel = computed(() => t(isAlwaysOnTop.value ? "toolbar.alwaysOnTopOff" : "toolbar.alwaysOnTop"));
 const updateTooltip = computed(() => {
   if (props.hasUpdateAvailable && props.updateReady) return t("updates.restartRequiredTooltip");
   if (props.hasUpdateAvailable && props.updateReadyToInstall) return t("updates.downloadedReady", { version: props.updateVersion ?? "" });
@@ -279,8 +283,49 @@ function cycleThemeMode() {
   toast(`${t("toolbar.theme")}: ${themeModeLabel(next)}`, 1600);
 }
 
+const toolbarDragThreshold = 4;
+let toolbarDragStart: { pointerId: number; x: number; y: number } | undefined;
+
+function toolbarDragTarget(e: MouseEvent): HTMLElement | undefined {
+  const { target, currentTarget } = e;
+  if (target instanceof HTMLElement && (target === currentTarget || target.hasAttribute("data-toolbar-workspace-spacer"))) {
+    return target;
+  }
+}
+
+function onToolbarPointerDown(e: PointerEvent) {
+  if (!useWindowsToolbarDrag || !e.isPrimary || e.button !== 0) return;
+  const target = toolbarDragTarget(e);
+  if (!target) return;
+  toolbarDragStart = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
+  target.setPointerCapture?.(e.pointerId);
+}
+
+function clearToolbarDrag(e: PointerEvent) {
+  if (toolbarDragStart?.pointerId === e.pointerId) toolbarDragStart = undefined;
+}
+
+function onToolbarPointerMove(e: PointerEvent) {
+  const start = toolbarDragStart;
+  if (start?.pointerId !== e.pointerId) return;
+  if ((e.buttons & 1) === 0) {
+    clearToolbarDrag(e);
+    return;
+  }
+  if (Math.max(Math.abs(e.clientX - start.x), Math.abs(e.clientY - start.y)) < toolbarDragThreshold) return;
+
+  // On Windows a quick activation click can end before Tauri enters its native move loop.
+  clearToolbarDrag(e);
+  void getCurrentWindow()
+    .startDragging()
+    .catch(() => {});
+}
+
 function onToolbarDblClick(e: MouseEvent) {
-  if (isDesktop) return;
+  if (isDesktop) {
+    if (useWindowsToolbarDrag && toolbarDragTarget(e)) void toggleMaximize();
+    return;
+  }
   const target = e.target as HTMLElement;
   if (target.closest("button, [role='button'], a")) return;
   toggleMaximize();
@@ -421,6 +466,15 @@ const collapsibleRightItemDefs = computed(() => {
       label: "GitHub",
       icon: GithubIcon,
       action: () => emit("open-github"),
+      disabled: false,
+    });
+  }
+  if (showAlwaysOnTopButton.value) {
+    items.push({
+      key: "alwaysOnTop",
+      label: alwaysOnTopLabel.value,
+      icon: isAlwaysOnTop.value ? Pin : PinOff,
+      action: toggleAlwaysOnTop,
       disabled: false,
     });
   }
@@ -678,7 +732,7 @@ function resetToolbarMeasurement() {
 watch(measuredTrafficLightInset, resetRightToolbarMeasurement);
 watch(collapsibleRightItemDefs, resetToolbarMeasurement, { flush: "post" });
 watch(toolbarItems, resetToolbarMeasurement, { deep: true, flush: "post" });
-watch(() => [workspaceWindowMenuVisible.value, workspaceWindowCaption.value, props.hasUpdateAvailable, props.showLogout, showAlwaysOnTopButton.value, isAlwaysOnTop.value, props.canNewQuery, props.hasClosedTabs, props.agentDriverUpdateCount], resetToolbarMeasurement, { flush: "post" });
+watch(() => [workspaceWindowMenuVisible.value, workspaceWindowCaption.value, props.hasUpdateAvailable, props.showLogout, props.canNewQuery, props.hasClosedTabs, props.agentDriverUpdateCount], resetToolbarMeasurement, { flush: "post" });
 watch(
   showRightToolbarLabels,
   (show) => {
@@ -899,7 +953,7 @@ function isRightItemVisible(key: string) {
 }
 
 const toolbarTextButtonClass = "h-8 px-2 text-xs gap-1 leading-none";
-const toolbarTextLabelClass = ["inline-flex translate-y-px items-center leading-none", !isDesktop && "max-[760px]:sr-only"];
+const toolbarTextLabelClass = computed(() => ["inline-flex translate-y-px items-center leading-none", toolbarCollapsed.value && "max-w-0 overflow-hidden whitespace-nowrap", !isDesktop && "max-[760px]:sr-only"]);
 const toolbarDropdownTriggerClass = `app-toolbar-more inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-2 text-xs font-medium leading-none hover:bg-muted hover:text-foreground dark:hover:bg-muted/50 transition-colors [&>span:first-child]:translate-y-px [&>svg]:shrink-0`;
 const toolbarStyle = computed(() => {
   if (!shouldReserveTrafficLightInset.value) return undefined;
@@ -926,7 +980,19 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
 </script>
 
 <template>
-  <div ref="toolbarEl" class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden" :style="toolbarStyle" :data-right-toolbar-labels="effectiveRightToolbarLabels" data-tauri-drag-region @dblclick="onToolbarDblClick">
+  <div
+    ref="toolbarEl"
+    class="app-toolbar h-10 flex items-center gap-1 px-2 border-b bg-muted/30 shrink-0 overflow-hidden"
+    :style="toolbarStyle"
+    :data-right-toolbar-labels="effectiveRightToolbarLabels"
+    :data-tauri-drag-region="nativeToolbarDragRegion"
+    @pointerdown="onToolbarPointerDown"
+    @pointermove="onToolbarPointerMove"
+    @pointerup="clearToolbarDrag"
+    @pointercancel="clearToolbarDrag"
+    @lostpointercapture="clearToolbarDrag"
+    @dblclick="onToolbarDblClick"
+  >
     <a
       v-if="!isDesktop && webLogoPosition === 'left'"
       href="https://dbxio.com"
@@ -999,7 +1065,7 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       @update:model-value="toolbarCollapsed ? runCollapsedItem($event) : runMoreItem($event)"
     />
 
-    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer data-tauri-drag-region>
+    <div class="flex flex-1 items-center justify-center px-1" :class="workspaceWindowMenuVisible ? 'min-w-max' : 'min-w-0'" data-toolbar-workspace-spacer :data-tauri-drag-region="nativeToolbarDragRegion">
       <span v-if="workspaceWindowMenuVisible" class="shrink-0 whitespace-nowrap" data-workspace-window-identity data-workspace-window-menu @click="emit('refresh-workspace-windows')">
         <LightDropdown
           :model-value="workspaceWindowLabel ?? ''"
@@ -1098,20 +1164,21 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
           <TooltipTrigger as-child>
             <Button
               data-toolbar-item="alwaysOnTop"
+              v-show="isRightItemVisible('alwaysOnTop')"
               variant="ghost"
               size="icon"
               class="toolbar-action-button relative h-8 w-8 shrink-0"
               :class="{ 'toolbar-action-button--active bg-accent': isAlwaysOnTop }"
               :aria-pressed="isAlwaysOnTop"
-              :aria-label="isAlwaysOnTop ? t('toolbar.alwaysOnTopOff') : t('toolbar.alwaysOnTop')"
-              :data-right-toolbar-label="isAlwaysOnTop ? t('toolbar.alwaysOnTopOff') : t('toolbar.alwaysOnTop')"
+              :aria-label="alwaysOnTopLabel"
+              :data-right-toolbar-label="alwaysOnTopLabel"
               @click="toggleAlwaysOnTop"
             >
               <Pin v-if="isAlwaysOnTop" class="toolbar-action-icon h-4 w-4 fill-current" />
               <PinOff v-else class="toolbar-action-icon h-4 w-4" />
             </Button>
           </TooltipTrigger>
-          <TooltipContent>{{ isAlwaysOnTop ? t("toolbar.alwaysOnTopOff") : t("toolbar.alwaysOnTop") }}</TooltipContent>
+          <TooltipContent>{{ alwaysOnTopLabel }}</TooltipContent>
         </Tooltip>
         <div data-toolbar-item="exportProgress" v-if="toolbarKey === 'exportProgress' && toolbarItems.exportProgress !== false" v-show="isRightItemVisible('exportProgress')" class="contents">
           <ExportProgressPopover />

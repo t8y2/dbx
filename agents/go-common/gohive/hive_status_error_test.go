@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/beltran/gohive/v2/hiveserver"
+	"github.com/beltran/gohive/hiveserver"
 )
 
 func TestHiveStatusErrorDoesNotDumpEmptyThriftFields(t *testing.T) {

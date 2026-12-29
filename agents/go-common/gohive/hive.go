@@ -10,7 +10,6 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"os/user"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,7 +18,7 @@ import (
 	"database/sql/driver"
 
 	"github.com/apache/thrift/lib/go/thrift"
-	"github.com/beltran/gohive/v2/hiveserver"
+	"github.com/beltran/gohive/hiveserver"
 	"github.com/beltran/gosasl"
 	"github.com/pkg/errors"
 	"golang.org/x/net/publicsuffix"
@@ -1682,7 +1681,7 @@ func hiveStatusDiagnostic(status *hiveserver.TStatus) string {
 	}
 	for _, info := range status.GetInfoMessages() {
 		message := strings.TrimSpace(info)
-		if message == "" || slices.Contains(messages, message) {
+		if message == "" || containsString(messages, message) {
 			continue
 		}
 		messages = append(messages, message)

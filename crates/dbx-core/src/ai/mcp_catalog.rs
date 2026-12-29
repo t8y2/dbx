@@ -240,6 +240,7 @@ pub const TOOLS: &[McpToolDescriptor] = &[
         McpCoverage::Capability { include: &[], capability: DatabaseCapability::QueryExecution, exclude: &[] },
     ),
     tool("dbx_add_connection", "admin.connections", Write, McpCoverage::None),
+    tool("dbx_update_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_duplicate_connection", "admin.connections", Write, McpCoverage::None),
     tool("dbx_remove_connection", "admin.connections", Full, McpCoverage::None),
     tool("dbx_plugin_list", "plugin.router", Read, McpCoverage::None),
@@ -556,6 +557,11 @@ mod tests {
 
         assert_eq!(descriptor("dbx_begin_transaction").unwrap().coverage.database_types(), vec![DatabaseType::Mysql]);
         assert!(descriptor("dbx_add_connection").unwrap().coverage.database_types().is_empty());
+        let update_conn = descriptor("dbx_update_connection").unwrap();
+        assert_eq!(update_conn.toolset, "admin.connections");
+        assert_eq!(update_conn.access, McpAccessLevel::Write);
+        assert_eq!(update_conn.access_mode, McpAccessMode::Static);
+        assert!(update_conn.coverage.database_types().is_empty());
 
         let explain = descriptor("dbx_explain_query").unwrap();
         assert_eq!(explain.toolset, "sql.query");

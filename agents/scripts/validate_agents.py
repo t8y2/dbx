@@ -15,6 +15,7 @@ NON_JDBC_AGENT_MODULES = {"mongodb", "zookeeper", "kafka", "rocketmq", "rabbitmq
 NATIVE_ONLY_AGENT_MODULES = {
     "cassandra": "drivers/cassandra-go",
     "duckdb": "drivers/duckdb",
+    "duckdb-2": "drivers/duckdb-2",
     "hive": "drivers/hive-go",
     "argo": "drivers/argo-go",
     "oracle": "drivers/oracle-go",

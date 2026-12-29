@@ -71,6 +71,8 @@ class CommonJavaCompatibilityTest {
         assertTrue(AgentProtocol.CAPABILITIES.contains(AgentProtocol.CAPABILITY_QUERY));
         assertTrue(AgentProtocol.CAPABILITIES.contains(AgentProtocol.CAPABILITY_METADATA));
         assertFalse(AgentProtocol.CAPABILITIES.contains(AgentProtocol.CAPABILITY_EXACT_METADATA_IDENTITY_V1));
+        assertFalse(AgentProtocol.CAPABILITIES.contains(AgentProtocol.CAPABILITY_OBJECT_LIST_COMMENTS_V1));
+        assertFalse(AgentProtocol.CAPABILITIES.contains(AgentProtocol.CAPABILITY_TABLE_LIST_COMMENTS_V1));
     }
 
     @Test
@@ -713,6 +715,18 @@ class CommonJavaCompatibilityTest {
 
         assertTrue(closeJson.get("result").getAsBoolean());
         assertEquals("table-session", agent.closedSessionId);
+    }
+
+    @Test
+    void queryPageRpcForwardsTheByteBudget() {
+        TableReadDispatchAgent agent = new TableReadDispatchAgent();
+        JsonRpcServer server = new JsonRpcServer(agent);
+        JsonObject result = JsonParser.parseString(server.handleRequest(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"execute_query_page\",\"params\":{" +
+                "\"sql\":\"select * from orders\",\"pageSize\":10,\"maxPageBytes\":350}}"
+        )).getAsJsonObject();
+        assertTrue(result.has("result"));
+        assertEquals(350, agent.lastOptions.getMaxPageBytes());
     }
 
 
@@ -1417,6 +1431,11 @@ class CommonJavaCompatibilityTest {
         private String fetchedSessionId;
         private int fetchedPageSize;
         private String closedSessionId;
+
+        @Override
+        public QueryPageResult executeQueryPage(String sql, String schema, QueryPageOptions options) {
+            return startTableRead(sql, schema, options);
+        }
 
         @Override
         public QueryPageResult startTableRead(String sql, String schema, QueryPageOptions options) {

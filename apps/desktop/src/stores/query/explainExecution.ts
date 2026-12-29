@@ -9,6 +9,7 @@ import { assertUpdateAllowsInteraction } from "@/lib/app/updatePreparation";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { formatError } from "@/lib/backend/errorUtils";
 import { markQueryResultRowsRaw } from "@/lib/query/results/resultPayload";
+import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import i18n from "@/i18n";
 
@@ -37,7 +38,7 @@ export function createExplainExecution({ tabs, waitForTabSessionReset, tabClient
   async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
     assertUpdateAllowsInteraction();
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return { ok: false as const, reason: "empty" as const };
+    if (!tab || (tab.queryCreation && tab.queryCreation.selected === undefined)) return { ok: false as const, reason: "empty" as const };
     // Plan capture and cleanup always belong to the same physical target,
     // even if the editor was rebound while a driver request was pending.
     const { connectionId, database, catalog, schema } = tab;
@@ -376,8 +377,9 @@ export function createExplainExecution({ tabs, waitForTabSessionReset, tabClient
     }
 
     tab.explainSql = built.sql;
-    const clientSessionId = postgresAnalyze ? `${tabClientSessionId(tab, "explain")}:${executionId}` : tabClientSessionId(tab, "explain");
-    if (postgresAnalyze) tab.explainClientSessionId = clientSessionId;
+    const isolatedExplainSession = postgresAnalyze || databaseType === "goldendb";
+    const clientSessionId = isolatedExplainSession ? `${tabClientSessionId(tab, "explain")}:${executionId}` : tabClientSessionId(tab, "explain");
+    if (isolatedExplainSession) tab.explainClientSessionId = clientSessionId;
     try {
       const result = await api.executeQuery(connectionId, database, built.sql, executionSchema, executionId, {
         clientSessionId,
@@ -386,8 +388,17 @@ export function createExplainExecution({ tabs, waitForTabSessionReset, tabClient
         executionMode: postgresAnalyze ? "postgres_read_only_transaction" : undefined,
       });
       if (isCurrent()) {
-        tab.explainPlan = parseExplainResult(databaseType as ExplainPlanDatabaseType, result);
-        tab.explainError = undefined;
+        if (databaseType === "goldendb") {
+          if (isQueryExecutionErrorResult(result)) {
+            tab.explainError = String(result.rows[0]?.[0] ?? i18n.global.t("explain.empty"));
+          } else {
+            tab.explainTableResult = markQueryResultRowsRaw(result);
+            tab.explainError = undefined;
+          }
+        } else {
+          tab.explainPlan = parseExplainResult(databaseType as ExplainPlanDatabaseType, result);
+          tab.explainError = undefined;
+        }
       }
     } catch (e: any) {
       if (isCurrent()) {

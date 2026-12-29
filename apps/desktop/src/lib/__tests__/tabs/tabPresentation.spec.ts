@@ -8,8 +8,10 @@ import {
   executionSummaryItems,
   formatConnectionDisplayName,
   middleEllipsis,
+  queryResultAmbiguousIncompleteForFullExport,
   queryResultBaseSql,
   queryResultExecutionSql,
+  queryResultHasAmbiguousSource,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -45,6 +47,8 @@ const translations: Record<string, string> = {
   "connectionGroup.ungroupedLabel": "Ungrouped",
   "editor.noDatabase": "No database",
   "databaseSearch.title": "Search Database",
+  "nativeJobs.kinds.scheduler": "定时任务",
+  "tree.jobCategories.legacy": "传统作业",
 };
 
 const translate = (key: string) => translations[key] ?? key;
@@ -77,6 +81,21 @@ function queryTab(overrides: Partial<QueryTab>): QueryTab {
     ...overrides,
   } as QueryTab;
 }
+
+describe("native job tab titles", () => {
+  it.each(["scheduler", "legacy"] as const)("localizes restored %s page titles", (kind) => {
+    const tab = queryTab({
+      mode: "database-jobs",
+      title: "OWNER · old label",
+      nativeJobPage: { schema: "OWNER", kind },
+    });
+    expect(tabDisplayTitle(tab, translate)).toBe(`OWNER · ${kind === "legacy" ? "传统作业" : "定时任务"}`);
+    expect(tab.title).toBe("OWNER · old label");
+    tab.customTitle = true;
+    tab.title = "My jobs";
+    expect(tabDisplayTitle(tab, translate)).toBe("My jobs");
+  });
+});
 
 describe("query result SQL selection", () => {
   it("uses the active result source statement for multi-result query actions", () => {
@@ -116,6 +135,30 @@ describe("query result SQL selection", () => {
 
     expect(queryResultBaseSql(tab)).toBe("SELECT * FROM users");
     expect(queryResultExecutionSql(tab)).toBe("SELECT * FROM users");
+  });
+
+  it("withholds replay SQL for an unattributed multi-statement batch result", () => {
+    const fullScript = "SELECT id, n FROM dbo.items;\nUPDATE dbo.items SET n = n + 1;\nGO\nSELECT * FROM dbo.missing_object;";
+    const tab = queryTab({
+      resultBaseSql: fullScript,
+      sql: fullScript,
+      result: { columns: ["id", "n"], rows: [[1, 2]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true },
+    });
+
+    expect(queryResultHasAmbiguousSource(tab)).toBe(true);
+    expect(queryResultBaseSql(tab)).toBe("");
+    expect(queryResultExecutionSql(tab)).toBe("");
+  });
+
+  it("only treats incomplete ambiguous results as unsafe for full export", () => {
+    const base = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceStatementAmbiguous: true as const };
+    expect(queryResultAmbiguousIncompleteForFullExport(base)).toBe(false);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, truncated: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, page_has_more: true })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_cells: [{ row_index: 0, column_index: 0, original_bytes: 10 }] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, large_value_refs: ["ref"] })).toBe(true);
+    expect(queryResultAmbiguousIncompleteForFullExport({ ...base, sourceStatement: "SELECT 1", truncated: true })).toBe(false);
   });
 });
 

@@ -113,6 +113,7 @@ function buildExportHarness(
     tableMeta?: DataGridTableMeta;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
+    compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
     context?: "results" | "table-data";
     extractorOptions?: DataGridExtractorOptions;
     sql?: string;
@@ -141,6 +142,7 @@ function buildExportHarness(
     status: "",
     errorMessage: null as string | null,
     filePath: null as string | null,
+    webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   });
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
   const fullExportResult = vi.fn(async () => {
@@ -178,6 +180,7 @@ function buildExportHarness(
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
     databaseType: computed(() => options.databaseType ?? "postgres"),
+    compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => options.context ?? "results"),
@@ -227,6 +230,8 @@ function buildExportHarness(
 
 function buildTableDataExportHarness(
   options: {
+    databaseType?: "mysql" | "postgres";
+    tableType?: string;
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
@@ -256,13 +261,14 @@ function buildTableDataExportHarness(
     tableMeta: computed(() => ({
       schema: "public",
       tableName: "users",
+      tableType: options.tableType,
       columns: [
         { name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
         { name: "name", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
       ],
       primaryKeys: ["id"],
     })),
-    databaseType: computed(() => "postgres"),
+    databaseType: computed(() => options.databaseType ?? "postgres"),
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => "table-data"),
@@ -457,6 +463,32 @@ test("file export marks the request as file output without changing copy request
   }
 });
 
+test("Kingbase SQL copy reads the current connection mode without leaking it to non-SQL extractors", async () => {
+  const mode = ref<string | undefined>("sqlserver");
+  const { composable } = buildExportHarness({
+    databaseType: "kingbase",
+    compatibilityMode: computed(() => mode.value),
+    context: "table-data",
+    tableMeta: { tableName: "flags", primaryKeys: ["id"] },
+    columns: ["id", "flag"],
+    columnTypes: ["int", "bit"],
+    rows: [[7, false]],
+    selectedRowIds: new Set([1]),
+  });
+  apiMock.extractDataGridSelection.mockResolvedValue({ text: "copied", rowCount: 1, columnCount: 2, warnings: [] });
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "sqlserver");
+  mode.value = "pg";
+  await composable.copyWithExtractor("sql-updates");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "pg");
+  await composable.copyWithExtractor("json");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  mode.value = undefined;
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 4);
+});
+
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {
   vi.useFakeTimers();
   try {
@@ -471,6 +503,12 @@ test("default data grid export file names use sanitized base names and compact l
 });
 
 test("full query result CSV export streams through the backend without loading all rows", async () => {
+  const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
+  apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
+    const progress = { exportId: request.exportId, tableName: "", rowsExported: 2, totalRows: 2, status: "Done", webQueryResultDownloadGeneration: generation };
+    onProgress(progress);
+    return progress;
+  });
   useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary" });
   const { composable, fullExportResult, queryResultExportRequest, exportProgressDialog, exportProgressState } = buildExportHarness();
 
@@ -485,6 +523,10 @@ test("full query result CSV export streams through the backend without loading a
   assert.equal(exportProgressDialog.value, true);
   assert.equal(exportProgressState.value.status, "Done");
   assert.equal(exportProgressState.value.filePath, apiMock.startQueryResultExport.mock.calls[0][0].filePath);
+  assert.deepEqual(exportProgressState.value.webQueryResultDownload, {
+    exportId: apiMock.startQueryResultExport.mock.calls[0][0].exportId,
+    generation,
+  });
 });
 
 test("MongoDB full query result CSV export uses the full-result fallback", async () => {
@@ -908,6 +950,20 @@ test("complete local query result export removes only internal hidden columns", 
       [2, "Lin"],
     ],
   ]);
+});
+
+test("limits a page but refuses to silently truncate an explicit selection", async () => {
+  useSettingsStore().updateEditorSettings({ exportRowLimitEnabled: true, exportRowLimit: 100 });
+  const rows = Array.from({ length: 101 }, (_, index) => [index + 1]);
+  const { composable } = buildExportHarness({ columns: ["id"], rows });
+  await composable.exportCurrentPageCsv();
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0]?.[2].length, 100);
+  toastMock.mockClear();
+  translateMock.mockClear();
+  await composable.exportCsv(rows.map((_, index) => index + 1));
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+  assert.ok(translateMock.mock.calls.some(([key, args]) => key === "grid.exportDatabaseRowLimit" && args?.limit === 100));
+  assert.match(String(toastMock.mock.calls.at(-1)?.[0]), /grid\.exportDatabaseRowLimit/);
 });
 
 test("complete local CSV, XLSX, and TXT exports honor the enabled row limit", async () => {
@@ -1412,6 +1468,29 @@ test("table data export requests row count for determinate progress", async () =
   }
 });
 
+for (const format of ["csv", "xlsx"] as const) {
+  for (const [databaseType, tableType, skipCount] of [
+    ["mysql", "VIEW", true],
+    ["mysql", "view", true],
+    ["mysql", "BASE TABLE", false],
+    ["mysql", undefined, false],
+    ["postgres", "VIEW", false],
+  ] as const) {
+    test(`table data ${format} export sets skipCount=${skipCount} for ${databaseType} ${tableType ?? "unknown"}`, async () => {
+      const restoreStorage = installMemoryStorage();
+      try {
+        const { composable } = buildTableDataExportHarness({ databaseType, tableType });
+        if (format === "xlsx") await composable.exportXlsx();
+        else await composable.exportCsv();
+        assert.equal(apiMock.startTableExport.mock.calls.length, 1);
+        assert.equal(apiMock.startTableExport.mock.calls[0][0].skipCount, skipCount);
+      } finally {
+        restoreStorage();
+      }
+    });
+  }
+}
+
 test("table data export passes row limit when enabled", async () => {
   const restoreStorage = installMemoryStorage();
   try {
@@ -1556,4 +1635,40 @@ test("all-results merged XLSX accepts result sets exceeding the JavaScript argum
   const sheet = apiMock.exportQueryResultsXlsx.mock.calls[0][1][0];
   assert.equal(sheet.rows.length, rows.length + 1);
   assert.deepEqual(sheet.rows.at(-1), [139_999]);
+});
+
+test("postgres SQL export choices keep regular tsvector columns and omit generated expression columns", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/articles.sql");
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce(null);
+  const { composable } = buildExportHarness({
+    context: "table-data",
+    databaseType: "postgres",
+    columns: ["id", "title", "search_vector", "generated_vector"],
+    columnTypes: ["integer", "text", "tsvector", "tsvector"],
+    tableMeta: {
+      schema: "public",
+      tableName: "articles",
+      primaryKeys: ["id"],
+      columns: [
+        { name: "id", data_type: "integer", is_nullable: false, is_primary_key: true, extra: "generated always as identity" },
+        { name: "title", data_type: "text", is_nullable: false },
+        { name: "search_vector", data_type: "tsvector", is_nullable: false },
+        {
+          name: "generated_vector",
+          data_type: "tsvector",
+          is_nullable: true,
+          extra: "generated always as (to_tsvector('simple', title)) stored",
+        },
+      ],
+    },
+  });
+
+  await composable.exportSql();
+
+  const dialogArg = sqlInsertModeMock.showSqlInsertModeDialog.mock.calls[0][0];
+  assert.deepEqual(
+    dialogArg.columns.map((column: { name: string }) => column.name),
+    ["id", "title", "search_vector"],
+  );
 });

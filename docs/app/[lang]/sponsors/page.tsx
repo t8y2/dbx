@@ -120,14 +120,6 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
       action: t.modelflareSponsorAction,
     },
     {
-      name: "RainYun",
-      href: "https://www.rainyun.com/MTE5Mjc4Ng==_",
-      logo: "/sponsors/rainyun-tight.png",
-      logoClass: "max-h-12 w-auto max-w-full object-contain",
-      description: t.rainyunSponsorDesc,
-      action: t.rainyunSponsorAction,
-    },
-    {
       name: "HuaLongAI",
       href: "https://dbx.hualong.online/",
       logo: "/sponsors/hualong-tight.png",
@@ -142,6 +134,14 @@ export default async function SponsorsPage({ params }: { params: Promise<{ lang:
       logoClass: "w-full object-contain",
       description: t.modelgoSponsorDesc,
       action: t.modelgoSponsorAction,
+    },
+    {
+      name: "RainYun",
+      href: "https://www.rainyun.com/MTE5Mjc4Ng==_",
+      logo: "/sponsors/rainyun-tight.png",
+      logoClass: "max-h-12 w-auto max-w-full object-contain",
+      description: t.rainyunSponsorDesc,
+      action: t.rainyunSponsorAction,
     },
     {
       name: "AstraFlow",

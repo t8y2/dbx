@@ -73,20 +73,39 @@ export async function collectSidebarRemoteSearchResults(options: {
 
 export function mergeSidebarRemoteSearchResults(nodes: TreeNode[], results: readonly SidebarRemoteSearchResult[]): TreeNode[] {
   if (!results.length) return nodes;
-  return nodes.map((node) => {
-    const children = node.children ? mergeSidebarRemoteSearchResults(node.children, results) : undefined;
-    const result = results.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
-    if (!result) return children === node.children ? node : { ...node, children };
-    const merged = [...(children ?? [])];
-    const identities = new Set(merged.map((child) => child.id));
-    for (const child of result.children) {
-      if (!identities.has(child.id)) {
-        merged.push(child);
-        identities.add(child.id);
+  // IDs can repeat across catalogs. Narrow the candidates once, then keep the
+  // full scope check without scanning every searched group for every tree row.
+  const byParent = new Map<string, SidebarRemoteSearchResult[]>();
+  for (const result of results) {
+    const id = result.parentNodeId;
+    const group = byParent.get(id);
+    if (group) group.push(result);
+    else byParent.set(id, [result]);
+  }
+  return mergeLevel(nodes);
+
+  function mergeLevel(level: TreeNode[]): TreeNode[] {
+    let changed = false;
+    const mergedNodes = level.map((node) => {
+      const children = node.children ? mergeLevel(node.children) : undefined;
+      const result = byParent.get(node.id)?.find((candidate) => nodeMatchesRegexScopeIdentity(node, candidate.parentNodeId, candidate));
+      let merged = children;
+      if (result) {
+        const identities = new Set((children ?? []).map((child) => child.id));
+        for (const child of result.children) {
+          if (!identities.has(child.id)) {
+            if (merged === children) merged = [...(children ?? [])];
+            merged!.push(child);
+            identities.add(child.id);
+          }
+        }
       }
-    }
-    return { ...node, children: merged };
-  });
+      if (merged === node.children) return node;
+      changed = true;
+      return { ...node, children: merged };
+    });
+    return changed ? mergedNodes : level;
+  }
 }
 
 export function removeVerifiedSidebarTriggerSearchResult(results: readonly SidebarRemoteSearchResult[], node: TreeNode): SidebarRemoteSearchResult[] {

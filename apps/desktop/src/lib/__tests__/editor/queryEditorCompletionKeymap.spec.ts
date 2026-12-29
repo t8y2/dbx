@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import type { EditorView } from "@codemirror/view";
+import { createCapsLockShiftShortcutHandler, needsCapsLockGuard } from "@/lib/editor/capsLockShiftShortcut";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { acceptSelectedCompletionWithRetry, acceptSelectedOrFirstCompletion } from "@/lib/editor/queryEditorCompletionAcceptance";
 import { createQueryEditorEscapeHandler } from "@/lib/editor/queryEditorEscape";
@@ -286,12 +288,18 @@ describe("QueryEditor completion Tab keymap", () => {
   });
 
   it("keeps CodeMirror prefix filtering enabled for SQL completion results", () => {
-    const javascript = ts.transpileModule(extractFunction("buildCompletionResult"), {
+    const source = [extractFunction("isBatchColumnSelectionAction"), extractFunction("buildCompletionResult")].join("\n");
+    const javascript = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    const buildCompletionResult = new Function("completionOptionForItem", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `${javascript}\nreturn buildCompletionResult;`)(() => ({ label: "created_at" }), filterExcludedCompletions, excludedCompletionLabelSet, {
-      editorSettings: { excludedCompletionItems: [] },
-    }) as (items: Array<{ label: string }>, from: number) => { filter?: boolean; options: Array<{ label: string }>; from: number } | null;
+    const buildCompletionResult = new Function("completionOptionForItem", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `const optionIdentities = new WeakMap();\n${javascript}\nreturn buildCompletionResult;`)(
+      () => ({ label: "created_at" }),
+      filterExcludedCompletions,
+      excludedCompletionLabelSet,
+      {
+        editorSettings: { excludedCompletionItems: [] },
+      },
+    ) as (items: Array<{ label: string }>, from: number) => { filter?: boolean; options: Array<{ label: string }>; from: number } | null;
 
     const result = buildCompletionResult([{ label: "created_at" }], 0);
 
@@ -304,7 +312,7 @@ describe("QueryEditor completion Tab keymap", () => {
     const javascript = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText;
-    const buildCompletionResult = new Function("completionOptionForItem", "completionMatchRanges", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `${javascript}\nreturn buildCompletionResult;`)(
+    const buildCompletionResult = new Function("completionOptionForItem", "completionMatchRanges", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `const optionIdentities = new WeakMap();\n${javascript}\nreturn buildCompletionResult;`)(
       (item: { label: string }) => item,
       () => [],
       filterExcludedCompletions,
@@ -324,7 +332,7 @@ describe("QueryEditor completion Tab keymap", () => {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const matchesIdentifierSearch = (text: string, prefix: string) => text.toLowerCase().includes(prefix.toLowerCase());
-    const buildCompletionResult = new Function("completionOptionForItem", "completionMatchRanges", "matchesIdentifierSearch", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `${javascript}\nreturn buildCompletionResult;`)(
+    const buildCompletionResult = new Function("completionOptionForItem", "completionMatchRanges", "matchesIdentifierSearch", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `const optionIdentities = new WeakMap();\n${javascript}\nreturn buildCompletionResult;`)(
       (item: { label: string }) => item,
       () => [],
       matchesIdentifierSearch,
@@ -735,5 +743,36 @@ describe("QueryEditor SQL Server completion Space keymap", () => {
     expect(harness.acceptSqlServerCompletionOnSpace(view)).toBe(false);
     expect(selectFirstCompletion).not.toHaveBeenCalled();
     expect(acceptCompletion).not.toHaveBeenCalled();
+  });
+});
+
+describe("Caps Lock shortcut dispatch", () => {
+  it("registers modified single-stroke letters and leaves other bindings to CodeMirror", () => {
+    expect(["Ctrl+Alt+L", "Shift+Ctrl+F", "L", "Ctrl+Enter", "Ctrl+K Ctrl+L"].map(needsCapsLockGuard)).toEqual([true, true, false, false, false]);
+  });
+
+  it.each([
+    { label: "Caps Lock with format shortcut", capsLock: true, key: "L", shiftKey: false, accepts: true, runs: true, handled: true },
+    { label: "Caps Lock with rejected command", capsLock: true, key: "L", shiftKey: false, accepts: false, runs: true, handled: true },
+    { label: "Caps Lock off", capsLock: false, key: "l", shiftKey: false, accepts: true, runs: false, handled: false },
+    { label: "different Shift binding", capsLock: true, key: "l", shiftKey: true, accepts: true, runs: false, handled: false },
+  ])("handles $label", ({ capsLock, key, shiftKey, accepts, runs, handled }) => {
+    const run = vi.fn(() => accepts);
+    const preventDefault = vi.fn();
+    const event = {
+      key,
+      code: "KeyL",
+      ctrlKey: true,
+      altKey: true,
+      shiftKey,
+      preventDefault,
+      getModifierState: (modifier: string) => modifier === "CapsLock" && capsLock,
+    } as unknown as KeyboardEvent;
+    const view = {} as EditorView;
+    const handle = createCapsLockShiftShortcutHandler([{ shortcut: "Ctrl+Alt+L", run, preventDefault: true }], "Win32");
+
+    expect(handle(event, view)).toBe(handled);
+    expect(run).toHaveBeenCalledTimes(runs ? 1 : 0);
+    expect(preventDefault).toHaveBeenCalledTimes(handled ? 1 : 0);
   });
 });

@@ -55,3 +55,14 @@ export function splitContextMenuExportStatements(selectedSql: string, databaseTy
     .filter(Boolean);
   return statements.length > 1 ? statements : [];
 }
+
+/** Each exported query opens a separate session, so repeat the preceding settings in order. */
+export function planMaxComputeQueryExports(statements: readonly string[]): { sql: string; setupSql: string[] }[] {
+  const settings: string[] = [];
+  const exports: { sql: string; setupSql: string[] }[] = [];
+  for (const sql of statements) {
+    if (/^(?:\s+|--[^\r\n]*[\r\n]|\/\*(?:[^*]|\*+[^*/])*\*+\/)*set(?=\s|$)/i.test(sql)) settings.push(sql);
+    else exports.push({ sql, setupSql: [...settings] });
+  }
+  return exports;
+}

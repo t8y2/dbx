@@ -9,6 +9,53 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import DataGrid from "../DataGrid.vue";
 
+it("keeps pins with their rows across filters and pending row deletion", async () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom", dataGridMultiRowTranspose: true, dataGridQuickEntry: false });
+  const grid = shallowRef<InstanceType<typeof DataGrid>>();
+  const result: QueryResult = { columns: ["name"], rows: [["Ada"]], has_more: false, affected_rows: 0, execution_time_ms: 0 };
+  const host = document.body.appendChild(document.createElement("div"));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { ref: grid, context: "results", result, resultTransposeEnabled: true, editable: true, customSaveHandler: { supportsInsert: true, save: async () => {} } })));
+  app.use(pinia).use(i18n);
+  app.mount(host);
+  try {
+    const { setupState: state } = grid.value!.$ as unknown as {
+      setupState: { rowStatusFilter: string; editor: { addRows(count: number): void; applyDeleteRows(ids: number[]): void; undoPendingChange(): void } };
+    };
+    const pins = () => host.querySelectorAll<HTMLButtonElement>("[data-grid-transpose-pin-highlight]");
+    const pinned = () => Array.from(pins(), (button) => button.getAttribute("aria-pressed") === "true");
+    state.editor.addRows(2);
+    await vi.waitFor(() => expect(pins().length).toBe(3));
+    pins()[0]!.click();
+    pins()[2]!.click();
+    await nextTick();
+    expect(pinned()).toEqual([true, false, true]);
+    state.rowStatusFilter = "new";
+    await nextTick();
+    expect(pinned()).toEqual([false, true]);
+    state.rowStatusFilter = "all";
+    await nextTick();
+    expect(pinned()).toEqual([true, false, true]);
+    state.editor.applyDeleteRows([-1]);
+    await nextTick();
+    expect(pinned()).toEqual([true, true]);
+    state.editor.addRows(1);
+    await nextTick();
+    expect(pinned()).toEqual([true, true, false]);
+    pins()[2]!.click();
+    await nextTick();
+    expect(pinned()).toEqual([true, true, true]);
+    state.editor.undoPendingChange();
+    state.editor.addRows(1);
+    await nextTick();
+    expect(pinned()).toEqual([true, true, false]);
+  } finally {
+    app.unmount();
+    host.remove();
+  }
+});
+
 it("pins a transposed record independently of selection and clears pins when the result changes", async () => {
   const pinia = createPinia();
   setActivePinia(pinia);

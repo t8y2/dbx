@@ -14796,16 +14796,25 @@ function transposeRecordUsesSelectionVisual(rowIndex: number): boolean {
   return hasRowSelection.value && transposeRecordIsSelected(rowIndex);
 }
 
-function transposeHighlightPinned(rowIndex: number): boolean {
+function transposeHighlightKey(rowIndex: number): number | undefined {
   const item = activeTransposeItems.value.get(rowIndex);
-  return !!item && transposePinnedHighlights.value.has(item.id);
+  if (!item?.isNew) return item?.id;
+  // Pending IDs are buffer indexes and shift when an earlier row is removed.
+  // Use the same stable token as insert-above/below anchors.
+  const meta = item.newIndex === undefined ? undefined : editorNewRowMeta.value[item.newIndex];
+  return meta ? -meta.token : undefined;
+}
+
+function transposeHighlightPinned(rowIndex: number): boolean {
+  const key = transposeHighlightKey(rowIndex);
+  return key !== undefined && transposePinnedHighlights.value.has(key);
 }
 
 function toggleTransposeHighlight(rowIndex: number) {
-  const item = activeTransposeItems.value.get(rowIndex);
-  if (!item) return;
+  const key = transposeHighlightKey(rowIndex);
+  if (key === undefined) return;
   const pins = transposePinnedHighlights.value;
-  if (!pins.delete(item.id)) pins.add(item.id);
+  if (!pins.delete(key)) pins.add(key);
 }
 
 function transposeRecordUsesActiveHighlight(rowIndex: number): boolean {
@@ -14813,14 +14822,19 @@ function transposeRecordUsesActiveHighlight(rowIndex: number): boolean {
 }
 
 watch(
-  () => (transposePinnedHighlights.value.size ? displayRowModel.value : null),
-  (model) => {
-    if (!model) return;
-    for (const id of transposePinnedHighlights.value) {
-      // Source rows may reappear after filtering. Only pending IDs are reused.
-      if (id < 0 && model.indexOf(id) < 0) transposePinnedHighlights.value.delete(id);
+  [editorNewRowMeta, showQuickEntryDraftRow],
+  ([rows, showDraft]) => {
+    const pins = transposePinnedHighlights.value;
+    if (![...pins].some((key) => key < 0)) return;
+    // Filters can temporarily hide both source and pending rows.
+    const pending = new Set(rows.map((meta) => -meta.token));
+    if (showDraft) pending.add(quickEntryDraftRowId);
+    for (const key of pins) {
+      if (key < 0 && !pending.has(key)) pins.delete(key);
     }
   },
+  // Undo can release a token and another insertion can reuse it in the same tick.
+  { flush: "sync" },
 );
 
 function transposeRecordUsesFramedHeader(rowIndex: number): boolean {
@@ -18363,7 +18377,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     >
                       <span class="block truncate pr-5">{{ rowNumberText(activeTransposeItems.get(recordIndex)!) }}</span>
                       <button
-                        v-if="transposeScopeRecordIndexes.length > 1"
+                        v-if="transposeScopeRecordIndexes.length > 1 && transposeHighlightKey(recordIndex) !== undefined"
                         data-grid-transpose-pin-highlight
                         type="button"
                         class="absolute top-1/2 right-2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground aria-pressed:text-primary"

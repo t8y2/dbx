@@ -5001,7 +5001,10 @@ impl AppState {
                         }
                     };
                     if db_config.db_type == DatabaseType::Kingbase {
-                        let info = client.connection_info(Some(agent_connect_timeout(&db_config))).await.ok();
+                        let info = client
+                            .connection_info_for_type(db_config.db_type, Some(agent_connect_timeout(&db_config)))
+                            .await
+                            .ok();
                         client.set_identifier_quote(info.as_ref().map(|info| info.identifier_quote.clone()));
                         // database_mode is fixed for the instance. Cache it on the
                         // live pool, never reuse the saved frontend metadata.
@@ -7935,7 +7938,7 @@ impl AppState {
             }
             Some(IdentifierQuoteSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                let info = agent.connection_info(Some(db::connection_timeout())).await?;
+                let info = agent.connection_info_for_type(config.db_type, Some(db::connection_timeout())).await?;
                 Ok(Some(info.identifier_quote))
             }
             Some(IdentifierQuoteSource::ExternalDriver { config, session }) => {
@@ -8014,7 +8017,8 @@ impl AppState {
         match source {
             Some(ConnectionDatabaseInfoSource::Agent(client)) => {
                 let mut agent = client.lock().await;
-                Ok(agent.connection_info(Some(db::connection_timeout())).await?.database_info)
+                let info = agent.connection_info_for_type(config.db_type, Some(db::connection_timeout())).await?;
+                Ok(info.database_info)
             }
             Some(ConnectionDatabaseInfoSource::MongoAgent(client, database)) => {
                 let mut agent = client.lock().await;

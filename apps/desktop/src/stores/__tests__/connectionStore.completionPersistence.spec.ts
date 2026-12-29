@@ -213,6 +213,38 @@ describe("connectionStore completion persistence", () => {
     expect(tables[0]).toMatchObject({ name: "ZMEST_MESSAGE", schema: "SAPHANADB" });
   });
 
+  it("does not repeat a failed full-filter verification before relaxing the HANA mask", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce([{ name: "ZMEST_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZMESS", 5, "SAPHANADB", false, undefined, undefined, { verifySchemaMetadata: true });
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZMESS", 5],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "ZMEST_MESSAGE", schema: "SAPHANADB" }]);
+  });
+
+  it("retries an invalidated two-character HANA lookup without indexing stale metadata", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables
+      .mockImplementationOnce(async () => {
+        store.invalidateCompletionTableCache(config.id, "", "Z_OLD_MESSAGE", "SAPHANADB");
+        return [{ name: "Z_OLD_MESSAGE", table_type: "TABLE" }];
+      })
+      .mockResolvedValueOnce([{ name: "Z_NEW_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZM", 5, undefined, false, "SAPHANADB");
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZM", 15],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "Z_NEW_MESSAGE", schema: "SAPHANADB" }]);
+    expect(store.lookupLocalCompletionTables(config.id, "", "ZM", 5, "SAPHANADB")).toEqual(tables);
+  });
+
   it("does not merge globally indexed PostgreSQL tables back into a cached search_path lookup", async () => {
     const { store, config } = await storeWithConnection("postgres");
     completionAssistantSearch.mockResolvedValue({ candidates: [{ kind: "table", name: "users", schema: "Tenant" }], incomplete: false, fallback_used: false });

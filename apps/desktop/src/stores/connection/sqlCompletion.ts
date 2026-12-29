@@ -1842,7 +1842,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           if (normalizedFilter || limit) {
             let results: SqlCompletionTable[] = [];
             let assistantCompleted = false;
-            let verifiedFullFilterMetadata = false;
             const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
             try {
               results = await listCompletionAssistantTables(connectionId, database, trimmedFilter, limit, schema, globalSearch, currentSchema, requestRevision, "prefix", options);
@@ -1861,50 +1860,38 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
-                verifiedFullFilterMetadata = true;
               } else {
                 results = lookupLocalCompletionTables(connectionId, database, normalizedFilter, limit, undefined, catalog);
               }
             }
-            if (assistantCompleted && schema && options.verifySchemaMetadata) {
+            const verifySchema = !!schema && options.verifySchemaMetadata;
+            // listTables applies subsequence fuzzy matching (`%Z%M%E%S%S%`), so try the full filter
+            // before relaxing to a 2-character prefix that can crowd out matching tables on large schemas.
+            const tryFullFilter = results.length === 0 && trimmedFilter.length >= 2 && !globalSearch && !searchPathOnly;
+            if (assistantCompleted && fallbackSchema && (verifySchema || tryFullFilter)) {
               try {
-                const tables = await listCompletionTableMetadata(connectionId, database, schema, trimmedFilter, limit, catalog);
-                results = dedupeTables([...tableInfosToCompletionTables(tables, schema, catalog), ...results]);
-                verifiedFullFilterMetadata = true;
+                const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, verifySchema ? limit : expandedCompletionLimit(limit), catalog);
+                results = dedupeTables([...tableInfosToCompletionTables(tables, fallbackSchema, catalog), ...results]);
               } catch {
                 // The completion index still provides a best-effort result when
                 // authoritative metadata is temporarily unavailable.
               }
             }
-            if (results.length === 0 && trimmedFilter.length >= 2 && !searchPathOnly) {
+            if (results.length === 0 && relaxedFilter && !searchPathOnly) {
               if (globalSearch) {
-                if (relaxedFilter) {
-                  try {
-                    results = await listCompletionAssistantTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), schema, true, currentSchema, requestRevision, "prefix", options);
-                  } catch {
-                    results = [];
-                  }
+                try {
+                  results = await listCompletionAssistantTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), schema, true, currentSchema, requestRevision, "prefix", options);
+                } catch {
+                  results = [];
                 }
               } else if (fallbackSchema) {
-                // listTables applies subsequence fuzzy matching (`%Z%M%E%S%S%`), so try the full filter
-                // before relaxing to a 2-character prefix that can crowd out matching tables on large schemas.
-                if (!verifiedFullFilterMetadata) {
-                  try {
-                    const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, expandedCompletionLimit(limit), catalog);
-                    results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
-                  } catch {
-                    results = [];
-                  }
+                try {
+                  const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
+                  results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
+                } catch {
+                  results = [];
                 }
-                if (results.length === 0 && relaxedFilter) {
-                  try {
-                    const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
-                    results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
-                  } catch {
-                    results = [];
-                  }
-                }
-              } else if (relaxedFilter) {
+              } else {
                 results = lookupLocalCompletionTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), undefined, catalog);
               }
             }

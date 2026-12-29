@@ -84,9 +84,9 @@ function createTableParts(statement: StatementNode, ctx: SqlLayoutContext): { cl
   const rest = clause.children.slice(2);
   // PostgreSQL's parser emits PARTITION BY and WITH as siblings of CREATE TABLE.
   // Accept only table options, never a query or a separate statement.
-  if (!qualified && suffixes.length) return null;
+  if (ctx.language !== "postgresql" && suffixes.length) return null;
   const isAs = (node: AstNode) => node.type === "keyword" && node.text.toUpperCase() === "AS";
-  if (qualified && rest.some(isAs)) return null;
+  if (ctx.language === "postgresql" && rest.some(isAs)) return null;
   for (const option of suffixes) {
     if (option.type !== "clause" || option.children.some(isAs)) return null;
     const keyword = option.nameKw.text.trim();
@@ -139,7 +139,7 @@ export function createTableLayout(statement: StatementNode, ctx: SqlLayoutContex
     if (definition.kind === "column") {
       const { name: columnName, type, modifiers, tail } = definition.column;
       writer.write(columnName.padEnd(nameWidth));
-      if (type) writer.write(` ${name.type === "property_access" && !modifiers && !tail ? type : type.padEnd(typeWidth)}`);
+      if (type) writer.write(` ${modifiers || tail ? type.padEnd(typeWidth) : type}`);
       if (modifiers) writer.write(` ${modifiers.padStart(modifierWidth)}`);
       if (tail) writer.write(` ${tail}`);
     } else {

@@ -62,16 +62,26 @@ describe("PostgreSQL schema-qualified CREATE TABLE layout (#18227)", () => {
     ["WITH (fillfactor = 90)", /WITH\s*\(fillfactor = 90\)/i],
     ["WITH (fillfactor = 90) TABLESPACE ts", /WITH\s*\(fillfactor = 90\) TABLESPACE ts/i],
   ] as const)("aligns the complete definition before %s", async (suffix, pattern) => {
-    const sql = await formatDdlForDisplay('CREATE TABLE "public"."orders" ("id" bigint, "note" character varying(100) NOT NULL, "other" text DEFAULT \'a\') ' + suffix + ";", options);
+    const ddl = 'CREATE TABLE "public"."orders" ("id" bigint, "note" character varying(100) NOT NULL, "other" text DEFAULT \'a\') ' + suffix + ";";
+    const sql = await formatDdlForDisplay(ddl, options);
     expect(sql).toMatch(/\n  "id"\s+BIGINT,/);
     expect(sql).toMatch(/\n  "note"\s+CHARACTER VARYING\(100\)/);
     expect(sql).toMatch(/\n  "other"\s+TEXT\s+DEFAULT 'a'\n\)/);
     expect(sql).toMatch(pattern);
+    const unqualified = await formatDdlForDisplay(ddl.replace('"public".', ""), options);
+    expect(unqualified).toBe(sql.replace('"public".', ""));
     expect(sql.endsWith(";")).toBe(true);
+  });
+
+  it("aligns plain tables without extra spaces before commas", async () => {
+    const sql = await formatSqlForDisplay("CREATE TABLE target (id bigint, label varchar(20));", "postgres");
+    expect(sql).toMatch(/bigint,/i);
   });
 
   it("leaves CTAS column aliases and the parenthesized query outside the definition layout", async () => {
     const sql = await formatSqlForDisplay('CREATE TABLE public.target ("key", "name") AS (SELECT source.key, source.name FROM public.source);', "postgres", { expressionWidth: 40 });
+    const plain = await formatSqlForDisplay('CREATE TABLE target ("key", "name") AS (SELECT source.key, source.name FROM public.source);', "postgres", { expressionWidth: 40 });
+    expect(plain).toMatch(/target\s*\("key",\s*"name"\)\s+AS/i);
     expect(sql).toMatch(/public\.target\s*\("key",\s*"name"\)\s+AS/i);
     expect(sql).toContain("public.source");
   });

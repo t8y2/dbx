@@ -1,5 +1,6 @@
 //! SQL Server Agent batches keep their variable scope and consume every JDBC
-//! response. A cursor session still owns a single SELECT's pagination.
+//! response. Kingbase and Dameng procedures and Oracle implicit cursors share this contract.
+//! A cursor session still owns a single SELECT's pagination.
 use super::*;
 
 pub(super) fn requires_complete_results(sql: &str, options: &QueryExecutionOptions) -> bool {
@@ -19,8 +20,8 @@ pub(super) fn requires_complete_results(sql: &str, options: &QueryExecutionOptio
 /// reply with the first result set as a single object instead of a list.
 fn batch_results(value: serde_json::Value) -> Result<Vec<db::QueryResult>, AgentCallError> {
     let message = if value.is_object() {
-        "The installed sqlserver-legacy driver is too old to return every result of a batch. \
-         Update it in the Driver Manager and run the query again."
+        "The installed driver is too old to return every result of this statement. \
+         Update it in the Driver Manager. The statement may already have executed."
             .to_string()
     } else {
         match serde_json::from_value(value) {
@@ -35,7 +36,41 @@ fn batch_results(value: serde_json::Value) -> Result<Vec<db::QueryResult>, Agent
     })
 }
 
+// An invoked routine can open implicit cursors even when the caller's text
+// never mentions RETURN_RESULT. Fetch all sets on the first execution only.
+pub(super) fn procedure_driver(
+    db_type: Option<DatabaseType>,
+    sql: &str,
+    options: &QueryExecutionOptions,
+) -> Option<DatabaseType> {
+    let kind = db_type?;
+    if options.result_session_id.is_some()
+        || !matches!(kind, DatabaseType::Oracle | DatabaseType::Dameng | DatabaseType::Kingbase)
+    {
+        return None;
+    }
+    match leading_statement_keyword(sql).as_deref() {
+        Some("CALL" | "EXEC" | "EXECUTE") => Some(kind),
+        Some("DECLARE" | "BEGIN") if kind == DatabaseType::Oracle => Some(kind),
+        _ => None,
+    }
+}
+
+pub(super) fn decode_results(
+    db_type: DatabaseType,
+    value: serde_json::Value,
+) -> Result<Vec<db::QueryResult>, AgentCallError> {
+    // Older Oracle agents execute ordinary anonymous blocks as a single
+    // result. Preserve that valid response without replaying a possible write.
+    if db_type == DatabaseType::Oracle && value.is_object() {
+        return batch_results(serde_json::Value::Array(vec![value]));
+    }
+    batch_results(value)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn execute(
+    db_type: DatabaseType,
     state: &AppState,
     pool_key: &str,
     database: &str,
@@ -47,19 +82,15 @@ pub(super) async fn execute(
     check_read_only_for_connection(state, pool_key, sql).await?;
     let client = match state.pool_handle(pool_key).await {
         Some(PoolKind::Agent(client)) => client,
-        _ => return Err("SQL Server Agent connection is no longer available".into()),
+        _ => return Err("Agent connection is no longer available".into()),
     };
-    let execution_sql = sql_for_execution_context_with_identifier_quote(
-        Some(DatabaseType::SqlServer),
-        sql,
-        schema,
-        client.identifier_quote(),
-    );
-    let timeout = statement_server_budget(options.timeout_secs, None, Some(DatabaseType::SqlServer), sql);
+    let execution_sql =
+        sql_for_execution_context_with_identifier_quote(Some(db_type), sql, schema, client.identifier_quote());
+    let timeout = statement_server_budget(options.timeout_secs, None, Some(db_type), sql);
     let mut params = agent_execute_query_params(
         &execution_sql,
         Some(database),
-        schema_for_execution_context(Some(DatabaseType::SqlServer), schema),
+        schema_for_execution_context(Some(db_type), schema),
         QueryExecutionOptions { timeout_secs: Some(timeout.map_or(0, |value| value.as_secs())), ..options.clone() },
     );
     params["returnAllResults"] = serde_json::json!(true);
@@ -81,7 +112,7 @@ pub(super) async fn execute(
         let lock_ms = lock_started.elapsed().as_secs_f64() * 1000.0;
         let results: serde_json::Value =
             locked.execute_query_typed_with_timeout_and_cancel(params, timeout, cancel_token.clone()).await?;
-        let results = batch_results(results)?;
+        let results = decode_results(db_type, results)?;
         Ok(results
             .into_iter()
             .map(|mut result| {
@@ -102,6 +133,42 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oracle_implicit_results_uses_one_non_cursor_request() {
+        let options = QueryExecutionOptions { page_size: Some(5), ..Default::default() };
+        let oracle = Some(DatabaseType::Oracle);
+        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options.clone() };
+        for sql in [
+            "BEGIN dbms_sql.return_result(c); END;",
+            "declare c sys_refcursor; begin dbms_sql.return_result(c); end;",
+            "BEGIN pkg.run(); END;",
+            "CALL pkg.run()",
+            "EXEC pkg.run",
+            "EXECUTE pkg.run()",
+        ] {
+            assert_eq!(procedure_driver(oracle, sql, &options), oracle, "{sql}");
+            assert_eq!(procedure_driver(oracle, sql, &fetch), None, "{sql}");
+        }
+        assert_eq!(procedure_driver(oracle, "SELECT 'RETURN_RESULT' FROM dual", &options), None);
+        let legacy = serde_json::json!({"columns": [], "rows": [], "affected_rows": 0, "execution_time_ms": 1});
+        assert_eq!(decode_results(DatabaseType::Oracle, legacy).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn procedure_call_collects_sets_without_stealing_page_fetches() {
+        let options = QueryExecutionOptions { page_size: Some(5), ..Default::default() };
+        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options.clone() };
+        for kind in [DatabaseType::Dameng, DatabaseType::Kingbase] {
+            for sql in ["/* call */ CALL foo()", "-- x\nexec foo", "EXECUTE foo()"] {
+                assert_eq!(procedure_driver(Some(kind), sql, &options), Some(kind), "{sql}");
+                assert_eq!(procedure_driver(Some(kind), sql, &fetch), None, "{sql}");
+            }
+            for sql in ["SELECT 'CALL foo()'", "CALLER foo", "WITH t AS (SELECT 1) SELECT * FROM t", "BEGIN"] {
+                assert_eq!(procedure_driver(Some(kind), sql, &options), None, "{sql}");
+            }
+        }
+    }
 
     #[test]
     fn sqlserver_agent_complete_results_keeps_single_query_cursors() {

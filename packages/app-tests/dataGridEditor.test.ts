@@ -202,7 +202,7 @@ function createQuickEntryEditor(options: {
 function createPeopleGridEditor(
   result = computed(() => ({ columns: ["id", "name"], rows: [[1, "Ada"] as CellValue[]] })),
   connectionId?: string,
-  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit">> = {},
+  hooks: Pick<UseDataGridEditorOptions, "prepareSaveBaseline" | "refreshSavedRows"> & Partial<Pick<UseDataGridEditorOptions, "onExecuteSql" | "emit" | "databaseType" | "connectionId">> = {},
 ) {
   const rowStatusFilter = ref<RowStatusFilter>("all");
   let editor: ReturnType<typeof useDataGridEditor>;
@@ -263,14 +263,78 @@ function createPeopleGridEditor(
   return editor;
 }
 
-test("data grid save forwards the GBase 8s driver profile", async () => {
+test("SQLite dialects refuse updates and deletes when the storage type of the key is unknown", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  const rows = [["0x00abff", "blob"], ["0x00abff", "text"]];
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (String(input) === "/api/query/prepare-data-grid-save") requests.push(JSON.parse(String(init?.body)).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  };
+  const legacy = computed(() => ({ columns: ["id", "name"], rows }));
+  for (const dialect of ["sqlite", "turso", "rqlite", "cloudflare-d1"] as const) {
+    for (const operation of ["update", "delete"]) {
+      const editor = createPeopleGridEditor(legacy, "sqlite-1", { databaseType: computed(() => dialect) });
+      if (operation === "update") editor.applyCellValue(0, 1, "changed");
+      else editor.deletedRows.value.add(0);
+      await editor.saveChanges();
+      assert.match(editor.saveError.value ?? "", /SQLite row identity/, dialect);
+      assert.equal(requests.length, 0);
+    }
+  }
+  const hooks = { databaseType: computed(() => "sqlite" as const) };
+  for (const raw_blob_cells of [[], [{ row_index: 0, column_index: 0, hex: "00abff" }]]) {
+    const editor = createPeopleGridEditor(computed(() => ({ ...legacy.value, raw_blob_cells })), "sqlite-1", hooks);
+    editor.applyCellValue(0, 1, "changed");
+    editor.deletedRows.value.add(1);
+    await editor.previewChanges();
+    const request = requests.pop()!;
+    assert.deepEqual(request.rows[0][0], raw_blob_cells.length ? { $dbxSqliteBlob: "00abff" } : { $dbxSqliteText: "0x00abff" });
+    assert.deepEqual(request.rows[1][0], { $dbxSqliteText: "0x00abff" });
+    assert.deepEqual(request.dirtyRows, [[0, [[1, "changed"]]]]);
+    assert.equal(rows[0][0], "0x00abff");
+  }
+});
+
+test("save preview uses the Kingbase mode of the grid's current connection", async () => {
+  setActivePinia(createPinia());
+  installBrowserTestGlobals();
+  for (const mode of ["sqlserver", "pg"]) {
+    useConnectionStore().addEphemeralConnection({ id: `kes-${mode}`, name: mode, db_type: "kingbase", host: "localhost", port: 54321, username: "test", password: "", database_info: { compatibilityMode: mode } });
+  }
+  const requests: DataGridSaveStatementOptions[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) !== "/api/query/prepare-data-grid-save") return new Response("unexpected request", { status: 500 });
+    requests.push(JSON.parse(String(init?.body ?? "{}")).options);
+    return Response.json({ statements: [], rollbackStatements: [] });
+  }) as typeof fetch;
+  const connectionId = ref("kes-sqlserver");
+  const editor = createPeopleGridEditor(undefined, undefined, { databaseType: computed(() => "kingbase"), connectionId: computed(() => connectionId.value) });
+  editor.applyCellValue(0, 1, "Grace");
+  await editor.previewChanges();
+  connectionId.value = "kes-pg";
+  await nextTick();
+  editor.applyCellValue(0, 1, "Lin");
+  await editor.previewChanges();
+  assert.deepEqual(
+    requests.map((options) => options.compatibilityMode),
+    ["sqlserver", "pg"],
+  );
+});
+
+test.each([
+  ["informix", "gbase8s", "gbase8s"],
+  ["gbase8s", undefined, "gbase8s"],
+  ["informix", undefined, "informix"],
+] as const)("data grid save resolves the profile for %s with profile %s", async (dbType, profile, expected) => {
   setActivePinia(createPinia());
   installBrowserTestGlobals();
   useConnectionStore().addEphemeralConnection({
     id: "gbase8s-1",
     name: "GBase 8s",
-    db_type: "informix",
-    driver_profile: "gbase8s",
+    db_type: dbType,
+    driver_profile: profile,
     host: "localhost",
     port: 9088,
     username: "gbasedbt",
@@ -283,11 +347,12 @@ test("data grid save forwards the GBase 8s driver profile", async () => {
     return Response.json({ statements: [], rollbackStatements: [] });
   }) as typeof fetch;
 
-  const editor = createPeopleGridEditor(undefined, "gbase8s-1");
+  const editor = createPeopleGridEditor(undefined, "gbase8s-1", { databaseType: computed(() => "informix") });
   editor.applyCellValue(0, 1, "Grace");
   await editor.previewChanges();
 
-  assert.equal(requestBody?.driverProfile, "gbase8s");
+  assert.ok(requestBody);
+  assert.equal(requestBody.driverProfile, expected);
 });
 
 test("row data helper reuses unchanged rows and clones dirty rows only", () => {

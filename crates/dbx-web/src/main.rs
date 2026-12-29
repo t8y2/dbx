@@ -1,3 +1,8 @@
+// The web binary proves Send for the same nested driver futures as dbx-core
+// and dbx-mcp. Crate limits are not inherited. A shallower limit forces the
+// nightly solver to repeatedly rebuild overflowing proofs during codegen.
+#![recursion_limit = "256"]
+
 mod auth;
 mod captcha;
 mod credentials;
@@ -687,6 +692,7 @@ async fn serve() -> Result<(), String> {
         captcha_mode: tokio::sync::RwLock::new(captcha_mode),
         captcha_env_locked,
         export_files: RwLock::new(HashMap::new()),
+        download_jobs: Default::default(),
         ssh_prompts: Arc::new(ssh_prompt::SshPromptHub::new()),
         migration_ready: Arc::new(AtomicBool::new(migration_ready)),
         web_mcp,
@@ -858,6 +864,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/sqlserver/completion-context", get(routes::schema::get_sqlserver_completion_context))
         .route("/schema/doris/catalogs", get(routes::schema::list_doris_catalogs))
         .route("/schema/doris/catalog-databases", get(routes::schema::list_doris_catalog_databases))
+        .route("/schema/sqlserver/sidebar-databases", get(routes::schema::list_sqlserver_sidebar_databases))
         .route("/schema/sqlserver/linked-servers", get(routes::schema::list_sqlserver_linked_servers))
         .route("/schema/sqlserver/linked-server-catalogs", get(routes::schema::list_sqlserver_linked_server_catalogs))
         .route("/schema/sqlserver/linked-server-schemas", get(routes::schema::list_sqlserver_linked_server_schemas))
@@ -895,6 +902,7 @@ async fn serve() -> Result<(), String> {
         .route("/schema/columns", get(routes::schema::list_columns))
         .route("/plugin/table-metadata", post(routes::schema::get_plugin_table_metadata))
         .route("/schema/all-columns", get(routes::schema::get_all_columns))
+        .route("/schema/schema-diff-metadata", post(routes::schema::get_schema_diff_metadata_batch))
         .route("/schema/data-types", get(routes::schema::list_data_types))
         .route("/schema/indexes", get(routes::schema::list_indexes))
         .route("/schema/reference-key-columns", get(routes::schema::list_reference_key_columns))
@@ -1469,11 +1477,18 @@ async fn serve() -> Result<(), String> {
             "/saved-sql/{id}",
             get(routes::saved_sql::load_saved_sql_file).delete(routes::saved_sql::delete_saved_sql_file),
         )
+        .route("/saved-sql/files/targets", post(routes::saved_sql::update_saved_sql_targets))
+        .route("/saved-sql/{id}/restore-location", post(routes::saved_sql::restore_saved_sql_file_location))
         .route("/saved-sql/{id}/default-content", post(routes::saved_sql::save_default_query_content))
         .route("/saved-sql/folders", post(routes::saved_sql::save_saved_sql_folder))
         .route("/saved-sql/folders/{id}", delete(routes::saved_sql::delete_saved_sql_folder))
         // AI
         .route("/ai/config", post(routes::ai::save_ai_config).get(routes::ai::load_ai_config))
+        .route(
+            "/ai/web-search-config",
+            post(routes::ai::save_web_search_config).get(routes::ai::load_web_search_config),
+        )
+        .route("/ai/web-search-status", get(routes::ai::load_web_search_status))
         .route("/ai/provider-config", post(routes::ai::save_ai_provider_config))
         .route("/ai/provider-configs", get(routes::ai::load_ai_provider_configs))
         .route("/ai/chat-selection", post(routes::ai::save_ai_chat_selection).get(routes::ai::load_ai_chat_selection))
@@ -1522,11 +1537,14 @@ async fn serve() -> Result<(), String> {
         .route("/export/database", post(routes::database_export::start_database_export))
         .route("/export/database/progress/{exportId}", get(routes::database_export::database_export_progress))
         .route("/export/database/cancel", post(routes::database_export::cancel_database_export))
-        .route("/export/database/download/{exportId}", get(routes::database_export::database_export_download))
+        .route("/export/database/download/{exportId}", routes::database_export::download_route())
         // Table export
         .route("/export/table", post(routes::table_export::start_table_export))
         .route("/export/table/progress/{exportId}", get(routes::table_export::table_export_progress))
-        .route("/export/table/download/{exportId}", get(routes::table_export::table_export_download))
+        .route(
+            "/export/table/download/{exportId}",
+            get(routes::table_export::table_export_download).head(routes::export_download::reject_download_head),
+        )
         .route("/export/table/cancel", post(routes::table_export::cancel_table_export))
         // Query result export
         .route("/export/query-result", post(routes::query_result_export::start_query_result_export))
@@ -1534,9 +1552,11 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
-            get(routes::query_result_export::query_result_export_download),
+            get(routes::query_result_export::query_result_export_download)
+                .head(routes::export_download::reject_download_head),
         )
         .route("/export/query-result/cancel", post(routes::query_result_export::cancel_query_result_export))
         // SQL file
@@ -1564,6 +1584,7 @@ async fn serve() -> Result<(), String> {
             )),
         )
         .route("/import/preview-source", post(routes::table_import::preview_uploaded_import))
+        .route("/import/preview-write-sql", post(routes::table_import::preview_import_write_sql))
         .route("/import/create-table-sql", post(routes::table_import::preview_create_table_sql))
         .route("/import/source/release", post(routes::table_import::release_import_source))
         .route("/import/execute", post(routes::table_import::execute_import))
@@ -1669,6 +1690,7 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/snippet/forget-passphrase", post(routes::cloud_sync::forget_snippet_saved_passphrase))
         .route("/cloud-sync/snippet/settings", post(routes::cloud_sync::snippet_sync_settings))
         .route("/cloud-sync/snippet/save-id", post(routes::cloud_sync::save_snippet_sync_id))
+        .route("/cloud-sync/snippet/initialize-id", post(routes::cloud_sync::initialize_snippet_sync_id))
         .route("/cloud-sync/snippet/retry-legacy-cleanup", post(routes::cloud_sync::retry_snippet_legacy_cleanup))
         .route("/cloud-sync/snippet/upload", post(routes::cloud_sync::snippet_sync_upload))
         .route("/cloud-sync/snippet/inspect", post(routes::cloud_sync::snippet_sync_inspect))

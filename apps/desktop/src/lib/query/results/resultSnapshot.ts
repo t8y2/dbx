@@ -22,11 +22,14 @@ export interface TabResultSnapshot extends ResultPayload, LegacyResultSort {
 // or explicitly excluding it from both runtime caches and portable archives.
 type ExcludedResultField =
   | "session_id"
+  | "mysql_source_session_token"
+  | "mysqlSourceClientSessionId"
   | "manual_transaction_session_id"
   | "sourceExecutionId"
   | "appended_from_row_count"
   | "manual_transaction_proven_read_only"
   | "manual_transaction_no_statement"
+  | "manual_transaction_session_ended"
   | "auto_commit_open_transaction"
   | "auto_commit_explicit_transaction_rolled_back"
   | "auto_commit_session_autocommit_rolled_back"
@@ -72,6 +75,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     spatial_values: result.spatial_values?.map((row) => [...row]),
     large_value_cells: result.large_value_cells?.map((cell) => ({ ...cell })),
     raw_key_cells: result.raw_key_cells?.map((cell) => ({ ...cell })),
+    raw_blob_cells: result.raw_blob_cells?.map((cell) => ({ ...cell })),
     mongo_documents: result.mongo_documents ? clonePlain(result.mongo_documents) : undefined,
     mongo_copy_documents: result.mongo_copy_documents ? clonePlain(result.mongo_copy_documents) : undefined,
     redis_console_output: result.redis_console_output,
@@ -93,6 +97,10 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourcePreamble: result.sourcePreamble,
+    sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
+    batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
+    sourceStatementAmbiguous: result.sourceStatementAmbiguous,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   } satisfies Record<keyof SnapshotMetadata, unknown>;

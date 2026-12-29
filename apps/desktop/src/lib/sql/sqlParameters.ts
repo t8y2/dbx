@@ -68,6 +68,8 @@ export interface SqlParameterOptions {
   syntaxDialect?: SqlStatementSyntaxDialect;
   /** Command-console input: keep SQL*Plus/DM8 PROMPT lines as client commands with output. */
   consoleCommands?: boolean;
+  /** Resolved statement grammar when the editor highlighter is only a fallback. */
+  rangeDialect?: DatabaseType;
   // Which placeholder syntaxes are recognized. Undefined enables all of them.
   enabledSyntaxes?: readonly SqlParameterSyntax[];
   preserveQuotedBracedParameters?: boolean;

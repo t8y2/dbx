@@ -32,6 +32,8 @@ export interface SettingsSearchDefinition {
   titleKey?: string;
   title?: string;
   descriptionKey?: string;
+  webTitleKey?: string;
+  webDescriptionKey?: string;
   /** Static localized aliases only; never user-supplied configuration values. */
   keywordKeys?: readonly string[];
   /** Literal static product/field names, never configuration values. */
@@ -283,7 +285,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordTexts: ["DDL", "CREATE", "ALTER", "DROP", "TRUNCATE", "RENAME"],
   },
   { id: "editor-continue-batch-on-error", category: "editor", titleKey: "settings.continueOnErrorOnBatch", descriptionKey: "settings.continueOnErrorOnBatchDescription", targetId: "editor" },
-  { id: "editor-table-click-navigation", category: "navigation", titleKey: "settings.clickTableNavigationTarget", descriptionKey: "settings.clickTableNavigationTargetDescription", targetId: "navigation" },
+  {
+    id: "editor-table-click-navigation",
+    category: "navigation",
+    titleKey: "settings.clickTableNavigationTarget",
+    descriptionKey: "settings.clickTableNavigationTargetDescription",
+    targetId: "navigation",
+    keywordKeys: ["contextMenu.viewData", "contextMenu.editStructure", "contextMenu.viewDdl", "sidebar.locateActiveTab"],
+  },
   { id: "editor-object-browser-auto-open-detail", category: "navigation", titleKey: "settings.objectBrowserAutoOpenDetailPanel", descriptionKey: "settings.objectBrowserAutoOpenDetailPanelDescription", targetId: "navigation" },
   { id: "formatter", category: "formatter", titleKey: "settings.sqlFormatterTab", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-shortcuts", category: "formatter", titleKey: "settings.sqlFormatterEditorShortcuts", targetId: "formatter", route: { formatterMode: "form" } },
@@ -320,6 +329,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "formatter-comma-position", category: "formatter", titleKey: "settings.sqlFormatterCommaPosition", targetId: "formatter", route: { formatterMode: "form" }, keywordKeys: ["settings.sqlFormatterCommaPositionAfter", "settings.sqlFormatterCommaPositionBefore"] },
   { id: "formatter-from-clause-layout", category: "formatter", titleKey: "settings.sqlFormatterFromClauseLayout", targetId: "formatter", route: { formatterMode: "form" }, keywordKeys: ["settings.sqlFormatterFromNewLine", "settings.sqlFormatterFromSameLine"] },
+  {
+    id: "formatter-case-when-layout",
+    category: "formatter",
+    titleKey: "settings.sqlFormatterCaseWhenLayout",
+    targetId: "formatter",
+    route: { formatterMode: "form" },
+    keywordKeys: ["settings.sqlFormatterCaseWhenAuto", "settings.sqlFormatterCaseWhenInline", "settings.sqlFormatterCaseWhenNewLine"],
+  },
   { id: "formatter-expression-width", category: "formatter", titleKey: "settings.sqlFormatterExpressionWidth", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-lines-between-queries", category: "formatter", titleKey: "settings.sqlFormatterLinesBetweenQueries", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-preserve-empty-lines", category: "formatter", titleKey: "settings.sqlFormatterPreserveEmptyLines", targetId: "formatter", route: { formatterMode: "form" } },
@@ -349,6 +366,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "formatter-on-logical-newline", category: "formatter", titleKey: "settings.sqlFormatterOnLogicalOperatorNewline", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-expression-logical-newline", category: "formatter", titleKey: "settings.sqlFormatterExpressionLogicalOperatorNewline", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-newline-before-join-on", category: "formatter", titleKey: "settings.sqlFormatterNewlineBeforeJoinOn", targetId: "formatter", route: { formatterMode: "form" } },
+  { id: "formatter-align-joins-with-from", category: "formatter", titleKey: "settings.sqlFormatterAlignJoinsWithFrom", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-collapse-short-statements", category: "formatter", titleKey: "settings.sqlFormatterCollapseShortStatements", targetId: "formatter", route: { formatterMode: "form" } },
   { id: "formatter-preview", category: "formatter", titleKey: "settings.sqlFormatterPreview", targetId: "formatter", route: { formatterMode: "form" }, keywordKeys: ["settings.sqlFormatterPreviewDialect", "settings.sqlFormatterPreviewSource"] },
   { id: "appearance-language", category: "appearance", titleKey: "settings.languageTitle", targetId: "appearance" },
@@ -387,6 +405,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.tabMaxWidthUnlimited", "settings.tabMaxWidthCompact", "settings.tabMaxWidthMedium", "settings.tabMaxWidthStandard", "settings.tabMaxWidthWide"],
   },
   {
+    id: "appearance-connection-sidebar-colors",
+    category: "appearance",
+    titleKey: "settings.colorizeConnectionSidebar",
+    descriptionKey: "settings.colorizeConnectionSidebarDescription",
+    targetId: "appearance-connection-sidebar-colors",
+  },
+  {
     id: "appearance-connection-tab-colors",
     category: "appearance",
     titleKey: "settings.colorizeConnectionTabs",
@@ -405,9 +430,20 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     visible: webOnly,
     keywordKeys: ["settings.webLogoPositionLeft", "settings.webLogoPositionRight", "settings.webLogoPositionHidden"],
   },
+  {
+    id: "appearance-window-controls-style",
+    category: "appearance",
+    titleKey: "settings.windowControlsStyle",
+    descriptionKey: "settings.windowControlsStyleDescription",
+    targetId: "appearance-window-controls-style",
+    visible: (context) => !context.isWeb && getPlatform() !== "macos",
+    keywordKeys: ["settings.windowControlsStyleNative", "settings.windowControlsStyleTrafficLights"],
+  },
   { id: "appearance-linux-floating-frame", category: "appearance", titleKey: "settings.linuxFloatingFrame", descriptionKey: "settings.linuxFloatingFrameDescription", targetId: "appearance", visible: (context) => !context.isWeb && getPlatform() === "linux" },
   { id: "appearance-tray", category: "appearance", titleKey: "settings.showTrayIcon", descriptionKey: "settings.showTrayIconDescription", targetId: "appearance", visible: desktopOnly },
+  { id: "appearance-start-minimized", category: "appearance", titleKey: "settings.minimizeToTrayOnStart", descriptionKey: "settings.minimizeToTrayOnStartDescription", targetId: "appearance", visible: desktopOnly },
   { id: "appearance-quit", category: "appearance", titleKey: "settings.quitOnClose", descriptionKey: "settings.quitOnCloseDescription", targetId: "appearance", visible: desktopOnly },
+  { id: "appearance-disconnect-on-exit", category: "appearance", titleKey: "settings.disconnectConnectionsOnExit", descriptionKey: "settings.disconnectConnectionsOnExitDescription", targetId: "appearance-disconnect-on-exit", visible: desktopOnly },
   { id: "about-debug-logs", category: "about", titleKey: "settings.debugLoggingEnabled", descriptionKey: "settings.debugLoggingEnabledDescription", targetId: "about", visible: desktopOnly },
   { id: "navigation", category: "navigation", titleKey: "settings.navigationTab", targetId: "navigation" },
   { id: "navigation-column-double-click", category: "navigation", titleKey: "settings.sidebarColumnDoubleClickAction", descriptionKey: "settings.sidebarColumnDoubleClickDescription", targetId: "navigation" },
@@ -452,8 +488,10 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-sidebar-scroll", category: "navigation", titleKey: "settings.sidebarAllowHorizontalScroll", descriptionKey: "settings.sidebarAllowHorizontalScrollDescription", targetId: "navigation" },
   { id: "navigation-sidebar-connection-endpoints", category: "navigation", titleKey: "settings.sidebarShowConnectionEndpoints", descriptionKey: "settings.sidebarShowConnectionEndpointsDescription", targetId: "navigation" },
   { id: "navigation-sidebar-group-connection-counts", category: "navigation", titleKey: "settings.sidebarShowGroupConnectionCounts", descriptionKey: "settings.sidebarShowGroupConnectionCountsDescription", targetId: "sidebar-show-group-connection-counts" },
+  { id: "navigation-sidebar-emacs", category: "navigation", titleKey: "settings.sidebarEmacsNavigation", descriptionKey: "settings.sidebarEmacsNavigationDescription", targetId: "sidebar-emacs-navigation" },
   { id: "navigation-sidebar-hover", category: "navigation", titleKey: "settings.sidebarHoverEnabled", descriptionKey: "settings.sidebarHoverEnabledDescription", targetId: "navigation" },
   { id: "navigation-sidebar-hover-delay", category: "navigation", titleKey: "settings.sidebarHoverDelay", descriptionKey: "settings.sidebarHoverDelayDescription", targetId: "navigation" },
+  { id: "navigation-hover-tooltip-delay", category: "navigation", titleKey: "settings.hoverTooltipDelay", descriptionKey: "settings.hoverTooltipDelayDescription", targetId: "navigation-hover-tooltip-delay" },
   { id: "navigation-sidebar-tooltips", category: "navigation", titleKey: "settings.sidebarShowTooltips", descriptionKey: "settings.sidebarShowTooltipsDescription", targetId: "navigation" },
   { id: "navigation-sidebar-indent", category: "navigation", titleKey: "settings.sidebarIndent", descriptionKey: "settings.sidebarIndentDescription", targetId: "navigation" },
   { id: "navigation-sidebar-font-size", category: "navigation", titleKey: "settings.sidebarFontSize", descriptionKey: "settings.sidebarFontSizeDescription", targetId: "navigation" },
@@ -549,10 +587,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "data-grid-index-indicators", category: "data", titleKey: "settings.showIndexIndicatorsInHeader", descriptionKey: "settings.showIndexIndicatorsInHeaderDescription", targetId: "data" },
   { id: "data-grid-compact-header-actions", category: "data", titleKey: "settings.compactColumnHeaderActions", descriptionKey: "settings.compactColumnHeaderActionsDescription", targetId: "data" },
+  { id: "query-result-header-click-filter", category: "data", titleKey: "settings.queryResultHeaderClickOpensFilter", descriptionKey: "settings.queryResultHeaderClickOpensFilterDescription", targetId: "data" },
+  { id: "data-grid-hide-header-actions", category: "data", titleKey: "settings.hideColumnHeaderActions", descriptionKey: "settings.hideColumnHeaderActionsDescription", targetId: "data" },
   { id: "data-grid-auto-total", category: "data", titleKey: "settings.autoCalculateTotalRows", descriptionKey: "settings.autoCalculateTotalRowsDescription", targetId: "data" },
   { id: "data-grid-infinite-scroll", category: "data", titleKey: "settings.infiniteScroll", descriptionKey: "settings.infiniteScrollDescription", targetId: "data" },
   { id: "redis-key-templates", category: "data", titleKey: "settings.redisKeyTemplates", descriptionKey: "settings.redisKeyTemplatesDescription", targetId: "redis-key-templates" },
   { id: "data-grid-auto-transpose", category: "data", titleKey: "settings.dataGridAutoTransposeSingleRow", descriptionKey: "settings.dataGridAutoTransposeSingleRowDescription", targetId: "data" },
+  { id: "data-grid-auto-load-table-text", category: "data", titleKey: "settings.dataGridAutoLoadTableText", descriptionKey: "settings.dataGridAutoLoadTableTextDescription", targetId: "data-grid-auto-load-table-text" },
   { id: "data-grid-quick-entry", category: "data", titleKey: "settings.dataGridQuickEntry", descriptionKey: "settings.dataGridQuickEntryDescription", targetId: "data" },
   { id: "data-grid-toolbar-layout", category: "data", titleKey: "settings.dataGridToolbarLayout", descriptionKey: "settings.dataGridToolbarLayoutDescription", targetId: "data-grid-toolbar-layout", keywordKeys: ["settings.dataGridToolbarLayoutSplit", "settings.dataGridToolbarLayoutSingle"] },
   {
@@ -565,6 +606,8 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "data-grid-flattening-multi-line", category: "data", titleKey: "settings.flatteningMultiLineText", descriptionKey: "settings.flatteningMultiLineTextDescription", targetId: "data" },
   { id: "data-grid-show-whitespace", category: "data", titleKey: "settings.dataGridShowWhitespace", descriptionKey: "settings.dataGridShowWhitespaceDescription", targetId: "data" },
+  { id: "data-grid-row-padding", category: "data", titleKey: "settings.dataGridRowPadding", descriptionKey: "settings.dataGridRowPaddingDescription", targetId: "data-grid-row-padding" },
+  { id: "data-grid-connection-colors", category: "data", titleKey: "settings.dataGridConnectionColors", descriptionKey: "settings.dataGridConnectionColorsDescription", targetId: "data-grid-connection-colors" },
   { id: "data-grid-striped-rows", category: "data", titleKey: "settings.dataGridStripedRows", descriptionKey: "settings.dataGridStripedRowsDescription", targetId: "data-grid-striped-rows" },
   { id: "sql-file-editor-max-mb", category: "editor", titleKey: "settings.externalSqlEditorMaxMb", descriptionKey: "settings.externalSqlEditorMaxMbDescription", targetId: "editor-sql-file" },
   { id: "sql-file-web-upload-max-mb", category: "data", titleKey: "settings.webSqlFileUploadMaxMb", descriptionKey: "settings.webSqlFileUploadMaxMbDescription", targetId: "data-sql-file-upload", visible: (context) => context.isWeb },
@@ -755,10 +798,10 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "sync-s3-object-key", category: "sync", titleKey: "settings.syncS3ObjectKey", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncS3ObjectKeyDescription"] },
   { id: "sync-s3-force-path-style", category: "sync", titleKey: "settings.syncS3ForcePathStyle", descriptionKey: "settings.syncS3ForcePathStyleDescription", targetId: "sync-s3", route: { syncMethodTab: "s3" } },
   { id: "sync-s3-auto-upload", category: "sync", titleKey: "settings.syncAutoUpload", descriptionKey: "settings.syncAutoUploadDescription", targetId: "sync-s3", route: { syncMethodTab: "s3" }, keywordKeys: ["settings.syncAutoUploadInterval", "settings.syncAutoUploadMinutes"] },
-  { id: "sync-snippet", category: "sync", titleKey: "settings.syncSnippetTitle", descriptionKey: "settings.syncSnippetDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
-  { id: "sync-snippet-provider", category: "sync", titleKey: "settings.syncSnippetProvider", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncSnippetProviderGitee"] },
-  { id: "sync-snippet-id", category: "sync", titleKey: "settings.syncSnippetId", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
-  { id: "sync-snippet-token", category: "sync", titleKey: "settings.syncSnippetToken", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncSnippetTokenDescription"] },
+  { id: "sync-snippet", category: "sync", titleKey: "settings.syncSnippetTitle", descriptionKey: "settings.syncSnippetDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
+  { id: "sync-snippet-provider", category: "sync", titleKey: "settings.syncSnippetProvider", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, keywordKeys: ["settings.syncSnippetProviderGitee"] },
+  { id: "sync-snippet-id", category: "sync", titleKey: "settings.syncSnippetId", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
+  { id: "sync-snippet-token", category: "sync", titleKey: "settings.syncSnippetToken", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, keywordKeys: ["settings.syncSnippetTokenDescription"] },
   {
     id: "sync-local-backup",
     category: "sync",
@@ -819,6 +862,30 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.aiSqlApplyTargetFirstDescription", "settings.aiSqlApplyTargetNewDescription", "settings.aiSqlApplyTargetCurrent", "settings.aiSqlApplyTargetFirst", "settings.aiSqlApplyTargetNew"],
   },
   { id: "ai-agent-turn-limit", category: "ai", titleKey: "ai.maxAgentTurns", descriptionKey: "ai.maxAgentTurnsDescription", targetId: "ai", keywordKeys: ["ai.maxAgentTurnsRange"] },
+  {
+    id: "ai-web-search",
+    category: "ai",
+    titleKey: "ai.webSearchTitle",
+    descriptionKey: "ai.webSearchDescription",
+    targetId: "ai-web-search",
+    keywordKeys: [
+      "ai.webSearchEnabled",
+      "ai.webSearchProvider",
+      "ai.webSearchAuthMode",
+      "ai.webSearchEndpoint",
+      "ai.webSearchApiKey",
+      "ai.webSearchAuthKeyless",
+      "ai.webSearchAuthApiKey",
+      "ai.webSearchProviderTavily",
+      "ai.webSearchProviderExaMcp",
+      "ai.webSearchProviderDeepSeek",
+      "ai.webSearchProviderSearXng",
+      "ai.webSearchAuthAnonymous",
+      "ai.webSearchToggleMode",
+      "ai.webSearchToggleModePerMessage",
+      "ai.webSearchToggleModeSticky",
+    ],
+  },
   { id: "ai-global-retries", category: "ai", titleKey: "ai.maxRetriesGlobal", descriptionKey: "ai.maxRetriesGlobalDescription", targetId: "ai", keywordKeys: ["ai.maxRetriesRange"] },
   { id: "ai-global-instructions", category: "ai", titleKey: "ai.globalInstructions", descriptionKey: "ai.globalInstructionsDescription", targetId: "ai" },
   { id: "ai-custom-skill-root", category: "ai", titleKey: "settings.aiSkillRoot", descriptionKey: "settings.aiSkillRootDesc", targetId: "ai", visible: desktopOnly },
@@ -849,6 +916,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "about-support", category: "about", titleKey: "settings.supportInfoTitle", descriptionKey: "settings.supportInfoDescription", targetId: "about" },
   { id: "about-transfer", category: "about", titleKey: "settings.settingsTransferTitle", descriptionKey: "settings.settingsTransferDescription", targetId: "about" },
   { id: "updates-app", category: "updates", titleKey: "settings.autoUpdateApp", descriptionKey: "settings.autoUpdateAppDescription", targetId: "updates", keywordKeys: ["settings.autoUpdate"] },
+  { id: "updates-driver-reminders", category: "updates", titleKey: "settings.driverUpdateNotifications", descriptionKey: "settings.driverUpdateNotificationsDescription", targetId: "updates-driver-reminders" },
   { id: "updates-drivers", category: "updates", titleKey: "settings.autoUpdateDrivers", descriptionKey: "settings.autoUpdateDriversDescription", targetId: "updates" },
   { id: "updates-jdbc", category: "updates", titleKey: "settings.autoUpdateJdbc", descriptionKey: "settings.autoUpdateJdbcDescription", targetId: "updates" },
   { id: "updates-mcp", category: "updates", titleKey: "settings.autoUpdateMcp", descriptionKey: "settings.autoUpdateMcpDescription", targetId: "updates" },
@@ -961,8 +1029,16 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "ai-restore-last-conversation", category: "ai", titleKey: "ai.restoreLastConversation", descriptionKey: "ai.restoreLastConversationDescription", targetId: "ai" },
   { id: "sync-sync-remember-web-dav-password", category: "sync", titleKey: "settings.syncRememberWebDavPassword", descriptionKey: "settings.syncRememberWebDavPasswordDescription", targetId: "sync-webdav", route: { syncMethodTab: "webdav" } },
   { id: "sync-sync-auto-upload", category: "sync", titleKey: "settings.syncAutoUpload", descriptionKey: "settings.syncAutoUploadDescription", targetId: "sync-webdav", route: { syncMethodTab: "webdav" }, keywordKeys: ["settings.syncAutoUploadMinutes"] },
-  { id: "sync-sync-git-lab-instance", category: "sync", titleKey: "settings.syncGitLabInstance", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncGitLabHttpWarning"] },
-  { id: "sync-sync-snippet-remember-token", category: "sync", titleKey: "settings.syncSnippetRememberToken", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncSnippetTokenDescription"] },
+  { id: "sync-sync-git-lab-instance", category: "sync", titleKey: "settings.syncGitLabInstance", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, keywordKeys: ["settings.syncGitLabHttpWarning"] },
+  {
+    id: "sync-sync-snippet-remember-token",
+    category: "sync",
+    titleKey: "settings.syncSnippetRememberToken",
+    webTitleKey: "settings.syncSnippetRememberTokenWeb",
+    targetId: "sync-snippet",
+    route: { syncMethodTab: "snippet" },
+    keywordKeys: ["settings.syncSnippetRememberTokenWeb", "settings.syncSnippetTokenDescription"],
+  },
   {
     id: "sync-sync-snippet-passphrase",
     category: "sync",
@@ -970,15 +1046,24 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     descriptionKey: "settings.syncSnippetPassphraseDescription",
     targetId: "sync-snippet",
     route: { syncMethodTab: "snippet" },
-    visible: desktopOnly,
     keywordKeys: ["settings.syncSnippetRememberPassphraseDescription"],
   },
-  { id: "sync-sync-snippet-remember-passphrase", category: "sync", titleKey: "settings.syncSnippetRememberPassphrase", descriptionKey: "settings.syncSnippetRememberPassphraseDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
+  {
+    id: "sync-sync-snippet-remember-passphrase",
+    category: "sync",
+    titleKey: "settings.syncSnippetRememberPassphrase",
+    webTitleKey: "settings.syncSnippetRememberPassphraseWeb",
+    descriptionKey: "settings.syncSnippetRememberPassphraseDescription",
+    webDescriptionKey: "settings.syncSnippetRememberPassphraseDescriptionWeb",
+    targetId: "sync-snippet",
+    route: { syncMethodTab: "snippet" },
+    keywordKeys: ["settings.syncSnippetRememberPassphraseWeb"],
+  },
   { id: "sync-sync-snippet-auto-upload", category: "sync", titleKey: "settings.syncSnippetAutoUpload", descriptionKey: "settings.syncSnippetAutoUploadDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncAutoUploadMinutes"] },
   { id: "sync-sync-snippet-auto-upload-interval", category: "sync", titleKey: "settings.syncSnippetAutoUploadInterval", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly, keywordKeys: ["settings.syncAutoUploadMinutes"] },
-  { id: "sync-sync-snippet-include-secrets", category: "sync", titleKey: "settings.syncSnippetIncludeSecrets", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
-  { id: "sync-sync-snippet-restore-secrets", category: "sync", titleKey: "settings.syncSnippetRestoreSecrets", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
-  { id: "sync-sync-snippet-secrets-passphrase", category: "sync", titleKey: "settings.syncSnippetSecretsPassphrase", descriptionKey: "settings.syncSnippetSecretsPassphraseDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" }, visible: desktopOnly },
+  { id: "sync-sync-snippet-include-secrets", category: "sync", titleKey: "settings.syncSnippetIncludeSecrets", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
+  { id: "sync-sync-snippet-restore-secrets", category: "sync", titleKey: "settings.syncSnippetRestoreSecrets", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
+  { id: "sync-sync-snippet-secrets-passphrase", category: "sync", titleKey: "settings.syncSnippetSecretsPassphrase", descriptionKey: "settings.syncSnippetSecretsPassphraseDescription", targetId: "sync-snippet", route: { syncMethodTab: "snippet" } },
   { id: "mcp-http-service-title", category: "mcp", titleKey: "settings.mcpHttpServiceTitle", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: desktopOnly, keywordKeys: ["settings.mcpHttpServiceDescription"], keywordTexts: ["Bearer Token"] },
   {
     id: "mcp-http-remote-title",
@@ -1105,17 +1190,21 @@ export function resolveSettingsSearchEntries(definitions: readonly SettingsSearc
 
   return definitions
     .filter((definition) => context.visibleCategories.has(definition.category) && (definition.visible?.(context) ?? true))
-    .map((definition) => ({
-      id: definition.id,
-      category: definition.category,
-      title: definition.titleKey ? translate(definition.titleKey) : (definition.title ?? ""),
-      description: definition.descriptionKey ? translate(definition.descriptionKey) : "",
-      keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
-      categoryLabel: categoryLabels[definition.category],
-      targetId: definition.targetId ?? definition.category,
-      shortcutId: definition.shortcutId,
-      route: definition.route,
-    }))
+    .map((definition) => {
+      const titleKey = (context.isWeb ? definition.webTitleKey : undefined) ?? definition.titleKey;
+      const descriptionKey = (context.isWeb ? definition.webDescriptionKey : undefined) ?? definition.descriptionKey;
+      return {
+        id: definition.id,
+        category: definition.category,
+        title: titleKey ? translate(titleKey) : (definition.title ?? ""),
+        description: descriptionKey ? translate(descriptionKey) : "",
+        keywords: [...(definition.keywordKeys?.map(translate) ?? []), ...(definition.keywordTexts ?? [])].join("\n"),
+        categoryLabel: categoryLabels[definition.category],
+        targetId: definition.targetId ?? definition.category,
+        shortcutId: definition.shortcutId,
+        route: definition.route,
+      };
+    })
     .sort((left, right) => (categoryOrder.get(left.category) ?? Number.MAX_SAFE_INTEGER) - (categoryOrder.get(right.category) ?? Number.MAX_SAFE_INTEGER));
 }
 

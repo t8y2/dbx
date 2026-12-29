@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Check, ChevronDown, Copy, Eye, Loader2, Map, Plus, RefreshCcw, RotateCcw, Rows3, Save, TableProperties, Trash2, Upload } from "@lucide/vue";
+import { Check, ChevronDown, Copy, Eye, Loader2, Map, Plus, RefreshCcw, RotateCcw, Rows3, Save, SquarePen, TableProperties, Trash2, Undo2, Upload } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -33,6 +33,7 @@ const props = defineProps<{
   refresh: DataGridToolbarActionCapability;
   autoRefresh?: DataGridToolbarAutoRefreshCapability;
   addRow?: DataGridToolbarAddRowCapability;
+  editRow?: DataGridToolbarActionCapability;
   deleteRow?: DataGridToolbarActionCapability;
   copyData?: DataGridToolbarCopyCapability;
   exportData?: DataGridToolbarExportCapability;
@@ -42,6 +43,7 @@ const props = defineProps<{
   preview?: DataGridToolbarActionCapability;
   save?: DataGridToolbarSaveCapability;
   rollback?: DataGridToolbarActionCapability;
+  revertSaved?: DataGridToolbarActionCapability;
 }>();
 
 const autoRefreshIntervals = computed(() => (props.autoRefresh ? dataGridToolbarIntervalOptions(props.autoRefresh.intervalOptions, props.autoRefresh.intervalSeconds) : []));
@@ -63,11 +65,13 @@ const visibleActionOrder = computed<DataGridToolbarActionKey[]>(() => {
     autoRefresh: isDataGridToolbarCapabilityVisible(props.autoRefresh),
     copyData: isDataGridToolbarCapabilityVisible(props.copyData),
     addRow: isDataGridToolbarCapabilityVisible(props.addRow),
+    editRow: isDataGridToolbarCapabilityVisible(props.editRow),
     deleteRow: isDataGridToolbarCapabilityVisible(props.deleteRow),
     exportData: isDataGridToolbarCapabilityVisible(props.exportData),
     transpose: isDataGridToolbarCapabilityVisible(props.transpose),
     tableInfo: isDataGridToolbarCapabilityVisible(props.tableInfo),
     layerPreview: isDataGridToolbarCapabilityVisible(props.layerPreview),
+    revertSaved: isDataGridToolbarCapabilityVisible(props.revertSaved),
     preview: isDataGridToolbarCapabilityVisible(props.preview),
     save: isDataGridToolbarCapabilityVisible(props.save),
     rollback: isDataGridToolbarCapabilityVisible(props.rollback),
@@ -194,6 +198,19 @@ function actionLabelClass(action: DataGridToolbarActionKey) {
         </DropdownMenuContent>
       </DropdownMenu>
     </div>
+
+    <Tooltip v-if="isDataGridToolbarCapabilityVisible(editRow)">
+      <TooltipTrigger as-child>
+        <!-- A disabled button swallows pointer events, so the wrapper keeps the hint reachable. -->
+        <span class="inline-flex">
+          <Button data-toolbar-action="editRow" :aria-label="editRow?.label" variant="ghost" size="sm" :class="actionButtonClass('editRow')" :disabled="isDataGridToolbarCapabilityDisabled(editRow)" @click="void triggerDataGridToolbarAction(editRow)">
+            <SquarePen class="data-grid-topbar-action-icon h-3 w-3" />
+            <span class="data-grid-topbar-action-label" :class="actionLabelClass('editRow')">{{ editRow?.label }}</span>
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">{{ editRow?.tooltip ?? editRow?.label }}</TooltipContent>
+    </Tooltip>
 
     <Tooltip v-if="isDataGridToolbarCapabilityVisible(deleteRow)">
       <TooltipTrigger as-child>
@@ -333,6 +350,27 @@ function actionLabelClass(action: DataGridToolbarActionKey) {
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{{ rollback?.tooltip ?? rollback?.label }}</TooltipContent>
+    </Tooltip>
+
+    <Tooltip v-if="isDataGridToolbarCapabilityVisible(revertSaved)">
+      <TooltipTrigger as-child>
+        <span class="inline-flex shrink-0" :title="revertSaved?.tooltip ?? revertSaved?.label">
+          <Button
+            data-toolbar-action="revertSaved"
+            :aria-label="revertSaved?.label"
+            variant="outline"
+            size="sm"
+            :class="[...actionButtonClass('revertSaved'), 'text-amber-700 hover:bg-amber-500/10 hover:text-amber-800 dark:text-amber-400 dark:hover:text-amber-300']"
+            :disabled="isDataGridToolbarCapabilityDisabled(revertSaved)"
+            @click="void triggerDataGridToolbarAction(revertSaved)"
+          >
+            <Loader2 v-if="revertSaved?.loading" class="data-grid-topbar-action-icon h-3 w-3 animate-spin" />
+            <Undo2 v-else class="data-grid-topbar-action-icon h-3 w-3" />
+            <span class="data-grid-topbar-action-label" :class="actionLabelClass('revertSaved')">{{ revertSaved?.label }}</span>
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" class="max-w-sm">{{ revertSaved?.tooltip ?? revertSaved?.label }}</TooltipContent>
     </Tooltip>
 
     <slot name="trailing" />

@@ -11058,6 +11058,9 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "開啟外掛中心",
     sqlVariableSyntax_dollar: "美元工作階段變數",
     sqlVariableSyntax_dollarDescription: "在 DuckDB 中透過內聯變數宣告展開 $name 參照。",
+    dataGridTypeColorSchemeLight: "淺色主題配色",
+    dataGridTypeColorSchemeDark: "深色主題配色",
+    dataGridTypeColorSchemeBuiltIn: "內建配色",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

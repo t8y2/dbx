@@ -12281,6 +12281,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
+    sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
     sidebarActivationOverrides: "ノードタイプごとに開き方を設定",
     sidebarActivationScopeConnection: "接続",
     sidebarActivationScopeDatabase: "データベースと Schema",

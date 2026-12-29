@@ -10362,6 +10362,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
+    sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
     sidebarActivationOverrides: "Node növlərinə görə açılma üsulunu təyin et",
     sidebarActivationScopeConnection: "Bağlantı",
     sidebarActivationScopeDatabase: "Verilənlər bazası və Schema",

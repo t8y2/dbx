@@ -11965,6 +11965,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "현재 DBX 서버에 암호화되어 저장됩니다",
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",
+    sidebarObjectInfoModeCommentBelow: "주석(이름 아래에 표시)",
     sidebarActivationOverrides: "노드 유형별 열기 방식 설정",
     sidebarActivationScopeConnection: "연결",
     sidebarActivationScopeDatabase: "데이터베이스 및 Schema",

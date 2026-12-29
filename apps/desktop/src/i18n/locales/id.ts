@@ -11193,6 +11193,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
     sidebarActivationOverrides: "Atur cara membuka berdasarkan jenis node",
     sidebarActivationScopeConnection: "Koneksi",
     sidebarActivationScopeDatabase: "Database dan Schema",

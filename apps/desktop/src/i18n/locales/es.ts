@@ -12143,6 +12143,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",
+    sidebarObjectInfoModeCommentBelow: "Comentario (se muestra debajo del nombre)",
     sidebarActivationOverrides: "Configurar el modo de apertura según el tipo de nodo",
     sidebarActivationScopeConnection: "Conexión",
     sidebarActivationScopeDatabase: "Base de datos y Schema",

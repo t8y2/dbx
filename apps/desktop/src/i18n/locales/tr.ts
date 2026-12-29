@@ -10256,6 +10256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
+    sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
     sidebarActivationOverrides: "Düğüm türüne göre açma yöntemini ayarla",
     sidebarActivationScopeConnection: "Bağlantı",
     sidebarActivationScopeDatabase: "Veritabanı ve Schema",

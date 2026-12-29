@@ -12537,6 +12537,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Chiffré et enregistré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseWeb: "Enregistrer le mot de passe chiffré sur le serveur DBX actuel",
     syncSnippetRememberPassphraseDescriptionWeb: "Le mot de passe sera chiffré et conservé sur le serveur ; il ne sera pas écrit dans l'instantané.",
+    sidebarObjectInfoModeCommentBelow: "Commentaire (affiché sous le nom)",
     sidebarActivationOverrides: "Configurer le mode d'ouverture par type de nœud",
     sidebarActivationScopeConnection: "Connexion",
     sidebarActivationScopeDatabase: "Bases de données et schémas",

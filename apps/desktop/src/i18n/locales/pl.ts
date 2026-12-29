@@ -11256,6 +11256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
+    sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
     sidebarActivationOverrides: "Ustaw sposób otwierania według typu węzła",
     sidebarActivationScopeConnection: "Połączenie",
     sidebarActivationScopeDatabase: "Baza danych i schemat",

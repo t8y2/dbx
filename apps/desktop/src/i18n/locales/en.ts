@@ -11893,6 +11893,7 @@ export default {
     sidebarObjectInfoModeCommentInline: "Comments (after name)",
     sidebarObjectInfoModeCommentAligned: "Comments (align siblings)",
     sidebarObjectInfoModeCommentRight: "Comments (align right)",
+    sidebarObjectInfoModeCommentBelow: "Comments (below name)",
     sidebarObjectInfoModeSize: "Object size",
     sidebarObjectInfoModeCommentAndSize: "Comments + object size",
     sidebarObjectInfoModeHidden: "None",

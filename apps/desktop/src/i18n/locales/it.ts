@@ -11858,6 +11858,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
     sidebarActivationOverrides: "Imposta la modalità di apertura per tipo di nodo",
     sidebarActivationScopeConnection: "Connessione",
     sidebarActivationScopeDatabase: "Database e Schema",

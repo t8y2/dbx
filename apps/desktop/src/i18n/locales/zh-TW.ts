@@ -9374,6 +9374,8 @@ export default withEnglishFallback({
     dataGridQuickEntryDescription: "開啟後，編輯儲存格或填寫底部空白列並離焦會立即儲存到資料庫。適合高頻輸入，但有誤操作風險。",
     dataGridAutoTransposeSingleRow: "自動轉置單行查詢結果",
     dataGridAutoTransposeSingleRowDescription: "開啟後，SQL 查詢結果只有一行且包含多個欄位時，會自動切換為轉置檢視。",
+    dataGridAutoLoadTableText: "自動載入目前頁面的完整文字",
+    dataGridAutoLoadTableTextDescription: "瀏覽資料表時，自動載入目前頁面長文字的完整內容。頁面資料較多時，可能增加載入時間和記憶體用量。",
     dataGridCellDetailButtonVisible: "顯示儲存格詳細資料按鈕",
     dataGridCellDetailButtonVisibleDescription: "游標懸停在儲存格上時顯示儲存格詳細資料按鈕。",
     dataGridSqlPreviewDialogDefault: "預設以對話框預覽待提交的變更",

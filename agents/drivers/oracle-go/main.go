@@ -399,6 +399,8 @@ type completionAssistantResponse struct {
 }
 
 type queryOptions struct {
+	ReturnAllResults bool `json:"returnAllResults"`
+
 	SQL          string `json:"sql"`
 	Database     string `json:"database"`
 	Schema       string `json:"schema"`
@@ -418,6 +420,7 @@ type queryOptions struct {
 const largeValueBytesColumnPrefix = "__DBX_LARGE_VALUE_BYTES_"
 
 type queryResult struct {
+	implicitResults []queryResult
 	Columns         []string       `json:"columns"`
 	ColumnTypes     []string       `json:"column_types"`
 	Rows            [][]any        `json:"rows"`
@@ -1339,6 +1342,11 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 			return nil, false, err
 		}
 		result, err := s.executeQuery(opts)
+		if opts.ReturnAllResults && err == nil {
+			more := result.implicitResults
+			result.implicitResults = nil
+			return append([]queryResult{result}, more...), false, nil
+		}
 		return result, false, err
 	case "execute_query_page":
 		var opts queryOptions
@@ -5491,6 +5499,11 @@ func (s *server) executeQueryWithoutOutput(opts queryOptions) (queryResult, erro
 	maxRows := opts.MaxRows
 	if maxRows <= 0 {
 		maxRows = defaultMaxRows
+	}
+	if oracleImplicitResultBlock(sqlText, opts.ReturnAllResults) {
+		result, err := s.executeImplicitResults(sqlText, maxRows, opts.TimeoutSecs, opts.ReturnAllResults)
+		result.ExecutionTimeMS = time.Since(start).Milliseconds()
+		return result, err
 	}
 	if isQuerySQL(sqlText) {
 		result, err := s.executeSelect(sqlText, maxRows, opts.TimeoutSecs, deferLobsForQuery(sqlText, opts.DeferLOBs))

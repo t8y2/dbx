@@ -13,7 +13,7 @@ import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { copyToClipboard, isPlainClipboardShortcut } from "@/lib/common/clipboard";
 import { EXPLAIN_PLAN_EXPORT_COLUMN_KEYS, saveExplainPlanExport, type ExplainPlanExportFormat } from "@/lib/export/explainPlanExport";
-import type { QueryResult } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import type { DefaultExplainView } from "@/stores/settingsStore";
 import ExplainPlanNodeTree from "./ExplainPlanNodeTree.vue";
 import ExplainPlanDiagram from "./ExplainPlanDiagram.vue";
@@ -27,6 +27,7 @@ const props = defineProps<{
   sourceSql?: string;
   explainSql?: string;
   tableResult?: QueryResult;
+  tableDatabaseType?: DatabaseType;
   tableError?: string;
   defaultView?: ExplainView;
 }>();
@@ -196,7 +197,7 @@ function tableCellText(value: unknown): string {
         {{ t("explain.title") }}
       </span>
       <span v-if="plan || hasTableView" class="shrink-0 whitespace-nowrap text-muted-foreground">
-        {{ plan?.databaseType.toUpperCase() || "MYSQL" }}<template v-if="plan"> · {{ t("explain.nodeCount", { count: nodeCount }) }}</template>
+        {{ (plan?.databaseType ?? tableDatabaseType ?? "mysql").toUpperCase() }}<template v-if="plan"> · {{ t("explain.nodeCount", { count: nodeCount }) }}</template>
       </span>
       <span v-if="plan?.databaseType === 'dameng' && isRawString && rawContent.includes('->')" class="shrink-0 whitespace-nowrap ml-1 inline-flex items-center gap-1 rounded bg-green-100 px-1.5 py-0.5 font-semibold text-green-700 dark:bg-green-900/30 dark:text-green-300" style="font-size: 10px"
         >A-TRACE</span
@@ -276,7 +277,7 @@ function tableCellText(value: unknown): string {
     <div v-else-if="error" class="flex-1 min-h-0 flex items-center justify-center">
       <div class="flex max-w-xl items-start gap-2 rounded border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm text-destructive">
         <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
-        <span>{{ error }}</span>
+        <span>{{ error === "unsafe" ? t("explain.unsafe") : error }}</span>
       </div>
     </div>
 

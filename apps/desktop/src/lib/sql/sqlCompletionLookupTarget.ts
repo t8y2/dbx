@@ -388,7 +388,7 @@ export function resolveSqlCompletionTableLookupTarget(options: {
   const inheritedCatalog = options.supportsCatalogDatabaseQualifier ? normalizeDorisExternalCatalogName(options.currentCatalog, options.knownCatalogs) : undefined;
   return {
     database: options.currentDatabase,
-    schema: qualifier && completionContext.suggestTables ? qualifier : options.currentSchema,
+    schema: qualifier && completionContext.suggestTables ? (options.databaseType === "postgres" && !completionContext.qualifierQuoted?.[0] ? qualifier.toLowerCase() : qualifier) : options.currentSchema,
     filter: qualifier && completionContext.suggestTables ? completionContext.prefix : qualifier || completionContext.prefix,
     ...(options.supportsCatalogDatabaseQualifier ? { catalog: inheritedCatalog } : {}),
   };

@@ -54,6 +54,13 @@ interface GridOrderedRowNode {
  * rows in creation order keeps every anchor placed before it is referenced.
  */
 export function buildOrderedGridRows(sourceIndices: readonly number[], newRowMeta: readonly GridNewRowMeta[], newRowCount: number): GridOrderedRowEntry[] {
+  // No anchor lookup or linked list is needed for ordinary browsing and
+  // append-only inserts. Pending rows still use the original creation order.
+  if (!newRowCount || !newRowMeta.some((meta) => meta?.placement)) {
+    const order: GridOrderedRowEntry[] = sourceIndices.map((sourceIndex) => ({ kind: "source", sourceIndex }));
+    for (let newIndex = 0; newIndex < newRowCount; newIndex++) order.push({ kind: "new", newIndex });
+    return order;
+  }
   const list: { head: GridOrderedRowNode | null; tail: GridOrderedRowNode | null } = {
     head: null,
     tail: null,
@@ -137,4 +144,104 @@ export function buildOrderedGridRows(sourceIndices: readonly number[], newRowMet
     current = current.next;
   }
   return order;
+}
+
+// Placement needs only anchor positions, their predecessors (to distinguish
+// gaps before "above" inserts), and the last position for appends. Resolve
+// explicit source IDs before status filtering can hide an anchor.
+export function gridInserts(source: number | readonly number[], meta: readonly GridNewRowMeta[], newRowCount: number) {
+  const count = typeof source === "number" ? source : source.length;
+  const anchors = new Set<number>();
+  if (count > 0) anchors.add(count - 1);
+  let placements = meta;
+  if (typeof source !== "number") {
+    const wanted = new Set<number>();
+    for (const row of meta) {
+      const id = row?.placement?.anchorId;
+      if (id !== undefined && id >= 0) wanted.add(id);
+    }
+    const sourcePositions = new Map<number, number>();
+    for (let i = 0; i < count && wanted.size; i++) {
+      const id = source[i]!;
+      if (wanted.delete(id)) sourcePositions.set(id, i);
+    }
+    placements = meta.map((row) => {
+      const placement = row?.placement;
+      if (!placement || placement.anchorId < 0) return row;
+      const anchorId = sourcePositions.get(placement.anchorId);
+      return { ...row, placement: anchorId === undefined ? null : { ...placement, anchorId } };
+    });
+  }
+  for (const row of placements) {
+    const id = row?.placement?.anchorId;
+    if (id === undefined || id < 0 || id >= count || !Number.isInteger(id)) continue;
+    anchors.add(id);
+    if (id > 0) anchors.add(id - 1);
+  }
+  const entries = buildOrderedGridRows(
+    [...anchors].sort((a, b) => a - b),
+    placements,
+    newRowCount,
+  );
+  const offsets: number[] = [];
+  const positions: number[] = [];
+  const ids: number[] = [];
+  const byNewIndex: number[] = [];
+  let before = 0;
+  for (const entry of entries) {
+    if (entry.kind === "source") {
+      before = entry.sourceIndex + 1;
+      continue;
+    }
+    // Each insert occupies one display position but no source position.
+    const position = before + ids.length;
+    offsets.push(before);
+    positions.push(position);
+    ids.push(-entry.newIndex - 1);
+    byNewIndex[entry.newIndex] = position;
+  }
+  return {
+    pendingIds(editingRowId?: number) {
+      if (editingRowId === undefined || editingRowId < 0) return ids;
+      const index = typeof source === "number" ? editingRowId : source.indexOf(editingRowId);
+      if (!Number.isInteger(index) || index < 0 || index >= count) return ids;
+      const result = ids.slice();
+      result.splice(lowerBound(offsets, index + 1), 0, editingRowId);
+      return result;
+    },
+    // Stream the merge into the final ID list. A hidden source row still
+    // determines placement, but needs no node or reverse-map entry.
+    ids(visible?: (id: number) => boolean) {
+      const result: number[] = [];
+      if (!visible) result.length = count + ids.length;
+      let written = 0;
+      let next = 0;
+      for (let i = 0; i < count; i++) {
+        while (offsets[next] === i) result[written++] = ids[next++]!;
+        const id = typeof source === "number" ? i : source[i]!;
+        if (!visible || visible(id)) result[written++] = id;
+      }
+      while (next < ids.length) result[written++] = ids[next++]!;
+      return result;
+    },
+    idAt(index: number) {
+      const prior = lowerBound(positions, index);
+      return positions[prior] === index ? ids[prior] : index - prior;
+    },
+    indexOf(id: number) {
+      if (id < 0) return byNewIndex[-id - 1] ?? -1;
+      return id < count ? id + lowerBound(offsets, id + 1) : -1;
+    },
+  };
+}
+
+function lowerBound(sorted: readonly number[], value: number) {
+  let start = 0;
+  let end = sorted.length;
+  while (start < end) {
+    const middle = Math.floor((start + end) / 2);
+    if (sorted[middle] < value) start = middle + 1;
+    else end = middle;
+  }
+  return start;
 }

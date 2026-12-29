@@ -1,4 +1,5 @@
 import type { ConnectionConfig } from "@/types/database";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 
 export interface PostgresForeignTableCreateOptions {
   server: string;
@@ -10,8 +11,7 @@ export interface PostgresForeignTableDraft extends PostgresForeignTableCreateOpt
 }
 
 export function supportsPostgresForeignTableCreation(connection?: Pick<ConnectionConfig, "db_type" | "driver_profile">): boolean {
-  const profile = connection?.driver_profile?.trim().toLowerCase();
-  return connection?.db_type === "postgres" && (!profile || profile === "postgres");
+  return isNativePostgresProfile(connection?.db_type, connection?.driver_profile?.trim().toLowerCase());
 }
 
 export function emptyPostgresForeignTableDraft(): PostgresForeignTableDraft {

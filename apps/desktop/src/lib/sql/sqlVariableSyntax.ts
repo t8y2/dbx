@@ -23,6 +23,7 @@ export interface SqlVariableSyntaxToggles {
   mybatis: boolean; // #{name}
   sqlserver: boolean; // @name
   substitution: boolean; // &name, &&name
+  dollar: boolean; // $name
   atSet: boolean; // @set name = value;  (expandSqlVariables)
 }
 
@@ -34,11 +35,12 @@ export const DEFAULT_SQL_VARIABLE_SYNTAX_TOGGLES: SqlVariableSyntaxToggles = {
   mybatis: true,
   sqlserver: true,
   substitution: false,
+  dollar: false,
   atSet: true,
 };
 
 // Fixed order for iterating the toggles in the settings UI.
-export const SQL_VARIABLE_SYNTAX_KEYS = ["positional", "named", "shell", "bracketedShell", "mybatis", "sqlserver", "substitution", "atSet"] as const satisfies readonly (keyof SqlVariableSyntaxToggles)[];
+export const SQL_VARIABLE_SYNTAX_KEYS = ["positional", "named", "shell", "bracketedShell", "mybatis", "sqlserver", "substitution", "dollar", "atSet"] as const satisfies readonly (keyof SqlVariableSyntaxToggles)[];
 
 // Display tokens (code symbols, not translated) shown next to each toggle.
 export const SQL_VARIABLE_SYNTAX_TOKENS: Record<keyof SqlVariableSyntaxToggles, string> = {
@@ -49,6 +51,7 @@ export const SQL_VARIABLE_SYNTAX_TOKENS: Record<keyof SqlVariableSyntaxToggles, 
   mybatis: "#{name}",
   sqlserver: "@name",
   substitution: "&name",
+  dollar: "$name",
   atSet: "@set …;",
 };
 
@@ -96,6 +99,7 @@ export function defaultSqlVariableSyntaxToggles(dbType?: DatabaseType, compatibi
     mybatis: true,
     sqlserver: true,
     substitution: isOracleSubstitutionDatabase(dbType, compatibilityMode),
+    dollar: dbType === "duckdb",
     atSet: true,
   };
 }
@@ -116,6 +120,7 @@ export function resolveSqlVariableSyntaxToggles(overrides: SqlVariableSyntaxOver
       mybatis: false,
       sqlserver: false,
       substitution: false,
+      dollar: false,
       atSet: false,
     };
   }
@@ -129,6 +134,7 @@ export function resolveSqlVariableSyntaxToggles(overrides: SqlVariableSyntaxOver
     mybatis: partial?.mybatis ?? defaults.mybatis,
     sqlserver: partial?.sqlserver ?? defaults.sqlserver,
     substitution: partial?.substitution ?? defaults.substitution,
+    dollar: partial?.dollar ?? defaults.dollar,
     atSet: partial?.atSet ?? defaults.atSet,
   };
 }

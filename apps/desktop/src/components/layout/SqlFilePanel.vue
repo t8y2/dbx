@@ -24,6 +24,8 @@ import {
   Pencil,
   ArrowDownAZ,
   ArrowUpAZ,
+  Clock,
+  Calendar,
   GripVertical,
   Check,
   Database,
@@ -52,6 +54,8 @@ import type { DatabaseType } from "@/types/database";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { copyFilePathsToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
+import { isCopySidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
 import {
   externalSqlFileConnectionIds,
   forgetExternalSqlFileTarget,
@@ -72,7 +76,7 @@ import * as api from "@/lib/backend/api";
 import type { SqlFileEntry } from "@/lib/backend/api";
 import { getSqlFileFilter, getSqlFileFolderPaths, saveSqlFileFilter, saveSqlFileFolderPaths, notifySqlFileFoldersChanged } from "@/lib/sqlFile/sqlFileFolders";
 import { getSqlFileDisplayMode, getSqlFileExpandedConnectionIds, getSqlFileFoldersUiState, saveSqlFileDisplayMode, saveSqlFileExpandedConnectionIds, saveSqlFileFoldersUiState, type SqlFileDisplayMode, type SqlFileFolderUiState } from "@/lib/sqlFile/sqlFileUiState";
-import { filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
+import { compareSqlFileModifiedTime, filterAndSortSqlFileEntries, getSqlFileSortOrder, saveSqlFileSortOrder, type SqlFileSortOrder } from "@/lib/sql/sqlFileTreeFilter";
 import { orderedListSelectionIntent, type OrderedListSelectionItem } from "@/lib/selection/orderedListSelection";
 import { saveSqlFileOpenMode, useSqlFileOpenMode, type SqlFileOpenMode } from "@/lib/sqlFile/sqlFileInteraction";
 import { getSqlFileOrder, saveSqlFileOrder, reorderSqlFiles, remapSqlFileOrder, sqlFileParentPath, type SqlFileOrder } from "@/lib/sqlFile/sqlFileOrder";
@@ -190,7 +194,10 @@ const sortOptions = computed(() => [
   { order: "manual" as const, label: t("sqlFileTree.sortManual"), icon: GripVertical },
   { order: "asc" as const, label: t("sqlLibrary.sortNameAsc"), icon: ArrowDownAZ },
   { order: "desc" as const, label: t("sqlLibrary.sortNameDesc"), icon: ArrowUpAZ },
+  { order: "modified-desc" as const, label: t("sqlLibrary.sortDateDesc"), icon: Clock },
+  { order: "modified-asc" as const, label: t("sqlLibrary.sortDateAsc"), icon: Calendar },
 ]);
+const sortMenuItems = computed<ContextMenuItem[]>(() => sortOptions.value.map(({ order, label, icon }) => ({ label, action: () => setSortOrder(order), icon })));
 const currentSortOption = computed(() => sortOptions.value.find((option) => option.order === sortOrder.value)!);
 const userCollapsedDuringSearch = ref<Set<string>>(new Set());
 
@@ -556,6 +563,18 @@ async function copyPath(path: string) {
   } catch {
     toast(t("sqlFileTree.copyFailed"), 3000);
   }
+}
+
+async function copyFilesToClipboard(paths: readonly string[]) {
+  const uniquePaths = [...new Set(paths.filter((path) => path.length > 0))];
+  if (uniquePaths.length === 0) return;
+  try {
+    await copyFilePathsToSystemClipboard(uniquePaths);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+    return;
+  }
+  toast(t("savedSql.copied", { count: uniquePaths.length }), 2000);
 }
 
 interface ProcessedFolder {
@@ -940,6 +959,8 @@ function compareConnectionFileRows(left: ConnectionFileRow, right: ConnectionFil
     if (rankComparison !== 0) return rankComparison;
   }
 
+  const byModifiedTime = compareSqlFileModifiedTime(left.entry, right.entry, sortOrder.value);
+  if (byModifiedTime !== 0) return byModifiedTime;
   const nameComparison = left.entry.name.localeCompare(right.entry.name, undefined, { numeric: true, sensitivity: "base" });
   if (nameComparison !== 0) return sortOrder.value === "desc" ? -nameComparison : nameComparison;
   return left.entry.path.localeCompare(right.entry.path);
@@ -1043,9 +1064,81 @@ const visibleRowIds = computed(() => {
 
 const activeItemIndex = computed(() => visibleItems.value.findIndex((item) => item.id === activeKey.value));
 
+const pointerInsideFileTree = ref(false);
+const shortcutCopyFile = computed(() => settingsStore.editorSettings.shortcuts.copySidebarSelection);
+
 function focusTree() {
+  window.getSelection()?.removeAllRanges();
   fileTree.value?.focus({ preventScroll: true });
 }
+
+function selectedCopyableFilePaths(): string[] {
+  if (displayMode.value === "connection") {
+    if (selectedKeys.value.size > 0) {
+      return [...new Set(expandedConnectionRows.value.filter((row) => selectedKeys.value.has(row.id)).map((row) => row.entry.path))];
+    }
+    if (activeKey.value) {
+      const row = expandedConnectionRows.value.find((item) => item.id === activeKey.value);
+      if (row) return [row.entry.path];
+    }
+    return [];
+  }
+  if (selectedKeys.value.size > 0) {
+    return [...new Set(visibleItems.value.filter((item) => item.type === "file" && selectedKeys.value.has(item.id)).map((item) => item.path))];
+  }
+  if (activeKey.value) {
+    const item = visibleItems.value.find((row) => row.type === "file" && row.id === activeKey.value);
+    if (item) return [item.path];
+  }
+  return [];
+}
+
+function isFileTreeClipboardActive(): boolean {
+  const tree = fileTree.value;
+  if (!tree || tree.offsetParent === null) return false;
+  if (filterSettingsOpen.value || showCreateDialog.value || showCreateFolderDialog.value || showRenameDialog.value || showRenameFolderDialog.value || showDeleteDialog.value || showDeleteFolderDialog.value || showChangeFileConnection.value) {
+    return false;
+  }
+  if (window.getSelection()?.toString()) return false;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && active.closest("input, textarea, select, [contenteditable='true'], .cm-content, [role='dialog'], [role='alertdialog']")) {
+    return false;
+  }
+  if (active instanceof Node && tree.contains(active)) return true;
+  return pointerInsideFileTree.value && (!active || active === document.body);
+}
+
+function onWindowFileTreeKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || !isFileTreeClipboardActive()) return;
+  if (!isCopySidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) return;
+  const paths = selectedCopyableFilePaths();
+  if (paths.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  markFileClipboardCopyHandled();
+  void copyFilesToClipboard(paths);
+}
+
+function onWindowFileTreeCopy(event: ClipboardEvent) {
+  if (event.defaultPrevented || !isFileTreeClipboardActive()) return;
+  const paths = selectedCopyableFilePaths();
+  if (paths.length === 0) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.stopImmediatePropagation();
+  if (isRecentFileClipboardCopy()) return;
+  markFileClipboardCopyHandled();
+  void copyFilesToClipboard(paths);
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onWindowFileTreeKeydown, true);
+  window.addEventListener("copy", onWindowFileTreeCopy, true);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onWindowFileTreeKeydown, true);
+  window.removeEventListener("copy", onWindowFileTreeCopy, true);
+});
 
 function restoreTreeFocus(event: Event) {
   event.preventDefault();
@@ -1199,6 +1292,7 @@ function handlePathClick(rootPath: string, path: string, type: NodeKind, event: 
 }
 
 function handleGroupedFileClick(row: ConnectionFileRow, event: MouseEvent) {
+  focusTree();
   const key = row.id;
   const repeatedClick = event.detail > 1 && lastClickedKey === key;
   lastClickedKey = key;
@@ -1515,11 +1609,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       items.push({
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       });
       items.push({ label: "", separator: true });
       items.push({ label: t("sqlFileTree.refreshAll"), action: refreshAll, icon: RefreshCw });
@@ -1543,11 +1633,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.refreshFolder"), action: () => refreshFolder(target.folderPath), icon: RefreshCw },
@@ -1570,11 +1656,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       {
         label: t("sqlLibrary.sortFiles"),
         icon: ArrowDownAZ,
-        children: [
-          { label: t("sqlFileTree.sortManual"), action: () => setSortOrder("manual"), icon: GripVertical },
-          { label: t("sqlLibrary.sortNameAsc"), action: () => setSortOrder("asc"), icon: ArrowDownAZ },
-          { label: t("sqlLibrary.sortNameDesc"), action: () => setSortOrder("desc"), icon: ArrowUpAZ },
-        ],
+        children: sortMenuItems.value,
       },
       { label: "", separator: true },
       { label: t("sqlFileTree.renameFolder"), action: () => openRenameFolderDialog(target), icon: Pencil },
@@ -1599,9 +1681,12 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       icon: Database,
     });
   }
+  const targetFileKey = nodeKey(target.folderPath, "file", target.entry.path);
+  const copyFilePaths = selectedKeys.value.has(targetFileKey) ? selectedCopyableFilePaths() : [target.entry.path];
   items.push(
     { label: "", separator: true },
     { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.entry.path), icon: FolderSearch },
+    { label: t("savedSql.copyFile"), action: () => copyFilesToClipboard(copyFilePaths.length ? copyFilePaths : [target.entry.path]), icon: Copy, shortcut: shortcutCopyFile.value },
     { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.entry.path), icon: Copy },
     { label: "", separator: true },
     { label: t("sqlFileTree.renameFile"), action: () => openRenameDialog(target), icon: Pencil },
@@ -1674,7 +1759,7 @@ function clearContextTarget() {
             </Button>
           </DropdownMenuTrigger>
         </LightTooltip>
-        <DropdownMenuContent align="end" @close-auto-focus="restoreTreeFocus">
+        <DropdownMenuContent align="end" class="w-max max-w-[calc(100vw-16px)]" @close-auto-focus="restoreTreeFocus">
           <DropdownMenuItem v-for="option in sortOptions" :key="option.order" class="gap-2" @select="setSortOrder(option.order)">
             <component :is="option.icon" class="h-3.5 w-3.5" />
             {{ option.label }}
@@ -1720,6 +1805,8 @@ function clearContextTarget() {
           aria-multiselectable="true"
           :aria-activedescendant="activeItemIndex >= 0 ? `${treeId}-row-${activeItemIndex}` : undefined"
           @keydown="handleTreeKeydown"
+          @mouseenter="pointerInsideFileTree = true"
+          @mouseleave="pointerInsideFileTree = false"
           @click="handlePanelClick"
           @contextmenu.capture="contextTarget = { kind: 'panel' }"
           @contextmenu.prevent="

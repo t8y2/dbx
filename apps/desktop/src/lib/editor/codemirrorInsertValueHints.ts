@@ -82,10 +82,32 @@ export function isInsertValueHintDecorationAt(decorations: DecorationSet, pos: n
   return found;
 }
 
-function interestRanges(view: EditorView): TextRange[] {
-  const ranges: TextRange[] = view.visibleRanges.map((range) => ({ from: range.from, to: range.to }));
-  const cursor = view.state.selection.main.head;
-  ranges.push({ from: cursor, to: cursor });
+type HintView = Pick<EditorView, "state" | "visibleRanges">;
+
+const INSERT_HINT_PADDING = 32 * 1024;
+
+// CodeMirror exposes a fragment per long line. Adjacent fragments can share
+// their lexical context without parsing the same statements once per line.
+function insertHintInterestRanges({ visibleRanges, state }: HintView): TextRange[] {
+  const cursor = state.selection.main.head;
+  const ranges: TextRange[] = [];
+  let canMerge = false;
+  for (const { from, to } of visibleRanges) {
+    const previous = ranges[ranges.length - 1];
+    const nearby = previous && from - previous.to <= INSERT_HINT_PADDING && to - previous.from <= MAX_INSERT_HINT_RANGE_LENGTH;
+    // Do not merge across a possible dollar-quoted body. The probe below
+    // resolves its delimiters at the endpoints of each window.
+    const end = Math.min(to, from + MAX_INSERT_HINT_RANGE_LENGTH);
+    const hasDollar = state.doc.sliceString(nearby ? previous.to : from, end).includes("$");
+    if (nearby && canMerge && !hasDollar) {
+      previous.to = to;
+    } else {
+      ranges.push({ from, to: end });
+    }
+    canMerge = !hasDollar;
+  }
+  // Retain the cursor probe when it lies outside the bounded ranges.
+  if (!ranges.some((range) => range.from <= cursor && cursor <= range.to && !state.doc.sliceString(range.from, range.to).includes("$"))) ranges.push({ from: cursor, to: cursor });
   return ranges;
 }
 
@@ -99,36 +121,39 @@ function shiftClause(clause: InsertValuesClause, offset: number): InsertValuesCl
 }
 
 /** Parse INSERT hints using only local slices around interest ranges — no full-document tokenize. */
-function parseClausesNearView(view: EditorView, dialectId: string): InsertValuesClause[] {
+function parseClausesNearView(view: HintView, dialectId: string): InsertValuesClause[] {
   const doc = view.state.doc;
   const clauses: InsertValuesClause[] = [];
   const seenStmtStarts = new Set<number>();
+  const cursor = view.state.selection.main.head;
 
-  for (const range of interestRanges(view)) {
+  for (const range of insertHintInterestRanges(view)) {
     // Pull a bounded neighborhood from the doc instead of materializing the whole script
     // or an entire multi-megabyte single line.
-    const pad = 32 * 1024;
-    const boundedTo = Math.min(range.to, range.from + MAX_INSERT_HINT_RANGE_LENGTH);
-    let sliceFrom = Math.max(0, range.from - pad);
+    let sliceFrom = Math.max(0, range.from - INSERT_HINT_PADDING);
     // When the cursor sits inside a PostgreSQL dollar-quoted routine body, a slice that still
     // includes the opening $tag$ makes expandToSqlStatementWindow treat the whole body as one
     // opaque literal. Advance sliceFrom past the opening delimiter instead.
-    const sliceTo = Math.min(doc.length, boundedTo + pad);
+    const sliceTo = Math.min(doc.length, range.to + INSERT_HINT_PADDING);
     let dollarQuoteStart: number | null = null;
-    if (sliceTo > sliceFrom && doc.sliceString(sliceFrom, sliceTo).includes("$")) {
-      const probePos = Math.min(doc.length, Math.max(range.from, boundedTo));
+    let slice = doc.sliceString(sliceFrom, sliceTo);
+    if (slice.includes("$")) {
+      const probePos = Math.min(doc.length, Math.max(range.from, range.to));
       dollarQuoteStart = findEnclosingDollarQuoteStartInText(doc, probePos) ?? findEnclosingDollarQuoteStartInText(doc, range.from);
     }
     if (dollarQuoteStart !== null) {
       const openingTag = matchDollarQuoteTag(doc.sliceString(dollarQuoteStart, Math.min(doc.length, dollarQuoteStart + 64)), 0);
-      if (openingTag) sliceFrom = Math.max(sliceFrom, dollarQuoteStart + openingTag.length);
+      if (openingTag && dollarQuoteStart + openingTag.length > sliceFrom) {
+        const start = dollarQuoteStart + openingTag.length;
+        slice = slice.slice(start - sliceFrom);
+        sliceFrom = start;
+      }
     }
     if (sliceTo <= sliceFrom) continue;
-    const slice = doc.sliceString(sliceFrom, sliceTo);
-    // Cheap reject before lexing: a statement window is a substring of the slice, so no INSERT in
-    // the slice means none in the window.
-    if (!/insert/i.test(slice)) continue;
-    const window = expandToSqlStatementWindow(slice, range.from - sliceFrom, boundedTo - sliceFrom, dialectId);
+    // A following INSERT in the right padding cannot label values in this
+    // range. This is common when only the ends of long rows are visible.
+    if (!/insert/i.test(slice.slice(0, range.to - sliceFrom))) continue;
+    const window = expandToSqlStatementWindow(slice, range.from - sliceFrom, range.to - sliceFrom, dialectId);
     if (window.to <= window.from) continue;
     const absStart = sliceFrom + window.from;
     if (seenStmtStarts.has(absStart)) continue;
@@ -137,13 +162,19 @@ function parseClausesNearView(view: EditorView, dialectId: string): InsertValues
     // Cheap reject: skip tokenize when the window clearly has no INSERT.
     if (!/\binsert\b/i.test(stmt)) continue;
     for (const clause of parseInsertValuesClauses(stmt, dialectId)) {
-      clauses.push(shiftClause(clause, absStart));
+      // A merged range can bridge folded content. Never fetch metadata for
+      // an INSERT that lies entirely inside such a gap.
+      const start = absStart + clause.span.start;
+      const end = absStart + clause.span.end;
+      if ((cursor >= start && cursor <= end) || view.visibleRanges.some((visible) => visible.to >= start && visible.from <= end)) {
+        clauses.push(shiftClause(clause, absStart));
+      }
     }
   }
   return clauses;
 }
 
-function buildHints(view: EditorView, options: InsertValueHintsExtensionOptions): InsertValueHint[] {
+export function visibleInsertValueHints(view: HintView, options: InsertValueHintsExtensionOptions): InsertValueHint[] {
   const clauses = parseClausesNearView(view, options.getDialectId?.() ?? "mysql");
   for (const clause of clauses) {
     if (clause.columns !== null) continue;
@@ -246,7 +277,7 @@ export function createInsertValueHintsExtension(options: InsertValueHintsExtensi
 
       private compute(view: EditorView): DecorationSet {
         if (!(options.isEnabled?.() ?? true)) return Decoration.none;
-        return decorationsForHints(buildHints(view, options));
+        return decorationsForHints(visibleInsertValueHints(view, options));
       }
     },
     { decorations: (value) => value.decorations },

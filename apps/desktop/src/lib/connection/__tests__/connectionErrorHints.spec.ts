@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isMysqlPasswordExpiredFailure, isOraclePasswordExpiredFailure, isPasswordExpiredFailure, isSqliteMissingEncryptionPasswordFailure, takeAgentStartupTrustDirHint } from "@/lib/connection/connectionErrorHints";
 import type { ConnectionConfig } from "@/types/database";
 
 function mysqlConfig(urlParams: string | undefined): ConnectionConfig {
@@ -39,7 +39,9 @@ const t = (key: string, named?: Record<string, unknown>) => {
   if (key === "connection.mysqlUnsupportedCertVersionHint") return "Replace the certificate or use Required mode.";
   if (key === "connection.mysqlMissingPasswordHint") return "No database password was sent.";
   if (key === "connection.mysqlPasswordExpiredHint") return "This MySQL account's password has expired.";
+  if (key === "connection.oraclePasswordExpiredHint") return "This Oracle account's password has expired (ORA-28001).";
   if (key === "connection.jdbcMissingRuntimeDependencyHint") return "Install from Maven or import every dependency JAR.";
+  if (key === "connection.agentStartupTrustDirHint") return `Add ${named?.dir} to the trusted list.`;
   return key;
 };
 
@@ -75,7 +77,7 @@ describe("appendConnectionErrorHints", () => {
     expect(appendConnectionErrorHints(config, error.replace("1045", "1044"), t)).not.toContain("Login username:");
   });
 
-  it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
+  it.each(["ssl-mode=preferred", "sslMode=REQUIRED", "ssl-mode=verify_ca", "ssl-mode=verify_identity", "ssl-mode=disabled&tlsServerName=db.example.com"])("explains unsupported TLS versions without recommending disabling TLS (%s)", (params) => {
     const message = appendConnectionErrorHints(mysqlConfig(params), legacyTlsError, t);
 
     expect(message).toContain(legacyTlsError);
@@ -145,6 +147,22 @@ describe("appendConnectionErrorHints", () => {
     const hinted = appendConnectionErrorHints(config, err1862, t);
     expect(hinted).toContain(err1862);
     expect(hinted).toContain("This MySQL account's password has expired.");
+  });
+
+  it("recognizes Oracle expired password errors (ORA-28001) and appends a helpful hint", () => {
+    const config: ConnectionConfig = { ...mysqlConfig(undefined), db_type: "oracle", port: 1521, password: "old" };
+    const err28001 = "ORA-28001: the password has expired";
+    const err28001v23 = "ORA-28001: The account has expired. The password must be changed.";
+
+    expect(isOraclePasswordExpiredFailure(config, err28001)).toBe(true);
+    expect(isOraclePasswordExpiredFailure(config, err28001v23)).toBe(true);
+    expect(isPasswordExpiredFailure(config, err28001)).toBe(true);
+    expect(isOraclePasswordExpiredFailure(mysqlConfig(undefined), err28001)).toBe(false);
+    expect(isOraclePasswordExpiredFailure(config, "ORA-01017: invalid username/password; logon denied")).toBe(false);
+
+    const hinted = appendConnectionErrorHints(config, err28001, t);
+    expect(hinted).toContain(err28001);
+    expect(hinted).toContain("This Oracle account's password has expired (ORA-28001).");
   });
 
   it("adds a MySQL TLS hint for non-disabled TLS failures", () => {
@@ -245,5 +263,34 @@ describe("appendConnectionErrorHints", () => {
     const error = "Missing Java class com.alibaba.fastjson.JSONException. Install the required runtime dependency.";
 
     expect(appendConnectionErrorHints(mysqlConfig(undefined), error, t)).toBe(error);
+  });
+
+  it("turns the agent startup trust-dir marker into a localized hint with the real directory", () => {
+    const config = { ...mysqlConfig(undefined), db_type: "mongodb" as const, port: 27017 };
+    const error = "Agent startup timed out (15s)";
+    const dir = "C:\\Users\\张三\\$dbx dir\\.dbx\\agents";
+    const message = appendConnectionErrorHints(config, `${error}\nDBX_AGENT_STARTUP_TRUST_DIR:${dir}`, t);
+
+    expect(message).toContain(error);
+    expect(message).toContain(`Add ${dir} to the trusted list.`);
+    expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    expect(appendConnectionErrorHints(config, message, t)).toBe(message);
+  });
+
+  it("keeps the trust-dir hint for non-MySQL configs and unknown configs", () => {
+    const raw = "Failed to spawn agent process java: Access is denied\nDBX_AGENT_STARTUP_TRUST_DIR:/home/alice/.dbx/agents";
+
+    for (const config of [jdbcConfig(), undefined]) {
+      const message = appendConnectionErrorHints(config, raw, t);
+      expect(message).toContain("Failed to spawn agent process java: Access is denied");
+      expect(message).toContain("Add /home/alice/.dbx/agents to the trusted list.");
+      expect(message).not.toContain("DBX_AGENT_STARTUP_TRUST_DIR");
+    }
+  });
+
+  it("strips an empty trust-dir marker without inventing a directory", () => {
+    const parsed = takeAgentStartupTrustDirHint("Agent startup timed out (15s)\r\nDBX_AGENT_STARTUP_TRUST_DIR:  \r\n");
+
+    expect(parsed).toEqual({ message: "Agent startup timed out (15s)", agentDir: null });
   });
 });

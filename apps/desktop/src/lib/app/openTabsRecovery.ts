@@ -16,14 +16,42 @@ function safeFileStem(tabId: string): string {
 export async function writeOpenTabSqlRecovery(tabId: string, sql: string): Promise<string | null> {
   if (!isTauriRuntime()) return null;
   try {
-    const [{ appDataDir, join }, { exists, mkdir, writeTextFile }] = await Promise.all([import("@tauri-apps/api/path"), import("@tauri-apps/plugin-fs")]);
-    const directory = await join(await appDataDir(), OPEN_TAB_RECOVERY_DIR);
-    if (!(await exists(directory))) await mkdir(directory, { recursive: true });
-    const path = await join(directory, `${safeFileStem(tabId)}.sql`);
-    await writeTextFile(path, sql);
-    return path;
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string>("save_open_tab_recovery", { stem: safeFileStem(tabId), sql });
   } catch (error) {
     console.warn("[DBX][open-tabs:sql-spill:error]", error);
     return null;
   }
+}
+
+async function recoveryExists(path: string) {
+  try {
+    const { exists } = await import("@tauri-apps/plugin-fs");
+    return await exists(path);
+  } catch {
+    return false;
+  }
+}
+
+/** Called inside the ordered workspace save queue. Keep only the latest
+ * successfully written body for each live spill, including closed drafts. */
+export function createSqlRecoveryWriter(write = writeOpenTabSqlRecovery, exists = recoveryExists) {
+  const saved = new Map<string, { sql: string; path: string }>();
+  return async (spills: readonly { tabId: string; sql: string }[]) => {
+    const live = new Set(spills.map((spill) => spill.tabId));
+    for (const id of saved.keys()) if (!live.has(id)) saved.delete(id);
+    const paths = new Map<string, string>();
+    // Avoid holding multiple multi-megabyte IPC arguments at the same time.
+    for (const { tabId, sql } of spills) {
+      const previous = saved.get(tabId);
+      const path = previous?.sql === sql && (await exists(previous.path)) ? previous.path : await write(tabId, sql);
+      if (!path) {
+        saved.delete(tabId);
+        continue;
+      }
+      saved.set(tabId, { sql, path });
+      paths.set(tabId, path);
+    }
+    return paths;
+  };
 }

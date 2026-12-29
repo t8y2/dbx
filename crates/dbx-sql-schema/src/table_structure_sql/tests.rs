@@ -15008,6 +15008,50 @@ fn sqlserver_unchanged_computed_column_and_rename_or_comment_do_not_drop() {
 }
 
 #[test]
+fn sqlserver_computed_rebuild_preserves_identifier_spelling_and_escaped_brackets() {
+    for (original, expression, rebuild) in [
+        ("[unit price]", "[unit  price]", true),
+        ("[Qty]", "[qty]", true),
+        ("Qty", "qty", true),
+        ("[a]]b c]", "[a]]b  c]", true),
+        ("[a]]b c] + 1", "([a]]b c]  +  1)", false),
+        ("'Yes'", "'yes'", true),
+    ] {
+        let mut total = column("total");
+        total.original = Some(ColumnInfo {
+            name: total.name.clone(),
+            data_type: total.data_type.clone(),
+            is_nullable: true,
+            extra: Some(format!("computed AS ({original})")),
+            ..Default::default()
+        });
+        total.original_position = Some(0);
+        total.extra = Some(ColumnExtra {
+            generated: Some(ColumnGenerated { expression: expression.into(), storage: Some("VIRTUAL".into()) }),
+            ..Default::default()
+        });
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::SqlServer,
+            Some("dbo"),
+            "orders",
+            vec![total],
+        ));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        if rebuild {
+            assert_eq!(
+                result.statements,
+                [
+                    "ALTER TABLE [dbo].[orders] DROP COLUMN [total];".to_string(),
+                    format!("ALTER TABLE [dbo].[orders] ADD [total] AS ({expression});"),
+                ]
+            );
+        } else {
+            assert!(result.statements.is_empty(), "{:?}", result.statements);
+        }
+    }
+}
+
+#[test]
 fn sqlserver_modifying_computed_column_formula_or_persisted_rebuilds_with_drop_and_add() {
     let mut total = column("TOTAL_AMOUNT");
     total.data_type = "decimal(28,2)".to_string();

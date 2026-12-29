@@ -337,7 +337,7 @@ fn parse_sqlserver_computed_raw(extra: &str) -> Option<(&str, bool)> {
 /// into `(normalized_expression, is_persisted)` for edit detection.
 pub(super) fn original_sqlserver_computed_values(extra: &str) -> Option<(String, bool)> {
     let (inner, is_persisted) = parse_sqlserver_computed_raw(extra)?;
-    Some((normalize_generation_expression(inner), is_persisted))
+    Some((normalize_generation_expression(StructureDialect::SqlServer, inner), is_persisted))
 }
 
 pub(super) fn original_sqlserver_computed_clause(column: &EditableStructureColumn) -> Option<String> {
@@ -451,20 +451,16 @@ pub(super) fn normalize_mysql_generated_storage(storage: Option<&str>) -> &'stat
     }
 }
 
-/// Normalizes a generation expression for edit detection: whitespace is
-/// collapsed and keywords/identifiers compare case-insensitively, while the
-/// contents of quoted string literals ('...' and "...") keep their exact
-/// spelling — a user editing only the case of a literal ('Yes' → 'yes') must
-/// still register as a change, because MySQL stores and evaluates that
-/// difference verbatim.
-pub(super) fn normalize_generation_expression(expression: &str) -> String {
+/// Collapse whitespace outside quoted tokens. SQL Server identifiers can be
+/// case-sensitive, even without brackets. Keep MySQL's existing case folding.
+pub(super) fn normalize_generation_expression(dialect: StructureDialect, expression: &str) -> String {
+    let sqlserver = dialect == StructureDialect::SqlServer;
     let mut normalized = String::with_capacity(expression.len());
     let mut chars = expression.chars().peekable();
     let mut pending_space = false;
     while let Some(ch) = chars.next() {
-        // MySQL treats double quotes as string quotes unless ANSI_QUOTES is
-        // enabled; either way the quoted text must keep its exact spelling.
-        if ch == '\'' || ch == '"' {
+        if ch == '\'' || ch == '"' || (sqlserver && ch == '[') {
+            let closing = if ch == '[' { ']' } else { ch };
             if pending_space && !normalized.is_empty() {
                 normalized.push(' ');
             }
@@ -473,8 +469,8 @@ pub(super) fn normalize_generation_expression(expression: &str) -> String {
             // Copy the quoted text verbatim; a doubled quote is an escape inside it.
             while let Some(quoted_ch) = chars.next() {
                 normalized.push(quoted_ch);
-                if quoted_ch == ch {
-                    if chars.peek() == Some(&ch) {
+                if quoted_ch == closing {
+                    if chars.peek() == Some(&closing) {
                         normalized.push(chars.next().expect("peeked escaped quote"));
                     } else {
                         break;
@@ -488,7 +484,11 @@ pub(super) fn normalize_generation_expression(expression: &str) -> String {
                 normalized.push(' ');
             }
             pending_space = false;
-            normalized.extend(ch.to_lowercase());
+            if sqlserver {
+                normalized.push(ch);
+            } else {
+                normalized.extend(ch.to_lowercase());
+            }
         }
     }
     normalized
@@ -508,7 +508,7 @@ pub(super) fn original_mysql_generated_values(extra: &str) -> Option<(String, &'
     if expression.is_empty() {
         return None;
     }
-    let normalized = normalize_generation_expression(expression);
+    let normalized = normalize_generation_expression(StructureDialect::Mysql, expression);
     // `close` indexes the stripped string where `rest` keeps the leading
     // parenthesis, so the text after `)` starts one byte later in `rest`.
     let tail = rest[close + 2..].trim().to_ascii_lowercase();

@@ -217,6 +217,20 @@ test("parses SQL Server computed column metadata and detects rebuild conditions"
   );
 });
 
+test("SQL Server computed column comparison preserves identifier spelling and escaped brackets", () => {
+  for (const [original, expression, rebuild] of [
+    ["[unit price]", "[unit  price]", true],
+    ["[Qty]", "[qty]", true],
+    ["Qty", "qty", true],
+    ["[a]]b c]", "[a]]b  c]", true],
+    ["[a]]b c] + 1", "([a]]b c]  +  1)", false],
+    ["'Yes'", "'yes'", true],
+  ] as const) {
+    const [draft] = createColumnDrafts([{ ...columns[1]!, extra: `computed AS (${original})` }], "sqlserver");
+    assert.equal(sqlServerComputedColumnNeedsRebuild({ ...draft, extra: { generated: { expression, storage: "VIRTUAL" } } }), rebuild, expression);
+  }
+});
+
 test("rehydrates restored existing column drafts from live metadata", () => {
   const drafts = rehydrateColumnDraftsFromMetadata(
     [

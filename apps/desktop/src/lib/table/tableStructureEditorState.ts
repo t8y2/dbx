@@ -972,13 +972,15 @@ function stripSingleOuterParens(expression: string): string {
   return findMatchingClosingParenIndex(trimmed) === trimmed.length - 1 ? trimmed.slice(1, -1).trim() : trimmed;
 }
 
-function normalizeGenerationExpressionForCompare(expression: string): string {
+// SQL Server identifiers can be case-sensitive. Only collapse whitespace outside quoted tokens.
+function normalizeSqlServerComputedExpression(expression: string): string {
   const unwrapped = stripSingleOuterParens(expression);
   let normalized = "";
   let pendingSpace = false;
   for (let index = 0; index < unwrapped.length; index += 1) {
     const ch = unwrapped[index]!;
-    if (ch === "'" || ch === '"') {
+    if (ch === "'" || ch === '"' || ch === "[") {
+      const closing = ch === "[" ? "]" : ch;
       if (pendingSpace && normalized.length > 0) normalized += " ";
       pendingSpace = false;
       normalized += ch;
@@ -986,8 +988,8 @@ function normalizeGenerationExpressionForCompare(expression: string): string {
       while (index < unwrapped.length) {
         const quoted = unwrapped[index]!;
         normalized += quoted;
-        if (quoted === ch) {
-          if (unwrapped[index + 1] === ch) {
+        if (quoted === closing) {
+          if (unwrapped[index + 1] === closing) {
             normalized += unwrapped[index + 1]!;
             index += 1;
           } else {
@@ -1001,7 +1003,7 @@ function normalizeGenerationExpressionForCompare(expression: string): string {
     } else {
       if (pendingSpace && normalized.length > 0) normalized += " ";
       pendingSpace = false;
-      normalized += ch.toLowerCase();
+      normalized += ch;
     }
   }
   return normalized;
@@ -1057,7 +1059,7 @@ export function sqlServerComputedColumnNeedsRebuild(column: Pick<EditableStructu
   if (!origParsed) return true;
   const currPersisted = generated.storage === "PERSISTED" || generated.storage === "STORED";
   const origPersisted = origParsed.storage === "PERSISTED";
-  if (normalizeGenerationExpressionForCompare(currExpr) !== normalizeGenerationExpressionForCompare(origParsed.expression) || currPersisted !== origPersisted) {
+  if (normalizeSqlServerComputedExpression(currExpr) !== normalizeSqlServerComputedExpression(origParsed.expression) || currPersisted !== origPersisted) {
     return true;
   }
   return column.isNullable !== column.original.is_nullable;

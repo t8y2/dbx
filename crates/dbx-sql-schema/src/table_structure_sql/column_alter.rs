@@ -509,7 +509,7 @@ fn sqlserver_computed_changed(current_extra: Option<&ColumnExtra>, orig: Option<
     if edited.is_empty() {
         return if generated.storage.is_none() { orig_is_computed } else { true };
     }
-    let edited_normalized = normalize_generation_expression(edited);
+    let edited_normalized = normalize_generation_expression(StructureDialect::SqlServer, edited);
     let edited_persisted = normalize_sqlserver_computed_persisted(generated.storage.as_deref());
     match original_sqlserver_computed_values(orig_str) {
         Some((original_expression, original_persisted)) => {
@@ -558,7 +558,7 @@ fn mysql_generated_changed(curr: &ColumnExtra, orig: &str) -> bool {
             let edited = strip_outer_parentheses(generated.expression.trim());
             match original_mysql_generated_values(orig) {
                 Some((original_expression, original_storage)) if !edited.is_empty() => {
-                    let edited_normalized = normalize_generation_expression(edited);
+                    let edited_normalized = normalize_generation_expression(StructureDialect::Mysql, edited);
                     let edited_storage = normalize_mysql_generated_storage(generated.storage.as_deref());
                     edited_normalized != original_expression || edited_storage != original_storage
                 }

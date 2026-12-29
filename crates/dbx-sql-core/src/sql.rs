@@ -5069,13 +5069,13 @@ fn starts_with_postgres_dollar_quoted_routine_prefix(sql: &str) -> bool {
 }
 
 fn is_postgres_dollar_quoted_routine(sql: &str, profile: SqlDialectProfile) -> bool {
-    if !profile.supports_postgres_dollar_quoted_routines || !profile.supports_dollar_quoted_strings {
+    if !profile.supports_postgres_dollar_quoted_routines {
         return false;
     }
     let mut scanner = SqlScanner::with_profile(profile);
     for (idx, ch) in sql.char_indices() {
         if !scanner.is_masked()
-            && dollar_quote_tag_at_str(sql, idx).is_some()
+            && dollar_quote_tag_at_str(sql, idx, profile).is_some()
             && starts_with_postgres_dollar_quoted_routine_prefix(&sql[..idx])
         {
             return true;

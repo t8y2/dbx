@@ -21,6 +21,7 @@ mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+mod temporary_workspace;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
@@ -48,7 +49,9 @@ use commands::connection::AppState;
 use dbx_core::persistence::secret_codec::SecretKeyPolicy;
 use dbx_core::sql_dialect::dialect_loader::{register_core_dialects, DialectPluginLoader, DialectRegistry};
 use dbx_core::sql_dialect::hot_reload::DialectHotReload;
-use dbx_core::storage::{maybe_import_user_data_db, DesktopIconTheme, DesktopSettings, Storage};
+use dbx_core::storage::{
+    maybe_import_user_data_db, prefers_start_minimized_to_tray, DesktopIconTheme, DesktopSettings, Storage,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -442,8 +445,22 @@ fn append_startup_probe(message: impl AsRef<str>) {
     startup_recovery::record(message);
 }
 
-pub(crate) fn clear_startup_probe_after_frontend_ready(main_window_visible: bool) {
-    startup_recovery::mark_frontend_ready(main_window_visible);
+struct StartedInDesktopTray {
+    restore_on_reveal: AtomicBool,
+    saved_main_window_state: Option<serde_json::Value>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct MacosOpenRequest(AtomicBool);
+
+pub(crate) fn clear_startup_probe_after_frontend_ready(app: &tauri::AppHandle) {
+    let main_window = app.get_webview_window("main");
+    let main_window_visible = main_window.as_ref().is_some_and(|window| window.is_visible().unwrap_or(false));
+    let in_tray = main_window.is_some()
+        && app.try_state::<StartedInDesktopTray>().is_some_and(|state| state.restore_on_reveal.load(Ordering::Acquire))
+        && app.tray_by_id(DESKTOP_TRAY_ID).is_some();
+    startup_recovery::mark_frontend_ready(main_window_visible, in_tray);
 }
 
 fn should_confirm_app_exit_request(target_os: &str, exit_code: Option<i32>, confirmed_exit: bool) -> bool {
@@ -843,6 +860,17 @@ fn show_main_window<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> bool {
         startup_recovery::record(format!("show_main_window: workspace window \"{label}\" is missing"));
         return false;
     };
+    if label == "main"
+        && app
+            .try_state::<StartedInDesktopTray>()
+            .is_some_and(|state| state.restore_on_reveal.swap(false, Ordering::AcqRel))
+    {
+        // Restoring fullscreen or maximized state can reveal the window.
+        // Delay restoring the frame until an explicit reveal.
+        window_state_guard::restore_main_window_state(app);
+        window_state_guard::track_main_window_geometry(app);
+        prepare_main_window_for_display(app);
+    }
     if let Err(err) = window.show() {
         eprintln!("[WINDOW] show_main_window: show() failed: {err}");
         startup_recovery::record(format!("show_main_window: show() failed: {err}"));
@@ -995,8 +1023,14 @@ pub(crate) fn request_app_close<R: tauri::Runtime>(app: &tauri::AppHandle<R>, ta
 }
 
 fn register_deep_link_state<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
-    // macOS can deliver Opened before setup, so its queue must already exist.
-    builder.manage(commands::deep_link::DeepLinkOpenState::default())
+    // macOS can deliver Opened before setup, so the open queues must already exist.
+    let builder = builder
+        .manage(commands::deep_link::DeepLinkOpenState::default())
+        .manage(commands::external_sql::ExternalSqlOpenState::default())
+        .manage(commands::external_db::ExternalDbOpenState::default());
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(MacosOpenRequest::default());
+    builder
 }
 
 fn open_connection_deep_links<R: tauri::Runtime>(app: &tauri::AppHandle<R>, links: Vec<String>) {
@@ -2191,7 +2225,16 @@ pub fn run() {
         return;
     }
 
-    let context = tauri::generate_context!();
+    if temporary_workspace::run_supervisor_if_requested() {
+        return;
+    }
+    let temporary = temporary_workspace::active();
+    let mut context = tauri::generate_context!();
+    if temporary {
+        for window in &mut context.config_mut().app.windows {
+            window.incognito = true;
+        }
+    }
     #[cfg(target_os = "windows")]
     webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
 
@@ -2376,6 +2419,7 @@ pub fn run() {
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
+        .manage(commands::table_export::TableExportTasks::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
         .manage(commands::plugin_storage::PluginUiStorageState::new())
@@ -2414,12 +2458,25 @@ pub fn run() {
             let setup_start = Instant::now();
             eprintln!("[STARTUP] plugins registered in {:?}", startup_begin.elapsed());
             append_startup_probe(format!("setup entered after {:?}", startup_begin.elapsed()));
+            let data_dir_resolution = app.state::<data_dir::DataDirResolution>();
+            let data_dir = data_dir_resolution.data_dir.clone();
+            let db_path = data_dir.join("dbx.db");
+            let startup_args: Vec<String> = std::env::args().skip(1).collect();
+            #[cfg(target_os = "macos")]
+            let explicit_open_request = app.state::<MacosOpenRequest>().0.load(Ordering::Acquire);
+            #[cfg(not(target_os = "macos"))]
+            let explicit_open_request = false;
+            let requested_tray_start = startup_args.is_empty()
+                && !explicit_open_request
+                && prefers_start_minimized_to_tray(&db_path)
+                && should_setup_desktop_tray(std::env::consts::OS, true, linux_appindicator_available());
             #[cfg(not(target_os = "linux"))]
-            {
-                // Apply undecorated style and install the Windows WM_GETMINMAXINFO
-                // work-area guard before restoring a previously maximized window so
-                // startup maximization never overflows onto the taskbar.
-                apply_main_window_decorations_and_maximize_guard(app.handle());
+            // Apply undecorated style and install the Windows WM_GETMINMAXINFO
+            // work-area guard before restoring a previously maximized window so
+            // startup maximization never overflows onto the taskbar.
+            apply_main_window_decorations_and_maximize_guard(app.handle());
+            #[cfg(not(target_os = "linux"))]
+            if !requested_tray_start {
                 window_state_guard::restore_main_window_state(app.handle());
                 window_state_guard::track_main_window_geometry(app.handle());
 
@@ -2437,8 +2494,6 @@ pub fn run() {
             }
 
             append_startup_probe("resolving app data dir");
-            let data_dir_resolution = app.state::<data_dir::DataDirResolution>();
-            let data_dir = data_dir_resolution.data_dir.clone();
             let portable_mode = data_dir_resolution.is_portable_mode();
             std::fs::create_dir_all(&data_dir).expect("Failed to create data dir");
             let data_dir_mode = startup_data_dir_mode(&data_dir_resolution.mode);
@@ -2448,8 +2503,6 @@ pub fn run() {
                 Ok(result) => eprintln!("[STARTUP] data db fallback import: {result:?}"),
                 Err(err) => eprintln!("[STARTUP] data db fallback import failed: {err}"),
             }
-            let db_path = data_dir.join("dbx.db");
-
             // Failure logs from previous runs are kept only within their retention
             // limits; prune once at startup so a killed process cannot leave the
             // directory growing forever.
@@ -2458,12 +2511,14 @@ pub fn run() {
             let t = Instant::now();
             append_startup_probe(format!("opening storage file=dbx.db data_dir_mode={data_dir_mode}"));
             let storage = tauri::async_runtime::block_on(async {
-                let mut s = Storage::open_unmigrated(&db_path)
-                    .await
-                    .expect("Failed to open storage")
+                let mut s = Storage::open_unmigrated(&db_path).await.expect("Failed to open storage");
+                if temporary {
+                    return s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
+                }
+                s = s
+                    .with_secret_key_policy(data_dir_resolution.desktop_secret_key_policy())
                     .with_desktop_credential_recovery();
                 if portable_mode {
-                    s = s.with_secret_key_policy(SecretKeyPolicy::ManagedDataDir);
                     match s.prepare_portable_secret_key().await {
                         Ok(true) => append_startup_probe("portable key copied from the platform credential store"),
                         Ok(false) => {}
@@ -2486,6 +2541,10 @@ pub fn run() {
             let migration_gate = Arc::new(migration_gate::MigrationGate::new(migration_ready));
             app.manage(migration_gate.clone());
             let desktop_settings = tauri::async_runtime::block_on(storage.load_desktop_settings()).unwrap_or_default();
+            let start_in_tray = requested_tray_start
+                && migration_ready
+                && desktop_settings.show_tray_icon
+                && desktop_settings.minimize_to_tray_on_start;
             // Restore the native About version or Windows uninstall entry
             // even when the next update check is offline.
             #[cfg(any(target_os = "macos", windows))]
@@ -2498,10 +2557,12 @@ pub fn run() {
                 // Transparency must be chosen before creating the native window. Read the saved
                 // preference first so a disabled frame is never briefly shown during startup.
                 create_linux_main_window(app, desktop_settings.linux_floating_frame_enabled, linux_gpu_trial)?;
-                window_state_guard::restore_main_window_state(app.handle());
-                window_state_guard::track_main_window_geometry(app.handle());
+                if !start_in_tray {
+                    window_state_guard::restore_main_window_state(app.handle());
+                    window_state_guard::track_main_window_geometry(app.handle());
+                }
 
-                if should_show_main_window_before_setup_tasks() {
+                if !start_in_tray && should_show_main_window_before_setup_tasks() {
                     prepare_main_window_for_display(app.handle());
                     show_main_window(app.handle());
                     append_startup_probe(format!(
@@ -2605,31 +2666,33 @@ pub fn run() {
             commands::plugins::install_host_observation_bridge(app.handle(), state.clone());
             commands::connection::install_connection_liveness_bridge(app.handle(), state.clone());
             commands::connection::install_connection_idle_closed_bridge(app.handle(), state.clone());
-            let app_identifier = app.config().identifier.clone();
-            let backups = tauri::async_runtime::block_on(async {
-                background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
-            });
-            match backups {
-                Ok(backups) => {
-                    if let Err(error) = backups.resume() {
-                        log::error!("[database-backup] background registration failed: {error}");
+            if !temporary {
+                let app_identifier = app.config().identifier.clone();
+                let backups = tauri::async_runtime::block_on(async {
+                    background_backup::BackgroundBackup::new(state.clone(), data_dir.clone(), app_identifier)
+                });
+                match backups {
+                    Ok(backups) => {
+                        if let Err(error) = backups.resume() {
+                            log::error!("[database-backup] background registration failed: {error}");
+                        }
+                        app.manage(backups);
                     }
-                    app.manage(backups);
+                    Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
                 }
-                Err(error) => log::error!("[database-backup] worker startup failed: {error}"),
             }
             let mcp_http_server = Arc::new(commands::mcp_http_server::McpHttpServerState::new(data_dir.clone()));
             app.manage(mcp_http_server.clone());
-            let mcp_http_state = state.clone();
-            let mcp_gate = migration_gate.clone();
-            tauri::async_runtime::spawn(async move {
-                mcp_gate.wait().await;
-                commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
-            });
+            if !temporary {
+                let mcp_http_state = state.clone();
+                let mcp_gate = migration_gate.clone();
+                tauri::async_runtime::spawn(async move {
+                    mcp_gate.wait().await;
+                    commands::mcp_http_server::start_if_enabled(mcp_http_state, mcp_http_server).await;
+                });
+            }
             app.manage(commands::redis_pubsub_server::start_pubsub_server(state.clone()));
             app.manage(commands::saved_sql::SavedSqlStorageState { data_dir: data_dir.clone() });
-            app.manage(commands::external_sql::ExternalSqlOpenState::default());
-            app.manage(commands::external_db::ExternalDbOpenState::default());
             app.manage(commands::update::PendingUpdateState::default());
             app.manage(commands::ssh_prompt::SshPromptState::new());
             commands::ssh_prompt::install_ssh_prompt_bridge(app.handle());
@@ -2640,7 +2703,6 @@ pub fn run() {
             macos_escape_guard::install_escape_fullscreen_guard();
             #[cfg(target_os = "windows")]
             webview2_recovery::install(app.handle());
-            let startup_args: Vec<String> = std::env::args().skip(1).collect();
             let startup_links = commands::deep_link::connection_deep_links_from_args(&startup_args);
             open_connection_deep_links(app.handle(), startup_links);
             let startup_ai_config_links = commands::deep_link::ai_config_deep_links_from_args(&startup_args);
@@ -2648,13 +2710,15 @@ pub fn run() {
             let startup_plugin_install_links = commands::deep_link::plugin_install_deep_links_from_args(&startup_args);
             open_plugin_install_deep_links(app.handle(), startup_plugin_install_links);
 
-            let app_handle = app.handle().clone();
-            #[cfg(target_os = "windows")]
-            tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
-            tauri::async_runtime::spawn(async move {
-                migration_gate.wait().await;
-                commands::mcp_bridge::start(app_handle, state, data_dir);
-            });
+            if !temporary {
+                let app_handle = app.handle().clone();
+                #[cfg(target_os = "windows")]
+                tauri::async_runtime::spawn_blocking(commands::mcp::cleanup_mcp_installation_temp_files);
+                tauri::async_runtime::spawn(async move {
+                    migration_gate.wait().await;
+                    commands::mcp_bridge::start(app_handle, state, data_dir);
+                });
+            }
             eprintln!("[STARTUP] setup complete in {:?} (total {:?})", setup_start.elapsed(), startup_begin.elapsed());
             append_startup_probe(format!(
                 "setup tasks complete in {:?} total {:?}",
@@ -2662,18 +2726,44 @@ pub fn run() {
                 startup_begin.elapsed()
             ));
 
-            prepare_main_window_for_display(app.handle());
-            if should_setup_desktop_tray(
+            #[cfg(target_os = "linux")]
+            let deferred_window_restore = start_in_tray;
+            #[cfg(not(target_os = "linux"))]
+            let deferred_window_restore = requested_tray_start;
+            if !deferred_window_restore {
+                prepare_main_window_for_display(app.handle());
+            }
+            let tray_registered = if should_setup_desktop_tray(
                 std::env::consts::OS,
                 desktop_settings.show_tray_icon,
                 linux_appindicator_available(),
             ) {
-                setup_desktop_tray(app, desktop_settings.icon_theme)?;
-            }
+                match setup_desktop_tray(app, desktop_settings.icon_theme) {
+                    Ok(()) => true,
+                    Err(error) if start_in_tray => {
+                        log::warn!("[STARTUP] Unable to register the tray icon, showing the main window: {error}");
+                        false
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            } else {
+                false
+            };
             apply_desktop_icon_theme(app.handle(), desktop_settings.icon_theme)?;
             #[cfg(target_os = "macos")]
             apply_macos_development_dock_badge(app.handle())?;
-            if should_show_main_window_after_setup() {
+            if start_in_tray && tray_registered {
+                app.manage(StartedInDesktopTray {
+                    restore_on_reveal: AtomicBool::new(true),
+                    saved_main_window_state: window_state_guard::saved_main_window_state_entry(app.handle()),
+                });
+                append_startup_probe("main window intentionally hidden with a registered tray icon");
+            } else if should_show_main_window_after_setup() {
+                if deferred_window_restore {
+                    window_state_guard::restore_main_window_state(app.handle());
+                    window_state_guard::track_main_window_geometry(app.handle());
+                    prepare_main_window_for_display(app.handle());
+                }
                 show_main_window(app.handle());
                 append_startup_probe(format!(
                     "final main window show requested; {}",
@@ -2843,6 +2933,8 @@ pub fn run() {
             commands::app_settings::set_promoted_build,
             #[cfg(target_os = "linux")]
             commands::linux_clipboard::get_x11_clipboard_text_limit,
+            #[cfg(target_os = "linux")]
+            commands::linux_clipboard::write_x11_clipboard,
             commands::app_settings::complete_app_close,
             commands::app_settings::cancel_app_quit,
             commands::app_settings::complete_window_close,
@@ -2875,6 +2967,8 @@ pub fn run() {
             commands::mcp_http_server::save_mcp_http_server_settings,
             commands::mcp_http_server::mcp_http_server_status,
             commands::mcp_http_server::rotate_mcp_http_server_token,
+            commands::app_settings::load_startup_ssh_forward_ids,
+            commands::app_settings::set_startup_ssh_forward,
             commands::app_settings::load_editor_settings,
             commands::app_settings::save_editor_settings,
             commands::app_settings::load_global_search_settings,
@@ -2887,6 +2981,9 @@ pub fn run() {
             commands::app_settings::list_workspace_window_names,
             commands::app_settings::rename_workspace_window,
             commands::app_settings::delete_detached_tab_handoff,
+            commands::app_settings::save_workspace_window_snapshot,
+            commands::app_settings::load_workspace_window_snapshot,
+            commands::app_settings::list_workspace_window_snapshots,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
             commands::app_settings::load_sql_document_bookmarks,
@@ -2903,6 +3000,7 @@ pub fn run() {
             commands::support_info::get_app_support_info,
             commands::cloud_sync::webdav_sync_test,
             commands::cloud_sync::migration_status,
+            temporary_workspace::open_temporary_workspace,
             commands::cloud_sync::migration_start,
             commands::cloud_sync::migration_retry,
             commands::cloud_sync::migration_cleanup_backups,
@@ -2934,6 +3032,7 @@ pub fn run() {
             commands::cloud_sync::forget_snippet_saved_passphrase,
             commands::cloud_sync::snippet_sync_settings,
             commands::cloud_sync::save_snippet_sync_id,
+            commands::cloud_sync::initialize_snippet_sync_id,
             commands::cloud_sync::retry_snippet_legacy_cleanup,
             commands::cloud_sync::snippet_sync_upload,
             commands::cloud_sync::snippet_sync_download,
@@ -3053,6 +3152,13 @@ pub fn run() {
             commands::tab_runtime_cache::delete_tab_runtime_cache,
             commands::query::execute_query,
             commands::pl_debug::pl_debug_bootstrap,
+            commands::pl_debug::pl_routine_supports,
+            commands::pl_debug::pl_routine_inspect,
+            commands::pl_debug::pl_routine_execute,
+            commands::pl_debug::pl_routine_status,
+            commands::pl_debug::pl_routine_cancel,
+            commands::pl_debug::pl_routine_result_page,
+            commands::pl_debug::pl_routine_release_results,
             commands::pl_debug::pl_debug_inspect,
             commands::pl_debug::pl_debug_compile,
             commands::pl_debug::pl_debug_compile_status,
@@ -3063,6 +3169,7 @@ pub fn run() {
             commands::pl_debug::pl_debug_operation,
             commands::pl_debug::pl_debug_operate,
             commands::pl_debug::pl_debug_read,
+            commands::pl_debug::pl_debug_discard_results,
             commands::query::execute_conditional_update,
             commands::query::execute_multi,
             commands::query::cancel_query,
@@ -3199,6 +3306,7 @@ pub fn run() {
             commands::deep_link::pending_open_ai_config_links,
             commands::deep_link::pending_open_plugin_install_links,
             commands::table_import::preview_table_import_file,
+            commands::table_import::preview_table_import_write_sql,
             commands::table_import::preview_table_import_create_sql,
             commands::table_import::import_table_file,
             commands::table_import::cancel_table_import,
@@ -3340,11 +3448,15 @@ pub fn run() {
             commands::saved_sql::save_saved_sql_folder,
             commands::saved_sql::delete_saved_sql_folder,
             commands::saved_sql::save_saved_sql_file,
+            commands::saved_sql::update_saved_sql_targets,
             commands::saved_sql::save_default_query_content,
             commands::saved_sql::delete_saved_sql_file,
+            commands::saved_sql::restore_saved_sql_file_location,
             commands::saved_sql::saved_sql_storage_dir,
             commands::saved_sql::open_saved_sql_storage_dir,
             commands::saved_sql::sync_saved_sql_directory,
+            commands::saved_sql::copy_saved_sql_files_to_clipboard,
+            commands::saved_sql::copy_file_paths_to_clipboard,
             commands::shortcut_recording::set_shortcut_recording,
             commands::fs_open::reveal_path_in_file_manager,
             commands::fs_open::open_path_with_default_app,
@@ -3678,6 +3790,7 @@ pub fn run() {
             commands::text_export::export_query_result_json,
             commands::text_export::export_query_result_markdown,
             commands::text_export::export_query_result_html,
+            commands::text_export::export_query_result_text,
             commands::agents::list_installed_agents,
             commands::agents::list_installed_agents_local,
             commands::agents::is_agent_installed,
@@ -3725,6 +3838,11 @@ pub fn run() {
         })
         .run(|app_handle, event| {
             startup_recovery::record_run_event();
+            #[cfg(target_os = "linux")]
+            if matches!(&event, RunEvent::Exit) {
+                commands::linux_clipboard::store_clipboard_on_exit();
+            }
+
             #[cfg(not(target_os = "macos"))]
             let _ = (&app_handle, &event);
 
@@ -3754,32 +3872,37 @@ pub fn run() {
                 }
             }
 
+            if matches!(&event, RunEvent::Exit) {
+                if let Some(state) = app_handle.try_state::<StartedInDesktopTray>() {
+                    if state.restore_on_reveal.load(Ordering::Acquire) {
+                        if let Some(saved) = state.saved_main_window_state.as_ref() {
+                            window_state_guard::preserve_unopened_main_window_state(app_handle, saved);
+                        }
+                    }
+                }
+            }
+
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {
-                if urls.iter().any(|url| commands::deep_link::is_app_open_deep_link(url.as_str())) {
-                    show_main_window(app_handle);
-                }
+                let open_app = urls.iter().any(|url| commands::deep_link::is_app_open_deep_link(url.as_str()));
 
                 let links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::connection_deep_link_from_arg(&url))
                     .collect();
-                open_connection_deep_links(app_handle, links);
 
                 let ai_config_links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::ai_config_deep_link_from_arg(&url))
                     .collect();
-                open_ai_config_deep_links(app_handle, ai_config_links);
 
                 let plugin_install_links: Vec<String> = urls
                     .iter()
                     .map(|url| url.to_string())
                     .filter_map(|url| commands::deep_link::plugin_install_deep_link_from_arg(&url))
                     .collect();
-                open_plugin_install_deep_links(app_handle, plugin_install_links);
 
                 let paths: Vec<String> = urls
                     .iter()
@@ -3787,6 +3910,27 @@ pub fn run() {
                     .filter(|path| commands::external_sql::is_sql_file_path(path))
                     .map(|path| path.to_string_lossy().to_string())
                     .collect();
+                let db_paths: Vec<String> = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|path| commands::external_db::is_db_file_path(path))
+                    .map(|path| path.to_string_lossy().to_string())
+                    .collect();
+                if open_app
+                    || !links.is_empty()
+                    || !ai_config_links.is_empty()
+                    || !plugin_install_links.is_empty()
+                    || !paths.is_empty()
+                    || !db_paths.is_empty()
+                {
+                    app_handle.state::<MacosOpenRequest>().0.store(true, Ordering::Release);
+                }
+                if open_app {
+                    show_main_window(app_handle);
+                }
+                open_connection_deep_links(app_handle, links);
+                open_ai_config_deep_links(app_handle, ai_config_links);
+                open_plugin_install_deep_links(app_handle, plugin_install_links);
                 if !paths.is_empty() {
                     if let Some(state) = app_handle.try_state::<commands::external_sql::ExternalSqlOpenState>() {
                         state.push(paths.clone());
@@ -3795,12 +3939,6 @@ pub fn run() {
                     show_main_window(app_handle);
                 }
 
-                let db_paths: Vec<String> = urls
-                    .iter()
-                    .filter_map(|url| url.to_file_path().ok())
-                    .filter(|path| commands::external_db::is_db_file_path(path))
-                    .map(|path| path.to_string_lossy().to_string())
-                    .collect();
                 if !db_paths.is_empty() {
                     if let Some(state) = app_handle.try_state::<commands::external_db::ExternalDbOpenState>() {
                         state.push(db_paths.clone());

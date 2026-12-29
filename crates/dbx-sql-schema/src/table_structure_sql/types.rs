@@ -39,11 +39,12 @@ pub struct ColumnExtra {
     pub on_update_current_timestamp: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<ColumnIdentity>,
-    /// MySQL generated column. Tri-state: `None` inherits the original
-    /// definition (legacy payloads), `Some` with an empty `expression`
-    /// removes the generated-column attribute, otherwise the clause is
-    /// rendered from these values. MariaDB `PERSISTENT` is reported by
-    /// introspection as `STORED`.
+    /// MySQL generated column or SQL Server computed column. Tri-state:
+    /// `None` inherits the original definition (legacy payloads), `Some` with
+    /// an empty `expression` (and `storage: None` on SQL Server) removes the
+    /// attribute, otherwise the clause is rendered from these values. MariaDB
+    /// `PERSISTENT` is reported by introspection as `STORED`; SQL Server uses
+    /// `PERSISTED` (stored on disk) vs `VIRTUAL`/omitted (computed on read).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated: Option<ColumnGenerated>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,12 +64,13 @@ pub struct ColumnGenerated {
     /// (or whitespace-only) value means the column is not generated.
     #[serde(default)]
     pub expression: String,
-    /// `VIRTUAL` or `STORED`; `None` renders as the MySQL default `VIRTUAL`.
+    /// Storage mode: MySQL `VIRTUAL` or `STORED` (`None` renders as `VIRTUAL`);
+    /// SQL Server `PERSISTED` (or `STORED`) vs non-persisted (`VIRTUAL` / `None`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ColumnIdentity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,6 +79,8 @@ pub struct ColumnIdentity {
     pub seed: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub increment: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_value: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -95,6 +99,29 @@ pub struct ColumnInfo {
     pub character_set: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_increment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_current: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum MysqlIndexDirection {
+    Asc,
+    Desc,
+}
+
+/// Current server and engine evidence, not a request to change the table engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MysqlOrderContext {
+    pub version: String,
+    pub engine: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_comment: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -114,6 +141,11 @@ pub struct EditableStructureIndex {
     pub index_type: String,
     #[serde(default)]
     pub included_columns: Vec<String>,
+    /// MySQL only. Absence differs from an explicit all-ascending replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_directions: Option<Vec<MysqlIndexDirection>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_order_context: Option<MysqlOrderContext>,
     /// Parallel to `columns`: operator class for each key column (PostgreSQL).
     /// `None` means default operator class. The UI keeps this array in lockstep
     /// with `columns`; when empty, opclasses fall back to `original` matching.
@@ -153,10 +185,10 @@ pub struct IndexInfo {
     /// (e.g. sourced from `pg_get_indexdef`), not a plain column name.
     #[serde(default)]
     pub key_is_expression: Vec<bool>,
-    /// Parallel to `columns`: Oracle-family key order (`ASC` or `DESC`).
+    /// Parallel to `columns`: MySQL or Oracle-family key order (`ASC` or `DESC`).
     #[serde(default)]
     pub key_directions: Vec<String>,
-    /// Oracle-family index visibility (`VISIBLE` or `INVISIBLE`).
+    /// MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`).
     #[serde(default)]
     pub visibility: Option<String>,
     /// True only when expression, direction and visibility metadata are aligned and complete.
@@ -648,11 +680,13 @@ pub struct TableStructureSqlPlan {
     pub trigger_operations: Vec<OracleTriggerStructureOperation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oracle_trigger_contract: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_index_order_contract: Option<u8>,
 }
 
 impl From<TableStructureSqlResult> for TableStructureSqlPlan {
     fn from(sql: TableStructureSqlResult) -> Self {
-        Self { sql, trigger_operations: Vec::new(), oracle_trigger_contract: None }
+        Self { sql, trigger_operations: Vec::new(), oracle_trigger_contract: None, mysql_index_order_contract: None }
     }
 }
 

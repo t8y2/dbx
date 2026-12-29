@@ -2,7 +2,7 @@
 import { computed, getCurrentInstance, markRaw, nextTick, ref, shallowRef, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
-import { ArrowRightLeft, CopyPlus, Download, FolderInput, Upload, Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus } from "@lucide/vue";
+import { ArrowRightLeft, CopyPlus, Download, FolderInput, Upload, Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus, SquareArrowOutUpRight } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { Splitpanes, Pane } from "splitpanes";
@@ -29,6 +29,7 @@ import RedisPubSubPanel from "./RedisPubSubPanel.vue";
 import RedisSlowlogPanel from "./RedisSlowlogPanel.vue";
 import RedisGroupedKeyList from "./RedisGroupedKeyList.vue";
 import RedisKeyGroupingDialog from "./RedisKeyGroupingDialog.vue";
+import RedisKeyGridDialog from "./RedisKeyGridDialog.vue";
 import { defaultRedisKeyGrouping, type RedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
 import * as api from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
@@ -102,6 +103,7 @@ const isReadOnlyConnection = computed(() => {
 });
 const customGrouping = computed(() => connectionStore.getConfig(props.connectionId)?.redis_key_grouping ?? defaultRedisKeyGrouping());
 const groupingDialogOpen = ref(false);
+const keyGridOpen = ref(false);
 const groupingSaving = ref(false);
 const groupingError = ref("");
 const groupingStructureRevision = ref(0);
@@ -148,7 +150,7 @@ const props = defineProps<{
   connectionId: string;
   db: number;
   blockDangerousRedisCommands: boolean;
-  /** Tab id; search conditions are cached per tab and restored on remount. */
+  /** Tab id; search conditions and open key details are restored on remount. */
   stateKey?: string;
 }>();
 
@@ -208,6 +210,10 @@ const searchHistorySelectedIndex = ref(-1);
 const searchHistoryListboxId = `redis-key-search-history-${uuid()}`;
 let keyTemplateBlurTimer: ReturnType<typeof setTimeout> | null = null;
 const selectedKeyRaw = ref<string | null>(null);
+const cachedKeyDetails = restoredRedisKeyBrowserState?.keyDetails;
+const restoredKeyDetails = cachedKeyDetails?.connectionId === props.connectionId && cachedKeyDetails.db === props.db ? cachedKeyDetails : undefined;
+const keyDetailTabs = shallowRef<readonly RedisKeyInfo[]>(restoredKeyDetails?.tabs ?? []);
+const activeKeyDetailTab = ref<string | null>(restoredKeyDetails?.activeKeyRaw ?? null);
 const hasMore = ref(false);
 const compactPathsStorageKey = "dbx-redis-compact-key-tree";
 const compactPaths = ref(safeLocalStorageGet(compactPathsStorageKey) === "true");
@@ -446,10 +452,20 @@ function persistRedisKeyBrowserState() {
     noExpiryOnly: noExpiryOnly.value,
     ...(hasKeyTypeFilter.value ? { keyTypeFilter: keyTypeFilter.value } : {}),
     resultKeyFilter: showResultKeyFilter.value && effectivePattern.value === submittedKeyPattern.value ? resultKeyFilter.value : undefined,
+    ...(keyDetailTabs.value.length
+      ? {
+          keyDetails: {
+            connectionId: props.connectionId,
+            db: props.db,
+            tabs: keyDetailTabs.value.map(({ key_raw, key_display }) => ({ key_raw, key_display })),
+            activeKeyRaw: activeKeyDetailTab.value,
+          },
+        }
+      : {}),
   });
 }
 
-watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter, resultKeyFilter], persistRedisKeyBrowserState, { immediate: true });
+watch([searchPattern, searchMode, fuzzyKeySearch, noExpiryOnly, keyTypeFilter, defaultKeyFilter, resultKeyFilter, keyDetailTabs, activeKeyDetailTab], persistRedisKeyBrowserState, { immediate: true });
 const fetchAllFilteredKeyCount = ref<number | null>(null);
 const hasKeyMetadataFilter = computed(() => noExpiryOnly.value || hasKeyTypeFilter.value);
 // 过滤后的平铺 key 列表：未开启过滤时与 flatKeys 完全一致，避免额外开销
@@ -572,6 +588,12 @@ const keyCountText = computed(() => {
 const selectedKey = computed(() => {
   void keyMetadataEpoch.value;
   return selectedKeyRaw.value ? (flatKeyByRaw.get(selectedKeyRaw.value) ?? null) : null;
+});
+const displayedDetailKey = computed(() => {
+  const opened = keyDetailTabs.value.find((key) => key.key_raw === activeKeyDetailTab.value);
+  if (!opened) return selectedKey.value;
+  void keyMetadataEpoch.value;
+  return flatKeyByRaw.get(opened.key_raw) ?? opened;
 });
 const dangerDetailsText = computed(() => {
   if (!pendingDanger.value) return "";
@@ -1535,7 +1557,7 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
   // continue sparse searches without turning one request into a full scan.
   const isFuzzyKeySearch = searchMode.value === "key" && fuzzyKeySearch.value;
   const type = keyTypeFilter.value;
-  const keys: RedisKeyInfo[] = [];
+  const keys = new Map<string, RedisKeyInfo>();
   // DBSIZE only travels with the cursor==0 batch; carry the last observed
   // keyspace across continuation pages so their COUNT budget stays
   // keyspace-aware instead of collapsing back to the 50k floor (#12412).
@@ -1580,15 +1602,23 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
       maxIterations = Math.min(fuzzyMaxIterations, Math.max(maxIterations, availableIterations));
     }
     cursor = result.cursor;
+    // A subtree scan can already have populated an entire page of the main
+    // cursor. Treat duplicate-only pages like empty ones within the same budget.
     if (type === "all") {
-      if (result.keys.length > 0 || cursor === 0) return { ...result, total_keys: totalKeys };
+      if (cursor === 0 || result.keys.some((key) => !loadedKeyRaws.has(key.key_raw))) return { ...result, total_keys: totalKeys };
     } else {
-      keys.push(...result.keys);
-      if (cursor === 0 || result.keys.some((key) => redisKeyMatchesType(key.key_type, type))) break;
+      // Retain other types for later local filtering, once per raw key.
+      let matched = false;
+      for (const key of result.keys) {
+        if (loadedKeyRaws.has(key.key_raw) || keys.has(key.key_raw)) continue;
+        keys.set(key.key_raw, key);
+        if (redisKeyMatchesType(key.key_type, type)) matched = true;
+      }
+      if (cursor === 0 || matched) break;
     }
   }
 
-  return { cursor, keys, total_keys: totalKeys };
+  return { cursor, keys: [...keys.values()], total_keys: totalKeys };
 }
 
 /**
@@ -1619,6 +1649,17 @@ async function fetchScanBatchPage(maxIterations: number, options: { count?: numb
   return { result: filterScanResultToScope(scanned), metadataKeyCount: scanned.keys.length };
 }
 
+function advanceScan(result: RedisScanResult): number | undefined {
+  // Only a scan starting at zero requests DBSIZE. An empty final continuation
+  // can also mean every key was already loaded by a subtree scan.
+  const emptyDatabase = scanCursor.value === 0 && !result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value;
+  scanCursor.value = result.cursor;
+  hasMore.value = result.cursor !== 0 || result.cancelled === true;
+  if (!emptyDatabase && result.total_keys === 0) return undefined;
+  lastTotalKeys.value = result.total_keys;
+  return result.total_keys;
+}
+
 function appendScanResult(result: RedisScanResult, options: { updateTree?: boolean; buffer?: RedisKeyInfo[] } = {}): number {
   const newKeys = collectUniqueRedisKeys(result.keys, loadedKeyRaws);
   // 批次到达前端即为 TTL 的观测时刻，直连合并与 Fetch All 缓冲两条路径在此统一记录
@@ -1629,15 +1670,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
     appendFlatKeyRecords(newKeys);
   }
   const loadedCount = flatKeys.value.length + (options.buffer?.length ?? 0);
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  // DBSIZE is only called on the first batch page (cursor==0); subsequent
-  // pages return total_keys=0. Preserve the previously-fetched total when
-  // we get a zero from a continuation. A truly empty DB returns cursor==0
-  // and keys==[] along with total_keys==0, which we do record.
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) {
-    lastTotalKeys.value = result.total_keys;
-  }
+  const total = advanceScan(result);
 
   if (options.updateTree ?? true) {
     if (useFlatKeySearchRows.value) {
@@ -1656,7 +1689,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
 
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : loadedCount,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
 
   return newKeys.length;
@@ -1671,12 +1704,10 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
     recordKeyTtlObservedAt(key);
     added++;
   }
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) lastTotalKeys.value = result.total_keys;
+  const total = advanceScan(result);
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : baseLoadedCount + buffer.length,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
   return added;
 }
@@ -2398,6 +2429,30 @@ function toggleGroup(groupId: string) {
   }
 }
 
+function selectKeyDetail(keyRaw: string) {
+  selectedKeyRaw.value = keyRaw;
+  activeKeyDetailTab.value = keyDetailTabs.value.some((key) => key.key_raw === keyRaw) ? keyRaw : null;
+}
+
+function openKeyDetailTab(keyRaw: string) {
+  const key = flatKeyByRaw.get(keyRaw);
+  if (!key) return;
+  if (!keyDetailTabs.value.some((tab) => tab.key_raw === keyRaw)) {
+    keyDetailTabs.value = [...keyDetailTabs.value, key];
+  }
+  activeKeyDetailTab.value = keyRaw;
+  activeSidePanel.value = "detail";
+}
+
+function closeKeyDetailTabs(matches: (key: RedisKeyInfo) => boolean) {
+  const remaining = keyDetailTabs.value.filter((key) => !matches(key));
+  if (remaining.length === keyDetailTabs.value.length) return;
+  keyDetailTabs.value = remaining;
+  if (activeKeyDetailTab.value !== null && !remaining.some((key) => key.key_raw === activeKeyDetailTab.value)) {
+    activeKeyDetailTab.value = remaining[remaining.length - 1]?.key_raw ?? null;
+  }
+}
+
 function onRowClick(node: RedisKeyTreeNode, event?: MouseEvent) {
   if (suppressNextRowClick.value) {
     suppressNextRowClick.value = false;
@@ -2407,7 +2462,7 @@ function onRowClick(node: RedisKeyTreeNode, event?: MouseEvent) {
     toggleNodeCheck(node, event);
     if (node.kind === "leaf") {
       focusKeyPane();
-      selectedKeyRaw.value = node.keyRaw;
+      selectKeyDetail(node.keyRaw);
       activeSidePanel.value = "detail";
     }
     return;
@@ -2417,7 +2472,7 @@ function onRowClick(node: RedisKeyTreeNode, event?: MouseEvent) {
     return;
   }
   focusKeyPane();
-  selectedKeyRaw.value = node.keyRaw;
+  selectKeyDetail(node.keyRaw);
   activeSidePanel.value = "detail";
 }
 
@@ -2428,6 +2483,7 @@ function onRowClick(node: RedisKeyTreeNode, event?: MouseEvent) {
  * the tree once per key would cost O(keys * list) on a large keyspace.
  */
 function removeKnownKeys(keyRaws: ReadonlySet<string>) {
+  closeKeyDetailTabs((key) => keyRaws.has(key.key_raw));
   const present = new Set<string>();
   for (const keyRaw of keyRaws) {
     if (flatKeyByRaw.has(keyRaw)) present.add(keyRaw);
@@ -2474,6 +2530,10 @@ function onKeyDeleted(keyRaw: string) {
 }
 
 function onKeyRenamed(oldKeyRaw: string, newKeyRaw: string, newKeyDisplay: string) {
+  if (keyDetailTabs.value.some((key) => key.key_raw === oldKeyRaw)) {
+    keyDetailTabs.value = keyDetailTabs.value.filter((key) => key.key_raw !== newKeyRaw).map((key) => (key.key_raw === oldKeyRaw ? { ...key, key_raw: newKeyRaw, key_display: newKeyDisplay } : key));
+    if (activeKeyDetailTab.value === oldKeyRaw) activeKeyDetailTab.value = newKeyRaw;
+  }
   connectionStore.invalidateCompletionCache(props.connectionId, String(props.db));
   if (hasFilteredKeyRange.value) {
     if (redisBrowserIsActive) void loadKeys();
@@ -2623,12 +2683,14 @@ function openTransfer(mode: TransferMode, key?: string) {
 }
 
 function transferMenuItems(key: string): ContextMenuItem[] {
-  return transferActions.filter(({ mode }) => mode !== "restore").map(({ mode, icon }) => ({
-    label: t("redisTransfer." + mode),
-    icon,
-    disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
-    action: () => openTransfer(mode, key),
-  }));
+  return transferActions
+    .filter(({ mode }) => mode !== "restore")
+    .map(({ mode, icon }) => ({
+      label: t("redisTransfer." + mode),
+      icon,
+      disabled: () => selectionBusy.value || (mode !== "export" && isReadOnlyConnection.value),
+      action: () => openTransfer(mode, key),
+    }));
 }
 
 function afterTransfer(databases: number[]) {
@@ -2689,8 +2751,14 @@ function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
   }
 
   const copyText = redisKeyNameCopyText(node);
-  if (copyText === null) return [];
+  const openTabItem: ContextMenuItem = {
+    label: t("redis.openKeyDetailTab"),
+    icon: SquareArrowOutUpRight,
+    action: () => openKeyDetailTab(node.keyRaw),
+  };
+  if (copyText === null) return [openTabItem];
   return [
+    openTabItem,
     {
       label: t("redis.copyKeyName"),
       icon: Copy,
@@ -2701,7 +2769,7 @@ function redisKeyContextMenuItems(node: RedisKeyTreeNode): ContextMenuItem[] {
 }
 
 function onRedisRowContextMenu(event: MouseEvent, node: RedisKeyTreeNode, openContextMenu: (event: MouseEvent) => void) {
-  if (node.kind === "leaf") selectedKeyRaw.value = node.keyRaw;
+  if (node.kind === "leaf") selectKeyDetail(node.keyRaw);
   openContextMenu(event);
 }
 
@@ -2740,6 +2808,7 @@ async function deleteGroupSubtree(pattern: string, groupId: string) {
     // 删除作用于服务端整个前缀，本地只保留匹配该前缀之外的行；未加载的子键
     // 也已随服务端删除一起消失，因此不需要再补扫。
     const matches = createRedisKeyPatternMatcher(pattern);
+    closeKeyDetailTabs((key) => matches(key.key_display, key.key_raw));
     const removed = flatKeys.value.filter((key) => matches(key.key_display, key.key_raw));
     for (const key of removed) {
       loadedKeyRaws.delete(key.key_raw);
@@ -2786,6 +2855,7 @@ async function deleteKeyRaws(keys: string[]) {
       deletedCount += await api.redisDeleteKeys(props.connectionId, props.db, batch);
     }
     const deleted = new Set(uniqueKeys);
+    closeKeyDetailTabs((key) => deleted.has(key.key_raw));
     for (const key of deleted) {
       loadedKeyRaws.delete(key);
       ttlObservedAtByRaw.delete(key);
@@ -3147,7 +3217,7 @@ function upsertCreatedKey(value: RedisValue) {
     replaceFlatKeyRecords([keyInfo, ...flatKeys.value]);
   }
   loadedKeyRaws.add(keyInfo.key_raw);
-  selectedKeyRaw.value = keyInfo.key_raw;
+  selectKeyDetail(keyInfo.key_raw);
   rebuildTree();
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : flatKeys.value.length,
@@ -3926,6 +3996,7 @@ function unregisterRedisDbFlushedListener() {
 }
 
 function pauseRedisBrowserBackgroundWork() {
+  keyGridOpen.value = false;
   // Fetch All advances the cursor and duplicate filter before its local buffer
   // is committed. Discard that incomplete session so reactivation cannot skip
   // keys that were never rendered.
@@ -4098,9 +4169,12 @@ watch(
     }
     // ContentArea remounts this browser for scope changes; keep embedded uses
     // in sync as well so an old scan cannot populate the new scope.
+    keyGridOpen.value = false;
     transfer.value = undefined;
     commandDb.value = db;
     resetCommandDocumentation();
+    activeKeyDetailTab.value = null;
+    keyDetailTabs.value = [];
     resetLoadedKeys();
     try {
       await connectionStore.ensureConnected(connectionId, { skipIfClosedByUser: true });
@@ -4254,6 +4328,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
 
 <template>
   <div ref="rootRef" class="h-full" :style="editorFontFamilyStyle">
+    <RedisKeyGridDialog v-if="keyGridOpen" :connection-id="connectionId" :db="db" :keys="filteredFlatKeys" @close="keyGridOpen = false" />
     <RedisKeyGroupingDialog v-model:open="groupingDialogOpen" :config="customGrouping" :saving="groupingSaving" :error="groupingError" @save="saveGrouping" />
     <Splitpanes class="redis-workspace-splitpanes h-full">
       <!-- Key tree (left) -->
@@ -4421,6 +4496,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
           </div>
 
           <div class="flex shrink-0 flex-wrap items-center gap-1 border-b px-2 py-1">
+            <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" :disabled="selectionBusy || !filteredFlatKeys.length" @click="keyGridOpen = true">{{ t("redis.keyGrid") }}</Button>
             <Select :model-value="`filter-${keyTypeFilter}`" :disabled="selectionBusy" @update:model-value="setKeyTypeFilter">
               <SelectTrigger class="h-6 w-auto gap-1 px-2 text-xs" :aria-label="t('redis.filterKeyType')" data-redis-key-type-filter>
                 <SelectValue />
@@ -4483,18 +4559,10 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               <span v-if="selectionSummary.hasUnloadedKeys && checkedKeys.size === 0" class="redis-unloaded-hint truncate text-[11px] text-muted-foreground" :title="selectionBarToggleTitle">{{ t("redis.unloadedKeysHint") }}</span>
               <DropdownMenu v-if="checkedKeys.size">
                 <DropdownMenuTrigger as-child>
-                  <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu>
-                    <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }}
-                  </Button>
+                  <Button variant="ghost" size="sm" class="h-5 shrink-0 gap-1 px-1.5 text-xs" :disabled="selectionBusy" :title="t('redisTransfer.menu')" data-redis-transfer-menu> <ArrowRightLeft class="size-3.5" />{{ t("redisTransfer.menu") }} </Button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end" class="w-max min-w-44">
-                  <DropdownMenuItem
-                    v-for="item in transferActions"
-                    :key="item.mode"
-                    :data-transfer-action="item.mode"
-                    :disabled="item.mode !== 'export' && isReadOnlyConnection"
-                    @select="openTransfer(item.mode)"
-                  >
+                  <DropdownMenuItem v-for="item in transferActions" :key="item.mode" :data-transfer-action="item.mode" :disabled="item.mode !== 'export' && isReadOnlyConnection" @select="openTransfer(item.mode)">
                     <component :is="item.icon" class="size-4" />{{ t("redisTransfer." + item.mode) }}
                   </DropdownMenuItem>
                 </DropdownMenuContent>
@@ -4539,7 +4607,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             :separator="redisKeySeparator"
             :scope="`${connectionId}:${db}`"
             :structure-revision="groupingStructureRevision"
-            :selected="selectedKeyRaw"
+            :selected="displayedDetailKey?.key_raw ?? selectedKeyRaw"
             :checked="checkedKeys"
             :busy="selectionBusy"
             :metadata-epoch="keyMetadataEpoch"
@@ -4552,6 +4620,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             @check="(key, event) => toggleNodeCheck(redisKeyToFlatTreeRow(key, db).node, event)"
             :transfer-menu-items="transferMenuItems"
             @copy="(key) => copyRedisKeyName(key.key_display)"
+            @open-key-detail-tab="(key) => openKeyDetailTab(key.key_raw)"
             @delete="(key, event) => requestKeyDelete(redisKeyToFlatTreeRow(key, db).node, event)"
           />
           <div v-else-if="flatKeys.length === 0 && !loading" class="flex-1 flex flex-col items-center justify-center text-muted-foreground text-xs p-4 text-center">
@@ -4581,8 +4650,8 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   :data-redis-key-raw="row.node.kind === 'leaf' ? row.node.keyRaw : undefined"
                   class="flex items-center gap-2 border-b px-1.5 text-[13px] cursor-pointer select-none group"
                   :class="[
-                    isOpen || (row.node.kind === 'leaf' && selectedKeyRaw === row.node.keyRaw) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40',
-                    row.node.kind === 'leaf' ? (isLeafChecked(row.node.keyRaw) && selectedKeyRaw !== row.node.keyRaw ? 'bg-primary/10' : undefined) : groupSelectedCount(row.node) > 0 ? 'bg-primary/10' : undefined,
+                    isOpen || (row.node.kind === 'leaf' && displayedDetailKey?.key_raw === row.node.keyRaw) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40',
+                    row.node.kind === 'leaf' ? (isLeafChecked(row.node.keyRaw) && displayedDetailKey?.key_raw !== row.node.keyRaw ? 'bg-primary/10' : undefined) : groupSelectedCount(row.node) > 0 ? 'bg-primary/10' : undefined,
                   ]"
                   :style="{ height: '30px' }"
                   @click="onRowClick(row.node, $event)"
@@ -4761,15 +4830,28 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
             </div>
 
             <TabsContent value="detail" class="m-0 min-h-0 flex-1 flex flex-col">
+              <div v-if="keyDetailTabs.length" role="group" :aria-label="t('redis.keyDetail')" class="flex shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1">
+                <Button size="sm" variant="ghost" class="h-7 shrink-0" :aria-pressed="activeKeyDetailTab === null" :class="{ 'bg-accent text-accent-foreground': activeKeyDetailTab === null }" @click="activeKeyDetailTab = null">
+                  {{ t("redis.keyDetailPreview") }}
+                </Button>
+                <div v-for="key in keyDetailTabs" :key="key.key_raw" class="flex shrink-0 items-center rounded-md border" :class="{ 'bg-accent text-accent-foreground': activeKeyDetailTab === key.key_raw }">
+                  <Button size="sm" variant="ghost" class="h-7 max-w-48 min-w-0 px-2" :aria-pressed="activeKeyDetailTab === key.key_raw" :title="key.key_display" @click="activeKeyDetailTab = key.key_raw">
+                    <span class="truncate">{{ key.key_display }}</span>
+                  </Button>
+                  <Button size="icon" variant="ghost" class="size-6 shrink-0" :aria-label="t('redis.closeKeyDetailTab', { key: key.key_display })" @click="closeKeyDetailTabs((tab) => tab.key_raw === key.key_raw)">
+                    <X class="size-3.5" />
+                  </Button>
+                </div>
+              </div>
               <RedisValueViewer
-                v-if="selectedKey"
+                v-if="displayedDetailKey"
                 ref="valueViewerRef"
-                :key="selectedKey.key_raw"
+                :key="displayedDetailKey.key_raw"
                 :connection-id="connectionId"
                 :db="db"
-                :key-display="selectedKey.key_display"
-                :key-raw="selectedKey.key_raw"
-                :metadata="selectedKey"
+                :key-display="displayedDetailKey.key_display"
+                :key-raw="displayedDetailKey.key_raw"
+                :metadata="displayedDetailKey"
                 :preview-limit-ki-b="settingsStore.editorSettings.redisValuePreviewLimitKiB"
                 @deleted="onKeyDeleted"
                 @renamed="onKeyRenamed"
@@ -4879,17 +4961,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
       @confirm="applyDangerAction"
     />
 
-    <RedisTransferDialog
-      v-if="transfer"
-      :connection-id="connectionId"
-      :db="db"
-      :aliases="connectionStore.getConfig(connectionId)?.redis_database_aliases"
-      :mode="transfer.mode"
-      :key-raws="transfer.keys"
-      :read-only="isReadOnlyConnection"
-      @close="transfer = undefined"
-      @changed="afterTransfer"
-    />
+    <RedisTransferDialog v-if="transfer" :connection-id="connectionId" :db="db" :aliases="connectionStore.getConfig(connectionId)?.redis_database_aliases" :mode="transfer.mode" :key-raws="transfer.keys" :read-only="isReadOnlyConnection" @close="transfer = undefined" @changed="afterTransfer" />
 
     <Dialog :open="showBatchExpiryDialog" @update:open="onBatchExpiryDialogOpenChange">
       <DialogContent class="sm:max-w-[420px]">

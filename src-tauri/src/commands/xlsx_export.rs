@@ -1,6 +1,9 @@
 use dbx_core::xlsx_export::{build_xlsx_workbook_multi_with_font_family, XlsxWorksheetData};
 use serde::Deserialize;
 use serde_json::Value;
+use tauri::State;
+
+use super::table_export::TableExportTasks;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,8 +49,13 @@ pub struct QueryResultsXlsxExportRequest {
 }
 
 #[tauri::command]
-pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> Result<(), String> {
+pub async fn export_query_result_xlsx(
+    tasks: State<'_, TableExportTasks>,
+    request: QueryResultXlsxExportRequest,
+) -> Result<(), String> {
+    let tasks = tasks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let output = tasks.stage_output(&request.file_path)?;
         let mut data = XlsxWorksheetData {
             sheet_name: request.sheet_name,
             columns: request.columns,
@@ -69,15 +77,21 @@ pub async fn export_query_result_xlsx(request: QueryResultXlsxExportRequest) -> 
             request.bigint_as_text,
             request.font_family.as_deref(),
         )?;
-        std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
+        std::fs::write(output.path(), workbook).map_err(|err| err.to_string())?;
+        output.commit()
     })
     .await
     .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
-pub async fn export_query_results_xlsx(request: QueryResultsXlsxExportRequest) -> Result<(), String> {
+pub async fn export_query_results_xlsx(
+    tasks: State<'_, TableExportTasks>,
+    request: QueryResultsXlsxExportRequest,
+) -> Result<(), String> {
+    let tasks = tasks.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let output = tasks.stage_output(&request.file_path)?;
         let workbook = build_xlsx_workbook_multi_with_font_family(
             &request.worksheets,
             request.auto_filter.unwrap_or(true),
@@ -85,7 +99,8 @@ pub async fn export_query_results_xlsx(request: QueryResultsXlsxExportRequest) -
             request.bigint_as_text,
             request.font_family.as_deref(),
         )?;
-        std::fs::write(&request.file_path, workbook).map_err(|err| err.to_string())
+        std::fs::write(output.path(), workbook).map_err(|err| err.to_string())?;
+        output.commit()
     })
     .await
     .map_err(|err| err.to_string())?

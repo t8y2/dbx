@@ -1,7 +1,8 @@
 use super::column_format::{
-    column_data_type, column_extra_clause, has_dameng_identity, is_dameng_identity_compatible_type,
-    is_mysql_character_data_type, is_mysql_timestamp_type, mysql_generated_clause,
-    mysql_on_update_current_timestamp_clause, strip_inherited_mysql_column_charsets,
+    column_data_type, column_extra_clause, has_dameng_identity, has_sqlserver_identity,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_mysql_timestamp_type,
+    is_sqlserver_identity_compatible_type, mysql_generated_clause, mysql_on_update_current_timestamp_clause,
+    sqlserver_computed_column_definition, strip_inherited_mysql_column_charsets,
 };
 use super::comments::{build_sqlserver_column_comment_sql_for_profile, build_sqlserver_table_comment_sql_for_profile};
 use super::create_dialect::create_table_dialect;
@@ -20,6 +21,7 @@ use super::util::{
 };
 use super::validation::{
     validate_columns, validate_concurrent_index_scope, validate_dameng_identity, validate_mysql_literal_defaults,
+    validate_sqlserver_identity,
 };
 use crate::models::connection::DatabaseType;
 use std::collections::HashMap;
@@ -78,6 +80,10 @@ fn build_create_table_sql_impl(
     server_version: Option<&str>,
     dialect_options: CreateTableDialectOptions,
 ) -> TableStructureSqlPlan {
+    let mysql_index_order_contract = match super::mysql_index_order::prepare_mysql_index_order(&mut options, true) {
+        Ok(contract) => contract,
+        Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
+    };
     let native_mysql = options.database_type == Some(DatabaseType::Mysql)
         && !options.is_gaussdb_m_mode
         && options
@@ -230,8 +236,10 @@ fn build_create_table_sql_impl(
             }
         }
     }
-    validate_columns(&active_columns, &mut warnings);
+    warnings.extend(super::column_format::kingbase_auto_increment_error(&options));
+    validate_columns(dialect, &active_columns, &mut warnings);
     validate_dameng_identity(&options, &active_columns, &mut warnings);
+    validate_sqlserver_identity(&options, &active_columns, &mut warnings);
     validate_mysql_literal_defaults(&options, &active_columns, &mut warnings);
     transwarp::validate_create_options(&options, &active_columns, &mut warnings);
     create_dialect.validate(&options, &active_columns, &mut warnings);
@@ -251,6 +259,19 @@ fn build_create_table_sql_impl(
             if has_dameng_identity(column) && !is_dameng_identity_compatible_type(&column.data_type) {
                 warnings.push(format!(
                     "Dameng identity column \"{}\" must use tinyint, smallint, int, integer, bigint, number, numeric, or decimal/dec with scale 0.",
+                    column.name
+                ));
+            }
+        }
+        if !warnings.is_empty() {
+            return TableStructureSqlResult { statements: Vec::new(), warnings }.into();
+        }
+    }
+    if dialect == StructureDialect::SqlServer {
+        for column in &active_columns {
+            if has_sqlserver_identity(column) && !is_sqlserver_identity_compatible_type(&column.data_type) {
+                warnings.push(format!(
+                    "SQL Server identity column \"{}\" must use tinyint, smallint, int, bigint, or decimal/numeric with scale 0.",
                     column.name
                 ));
             }
@@ -287,6 +308,13 @@ fn build_create_table_sql_impl(
         if transwarp::is_partition_column(&options, column) {
             continue;
         }
+        let quoted_name = quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote);
+        if dialect == StructureDialect::SqlServer {
+            if let Some(computed_def) = sqlserver_computed_column_definition(&quoted_name, column) {
+                column_definitions.push(computed_def);
+                continue;
+            }
+        }
         let mut data_type = column_data_type(dialect, column, options.database_type);
         // SQLite accepts AUTOINCREMENT only on an exact INTEGER PRIMARY KEY,
         // so integer-family aliases are normalized when auto-increment is on.
@@ -296,8 +324,7 @@ fn build_create_table_sql_impl(
         {
             data_type = "INTEGER".to_string();
         }
-        let mut parts =
-            vec![quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote), data_type];
+        let mut parts = vec![quoted_name, data_type];
         if options.database_type == Some(DatabaseType::Mysql)
             && create_dialect.supports_column_charset()
             && is_mysql_character_data_type(&column.data_type)
@@ -347,7 +374,7 @@ fn build_create_table_sql_impl(
             parts.push("NULL".to_string());
         }
         if generated_clause.is_none() {
-            if let Some(extra_clause) = column_extra_clause(dialect, column) {
+            if let Some(extra_clause) = column_extra_clause(dialect, column, options.database_type, identifier_quote) {
                 parts.push(extra_clause);
             }
         }
@@ -595,5 +622,6 @@ fn build_create_table_sql_impl(
         sql: TableStructureSqlResult { statements, warnings },
         trigger_operations,
         oracle_trigger_contract,
+        mysql_index_order_contract,
     }
 }

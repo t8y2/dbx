@@ -13,6 +13,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"database/sql/driver"
 	"errors"
@@ -126,4 +127,28 @@ func openOCIDB(params connectParams) (*sql.DB, error) {
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(30 * time.Minute)
 	return db, nil
+}
+
+// changeExpiredPasswordOCI 通过 godror 的 StandaloneConnection + NewPassword
+// 调用 Oracle 原生 OCIPasswordChange 通道修改过期密码，不依赖 ALTER USER 权限。
+func changeExpiredPasswordOCI(params connectParams, newPassword string, timeout time.Duration) error {
+	dsn, err := buildOCIDSN(params)
+	if err != nil {
+		return err
+	}
+	config, err := godror.ParseDSN(dsn)
+	if err != nil {
+		return err
+	}
+	config.StandaloneConnection = sql.NullBool{Bool: true, Valid: true}
+	config.NewPassword = godror.NewPassword(newPassword)
+	connector := godror.NewConnector(config)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := connector.Connect(ctx)
+	if err != nil {
+		return err
+	}
+	_ = conn.Close()
+	return nil
 }

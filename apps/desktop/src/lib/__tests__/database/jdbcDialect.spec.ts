@@ -1,6 +1,8 @@
+import jdbcDialectCases from "../../../../../../crates/dbx-sql-core/tests/jdbc-dialect-cases.json";
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 import { databaseObjectTreeNodeSchema } from "@/lib/database/databaseFeatureSupport";
+import { shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import {
   GAUSSDB_DWS_PRODUCT_PROFILE,
   GAUSSDB_DWS_PRODUCT_PROFILE_KEY,
@@ -37,7 +39,7 @@ import {
   kingbaseSqlDatabaseType,
   quoteFoldingDatabaseTypeForConnection,
 } from "@/lib/database/jdbcDialect";
-import { supportsTransfer } from "@/lib/database/databaseFeatureSupport";
+import { supportsTransaction, supportsTransfer } from "@/lib/database/databaseFeatureSupport";
 import { transferObjectKindsForDatabase } from "@/lib/database/transferObjectKinds";
 import { sidebarObjectKindsForDatabase } from "@/lib/database/databaseObjectCapabilities";
 
@@ -88,6 +90,47 @@ describe("Kingbase compatibility mode routing", () => {
 });
 
 describe("jdbc dialect inference", () => {
+  it.each([
+    { connection_string: "jdbc:redshift://example.invalid:5439/demo" },
+    { connection_string: "jdbc:redshift://example.invalid:5439/demo", jdbc_driver_paths: ["/postgresql-compatible/driver.jar"] },
+    { connection_string: " JDBC:REDSHIFT:iam://example.invalid:5439/demo " },
+    { jdbc_driver_class: "com.amazon.redshift.Driver" },
+    { database_info: { productName: "Redshift" } },
+    { database_info: { productName: "Amazon Redshift" } },
+    { jdbc_driver_paths: ["C:\\drivers\\redshift-jdbc42-2.1.0.32.jar"] },
+    { jdbc_driver_paths: ["/drivers/RedshiftJDBC41-1.2.55.1083.jar"] },
+    { jdbc_driver_paths: ["RedshiftJDBC42-1.2.55.1083.jar"] },
+  ])("uses Redshift schema and pagination for JDBC metadata %j", (metadata) => {
+    const connection = { db_type: "jdbc" as const, ...metadata };
+    const type = effectiveDatabaseTypeForConnection(connection);
+    expect(type).toBe("redshift");
+    expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(false);
+    expect(connectionObjectTreeNodeSchema(connection, "demo", "sales")).toBe("sales");
+    expect(jdbcConnectionUsesDriverRowOffset(connection, type)).toBe(false);
+    expect(shouldIncludeSyntheticRowId(type, [], "TABLE")).toBe(false);
+  });
+
+  it("preserves manual transactions for Redshift JDBC targets without enabling native Redshift", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "jdbc:redshift://example.invalid:5439/demo" };
+    const type = effectiveDatabaseTypeForConnection(connection);
+    expect(supportsTransaction(type, connection.db_type)).toBe(true);
+    expect(supportsTransaction(type, "redshift")).toBe(false);
+    expect(supportsTransaction("databend", "jdbc")).toBe(false);
+  });
+
+  it("prefers the saved Redshift URL hint over a PostgreSQL-compatible path only while the URL is hidden", () => {
+    const connection = { db_type: "jdbc" as const, connection_string: "__DBX_SAVED_CREDENTIAL__:opaque", jdbc_dialect: "redshift" as const, jdbc_driver_paths: ["/postgresql-compatible/driver.jar"] };
+    expect(inferJdbcDialect(connection)).toBe("redshift");
+    const postgres = { ...connection, connection_string: "jdbc:postgresql://example.invalid/redshift" };
+    expect(inferJdbcDialect(postgres)).toBe("postgres");
+    expect(shouldIncludeSyntheticRowId(effectiveDatabaseTypeForConnection(postgres), [], "TABLE")).toBe(true);
+  });
+
+  it("does not infer Redshift from a directory or a JAR for a different driver", () => {
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_paths: ["/redshift/driver.jar"] })).toBeUndefined();
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_class: "org.postgresql.Driver", jdbc_driver_paths: ["redshift-jdbc42.jar"] })).toBe("postgres");
+  });
+
   it("uses the explicit OceanBase Oracle URL before MySQL driver metadata", () => {
     const connection = {
       db_type: "jdbc" as const,
@@ -853,4 +896,69 @@ describe("schema qualification scope", () => {
     expect(sqlServerQualifiesSqlWithTabSchema({ db_type: "kingbase" })).toBe(false);
     expect(sqlServerQualifiesSqlWithTabSchema(undefined)).toBe(false);
   });
+});
+
+it.each(jdbcDialectCases)("resolves %s with profile %s the same way as the SQL file guard", (connection_string, driver_profile, expected, jdbc_driver_class) => {
+  const config = { db_type: "jdbc" as const, connection_string, driver_profile, jdbc_driver_class };
+  const type = effectiveDatabaseTypeForConnection(config);
+  const syntax = type === "jdbc" && codeMirrorSqlDialectForConnection(config) === "sqlserver" ? "sqlserver" : type;
+  expect(syntax).toBe(expected);
+});
+
+it.each([undefined, "", "  ", "jdbc:jtds:sybase://db", "__DBX_SAVED_CREDENTIAL__:connection"])("keeps jTDS syntax separate from metadata for %s", (connection_string) => {
+  const config = { db_type: "jdbc" as const, connection_string, jdbc_driver_class: "net.sourceforge.jtds.jdbc.Driver" };
+  expect(inferJdbcDialect(config)).toBeUndefined();
+  expect(effectiveDatabaseTypeForConnection(config)).toBe("jdbc");
+  expect(codeMirrorSqlDialectForConnection(config)).toBe("sqlserver");
+  expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "phoenix" })).toBe("mysql");
+  expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "gbase8s" })).toBe("mysql");
+});
+
+it("keeps a Kyuubi Trino catalog separate from its execution and metadata schema", () => {
+  const config = { db_type: "kyuubi", connection_string: "jdbc:hive2://example.org/default?kyuubi.engine.type=TRINO" } as const;
+  expect(effectiveDatabaseTypeForConnection(config)).toBe("kyuubi");
+  expect(connectionQueryExecutionSchema(config, "iceberg", undefined, false)).toBeUndefined();
+  expect(connectionQueryExecutionSchema(config, "iceberg", "sales", true)).toBe("sales");
+  expect(connectionObjectTreeQuerySchema(config, "iceberg")).toBe("");
+  expect(connectionObjectTreeNodeSchema(config, "iceberg")).toBeUndefined();
+  expect(connectionDatabaseMetadataSchema(config, "iceberg")).toBe("");
+  expect(connectionDatabaseMetadataSchema(config, "iceberg", "sales")).toBe("sales");
+  for (const prefix of ["hiveconf:", "hivevar:"]) {
+    const session = { db_type: "kyuubi", url_params: prefix + "kyuubi.engine.type=TRINO" } as const;
+    expect(connectionObjectTreeQuerySchema(session, "app")).toBe("");
+    expect(connectionObjectTreeQuerySchema({ ...session, url_params: "set:" + session.url_params }, "app")).toBe("app");
+  }
+  expect(connectionObjectTreeQuerySchema({ ...config, host: "spark.example.org" }, "app")).toBe("app");
+  expect(connectionObjectTreeQuerySchema({ ...config, url_params: "#kyuubi.engine.type=SPARK" }, "app")).toBe("app");
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", database_info: { compatibilityMode: "trino" } }, "app")).toBe("");
+  for (const db_type of ["hive", "kyuubi"] as const) {
+    const other = { db_type, url_params: db_type === "hive" ? "kyuubi.engine.type=TRINO" : "kyuubi.engine.type=SPARK" };
+    expect(connectionQueryExecutionSchema(other, "db", undefined, false)).toBe("db");
+    expect(connectionObjectTreeQuerySchema(other, "db")).toBe("db");
+  }
+});
+
+it.each([
+  ["kyuubi.engine.type=SPARK;KYUUBI.ENGINE.TYPE=TRINO", ""],
+  ["kyuubi.engine.type=TRINO&kyuubi.engine.type=SPARK", "app"],
+  ["auth=NONE;hivevar%3Akyuubi.engine.type=%54RINO", ""],
+  ["?kyuubi.engine.type=TRINO%20", ""],
+  ["#kyuubi.engine.type=TRINO;kyuubi.engine.type=", "app"],
+  ["?hiveconf:kyuubi.engine.type=TRINO", "app"],
+  ["auth=NONE;other=foo%3Bkyuubi.engine.type%3DTRINO", "app"],
+] as const)("matches the Kyuubi agent's decoded engine selection for %s", (url_params, expected) => {
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", url_params }, "app")).toBe(expected);
+});
+
+it.each([
+  ["jdbc:hive2://example.org/default?kyuubi.engine.type=TRINO", "#kyuubi.engine.type=SPARK", "app"],
+  ["jdbc:hive2://example.org/default#kyuubi.engine.type=SPARK", "hiveconf:kyuubi.engine.type=TRINO", ""],
+  ["hive://example.org/default?hivevar%3Akyuubi.engine.type=%54RINO", "", ""],
+  ["hive://example.org/default#kyuubi.engine.type=TRINO", "", "app"],
+  ["hive://example.org/default?x=1;kyuubi.engine.type=TRINO", "", "app"],
+  ["jdbc:hive2://example.org/default;kyuubi.engine.type=TRINO", "", ""],
+  ["jdbc:hive2://user;kyuubi.engine.type=TRINO;tag@example.org/default", "", "app"],
+  ["jdbc:hive2://example.org/default?x=a?b&kyuubi.engine.type=TRINO", "", ""],
+] as const)("uses the effective Kyuubi engine in %s with %s", (connection_string, url_params, expected) => {
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", connection_string, url_params }, "app")).toBe(expected);
 });

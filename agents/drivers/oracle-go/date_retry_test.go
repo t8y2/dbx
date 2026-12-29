@@ -94,22 +94,24 @@ func TestOracleMalformedDateOnlyReplaysPlainColumnReads(t *testing.T) {
 
 func TestOracleMalformedDateDoesNotReplaySequence(t *testing.T) {
 	for _, paged := range []bool{true, false} {
-		const query = "SELECT seq.NEXTVAL, d FROM DBX.TEST_LOBS"
-		decodeErr := errors.New("abnormal data representation for date")
-		db, script := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-			{queryContains: query, args: []driver.Value{}, err: decodeErr},
-			{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "TEST_LOBS"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"}, rows: [][]driver.Value{{"D", "DATE", nil}}},
+		t.Run(map[bool]string{true: "paged", false: "ordinary"}[paged], func(t *testing.T) {
+			const query = "SELECT seq.NEXTVAL, d FROM DBX.TEST_LOBS"
+			decodeErr := errors.New("abnormal data representation for date")
+			db, script := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+				{queryContains: query, args: []driver.Value{}, err: decodeErr},
+				{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "TEST_LOBS"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"}, rows: [][]driver.Value{{"D", "DATE", nil}}},
+			})
+			s := newServer()
+			s.db = db
+			var err error
+			if paged {
+				_, err = s.executeQueryPageWithoutOutput(queryOptions{SQL: query}, 100)
+			} else {
+				_, err = s.executeQueryWithoutOutput(queryOptions{SQL: query})
+			}
+			if err == nil || !strings.Contains(err.Error(), decodeErr.Error()) || script.next != 1 {
+				t.Fatalf("paged=%v: calls=%d, err=%v", paged, script.next, err)
+			}
 		})
-		s := newServer()
-		s.db = db
-		var err error
-		if paged {
-			_, err = s.executeQueryPageWithoutOutput(queryOptions{SQL: query}, 100)
-		} else {
-			_, err = s.executeQueryWithoutOutput(queryOptions{SQL: query})
-		}
-		if err == nil || !strings.Contains(err.Error(), decodeErr.Error()) || script.next != 1 {
-			t.Fatalf("paged=%v: calls=%d, err=%v", paged, script.next, err)
-		}
 	}
 }

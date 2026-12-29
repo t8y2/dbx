@@ -4245,9 +4245,8 @@ impl AppState {
             None
         };
         // 限制连接数时多个库共用一个物理池，权限拒绝仍按请求的库和目录隔离。
-        let shared_database_key = shared.then(|| {
-            base_pool_key_for_with_catalog(Some(config.db_type), connection_id, database, catalog, false)
-        });
+        let shared_database_key = shared
+            .then(|| base_pool_key_for_with_catalog(Some(config.db_type), connection_id, database, catalog, false));
         let database = if shared { None } else { database };
         let validate_existing_pool = !shared && should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
@@ -19698,9 +19697,10 @@ for line in sys.stdin:
     async fn mysql_retry_waiter_switching_databases_does_not_inherit_1044() {
         let (state, dir, listener) = mysql_retry_fixture().await;
         let first_state = Arc::clone(&state);
-        let first = tokio::spawn(async move {
-            first_state.get_or_create_pool_for_session("conn", Some("a"), Some("tab")).await
-        });
+        let first =
+            tokio::spawn(
+                async move { first_state.get_or_create_pool_for_session("conn", Some("a"), Some("tab")).await },
+            );
         let mut socket = accept_mysql_login(&listener).await;
         // 先让同一页签对库 B 的请求等待库 A 的握手，再让服务端拒绝库 A。
         let (second, ()) = tokio::join!(

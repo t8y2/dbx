@@ -6703,8 +6703,28 @@ export async function cancelTransfer(transferId: string): Promise<void> {
   return invoke("cancel_transfer", { transferId });
 }
 
-export async function previewTransferOwnership(request: TransferRequest): Promise<TransferOwnershipPreview> {
-  return invoke("preview_transfer_ownership", { request });
+export interface TransferPreviewProgress {
+  foreignKeys: boolean;
+  completed: number;
+  total: number;
+}
+
+export async function previewTransferOwnership(request: TransferRequest, onProgress?: (progress: TransferPreviewProgress) => void, signal?: AbortSignal): Promise<TransferOwnershipPreview> {
+  const channel = new Channel<TransferPreviewProgress>();
+  const cancel = () => {
+    const window = getCurrentWebviewWindow();
+    void window.emitTo({ kind: "WebviewWindow", label: window.label }, "transfer-preview-cancel", request.transferId).catch(() => {});
+  };
+  channel.onmessage = (progress) => {
+    if (signal?.aborted) cancel();
+    else onProgress?.(progress);
+  };
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await invoke("preview_transfer_ownership", { request, onProgress: channel });
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 }
 
 export interface SortTablesByFkOptions {

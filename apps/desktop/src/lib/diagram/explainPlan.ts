@@ -39,8 +39,8 @@ export function formatExplainPlanDetails(node: ExplainPlanNode | undefined, esti
   return node.estimatedTimeUs === undefined ? node.details : [`${estimatedTimeLabel}: ${node.estimatedTimeUs} µs`, ...node.details];
 }
 
-const SUPPORTED_EXPLAIN_TYPES = new Set<DatabaseType>(["mysql", "postgres", "opengauss", "dameng", "questdb", "doris", "oracle", "oceanbase-oracle", "sqlserver", "xugu", "db2"]);
-export function supportsExplainPlan(databaseType?: DatabaseType): databaseType is ExplainPlanDatabaseType {
+const SUPPORTED_EXPLAIN_TYPES = new Set<DatabaseType>(["mysql", "goldendb", "postgres", "opengauss", "dameng", "questdb", "doris", "oracle", "oceanbase-oracle", "sqlserver", "xugu", "db2"]);
+export function supportsExplainPlan(databaseType?: DatabaseType): databaseType is ExplainPlanDatabaseType | "goldendb" {
   return !!databaseType && supportsDatabaseFeature(databaseType, "sqlExplain") && SUPPORTED_EXPLAIN_TYPES.has(databaseType);
 }
 
@@ -821,7 +821,8 @@ function parsePostgresExplain(raw: unknown): ExplainPlanNode[] {
 
 function parsePostgresNode(plan: Record<string, unknown> | null, id: string): ExplainPlanNode | null {
   if (!plan) return null;
-  const nodeType = stringValue(plan["Node Type"]) || "Plan";
+  const type = stringValue(plan["Node Type"]) || "Plan";
+  const nodeType = type === "ModifyTable" ? stringValue(plan.Operation) || type : type;
   const relation = stringValue(plan["Relation Name"]);
   const index = stringValue(plan["Index Name"]);
   const startupCost = numberLike(plan["Startup Cost"]);
@@ -893,7 +894,7 @@ function parseMysqlBlock(block: Record<string, unknown>, id: string, nodeType: s
     });
   }
 
-  ["ordering_operation", "grouping_operation", "duplicates_removal", "union_result", "materialized_from_subquery"].forEach((key) => {
+  ["insert_from", "ordering_operation", "grouping_operation", "duplicates_removal", "union_result", "materialized_from_subquery"].forEach((key) => {
     const child = objectValue(block[key]);
     if (child) children.push(parseMysqlBlock(child, `${id}.${children.length}`, key));
   });
@@ -903,7 +904,6 @@ function parseMysqlBlock(block: Record<string, unknown>, id: string, nodeType: s
     title: nodeType,
     nodeType,
     cost: stringValue(costInfo?.query_cost),
-    rows: numberLike(block.select_id),
     details: [stringValue(block.message)].filter(nonEmptyString),
     children,
   };
@@ -912,6 +912,8 @@ function parseMysqlBlock(block: Record<string, unknown>, id: string, nodeType: s
 function parseMysqlTable(table: Record<string, unknown>, id: string): ExplainPlanNode {
   const relation = stringValue(table.table_name);
   const accessType = stringValue(table.access_type) || "table";
+  const operation = ["insert", "replace", "update", "delete"].find((key) => table[key] === true);
+  const nodeType = operation ? `${operation.toUpperCase()} (${accessType})` : accessType;
   const costInfo = objectValue(table.cost_info);
   const rows = numberLike(table.rows_examined_per_scan) || numberLike(table.rows_produced_per_join);
   const cost = stringValue(costInfo?.query_cost) || stringValue(costInfo?.read_cost) || stringValue(costInfo?.eval_cost);
@@ -919,8 +921,8 @@ function parseMysqlTable(table: Record<string, unknown>, id: string): ExplainPla
 
   return {
     id,
-    title: relation ? `${accessType} on ${relation}` : accessType,
-    nodeType: accessType,
+    title: relation ? `${nodeType} on ${relation}` : nodeType,
+    nodeType,
     relation,
     index: stringValue(table.key),
     cost,

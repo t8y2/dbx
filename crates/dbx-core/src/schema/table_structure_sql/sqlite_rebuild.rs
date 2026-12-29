@@ -274,6 +274,7 @@ fn build_change_plan(conn: &mut Connection, options: &TableStructureSqlOptions) 
             )?);
         }
     }
+    let has_backup = !executable_statements.is_empty();
     executable_statements.extend(generic_result.statements);
 
     let foreign_keys_enabled: i64 = conn
@@ -291,7 +292,13 @@ fn build_change_plan(conn: &mut Connection, options: &TableStructureSqlOptions) 
             "-- Record this baseline before the rebuild; existing rows do not block the change unless their count increases."
                 .to_string(),
         );
-        preview_statements.push(format!("PRAGMA {}.foreign_key_check;", quote_ident(&snapshot.schema)));
+        let mut baseline_check = format!("PRAGMA {}.foreign_key_check;", quote_ident(&snapshot.schema));
+        if has_backup {
+            baseline_check.push_str(
+                "\n-- SQLite keeps the table created below as a backup of the original rows after a successful rebuild.",
+            );
+        }
+        preview_statements.push(baseline_check);
         preview_statements.extend(executable_statements.iter().cloned());
         preview_statements.push(
             "-- Compare this result with the baseline and ROLLBACK only for new or additional violations.".to_string(),
@@ -560,9 +567,8 @@ fn build_rebuild_statements(
         ),
         format!("ALTER TABLE {qualified_table} RENAME TO {};", quote_ident(&source_name)),
     ];
-    // Index and trigger names are unique within a SQLite schema. The renamed source table is
-    // intentionally retained as the backup, so release its dependency names before recreating
-    // those dependencies on the replacement table.
+    // Index and trigger names are unique within a SQLite schema. Free the renamed
+    // source table's dependency names before recreating them on the replacement.
     statements.extend(snapshot.dependencies.iter().map(|dependency| {
         format!("DROP {} {};", dependency.kind.to_ascii_uppercase(), qualified_name(&snapshot.schema, &dependency.name))
     }));

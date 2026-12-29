@@ -42,6 +42,27 @@ description: DBX 常见问题：连接数据保存在哪里、如何备份、如
   <p>升级已有安装前，请先阅读[数据安全升级与迁移说明](/cn/docs/data-security-migration)。</p>
 </Accordions>
 
+## Linux 下的 NVIDIA 加速与启动回退
+
+在原生 Wayland 下，DBX 会在检测到可用的 NVIDIA 渲染设备、555 或更新的驱动和 WebKitGTK 2.52.6 或更新版本时尝试保留 GPU 加速。AppImage、已知有问题的发行版构建和无法确认设备或版本的 NVIDIA 环境仍使用兼容模式。Nouveau、纯软件渲染和部分有兼容性问题的 AMD 设备仍沿用原有保护。
+
+混合显卡笔记本上，Intel 或 AMD 核显渲染的窗口也可能由 NVIDIA 输出。DBX 会单独处理 NVIDIA 的显式同步。默认由 WebKitGTK 选择 DMA-BUF 或共享内存（SHM）传输，使用 SHM 时仍可由 GPU 渲染。强制 SHM 可能改变实际参与渲染的显卡。
+
+自动尝试 NVIDIA 加速时，如果 GTK 回落到 X11，DBX 会以兼容模式重启。如果重启失败，下次在同一显示连接上启动时会直接使用兼容模式。Wayland 连接恢复后，DBX 会重新判断能否加速。
+
+如果 DBX 在 Wayland 下自动尝试加速时异常退出，且主窗口尚未稳定，下次以相同配置启动时会使用兼容模式。渲染设备、负责显示输出的显卡、桌面环境、驱动版本或 WebKitGTK 构建发生变化时，DBX 会重新判断。仅切换同一张显卡上的显示接口不会触发重试。
+
+完全退出 DBX（包括托盘）后，可在终端选择一条命令启动。重试命令仅对本次启动有效。如果回落到 X11，原有的崩溃回退记录会保留，请在 Wayland 下再次运行重试命令。
+
+| 用途 | 命令 |
+| --- | --- |
+| 重新尝试自动加速，启动稳定后解除回退 | `DBX_LINUX_GPU_RETRY=1 dbx` |
+| 黑屏或白屏时手动使用兼容模式 | `WEBKIT_DISABLE_DMABUF_RENDERER=1 dbx` |
+| 手动允许加速，保留 NVIDIA 显式同步兼容处理 | `WEBKIT_DISABLE_DMABUF_RENDERER=0 __NV_DISABLE_EXPLICIT_SYNC=1 dbx` |
+| 允许加速并只使用 SHM 传输 | `WEBKIT_DISABLE_DMABUF_RENDERER=0 WEBKIT_DMABUF_RENDERER_FORCE_SHM=1 dbx` |
+
+DBX 尊重启动时已有的 WebKitGTK 和 NVIDIA 环境变量。手动设置 `WEBKIT_DISABLE_DMABUF_RENDERER` 会跳过自动回退记录，设为 `0` 时发行版仍可选择 SHM。反馈时请附上终端的 `[GPU]` 和 `[WINDOW]` 输出。
+
 ## Linux 窗口闪烁或内容消失
 
 在 GNOME 的 Wayland 会话中且系统已开启窗口合成时，Linux 主窗口会绘制带圆角、阴影的浮动边框；X11 下的 GNOME（“GNOME on Xorg”）以及其他桌面（KDE、XFCE、Cinnamon 等）默认使用不透明背景，避免部分显卡驱动与 WebKitGTK 的透明窗口合成兼容问题。两种模式都不会关闭 GPU 加速或改变 Wayland/X11 后端。

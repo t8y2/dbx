@@ -46,6 +46,18 @@ fn postgres_foreign_table_create_quotes_server_options_and_comments() {
 }
 
 #[test]
+fn polardb_postgres_creates_the_same_foreign_table_as_postgres() {
+    let mut options =
+        structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
+    let postgres = build_create_table_sql_with_dialect_options(options.clone(), None, foreign_create_options("server"));
+    options.driver_profile = Some("polardb-postgres".into());
+    let polar = build_create_table_sql_with_dialect_options(options, None, foreign_create_options("server"));
+    assert!(polar.warnings.is_empty(), "{:?}", polar.warnings);
+    assert!(polar.statements[0].starts_with("CREATE FOREIGN TABLE "));
+    assert_eq!(polar.statements, postgres.statements);
+}
+
+#[test]
 fn postgres_foreign_table_create_validates_required_server_and_options() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "foreign_table", vec![column("id")]);
     for server in ["", " ", "invalid\0server"] {
@@ -1595,6 +1607,9 @@ fn non_dameng_index_rebuilds_do_not_use_or_replace() {
             original.key_directions = vec!["ASC".to_string()];
             original.visibility = Some("VISIBLE".to_string());
             original.key_metadata_complete = true;
+        }
+        if database_type == DatabaseType::SqlServer {
+            changed.original.as_mut().unwrap().key_directions = vec!["ASC".to_string()];
         }
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
 
@@ -4729,6 +4744,85 @@ fn builds_sql_server_quoted_column_and_index_statements() {
             "ALTER TABLE [dbo].[users] ADD [email] nvarchar(255) NOT NULL;",
             "CREATE INDEX [idx_users_email] ON [dbo].[users] ([email]);",
         ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_preserves_descending_key_direction() {
+    let mut changed = existing_index("idx_users_created", &["email", "created_at"], false);
+    changed.is_unique = true;
+    changed.original.as_mut().unwrap().key_directions = vec!["ASC".to_string(), "DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([email], [created_at] DESC);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_matches_directions_by_column_name() {
+    let mut changed = existing_index("idx_users_created", &["created_at", "email"], false);
+    changed.is_unique = true;
+    let original = changed.original.as_mut().unwrap();
+    original.columns = vec!["email".to_string(), "created_at".to_string()];
+    original.key_directions = vec!["ASC".to_string(), "DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([created_at] DESC, [email]);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_warns_when_direction_metadata_is_missing() {
+    let mut changed = existing_index("idx_users_created", &["created_at"], false);
+    changed.is_unique = true;
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert_eq!(
+        result.statements,
+        vec![
+            "DROP INDEX [idx_users_created] ON [dbo].[USERS];",
+            "CREATE UNIQUE INDEX [idx_users_created] ON [dbo].[USERS] ([created_at]);",
+        ]
+    );
+    assert_eq!(result.warnings.len(), 1, "warnings: {:?}", result.warnings);
+    assert!(
+        result.warnings[0].contains("sort direction metadata is unavailable"),
+        "warning should explain the missing metadata: {:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn sqlserver_index_rebuild_blocks_malformed_direction_metadata() {
+    let mut changed = existing_index("idx_users_created", &["created_at"], false);
+    changed.is_unique = true;
+    let original = changed.original.as_mut().unwrap();
+    original.columns = vec!["created_at".to_string(), "email".to_string()];
+    original.key_directions = vec!["DESC".to_string()];
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::SqlServer, Some("dbo"), changed));
+
+    assert!(result.statements.is_empty(), "malformed direction metadata must not emit a DROP-only plan");
+    assert_eq!(result.warnings.len(), 1, "warnings: {:?}", result.warnings);
+    assert!(
+        result.warnings[0].contains("direction metadata is incomplete"),
+        "warning should explain the malformed metadata: {:?}",
+        result.warnings
     );
 }
 

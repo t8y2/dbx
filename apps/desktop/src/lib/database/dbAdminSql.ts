@@ -8,6 +8,7 @@ import { isMissingKingbaseCatalogOid, isUnsupportedKingbaseTableComment } from "
 import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "./jdbcDialect";
 import { buildOceanbaseTableClone, type OceanbaseTableClone } from "./oceanbaseTableClone";
 import { isSystemSchemaName } from "./visibleDatabases";
+import { isNativePostgresProfile } from "@/lib/connection/postgresProfile";
 
 export interface DropObjectSqlOptions {
   databaseType?: DatabaseType;
@@ -567,7 +568,7 @@ export function supportsPostgresSchemaRename(connection?: JdbcDialectConnection)
   if (!dbType || !POSTGRES_FAMILY_SCHEMA_RENAME_DATABASE_TYPES.has(dbType)) return false;
   if (connection.db_type === "postgres") {
     const profile = connection.driver_profile?.trim().toLowerCase();
-    if (profile && !POSTGRES_SCHEMA_RENAME_DRIVER_PROFILES.has(profile)) return false;
+    if (!isNativePostgresProfile(connection.db_type, profile) && !POSTGRES_SCHEMA_RENAME_DRIVER_PROFILES.has(profile ?? "")) return false;
   }
   return true;
 }

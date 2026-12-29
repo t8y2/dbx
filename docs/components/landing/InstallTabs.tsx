@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, Copy, Download, Server, X } from "luc
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createInstallOptions, type InstallOption } from "@/lib/downloadLinks";
+import { debArchitectures, kylinDownload, type KylinVersions } from "@/lib/kylinRelease";
 import { detectPlatformId, type DownloadPlatformId } from "@/lib/platformDetection";
 import type { DocsLang } from "@/lib/i18n";
 
@@ -100,14 +101,95 @@ function PlatformIcon({ id, size, variant }: { id: string; size: number; variant
   return <img alt="" aria-hidden="true" height={size} src={src} width={size} />;
 }
 
-function BrowserStaticDialog({ lang, option, version, onClose }: { lang: DocsLang; option: InstallOption; version: string; onClose: () => void }) {
+const debText = {
+  cn: {
+    eyebrow: "Linux 桌面版",
+    intro: "检查 glibc 和架构。x86_64 选 x64，aarch64 选 ARM64。",
+    standard: "标准版 DEB",
+    standardHint: "系统具备 glibc 2.34 及以上、WebKitGTK 4.1 等依赖时，优先选标准版。部分银河麒麟 V11 桌面系统可直接安装。",
+    compat: "信创版 DEB",
+    compatHint: "适合部分麒麟 V10、统信 UOS 桌面系统。至少需要 glibc 2.28、GTK 3.24 和 WebKitGTK 4.0（2.36 及以上）。",
+    launch: "安装后，在应用菜单搜索「DBX 信创版」，或在终端运行",
+    fallback: "部分麒麟服务器版的 glibc 低于 2.28，无法运行信创版。版本过低或缺少桌面依赖时，可使用",
+    browser: "Linux 浏览器版",
+    loading: "正在检查信创版发布状态…",
+    unavailable: "暂不可用",
+  },
+  en: {
+    eyebrow: "Linux desktop",
+    intro: "Check glibc and CPU architecture. Choose x64 for x86_64 or ARM64 for aarch64.",
+    standard: "Standard DEB",
+    standardHint: "Choose this build if glibc ≥ 2.34, WebKitGTK 4.1 and other dependencies are available. This includes some Kylin V11 desktops.",
+    compat: "Compatibility DEB",
+    compatHint: "For Kylin V10 and UnionTech UOS desktops with glibc ≥ 2.28, GTK ≥ 3.24 and WebKitGTK 4.0 (version 2.36 or later).",
+    launch: "After installation, search for DBX (Kylin) in the applications menu or run",
+    fallback: "Some Kylin Server editions ship glibc older than 2.28. If glibc is too old or desktop libraries are missing, use the ",
+    browser: "Linux browser package",
+    loading: "Checking available builds…",
+    unavailable: "Unavailable",
+  },
+};
+
+function DebGuide({ lang, option, version, onBrowser }: { lang: DocsLang; option: InstallOption; version: string; onBrowser: () => void }) {
+  const [versions, setVersions] = useState<KylinVersions | null>(null);
+  const text = debText[lang];
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch("/api/kylin-versions", { signal: controller.signal })
+      .then((response) => response.ok ? response.json() : {})
+      .then((data) => setVersions(data ?? {}))
+      .catch(() => { if (!controller.signal.aborted) setVersions({}); });
+    return () => controller.abort();
+  }, []);
+
+  const link = (href: string, label: string) => (
+    <a key={href} className="inline-flex min-h-9 items-center gap-2 rounded-md bg-white/10 px-3 text-sm font-semibold text-white hover:bg-white/20" href={href}>
+      <Download size={15} /> {label}
+    </a>
+  );
+
+  return (
+    <>
+      <section>
+        <h3 className="font-semibold">{text.standard}</h3>
+        <p className="my-2 text-sm leading-relaxed text-white/70">{text.standardHint}</p>
+        <div className="flex flex-wrap gap-2">
+          {option.linuxDownloads?.map(({ arch, href }) => link(href, `${arch === "x64" ? "x64" : "ARM64"} · ${version}`))}
+        </div>
+      </section>
+      <section className="border-t border-white/10 pt-4">
+        <h3 className="font-semibold">{text.compat}</h3>
+        <p className="my-2 text-sm leading-relaxed text-white/70">{text.compatHint}</p>
+        <div className="flex flex-wrap gap-2 text-sm text-white/60" role="status">
+          {!versions ? text.loading : debArchitectures.map((arch) => {
+            const href = kylinDownload(arch, versions[arch]);
+            const label = arch === "amd64" ? "x64" : "ARM64";
+            return href ? link(href, `${label} · ${versions[arch]}`) : <span key={arch}>{label} · {text.unavailable}</span>;
+          })}
+        </div>
+        <p className="mt-2 text-sm leading-relaxed text-white/70">
+          {text.launch} <code className="select-all text-white">dbx-kylin</code>{lang === "cn" ? "。" : "."}
+        </p>
+      </section>
+      <p className="border-t border-white/10 pt-4 text-sm leading-relaxed text-white/70">
+        {text.fallback}
+        <button className="cursor-pointer text-[#69c9ff] underline underline-offset-4" type="button" onClick={onBrowser}>{text.browser}</button>
+        {lang === "cn" ? "。" : "."}
+      </p>
+    </>
+  );
+}
+
+function LinuxDialog({ lang, option, version, onClose, onBrowser }: { onBrowser: () => void; lang: DocsLang; option: InstallOption; version: string; onClose: () => void }) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [copiedCommand, setCopiedCommand] = useState<string | null>(null);
   const text = browserStaticText[lang];
+  const isDeb = option.id === "linux-deb";
+  const heading = isDeb ? debText[lang] : text;
   const archiveName = `DBX_${version}_*-browser-static.tar.gz`;
   const packageDirectory = "dbx-linux-*-browser-static";
   const extractCommand = `tar -xzf ${archiveName}\ncd ${packageDirectory}`;
-  const downloads = option.browserStaticDownloads ?? [{ arch: "x64" as const, href: option.href }];
+  const downloads = option.linuxDownloads ?? [{ arch: "x64" as const, href: option.href }];
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -162,14 +244,14 @@ function BrowserStaticDialog({ lang, option, version, onClose }: { lang: DocsLan
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <section aria-labelledby="browser-static-dialog-title" aria-modal="true" className="w-[min(560px,calc(100vw-32px))] max-h-[calc(100vh-48px)] overflow-y-auto rounded-lg border border-white/15 bg-[#111419] text-white shadow-[0_28px_90px_rgba(0,0,0,0.58)]" role="dialog">
+      <section aria-labelledby="linux-dialog-title" aria-modal="true" className="w-[min(560px,calc(100vw-32px))] max-h-[calc(100vh-48px)] overflow-y-auto rounded-lg border border-white/15 bg-[#111419] text-white shadow-[0_28px_90px_rgba(0,0,0,0.58)]" role="dialog">
         <header className="grid grid-cols-[minmax(0,1fr)_36px] gap-4 border-b border-white/10 px-5 py-4">
           <div className="min-w-0">
-            <small className="text-[11px] font-semibold text-[#69c9ff]">{text.eyebrow}</small>
-            <h2 className="mt-1 text-lg font-semibold leading-tight" id="browser-static-dialog-title">
+            <small className="text-[11px] font-semibold text-[#69c9ff]">{heading.eyebrow}</small>
+            <h2 className="mt-1 text-lg font-semibold leading-tight" id="linux-dialog-title">
               {option.label}
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-white/55">{text.intro}</p>
+            <p className="mt-2 text-sm leading-relaxed text-white/55">{heading.intro}</p>
           </div>
           <button
             ref={closeButtonRef}
@@ -183,46 +265,55 @@ function BrowserStaticDialog({ lang, option, version, onClose }: { lang: DocsLan
           </button>
         </header>
 
-        <div className="grid gap-4 px-5 py-4">
-          <section>
-            <h3 className="mb-2 text-sm font-semibold">1. {text.extract}</h3>
-            {commandBlock(extractCommand)}
-          </section>
-          <section>
-            <h3 className="mb-2 text-sm font-semibold">2. {text.start}</h3>
-            {commandBlock("./dbx")}
-          </section>
-          <section>
-            <h3 className="mb-2 text-sm font-semibold">3. {text.open}</h3>
-            <a className="inline-flex text-sm font-semibold text-[#69c9ff] underline underline-offset-4 hover:text-[#9dddff]" href="http://127.0.0.1:4224" target="_blank" rel="noreferrer">
-              http://127.0.0.1:4224
-            </a>
-          </section>
-          <details className="group border-t border-white/10 pt-3">
-            <summary className="w-fit cursor-pointer text-xs font-medium text-white/45 hover:text-white/70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/60">{text.port}</summary>
-            <div className="mt-3">
-              {commandBlock("DBX_PORT=8080 ./dbx")}
-              <p className="mt-2 text-xs leading-relaxed text-white/45">{text.portHint}</p>
+        {isDeb ? (
+          <div className="grid gap-4 px-5 py-4">
+            {commandBlock("getconf GNU_LIBC_VERSION\nuname -m")}
+            <DebGuide lang={lang} option={option} version={version} onBrowser={onBrowser} />
+          </div>
+        ) : (
+          <>
+            <div className="grid gap-4 px-5 py-4">
+              <section>
+                <h3 className="mb-2 text-sm font-semibold">1. {text.extract}</h3>
+                {commandBlock(extractCommand)}
+              </section>
+              <section>
+                <h3 className="mb-2 text-sm font-semibold">2. {text.start}</h3>
+                {commandBlock("./dbx")}
+              </section>
+              <section>
+                <h3 className="mb-2 text-sm font-semibold">3. {text.open}</h3>
+                <a className="inline-flex text-sm font-semibold text-[#69c9ff] underline underline-offset-4 hover:text-[#9dddff]" href="http://127.0.0.1:4224" target="_blank" rel="noreferrer">
+                  http://127.0.0.1:4224
+                </a>
+              </section>
+              <details className="group border-t border-white/10 pt-3">
+                <summary className="w-fit cursor-pointer text-xs font-medium text-white/45 hover:text-white/70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/60">{text.port}</summary>
+                <div className="mt-3">
+                  {commandBlock("DBX_PORT=8080 ./dbx")}
+                  <p className="mt-2 text-xs leading-relaxed text-white/45">{text.portHint}</p>
+                </div>
+              </details>
+              <details className="group border-t border-white/10 pt-3">
+                <summary className="w-fit cursor-pointer text-xs font-medium text-white/45 hover:text-white/70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/60">{text.browserStyle}</summary>
+                <div className="mt-3 grid gap-2 text-xs leading-relaxed text-white/55">
+                  {text.browserStyleHint.map((paragraph) => (
+                    <p key={paragraph}>{paragraph}</p>
+                  ))}
+                </div>
+              </details>
             </div>
-          </details>
-          <details className="group border-t border-white/10 pt-3">
-            <summary className="w-fit cursor-pointer text-xs font-medium text-white/45 hover:text-white/70 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white/60">{text.browserStyle}</summary>
-            <div className="mt-3 grid gap-2 text-xs leading-relaxed text-white/55">
-              {text.browserStyleHint.map((paragraph) => (
-                <p key={paragraph}>{paragraph}</p>
-              ))}
-            </div>
-          </details>
-        </div>
 
-        <footer className="flex flex-wrap justify-end gap-2 border-t border-white/10 px-5 py-4">
-          {downloads.map((download) => (
-            <a className="inline-flex min-h-10 items-center gap-2 rounded-md bg-white px-4 text-sm font-semibold text-[#111419] hover:bg-[#e9f5fb] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#69c9ff]" href={download.href} key={download.arch}>
-              <Download size={16} />
-              {text.download} {download.arch === "arm64" ? "ARM64" : "x64"}
-            </a>
-          ))}
-        </footer>
+            <footer className="flex flex-wrap justify-end gap-2 border-t border-white/10 px-5 py-4">
+              {downloads.map((download) => (
+                <a className="inline-flex min-h-10 items-center gap-2 rounded-md bg-white px-4 text-sm font-semibold text-[#111419] hover:bg-[#e9f5fb] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#69c9ff]" href={download.href} key={download.arch}>
+                  <Download size={16} />
+                  {text.download} {download.arch === "arm64" ? "ARM64" : "x64"}
+                </a>
+              ))}
+            </footer>
+          </>
+        )}
       </section>
     </div>,
     document.body,
@@ -233,8 +324,8 @@ export function InstallTabs({ lang, version, releaseTag }: InstallTabsProps) {
   const options = useMemo(() => createInstallOptions(lang, version, releaseTag), [lang, version, releaseTag]);
   const [open, setOpen] = useState(false);
   const [platformId, setPlatformId] = useState<DownloadPlatformId>("unknown");
-  const [browserStaticOption, setBrowserStaticOption] = useState<InstallOption | null>(null);
-  const closeBrowserStaticDialog = useCallback(() => setBrowserStaticOption(null), []);
+  const [linuxOption, setLinuxOption] = useState<InstallOption | null>(null);
+  const closeLinuxDialog = useCallback(() => setLinuxOption(null), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -332,7 +423,7 @@ export function InstallTabs({ lang, version, releaseTag }: InstallTabsProps) {
                   role="menuitem"
                   onClick={() => {
                     setOpen(false);
-                    setBrowserStaticOption(item);
+                    setLinuxOption(item);
                   }}
                 />
               ) : (
@@ -364,6 +455,11 @@ export function InstallTabs({ lang, version, releaseTag }: InstallTabsProps) {
           ))}
         </div>
       </div>
+      {(platformId === "linux" || platformId === "linux-arm") && !open ? (
+        <button type="button" className="mt-3 block mx-auto cursor-pointer text-sm underline underline-offset-4" onClick={() => setLinuxOption(options.find((item) => item.id === "linux-deb") ?? null)}>
+          {lang === "cn" ? "下载 Linux DEB · 麒麟 / 统信 UOS" : "Linux DEB downloads · Kylin / UOS"}
+        </button>
+      ) : null}
       {platformId === "windows" && !open ? (
         <button
           type="button"
@@ -374,7 +470,7 @@ export function InstallTabs({ lang, version, releaseTag }: InstallTabsProps) {
           {offlineHint[lang]}
         </button>
       ) : null}
-      {browserStaticOption ? <BrowserStaticDialog lang={lang} option={browserStaticOption} version={version} onClose={closeBrowserStaticDialog} /> : null}
+      {linuxOption ? <LinuxDialog onBrowser={() => setLinuxOption(options.find((item) => item.id === "linux-browser") ?? null)} lang={lang} option={linuxOption} version={version} onClose={closeLinuxDialog} /> : null}
     </div>
   );
 }

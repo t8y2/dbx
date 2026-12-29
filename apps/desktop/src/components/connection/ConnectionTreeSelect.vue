@@ -5,7 +5,7 @@ import { Check, ChevronDown, ChevronRight, Folder, Search } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import ConnectionIcon from "@/components/icons/ConnectionIcon.vue";
+import ConnectionPickerIcon from "@/components/icons/ConnectionPickerIcon.vue";
 import { buildConnectionPickerRows, connectionPickerSelectableRows } from "@/lib/connection/connectionPickerTree";
 import { cn } from "@/lib/common/utils";
 import { hexToRgba } from "@/lib/common/color";
@@ -187,6 +187,7 @@ defineExpose({
         <span class="flex min-w-0 flex-1 items-center gap-1 text-left">
           <span v-if="connectionColor(modelValue)" data-connection-color aria-hidden="true" class="h-4 w-1 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(modelValue) }" />
           <slot name="trigger-label" :value="modelValue" :label="selectedLabel">
+            <ConnectionPickerIcon v-if="connectionById.has(modelValue)" :connection="connectionById.get(modelValue)" class="size-3.5 shrink-0" />
             <span class="truncate">{{ selectedLabel }}</span>
           </slot>
         </span>
@@ -238,7 +239,7 @@ defineExpose({
                 <Check :class="cn('h-3.5 w-3.5 shrink-0', row.id === modelValue ? 'opacity-100' : 'opacity-0')" />
                 <span v-if="connectionColor(row.id)" data-connection-color aria-hidden="true" class="h-4 w-1 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.id) }" />
                 <span v-else aria-hidden="true" class="h-4 w-1 shrink-0" />
-                <ConnectionIcon :connection="connectionById.get(row.id)" class="h-3.5 w-3.5 shrink-0" />
+                <ConnectionPickerIcon :connection="connectionById.get(row.id)" class="h-3.5 w-3.5 shrink-0" />
                 <span class="min-w-0 flex-1 truncate">{{ row.label }}</span>
               </button>
             </template>

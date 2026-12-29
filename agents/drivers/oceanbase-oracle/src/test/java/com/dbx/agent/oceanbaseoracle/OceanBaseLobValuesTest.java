@@ -183,6 +183,68 @@ class OceanBaseLobValuesTest {
         assertNull(marked.rows().get(1).get(2));
     }
 
+    @Test
+    void servesMaterializedInRowClobWithoutBindingItsLocatorToDbmsLob() throws Exception {
+        String original = "中文a😀bc".repeat(1000);
+        MaterializedClob clob = new MaterializedClob(original);
+        Fixture fixture = new Fixture();
+        fixture.clob = clob;
+        OceanBaseLobValues values = new OceanBaseLobValues((connection, locator, offset, limit) -> {
+            fail("materialized in-row CLOB must not be read through DBMS_LOB.READ");
+            return null;
+        });
+        var preview = (OceanBaseLobValues.Preview) values.preview(fixture.resultSet, 1, Types.CLOB, "CLOB");
+        assertEquals("clob", preview.kind());
+        assertEquals(original.substring(0, original.offsetByCodePoints(0, 256)), preview.text());
+        assertNotNull(preview.ref());
+        assertFalse(clob.freed.get());
+        StringBuilder complete = new StringBuilder();
+        long offset = 0;
+        while (true) {
+            var next = values.fetch(fixture.connection, preview.ref(), offset, 31);
+            assertEquals("ok", next.status());
+            assertEquals("text", next.value_kind());
+            complete.append(next.data());
+            if (next.eof()) break;
+            assertTrue(next.next_offset() > offset);
+            offset = next.next_offset();
+        }
+        assertEquals(original, complete.toString());
+        assertTrue(values.release(preview.ref()));
+        assertTrue(clob.freed.get());
+        assertEquals("expired", values.fetch(fixture.connection, preview.ref(), 0, 31).status());
+    }
+
+    @Test
+    void keepsMaterializedEmptyShortAnd256CharacterClobsOffServer() throws Exception {
+        for (String text : List.of("", "短😀值", "x".repeat(256))) {
+            MaterializedClob clob = new MaterializedClob(text);
+            Fixture fixture = new Fixture();
+            fixture.clob = clob;
+            OceanBaseLobValues values = new OceanBaseLobValues((connection, locator, offset, limit) -> {
+                fail("materialized in-row CLOB must not be read through DBMS_LOB.READ");
+                return null;
+            });
+            var preview = (OceanBaseLobValues.Preview) values.preview(fixture.resultSet, 1, Types.CLOB, "CLOB");
+            assertEquals(text, preview.text());
+            assertNull(preview.ref());
+            assertTrue(clob.freed.get());
+        }
+        MaterializedClob clob = new MaterializedClob("x".repeat(257));
+        Fixture fixture = new Fixture();
+        fixture.clob = clob;
+        OceanBaseLobValues values = new OceanBaseLobValues((connection, locator, offset, limit) -> {
+            fail("materialized in-row CLOB must not be read through DBMS_LOB.READ");
+            return null;
+        });
+        var preview = (OceanBaseLobValues.Preview) values.preview(fixture.resultSet, 1, Types.CLOB, "CLOB");
+        assertEquals("x".repeat(256), preview.text());
+        assertNotNull(preview.ref());
+        assertFalse(clob.freed.get());
+        assertTrue(values.release(preview.ref()));
+        assertTrue(clob.freed.get());
+    }
+
     private static OceanBaseLobValues.Chunk chunk(String text, long offset, int limit) {
         int count = text.codePointCount(0, text.length());
         int start = Math.min(count, (int) offset);
@@ -191,12 +253,18 @@ class OceanBaseLobValuesTest {
         return new OceanBaseLobValues.Chunk("ok", data, offset + end - start, end - start < limit, "text");
     }
 
+    private static final class MaterializedClob extends com.oceanbase.jdbc.Clob {
+        final AtomicBoolean freed = new AtomicBoolean();
+        MaterializedClob(String text) { super(text, null); }
+        @Override public void free() { freed.set(true); super.free(); }
+    }
+
     private static final class Fixture {
         final AtomicBoolean freed = new AtomicBoolean();
         boolean nullValue;
         String label = "PAYLOAD";
         final Connection connection = proxy(Connection.class, (method, args) -> method.equals("isClosed") ? false : null);
-        final Clob clob = proxy(Clob.class, (method, args) -> {
+        Clob clob = proxy(Clob.class, (method, args) -> {
             if (method.equals("free")) { freed.set(true); return null; }
             throw new AssertionError("Unexpected full LOB API: " + method);
         });

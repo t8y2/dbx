@@ -19,6 +19,7 @@ export interface DatabaseUserIdentity {
 export interface CreatePrincipalInput extends DatabaseUserIdentity {
   password: string;
   canLogin?: boolean;
+  resourceLimits?: MysqlResourceLimits;
 }
 
 export interface PrivilegeChangeInput {
@@ -216,8 +217,47 @@ export function mysqlShowGrantsSql(user: DatabaseUserIdentity): string {
   return `SHOW GRANTS FOR ${mysqlUserAccount(user)};`;
 }
 
+export const mysqlLimitOptions = {
+  max_user_connections: "MAX_USER_CONNECTIONS",
+  max_connections: "MAX_CONNECTIONS_PER_HOUR",
+  max_questions: "MAX_QUERIES_PER_HOUR",
+  max_updates: "MAX_UPDATES_PER_HOUR",
+} as const;
+
+export type MysqlResourceLimits = Record<keyof typeof mysqlLimitOptions, string>;
+export const mysqlLimitKeys = Object.keys(mysqlLimitOptions) as (keyof MysqlResourceLimits)[];
+
+export function validMysqlLimit(value: string): boolean {
+  return /^\d+$/.test(value) && Number(value) <= 4294967295;
+}
+
+export function mysqlReadLimitsSql(user: DatabaseUserIdentity): string {
+  return `SELECT ${mysqlLimitKeys.join(", ")} FROM mysql.user WHERE User = ${quoteMySqlString(user.user)} AND Host = ${quoteMySqlString(user.host)};`;
+}
+
+export function mysqlLimitsFromResult(result: QueryResult): MysqlResourceLimits | undefined {
+  if (result.rows.length !== 1) return;
+  const limits = {} as MysqlResourceLimits;
+  for (const key of mysqlLimitKeys) {
+    const value = String(result.rows[0][columnIndex(result, key)]);
+    if (!validMysqlLimit(value)) return;
+    limits[key] = value;
+  }
+  return limits;
+}
+
+export function mysqlLimitsClause(limits: MysqlResourceLimits, previous?: MysqlResourceLimits): string {
+  const changes: string[] = [];
+  for (const key of mysqlLimitKeys) {
+    if (!validMysqlLimit(limits[key])) throw new Error(`Invalid ${mysqlLimitOptions[key]}`);
+    const value = Number(limits[key]);
+    if (value !== Number(previous?.[key] ?? 0)) changes.push(`${mysqlLimitOptions[key]} ${value}`);
+  }
+  return changes.length ? ` WITH ${changes.join(" ")}` : "";
+}
+
 export function mysqlCreateUserSql(input: CreatePrincipalInput): string {
-  return `CREATE USER ${mysqlUserAccount(input)} IDENTIFIED BY ${quoteMySqlString(input.password)};`;
+  return `CREATE USER ${mysqlUserAccount(input)} IDENTIFIED BY ${quoteMySqlString(input.password)}${input.resourceLimits ? mysqlLimitsClause(input.resourceLimits) : ""};`;
 }
 
 export function mysqlRenameUserHostSql(user: DatabaseUserIdentity, newHost: string): string {

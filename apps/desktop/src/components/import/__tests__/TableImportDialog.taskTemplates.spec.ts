@@ -65,10 +65,10 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function mountWizard(prefillTable?: string) {
+async function mountWizard(prefillTable?: string, prefillSchema = "public") {
   host = document.createElement("div");
   document.body.appendChild(host);
-  app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
+  app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema, prefillTable }) });
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
@@ -80,8 +80,8 @@ function selectFile(filename = "incoming.csv") {
   input.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
-async function openWithCsv(prefillTable?: string) {
-  await mountWizard(prefillTable);
+async function openWithCsv(prefillTable?: string, schema?: string) {
+  await mountWizard(prefillTable, schema);
   selectFile();
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
 }
@@ -104,9 +104,9 @@ afterEach(() => {
 
 const scope = taskTemplateStorageKey("db", "test");
 
-async function saveTask() {
+async function saveTask(schema = "public") {
   backend.settings.globalDateTimeImportFormat = "yyyy-MM-dd";
-  await openWithCsv("customers");
+  await openWithCsv("customers", schema);
   await click("Next");
   await click("Next");
   await click("Save as template");
@@ -133,6 +133,14 @@ async function chooseTask(name = "Orders", table = "customers") {
 }
 
 describe("TableImportDialog task templates", () => {
+  it("reopens a MySQL table template with an empty schema under its resolved database", async () => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "mysql" });
+    await saveTask("");
+    expect(readImportTaskTemplates(scope)[0]?.schema).toBe("test");
+    await mountWizard("customers", "");
+    await vi.waitFor(() => expect(dialog()?.querySelector("#table-task-template")?.textContent).toContain("Orders"));
+    expect(backend.importTableFile).not.toHaveBeenCalled();
+  });
   it("saves a complete configuration without file data and reuses it only after a new selection", async () => {
     await saveTask();
     const [template] = readImportTaskTemplates(scope);

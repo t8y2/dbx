@@ -2540,7 +2540,7 @@ watch(rawProgressPercent, (percent) => {
         </nav>
 
         <div v-if="wizardStep === 'source'" class="space-y-4">
-          <ImportTaskTemplates v-if="props.prefillConnectionId" :storage-key="taskKey" :model-value="selectedTaskTemplate" :disabled="loadingPreview" :table="props.prefillTable" :schema="defaultInitialSchema()" @update:model-value="chooseTaskTemplate" />
+          <ImportTaskTemplates v-if="props.prefillConnectionId" :storage-key="taskKey" :model-value="selectedTaskTemplate" :disabled="loadingPreview" :table="props.prefillTable" :schema="targetSchema" @update:model-value="chooseTaskTemplate" />
           <div class="rounded-md border border-dashed p-6 text-center">
             <FileUp class="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
             <div class="text-sm font-medium">{{ selectedSourceName || t("tableImport.noFileSelected") }}</div>

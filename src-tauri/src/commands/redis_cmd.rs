@@ -60,8 +60,16 @@ pub async fn redis_key_metadata_batch(
     connection_id: String,
     db: u32,
     key_raws: Vec<String>,
+    include_string_preview: Option<bool>,
 ) -> Result<Vec<RedisKeyMetadata>, String> {
-    dbx_core::redis_ops::redis_key_metadata_batch_in_db_core(&state, &connection_id, db, &key_raws).await
+    dbx_core::redis_ops::redis_key_metadata_batch_in_db_core(
+        &state,
+        &connection_id,
+        db,
+        &key_raws,
+        include_string_preview.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

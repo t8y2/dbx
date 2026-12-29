@@ -14574,9 +14574,20 @@ pub(crate) async fn build_package_transfer_structure(
         target_db_type,
         source_pool_key,
         target_pool_key,
+        &|_| Ok(()),
     )
     .await
 }
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferPreviewProgress {
+    pub foreign_keys: bool,
+    pub completed: usize,
+    pub total: usize,
+}
+
+pub type PreviewCallback<'a> = dyn Fn(TransferPreviewProgress) -> Result<(), String> + Send + Sync + 'a;
 
 pub async fn preview_transfer_ownership(
     state: &Arc<AppState>,
@@ -14585,6 +14596,27 @@ pub async fn preview_transfer_ownership(
     target_db_type: &DatabaseType,
     source_pool_key: &str,
     target_pool_key: &str,
+) -> Result<TransferOwnershipPreview, String> {
+    preview_transfer_ownership_with_progress(
+        state,
+        request,
+        source_db_type,
+        target_db_type,
+        source_pool_key,
+        target_pool_key,
+        &|_| Ok(()),
+    )
+    .await
+}
+
+pub async fn preview_transfer_ownership_with_progress(
+    state: &Arc<AppState>,
+    request: &TransferRequest,
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_pool_key: &str,
+    target_pool_key: &str,
+    progress: &PreviewCallback<'_>,
 ) -> Result<TransferOwnershipPreview, String> {
     if request.has_package_selection() {
         validate_transfer_request(request)?;
@@ -14639,6 +14671,7 @@ pub async fn preview_transfer_ownership(
                 target_db_type,
                 source_pool_key,
                 target_pool_key,
+                progress,
             )
             .await?,
         )

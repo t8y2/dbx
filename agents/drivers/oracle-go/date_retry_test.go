@@ -13,7 +13,7 @@ func TestOracleMalformedDateRetriesTextProjection(t *testing.T) {
 			const query = "SELECT * FROM DBX.BAD_DATES"
 			db, script := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 				{queryContains: query, args: []driver.Value{}, err: errors.New("abnormal data representation for date")},
-				{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "BAD_DATES"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"}, rows: [][]driver.Value{{"ID", "NUMBER", nil}, {"CREATED", "DATE", nil}}},
+				{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "BAD_DATES"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"}, rows: [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"CREATED", "DATE", nil, int64(2)}, {"SECRET", "VARCHAR2", nil, nil}}},
 				{queryContains: `SELECT "ID", CASE WHEN "CREATED" IS NULL THEN NULL WHEN VSIZE("CREATED") <> 7 THEN '<invalid DATE: ' || DUMP("CREATED", 16) || '>' ELSE TO_CHAR("CREATED", 'YYYY-MM-DD"T"HH24:MI:SS') END AS "CREATED" FROM DBX.BAD_DATES`, args: []driver.Value{}, columns: []string{"ID", "CREATED"}, rows: [][]driver.Value{{int64(1), nil}, {int64(2), "2026-01-02T03:04:05"}, {int64(3), "<invalid DATE: Typ=12 Len=1: 0>"}}},
 			})
 			s := newServer()
@@ -99,7 +99,7 @@ func TestOracleMalformedDateDoesNotReplaySequence(t *testing.T) {
 			decodeErr := errors.New("abnormal data representation for date")
 			db, script := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 				{queryContains: query, args: []driver.Value{}, err: decodeErr},
-				{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "TEST_LOBS"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"}, rows: [][]driver.Value{{"D", "DATE", nil}}},
+				{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{"DBX", "TEST_LOBS"}, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"}, rows: [][]driver.Value{{"D", "DATE", nil, int64(1)}}},
 			})
 			s := newServer()
 			s.db = db
@@ -149,5 +149,22 @@ func TestOracleMalformedDateTablePages(t *testing.T) {
 		if retry, ok := oraclePagedRetrySQL(query, columns, decodeErr); ok {
 			t.Errorf("unexpected retry: %s", retry)
 		}
+	}
+}
+
+func TestOracleDateRetryHonorsInvisibleColumns(t *testing.T) {
+	columns := fakeOracleColumnLoader([]oracleColumnMeta{
+		{Name: "D", DataType: "DATE"},
+		{Name: "INTERNAL_DATE", DataType: "DATE", Invisible: true},
+	})
+	for _, query := range []string{"SELECT * FROM test_lobs", "SELECT t.* FROM test_lobs t", "SELECT * FROM (SELECT * FROM test_lobs) WHERE ROWNUM <= 10"} {
+		retry, ok := oraclePagedRetrySQL(query, columns, errors.New("abnormal data representation for date"))
+		if !ok || strings.Contains(retry, "INTERNAL_DATE") || !strings.Contains(retry, "DUMP(") {
+			t.Errorf("wildcard changed visibility: %q", retry)
+		}
+	}
+	retry, ok := oraclePagedRetrySQL("SELECT internal_date FROM test_lobs", columns, errors.New("abnormal data representation for date"))
+	if !ok || !strings.Contains(retry, `DUMP("INTERNAL_DATE"`) {
+		t.Errorf("explicit invisible column was dropped: %q", retry)
 	}
 }

@@ -525,6 +525,7 @@ type querySession struct {
 }
 
 type oracleColumnMeta struct {
+	Invisible     bool
 	Name          string
 	DataType      string
 	DataTypeOwner string
@@ -3436,7 +3437,7 @@ func (s *server) loadOracleColumnMeta(schema, table string) ([]oracleColumnMeta,
 
 func (s *server) loadOracleColumnMetaByName(schema, table string) ([]oracleColumnMeta, error) {
 	rows, err := s.queryRows(`
-SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER
+SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER, COLUMN_ID
 FROM ALL_TAB_COLUMNS
 WHERE OWNER = :1 AND TABLE_NAME = :2
 ORDER BY COLUMN_ID`, []any{schema, table})
@@ -3448,9 +3449,12 @@ ORDER BY COLUMN_ID`, []any{schema, table})
 	for rows.Next() {
 		var item oracleColumnMeta
 		var dataTypeOwner sql.NullString
-		if err := rows.Scan(&item.Name, &item.DataType, &dataTypeOwner); err != nil {
+		var columnID sql.NullInt64
+		if err := rows.Scan(&item.Name, &item.DataType, &dataTypeOwner, &columnID); err != nil {
 			return nil, err
 		}
+		// INVISIBLE columns have a NULL COLUMN_ID but remain addressable by name.
+		item.Invisible = !columnID.Valid
 		if dataTypeOwner.Valid {
 			item.DataTypeOwner = dataTypeOwner.String
 		}
@@ -6253,6 +6257,9 @@ func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableR
 	for _, item := range items {
 		if qualifier, ok := parseOracleStarSelectItem(item); ok && oracleQualifierMatchesTable(qualifier, tableRef) {
 			for _, column := range columns {
+				if column.Invisible {
+					continue
+				}
 				columnRef := oracleColumnRef(tableRef.AliasText, column.Name)
 				outputAlias := quoteIdentifier(column.Name)
 				if formatDates && strings.EqualFold(column.DataType, "DATE") {

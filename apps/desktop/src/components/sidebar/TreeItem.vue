@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
+import { oracleScopedDirectoryText } from "@/lib/sidebar/oracleScopedNavigation";
 import { objectIcons } from "@/components/icons/objectIcons";
 import { ref, computed, inject, nextTick, shallowRef, watch, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
@@ -40,6 +42,7 @@ import {
   CircleX,
   Ban,
   RefreshCw,
+  Ellipsis,
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
@@ -56,6 +59,8 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuPortal, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import type { ColumnInfo, DatabaseType, TreeNode, TriggerInfo } from "@/types/database";
 import {
@@ -78,6 +83,7 @@ import {
   createTableReferenceDragEndEvent,
   createTableReferenceDropEvent,
   createTableReferenceHoverEvent,
+  isDraggableSchemaName,
   createTableReferencePayload,
   setActiveTableReferencePayload,
   type QueryEditorTableReferencePayload,
@@ -108,6 +114,8 @@ import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpe
 import { isUnavailableSqlServerDatabase, sqlServerDatabaseStatusText } from "@/lib/sidebar/sqlServerDatabaseStatus";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
+import { postgresScopeRenameTargets } from "@/lib/sidebar/postgresSchemaRenameTarget";
+import { sidebarScopeAliasTargets, sidebarScopeOptionLabel } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
 import { supportsSidebarObjectNameFilter } from "@/lib/sidebar/sidebarObjectNameFilter";
@@ -127,7 +135,8 @@ import { useDragSort } from "@/composables/useDragSort";
 import { hasDragBlockingModifier, hasExceededTreeNodeDragThreshold, isInteractiveDragExclusionTarget, isPrimaryDragButtonHeld, isPrimaryDragStartEvent } from "@/lib/ui/treeNodeDragGuard";
 import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
-import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
+import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue, sidebarTreeObjectCountText } from "@/lib/sidebar/sidebarTreeLabel";
+import { oracleNavigationAuxiliaryText } from "@/lib/sidebar/oracleObjectNavigation";
 import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
 const { t } = useI18n();
@@ -235,6 +244,27 @@ const sidebarTreeRuntime = inject(sidebarTreeRuntimeKey);
 if (!sidebarTreeRuntime) throw new Error("TreeItem must be rendered inside ConnectionTree");
 const treeRuntime = sidebarTreeRuntime;
 const sidebarTreeContext = inject(sidebarTreeContextKey, null);
+const scopeRenameMenu = shallowRef<ContextMenuItem[]>([]);
+const scopeRenameMenuOpen = ref(false);
+const hasScopeActions = computed(() => {
+  const node = props.node;
+  if (sidebarScopeAliasTargets(node).length) return true;
+  return postgresScopeRenameTargets(node, connectionStore.treeNodes, node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined).length > 0;
+});
+
+function setScopeRenameMenuOpen(open: boolean) {
+  if (open) {
+    const items = treeRuntime.buildContextMenu(props.node);
+    scopeRenameMenu.value = sidebarTreeContext?.presentMenu?.(items, props.node.type) ?? items;
+  }
+  scopeRenameMenuOpen.value = open && scopeRenameMenu.value.length > 0;
+}
+
+function onScopeContextMenu(event: MouseEvent | KeyboardEvent) {
+  if (!hasScopeActions.value) return;
+  event.preventDefault();
+  setScopeRenameMenuOpen(true);
+}
 
 const stopPasteHandlerRegistration = watch(
   () => props.node.id,
@@ -246,6 +276,7 @@ const stopPasteHandlerRegistration = watch(
 );
 
 const activeNode = shallowRef<TreeNode>(props.node);
+const navigationSettings = computed(() => sidebarNavigationSettings(settingsStore.editorSettings, activeNode.value.connectionId));
 
 const isDisabledTrigger = computed(() => {
   const current = activeNode.value;
@@ -419,11 +450,16 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "synonym":
       return objectIcons.SYNONYM;
     case "job":
+    case "native-job":
+    case "native-job-group":
+    case "native-job-scheduler":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "package":
       return objectIcons.PACKAGE;
     case "package-body":
       return objectIcons.PACKAGE_BODY;
+    case "oracle-shared-objects":
+      return { icon: FolderOpen, colorClass: "text-muted-foreground" };
     case "type":
       return { icon: Braces, colorClass: "text-violet-500" };
     case "type-body":
@@ -463,7 +499,12 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "group-partitions":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-green-400" };
     case "group-extensions":
+    case "connection-extensions":
       return { icon: Package, colorClass: "text-violet-500" };
+    case "process-list":
+      return { icon: ListTree, colorClass: "text-sky-500" };
+    case "server-dashboard":
+      return { icon: Gauge, colorClass: "text-sky-500" };
     case "group-event-triggers":
       return { icon: Package, colorClass: "text-violet-500" };
     case "group-tablespaces":
@@ -500,7 +541,7 @@ function isTableNameDisplayNode(node: TreeNode): boolean {
 function visibleLabel(node: TreeNode): string {
   const withValidity = (label: string) => (node.valid === false ? `${label} · INVALID` : label);
   if (isTableNameDisplayNode(node)) {
-    return withValidity(sidebarDisplayTableName(node.label, settingsStore.editorSettings.sidebarHiddenTablePrefixes));
+    return withValidity(sidebarDisplayTableName(node.label, navigationSettings.value.sidebarHiddenTablePrefixes));
   }
   return withValidity(displayLabel(node));
 }
@@ -517,7 +558,7 @@ function labelHighlightSegments(node: TreeNode): SidebarSearchHighlightSegment[]
   }
   if (isTableNameDisplayNode(node)) {
     const rawLabel = node.label;
-    const prefixes = settingsStore.editorSettings.sidebarHiddenTablePrefixes;
+    const prefixes = navigationSettings.value.sidebarHiddenTablePrefixes;
     const prefixesKey = prefixes.length > 0 ? prefixes.join("\0") : "";
     if (labelHighlightCache && labelHighlightCache.node === node && labelHighlightCache.matcher === matcher && labelHighlightCache.text === rawLabel && labelHighlightCache.prefixesKey === prefixesKey) {
       return labelHighlightCache.result;
@@ -616,6 +657,8 @@ function sidebarColumnIndexKind(node: TreeNode): TreeNode["columnIndexKind"] {
   return node.columnIndexKind ?? ((node.meta as ColumnInfo | undefined)?.is_primary_key ? "primary" : undefined);
 }
 
+const scopedDirectoryBadge = computed(() => oracleScopedDirectoryText(props.node, t));
+
 const detailTooltip = computed(() => {
   const node = activeNode.value;
   if (node.type === "connection" && node.connectionId) {
@@ -677,6 +720,10 @@ const detailTooltip = computed(() => {
         { label: t("tree.elasticsearchAlias"), value: aliases },
       ],
     };
+  }
+  if (node.type === "native-job-group") {
+    const rows = [...(node.comment ? [{ label: t("objects.type"), value: node.comment }] : []), ...(node.database ? [{ label: t("connection.database"), value: node.database }] : [])];
+    return rows.length ? { rows } : null;
   }
   const column = node.type === "column" ? (node.meta as ColumnInfo | undefined) : undefined;
   const indexKind = sidebarColumnIndexKind(node);
@@ -915,7 +962,7 @@ function isLoginUserNode(): boolean {
 }
 
 const trailingComment = computed(() => {
-  if (!settingsStore.editorSettings.sidebarObjectInfoMode.startsWith("comment-")) return null;
+  if (!navigationSettings.value.sidebarObjectInfoMode.startsWith("comment-")) return null;
   return sidebarTreeNodeComment(activeNode.value, settingsStore.editorSettings.sidebarShowConnectionNotes);
 });
 
@@ -925,7 +972,7 @@ const connectionEndpointText = computed(() => {
 });
 
 function isRightAlignedComment(): boolean {
-  return settingsStore.editorSettings.sidebarObjectInfoMode === "comment-right" && !!trailingComment.value;
+  return navigationSettings.value.sidebarObjectInfoMode === "comment-right" && !!trailingComment.value;
 }
 
 function cancelTrailingCommentMeasure() {
@@ -976,17 +1023,17 @@ function refreshTrailingCommentMeasurement() {
 }
 
 function formattedObjectStorage(): string {
-  const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
+  const mode = navigationSettings.value.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
   return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名
 // 后留下一大段空白。无论全局是 aligned 还是 inline，连接节点的 comment 都紧跟 label。
-const alignedCommentLabelWidth = computed(() => (settingsStore.editorSettings.sidebarObjectInfoMode === "comment-aligned" && activeNode.value.type !== "connection" ? props.commentLabelWidth : undefined));
+const alignedCommentLabelWidth = computed(() => (navigationSettings.value.sidebarObjectInfoMode === "comment-aligned" && activeNode.value.type !== "connection" ? props.commentLabelWidth : undefined));
 
 function alignedCommentLeadingStyle(): { width: string } | { maxWidth: string } | undefined {
-  if (!usesFullWidthLabel.value && settingsStore.editorSettings.sidebarObjectInfoMode === "comment-and-size" && trailingComment.value) {
+  if (!usesFullWidthLabel.value && navigationSettings.value.sidebarObjectInfoMode === "comment-and-size" && trailingComment.value) {
     // Reserve the inline comment's margin so a long name cannot push into the size column.
     return { maxWidth: "max(0px, calc(100% - 1rem))" };
   }
@@ -1045,7 +1092,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 
@@ -1387,6 +1434,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1411,6 +1459,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
   if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
+  if (payload.referenceType === "schema") return payload.schema || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1436,6 +1485,18 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
       referenceType: "database",
+      databaseType: currentDatabaseType(),
+      driverProfile: currentDriverProfile(),
+    });
+  }
+  if (activeNode.value.type === "schema") {
+    const schemaName = activeNode.value.schema;
+    if (!isDraggableSchemaName(schemaName)) return null;
+    return createTableReferencePayload({
+      connectionId: activeNode.value.connectionId,
+      database: activeNode.value.database ?? schemaName,
+      schema: schemaName,
+      referenceType: "schema",
       databaseType: currentDatabaseType(),
       driverProfile: currentDriverProfile(),
     });
@@ -1703,11 +1764,6 @@ function onDoubleClick(event: MouseEvent) {
 }
 
 function onTreeItemContextMenu(event: MouseEvent) {
-  if (props.node.type === "oracle-db-link") {
-    event.preventDefault();
-    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
-    return;
-  }
   if (!connectionStore.selectedTreeNodeIds.includes(props.node.id)) selectSingleTreeNode(props.node);
   else connectionStore.selectedTreeNodeId = props.node.id;
   rowRef.value?.focus({ preventScroll: true });
@@ -1719,6 +1775,14 @@ function onKeydown(event: KeyboardEvent) {
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
+    return;
+  }
+  const row = rowRef.value;
+  if (row && event.target === row && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = row.getBoundingClientRect();
+    onTreeItemContextMenu(new MouseEvent("contextmenu", { clientX: bounds.left + 16, clientY: bounds.bottom }));
     return;
   }
   treeRuntime.handleRowKeydown(props.node, event);
@@ -1763,6 +1827,41 @@ function onKeydown(event: KeyboardEvent) {
         </button>
       </LightTooltip>
     </div>
+  </div>
+
+  <div v-else-if="node.type === 'relational-scope'" class="flex h-full min-w-0 items-center gap-1 py-0.5 pr-2" :style="{ paddingLeft }" @click.stop @dblclick.stop @mousedown.stop @contextmenu.stop="onScopeContextMenu" @keydown.stop>
+    <select
+      class="h-6 w-full min-w-0 rounded border bg-background px-2 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+      :aria-label="node.label === 'schema' ? 'Schema' : t('common.database')"
+      :value="JSON.stringify(node.relationalNavigationSelection)"
+      @change="node.relationalNavigationContainer && connectionStore.setRelationalNavigationSelection(node.relationalNavigationContainer, JSON.parse(($event.target as HTMLSelectElement).value))"
+      @keydown.shift.f10="onScopeContextMenu"
+      @keydown.context-menu="onScopeContextMenu"
+    >
+      <option :value="JSON.stringify({ kind: 'all' })">{{ t("common.all") }}</option>
+      <option v-for="(name, index) in node.relationalNavigationOptions" :key="name" :value="JSON.stringify({ kind: 'named', name })">{{ sidebarScopeOptionLabel(name || t("tree.defaultDatabase"), node.relationalNavigationRanges?.[index]) }}</option>
+    </select>
+    <DropdownMenu v-if="hasScopeActions" :open="scopeRenameMenuOpen" :modal="false" @update:open="setScopeRenameMenuOpen">
+      <DropdownMenuTrigger as-child>
+        <button type="button" class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" :aria-label="t('common.more')" :title="t('common.more')">
+          <Ellipsis class="size-4" aria-hidden="true" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent class="w-auto max-w-64">
+        <template v-for="(item, index) in scopeRenameMenu" :key="item.sidebarActionId ?? index">
+          <DropdownMenuSeparator v-if="item.separator" />
+          <DropdownMenuSub v-else-if="item.children?.length">
+            <DropdownMenuSubTrigger>{{ item.label }}</DropdownMenuSubTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuSubContent class="max-h-(--reka-dropdown-menu-content-available-height) max-w-64 overflow-y-auto">
+                <DropdownMenuItem v-for="child in item.children" :key="child.label" class="break-all" @select="child.action?.()">{{ child.label }}</DropdownMenuItem>
+              </DropdownMenuSubContent>
+            </DropdownMenuPortal>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-else @select="item.action?.()">{{ item.label }}</DropdownMenuItem>
+        </template>
+      </DropdownMenuContent>
+    </DropdownMenu>
   </div>
 
   <div v-else @contextmenu="onTreeItemContextMenu">
@@ -1828,10 +1927,7 @@ function onKeydown(event: KeyboardEvent) {
             <Ban class="h-2.5 w-2.5 stroke-[3]" aria-hidden="true" />
           </span>
         </span>
-        <div
-          ref="trailingCommentLayoutRef"
-          :class="[hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents', { 'overflow-hidden': !usesFullWidthLabel && settingsStore.editorSettings.sidebarObjectInfoMode === 'comment-and-size' }]"
-        >
+        <div ref="trailingCommentLayoutRef" :class="[hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents', { 'overflow-hidden': !usesFullWidthLabel && navigationSettings.sidebarObjectInfoMode === 'comment-and-size' }]">
           <div
             ref="trailingCommentLeadingRef"
             :class="
@@ -1906,6 +2002,7 @@ function onKeydown(event: KeyboardEvent) {
             <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="sidebarTreeContext?.openOracleDatabaseLinks?.(node)" @dblclick.stop>
               <TableProperties class="h-3.5 w-3.5" />
             </button>
+            <span v-if="scopedDirectoryBadge" class="shrink-0 text-[10px] text-muted-foreground" :title="node.oracleNavigationStatus?.reason">{{ scopedDirectoryBadge }}</span>
             <span v-if="treeNodeSecondaryValue(node)" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :class="usesFullWidthLabel ? 'shrink-0' : 'max-w-[55%] shrink'" :title="node.type === 'elasticsearch-index' ? undefined : treeNodeSecondaryValue(node)">
               <Link2 v-if="node.type === 'elasticsearch-index'" class="h-3 w-3 shrink-0 text-sky-400" />
               <span class="min-w-0 truncate"
@@ -1931,8 +2028,10 @@ function onKeydown(event: KeyboardEvent) {
             </button>
             <Pin v-else-if="isPinned" class="h-3 w-3 shrink-0 fill-current text-primary" aria-hidden="true" />
             <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type !== 'connection'" compact />
+            <span v-if="oracleNavigationAuxiliaryText(node, t) !== undefined" class="text-muted-foreground text-[10px] shrink-0" :title="node.oracleNavigationStatus?.reason">{{ oracleNavigationAuxiliaryText(node, t) }}</span>
             <span
               v-if="
+                oracleNavigationAuxiliaryText(node, t) === undefined &&
                 (node.type === 'group-tables' ||
                   node.type === 'group-dolt-system-tables' ||
                   node.type === 'group-views' ||
@@ -1958,11 +2057,10 @@ function onKeydown(event: KeyboardEvent) {
                   node.type === 'group-types' ||
                   node.type === 'group-partitions' ||
                   node.type === 'type-attributes' ||
-                  node.type === 'type-methods') &&
-                node.objectCount != null
+                  node.type === 'type-methods')
               "
               class="text-muted-foreground text-[10px] shrink-0"
-              >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
+              >{{ sidebarTreeObjectCountText(node) }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
             <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
               {{ t("editor.defaultDatabase") }}

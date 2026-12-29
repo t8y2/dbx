@@ -1380,6 +1380,17 @@ async fn explain_query_advertises_read_only_annotation_and_timeout_schema() {
     assert_eq!(annotations.read_only_hint, Some(true));
     assert_eq!(annotations.destructive_hint, Some(false));
 
+    let batch = tools.tools.iter().find(|tool| tool.name == "dbx_execute_batch").expect("batch tool");
+    assert_eq!(batch.annotations.as_ref().unwrap().destructive_hint, Some(true));
+    for field in ["sql", "sql_file"] {
+        assert_eq!(batch.input_schema["properties"][field]["type"], "string");
+        assert!(!batch
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|keys| keys.iter().any(|key| key == field)));
+    }
+
     for tool_name in ["dbx_execute_query", "dbx_query", "dbx_execute_batch", "dbx_explain_query"] {
         let tool = tools.tools.iter().find(|tool| tool.name == tool_name).expect("tool registered");
         let timeout_schema = tool

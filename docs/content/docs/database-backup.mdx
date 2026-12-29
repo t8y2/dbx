@@ -1,6 +1,6 @@
 ---
 title: Scheduled Database Backups
-description: Create manual, hourly, daily, or weekly SQL backup schedules for MySQL, PostgreSQL, and openGauss in DBX Desktop.
+description: Create manual, hourly, daily, or weekly SQL backup schedules for MySQL, PostgreSQL, and openGauss in DBX Desktop and Web.
 ---
 
 Scheduled database backups use the DBX database-export engine to generate SQL files for MySQL, PostgreSQL, and openGauss connections. They are useful for recurring logical backups of development, test, and small or medium databases and include table scope, retention, run history, and manual execution.
@@ -14,7 +14,7 @@ For a backup that should run only once, use **Back up now** in Settings instead 
 | Item | Current behavior |
 | --- | --- |
 | Databases | MySQL, PostgreSQL, and openGauss |
-| Platform | DBX Desktop |
+| Platform | DBX Desktop and Web (including Docker) |
 | Output | The default template creates one directory per scheduled run, containing one file per database/schema target; directory and file-name templates can be customized |
 | Format | Plain SQL (`.sql`) and gzip-compressed SQL (`.sql.gz`) for every supported database; a Navicat backup archive (`.nb3`) for MySQL and PostgreSQL only |
 | Frequency | Every N hours, daily at a time, or weekly on a weekday and time |
@@ -23,6 +23,12 @@ For a backup that should run only once, use **Back up now** in Settings instead 
 | Retention | Keep a configured number of recent successful backup files |
 
 PostgreSQL and openGauss backups traverse only non-system schemas on which the current account has `USAGE`, including owned schemas and schemas accessible through grants. Tables and objects within those schemas still require the appropriate read permissions; a read failure fails the backup. For a complete database backup, use an account that can read every target schema and object.
+
+## Backup directories on Web and Docker
+
+The Web server runs scheduled backups even after you close the browser. Use the server backup root shown in Settings or an existing writable subdirectory under it.
+
+The Docker image defaults to `/app/backups`. For example, with `./dbx-backups:/app/backups` mounted, create `./dbx-backups/xxx` on the host before entering `/app/backups/xxx` in DBX. See the Docker tab in [Getting Started](/en/docs/getting-started).
 
 ## Run a One-time Backup
 
@@ -73,7 +79,7 @@ PostgreSQL and openGauss backups traverse only non-system schemas on which the c
   <Step>
     ### Set directory and frequency
 
-    Select a local destination directory and configure the output path template, which combines a relative run-directory template with a file-name template. Directory templates support `{schedule}`, `{date}`, `{timestamp}`, and `{runId}`. File-name templates also support `{database}`. DBX previews the complete output path and automatically adds a missing database target. A run ID is included only when `{runId}` is explicitly present in the template; if a template resolves to a path already used by another run, DBX rejects the new run instead of overwriting the existing backup.
+    Specify a backup destination directory and configure the output path template, which combines a relative run-directory template with a file-name template. Directory templates support `{schedule}`, `{date}`, `{timestamp}`, and `{runId}`. File-name templates also support `{database}`. DBX previews the complete output path and automatically adds a missing database target. A run ID is included only when `{runId}` is explicitly present in the template; if a template resolves to a path already used by another run, DBX rejects the new run instead of overwriting the existing backup.
 
   </Step>
   <Step>

@@ -2524,7 +2524,6 @@ dependencies = [
  "dbx-types",
  "glob",
  "log",
- "portpicker",
  "reqwest 0.12.28",
  "russh",
  "serde",
@@ -2573,7 +2572,6 @@ dependencies = [
  "openssl",
  "pageant",
  "percent-encoding",
- "portpicker",
  "postgres-openssl",
  "regex",
  "reqwest 0.12.28",
@@ -2630,6 +2628,7 @@ dependencies = [
  "dirs",
  "env_logger",
  "futures",
+ "libc",
  "log",
  "mysql_async",
  "reqwest 0.12.28",
@@ -2648,6 +2647,7 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]

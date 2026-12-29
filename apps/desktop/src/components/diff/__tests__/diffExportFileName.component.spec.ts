@@ -1,24 +1,32 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
-import { createApp, h, nextTick, type Component } from "vue";
+import { createApp, h, nextTick, reactive, type Component } from "vue";
 import { createI18n } from "vue-i18n";
 import en from "@/i18n/locales/en";
 import { emptyDataCompareSyncPlan, type DataCompareSession } from "@/composables/useDataCompareSession";
 import { createDataCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import { DEFAULT_MYSQL_OPTIONS } from "@/types/schemaDiff";
 import DataCompareDialog from "../DataCompareDialog.vue";
 import SchemaDiffDdlPanel from "../SchemaDiffDdlPanel.vue";
 import SchemaDiffDeployStep from "../SchemaDiffDeployStep.vue";
+import SchemaDiffDialog from "../SchemaDiffDialog.vue";
 
-const { save, exportQueryResultsXlsx, getDataCompareSession } = vi.hoisted(() => ({
+const { save, exportQueryResultsXlsx, getDataCompareSession, getSchemaDiffSession, generateSchemaSyncPlan, executeQuery } = vi.hoisted(() => ({
   save: vi.fn(),
   exportQueryResultsXlsx: vi.fn(),
   getDataCompareSession: vi.fn(),
+  getSchemaDiffSession: vi.fn(),
+  generateSchemaSyncPlan: vi.fn(),
+  executeQuery: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
-vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<object>()), exportQueryResultsXlsx }));
+vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<object>()), exportQueryResultsXlsx, generateSchemaSyncPlan, executeQuery }));
+vi.mock("@/composables/useSchemaDiffSession", async (importOriginal) => ({ ...(await importOriginal<object>()), getSchemaDiffSession }));
 vi.mock("@/composables/useDataCompareSession", async (importOriginal) => ({ ...(await importOriginal<object>()), getDataCompareSession }));
 
 // The suite runs in Asia/Shanghai, where this instant is already 02:47 on the next day.
@@ -152,4 +160,49 @@ it("renders table-level and column-level version compatibility warnings cleanly"
   expect(host.textContent).toContain("orders.id:");
   expect(host.textContent).toContain("utf8mb4_0900_ai_ci → utf8mb4_unicode_ci");
   expect(host.textContent).toContain("DEFAULT (uuid()) → omitted");
+});
+
+it("keeps deploy edits made while the JDBC MySQL version refresh is pending", async () => {
+  const { EditorView } = await import("@codemirror/view");
+  const props = reactive({ open: false, sessionId: "mysql" });
+  mountDiffComponent(SchemaDiffDialog, props);
+  const connections = useConnectionStore();
+  connections.connections = [{ id: "target", name: "Target", db_type: "jdbc", driver_profile: "jdbc-mysql", host: "localhost", port: 3306, username: "", password: "" }];
+  vi.spyOn(connections, "ensureConnected").mockResolvedValue(undefined);
+  useSettingsStore().editorSettings.generateSqlIncludeDatabaseName = true;
+  getSchemaDiffSession.mockReturnValue({
+    id: "mysql",
+    status: "completed",
+    config: {
+      sourceConnectionId: "source",
+      sourceDatabase: "src",
+      sourceSchema: "",
+      targetConnectionId: "target",
+      targetDatabase: "dest",
+      targetSchema: "",
+      sourceDbType: "mysql",
+      targetDbType: "jdbc",
+      targetEngineDbType: "mysql",
+      options: { ...DEFAULT_MYSQL_OPTIONS, functions: false },
+    },
+    result: { diffs: [{ type: "added", objectType: "table", name: "orders" }], syncSql: "" },
+  });
+  executeQuery.mockResolvedValue({ rows: [["5.7.44"]] });
+  const initial = "CREATE TABLE `dest`.`orders` (id int);";
+  const refresh = Promise.withResolvers<{ syncSql: string }>();
+  generateSchemaSyncPlan.mockImplementation((_input, options) => (options.targetServerVersion ? refresh.promise : Promise.resolve({ syncSql: initial })));
+  props.open = true;
+  await vi.waitFor(() => expect(generateSchemaSyncPlan).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ databaseType: "mysql", targetSchema: "dest", includeDatabaseName: true, targetServerVersion: "5.7.44" })));
+  const deploy = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === en.diff.nextStepDeploy);
+  expect(deploy).toBeDefined();
+  deploy!.click();
+  await vi.waitFor(() => expect(document.querySelector(".deploy-sql-editor .cm-content")).toBeTruthy());
+  const editor = EditorView.findFromDOM(document.querySelector(".deploy-sql-editor .cm-content")!)!;
+  expect(editor.state.doc.toString()).toBe(initial);
+  editor.dispatch({ changes: { from: 0, insert: "-- reviewed\n" } });
+  await nextTick();
+  refresh.resolve({ syncSql: "-- regenerated" });
+  await refresh.promise;
+  await nextTick();
+  expect(editor.state.doc.toString()).toBe("-- reviewed\n" + initial);
 });

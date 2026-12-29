@@ -116,7 +116,14 @@ it.each([true, false])("keeps the JDBC MySQL database qualifier and result searc
       ignoreComments: false,
       label: "mysql -> jdbc",
     },
-    { tableListLoader: { load: vi.fn().mockResolvedValueOnce([{ name: "orders", table_type: "VIEW", comment: "Order history" }]).mockResolvedValueOnce([]) } },
+    {
+      tableListLoader: {
+        load: vi
+          .fn()
+          .mockResolvedValueOnce([{ name: "orders", table_type: "VIEW", comment: "Order history" }])
+          .mockResolvedValueOnce([]),
+      },
+    },
   );
   await vi.waitFor(() => expect(session.status).not.toBe("running"));
   expect(session.status, session.error ?? undefined).toBe("completed");

@@ -1,10 +1,10 @@
 import type { DocsLang } from "./i18n";
 
 export type InstallLang = DocsLang;
-export type BrowserStaticArch = "x64" | "arm64";
+export type LinuxArch = "x64" | "arm64";
 
-export type BrowserStaticDownload = {
-  arch: BrowserStaticArch;
+export type LinuxDownload = {
+  arch: LinuxArch;
   href: string;
 };
 
@@ -18,7 +18,7 @@ export type InstallOption = {
   badge?: string;
   href: string;
   action?: "download" | "instructions";
-  browserStaticDownloads?: BrowserStaticDownload[];
+  linuxDownloads?: LinuxDownload[];
 };
 
 type DownloadArtifact = {
@@ -31,7 +31,7 @@ type DownloadArtifact = {
   badges?: Record<InstallLang, string>;
   suffix: string;
   action?: "download" | "instructions";
-  browserStaticSuffixes?: Record<BrowserStaticArch, string>;
+  linuxSuffixes?: Record<LinuxArch, string>;
 };
 
 const DOWNLOAD_BASE_URL = "https://dl.dbxio.com/releases";
@@ -81,24 +81,33 @@ const downloadArtifacts: DownloadArtifact[] = [
   {
     id: "linux",
     iconId: "linux",
-    labels: { en: "For Linux x64", cn: "适用于 Linux x64" },
+    labels: { en: "Linux x64 · AppImage", cn: "Linux x64 · AppImage" },
     suffix: "amd64.AppImage",
   },
   {
     id: "linux-arm",
     iconId: "linux-arm",
-    labels: { en: "For Linux ARM64", cn: "适用于 Linux ARM64" },
+    labels: { en: "Linux ARM64 · AppImage", cn: "Linux ARM64 · AppImage" },
     suffix: "arm64.AppImage",
+  },
+  {
+    id: "linux-deb",
+    iconId: "linux",
+    labels: { en: "Linux DEB · Kylin / UOS", cn: "Linux DEB · 麒麟 / 统信 UOS" },
+    descriptions: { en: "Standard or compatibility build (glibc ≥ 2.28)", cn: "标准版 / 信创版（信创版最低 glibc 2.28）" },
+    suffix: "amd64.deb",
+    action: "instructions",
+    linuxSuffixes: { x64: "amd64.deb", arm64: "arm64.deb" },
   },
   {
     id: "linux-browser",
     iconId: "linux",
     labels: { en: "Linux browser package", cn: "Linux 浏览器版" },
-    descriptions: { en: "For Kylin, UnionTech UOS, and other Linux distributions", cn: "适用于麒麟、统信 UOS 等 Linux 发行版" },
+    descriptions: { en: "For older glibc or missing desktop libraries", cn: "适合 glibc 过低或缺少桌面依赖的系统" },
     badges: { en: "Guide", cn: "安装说明" },
     suffix: "x64-browser-static.tar.gz",
     action: "instructions",
-    browserStaticSuffixes: {
+    linuxSuffixes: {
       x64: "x64-browser-static.tar.gz",
       arm64: "arm64-browser-static.tar.gz",
     },
@@ -128,9 +137,9 @@ export function createInstallOptions(lang: InstallLang, version: string, release
     badge: artifact.badges?.[lang],
     href: `${DOWNLOAD_BASE_URL}/${directory}/DBX_${version}_${artifact.suffix}?v=${version}`,
     action: artifact.action ?? "download",
-    browserStaticDownloads: artifact.browserStaticSuffixes
-      ? Object.entries(artifact.browserStaticSuffixes).map(([arch, suffix]) => ({
-          arch: arch as BrowserStaticArch,
+    linuxDownloads: artifact.linuxSuffixes
+      ? Object.entries(artifact.linuxSuffixes).map(([arch, suffix]) => ({
+          arch: arch as LinuxArch,
           href: `${DOWNLOAD_BASE_URL}/${directory}/DBX_${version}_${suffix}?v=${version}`,
         }))
       : undefined,

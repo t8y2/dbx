@@ -338,6 +338,20 @@ pub struct McpExecuteQueryEvent {
     pub results: Vec<dbx_core::db::QueryResult>,
 }
 
+#[derive(Deserialize)]
+struct MetadataChangedRequest {
+    connection_id: String,
+    database: String,
+    sql: String,
+}
+
+#[derive(Clone, Serialize)]
+struct McpMetadataChangedEvent {
+    connection_id: String,
+    database: String,
+    sql: String,
+}
+
 pub fn start(app_handle: AppHandle, state: Arc<AppState>, data_dir: PathBuf) {
     tauri::async_runtime::spawn(async move {
         let listener = match TcpListener::bind(BIND_ADDR).await {
@@ -416,7 +430,7 @@ pub fn start(app_handle: AppHandle, state: Arc<AppState>, data_dir: PathBuf) {
                 } else if first_line.starts_with("POST /data/redis/execute-command") {
                     handle_redis_execute_command_data(&st, body, &mut stream).await;
                 } else if first_line.starts_with("POST /data/execute-query") {
-                    handle_execute_query_data(&st, body, &mut stream).await;
+                    handle_execute_query_data(&app, &st, body, &mut stream).await;
                 } else if first_line.starts_with("POST /approve-high-risk-sql") {
                     handle_sql_approval(&app, &st, body, &mut stream).await;
                 } else if first_line.starts_with("POST /approve-high-risk-tool") {
@@ -425,6 +439,8 @@ pub fn start(app_handle: AppHandle, state: Arc<AppState>, data_dir: PathBuf) {
                     handle_consume_sql_approval(&st, body, &mut stream).await;
                 } else if first_line.starts_with("POST /execute-query") {
                     handle_execute_query(&app, &st, body, &mut stream).await;
+                } else if first_line.starts_with("POST /metadata-changed") {
+                    handle_metadata_changed(&app, body, &mut stream).await;
                 } else if first_line.starts_with("POST /reload-connections") {
                     let _ = app.emit("mcp-reload-connections", ());
                     respond(&mut stream, "200 OK", "ok").await;
@@ -2406,6 +2422,44 @@ async fn handle_list_plugin_connections(state: &Arc<AppState>, body: &str, strea
     respond_json(stream, &serde_json::json!({ "connections": connections })).await;
 }
 
+/// Notify the renderer after schema-changing SQL executed in this process.
+/// The core already dropped persisted snapshots; the renderer still owns its
+/// in-memory object DDL/metadata caches and sidebar tree.
+fn emit_metadata_changed_if_needed(
+    app: &AppHandle,
+    connection_id: &str,
+    database: &str,
+    db_type: crate::models::connection::DatabaseType,
+    sql: &str,
+) {
+    if !dbx_core::object_cache::sql_may_change_object_metadata(sql, Some(db_type)) {
+        return;
+    }
+    let _ = app.emit(
+        "mcp-metadata-changed",
+        &McpMetadataChangedEvent {
+            connection_id: connection_id.to_string(),
+            database: database.to_string(),
+            sql: sql.to_string(),
+        },
+    );
+}
+
+async fn handle_metadata_changed(app: &AppHandle, body: &str, stream: &mut tokio::net::TcpStream) {
+    let req: MetadataChangedRequest = match serde_json::from_str(body) {
+        Ok(req) => req,
+        Err(_) => {
+            respond(stream, "400 Bad Request", "").await;
+            return;
+        }
+    };
+    let _ = app.emit(
+        "mcp-metadata-changed",
+        &McpMetadataChangedEvent { connection_id: req.connection_id, database: req.database, sql: req.sql },
+    );
+    respond(stream, "200 OK", "ok").await;
+}
+
 async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
     let req: ExecuteQueryRequest = match serde_json::from_str(body) {
         Ok(r) => r,
@@ -2456,6 +2510,7 @@ async fn handle_execute_query(app: &AppHandle, state: &Arc<AppState>, body: &str
         match dbx_core::query::execute_sql_statement(state, &current.id, &database, &statement, None, None).await {
             Ok(result) => results.push(result),
             Err(e) => {
+                emit_metadata_changed_if_needed(app, &current.id, &database, current.db_type, &req.sql);
                 respond(stream, "500 Internal Server Error", &format!("QUERY_ERROR: {e}")).await;
                 return;
             }
@@ -2963,7 +3018,12 @@ async fn handle_redis_execute_command_data(state: &Arc<AppState>, body: &str, st
     }
 }
 
-async fn handle_execute_query_data(state: &Arc<AppState>, body: &str, stream: &mut tokio::net::TcpStream) {
+async fn handle_execute_query_data(
+    app: &AppHandle,
+    state: &Arc<AppState>,
+    body: &str,
+    stream: &mut tokio::net::TcpStream,
+) {
     let req: ExecuteQueryRequest = match serde_json::from_str(body) {
         Ok(r) => r,
         Err(_) => {
@@ -2992,7 +3052,7 @@ async fn handle_execute_query_data(state: &Arc<AppState>, body: &str, stream: &m
     } else {
         dbx_core::sql::split_sql_statements_for_database(&req.sql, config.db_type)
     };
-    let statements = if statements.is_empty() { vec![req.sql] } else { statements };
+    let statements = if statements.is_empty() { vec![req.sql.clone()] } else { statements };
     let mut last_result = None;
     for statement in statements {
         // Re-read both policy and connection settings immediately before every
@@ -3020,11 +3080,13 @@ async fn handle_execute_query_data(state: &Arc<AppState>, body: &str, stream: &m
         {
             Ok(result) => last_result = Some(result),
             Err(e) => {
+                emit_metadata_changed_if_needed(app, &current.id, &database, current.db_type, &req.sql);
                 respond_error(stream, "500 Internal Server Error", &e).await;
                 return;
             }
         }
     }
+    emit_metadata_changed_if_needed(app, &config.id, &database, config.db_type, &req.sql);
     if let Some(result) = last_result {
         respond_json(stream, &result).await;
     } else {

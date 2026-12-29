@@ -1,6 +1,7 @@
 // Drives scripts/bench/editor-scenarios.ts in headless Chrome over CDP and prints,
 // per scenario phase, the timings plus the top self-time functions from a CPU profile.
 // Usage: node scripts/bench/editor-scenarios.mjs [scenario-name ...]
+import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -35,12 +36,16 @@ const server = await createServer({
 await server.listen();
 
 const userDataDir = mkdtempSync(path.join(os.tmpdir(), "dbx-bench-chrome-"));
-const chrome = spawn(chromePath, ["--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${userDataDir}`, "--no-first-run", "--disable-gpu-vsync", "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
+const chrome = spawn(chromePath, [...(process.env.CHROME_NO_SANDBOX === "1" ? ["--no-sandbox"] : []), "--headless=new", "--remote-debugging-port=9333", `--user-data-dir=${userDataDir}`, "--no-first-run", "--disable-gpu-vsync", "--window-size=1400,900", "about:blank"], { stdio: "ignore" });
 
 async function cleanup() {
-  chrome.kill();
+  if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = once(chrome, "exit");
+    chrome.kill();
+    await exited;
+  }
   await server.close();
-  rmSync(userDataDir, { recursive: true, force: true });
+  rmSync(userDataDir, { recursive: true, force: true, maxRetries: 5 });
 }
 
 async function connect() {
@@ -55,7 +60,13 @@ async function connect() {
   throw new Error("Chrome did not start");
 }
 
-const socket = new WebSocket(await connect());
+let socket;
+try {
+  socket = new WebSocket(await connect());
+} catch (error) {
+  await cleanup();
+  throw error;
+}
 await new Promise((resolve) => socket.addEventListener("open", resolve, { once: true }));
 let nextId = 1;
 const pending = new Map();
@@ -95,6 +106,7 @@ function selfTimes(profile) {
 
 const only = process.argv.slice(2);
 try {
+  if (only.length && !scenarios.some((scenario) => only.includes(scenario.name))) throw new Error("Unknown benchmark scenario");
   await send("Page.enable");
   await send("Profiler.enable");
   await send("Profiler.setSamplingInterval", { interval: 200 });
@@ -107,17 +119,18 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
     for (const phase of scenario.phases) {
-      await send("Profiler.start");
+      if (!process.env.NO_PROFILE) await send("Profiler.start");
       const result = await evaluate(`(async () => JSON.stringify(await (${phase.run})))()`);
-      const { profile } = await send("Profiler.stop");
+
       console.log(`-- ${phase.name}: ${result}`);
       if (!process.env.NO_PROFILE) {
+        const { profile } = await send("Profiler.stop");
         for (const [name, ms] of selfTimes(profile).slice(0, Number(process.env.TOP ?? 8))) console.log(`     ${ms.toFixed(0).padStart(6)} ms  ${name}`);
       }
     }
     await evaluate("window.bench.unmountAll()");
   }
 } finally {
+  socket.close();
   await cleanup();
-  process.exit(0);
 }

@@ -537,6 +537,7 @@ final class PlDebugManager {
         volatile String cleanupError;
         volatile String startState = "running";
         volatile String startError;
+        volatile boolean startCancelled;
 
         Entry(PlDebugStartRequest request, JsonElement content) {
             this.request = request;
@@ -545,7 +546,10 @@ final class PlDebugManager {
         }
 
         void checkCancellation() {
-            if (cancelRequested.get()) throw new CancellationException("PL debug start was cancelled before dispatch");
+            if (!cancelRequested.get()) return;
+            // A request racing a failed connection open is not a cancellation receipt.
+            startCancelled = true;
+            throw new CancellationException("PL debug start was cancelled before dispatch");
         }
 
         void closeUninitialized() throws Exception {
@@ -653,20 +657,22 @@ final class PlDebugManager {
             if (current != null) {
                 result = current.snapshot();
             } else {
+                boolean startFinished = startDone.isDone();
+                boolean cancelled = startFinished && startCancelled;
                 result = new LinkedHashMap<>();
                 result.put("owner", request.getSchema());
                 result.put("targetDispatched", false);
                 result.put("targetReturned", false);
-                result.put("executionStopped", startDone.isDone());
-                result.put("executionOutcome", cancelRequested.get() && startDone.isDone() ? "cancelled" : "not_started");
-                result.put("cancelConfirmed", cancelRequested.get() && startDone.isDone());
+                result.put("executionStopped", startFinished);
+                result.put("executionOutcome", cancelled ? "cancelled" : "not_started");
+                result.put("cancelConfirmed", cancelled);
                 result.put("transactionOutcome", "not_started");
                 result.put("releaseState", released() ? "released" : hasUntrackedConnection() || cleanupError != null ? "unknown" : "open");
                 result.put("cleanupError", cleanupError);
-                result.put("debuggeeClosed", debuggee == null ? startDone.isDone() && !hasUntrackedConnection() : debuggeeClosed);
-                result.put("debuggerClosed", debugger == null ? startDone.isDone() && !hasUntrackedConnection() : debuggerClosed);
-                result.put("terminated", startDone.isDone());
-                result.put("state", startDone.isDone() ? "ended" : "starting");
+                result.put("debuggeeClosed", debuggee == null ? startFinished && !hasUntrackedConnection() : debuggeeClosed);
+                result.put("debuggerClosed", debugger == null ? startFinished && !hasUntrackedConnection() : debuggerClosed);
+                result.put("terminated", startFinished);
+                result.put("state", startFinished ? "ended" : "starting");
             }
             if (!startDone.isDone()) result.put("state", "starting");
             synchronized (actionLock) {

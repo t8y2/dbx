@@ -33,6 +33,7 @@ describe("data grid wheel scrolling", () => {
       nextScrollTop: 100,
       nextScrollLeft,
       moved: true,
+      preventDefault: false,
     });
   });
 
@@ -103,6 +104,7 @@ describe("data grid wheel scrolling", () => {
       nextScrollTop: 100,
       nextScrollLeft: 200,
       moved: false,
+      preventDefault: false,
     });
   });
 
@@ -111,6 +113,28 @@ describe("data grid wheel scrolling", () => {
       nextScrollTop: 0,
       nextScrollLeft: 600,
       moved: true,
+    });
+  });
+
+  it.each([
+    { modifier: { shiftKey: true }, scrollLeft: 600, deltaY: 120 },
+    { modifier: { shiftKey: true }, scrollLeft: 0, deltaY: -120 },
+    { modifier: { altKey: true }, scrollLeft: 600, deltaY: 120 },
+    { modifier: { altKey: true }, scrollLeft: 0, deltaY: -120 },
+  ])("consumes redirected horizontal wheel input at the horizontal edge instead of scrolling vertically (%o)", ({ modifier, scrollLeft, deltaY }) => {
+    expect(resolveWheel({ ...modifier, deltaY, metrics: { ...metrics, scrollLeft } })).toMatchObject({
+      scrollDeltaY: 0,
+      nextScrollTop: 100,
+      nextScrollLeft: scrollLeft,
+      moved: false,
+      preventDefault: true,
+    });
+  });
+
+  it("keeps native horizontal deltaX propagation to an outer scroller", () => {
+    expect(resolveWheel({ deltaX: 120, metrics: { ...metrics, scrollLeft: 600 } })).toMatchObject({
+      moved: false,
+      preventDefault: false,
     });
   });
 

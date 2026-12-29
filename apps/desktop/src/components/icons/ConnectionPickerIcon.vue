@@ -14,6 +14,9 @@ const connected = computed(() => !!(pinia && props.connection && useConnectionSt
 </script>
 
 <template>
-  <ConnectionBadgeIcon v-if="badge" :connection="connection" :connected="connected" />
-  <ConnectionIcon v-else :connection="connection" :class="{ 'saturate-50 opacity-70': pinia && !connected }" />
+  <!-- ConnectionBadgeIcon fills its parent, so keep the caller's size class on this wrapper. -->
+  <span class="inline-flex shrink-0">
+    <ConnectionBadgeIcon v-if="badge" :connection="connection" :connected="connected" class="size-full" />
+    <ConnectionIcon v-else :connection="connection" class="size-full" :class="{ 'saturate-50 opacity-70': pinia && !connected }" />
+  </span>
 </template>

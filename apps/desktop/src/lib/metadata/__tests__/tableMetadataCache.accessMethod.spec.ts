@@ -20,7 +20,7 @@ vi.mock("@/lib/backend/api", () => ({
   executeQuery: mocks.executeQuery,
 }));
 
-import { clearTableMetadataCache, loadTableMetadata, postgresAccessMethodFromResult, postgresAccessMethodProbeSql } from "@/lib/metadata/tableMetadataCache";
+import { clearTableMetadataCache, loadTableMetadata, postgresRelationProbeSql } from "@/lib/metadata/tableMetadataCache";
 
 function column(name: string, primaryKey = false): ColumnInfo {
   return { name, data_type: "text", is_nullable: true, is_primary_key: primaryKey } as ColumnInfo;
@@ -39,13 +39,24 @@ describe("postgres access-method probe", () => {
 
   it("attaches the probed access method for keyless postgres tables", async () => {
     mocks.getColumns.mockResolvedValue([column("payload")]);
-    mocks.executeQuery.mockResolvedValue({ columns: ["amname"], rows: [["polar_duckdb"]], execution_error: false });
+    mocks.executeQuery.mockResolvedValue({ columns: ["amname", "relkind"], rows: [["polar_duckdb", "r"]], execution_error: false });
 
     const { metadata } = await loadTableMetadata(keylessRequest);
 
     expect(metadata.accessMethod).toBe("polar_duckdb");
     expect(mocks.executeQuery).toHaveBeenCalledTimes(1);
     expect(String(mocks.executeQuery.mock.calls[0]?.[2])).toContain("pg_am");
+  });
+
+  it.each([undefined, "TABLE", "BASE TABLE"])("resolves a foreign table despite a %s type hint", async (tableType) => {
+    mocks.getColumns.mockResolvedValue([column("payload")]);
+    mocks.executeQuery.mockResolvedValue({ columns: ["amname", "relkind"], rows: [[null, "f"]] });
+
+    const { metadata } = await loadTableMetadata({ ...keylessRequest, tableType });
+
+    expect(metadata.tableType).toBe("FOREIGN TABLE");
+    expect(metadata.accessMethod).toBeUndefined();
+    expect(mocks.executeQuery).toHaveBeenCalledTimes(1);
   });
 
   it("does not probe keyed tables", async () => {
@@ -68,15 +79,17 @@ describe("postgres access-method probe", () => {
   });
 
   it("builds a schema-scoped probe and escapes literals", () => {
-    expect(postgresAccessMethodProbeSql("chat", "room_messages")).toContain("n.nspname = 'chat'");
-    expect(postgresAccessMethodProbeSql(undefined, "o'brien")).toContain("current_schema()");
-    expect(postgresAccessMethodProbeSql(undefined, "o'brien")).toContain("'o''brien'");
+    expect(postgresRelationProbeSql("chat", "room_messages")).toContain("n.nspname = 'chat'");
+    expect(postgresRelationProbeSql(undefined, "o'brien")).toContain("pg_catalog.pg_table_is_visible(c.oid)");
+    expect(postgresRelationProbeSql(undefined, "o'brien")).toContain("'o''brien'");
   });
 
-  it("parses only successful non-empty probe results", () => {
-    expect(postgresAccessMethodFromResult({ rows: [["heap"]] })).toBe("heap");
-    expect(postgresAccessMethodFromResult({ rows: [[""]] })).toBeUndefined();
-    expect(postgresAccessMethodFromResult({ rows: [["heap"]], execution_error: true })).toBeUndefined();
-    expect(postgresAccessMethodFromResult(undefined)).toBeUndefined();
+  it.each(["r", "p"])("keeps untyped local relations (%s) eligible for a locator", async (relkind) => {
+    mocks.getColumns.mockResolvedValue([column("payload")]);
+    mocks.executeQuery.mockResolvedValue({ rows: [[relkind === "r" ? "heap" : null, relkind]] });
+
+    const { metadata } = await loadTableMetadata({ ...keylessRequest, tableType: undefined });
+
+    expect(metadata.tableType).toBe("BASE TABLE");
   });
 });

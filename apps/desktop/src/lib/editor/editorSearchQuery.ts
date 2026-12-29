@@ -35,17 +35,29 @@ export interface EditorSearchMatchCount {
 }
 
 export function countEditorSearchMatches(query: SearchQuery, state: EditorState, from: number, to: number, current?: EditorSearchMatch): EditorSearchMatchCount {
+  return createEditorSearchMatchCounter(query, state, from, to, current)(Infinity)!;
+}
+
+// Resume the same cursor across idle callbacks. Restarting at an arbitrary
+// offset changes regex anchors, lookbehind and non-overlapping match order.
+export function createEditorSearchMatchCounter(query: SearchQuery, state: EditorState, from: number, to: number, current?: EditorSearchMatch) {
   let count = 0;
   let currentIndex = 0;
   const cursor = query.getCursor(state);
-
-  for (let result = cursor.next(); !result.done; result = cursor.next()) {
-    if (result.value.from < from || result.value.to > to) continue;
-    count++;
-    if (current && result.value.from === current.from && result.value.to === current.to) currentIndex = count;
-  }
-
-  return { count, currentIndex };
+  return (budgetMs: number): EditorSearchMatchCount | null => {
+    const deadline = performance.now() + budgetMs;
+    let scanned = 0;
+    do {
+      const result = cursor.next();
+      if (result.done || result.value.from > to) return { count, currentIndex };
+      const match = result.value;
+      if (match.from >= from && match.to <= to) {
+        count++;
+        if (current && match.from === current.from && match.to === current.to) currentIndex = count;
+      }
+    } while (++scanned % 64 !== 0 || performance.now() < deadline);
+    return null;
+  };
 }
 
 export function collectEditorSearchMatches(query: SearchQuery, state: EditorState, from: number, to: number, limit = Number.POSITIVE_INFINITY): EditorSearchMatch[] {

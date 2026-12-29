@@ -81,6 +81,7 @@ const MYSQL_DATA_GRID_BATCH_TARGET_SQL_BYTES: usize = 256 * 1024;
 const MYSQL_DATA_GRID_BATCH_MAX_VALUES: usize = 10_000;
 const ORACLE_SQL_LITERAL_MAX_BYTES: usize = 4000;
 const ORACLE_LOB_LITERAL_CHUNK_BYTES: usize = 3900;
+const ORACLE_LOB_ROW_COUNT_GUARD: &str = "IF SQL%ROWCOUNT <> 1 THEN\nRAISE_APPLICATION_ERROR(-20001, 'LOB target changed or missing; reload before saving');\nEND IF;\n";
 /// SQL Server types an `N'..' + NCHAR(n) + N'..'` chain of non-`max` operands as
 /// `nvarchar(4000)`; a longer concatenation result is truncated without an error.
 const SQLSERVER_NVARCHAR_LITERAL_MAX_CHARS: usize = 4000;
@@ -4567,9 +4568,8 @@ fn append_oracle_lob_save_guards(
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
     let primary_keys = &options.table_meta.primary_keys;
     // 主键谓词已包含 BLOB 比对，只需检查影响行数，避免重复生成大对象。
-    let mut guarded = primary_keys
-        .iter()
-        .any(|key| is_oracle_blob_column(options.database_type, column_info_for(column_info, key)));
+    let mut guarded =
+        primary_keys.iter().any(|key| is_oracle_blob_column(options.database_type, column_info_for(column_info, key)));
     for index in indexes {
         let Some(column) = columns.get(index).and_then(|column| column.as_deref()) else {
             continue;
@@ -4600,11 +4600,7 @@ fn data_grid_save_statement(
     guard_row_count: bool,
     bound: &mut Vec<dbx_types::types::BlobBoundStatement>,
 ) -> String {
-    let preview = if guard_row_count {
-        oracle_guarded_lob_statement(sql.clone())
-    } else {
-        data_grid_statement(database_type, sql.clone())
-    };
+    let preview = data_grid_statement_with_lob_guard(database_type, sql.clone(), guard_row_count);
     if database_type == Some(DatabaseType::OceanbaseOracle) {
         let (rewritten, blobs) = oracle_blob_literals(&sql, BlobPlaceholderStyle::PositionalBind);
         let execution_sql = if blobs.is_empty() {
@@ -4622,13 +4618,6 @@ fn data_grid_save_statement(
         });
     }
     preview
-}
-
-fn oracle_guarded_lob_statement(sql: String) -> String {
-    if let Some(statement) = oceanbase_blob_statement(&sql, true) {
-        return statement;
-    }
-    format!("BEGIN\n{sql};\nIF SQL%ROWCOUNT <> 1 THEN\nRAISE_APPLICATION_ERROR(-20001, 'LOB target changed or missing; reload before saving');\nEND IF;\nEND;")
 }
 
 fn postgres_keyless_json_predicate(
@@ -4732,16 +4721,24 @@ pub(crate) fn clickhouse_float_predicate_literal(
 }
 
 pub(crate) fn data_grid_statement(database_type: Option<DatabaseType>, sql: String) -> String {
-    if is_oracle_family(database_type) {
-        if let Some(statement) = oceanbase_blob_statement(&sql, false) {
-            return statement;
-        }
-    } else if database_type == Some(DatabaseType::Oracle) {
-        if let Some(statement) = oracle_blob_statement(&sql) {
-            return statement;
-        }
-    }
-    if database_type == Some(DatabaseType::ManticoreSearch) {
+    data_grid_statement_with_lob_guard(database_type, sql, false)
+}
+
+fn data_grid_statement_with_lob_guard(
+    database_type: Option<DatabaseType>,
+    sql: String,
+    guard_row_count: bool,
+) -> String {
+    let chunked = match database_type {
+        Some(DatabaseType::Oracle) => oracle_temporary_blob_statement(&sql, guard_row_count),
+        Some(DatabaseType::OceanbaseOracle) => oceanbase_blob_statement(&sql, guard_row_count),
+        _ => None,
+    };
+    if let Some(statement) = chunked {
+        statement
+    } else if guard_row_count {
+        format!("BEGIN\n{sql};\n{ORACLE_LOB_ROW_COUNT_GUARD}END;")
+    } else if database_type == Some(DatabaseType::ManticoreSearch) {
         sql
     } else {
         format!("{sql};")
@@ -4903,11 +4900,7 @@ pub fn oceanbase_blob_statement(sql: &str, guard_row_count: bool) -> Option<Stri
 /// cannot shadow table columns, without Oracle 11g-only `EXECUTE IMMEDIATE <CLOB>`
 /// or colon placeholders inside SQL text.
 pub fn oracle_blob_statement(sql: &str) -> Option<String> {
-    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::BlockScopedVar);
-    if blobs.is_empty() {
-        return None;
-    }
-    oracle_temporary_blob_statement(&rewritten, &blobs)
+    oracle_temporary_blob_statement(sql, false)
 }
 
 fn oracle_blob_literals(sql: &str, placeholder: BlobPlaceholderStyle) -> (String, Vec<&str>) {
@@ -4971,7 +4964,11 @@ fn append_temporary_blob_chunks(statement: &mut String, blobs: &[&str]) {
     }
 }
 
-fn oracle_temporary_blob_statement(rewritten: &str, blobs: &[&str]) -> Option<String> {
+fn oracle_temporary_blob_statement(sql: &str, guard_row_count: bool) -> Option<String> {
+    let (rewritten, blobs) = oracle_blob_literals(sql, BlobPlaceholderStyle::BlockScopedVar);
+    if blobs.is_empty() {
+        return None;
+    }
     let mut statement = "BEGIN\n<<dbx_blob_blk>>\nDECLARE\n".to_string();
     let mut cleanup = String::new();
     for index in 0..blobs.len() {
@@ -4981,9 +4978,13 @@ fn oracle_temporary_blob_statement(rewritten: &str, blobs: &[&str]) -> Option<St
         ));
     }
     statement.push_str("BEGIN\n");
-    append_temporary_blob_chunks(&mut statement, blobs);
-    statement.push_str(rewritten);
+    append_temporary_blob_chunks(&mut statement, &blobs);
+    statement.push_str(&rewritten);
     statement.push_str(";\n");
+    // 必须在释放临时 LOB 之前读取本次 DML 的 SQL%ROWCOUNT。
+    if guard_row_count {
+        statement.push_str(ORACLE_LOB_ROW_COUNT_GUARD);
+    }
     statement.push_str(&cleanup);
     statement.push_str("EXCEPTION WHEN OTHERS THEN\n");
     statement.push_str(&cleanup);

@@ -1450,6 +1450,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     }
     const revision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
+      await ensureConnected(connectionId, { activate: false });
       const schemas = await api.listSchemas(connectionId, database);
       if (revision !== completionCacheRevision(connectionId, database)) return [];
       schemaListCache.value[cacheKey] = schemas;

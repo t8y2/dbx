@@ -1282,6 +1282,7 @@ async fn try_export_native_table_stream(
     query_col_names: &[String],
     column_types: &[Option<String>],
     column_extras: &[Option<String>],
+    sql_projection: Option<&SqlExportProjection>,
     primary_keys: &[String],
     total_rows: Option<u64>,
     row_limit: Option<usize>,
@@ -1290,7 +1291,21 @@ async fn try_export_native_table_stream(
     cancellation: &TableExportCancellation,
     xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
-    let sql = table_cursor_sql(request, sql_context, query_col_names, column_types, primary_keys);
+    // PostgreSQL允许按未选中的主键排序。自定义排序可能引用列序号，需要保留原查询列顺序。
+    let selected_columns = sql_projection
+        .filter(|_| {
+            *db_type == DatabaseType::Postgres
+                && request.order_by.as_deref().is_none_or(|order| order.trim().is_empty())
+                && request.selected_columns.as_ref().is_some_and(|columns| columns.len() < query_col_names.len())
+        })
+        .map(|projection| projection.project(query_col_names));
+    let sql = table_cursor_sql(
+        request,
+        sql_context,
+        selected_columns.as_deref().unwrap_or(query_col_names),
+        column_types,
+        primary_keys,
+    );
     let cancelled = cancellation.cancelled.as_ref();
     let cancel_token = &cancellation.token;
     let mut rows_exported = 0_u64;
@@ -1543,7 +1558,21 @@ async fn try_export_native_table_stream(
         }
         "sql" => {
             let mut file = create_table_export_sql_writer(request, output_path)?;
-            let projection = SqlExportProjection::resolve(col_names, request.selected_columns.as_deref())?;
+            let projection = sql_projection.ok_or_else(|| "Missing SQL export projection".to_string())?;
+            let project_rows = selected_columns.is_none() && request.selected_columns.is_some();
+            let columns = selected_columns.unwrap_or_else(|| projection.project(col_names));
+            let types = projection.project(column_types);
+            let extras = projection.project(column_extras);
+            let exclude_columns = projection.project_excluded_columns(
+                col_names,
+                &sql_export_excluded_primary_keys(
+                    Some(*db_type),
+                    request.primary_key_mode,
+                    primary_keys,
+                    col_names,
+                    column_extras,
+                ),
+            );
             let mut pending_rows: Vec<Vec<Value>> = Vec::new();
             let mut wrote_statements = false;
             let mut flush_pending =
@@ -1552,31 +1581,22 @@ async fn try_export_native_table_stream(
                         return Ok(());
                     }
                     let statements = build_export_insert_statements_excluding_with_dialect(
-                        projection.project_insert_options(BuildExportInsertStatementsOptions {
+                        BuildExportInsertStatementsOptions {
                             database_type: Some(*db_type),
                             identifier_quote: request.identifier_quote.clone(),
                             schema: export_insert_target_schema(request, *db_type),
                             table_name: Some(request.table_name.clone()),
                             qualified_table_name: None,
-                            columns: col_names.to_vec(),
-                            column_types: column_types.to_vec(),
-                            column_extras: column_extras.to_vec(),
+                            columns: columns.clone(),
+                            column_types: types.clone(),
+                            column_extras: extras.clone(),
                             spatial_columns: Vec::new(),
                             spatial_values: Vec::new(),
                             rows: std::mem::take(pending_rows),
                             batch_size: Some(request.insert_mode.batch_size(SQL_INSERT_BATCH_SIZE)),
                             preserve_original_language: false,
-                        }),
-                        &projection.project_excluded_columns(
-                            col_names,
-                            &sql_export_excluded_primary_keys(
-                                Some(*db_type),
-                                request.primary_key_mode,
-                                primary_keys,
-                                col_names,
-                                column_extras,
-                            ),
-                        ),
+                        },
+                        &exclude_columns,
                         request.insert_dialect,
                     )?;
                     write_sql_export_statements(file, statements, &mut wrote_statements)?;
@@ -1591,7 +1611,7 @@ async fn try_export_native_table_stream(
                 cancelled,
                 cancel_token.clone(),
                 |row| {
-                    pending_rows.push(row.to_vec());
+                    pending_rows.push(if project_rows { projection.project(row) } else { row.to_vec() });
                     if request.insert_mode.flush_each_row() || pending_rows.len() >= SQL_INSERT_BATCH_SIZE {
                         flush_pending(&mut file, &mut pending_rows)?;
                     }
@@ -2136,6 +2156,7 @@ async fn export_table_data_core_inner(
         query_col_names.as_ref(),
         &column_types,
         &column_extras,
+        sql_projection.as_ref(),
         &primary_keys,
         total_rows,
         row_limit,

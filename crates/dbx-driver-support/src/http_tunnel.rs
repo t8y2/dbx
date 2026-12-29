@@ -1241,7 +1241,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tds_like_handshake_completes_through_http_tunnel_to_tcp_target() {
+    async fn tds_like_handshake_completes_through_http_tunnel_to_tcp_target_and_drains_delayed_tail_after_fin() {
         // Real TCP target simulating a multi-step SQL Server handshake:
         // PRELOGIN -> TLS_NEGOTIATE -> LOGIN7 -> SQL_BATCH.
         let target_listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();

@@ -16367,7 +16367,7 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn legacy_sqlserver_metadata_close_finds_role_isolated_pool() {
+    async fn legacy_sqlserver_metadata_close_finds_role_isolated_pool_and_releases_only_its_listener() {
         let (state, dir) = test_app_state().await;
         let mut config = mysql_config(Some("master"));
         config.id = "conn".to_string();

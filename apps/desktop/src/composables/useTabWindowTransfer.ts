@@ -15,6 +15,7 @@ import { cursorPosition, getCurrentWindow, monitorFromPoint } from "@tauri-apps/
 import { pointOutsideRect, tabDragPreviewRect, tabWindowPreviewRect } from "@/lib/tabs/tabWindowPreview";
 import {
   createDetachedTabWindow,
+  createTabWindowTransfer,
   createTabWindowGroupTransfer,
   tabWindowTransferEntries,
   currentTabWindowLabel,
@@ -534,7 +535,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     if (!tab) return;
 
     if (!nativeTabDrag.value) {
-      const payload = createTabWindowGroupTransfer([tab], currentWindowLabel.value);
+      const payload = createTabWindowTransfer(tab, currentWindowLabel.value);
       if (!payload) return;
       nativeTabDrag.value = { payload };
       storeDetachedTabTransfer(payload);

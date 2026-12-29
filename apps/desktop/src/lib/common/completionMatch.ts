@@ -32,7 +32,8 @@ export function completionMatchRanges(label: string, query: string, matchMode: S
   return fuzzyMatchRanges(lowerLabel, lowerQuery);
 }
 
-function pinyinInitialMatchRanges(label: string, query: string): number[] | null {
+/** UTF-16 offset pairs for a lower-case initials query in the original label. */
+export function pinyinInitialMatchRanges(label: string, query: string): number[] | null {
   // Greedy earliest subsequence over the pinyin-initial positions, so both
   // prefix queries ("zz") and skipping queries ("zj") highlight the matched
   // Han characters.

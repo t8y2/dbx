@@ -81,7 +81,8 @@ function dorisView(database: string): TreeNode {
 
 it("previews a qualified Doris materialized view before keyboard deletion", async () => {
   const { host, store, execute } = mountSidebar();
-  store.connections[0].db_type = "doris";
+  store.connections[0].db_type = "mysql";
+  store.connections[0].driver_profile = "selectdb";
   const sql = "DROP MATERIALIZED VIEW `app`.`sales`;";
   const build = vi.spyOn(api, "buildDropObjectSql").mockResolvedValue(sql);
   const node = dorisView("app");

@@ -116,6 +116,13 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
     }
 
     @Override
+    protected boolean includeColumnCommentsInTableDdl() {
+        // YashanDB accepts Oracle-style COMMENT ON COLUMN and exposes column
+        // REMARKS through JDBC; keep them in generated table DDL (#17700).
+        return true;
+    }
+
+    @Override
     public ObjectSource getObjectSource(String schema, String name, String objectType) {
         String normalizedObjectType = normalizeObjectSourceType(objectType);
         return unchecked(() -> {

@@ -1,3 +1,4 @@
+import { StateField, Transaction } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 
 export interface QueryEditorViewportRange {
@@ -74,6 +75,20 @@ export function createQueryEditorExecutionViewportOwnership() {
   };
 }
 
+// Find selects its match for navigation. Only an explicit selection should
+// override the configured execution target.
+export function isAutomaticSearchSelection(view: EditorView): boolean {
+  return view.state.field(searchMatchSelection, false) ?? false;
+}
+
+export const searchMatchSelection = StateField.define<boolean>({
+  create: () => false,
+  update(active, tr) {
+    if (tr.selection) return ["select.search", "input.replace", "input.replace.all"].includes(tr.annotation(Transaction.userEvent) ?? "");
+    return active && !tr.docChanged;
+  },
+});
+
 export interface GutterExecutionCursorResult {
   selectionOverlapsStatement: boolean;
   cursorRelocated: boolean;
@@ -81,7 +96,7 @@ export interface GutterExecutionCursorResult {
 
 export function locateCursorForGutterExecution(view: EditorView, statementRange: { from: number; to: number }, locateCursorOnGutterExecute: boolean): GutterExecutionCursorResult {
   const selection = view.state.selection.main;
-  const hasSelectedSql = !selection.empty && view.state.sliceDoc(selection.from, selection.to).trim().length > 0;
+  const hasSelectedSql = !selection.empty && !isAutomaticSearchSelection(view) && view.state.sliceDoc(selection.from, selection.to).trim().length > 0;
   const selectionOverlapsStatement = hasSelectedSql && selection.from < statementRange.to && statementRange.from < selection.to;
 
   // When an overlapping selection already exists within the statement, preserve the

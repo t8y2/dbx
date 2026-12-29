@@ -1,5 +1,5 @@
-import { normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
-import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
+import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
@@ -13,6 +13,7 @@ import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { normalizeCsvNullMode } from "@/lib/export/csvNullMode";
 import { normalizeAiSqlApplyTargetMode } from "@/lib/ai/aiSqlTargetTab";
 import { normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { normalizeDdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
@@ -31,6 +32,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "showExecutionTargetPicker",
   "showStatementRunButtons",
   "locateCursorOnGutterExecute",
+  "notifySlowQueryCompletion",
   "showLineNumbers",
   "showCurrentStatementFrame",
   "showInsertValueHints",
@@ -42,6 +44,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "batchColumnSelectionEnabled",
   "tableCompletionSchemaQualification",
   "insertSpaceAfterCompletion",
+  "snippetCompletionSingleLine",
   "sqlServerSpaceConfirmsCompletion",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",
@@ -52,6 +55,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "wordWrap",
   "showWhitespace",
   "ddlOpenMode",
+  "ddlDisplayMode",
   "vimModeEnabled",
   "caretBrowsingEnabled",
   "doubleClickStringSelectionMode",
@@ -59,17 +63,22 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "restoreSqlFromSourcePasteEnabled",
   "sqlSemanticDiagnosticsMode",
   "confirmDangerousSqlExecution",
+  "blockDdlExecution",
   "confirmUnsavedSqlClose",
   "appCloseUnsavedTabsMode",
+  "disconnectConnectionsOnExit",
   "savedSqlOpenTargetMode",
   "aiSqlApplyTargetMode",
   "welcomePageMode",
   "appLayout",
   "crossWindowTabDragPreviewEnabled",
   "webLogoPosition",
+  "windowControlsStyle",
   "tabLayout",
   "tabWrapMaxRows",
   "tabPlacement",
+  "queryResultsOnRight",
+  "colorizeConnectionSidebar",
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",
   "tabGroupMode",
@@ -77,6 +86,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabMaxWidth",
   "tabDoubleClickAction",
   "tabGroupRows",
+  "tabGroupFollowsSidebar",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",
   "showColumnTypesInHeader",
@@ -91,6 +101,8 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "activeDataGridTypeColorSchemeId",
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
+  "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridFilterEditorView",
   "dataGridToolbarLayout",
@@ -105,9 +117,12 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridAutoTransposeSingleRow",
   "dataGridCellDetailButtonVisible",
   "dataGridCellDetailDialogDefault",
+  "dataGridSqlPreviewDialogDefault",
   "dataGridCrosshairHighlight",
   "dataGridCrosshairRowBg",
   "dataGridCrosshairColBg",
+  "dataGridRowPadding",
+  "dataGridConnectionColors",
   "dataGridStripedRows",
   "dataGridZebraRowBg",
   "dataGridResultBackground",
@@ -128,7 +143,6 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoCalculateTotalRows",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
-  "dataGridShowZeroWidthChars",
   "modelGenerationTemplates",
   "hideCommonColumns",
   "hiddenCommonColumnNames",
@@ -146,6 +160,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarPinDefaultDatabase",
   "sidebarBrowseObjectsOnDatabaseActivation",
   "sidebarAutoExpandOnDatabaseActivation",
+  "sidebarPreloadSqlServerLinkedServers",
   "sidebarTableDoubleClickAction",
   "openTabsRestoreMode",
   "autoReloadRestoredDataTabsOnOpen",
@@ -168,6 +183,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "updateNotificationsEnabled",
   "autoDownloadUpdates",
   "autoUpdateApp",
+  "driverUpdateNotificationsEnabled",
   "autoUpdateDrivers",
   "autoUpdateJdbc",
   "autoUpdateMcp",
@@ -176,8 +192,11 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarAllowHorizontalScroll",
   "sidebarShowConnectionEndpoints",
   "sidebarShowGroupConnectionCounts",
+  "sidebarEmacsNavigation",
+  "sidebarShowPinnedObjects",
   "sidebarHoverEnabled",
   "sidebarHoverDelay",
+  "hoverTooltipDelayMs",
   "sidebarShowTooltips",
   "sidebarIndent",
   "sidebarFontSize",
@@ -194,6 +213,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "autoOpenExportFolder",
   "applyColumnFormattersOnExport",
   "csvWithoutBom",
+  "csvLongIntegerAsText",
   "csvQuoteMode",
   "csvNullMode",
   "queryResultExportFileNameSource",
@@ -261,6 +281,7 @@ export function normalizeCompletionAutoActivationDelayDraft(value: unknown): num
 
 function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unknown {
   if (key === "sidebarHoverDelay") return normalizeSidebarHoverDelay(value);
+  if (key === "hoverTooltipDelayMs") return normalizeHoverTooltipDelayMs(value);
   if (key === "completionAutoActivationDelayMs") return normalizeCompletionAutoActivationDelayDraft(value);
   if (key === "pageSize" || key === "tableOpenPageSize") return normalizeTableOpenPageSizeDraft(value);
   if (key === "queryResultMaxRows") return normalizeQueryResultMaxRowsDraft(value);
@@ -275,10 +296,13 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "backgroundImage") return normalizeBackgroundImageSettings(value);
   if (key === "snippetTriggerKey") return value === "space" || value === "both" ? value : "tab";
   if (key === "tabDoubleClickAction") return normalizeTabDoubleClickAction(value);
+  if (key === "duplicateTabTitleMode") return normalizeDuplicateTabTitleMode(value);
   if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
+  if (key === "windowControlsStyle") return value === "traffic-lights" ? "traffic-lights" : "native";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);
   if (key === "colorizeConnectionTabsScope") return value === "active" ? "active" : "all";
+  if (key === "ddlDisplayMode") return normalizeDdlDisplayMode(value);
   // 全局连接/查询超时与连接编辑对话框「全局」档共用同一落盘口径（1~300 / 0~3600，0=不限），
   // 草稿比较与回填都走同一 normalize，避免输入框残留越界值导致面板卡在“未保存”。
   if (key === "globalConnectTimeoutSecs") return normalizeConnectTimeoutSecs(value);

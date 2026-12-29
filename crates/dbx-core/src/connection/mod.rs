@@ -19695,6 +19695,30 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_retry_waiter_switching_databases_does_not_inherit_1044() {
+        let (state, dir, listener) = mysql_retry_fixture().await;
+        let first_state = Arc::clone(&state);
+        let first = tokio::spawn(async move {
+            first_state.get_or_create_pool_for_session("conn", Some("a"), Some("tab")).await
+        });
+        let mut socket = accept_mysql_login(&listener).await;
+        // 先让同一页签对库 B 的请求等待库 A 的握手，再让服务端拒绝库 A。
+        let (second, ()) = tokio::join!(
+            biased;
+            state.get_or_create_pool_for_session("conn", Some("b"), Some("tab")),
+            async {
+                let error = mock_mysql_err_packet(1044, "42000", "Access denied for user 'app'@'%' to database 'a'");
+                write_mock_mysql_packet(&mut socket, 2, &error).await;
+                accept_mysql_pool(&listener).await;
+            }
+        );
+        assert!(first.await.unwrap().unwrap_err().contains("1044"));
+        assert_eq!(second.unwrap(), "conn:session:tab");
+        state.remove_connection_pools("conn").await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn mysql_retry_1040_recovers_after_a_bounded_cooldown() {
         let (state, dir, listener) = mysql_retry_fixture().await;
         let (full, ()) = tokio::join!(state.get_or_create_pool("conn", None), async {

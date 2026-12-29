@@ -28,7 +28,7 @@ use crate::database_export::{
 use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
-    execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
+    execute_in_manual_transaction_with_cancel, execute_sql_statement_with_options, operation_budget_for_pool_key,
     query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionMode,
     QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
 };
@@ -1742,7 +1742,7 @@ async fn export_query_result_core_inner(
         let page_result = if let Some(snapshot) = duckdb_snapshot.as_ref() {
             snapshot.page(state, offset as u64, this_page, cancel_token.clone()).await
         } else if let Some(txn_session_id) = txn_session_id {
-            execute_in_manual_transaction_with_options(
+            execute_in_manual_transaction_with_cancel(
                 state,
                 txn_session_id,
                 &sql_to_execute,
@@ -1755,6 +1755,7 @@ async fn export_query_result_core_inner(
                     agent_max_rows,
                     session_id.as_deref(),
                 ),
+                cancel_token.clone(),
             )
             .await
             .and_then(|results| {

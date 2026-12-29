@@ -11193,6 +11193,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
     sidebarEmacsNavigation: "Navigasi Emacs Bilah Samping",
     sidebarEmacsNavigationDescription: "Saat baris pohon objek bilah samping memiliki fokus, tekan Ctrl+N untuk memilih item terlihat berikutnya, tekan Ctrl+P untuk memilih item sebelumnya.",
     mcpWindowsNative: "Instal langsung di aplikasi desktop, tanpa perlu PowerShell atau CMD.",

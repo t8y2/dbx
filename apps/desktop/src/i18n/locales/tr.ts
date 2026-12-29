@@ -10256,6 +10256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
+    sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
     sidebarEmacsNavigation: "Kenar çubuğu Emacs gezinme",
     sidebarEmacsNavigationDescription: "Kenar çubuğu nesne ağacı satırı odaklandığında, bir sonraki görünür öğeyi seçmek için Ctrl+N, bir önceki öğeyi seçmek için Ctrl+P tuşlarına basın.",
     mcpWindowsNative: "Masaüstü uygulamasından doğrudan kurulum, PowerShell veya CMD gerekmez.",

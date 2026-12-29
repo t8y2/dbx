@@ -25,7 +25,9 @@ fn is_batchable_insert(sql: &str) -> bool {
         let qualified = format!(r"{name}(?:\.{name})?");
         let columns = format!(r"\(\s*{name}(?:\s*,\s*{name})*\s*\)");
         let target = format!(r"insert\s+(?:ignore\s+)?into\s+{qualified}\s*(?:{columns}\s*)?");
-        let values = format!(r"values\s*\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+        // 转储文件常把多行写在同一条 INSERT 中，每组值都须符合相同的字面量限制。
+        let tuple = format!(r"\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+        let values = format!(r"values\s*{tuple}(?:\s*,\s*{tuple})*");
 
         // Only simple filtered lookups. Keep each SELECT intact so zero or
         // multiple matches and ignored duplicates have their own OK packet.

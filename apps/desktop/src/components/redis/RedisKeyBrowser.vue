@@ -1557,7 +1557,7 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
   // continue sparse searches without turning one request into a full scan.
   const isFuzzyKeySearch = searchMode.value === "key" && fuzzyKeySearch.value;
   const type = keyTypeFilter.value;
-  const keys: RedisKeyInfo[] = [];
+  const keys = new Map<string, RedisKeyInfo>();
   // DBSIZE only travels with the cursor==0 batch; carry the last observed
   // keyspace across continuation pages so their COUNT budget stays
   // keyspace-aware instead of collapsing back to the 50k floor (#12412).
@@ -1602,15 +1602,23 @@ async function fetchScanPage(requestId = searchRequestId, operationId?: number, 
       maxIterations = Math.min(fuzzyMaxIterations, Math.max(maxIterations, availableIterations));
     }
     cursor = result.cursor;
+    // A subtree scan can already have populated an entire page of the main
+    // cursor. Treat duplicate-only pages like empty ones within the same budget.
     if (type === "all") {
-      if (result.keys.length > 0 || cursor === 0) return { ...result, total_keys: totalKeys };
+      if (cursor === 0 || result.keys.some((key) => !loadedKeyRaws.has(key.key_raw))) return { ...result, total_keys: totalKeys };
     } else {
-      keys.push(...result.keys);
-      if (cursor === 0 || result.keys.some((key) => redisKeyMatchesType(key.key_type, type))) break;
+      // Retain other types for later local filtering, once per raw key.
+      let matched = false;
+      for (const key of result.keys) {
+        if (loadedKeyRaws.has(key.key_raw) || keys.has(key.key_raw)) continue;
+        keys.set(key.key_raw, key);
+        if (redisKeyMatchesType(key.key_type, type)) matched = true;
+      }
+      if (cursor === 0 || matched) break;
     }
   }
 
-  return { cursor, keys, total_keys: totalKeys };
+  return { cursor, keys: [...keys.values()], total_keys: totalKeys };
 }
 
 /**

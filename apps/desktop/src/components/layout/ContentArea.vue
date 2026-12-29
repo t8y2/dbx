@@ -245,6 +245,7 @@ import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import { formatElapsedSeconds } from "@/lib/common/elapsedTime";
 import { formatQueryDuration } from "@/lib/format/duration";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import DdlOpenModeSelect from "@/components/objects/DdlOpenModeSelect.vue";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
@@ -2733,6 +2734,7 @@ defineExpose({
                     </Button>
                   </div>
                 </div>
+                <DdlOpenModeSelect class="text-xs text-muted-foreground" />
                 <DdlStorageToggle :database-type="activeEffectiveDatabaseType" :preferences="ddlViewerPreferences" @update:preferences="setDdlViewerPreferences" />
               </div>
               <Button variant="outline" size="sm" :disabled="ddlRefreshInProgress || ddlViewerFormatting" @click="refreshDdlViewer">

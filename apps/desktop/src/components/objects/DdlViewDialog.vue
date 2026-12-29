@@ -4,6 +4,7 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { ddlTextPreferencesFrom, resolveInitialDdlDisplayMode, type DdlDisplayMode, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import DdlOpenModeSelect from "@/components/objects/DdlOpenModeSelect.vue";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -29,7 +30,6 @@ import { useQueryStore } from "@/stores/queryStore";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { HelpTooltip } from "@/components/ui/tooltip";
 import EditorSearchPanel from "@/components/editor/EditorSearchPanel.vue";
@@ -647,10 +647,6 @@ function setRefreshDdlOnOpen(value: boolean) {
   if (value) void loadDdl(true);
 }
 
-function setDdlOpenMode(value: unknown) {
-  if (value === "dialog" || value === "tab") settingsStore.updateEditorSettings({ ddlOpenMode: value });
-}
-
 function onClose() {
   emit("update:open", false);
 }
@@ -698,7 +694,7 @@ function onClose() {
       </div>
       <DdlStorageToggle :database-type="props.databaseType" :disabled="ddlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
       <DialogFooter class="shrink-0 pr-7">
-        <div class="mr-auto flex items-center gap-2 text-sm text-muted-foreground">
+        <div class="mr-auto flex min-w-0 max-w-full flex-wrap items-center gap-2 text-sm text-muted-foreground">
           <Switch id="ddl-refresh-on-open" size="sm" :model-value="settingsStore.editorSettings.refreshDdlOnOpen" @update:model-value="setRefreshDdlOnOpen" />
           <div class="flex items-center gap-1">
             <label for="ddl-refresh-on-open" class="cursor-pointer">{{ t("contextMenu.refreshDdlOnOpen") }}</label>
@@ -706,16 +702,7 @@ function onClose() {
               {{ t("contextMenu.refreshDdlOnOpenHint") }}
             </HelpTooltip>
           </div>
-          <span class="ml-3">{{ t("contextMenu.ddlOpenMode") }}</span>
-          <Select :model-value="settingsStore.editorSettings.ddlOpenMode" @update:model-value="setDdlOpenMode">
-            <SelectTrigger class="h-8 w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="dialog">{{ t("contextMenu.ddlOpenModeDialog") }}</SelectItem>
-              <SelectItem value="tab">{{ t("contextMenu.ddlOpenModeTab") }}</SelectItem>
-            </SelectContent>
-          </Select>
+          <DdlOpenModeSelect class="ml-3" />
         </div>
         <Button variant="outline" @click="onClose">{{ t("common.close") }}</Button>
         <Button variant="outline" :disabled="ddlLoading || !!ddlError || !ddlContent" :title="t('contextMenu.openDdlInNewTab')" @click="openDdlInNewTab">

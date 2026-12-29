@@ -1,7 +1,7 @@
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, computed, type ShallowRef, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { syntaxTree } from "@codemirror/language";
+import { syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useToast } from "@/composables/useToast";
@@ -31,36 +31,46 @@ interface QueryEditorTextActionsOptions {
   toggleBlockComment: (view: EditorViewType) => void;
 }
 
+// Skip comments without treating quoted text or unparsed input as SQL.
 function previousContent(state: EditorState, end: number) {
-  const before = state.doc.iterRange(end, 0);
-  while (!before.next().done) {
-    const line = before.value.trimEnd();
-    end -= before.value.length - line.length;
-    if (line) {
-      const token = syntaxTree(state).resolveInner(end, -1);
-      return /Comment|String|QuotedIdentifier/.test(token.name) ? null : { line, end };
+  const tree = syntaxTree(state);
+  while (end > 0) {
+    const line = state.doc.lineAt(end);
+    const text = state.sliceDoc(line.from, end).trimEnd();
+    if (!text) {
+      end = line.from - 1;
+      continue;
     }
+    end = line.from + text.length;
+    const token = tree.resolveInner(end, -1);
+    if (!/comment/i.test(token.name)) return /string|quotedidentifier/i.test(token.name) ? null : text;
+    end = token.from;
   }
   return null;
 }
 
-// IN, the parentheses and the selected values may all be on separate lines.
-// Replace only the whitespace around a selection that fills the whole list.
 function inListPasteContext(state: EditorState) {
-  let { from, to } = state.selection.main;
+  const { from, to } = state.selection.main;
+  if (!syntaxTreeAvailable(state, to)) return null;
   const before = previousContent(state, from);
-  if (!before) return null;
-  if (sqlInConditionNeedsListOnly(before.line)) return { from, to, prefix: before.line, wrapped: false };
-  if (!before.line.endsWith("(")) return null;
-  const keyword = previousContent(state, before.end - 1);
-  if (!keyword || !sqlInConditionNeedsListOnly(keyword.line)) return null;
-  const after = state.doc.iterRange(to);
-  while (!after.next().done) {
-    const tail = after.value.trimStart();
-    to += after.value.length - tail.length;
-    if (tail) return tail.startsWith(")") ? { from: before.end, to, prefix: keyword.line, wrapped: true } : null;
-  }
-  return null;
+  if (before && sqlInConditionNeedsListOnly(before)) return { from, to, prefix: before, wrapped: false };
+  if (!before || !/[,(]$/.test(before)) return null;
+
+  // Only the nearest parentheses can own the current item. A subquery
+  // or a nested function's arguments are not a list of literal values.
+  let group = syntaxTree(state).resolveInner(from, -1);
+  while (group.name !== "Parens" && group.parent) group = group.parent;
+  if (group.name !== "Parens" || group.lastChild?.name !== ")" || to > group.lastChild.from) return null;
+  const keyword = previousContent(state, group.from);
+  if (!keyword || !sqlInConditionNeedsListOnly(keyword)) return null;
+  let first = group.firstChild?.nextSibling;
+  while (first && /comment/i.test(first.name)) first = first.nextSibling;
+  if (first && /^(?:select|with|values)$/i.test(state.sliceDoc(first.from, first.to))) return null;
+
+  const start = group.from + 1;
+  const end = group.lastChild.from;
+  const whole = !state.sliceDoc(start, from).trim() && !state.sliceDoc(to, end).trim();
+  return { from: whole ? start : from, to: whole ? end : to, prefix: keyword, wrapped: true };
 }
 
 export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions) {
@@ -319,7 +329,8 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
       return false;
     }
 
-    const insertText = state.toText(insertTextForSqlInCondition(result.sql, context?.prefix ?? prefix, context?.wrapped));
+    // Without a confirmed IN token only the spacing before the insertion matters.
+    const insertText = state.toText(insertTextForSqlInCondition(result.sql, context?.prefix ?? prefix.slice(-1), context?.wrapped));
 
     currentView.dispatch({
       changes: { from, to, insert: insertText },

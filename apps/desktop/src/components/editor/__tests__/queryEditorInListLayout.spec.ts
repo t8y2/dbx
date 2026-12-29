@@ -1,4 +1,5 @@
-import { sql } from "@codemirror/lang-sql";
+import * as langSql from "@codemirror/lang-sql";
+import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
 import { ensureSyntaxTree, foldable } from "@codemirror/language";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -16,9 +17,9 @@ vi.mock("@/lib/common/clipboard", () => ({ readTextFromClipboard: vi.fn() }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-function editor(prefix: string, selected = "", multiline = true, suffix = "") {
+function editor(prefix: string, selected = "", multiline = true, suffix = "", stream = false) {
   const doc = prefix + selected + suffix;
-  let state = EditorState.create({ doc, selection: { anchor: prefix.length, head: prefix.length + selected.length }, extensions: [sql(), sqlBlockFoldService] });
+  let state = EditorState.create({ doc, selection: { anchor: prefix.length, head: prefix.length + selected.length }, extensions: [stream ? createLargeDocumentSqlLanguage(langSql) : langSql.sql(), sqlBlockFoldService] });
   const view = shallowRef<EditorView | null>({
     get state() {
       return state;
@@ -142,4 +143,22 @@ it.each(["-- IN", "-- IN ("])("does not treat a previous line comment as a list 
   const e = editor(`WHERE (id ${comment}\n  `, "x,y", true, "\n)");
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString()).toBe(`WHERE (id ${comment}\n  in (\n    'x',\n    'y'\n  )\n)`);
+});
+
+it("ignores IN inside a stream-parser comment", async () => {
+  const e = editor("WHERE id -- IN\n  ", "x,y", true, "", true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe("WHERE id -- IN\n  in (\n    'x',\n    'y'\n  )");
+});
+
+it.each(["WHERE id IN\n-- choices\n(", "WHERE id IN (1,\n  ", "WHERE id IN (foo(2), -- )\n  "])("reuses an IN list across comments or previous values in %s", async (prefix) => {
+  const e = editor(prefix, "x,y", false, ")");
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe(prefix + "'x', 'y')");
+});
+
+it.each(["WHERE id IN (SELECT a, ", "WHERE id IN (coalesce(1, "])("does not treat nested expressions as list values in %s", async (prefix) => {
+  const e = editor(prefix, "x,y", false, ")");
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
 });

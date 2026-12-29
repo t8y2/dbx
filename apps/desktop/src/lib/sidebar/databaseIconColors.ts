@@ -27,6 +27,7 @@ export const databaseIconColors: Readonly<Record<string, string>> = {
   exasol: "#437f4f",
   firebird: "#a51d1e",
   gaussdb: "#631da5",
+  greptimedb: "#473460",
   "gbase.png": "#a31d2e",
   "goldendb.png": "#8b6137",
   "greatsql.webp": "#8f192a",

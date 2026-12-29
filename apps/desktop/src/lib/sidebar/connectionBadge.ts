@@ -45,6 +45,7 @@ const badges = {
   pulsar: { asset: "pulsar", color: "#285e9b" },
   spanner: { asset: "spanner", color: "#4769a4" },
   tdengine: { asset: "tdengine", color: "#386dad" },
+  greptimedb: { asset: "greptimedb", color: "#473460" },
 } as const;
 
 // Original assets with opaque panels or differently colored foreground details

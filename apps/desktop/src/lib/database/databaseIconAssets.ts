@@ -95,6 +95,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   greatsql: "greatsql.webp",
   xugu: "xugu.png",
   iotdb: "iotdb",
+  greptimedb: "greptimedb",
   etcd: "etcd",
   etcd2: "etcd",
   qdrant: "qdrant",

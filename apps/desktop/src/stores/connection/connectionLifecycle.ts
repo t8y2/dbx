@@ -54,9 +54,7 @@ interface ConnectionLifecycleOptions {
   connectedIds: Ref<Set<string>>;
   tunnelProfileStore: ReturnType<typeof useTunnelProfileStore>;
   connections: Ref<ConnectionConfig[]>;
-  persistConnections: (configs: ConnectionConfig[], removedIds?: string[]) => Promise<void>;
-  runConnectionConfigWrite: <T>(connectionId: string, write: () => Promise<T>) => Promise<T>;
-  scheduleRelationalNavigationInitialization: (connectionId: string) => void;
+  persistConnections: (configs?: ConnectionConfig[], removedIds?: string[]) => Promise<void>;
   rebuildTreeNodes: () => void;
   normalizeConnection: (config: ConnectionConfig) => ConnectionConfig;
   ensureSqlServerLegacyCompatibilityComponentInstalled: (config: ConnectionConfig) => Promise<void>;
@@ -92,8 +90,6 @@ export function createConnectionLifecycle({
   tunnelProfileStore,
   connections,
   persistConnections,
-  runConnectionConfigWrite,
-  scheduleRelationalNavigationInitialization,
   rebuildTreeNodes,
   normalizeConnection,
   ensureSqlServerLegacyCompatibilityComponentInstalled,
@@ -569,20 +565,20 @@ export function createConnectionLifecycle({
 
   async function persistRememberedConnectionPassword(config: ConnectionConfig, rememberPassword: boolean, expectedConfigFingerprint: string, localAttempt: number): Promise<string | undefined> {
     if (!rememberPassword || !isCurrentLocalConnectionAttempt(config.id, localAttempt)) return;
-    return runConnectionConfigWrite(config.id, async () => {
-      const initial = getConfig(config.id);
-      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !initial || connectionConfigFingerprint(initial) !== expectedConfigFingerprint) return;
-      await persistConnections([{ ...initial, password: config.password, save_password: true }]);
-      const current = getConfig(config.id);
-      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
-        await persistConnections(current && !current.one_time ? [current] : [], current && !current.one_time ? [] : [config.id]);
-        return;
-      }
-      const committed = { ...current, password: config.password, save_password: true };
-      connections.value = connections.value.map((connection) => (connection.id === config.id ? committed : connection));
-      rebuildTreeNodes();
-      return connectionConfigFingerprint(committed);
-    });
+    const index = connections.value.findIndex((connection) => connection.id === config.id);
+    if (index < 0) return;
+    if (connectionConfigFingerprint(connections.value[index]) !== expectedConfigFingerprint) return;
+    const nextConnections = [...connections.value];
+    nextConnections[index] = { ...nextConnections[index], password: config.password, save_password: true };
+    await persistConnections(nextConnections);
+    const current = getConfig(config.id);
+    if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
+      await persistConnections();
+      return;
+    }
+    connections.value = nextConnections;
+    rebuildTreeNodes();
+    return connectionConfigFingerprint(nextConnections[index]!);
   }
 
   async function connectDbOnce(config: ConnectionConfig, localAttempt: number): Promise<{ id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
@@ -740,11 +736,10 @@ export function createConnectionLifecycle({
       try {
         metadataConfigFingerprint = (await persistRememberedConnectionPassword(config, rememberPassword, expectedConfigFingerprint, localAttempt)) ?? expectedConfigFingerprint;
       } catch (error) {
-        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) setConnectionError(id, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }), true);
+        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) setConnectionError(id, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }));
       }
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
       if (config.db_type !== "plugin" && !refreshMetadataBeforeReady) void refreshConnectedDatabaseInfo(id, { ...config, id }, metadataConfigFingerprint, isCurrentMetadata);
-      scheduleRelationalNavigationInitialization(id);
       return id;
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(config.id, localAttempt)) {
@@ -1059,7 +1054,7 @@ export function createConnectionLifecycle({
     };
     // 改密码后的退役是系统侧断开：用户随后会显式重连，写"用户已关闭"标记只会让
     // 页签界面在重连期间多停一档空态。
-    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections([getConfig(connectionId)!])]);
+    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections()]);
     if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
     try {
       const hasCredential = await api.sessionCredentialStatus(connectionId);
@@ -1235,7 +1230,7 @@ export function createConnectionLifecycle({
       try {
         metadataConfigFingerprint = (await persistRememberedConnectionPassword(config, rememberPassword, expectedConfigFingerprint, localAttempt)) ?? expectedConfigFingerprint;
       } catch (error) {
-        if (isCurrentLocalConnectionAttempt(connectionId, localAttempt)) setConnectionError(connectionId, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }), true);
+        if (isCurrentLocalConnectionAttempt(connectionId, localAttempt)) setConnectionError(connectionId, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }));
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
       if (config.db_type !== "plugin" && !refreshMetadataBeforeReady) void refreshConnectedDatabaseInfo(connectionId, config, metadataConfigFingerprint, isCurrentMetadata);
@@ -1246,7 +1241,6 @@ export function createConnectionLifecycle({
       clearAutomaticReconnectCooldown(connectionId);
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
       if (options.activate !== false) activeConnectionId.value = connectionId;
-      scheduleRelationalNavigationInitialization(connectionId);
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(connectionId, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);

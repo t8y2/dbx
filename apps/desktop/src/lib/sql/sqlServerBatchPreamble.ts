@@ -334,10 +334,11 @@ function isVariableAssignmentSelect(sql: string, afterSelectPos: number): boolea
     cursor = skipTrivia(sql, cursor);
     if (cursor >= sql.length || sql[cursor] === ";") break;
     const variable = readLocalVariableAt(sql, cursor);
-    if (!variable) return false;
+    // 后续内容可能是含逗号的另一条命令，不能把已经开始的赋值当普通查询重放。
+    if (!variable) return itemCount > 0;
     const afterVar = skipTrivia(sql, variable.end);
     const afterOp = readAssignmentOperatorAt(sql, afterVar);
-    if (afterOp === undefined) return false;
+    if (afterOp === undefined) return itemCount > 0;
     itemCount += 1;
 
     // Advance to the next top-level comma or SELECT-list terminator.
@@ -417,7 +418,109 @@ export function hasSqlServerSequenceValue(sql: string): boolean {
  * be safely prepended before re-executing a dependent `SELECT` statement.
  */
 export function isSqlServerVariablePreambleStatement(statement: string): boolean {
-  return isSqlServerVariableStatement(statement) && !hasSqlServerSequenceValue(statement);
+  return isSqlServerVariableStatement(statement) && !hasSqlServerSequenceValue(statement) && hasCompleteVariableStatement(statement);
+}
+
+// 整批刷新和手动事务结束后的部分结果不能依赖单个结果的来源标记。
+export function hasUnsafeSqlServerBatchReplay(sql: string, parameterOptions?: SqlParameterOptions): boolean {
+  if (hasSqlServerSequenceValue(sql)) return true;
+  if (!sql.includes("@")) return false;
+  return splitSqlServerGoBatches(sql).some((batch) => {
+    const ranges = sqlServerResultStatementRanges(batch.sql, parameterOptions);
+    return ranges.some(({ sql }) => isSqlServerVariableStatement(sql) && !hasCompleteVariableStatement(sql));
+  });
+}
+
+// T-SQL 可以省略分号。仅接受能完整读到末尾的声明或赋值，不能把未识别的下一条命令当作表达式的一部分。
+function hasCompleteVariableStatement(statement: string): boolean {
+  const tokens = tokenizeSqlSemantic(statement, "sqlserver", { dollarQuoteTagAt: () => undefined, fullwidthParenthesesAsDelimiters: false }).filter((token) => token.kind !== "comment");
+  if (tokens.some((token) => token.closed === false || token.quote === "`" || (token.depth > 0 && token.text === ";"))) return false;
+  let index = 0;
+  const peek = () => tokens[index]?.normalized;
+  function take(...values: string[]): boolean {
+    if (!values.includes(peek())) return false;
+    index += 1;
+    return true;
+  }
+
+  function name(): boolean {
+    if (tokens[index]?.kind !== "word" && tokens[index]?.kind !== "quoted_identifier") return false;
+    index += 1;
+    return true;
+  }
+
+  function qualifiedName(): boolean {
+    if (!name()) return false;
+    while (take(".")) {
+      if (!name()) return false;
+    }
+    return true;
+  }
+
+  function group(): boolean {
+    if (!take("(")) return false;
+    while (tokens[index]?.depth > 0) index += 1;
+    return take(")");
+  }
+
+  function scalar(): boolean {
+    do {
+      take("+", "-", "~");
+      if (peek() === "n" && tokens[index + 1]?.kind === "string") index += 1;
+      if (tokens[index]?.kind === "number" || tokens[index]?.kind === "string") {
+        index += 1;
+      } else if (peek() === "(") {
+        if (tokens[index + 1]?.text === ")" || !group()) return false;
+      } else if (!qualifiedName() || (peek() === "(" && !group())) {
+        return false;
+      }
+    } while (take("+", "-", "*", "/", "%", "&", "|", "^"));
+    return true;
+  }
+
+  while (peek() === ";") index += 1;
+  const kind = tokens[index++]?.normalized;
+  if (kind === "select" && take("top")) {
+    if (tokens[index]?.kind === "number") index += 1;
+    else if (!group()) return false;
+    take("percent");
+    if (take("with") && !take("ties")) return false;
+  }
+  do {
+    const variable = tokens[index++];
+    if (!variable || readLocalVariableAt(statement, variable.span.start)?.end !== variable.span.end) return false;
+    if (kind === "declare") {
+      take("as");
+      if (peek() === "table" || peek() === "cursor" || !qualifiedName()) return false;
+      if (take("(")) {
+        if (!take("max") && tokens[index++]?.kind !== "number") return false;
+        if (take(",") && tokens[index++]?.kind !== "number") return false;
+        if (!take(")")) return false;
+      }
+      if (!take("=")) continue;
+    } else {
+      const operator = tokens[index];
+      if (!operator) return false;
+      const end = readAssignmentOperatorAt(statement, operator.span.start);
+      if (end === undefined) return false;
+      index += end - operator.span.start;
+    }
+    if (!scalar()) return false;
+  } while (kind !== "set" && take(","));
+
+  if (kind === "select") {
+    if (take("from") && (!qualifiedName() || (take("as") && !name()))) return false;
+    if (take("where") && (!scalar() || !take("=") || !scalar())) return false;
+    if (take("order")) {
+      if (!take("by")) return false;
+      do {
+        if (!scalar()) return false;
+        take("asc", "desc");
+      } while (take(","));
+    }
+  }
+  while (peek() === ";") index += 1;
+  return index === tokens.length;
 }
 
 // 赋值即使不能重放也不产生数据结果，仍须跳过它才能对齐后续 SELECT。
@@ -731,7 +834,7 @@ function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParamet
       if (isSqlServerVariableStatement(statement.sql)) {
         needsVariableMapping = true;
         // 不能跳过危险赋值后沿用旧变量值，直到下一个 GO 才能重新建立上下文。
-        replayBlocked ||= consumesSequence;
+        replayBlocked ||= consumesSequence || !hasCompleteVariableStatement(statement.sql);
         if (!replayBlocked) variablePreamble.push(statement.sql);
         allStatementsWithPreamble.push({ statement });
         continue;

@@ -14,7 +14,7 @@ import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import type { SqlErrorPosition } from "@/lib/backend/errorUtils";
 import { queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
-import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
+import { isSqlServerVariablePreambleStatement, prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { insertResultRun } from "@/lib/query/results/resultRun";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { BatchSqlExecution, ConnectionConfig, DatabaseType, QueryResult, QueryResultRun, QueryTab } from "@/types/database";
@@ -571,7 +571,10 @@ export function queryResultSqlWithPreamble(result: Pick<QueryResult, "sourceStat
 
 function queryResultHasAmbiguousSourceResult(result: Pick<QueryResult, "sourceStatement" | "sourcePreamble" | "sourceStatementAmbiguous"> | undefined): boolean {
   // 旧快照可能已保存了带序列取值的前置语句。
-  if (result?.sourcePreamble && hasSqlServerSequenceValue(result.sourcePreamble)) return true;
+  if (result?.sourcePreamble) {
+    const statements = splitSqlStatementRanges(result.sourcePreamble, "sqlserver");
+    if (!statements.length || !statements.every(({ sql }) => isSqlServerVariablePreambleStatement(sql))) return true;
+  }
   return !!result && !result.sourceStatement && result.sourceStatementAmbiguous === true;
 }
 

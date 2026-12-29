@@ -30,7 +30,7 @@ import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuild
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource } from "@/lib/tabs/tabPresentation";
-import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
+import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { isSqlServerSortableQuery } from "@/lib/sql/sqlStatementRanges";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
@@ -596,7 +596,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       if (!resultGroupSql.trim()) return;
       const targetOptions = activeQueryTargetOptions(tab, "batch");
       const target = connectionStore.getConfig(targetOptions.executionTarget?.connectionId ?? tab.connectionId);
-      if (effectiveDatabaseTypeForConnection(target) === "sqlserver" && hasSqlServerSequenceValue(resultGroupSql)) {
+      if (effectiveDatabaseTypeForConnection(target) === "sqlserver" && hasUnsafeSqlServerBatchReplay(resultGroupSql)) {
         toast(t("grid.resultSourceAmbiguous"), 5000);
         return;
       }

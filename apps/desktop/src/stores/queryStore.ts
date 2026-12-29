@@ -160,7 +160,7 @@ import { agentProtocolQueryResultMaxRows, capSinglePagePaginationLimit, effectiv
 import { elasticsearchRestRequestRanges, executableStatementRanges, splitSqlStatementRanges, sqlServerResultBatchRanges, sqlStatementParameterOptionsForCompatibility, stripMysqlClientDisplayCommand, type MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { replaceSqlServerLeadingUseQuery, sqlServerLeadingUseScript, switchesDatabaseWithUseStatement, useDatabaseFromStatement } from "@/lib/sql/sqlCompletionLookupTarget";
-import { hasSqlServerSequenceValue, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
+import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble, sqlServerVariableBatchSources } from "@/lib/sql/sqlServerBatchPreamble";
 import { classifySqlRisk, sqlSafetyText } from "@/lib/sql/sqlRisk";
 import { externalSqlFileDisplayTitles, normalizeExternalSqlPath, relocateExternalSqlPathWithinFolder } from "@/lib/sql/sqlFileOpen";
 import { clearDataGridPendingSnapshot, clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState } from "@/composables/useDataGridEditor";
@@ -588,7 +588,7 @@ function annotateQueryResultSources(
   // up with the script. Only the backend's statement indexes can attribute them.
   const endedManualTransaction = results.some((result) => result.manual_transaction_session_ended === true);
   const batch = endedManualTransaction ? undefined : sqlServerBatch;
-  const endedWithSequence = endedManualTransaction && databaseType === "sqlserver" && hasSqlServerSequenceValue(sql);
+  const endedWithUnsafeBatch = endedManualTransaction && databaseType === "sqlserver" && hasUnsafeSqlServerBatchReplay(sql, parameterOptions);
   const variableSources = databaseType === "sqlserver" && !endedManualTransaction ? sqlServerVariableBatchSources(sql, parameterOptions) : undefined;
   const implicitBatch = batch?.hasImplicitBoundary === true;
   const sqlServerStatements = variableSources ?? batch?.statements;
@@ -661,7 +661,7 @@ function annotateQueryResultSources(
     if (executionTarget && statementDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
       result.sourceExecutionTarget = statementDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: statementDatabase };
     }
-    if (sqlServerSources?.[sourceIndex]?.replayBlocked || (endedWithSequence && !result.execution_error)) {
+    if (sqlServerSources?.[sourceIndex]?.replayBlocked || (endedWithUnsafeBatch && !result.execution_error)) {
       markResultReplayUnavailable(result);
       continue;
     }

@@ -215,6 +215,18 @@ pub fn build_query_pagination_execution_plan(
         pagination_row_number_column: None,
         single_execution: false,
     };
+    // 序列取值只能随用户原始批次执行，不能为计数、翻页或导出再次执行。
+    if options.database_type == Some(DatabaseType::SqlServer)
+        && (has_sql_server_sequence_value(&options.query_base_sql)
+            || (options.sql != options.query_base_sql && has_sql_server_sequence_value(&options.sql)))
+    {
+        plan.exact_query_row_bound = None;
+        if options.pagination.offset > 0 {
+            plan.sql_to_execute.clear();
+            plan.pagination_error = Some("Cannot replay SQL Server NEXT VALUE FOR for pagination".into());
+        }
+        return plan;
+    }
     // DynamoDB paginates ExecuteStatement with opaque API tokens, not SQL
     // LIMIT/OFFSET or derived COUNT queries. Keep PartiQL byte-for-byte intact.
     if options.database_type == Some(DatabaseType::DynamoDb) {
@@ -778,6 +790,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         return err("empty");
     }
 
+    if options.database_type == Some(DatabaseType::SqlServer) && has_sql_server_sequence_value(base_sql) {
+        return err("unsupported");
+    }
     let sql_server_preamble_split = (options.database_type == Some(DatabaseType::SqlServer))
         .then(|| split_sql_server_variable_preamble(base_sql))
         .flatten();
@@ -1142,6 +1157,9 @@ fn single_selectable_statement_with_sqlserver_preamble(
     database_type: Option<DatabaseType>,
 ) -> Result<(Option<String>, String), ()> {
     if database_type == Some(DatabaseType::SqlServer) {
+        if has_sql_server_sequence_value(original_sql) {
+            return Err(());
+        }
         if let Some((preamble, query)) = split_sql_server_variable_preamble(original_sql) {
             return Ok((Some(preamble), query));
         }
@@ -1171,6 +1189,9 @@ fn prepend_sql_server_preamble(preamble: Option<&str>, sql: &str) -> String {
 /// or `WITH` CTE always produces valid T-SQL without leaking variables inside a
 /// subquery scope.
 pub fn split_sql_server_variable_preamble(sql: &str) -> Option<(String, String)> {
+    if !sql.contains('@') {
+        return None;
+    }
     let batches = split_sql_batches(sql);
     if batches.len() != 1 {
         return None;
@@ -1188,7 +1209,11 @@ pub fn split_sql_server_variable_preamble(sql: &str) -> Option<(String, String)>
     let query = strip_leading_statement_comments(query_raw.trim().trim_end_matches(';').trim(), true)
         .trim_start_matches(';')
         .trim();
-    if query.is_empty() || !is_sql_server_selectable_query(query) || has_sql_server_implicit_multi_statement(query) {
+    if query.is_empty()
+        || !is_sql_server_selectable_query(query)
+        || has_sql_server_implicit_multi_statement(query)
+        || has_sql_server_sequence_value(query)
+    {
         return None;
     }
 
@@ -1244,7 +1269,7 @@ fn split_sql_server_batch_statements_for_preamble(sql: &str) -> Vec<&str> {
         }
         if sql[index..].starts_with("--") {
             index += 2;
-            while index < sql.len() && next_char(sql, index) != '\n' {
+            while index < sql.len() && !matches!(next_char(sql, index), '\n' | '\r') {
                 index += next_char(sql, index).len_utf8();
             }
             continue;
@@ -1356,7 +1381,7 @@ fn skip_tsql_trivia(sql: &str, mut index: usize) -> usize {
         }
         if sql[index..].starts_with("--") {
             index += 2;
-            while index < sql.len() && next_char(sql, index) != '\n' {
+            while index < sql.len() && !matches!(next_char(sql, index), '\n' | '\r') {
                 index += next_char(sql, index).len_utf8();
             }
             continue;
@@ -1430,7 +1455,39 @@ fn read_tsql_assignment_operator_at(sql: &str, start: usize) -> Option<usize> {
     None
 }
 
+// 与前端按相邻关键字判断，括号内同样检查，字符串、标识符和嵌套注释不参与匹配。
+fn has_sql_server_sequence_value(sql: &str) -> bool {
+    if !sql.as_bytes().windows(4).any(|word| word.eq_ignore_ascii_case(b"next")) {
+        return false;
+    }
+    let mut index = 0;
+    while index < sql.len() {
+        index = skip_tsql_trivia(sql, index);
+        let Some(ch) = next_char_at(sql, index) else {
+            break;
+        };
+        if matches!(ch, '\'' | '"') {
+            index = skip_sql_quoted_with_escapes(sql, index, ch, false);
+        } else if ch == '[' {
+            index = skip_sql_bracket_identifier(sql, index);
+        } else {
+            if skip_sql_keyword(sql, index, "NEXT")
+                .and_then(|end| skip_sql_keyword(sql, skip_tsql_trivia(sql, end), "VALUE"))
+                .and_then(|end| skip_sql_keyword(sql, skip_tsql_trivia(sql, end), "FOR"))
+                .is_some()
+            {
+                return true;
+            }
+            index += ch.len_utf8();
+        }
+    }
+    false
+}
+
 fn is_sql_server_variable_preamble_statement(statement: &str) -> bool {
+    if has_sql_server_sequence_value(statement) {
+        return false;
+    }
     let start = skip_tsql_leading_semicolons_and_trivia(statement, 0);
     let Some((first, first_end)) = read_tsql_word_at(statement, start) else {
         return false;
@@ -1501,7 +1558,7 @@ fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) 
             let ch = next_char(sql, index);
             if sql[index..].starts_with("--") {
                 index += 2;
-                while index < sql.len() && next_char(sql, index) != '\n' {
+                while index < sql.len() && !matches!(next_char(sql, index), '\n' | '\r') {
                     index += next_char(sql, index).len_utf8();
                 }
                 continue;

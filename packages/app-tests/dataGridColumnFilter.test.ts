@@ -45,6 +45,28 @@ function installFilterFetchMock() {
   }) as typeof fetch;
 }
 
+test("forwards the Kingbase mode and bit metadata to every server-side filter builder", async () => {
+  const requests: Array<{ compatibilityMode?: string; columnInfo?: { data_type: string } }> = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_, init) => {
+    requests.push(JSON.parse(String(init?.body)).options);
+    return Response.json("mock condition");
+  }) as typeof fetch;
+  try {
+    const options = { databaseType: "kingbase" as const, compatibilityMode: "sqlserver", columnName: "flag", columnInfo: { name: "flag", data_type: "bit", is_nullable: true } };
+    await buildColumnValueFilterCondition({ ...options, rawValue: "0" });
+    await buildColumnValuesFilterCondition({ ...options, values: [0, 1, null] });
+    await buildDataGridContextFilterCondition({ ...options, mode: "equals", value: false });
+    assert.equal(requests.length, 3);
+    for (const request of requests) {
+      assert.equal(request.compatibilityMode, "sqlserver");
+      assert.equal(request.columnInfo?.data_type, "bit");
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("builds a numeric server-side column filter from typed text", async () => {
   installFilterFetchMock();
   const condition = await buildColumnValueFilterCondition({

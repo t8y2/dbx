@@ -171,28 +171,31 @@ func TestCloseMissingQuerySessionReturnsFalse(t *testing.T) {
 	}
 }
 
-func TestMissingTableReadSessionMethodsReturnEmptyOrFalse(t *testing.T) {
+func TestFetchMissingResultSessionReportsCursorLoss(t *testing.T) {
+	for _, test := range []struct {
+		method  string
+		message string
+	}{
+		{"fetch_query_page", "Query session not found"},
+		{"fetch_table_read_page", "Table read session not found"},
+	} {
+		t.Run(test.method, func(t *testing.T) {
+			server := newServer()
+			request := fmt.Sprintf(`{"jsonrpc":"2.0","id":9,"method":%q,"params":{"sessionId":"missing","pageSize":10}}`, test.method)
+			response, shutdown := server.handleLine(request)
+			if shutdown || response.Error == nil || response.Error.Message != test.message {
+				t.Fatalf("expected a missing cursor error without shutdown, got %+v", response)
+			}
+			data := response.Error.Data
+			if data == nil || data.Stage != "fetch" || data.SessionDisposition != "keep" || data.Category != "protocol" || data.Retryable {
+				t.Fatalf("expected a fetch error that keeps the connection available, got %+v", data)
+			}
+		})
+	}
+}
+
+func TestCloseMissingTableReadSessionReturnsFalse(t *testing.T) {
 	s := newServer()
-
-	fetchResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":9,"method":"fetch_table_read_page","params":{"sessionId":"missing","pageSize":10}}`)
-	if shutdown {
-		t.Fatal("fetch_table_read_page should not shut down the server")
-	}
-	if fetchResp.Error != nil {
-		t.Fatalf("unexpected fetch error: %v", fetchResp.Error)
-	}
-	data, err := json.Marshal(fetchResp.Result)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var page queryPageResult
-	if err := json.Unmarshal(data, &page); err != nil {
-		t.Fatal(err)
-	}
-	if len(page.Columns) != 0 || len(page.ColumnTypes) != 0 || len(page.Rows) != 0 || page.HasMore || page.SessionID != nil {
-		t.Fatalf("missing table read session should return empty page, got %+v", page)
-	}
-
 	closeResp, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":10,"method":"close_table_read_session","params":{"sessionId":"missing"}}`)
 	if shutdown {
 		t.Fatal("close_table_read_session should not shut down the server")
@@ -340,7 +343,7 @@ func TestExecuteOracleSelectRetriesXMLTypeDecodeFailures(t *testing.T) {
 			}
 			return queryResult{Columns: []string{"ID", "XML_CONTENT"}, Rows: [][]any{{"1", "<root/>"}}}, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			if sqlText != originalSQL {
 				t.Fatalf("rewrite input = %q, want original SQL", sqlText)
 			}
@@ -370,7 +373,7 @@ func TestExecuteOracleSelectDoesNotRewriteSuccessfulQueries(t *testing.T) {
 			calls++
 			return want, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -398,7 +401,7 @@ func TestExecuteOracleSelectDoesNotRetryOrdinaryErrors(t *testing.T) {
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -423,7 +426,7 @@ func TestExecuteOracleSelectKeepsDecodeErrorWhenNoXMLTypeRewriteApplies(t *testi
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(input string) (string, error) {
+		func(input string, _ error) (string, error) {
 			return input, nil
 		},
 		nil,
@@ -570,7 +573,19 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 				"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
 				"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED",
 			},
-			rows: [][]driver.Value{{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"}},
+			rows: [][]driver.Value{
+				{"FlowId", "VARCHAR2", "N", nil, int64(1), nil, nil, nil, nil, int64(50), "C"},
+				{"Code", "VARCHAR2", "Y", nil, int64(0), nil, nil, nil, nil, int64(20), "C"},
+			},
+		},
+		{
+			queryContains: "FROM ALL_CONSTRAINTS ac",
+			args:          []driver.Value{schema, table},
+			columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+			rows: [][]driver.Value{
+				{"SYS_C0012345", "P", "ENABLED", "FlowId"},
+				{"UK_FLOW_CODE", "U", "DISABLED", "Code"},
+			},
 		},
 	})
 	s := newServer()
@@ -582,13 +597,93 @@ func TestGetTableDDLFallbackPreservesQuotedColumnNames(t *testing.T) {
 	}
 	want := `CREATE TABLE "ZTZS_ERP2"."ZGJ_FlowSealTemplate" (
   "FlowId" VARCHAR2(50 CHAR) NOT NULL,
-  PRIMARY KEY ("FlowId")
+  "Code" VARCHAR2(20 CHAR),
+  CONSTRAINT "SYS_C0012345" PRIMARY KEY ("FlowId"),
+  CONSTRAINT "UK_FLOW_CODE" UNIQUE ("Code") DISABLE
 )`
 	if got != want {
 		t.Fatalf("getTableDDL() = %q, want %q", got, want)
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestGetTableDDLFallbackUsesResolvedTableName(t *testing.T) {
+	const schema = "HR"
+	for _, tc := range []struct {
+		name, request, resolved string
+		portable                bool
+		constraintErr           error
+	}{
+		{"upper after miss", "orders", "ORDERS", false, nil},
+		{"portable upper after miss", "orders", "ORDERS", true, nil},
+		{"quoted name wins", "Orders", "Orders", false, nil},
+		{"constraint lookup unavailable", "orders", "ORDERS", false, errors.New("ORA-01031")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var steps []oracleViewSourceQueryStep
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "DBMS_METADATA.GET_DDL",
+				args:          []driver.Value{"TABLE", tc.request, schema},
+				err:           errors.New("ORA-31603"),
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			if tc.request != tc.resolved {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COLUMNS", args: []driver.Value{schema, tc.request}})
+			}
+			identity := []driver.Value{schema, tc.resolved}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_TAB_COLUMNS", args: identity,
+				columns: []string{"COLUMN_NAME", "DATA_TYPE", "NULLABLE", "DATA_DEFAULT", "IS_PRIMARY_KEY",
+					"COMMENTS", "DATA_PRECISION", "DATA_SCALE", "DATA_LENGTH", "CHAR_LENGTH", "CHAR_USED"},
+				rows: [][]driver.Value{{"ID", "NUMBER", "N", nil, int64(1), nil, nil, nil, nil, nil, nil}},
+			}, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_CONSTRAINTS ac", args: identity, err: tc.constraintErr,
+				columns: []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "STATUS", "COLUMN_NAME"},
+				rows:    [][]driver.Value{{"SYS_C100", "P", "ENABLED", "ID"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', FALSE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{
+				queryContains: "FROM ALL_INDEXES", args: []driver.Value{schema, tc.resolved, schema, tc.resolved},
+				rows: [][]driver.Value{{"CREATE INDEX IX_ID ON " + quoteIdentifier(tc.resolved) + " (ID)"}},
+			})
+			if tc.portable {
+				steps = append(steps, oracleViewSourceQueryStep{queryContains: "'SEGMENT_ATTRIBUTES', TRUE", exec: true})
+			}
+			steps = append(steps, oracleViewSourceQueryStep{queryContains: "FROM ALL_TRIGGERS", args: identity},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_TAB_COMMENTS", args: identity, rows: [][]driver.Value{{"orders"}}},
+				oracleViewSourceQueryStep{queryContains: "FROM ALL_COL_COMMENTS", args: identity})
+			db, scripted := openOracleViewSourceTestDB(t, steps)
+			s := newServer()
+			s.db = db
+			got, err := s.getTableDDLWithOptions(schema, tc.request, "TABLE", tc.portable)
+			if err != nil {
+				t.Fatal(err)
+			}
+			qualified := quoteIdentifier(schema) + "." + quoteIdentifier(tc.resolved)
+			key := `PRIMARY KEY ("ID")`
+			if tc.constraintErr == nil {
+				key = `CONSTRAINT "SYS_C100" ` + key
+			} else if strings.Contains(got, "CONSTRAINT ") {
+				t.Fatalf("expected unnamed primary key, got %s", got)
+			}
+			for _, fragment := range []string{"CREATE TABLE " + qualified, key, "CREATE INDEX IX_ID", "COMMENT ON TABLE " + qualified} {
+				if !strings.Contains(got, fragment) {
+					t.Fatalf("missing %q in %s", fragment, got)
+				}
+			}
+			if scripted.next != len(steps) {
+				t.Fatalf("expected %d queries, got %d", len(steps), scripted.next)
+			}
+		})
 	}
 }
 
@@ -1256,6 +1351,35 @@ func TestListConstraintsDisabledUniqueWithoutIndexMaintainsCompleteMetadata(t *t
 	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("expected %d queries, got %d", len(scripted.steps), scripted.next)
+	}
+}
+
+func TestListConstraintsNullPositionOnlyAllowedForChecks(t *testing.T) {
+	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{{
+		queryContains: "FROM ALL_CONSTRAINTS ac",
+		args:          []driver.Value{"HR", "ORDERS"},
+		columns:       []string{"CONSTRAINT_NAME", "CONSTRAINT_TYPE", "SEARCH_CONDITION", "GENERATED", "STATUS", "DEFERRABLE", "DEFERRED", "VALIDATED", "RELY", "INDEX_OWNER", "INDEX_NAME", "COLUMN_NAME", "POSITION", "NULLABLE"},
+		rows: [][]driver.Value{
+			{"DBX_CHECK_SN", "C", "SN>=0", "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"CK_NO_EXPRESSION", "C", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+			{"PK_ORDERS", "P", nil, "USER NAME", "ENABLED", "NOT DEFERRABLE", "IMMEDIATE", "VALIDATED", nil, nil, nil, "ID", nil, "N"},
+			{"UQ_SN", "U", nil, "USER NAME", "DISABLED", "NOT DEFERRABLE", "IMMEDIATE", "NOT VALIDATED", nil, nil, nil, "SN", nil, "Y"},
+		},
+	}})
+	s := newServer()
+	s.db = db
+	got, err := s.listConstraints("HR", "ORDERS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 4 || got[0].ConstraintType != "CHECK" || got[0].Definition != "SN>=0" || !reflect.DeepEqual(got[0].Columns, []string{"SN"}) {
+		t.Fatalf("unexpected constraints: %#v", got)
+	}
+	for _, item := range got {
+		want := item.Name == "DBX_CHECK_SN"
+		if item.OracleMetadata == nil || item.OracleMetadata.MetadataComplete != want {
+			t.Errorf("%s metadata = %#v, want MetadataComplete = %t", item.Name, item.OracleMetadata, want)
+		}
 	}
 }
 
@@ -3505,7 +3629,7 @@ func TestRewriteOracleXMLTypeNestedRownumQuery(t *testing.T) {
 func TestRewriteOracleSTGeometrySelectStar(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT * FROM TEST_GEOM`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "GEOM", DataType: "ST_GEOMETRY", DataTypeOwner: "SDE"},
@@ -3526,7 +3650,7 @@ func TestRewriteOracleSTGeometrySelectStar(t *testing.T) {
 func TestRewriteOracleSTGeometryExplicitColumn(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.GEOM AS shape FROM TEST_GEOM t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{{Name: "GEOM", DataType: "ST_GEOMETRY", DataTypeOwner: "sde"}}, nil
 		},
 		false,
@@ -3543,7 +3667,7 @@ func TestRewriteOracleSTGeometryExplicitColumn(t *testing.T) {
 func TestRewriteOracleSTGeometryAsDeferredValue(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.ID, t.GEOM FROM TEST_GEOM t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "GEOM", DataType: "ST_GEOMETRY", DataTypeOwner: "SDE"},
@@ -3576,7 +3700,7 @@ func TestRewriteOracleSTGeometrySkipsSetQueries(t *testing.T) {
 	input := `SELECT GEOM FROM TEST_GEOM UNION ALL SELECT GEOM FROM TEST_GEOM`
 	sqlText, err := rewriteOracleSelectSQL(
 		input,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{{Name: "GEOM", DataType: "ST_GEOMETRY", DataTypeOwner: "SDE"}}, nil
 		},
 		false,
@@ -3592,7 +3716,7 @@ func TestRewriteOracleSTGeometrySkipsSetQueries(t *testing.T) {
 func TestRewriteOracleSDOGeometrySelectStar(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT * FROM TEST_GEOM`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "PUBLIC"},
@@ -3613,7 +3737,7 @@ func TestRewriteOracleSDOGeometrySelectStar(t *testing.T) {
 func TestRewriteOracleSDOGeometryExplicitColumn(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.GEOM AS shape FROM TEST_GEOM t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "PUBLIC"}}, nil
 		},
 		false,
@@ -3630,7 +3754,7 @@ func TestRewriteOracleSDOGeometryExplicitColumn(t *testing.T) {
 func TestRewriteOracleSDOGeometryAsDeferredValue(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.ID, t.GEOM FROM TEST_GEOM t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "PUBLIC"},
@@ -3721,7 +3845,7 @@ func TestIsOracleExtprocAgentFailure(t *testing.T) {
 }
 
 func TestOracleGeometryFunctionFallbackSQL(t *testing.T) {
-	sdeColumns := func(schema, table string) ([]oracleColumnMeta, error) {
+	sdeColumns := func(schema, table, link string) ([]oracleColumnMeta, error) {
 		return []oracleColumnMeta{
 			{Name: "ID", DataType: "NUMBER"},
 			{Name: "GEOM", DataType: "ST_GEOMETRY", DataTypeOwner: "SDE"},
@@ -3756,7 +3880,7 @@ func TestOracleGeometryFunctionFallbackSQL(t *testing.T) {
 	t.Run("no fallback without rewriteable columns", func(t *testing.T) {
 		sqlText, ok := oracleGeometryFunctionFallbackSQL(
 			`SELECT * FROM SDE.TEST_GEOM`,
-			func(schema, table string) ([]oracleColumnMeta, error) {
+			func(schema, table, link string) ([]oracleColumnMeta, error) {
 				return []oracleColumnMeta{{Name: "ID", DataType: "NUMBER"}}, nil
 			},
 			errors.New("ORA-28595: Extproc agent: Invalid DLL Path"),
@@ -3768,7 +3892,7 @@ func TestOracleGeometryFunctionFallbackSQL(t *testing.T) {
 	t.Run("no fallback when column metadata fails", func(t *testing.T) {
 		sqlText, ok := oracleGeometryFunctionFallbackSQL(
 			`SELECT * FROM SDE.TEST_GEOM`,
-			func(schema, table string) ([]oracleColumnMeta, error) {
+			func(schema, table, link string) ([]oracleColumnMeta, error) {
 				return nil, errors.New("ORA-00942: table or view does not exist")
 			},
 			errors.New("ORA-28595: Extproc agent: Invalid DLL Path"),
@@ -3783,7 +3907,7 @@ func TestRewriteOracleXMLTypeSkipsJoins(t *testing.T) {
 	called := false
 	sqlText, err := rewriteOracleXMLTypeSelectSQL(
 		`SELECT * FROM TEST_LOBS l JOIN OTHER_TABLE o ON o.ID = l.ID`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			called = true
 			return nil, nil
 		},
@@ -3879,7 +4003,7 @@ func TestRewriteOracleLOBSkipsDerivedProjectionThatDropsMarkers(t *testing.T) {
 	input := `SELECT PAYLOAD FROM (SELECT PAYLOAD FROM TEST_LOBS)`
 	sqlText, err := rewriteOracleSelectSQL(
 		input,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			called = true
 			return []oracleColumnMeta{{Name: "PAYLOAD", DataType: "CLOB"}}, nil
 		},
@@ -3955,7 +4079,7 @@ func TestOracleColumnTypeNamesContainXMLType(t *testing.T) {
 }
 
 func fakeOracleColumnLoader(columns []oracleColumnMeta) oracleColumnMetaLoader {
-	return func(schema, table string) ([]oracleColumnMeta, error) {
+	return func(schema, table, link string) ([]oracleColumnMeta, error) {
 		if strings.ToUpper(table) != "TEST_LOBS" {
 			return nil, nil
 		}
@@ -4747,10 +4871,10 @@ func TestOracleQueryRowsFallsBackToPlaceholderOnExtprocFailure(t *testing.T) {
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4789,10 +4913,10 @@ func TestOracleQueryRowsKeepsSTAsTextErrorWhenPlaceholderAlsoFails(t *testing.T)
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4850,8 +4974,8 @@ func udtPanicFallbackSteps(rows [][]driver.Value) []oracleViewSourceQueryStep {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: rows},
 	}
@@ -4893,10 +5017,16 @@ func TestExecuteQueryPageKeepsCursorOnReplacementPinnedConnection(t *testing.T) 
 		t.Fatalf("expected all %d scripted steps, ran %d", len(steps), scripted.next)
 	}
 	next, err := s.fetchQueryPage(*result.SessionID, 1)
-	if err != nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
+	if err != nil || !next.HasMore || next.SessionID == nil || !reflect.DeepEqual(next.Rows, [][]any{{int64(2), "<GEOM_T>"}}) {
 		t.Fatalf("unexpected second page: %+v, %v", next, err)
 	}
-	s.closeQuerySession(*result.SessionID)
+	last, err := s.fetchQueryPage(*next.SessionID, 1)
+	if err != nil || last.HasMore || last.SessionID != nil || len(last.Rows) != 0 {
+		t.Fatalf("expected normal exhaustion after a full page, got %+v, %v", last, err)
+	}
+	if _, err := s.fetchQueryPage(*result.SessionID, 1); err == nil || err.Error() != "Query session not found" {
+		t.Fatalf("expected an expired cursor after the last page, got %v", err)
+	}
 	if s.statementConn != nil || s.repinnedStatementConn != nil || db.Stats().InUse != 0 {
 		t.Fatalf("paging session leaked its pinned connections: %+v", db.Stats())
 	}
@@ -4909,8 +5039,8 @@ func TestManualTransactionRewritesObjectColumnsBeforeTheFirstAttempt(t *testing.
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: [][]driver.Value{{int64(1), "<GEOM_T>"}}},
 		{queryContains: "SELECT 1 FROM DUAL", args: []driver.Value{}, columns: []string{"1"}, rows: [][]driver.Value{{int64(1)}}},
@@ -4954,8 +5084,8 @@ func sdoGeometryDecodeErrorFallbackSteps(decodeErr error, rows [][]driver.Value)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"GEOM", "SDO_GEOMETRY", "MDSYS"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"GEOM", "SDO_GEOMETRY", "MDSYS", int64(2)}},
 		},
 		{queryContains: "SDO_UTIL.TO_WKTGEOMETRY", args: []driver.Value{}, columns: []string{"ID", "GEOM"}, rows: rows},
 	}
@@ -5033,10 +5163,10 @@ func TestExecuteQueryPageRetriesWithPlaceholderOnRowIterationPanic(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "ST_GEOMETRY", "SDE"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 			},
 		},
 		{
@@ -5079,8 +5209,8 @@ func TestExecuteQueryPageSurfacesPanicWhenPlaceholderNotApplicable(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()
@@ -5114,10 +5244,10 @@ func TestExecuteQueryPageRetriesWithWKTRewriteOnTTCError(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "SDO_GEOMETRY", "PUBLIC"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "SDO_GEOMETRY", "PUBLIC", int64(2)},
 			},
 		},
 		{
@@ -5160,8 +5290,8 @@ func TestExecuteQueryPageKeepsTTCErrorWhenNoRewriteApplies(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()
@@ -5176,7 +5306,7 @@ func TestExecuteQueryPageKeepsTTCErrorWhenNoRewriteApplies(t *testing.T) {
 }
 
 func TestOraclePagedRetrySQLChoosesRewriteByFailureKind(t *testing.T) {
-	loadColumns := func(string, string) ([]oracleColumnMeta, error) {
+	loadColumns := func(string, string, string) ([]oracleColumnMeta, error) {
 		return []oracleColumnMeta{{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "PUBLIC"}}, nil
 	}
 	ttcErr := errors.New("TTC error: received code 3 during response reading")
@@ -5605,7 +5735,7 @@ func TestOracleOpaqueObjectTypeDetection(t *testing.T) {
 func TestRewriteOracleOpaqueObjectSelectStar(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT * FROM TEST_UDT`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "G", DataType: "GEOM_T", DataTypeOwner: "DBX_TEST"},
@@ -5626,7 +5756,7 @@ func TestRewriteOracleOpaqueObjectSelectStar(t *testing.T) {
 func TestRewriteOracleOpaqueObjectExplicitColumn(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.G AS shape, t.ID FROM TEST_UDT t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "G", DataType: "GEOM_T", DataTypeOwner: "DBX_TEST"},
@@ -5647,7 +5777,7 @@ func TestRewriteOracleKeepsBuiltinColumnsUntouched(t *testing.T) {
 	input := `SELECT ID, NOTE FROM TEST_PLAIN`
 	sqlText, err := rewriteOracleSelectSQL(
 		input,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "NOTE", DataType: "VARCHAR2"},
@@ -5690,7 +5820,7 @@ func TestOracleSQLLocksRowsDetection(t *testing.T) {
 func TestRewriteOracleOpaqueObjectInDeferredProjection(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT * FROM TEST_UDT_LOB`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "DOC", DataType: "CLOB"},
@@ -5736,31 +5866,31 @@ func TestParseSingleOracleTableRefReadsDatabaseLinkAndAlias(t *testing.T) {
 		{
 			name: "unqualified link with alias",
 			from: `T_UDT@DBX_LOOP t`,
-			want: oracleTableRef{Table: "T_UDT", Alias: "T", AliasText: "t"},
+			want: oracleTableRef{Link: `@DBX_LOOP`, Table: "T_UDT", Alias: "T", AliasText: "t"},
 			ok:   true,
 		},
 		{
 			name: "schema qualified link with alias",
 			from: `DBX_TEST.T_UDT@DBX_LOOP t`,
-			want: oracleTableRef{Schema: "DBX_TEST", Table: "T_UDT", Alias: "T", AliasText: "t"},
+			want: oracleTableRef{Link: `@DBX_LOOP`, Schema: "DBX_TEST", Table: "T_UDT", Alias: "T", AliasText: "t"},
 			ok:   true,
 		},
 		{
 			name: "remote link marker",
 			from: `DBX_TEST.T_UDT@!DBX_LOOP x`,
-			want: oracleTableRef{Schema: "DBX_TEST", Table: "T_UDT", Alias: "X", AliasText: "x"},
+			want: oracleTableRef{Link: `@!DBX_LOOP`, Schema: "DBX_TEST", Table: "T_UDT", Alias: "X", AliasText: "x"},
 			ok:   true,
 		},
 		{
 			name: "quoted link followed by a clause",
 			from: `DBX_TEST.T_UDT@"Loop Link" WHERE ID > 0`,
-			want: oracleTableRef{Schema: "DBX_TEST", Table: "T_UDT"},
+			want: oracleTableRef{Link: `@"Loop Link"`, Schema: "DBX_TEST", Table: "T_UDT"},
 			ok:   true,
 		},
 		{
 			name: "link without alias",
 			from: `DBX_TEST.T_UDT@DBX_LOOP`,
-			want: oracleTableRef{Schema: "DBX_TEST", Table: "T_UDT"},
+			want: oracleTableRef{Link: `@DBX_LOOP`, Schema: "DBX_TEST", Table: "T_UDT"},
 			ok:   true,
 		},
 		{
@@ -5780,10 +5910,9 @@ func TestParseSingleOracleTableRefReadsDatabaseLinkAndAlias(t *testing.T) {
 			ok:   false,
 		},
 		{
-			name: "connect string link keeps the previous shape",
+			name: "unparsed connect string link cannot load local metadata",
 			from: `DBX_TEST.T_UDT@'XE'`,
-			want: oracleTableRef{Schema: "DBX_TEST", Table: "T_UDT"},
-			ok:   true,
+			ok:   false,
 		},
 	}
 	for _, testCase := range cases {
@@ -5804,7 +5933,7 @@ func TestRewriteOracleOpaqueObjectProjectionKeepsLinkedAlias(t *testing.T) {
 	var gotSchema, gotTable string
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.*, ROWIDTOCHAR(t.ROWID) AS "__DBX_PK_0" FROM DBX_TEST.T_UDT@DBX_LOOP t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			gotSchema, gotTable = schema, table
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
@@ -5828,7 +5957,7 @@ func TestRewriteOracleOpaqueObjectProjectionKeepsLinkedAlias(t *testing.T) {
 func TestRewriteOracleOpaqueObjectExplicitColumnKeepsLinkedAlias(t *testing.T) {
 	sqlText, err := rewriteOracleSelectSQL(
 		`SELECT t.ID, t.G FROM T_UDT@DBX_LOOP t`,
-		func(schema, table string) ([]oracleColumnMeta, error) {
+		func(schema, table, link string) ([]oracleColumnMeta, error) {
 			return []oracleColumnMeta{
 				{Name: "ID", DataType: "NUMBER"},
 				{Name: "G", DataType: "GEOM_T", DataTypeOwner: "DBX_TEST"},

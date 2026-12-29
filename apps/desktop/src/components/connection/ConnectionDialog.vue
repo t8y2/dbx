@@ -7,13 +7,13 @@ import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
+import VisibleNameTransfer from "@/components/common/VisibleNameTransfer.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
-import { connectionParameterSyntax, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
+import { connectionParameterSyntax, hasHiveJdbcParameterSemicolon, type ConnectionParameterDefinition } from "@/lib/connection/connectionParameterCatalog";
 import { Label } from "@/components/ui/label";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
 import type { ProductionBadgeScope } from "@/types/database";
@@ -152,7 +152,7 @@ import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEven
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
-import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isMysqlPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
+import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError, isPasswordExpiredFailure } from "@/lib/connection/connectionErrorHints";
 import { isSameConnectionPasswordTarget } from "@/lib/connection/connectionPassword";
 import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
@@ -185,7 +185,7 @@ import {
   type SqlServerAuthentication,
 } from "@/lib/connection/sqlServerAuthentication";
 import { parseSqlServerHostPort, resolveSqlServerPortSubmission } from "@/lib/sqlserver/sqlServerHostPort";
-import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces } from "@/lib/nacos/nacosAdmin";
+import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces, resolveNacosContextPathForApiPlaneSwitch } from "@/lib/nacos/nacosAdmin";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity, normalizeNacosNamespaceSelection } from "@/lib/nacos/nacosNamespaceVisibility";
 import {
   ArrowLeft,
@@ -241,7 +241,7 @@ import CloudflareD1ConnectionFields from "@/components/connection/CloudflareD1Co
 import SpannerConnectionFields from "@/components/connection/SpannerConnectionFields.vue";
 import { oceanbaseModeConnectionPatch, oceanbaseSubModeFromConfig } from "@/lib/database/oceanbaseConnectionMode";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
+import { applyHiveKerberosSubmitConfig, hiveKerberosFormConfig, hiveParameterAuthChange, hiveParameterEditorValue, usesHiveKerberosParams, type HiveKerberosAuthMode } from "@/lib/database/hiveKerberosOptions";
 import { hasCloudflareD1Credentials, isCloudflareD1Connection, normalizeCloudflareD1Connection } from "@/lib/connection/cloudflareD1";
 import { hasSpannerResourcePath, isSpannerConnection, normalizeSpannerConnection } from "@/lib/connection/spannerResourcePath";
 import {
@@ -340,13 +340,11 @@ const IGNITE_CONNECTION_PROFILES: ReadonlyArray<{ value: IgniteConnectionProfile
   { value: "ignite3", title: "Ignite 3.x" },
 ];
 
-// The picker merges the Ignite 2.x/3.x cards into a single "Apache Ignite"
-// entry; the version is picked inside the connection form instead.
-const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite" };
+// These products expose one picker entry and select the profile inside the form.
+const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite", "polardb-postgres": "polardb" };
 const PICKER_SEARCH_ALIASES: Record<string, string[]> = {
   ignite: ["ignite3", "ignite 3"],
-  polardb: ["polar db"],
-  postgres: ["polardb for postgresql", "polardb postgresql", "polardb pg", "polar db"],
+  polardb: ["polar db", "polardb mysql", "polardb for mysql", "polardb for postgresql", "polardb postgresql", "polardb pg"],
 };
 
 type LegacyTransportFields = {
@@ -463,7 +461,6 @@ const isLoadingVisibleDatabases = ref(false);
 // names (ProxySQL) out of deep reactivity.
 const visibleDatabaseNames = shallowRef<string[]>([]);
 const visibleDatabaseSelection = shallowRef<Set<string>>(new Set());
-const visibleDatabaseSearchText = ref("");
 const visibleDatabaseError = ref("");
 const visibleDatabaseShowSystem = ref(false);
 const showVisibleNacosNamespacesDialog = ref(false);
@@ -473,8 +470,8 @@ const visibleNacosNamespaceSelection = ref<Set<string>>(new Set());
 const visibleNacosNamespaceSearchText = ref("");
 const visibleNacosNamespaceError = ref("");
 const visibleNacosNamespaceListingPermissionDenied = ref(false);
-const isResolvingManualNacosNamespaces = ref(false);
 const visibleNacosNamespaceAccessMode = ref<"automatic" | "manual">("automatic");
+const visibleNacosManagedNamespacesDraftText = ref("");
 const nacosDynamicAllNamespaces = ref(false);
 const visibleNacosNamespaceDynamicAllSupported = ref(false);
 const showProductionDatabasesDialog = ref(false);
@@ -518,6 +515,7 @@ const defaultForm = (): ConnectionForm => ({
   query_timeout_inherit: true,
   write_timeout_secs: settingsStore.editorSettings.globalWriteTimeoutSecs,
   write_timeout_inherit: true,
+  mysql_connection_limit: 0,
   idle_timeout_secs: 60,
   manual_transaction_timeout_secs: DEFAULT_MANUAL_TRANSACTION_TIMEOUT_SECS,
   // 空闲自动断开默认不启用（0）。
@@ -775,8 +773,19 @@ const parameterDriverDefinitions = ref<ConnectionParameterDefinition[]>([]);
 const parameterMetadataLoading = ref(false);
 const parameterMetadataError = ref("");
 let parameterMetadataRequest = 0;
-const configuredParameterCount = computed(() => parseConnectionParameters(form.value.url_params || "", connectionParameterSyntax(form.value)).entries.length);
+const parameterEditorValue = computed(() => {
+  const { db_type, url_params } = form.value;
+  return usesHiveKerberosParams(db_type) ? hiveParameterEditorValue(url_params, hiveAuthMode.value, hivePrincipal.value) : url_params;
+});
+const configuredParameterCount = computed(() => parseConnectionParameters(parameterEditorValue.value || "", connectionParameterSyntax(form.value)).entries.length);
 function applyConnectionParameters(value: string) {
+  if (usesHiveKerberosParams(form.value.db_type)) {
+    const auth = hiveParameterAuthChange(parameterEditorValue.value, value);
+    if (auth) {
+      hiveAuthMode.value = auth.authMode;
+      hivePrincipal.value = auth.principal;
+    }
+  }
   form.value.url_params = value;
   resetTestState();
 }
@@ -1218,6 +1227,7 @@ const nacosServerAddr = ref("");
 const nacosContextPath = ref("");
 const nacosConsoleUrl = ref("");
 const nacosManagedNamespacesText = ref("");
+const nacosNamespaceDiscovery = ref<"automatic" | "manual">("automatic");
 const nacosRNacosConsoleAddr = ref("");
 const nacosHistoryEnabled = ref(false);
 const nacosConsoleAuthKind = ref<NacosRNacosConsoleAuth["kind"]>("inherit");
@@ -1315,6 +1325,12 @@ const nacosConnectionProfile = computed<NacosConnectionProfile>(() => {
   if (nacosImplementation.value === "rnacos") return "rnacos";
   return nacosVersionMode.value === "v3" ? "v3" : "v2";
 });
+
+function selectNacosApiPlane(plane: NacosApiPlane) {
+  if (nacosApiPlane.value === plane) return;
+  nacosApiPlane.value = plane;
+  nacosContextPath.value = resolveNacosContextPathForApiPlaneSwitch(nacosContextPath.value, plane);
+}
 
 function selectNacosConnectionProfile(profile: NacosConnectionProfile) {
   if (profile === "rnacos") {
@@ -1650,6 +1666,7 @@ function resetNacosFields(config?: Partial<NacosAdminConfig>) {
   nacosContextPath.value = contextPath;
   nacosConsoleUrl.value = config?.consoleUrl?.trim() || "";
   nacosManagedNamespacesText.value = (config?.managedNamespaces || []).join("\n");
+  nacosNamespaceDiscovery.value = config?.namespaceDiscovery || "automatic";
   nacosDynamicAllNamespaces.value = !!config && !config.managedNamespaces?.length && !Array.isArray(form.value.visible_databases);
   nacosRNacosConsoleAddr.value = config?.rnacosConsoleAddr?.trim() || "";
   nacosHistoryEnabled.value = config?.rnacosHistoryEnabled ?? !!config?.rnacosConsoleAddr;
@@ -1802,10 +1819,11 @@ function hydrateInfluxDbFields(value: unknown, versionHint?: InfluxDbVersion) {
   resetInfluxDbFields(value as Partial<InfluxDbExternalConfig>, versionHint);
 }
 
-function resetHiveKerberosFields(config?: Pick<ConnectionConfig, "url_params" | "agent_java_options">) {
+function resetHiveKerberosFields(config?: Pick<ConnectionConfig, "url_params" | "agent_java_options">, scope: "all" | "auth" = "all") {
   const kerberos = hiveKerberosFormConfig(config?.url_params, config?.agent_java_options);
   hiveAuthMode.value = kerberos.authMode;
   hivePrincipal.value = kerberos.principal;
+  if (scope === "auth") return;
   hiveKrb5ConfPath.value = kerberos.krb5ConfPath;
   hiveJaasConfigPath.value = kerberos.jaasConfigPath;
   hiveUseSubjectCredsOnlyFalse.value = kerberos.useSubjectCredsOnlyFalse;
@@ -2407,7 +2425,7 @@ function buildNacosAdminConfig(): NacosAdminConfig {
     throw new Error(t("connection.nacosRNacosConsoleUrlRequired"));
   }
   let rnacosConsoleAuth: NacosRNacosConsoleAuth | undefined;
-  const managedNamespaces = nacosImplementation.value === "nacos" && nacosAuthKind.value === "usernamePassword" ? parseNacosManagedNamespaces(nacosManagedNamespacesText.value) : [];
+  const managedNamespaces = nacosNamespaceDiscovery.value === "manual" || (nacosImplementation.value === "nacos" && nacosAuthKind.value === "usernamePassword") ? parseNacosManagedNamespaces(nacosManagedNamespacesText.value) : [];
   let metricsUrl: string | undefined;
   let consoleUrl: string | undefined;
   const usesIndependentConsoleUrl = nacosImplementation.value === "nacos" && nacosVersionMode.value === "v3" && nacosApiPlane.value === "admin";
@@ -2445,6 +2463,7 @@ function buildNacosAdminConfig(): NacosAdminConfig {
     contextPath: normalized.contextPath || undefined,
     consoleUrl,
     managedNamespaces: managedNamespaces.length ? managedNamespaces : undefined,
+    namespaceDiscovery: nacosNamespaceDiscovery.value,
     rnacosConsoleAddr: rnacosConsoleConfigured ? nacosRNacosConsoleAddr.value.trim() : undefined,
     rnacosHistoryEnabled: nacosImplementation.value === "rnacos" ? nacosHistoryEnabled.value : undefined,
     rnacosConsoleAuth,
@@ -3212,7 +3231,7 @@ function applyProfile(val: string, preserveConnectionFields = false) {
     if (profile.type === "salesforce") {
       resetSalesforceOAuthFields(form.value.external_config, form.value.password);
     }
-    resetHiveKerberosFields(profile.type === "hive" || profile.type === "argo" || profile.type === "transwarp" || profile.type === "kyuubi" || profile.type === "impala" ? form.value : undefined);
+    resetHiveKerberosFields(usesHiveKerberosParams(profile.type) ? form.value : undefined);
   }
   if (profile.type === "meilisearch") {
     syncMeilisearchHostInput(form.value);
@@ -3338,6 +3357,23 @@ function switchOceanbaseMode(mode: "mysql" | "oracle") {
   resetTestState();
 }
 
+function switchPolarDbProfile(profile: "polardb" | "polardb-postgres") {
+  if (selectedType.value === profile) return;
+  const previous = selectedProfile();
+  const next = driverProfiles[profile];
+  // Keep custom endpoints and credentials, but don't pass driver-specific options to the other protocol.
+  applyProfile(profile, true);
+  if (form.value.port === previous.port) form.value.port = next.port;
+  if (form.value.username === previous.user) form.value.username = next.user;
+  form.value.url_params = next.urlParams || "";
+  form.value.connection_string = undefined;
+  form.value.default_schema = undefined;
+  connectionUrlInput.value = "";
+  appliedConnectionUrlInput.value = "";
+  resetTestState();
+  resetVisibleSchemasState();
+}
+
 const gbaseFormProfile = computed(() => gbaseProfileFromConfig(form.value));
 
 function switchGbaseProfile(profile: GbaseProfile) {
@@ -3430,6 +3466,7 @@ watch(
         query_timeout_inherit: config.query_timeout_inherit === true,
         write_timeout_secs: config.write_timeout_inherit === true ? settingsStore.editorSettings.globalWriteTimeoutSecs : (config.write_timeout_secs ?? DEFAULT_WRITE_TIMEOUT_SECS),
         write_timeout_inherit: config.write_timeout_inherit === true,
+        mysql_connection_limit: config.mysql_connection_limit ?? 0,
         idle_timeout_secs: config.idle_timeout_secs ?? 60,
         manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
         idle_disconnect_secs: config.idle_disconnect_inherit === true ? settingsStore.editorSettings.globalIdleDisconnectSecs : (config.idle_disconnect_secs ?? 0),
@@ -3537,7 +3574,7 @@ watch(
         resetSalesforceOAuthFields(undefined, undefined);
       }
       resetElasticsearchProxyFields(config.db_type === "elasticsearch" ? config.external_config : undefined);
-      resetHiveKerberosFields(config.db_type === "hive" || config.db_type === "argo" || config.db_type === "transwarp" || config.db_type === "kyuubi" || config.db_type === "impala" ? config : undefined);
+      resetHiveKerberosFields(usesHiveKerberosParams(config.db_type) ? config : undefined);
       resetDamengJvmOptions(config.db_type === "dameng" ? config : undefined);
       h2ConnectionMode.value = h2ConnectionModeForConfig(config);
       customColorInput.value = config.color || "";
@@ -3741,6 +3778,16 @@ function selectDbTypeFromPicker(value: string) {
 }
 
 function onDbTypeChange(val: string) {
+  if (val === "polardb") {
+    // An edition-specific search opens that mode directly. Returning to the same card keeps any edits.
+    const query = dbSearchQuery.value;
+    const profile = /\b(?:pg|postgres(?:ql)?)\b/i.test(query) ? "polardb-postgres" : "polardb";
+    if (isPickerOptionSelected("polardb")) {
+      if (profile === "polardb-postgres" || /\bmysql\b/i.test(query)) switchPolarDbProfile(profile);
+      return;
+    }
+    val = profile;
+  }
   if (!editingId.value && val === selectedType.value) return;
   if (!editingId.value) {
     resetForm({ preservePickerState: true });
@@ -4114,11 +4161,10 @@ function isPickerOptionSelected(optionValue: string): boolean {
 }
 
 const selectedDbOptionIsVisible = computed(() => visibleDbCategories.value.some((category) => category.options.some((option) => isPickerOptionSelected(option.value))));
-const selectedDatabaseTypeLabel = computed(() => (selectedType.value === "polardb" ? (dbOptions.find((option) => option.value === "polardb")?.label ?? selectedProfile().label) : selectedProfile().label));
+const selectedDatabaseTypeLabel = computed(() => (isPickerOptionSelected("polardb") ? driverProfiles.polardb.label : selectedProfile().label));
 const showPolarDbPickerHint = computed(() => {
-  if (selectedType.value === "polardb" && selectedDbOptionIsVisible.value) return true;
-  if (!/\bpolar/i.test(dbSearchQuery.value)) return false;
-  return visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb" || option.value === "postgres"));
+  if (isPickerOptionSelected("polardb") && selectedDbOptionIsVisible.value) return true;
+  return /\bpolar/i.test(dbSearchQuery.value) && visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb"));
 });
 
 function selectDbCategory(category: DbPickerCategoryKey) {
@@ -4228,6 +4274,7 @@ const filePathPlaceholder = computed(() => {
   return "/path/to/database.db or :memory:";
 });
 const supportsMemoryDatabasePath = computed(() => form.value.db_type === "sqlite" || form.value.db_type === "duckdb");
+const defaultDuckdbEngineVersion = "1.5.6";
 const duckdbUsesPreviewEngine = computed(() => form.value.db_type === "duckdb" && form.value.driver_profile === "duckdb-2");
 const sqliteExtensionPaths = computed({
   get: () => sqliteExtensionPathsFromParams(form.value.url_params),
@@ -4501,15 +4548,10 @@ const agentDriverFocus = computed<DriverStoreFocus>(() => ({ target: "driver", d
 const h2DriverMissing = computed(() => form.value.db_type === "h2" && isH2FileMode.value && agentDrivers.value.find((d) => d.db_type === "h2")?.installed !== true);
 const canChooseVisibleNacosNamespaces = computed(() => form.value.db_type === "nacos");
 const isNacosV3AdminPlane = computed(() => nacosImplementation.value === "nacos" && nacosVersionMode.value === "v3" && nacosApiPlane.value === "admin");
-const isNacosV3ConsolePlane = computed(() => nacosImplementation.value === "nacos" && nacosVersionMode.value === "v3" && nacosApiPlane.value === "console");
 const canDetectNacosNamespaceAccess = computed(() => form.value.db_type === "nacos" && nacosAuthKind.value === "usernamePassword");
-const nacosManualNamespaceLabelKey = computed(() => (isNacosV3AdminPlane.value ? "nacos.nacosManagedNamespaces" : "nacos.nacosManagedNamespacesNameOrId"));
-const nacosManualNamespacePlaceholderKey = computed(() => (isNacosV3AdminPlane.value ? "nacos.nacosManagedNamespacesIdPlaceholder" : "nacos.nacosManagedNamespacesPlaceholder"));
-const nacosManualNamespaceHintKey = computed(() => {
-  if (isNacosV3AdminPlane.value) return "nacos.nacosV3AdminManagedNamespacesHint";
-  if (isNacosV3ConsolePlane.value) return "nacos.nacosV3ConsoleManagedNamespacesHint";
-  return "nacos.nacosManagedNamespacesHint";
-});
+const nacosManualNamespaceLabelKey = "nacos.nacosManagedNamespaces";
+const nacosManualNamespacePlaceholderKey = "nacos.nacosManagedNamespacesIdPlaceholder";
+const nacosManualNamespaceHintKey = "nacos.nacosManualNamespaceDiscoveryHint";
 const nacosNamespacePickerTitleKey = computed(() => (canDetectNacosNamespaceAccess.value ? "nacos.nacosDetectAccessibleNamespaces" : "nacos.nacosVisibleNamespacesTitle"));
 const nacosNamespacePickerDescriptionKey = computed(() => (canDetectNacosNamespaceAccess.value ? "nacos.nacosDetectAccessibleNamespacesHint" : "nacos.nacosVisibleNamespacesDescription"));
 function hasNacosNamespaceScopeForSave(): boolean {
@@ -4538,17 +4580,7 @@ const defaultListedVisibleDatabaseNames = computed(() => {
   return filterDatabaseNamesForVisiblePicker(visibleDatabaseNames.value, connection);
 });
 const listedVisibleDatabaseNames = computed(() => (visibleDatabaseShowSystem.value ? visibleDatabaseNames.value : defaultListedVisibleDatabaseNames.value));
-const filteredVisibleDatabaseNames = computed(() => {
-  const query = visibleDatabaseSearchText.value.trim().toLowerCase();
-  if (!query) return listedVisibleDatabaseNames.value;
-  return listedVisibleDatabaseNames.value.filter((name) => name.toLowerCase().includes(query));
-});
 const visibleDatabasePatternMatchedNames = computed(() => visibleDatabasePatternMatches(visibleDatabaseNames.value, visibleDatabaseUserPatterns.value));
-const visibleDatabaseSelectedCount = computed(() => {
-  if (visibleDatabaseUserPatterns.value.length === 0) return visibleDatabaseSelection.value.size;
-  return listedVisibleDatabaseNames.value.filter((name) => visibleDatabaseSelection.value.has(name) || visibleDatabasePatternMatchedNames.value.has(name)).length;
-});
-const visibleDatabaseTotalCount = computed(() => listedVisibleDatabaseNames.value.length);
 const visibleDatabaseCanSave = computed(() => canSaveVisibleDatabaseSelection([...visibleDatabaseSelection.value], visibleDatabaseUserPatterns.value));
 const visibleDatabaseShowsNothing = computed(() => visibleDatabaseFilterShowsNothing(visibleDatabaseSelection.value, visibleDatabaseUserPatterns.value, visibleDatabasePatternMatchedNames.value));
 const visibleDatabaseHasSystemObjects = computed(() => defaultListedVisibleDatabaseNames.value.length < visibleDatabaseNames.value.length);
@@ -4562,7 +4594,10 @@ const filteredVisibleNacosNamespaces = computed(() => {
   });
 });
 const visibleNacosNamespaceSelectedCount = computed(() => visibleNacosNamespaceSelection.value.size);
-const visibleNacosNamespaceCanSave = computed(() => (visibleNacosNamespaceAccessMode.value === "manual" ? parseNacosManagedNamespaces(nacosManagedNamespacesText.value).length > 0 : visibleNacosNamespaceSelection.value.size > 0));
+const visibleNacosNamespaceCanSave = computed(() => (visibleNacosNamespaceAccessMode.value === "manual" ? parseNacosManagedNamespaces(visibleNacosManagedNamespacesDraftText.value).length > 0 : visibleNacosNamespaceSelection.value.size > 0));
+watch(showVisibleNacosNamespacesDialog, (isOpen) => {
+  visibleNacosManagedNamespacesDraftText.value = isOpen ? nacosManagedNamespacesText.value : "";
+});
 const filteredProductionDatabaseNames = computed(() => {
   const query = productionDatabaseSearchText.value.trim().toLowerCase();
   if (!query) return productionDatabaseNames.value;
@@ -4644,8 +4679,7 @@ const visibleObjectSummary = computed(() => {
 });
 const visibleObjectTitleKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.title" : "visibleDatabases.title"));
 const visibleObjectDescriptionKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.description" : "visibleDatabases.description"));
-const visibleObjectSearchPlaceholderKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.searchPlaceholder" : "visibleDatabases.searchPlaceholder"));
-const visibleObjectSelectedCountKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.selectedCount" : "visibleDatabases.selectedCount"));
+const visibleObjectSearchHintKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.searchWildcardHint" : "visibleDatabases.searchWildcardHint"));
 const visibleObjectEmptySelectionKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.emptySelection" : "visibleDatabases.emptySelection"));
 const visibleObjectLoadFailedKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.loadFailed" : "visibleDatabases.loadFailed"));
 const visibleObjectSaveKey = computed(() => (visibleFilterUsesSchemas.value ? "visibleSchemas.save" : "visibleDatabases.save"));
@@ -5006,7 +5040,7 @@ async function testConnection() {
   } catch (e: any) {
     if (runId !== testRunId) return;
     const initialRawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
-    if (config && isMysqlPasswordExpiredFailure(config, initialRawMessage)) {
+    if (config && isPasswordExpiredFailure(config, initialRawMessage)) {
       const expiredConfig = config;
       const { useExpiredPasswordPromptStore } = await import("@/stores/expiredPasswordPromptStore");
       const prompted = await useExpiredPasswordPromptStore().requestPasswordReset({
@@ -5159,6 +5193,7 @@ function applyConnectionUrlToForm(input: string): boolean {
 
     const parsed = parseConnectionUrl(input, connectionUrlPreferredProfile());
     form.value = applyParsedConnectionUrl(form.value, parsed);
+    if (usesHiveKerberosParams(form.value.db_type)) resetHiveKerberosFields(form.value, "auth");
     if (form.value.db_type === "victoriametrics") {
       hydrateVictoriaMetricsFields(form.value.external_config);
     }
@@ -5535,7 +5570,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.ssl = !!config.ssl || damengSsl.enabled;
     config.url_params = applyDamengSslUrlParams(config.url_params, config.ssl, damengSsl.sslFilesPath, damengSsl.sslKeystorePassword, damengSsl.sslProtocol);
   }
-  if (config.db_type === "hive" || config.db_type === "argo" || config.db_type === "transwarp" || config.db_type === "kyuubi" || config.db_type === "impala") {
+  if (usesHiveKerberosParams(config.db_type)) {
     if (hiveAuthMode.value === "kerberos" && !hivePrincipal.value.trim()) {
       throw new Error(t("connection.hiveKerberosPrincipalRequired"));
     }
@@ -6055,6 +6090,10 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   if (config.agent_java_options && config.agent_java_options.length === 0) config.agent_java_options = undefined;
   // Pasted credentials may carry invisible characters that trim() keeps (#9043).
   sanitizeConnectionCredentials(config);
+  // A pasted JDBC URL can supply properties directly, bypassing the parameter editor.
+  if (hasHiveJdbcParameterSemicolon(config, config.url_params) || hasHiveJdbcParameterSemicolon(config, config.connection_string?.match(/[;?#].*/)?.[0])) {
+    throw new Error(t("connection.parameterEditor.hiveJdbcSemicolon"));
+  }
   const mysqlCharsetError = mysqlDataCharsetValidation(config);
   if (mysqlCharsetError) throw new Error(t(mysqlCharsetError));
   return config as ConnectionConfig;
@@ -6275,7 +6314,6 @@ function resetVisibleDatabaseDraftState() {
   isLoadingVisibleDatabases.value = false;
   visibleDatabaseNames.value = [];
   visibleDatabaseSelection.value = new Set();
-  visibleDatabaseSearchText.value = "";
   visibleDatabaseError.value = "";
   visibleDatabaseShowSystem.value = false;
 }
@@ -6288,8 +6326,8 @@ function resetVisibleNacosNamespaceDraftState() {
   visibleNacosNamespaceSearchText.value = "";
   visibleNacosNamespaceError.value = "";
   visibleNacosNamespaceListingPermissionDenied.value = false;
-  isResolvingManualNacosNamespaces.value = false;
   visibleNacosNamespaceAccessMode.value = "automatic";
+  visibleNacosManagedNamespacesDraftText.value = "";
   visibleNacosNamespaceDynamicAllSupported.value = false;
 }
 
@@ -6334,7 +6372,6 @@ async function openVisibleDatabasesPicker() {
 
   isLoadingVisibleDatabases.value = true;
   visibleDatabaseError.value = "";
-  visibleDatabaseSearchText.value = "";
   const draftId = buildDraftVisibleDatabasesConnectionId(uuid());
 
   try {
@@ -6384,56 +6421,6 @@ function normalizeVisibleNacosNamespaceSelection(selected: Iterable<string>, nam
   return normalizeNacosNamespaceSelection(selected, namespaces);
 }
 
-function normalizeManualNacosNamespaceNames(namespaces: string[], availableNamespaces: NacosNamespaceInfo[]): string[] {
-  const namespaceIds = new Map(availableNamespaces.map((namespace) => [nacosNamespaceIdentity(namespace.namespace), namespace.namespace]));
-  const namespaceNames = new Map<string, string[]>();
-  for (const namespace of availableNamespaces) {
-    const name = nacosNamespaceLabel(namespace).trim();
-    if (!name) continue;
-    namespaceNames.set(name, [...(namespaceNames.get(name) || []), namespace.namespace]);
-  }
-
-  const normalized: string[] = [];
-  const seen = new Set<string>();
-  for (const namespace of namespaces) {
-    const namespaceId = namespaceIds.get(nacosNamespaceIdentity(namespace));
-    const matchingNames = namespaceNames.get(namespace.trim()) || [];
-    // Display names are only safe to convert when the server returned one
-    // exact match. Keep unknown or ambiguous values intact so the regular
-    // permission check can report them instead of targeting a wrong namespace.
-    const value = namespaceId ?? (matchingNames.length === 1 ? matchingNames[0] : namespace);
-    const identity = nacosNamespaceIdentity(value);
-    if (!seen.has(identity)) {
-      seen.add(identity);
-      normalized.push(value);
-    }
-  }
-  return normalized;
-}
-
-async function resolveManualNacosNamespaceNames(namespaces: string[]): Promise<string[]> {
-  const draftId = buildDraftVisibleDatabasesConnectionId(uuid());
-  try {
-    const submittedConfig = connectionConfigForSubmit(draftId);
-    const draftConfig = {
-      ...submittedConfig,
-      // Resolve display names against the authenticated directory rather than
-      // passing them as namespace IDs to the configuration and naming APIs.
-      external_config: submittedConfig.db_type === "nacos" ? { ...(submittedConfig.external_config as NacosAdminConfig), managedNamespaces: undefined } : submittedConfig.external_config,
-      id: draftId,
-      one_time: true,
-    };
-    await api.connectDb(draftConfig);
-    return normalizeManualNacosNamespaceNames(namespaces, await loadReadableNacosNamespaces(draftId, api));
-  } catch {
-    // Some Nacos deployments do not expose a readable namespace directory to
-    // ordinary users. Preserve manually entered IDs for the normal test path.
-    return namespaces;
-  } finally {
-    await api.disconnectDb(draftId).catch(() => undefined);
-  }
-}
-
 function isNacosNamespaceListingPermissionError(error: unknown): boolean {
   const message = errorMessage(error);
   if (/NACOS_ERROR\[rnacosNamespaceDirectoryUnavailable\]/.test(message)) return true;
@@ -6441,9 +6428,15 @@ function isNacosNamespaceListingPermissionError(error: unknown): boolean {
   return /\/v3\/(?:admin|console)\/core\/namespace\/list/.test(message) && /\b403\b/.test(message) && /authorization failed/i.test(message);
 }
 
-async function openVisibleNacosNamespacesPicker() {
+async function openVisibleNacosNamespacesPicker(forceAutomatic = false) {
   if (!ensureConnectionHostResolvedFromUrl()) return;
   if (!canChooseVisibleNacosNamespaces.value || isLoadingVisibleNacosNamespaces.value) return;
+
+  if (!forceAutomatic && nacosNamespaceDiscovery.value === "manual") {
+    visibleNacosNamespaceAccessMode.value = "manual";
+    showVisibleNacosNamespacesDialog.value = true;
+    return;
+  }
 
   isLoadingVisibleNacosNamespaces.value = true;
   visibleNacosNamespaceError.value = "";
@@ -6460,7 +6453,7 @@ async function openVisibleNacosNamespacesPicker() {
       // Automatic detection must not inherit a previously saved manual scope.
       // Otherwise it would only rediscover that old subset instead of checking
       // what the currently configured account can really access.
-      external_config: canDetectNacosNamespaceAccess.value && submittedConfig.db_type === "nacos" ? { ...(submittedConfig.external_config as NacosAdminConfig), managedNamespaces: undefined } : submittedConfig.external_config,
+      external_config: submittedConfig.db_type === "nacos" ? { ...(submittedConfig.external_config as NacosAdminConfig), managedNamespaces: undefined, namespaceDiscovery: "automatic" as const } : submittedConfig.external_config,
       visible_databases: undefined,
       id: draftId,
       one_time: true,
@@ -6512,6 +6505,7 @@ function clearVisibleNacosNamespaceSelection() {
 
 function showAllVisibleNacosNamespaces() {
   nacosDynamicAllNamespaces.value = true;
+  nacosNamespaceDiscovery.value = "automatic";
   nacosManagedNamespacesText.value = "";
   form.value.visible_databases = undefined;
   resetVisibleNacosNamespaceDraftState();
@@ -6520,17 +6514,13 @@ function showAllVisibleNacosNamespaces() {
 async function saveVisibleNacosNamespaceSelection() {
   if (!visibleNacosNamespaceCanSave.value) return;
   if (visibleNacosNamespaceAccessMode.value === "manual") {
-    const manualNamespaces = parseNacosManagedNamespaces(nacosManagedNamespacesText.value);
-    isResolvingManualNacosNamespaces.value = true;
-    // r-nacos does not promise a namespace directory on its client OpenAPI.
-    // Preserve user-provided IDs directly so scoped config access does not
-    // require a separate console login.
-    const resolvedNamespaces = isNacosV3AdminPlane.value || nacosImplementation.value === "rnacos" ? manualNamespaces : await resolveManualNacosNamespaceNames(manualNamespaces);
-    isResolvingManualNacosNamespaces.value = false;
-    nacosManagedNamespacesText.value = resolvedNamespaces.join("\n");
-    form.value.visible_databases = resolvedNamespaces;
+    const manualNamespaces = parseNacosManagedNamespaces(visibleNacosManagedNamespacesDraftText.value);
+    nacosManagedNamespacesText.value = manualNamespaces.join("\n");
+    nacosNamespaceDiscovery.value = "manual";
+    form.value.visible_databases = manualNamespaces;
     nacosDynamicAllNamespaces.value = false;
   } else {
+    nacosNamespaceDiscovery.value = "automatic";
     nacosManagedNamespacesText.value = "";
     const selected = normalizeVisibleNacosNamespaceSelection(visibleNacosNamespaceSelection.value, visibleNacosNamespaces.value);
     const all = normalizeVisibleNacosNamespaceSelection(visibleNacosNamespaces.value.map(nacosNamespaceValue), visibleNacosNamespaces.value);
@@ -6539,6 +6529,7 @@ async function saveVisibleNacosNamespaceSelection() {
     form.value.visible_databases = useDynamicAll ? undefined : selected;
     nacosDynamicAllNamespaces.value = useDynamicAll;
   }
+  resetTestState();
   showVisibleNacosNamespacesDialog.value = false;
 }
 
@@ -6647,22 +6638,6 @@ function saveProductionDatabaseSelection() {
   form.value.is_production = false;
   form.value.production_databases = normalizeProductionDatabaseSelection(productionDatabaseSelection.value, productionDatabaseNames.value);
   showProductionDatabasesDialog.value = false;
-}
-
-function toggleVisibleDatabase(database: string) {
-  if (visibleDatabasePatternMatchedNames.value.has(database)) return;
-  const next = new Set(visibleDatabaseSelection.value);
-  if (next.has(database)) next.delete(database);
-  else next.add(database);
-  visibleDatabaseSelection.value = next;
-}
-
-function selectAllVisibleDatabases() {
-  visibleDatabaseSelection.value = new Set(listedVisibleDatabaseNames.value);
-}
-
-function clearVisibleDatabaseSelection() {
-  visibleDatabaseSelection.value = new Set();
 }
 
 function showAllVisibleDatabases() {
@@ -6954,6 +6929,7 @@ function applyConnectionDraftToForm(draft: ConnectionDeepLinkDraft): boolean {
   if (draft.pluginProvider) return applyPluginConnectionPrefill(draft);
   applyProfile(draft.driverProfile);
   form.value = applyConnectionDraftToConfig(form.value, draft);
+  if (usesHiveKerberosParams(form.value.db_type)) resetHiveKerberosFields(form.value, "auth");
   if (draft.serviceConfig?.kind === "consul") {
     hydrateConsulFields(connectionDeepLinkServiceHydrationValue(draft.serviceConfig));
   } else if (draft.serviceConfig?.kind === "nacos") {
@@ -7143,6 +7119,7 @@ watch(
     nacosScopeFingerprintBaseline = current;
     nacosManagedNamespacesText.value = "";
     nacosDynamicAllNamespaces.value = false;
+    nacosNamespaceDiscovery.value = "automatic";
     form.value.visible_databases = undefined;
     resetVisibleNacosNamespaceDraftState();
     resetTestState();
@@ -8317,6 +8294,14 @@ function openExternalUrl(url: string) {
                   </div>
                 </div>
 
+                <div v-if="isPickerOptionSelected('polardb')" class="grid grid-cols-4 items-center gap-4">
+                  <Label :class="connectionLabelSmallClass">{{ t("connection.mode") }}</Label>
+                  <div class="col-span-3 flex flex-wrap gap-2" role="group" :aria-label="t('connection.mode')">
+                    <Button size="sm" :variant="selectedType === 'polardb' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb'" @click="switchPolarDbProfile('polardb')">MySQL</Button>
+                    <Button size="sm" :variant="selectedType === 'polardb-postgres' ? 'default' : 'outline'" :aria-pressed="selectedType === 'polardb-postgres'" @click="switchPolarDbProfile('polardb-postgres')">PostgreSQL</Button>
+                  </div>
+                </div>
+
                 <div v-if="selectedType === 'gbase'" class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelSmallClass">{{ t("connection.version") }}</Label>
                   <div class="col-span-3 flex gap-2">
@@ -8333,8 +8318,8 @@ function openExternalUrl(url: string) {
 
                 <div class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelClass">{{ t("connection.color") }}</Label>
-                  <div class="col-span-3 flex min-w-0 items-center">
-                    <div class="flex shrink-0 items-center gap-1.5">
+                  <div class="col-span-3 flex min-w-0 flex-wrap items-center gap-y-2">
+                    <div class="flex max-w-full flex-wrap items-center gap-1.5">
                       <button
                         v-for="color in colorOptions"
                         :key="color.value || 'none'"
@@ -8634,11 +8619,11 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelTopClass">{{ t("connection.duckdbEngine") }}</Label>
                       <div class="col-span-3 space-y-1.5">
                         <div class="flex flex-wrap gap-2">
-                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'outline' : 'default'" @click="switchDuckDbEngine('duckdb')">DuckDB 1.5.5</Button>
+                          <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'outline' : 'default'" @click="switchDuckDbEngine('duckdb')">DuckDB {{ defaultDuckdbEngineVersion }}</Button>
                           <Button size="sm" :variant="duckdbUsesPreviewEngine ? 'default' : 'outline'" @click="switchDuckDbEngine('duckdb-2')">DuckDB 2.0.1</Button>
                         </div>
                         <p v-if="duckdbUsesPreviewEngine" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-5 text-amber-700 dark:text-amber-400">
-                          {{ t("connection.duckdbEnginePreviewHint") }}
+                          {{ t("connection.duckdbEnginePreviewHint", { defaultVersion: defaultDuckdbEngineVersion }) }}
                         </p>
                       </div>
                     </div>
@@ -9104,7 +9089,7 @@ function openExternalUrl(url: string) {
                               class="min-w-0 rounded px-3 py-2 text-left transition-colors"
                               :class="nacosApiPlane === plane ? 'bg-background shadow-sm' : 'text-muted-foreground hover:text-foreground'"
                               :aria-pressed="nacosApiPlane === plane"
-                              @click="nacosApiPlane = plane"
+                              @click="selectNacosApiPlane(plane)"
                             >
                               <span class="block text-sm font-medium">{{ t(`nacos.nacosApiPlane${plane === "admin" ? "Admin" : "Console"}`) }}</span>
                               <span class="mt-0.5 block text-xs leading-4">{{ t(`nacos.nacosApiPlane${plane === "admin" ? "Admin" : "Console"}Hint`) }}</span>
@@ -10223,7 +10208,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelClass">{{ t("connection.host") }}</Label>
                       <Input v-model="meilisearchHostInput" class="col-span-3" :placeholder="connectionUrlPlaceholder" @input="resetTestState" />
                     </div>
-                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="grid grid-cols-4 items-center gap-4">
+                    <div v-else-if="form.db_type !== 'oracle' || form.oracle_connection_type !== 'tns'" class="connection-host-row grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ form.db_type === "elasticsearch" && elasticsearchConnectionMode === "kibana" ? t("connection.elasticsearchKibanaHost") : t("connection.host") }}</Label>
                       <Input v-model="form.host" class="col-span-2" @blur="handleHostBlur" @paste="handleHostPaste" />
                       <Input v-model.number="form.port" type="number" class="col-span-1" @input="markSqlServerPortExplicit" />
@@ -10471,7 +10456,7 @@ function openExternalUrl(url: string) {
                       <p class="col-span-3 text-xs text-muted-foreground">{{ t("connection.oracleTnsPathHint") }}</p>
                     </div>
 
-                    <template v-if="form.db_type === 'hive' || form.db_type === 'transwarp' || form.db_type === 'kyuubi' || form.db_type === 'impala'">
+                    <template v-if="usesHiveKerberosParams(form.db_type)">
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.hiveAuthMode") }}</Label>
                         <div class="col-span-3 grid h-8 grid-cols-2 overflow-hidden rounded-md border border-input bg-muted/30 p-0.5">
@@ -11535,6 +11520,13 @@ function openExternalUrl(url: string) {
                     <Label :class="connectionLabelSmallClass">{{ t("connection.schemaChangeTimeout") }}</Label>
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.schemaChangeTimeoutHint") }}</p>
                   </div>
+                  <div v-if="form.db_type === 'mysql' && !['doris', 'selectdb', 'starrocks'].includes(selectedType)" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <Label for="connection-mysql-limit" :class="connectionLabelSmallClass"
+                      ><span class="inline-flex items-center gap-1">{{ t("connection.mysqlConnectionLimit") }} <HelpTooltip :label="t('connection.mysqlConnectionLimitHint')" content-class="max-w-[320px]" /></span
+                    ></Label>
+                    <Input id="connection-mysql-limit" v-model.number="form.mysql_connection_limit" type="number" min="0" max="100" step="1" class="col-span-3" />
+                    <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.mysqlConnectionLimitShort") }}</p>
+                  </div>
                   <div v-show="supportsIdleTimeoutSetting" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label for="connection-idle-timeout" :class="connectionLabelSmallClass">{{ t("connection.idleTimeout") }}</Label>
                     <Input id="connection-idle-timeout" v-model.number="form.idle_timeout_secs" type="number" min="0" :max="MAX_IDLE_TIMEOUT_SECS" step="1" class="col-span-3" @input="clampIdleTimeoutInput($event)" />
@@ -11611,7 +11603,7 @@ function openExternalUrl(url: string) {
                   <h3 class="text-base font-bold">{{ t("connection.advancedOperationProtection") }}</h3>
                   <div class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">
-                      <span class="inline-flex items-center gap-1">{{ t("connection.readOnly") }} <HelpTooltip :label="t('connection.readOnlyExplanation')" /></span>
+                      <span class="inline-flex items-center gap-1">{{ t("connection.readOnly") }} <HelpTooltip :label="t(form.db_type === 'duckdb' ? 'connection.duckdbReadOnly' : 'connection.readOnlyExplanation')" /></span>
                     </Label>
                     <label class="col-span-3 flex items-center gap-2 cursor-pointer">
                       <input type="checkbox" v-model="form.read_only" class="mr-0" />
@@ -12121,7 +12113,7 @@ function openExternalUrl(url: string) {
             </Button>
           </template>
           <template v-else>
-            <Button v-if="canChooseVisibleNacosNamespaces" variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || isLoadingVisibleNacosNamespaces || !hasRequiredConnectionTarget" @click="openVisibleNacosNamespacesPicker">
+            <Button v-if="canChooseVisibleNacosNamespaces" variant="outline" class="shrink-0" :disabled="isTesting || isTestingSshTunnel || isSaving || isLoadingVisibleNacosNamespaces || !hasRequiredConnectionTarget" @click="openVisibleNacosNamespacesPicker()">
               <Loader2 v-if="isLoadingVisibleNacosNamespaces" class="mr-1.5 h-4 w-4 animate-spin" />
               <ListFilter v-else class="mr-1.5 h-4 w-4" />
               {{ t(nacosNamespacePickerTitleKey) }}
@@ -12196,7 +12188,7 @@ function openExternalUrl(url: string) {
     v-if="open"
     v-model:open="parameterEditorOpen"
     :initial-parameter="initialTab === 'parameters' ? 'charset' : undefined"
-    :model-value="form.url_params"
+    :model-value="parameterEditorValue"
     :context="form"
     :definitions="parameterDriverDefinitions"
     :loading="parameterMetadataLoading"
@@ -12247,9 +12239,9 @@ function openExternalUrl(url: string) {
       </DialogHeader>
 
       <Tabs v-model="visibleNacosNamespaceAccessMode" class="grid gap-3">
-        <TabsList class="grid h-9 w-full" :class="canDetectNacosNamespaceAccess ? 'grid-cols-2' : 'grid-cols-1'">
-          <TabsTrigger value="automatic">{{ t("nacos.nacosNamespaceAccessAutomatic") }}</TabsTrigger>
-          <TabsTrigger v-if="canDetectNacosNamespaceAccess" value="manual">{{ t("nacos.nacosNamespaceAccessManual") }}</TabsTrigger>
+        <TabsList class="grid h-9 w-full grid-cols-2">
+          <TabsTrigger value="automatic" @click="openVisibleNacosNamespacesPicker(true)">{{ t("nacos.nacosNamespaceAccessAutomatic") }}</TabsTrigger>
+          <TabsTrigger value="manual" :disabled="isLoadingVisibleNacosNamespaces">{{ t("nacos.nacosNamespaceAccessManual") }}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="automatic" class="m-0 grid gap-3">
@@ -12275,7 +12267,7 @@ function openExternalUrl(url: string) {
             </div>
             <div v-else-if="visibleNacosNamespaceListingPermissionDenied" class="grid gap-3 p-3 text-sm text-destructive">
               <p>{{ visibleNacosNamespaceError }}</p>
-              <Button v-if="canDetectNacosNamespaceAccess" variant="outline" size="sm" class="justify-self-start" @click="visibleNacosNamespaceAccessMode = 'manual'">
+              <Button variant="outline" size="sm" class="justify-self-start" @click="visibleNacosNamespaceAccessMode = 'manual'">
                 {{ t("nacos.nacosNamespaceAccessManual") }}
               </Button>
             </div>
@@ -12298,8 +12290,7 @@ function openExternalUrl(url: string) {
           </div>
         </TabsContent>
 
-        <TabsContent v-if="canDetectNacosNamespaceAccess" value="manual" class="m-0 grid gap-3">
-          <p class="text-xs leading-5 text-muted-foreground">{{ t("nacos.nacosNamespaceAccessScopeHint") }}</p>
+        <TabsContent value="manual" class="m-0 grid gap-3">
           <div v-if="isNacosV3AdminPlane" class="flex gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2.5 text-xs leading-5 text-amber-800 dark:text-amber-300">
             <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
             <p>{{ t("nacos.nacosV3AdminManagedNamespacesHint") }}</p>
@@ -12310,7 +12301,7 @@ function openExternalUrl(url: string) {
               <span class="text-[11px] text-muted-foreground">{{ t("nacos.nacosManagedNamespacesSeparator") }}</span>
             </div>
             <textarea
-              v-model="nacosManagedNamespacesText"
+              v-model="visibleNacosManagedNamespacesDraftText"
               data-nacos-managed-namespaces
               rows="6"
               class="min-h-32 resize-y rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm outline-none placeholder:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring"
@@ -12318,19 +12309,19 @@ function openExternalUrl(url: string) {
             />
             <p class="text-[11px] leading-4 text-muted-foreground">{{ t(nacosManualNamespaceHintKey) }}</p>
           </div>
-          <p v-if="!visibleNacosNamespaceCanSave" class="text-xs text-destructive">{{ t("nacos.nacosOrdinaryNamespacesRequired") }}</p>
+          <p v-if="!visibleNacosNamespaceCanSave" class="text-xs text-destructive">{{ t("nacos.nacosManualNamespaceIdsRequired") }}</p>
         </TabsContent>
       </Tabs>
 
       <DialogFooter>
         <Button variant="outline" @click="showVisibleNacosNamespacesDialog = false">{{ t("dangerDialog.cancel") }}</Button>
-        <Button :disabled="isResolvingManualNacosNamespaces || !visibleNacosNamespaceCanSave || (visibleNacosNamespaceAccessMode === 'automatic' && (isLoadingVisibleNacosNamespaces || !!visibleNacosNamespaceError))" @click="saveVisibleNacosNamespaceSelection">{{ t("nacos.save") }}</Button>
+        <Button :disabled="!visibleNacosNamespaceCanSave || (visibleNacosNamespaceAccessMode === 'automatic' && (isLoadingVisibleNacosNamespaces || !!visibleNacosNamespaceError))" @click="saveVisibleNacosNamespaceSelection">{{ t("nacos.save") }}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>
 
   <Dialog v-model:open="showVisibleDatabasesDialog">
-    <DialogContent class="sm:max-w-[520px]" @keydown="preventDialogDocumentSelectAll">
+    <DialogContent class="overflow-y-auto sm:max-w-[720px]" @keydown="preventDialogDocumentSelectAll">
       <DialogHeader>
         <DialogTitle>{{ t(visibleObjectTitleKey) }}</DialogTitle>
         <p class="text-sm text-muted-foreground">
@@ -12338,37 +12329,11 @@ function openExternalUrl(url: string) {
         </p>
       </DialogHeader>
 
-      <div class="flex items-center gap-2 rounded-md border bg-background px-2">
-        <Search class="h-4 w-4 shrink-0 text-muted-foreground" />
-        <Input v-model="visibleDatabaseSearchText" :placeholder="t(visibleObjectSearchPlaceholderKey)" class="h-8 border-0 px-0 shadow-none focus-visible:ring-0" :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError" />
-      </div>
-
       <p v-if="visibleDatabaseUserPatterns.length > 0" class="flex min-w-0 items-center gap-1 px-1 text-xs text-muted-foreground" :title="t('visibleDatabases.patternsHint')" data-visible-database-configured-patterns>
         <Asterisk class="h-3.5 w-3.5 shrink-0" />
         <span class="truncate">{{ visibleDatabaseUserPatterns.join(", ") }} · {{ t("visibleDatabases.patternsMatchCount", { count: visibleDatabasePatternMatchedNames.size }) }}</span>
       </p>
 
-      <div class="flex items-center justify-between text-xs text-muted-foreground">
-        <span>
-          {{
-            t(visibleObjectSelectedCountKey, {
-              selected: visibleDatabaseSelectedCount,
-              total: visibleDatabaseTotalCount,
-            })
-          }}
-        </span>
-        <div class="flex items-center gap-2">
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="selectAllVisibleDatabases">
-            {{ t("visibleDatabases.selectAll") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="clearVisibleDatabaseSelection">
-            {{ t("visibleDatabases.clear") }}
-          </button>
-          <button class="hover:text-foreground disabled:opacity-50" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">
-            {{ t("visibleDatabases.showAll") }}
-          </button>
-        </div>
-      </div>
       <p v-if="!isLoadingVisibleDatabases && !visibleDatabaseError && !visibleDatabaseCanSave" class="text-xs text-destructive">
         {{ t(visibleObjectEmptySelectionKey) }}
       </p>
@@ -12381,19 +12346,17 @@ function openExternalUrl(url: string) {
         <span>{{ t(visibleSystemObjectsLabelKey) }}</span>
       </label>
 
-      <div class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
+      <div v-if="isLoadingVisibleDatabases || visibleDatabaseError" class="h-72 overflow-hidden rounded-md border bg-background/50 p-1">
         <div v-if="isLoadingVisibleDatabases" class="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           {{ t("common.loading") }}
         </div>
         <textarea v-else-if="visibleDatabaseError" class="h-full w-full resize-none overflow-auto border-0 bg-transparent p-3 text-sm leading-5 text-destructive outline-none" :value="t(visibleObjectLoadFailedKey, { message: visibleDatabaseError })" readonly />
-        <div v-else-if="!filteredVisibleDatabaseNames.length" class="p-3 text-sm text-muted-foreground">
-          {{ t("grid.noSearchResults") }}
-        </div>
-        <VisibleNameChecklist v-else :names="filteredVisibleDatabaseNames" :selected="visibleDatabaseSelection" :locked="visibleDatabasePatternMatchedNames" :locked-title="t('visibleDatabases.patternsHint')" @toggle="toggleVisibleDatabase" />
       </div>
+      <VisibleNameTransfer v-else v-model="visibleDatabaseSelection" :names="listedVisibleDatabaseNames" :pattern-matches="visibleFilterUsesSchemas ? undefined : visibleDatabasePatternMatchedNames" :search-hint="t(visibleObjectSearchHintKey)" />
 
       <DialogFooter>
+        <Button variant="ghost" class="sm:mr-auto" :disabled="isLoadingVisibleDatabases" @click="showAllVisibleDatabases">{{ t("visibleDatabases.showAll") }}</Button>
         <Button variant="outline" @click="showVisibleDatabasesDialog = false">{{ t("dangerDialog.cancel") }}</Button>
         <Button :disabled="isLoadingVisibleDatabases || !!visibleDatabaseError || !visibleDatabaseCanSave" @click="saveVisibleDatabaseSelection">
           {{ t(visibleObjectSaveKey) }}
@@ -12645,6 +12608,11 @@ html.dbx-legacy-webview.dark .connection-transport-layer-option--selected:hover 
 
 .connection-dialog-content--config .grid.grid-cols-4 {
   grid-template-columns: minmax(5.5rem, 0.7fr) repeat(3, minmax(0, 1fr));
+}
+
+/* Keep all five port digits visible alongside the number input controls. */
+.connection-dialog-content--config .grid.grid-cols-4.connection-host-row {
+  grid-template-columns: minmax(5.5rem, 0.7fr) repeat(2, minmax(0, 1fr)) minmax(5.5rem, 1fr);
 }
 
 /* Group padding reduces the label space; keep short labels on one line. */

@@ -57,10 +57,12 @@ export interface QueryEditorContextMenuState {
   executableSql: string;
   hasExecutionSelection?: boolean;
   previewContextSql: string;
+  viewDraftSql?: string;
   contextObjectTarget: SqlObjectNavigationTarget | null;
   canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
   expandSelectStar: (() => void) | undefined;
+  renameAlias?: (() => void) | undefined;
   canExplain?: boolean;
   hasContent?: boolean;
   canUndo?: boolean;
@@ -80,6 +82,7 @@ export interface QueryEditorContextMenuActions {
   explainFromContextMenu?: () => void;
   requestPreviewChanges: (sql?: string) => void;
   exportQueryFromContextMenu: (format: "csv" | "xlsx" | "txt") => void;
+  createViewDraft?: (sql: string) => void;
   toggleCommentFromContextMenu: () => void;
   toggleBlockCommentFromContextMenu: () => void;
   formatCurrentSql: () => void;
@@ -190,6 +193,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;
+  const renameAlias = state.renameAlias;
   return [
     ...(state.hideExecutionControls
       ? []
@@ -252,6 +256,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             disabled: !state.previewContextSql,
             icon: Eye,
           },
+          ...(state.viewDraftSql && actions.createViewDraft ? [{ sidebarActionId: "editor.contextMenu.createViewDraft", label: t("editor.contextMenu.createViewDraft"), action: () => actions.createViewDraft?.(state.viewDraftSql!), icon: FileCode }] : []),
           {
             sidebarActionId: "editor.contextMenu.export",
             label: t("editor.contextMenu.export"),
@@ -272,6 +277,14 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       disabled: !expandSelectStar,
       icon: Table2,
       shortcut: shortcuts.expandSelectStar,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.renameAlias",
+      label: t("editor.contextMenu.renameAlias"),
+      action: () => renameAlias?.(),
+      disabled: !renameAlias,
+      icon: Pencil,
+      shortcut: shortcuts.renameSqlAlias,
     },
     { label: "", separator: true },
     {

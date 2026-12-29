@@ -1,7 +1,7 @@
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
-import { SIDEBAR_HOVER_DELAY_DEFAULT, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
+import { HOVER_TOOLTIP_DELAY_DEFAULT, SIDEBAR_HOVER_DELAY_DEFAULT, normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { DEFAULT_OBJECT_BROWSER_COMPACT_WIDTH, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
 import { normalizeModelTemplates, type ModelTemplate } from "@/lib/model/modelTemplates";
 import { normalizePluginGraphicsEngineIds } from "@/lib/plugins/pluginGraphicsEngine";
@@ -9,6 +9,7 @@ import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
+import { aiConfigRequiresApiKey } from "@/lib/ai/aiApiKeyPolicy";
 import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/lib/editor/sqlEditorLineHeight";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP } from "@/lib/app/appFonts";
@@ -25,16 +26,26 @@ import {
   type DataGridCopyExtractorId,
   type DataGridExtractorOptions,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
   DATA_GRID_EXTRACTOR_OPTIONS_MIGRATION_VERSION,
   DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
   DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
   normalizeDataGridCopyPreference,
   normalizeDataGridSmartSingleColumnFormat,
+  normalizeDataGridSmartMultiColumnFormat,
   normalizeDataGridExtractorOptions,
   normalizeVisibleDataGridCopyExtractors,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import { DATA_GRID_TEXT_FILTER_PANEL_HEIGHT_DEFAULT, normalizeDataGridTextFilterPanelHeight } from "@/lib/dataGrid/dataGridTextFilterPanel";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, type DataGridTypeColorScheme, normalizeActiveDataGridTypeColorSchemeId, normalizeDataGridTypeColorSchemes } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import {
+  DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS,
+  type DataGridThemeTypeColorSchemeIds,
+  type DataGridTypeColorScheme,
+  normalizeActiveDataGridTypeColorSchemeId,
+  normalizeDataGridThemeTypeColorSchemeIds,
+  normalizeDataGridTypeColorSchemes,
+} from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { DEFAULT_QUERY_RESULT_MAX_ROWS, normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { normalizeExternalSqlEditorMaxMb } from "@/lib/sql/sqlFileOpen";
@@ -100,6 +111,7 @@ export type {
 
 export interface DesktopSettings {
   show_tray_icon: boolean;
+  minimize_to_tray_on_start: boolean;
   linux_floating_frame_enabled?: boolean;
   icon_theme: DesktopIconTheme;
   quit_on_close: boolean;
@@ -188,6 +200,7 @@ export const DUCKDB_WORKER_MAX_PROCESSES_DEFAULT = 4;
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
+  minimize_to_tray_on_start: false,
   linux_floating_frame_enabled: true,
   icon_theme: "default",
   quit_on_close: false,
@@ -303,6 +316,7 @@ export function normalizeDesktopSettings(settings: Partial<DesktopSettings> | nu
   return {
     linux_floating_frame_enabled: settings?.linux_floating_frame_enabled ?? true,
     show_tray_icon: settings?.show_tray_icon ?? DEFAULT_DESKTOP_SETTINGS.show_tray_icon,
+    minimize_to_tray_on_start: settings?.minimize_to_tray_on_start ?? false,
     icon_theme: iconTheme,
     quit_on_close: settings?.quit_on_close ?? DEFAULT_DESKTOP_SETTINGS.quit_on_close,
     close_action_prompted: settings?.close_action_prompted ?? DEFAULT_DESKTOP_SETTINGS.close_action_prompted,
@@ -603,23 +617,6 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     badgeKey: "ai.modelflareSponsored",
   },
   {
-    id: "hualong-ai",
-    label: "HuaLongAI",
-    iconPath: "/icons/ai/hualong-ai.png",
-    group: "partner",
-    provider: "openai-compatible",
-    endpoint: "https://api.hualong.online/v1",
-    model: "deepseek-v4.1-flash",
-    models: [{ name: "deepseek-v4.1-flash" }],
-    apiStyle: "completions",
-    authMethod: "bearer",
-    requiresApiKey: true,
-    websiteUrl: "https://dbx.hualong.online/",
-    apiKeyUrl: "https://dbx.hualong.online/",
-    descriptionKey: "ai.hualongDescription",
-    badgeKey: "ai.hualongSponsored",
-  },
-  {
     id: "modelgo",
     label: "ModelGo",
     iconPath: "/icons/ai/modelgo.svg",
@@ -635,6 +632,23 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
     apiKeyUrl: "https://modelgo.ai/?utm_source=dbx&utm_medium=sponsorship&utm_campaign=app&utm_adgroup=provider",
     descriptionKey: "ai.modelgoDescription",
     badgeKey: "ai.modelgoSponsored",
+  },
+  {
+    id: "hualong-ai",
+    label: "HuaLongAI",
+    iconPath: "/icons/ai/hualong-ai.png",
+    group: "partner",
+    provider: "openai-compatible",
+    endpoint: "https://api.hualong.online/v1",
+    model: "deepseek-v4.1-flash",
+    models: [{ name: "deepseek-v4.1-flash" }],
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+    websiteUrl: "https://dbx.hualong.online/",
+    apiKeyUrl: "https://dbx.hualong.online/",
+    descriptionKey: "ai.hualongDescription",
+    badgeKey: "ai.hualongSponsored",
   },
   {
     id: "x6ai",
@@ -759,6 +773,8 @@ export function getAiProviderPresetId(provider: AiProvider, endpoint = ""): stri
   const preset = getAiProviderPreset(provider, endpoint);
   return "id" in preset ? preset.id : provider;
 }
+
+export { aiConfigRequiresApiKey };
 
 export function isAiPartnerProviderPreset(preset: AiProviderPreset | AiPartnerProviderPreset): preset is AiPartnerProviderPreset {
   return preset.group === "partner";
@@ -943,6 +959,12 @@ export const TABLE_FONT_SIZE_MIN = 8;
 // Table font size has no product upper bound. The sentinel keeps the View Options controls unchanged.
 export const TABLE_FONT_SIZE_MAX = Number.POSITIVE_INFINITY;
 export const TABLE_FONT_SIZE_DEFAULT = 13;
+export const DATA_GRID_ROW_PADDING_MAX = 12;
+
+export function isDataGridRowPadding(value: unknown): value is number | "auto" {
+  return value === "auto" || (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= DATA_GRID_ROW_PADDING_MAX);
+}
+
 export const SIDEBAR_FONT_SIZE_MIN = 9;
 export const SIDEBAR_FONT_SIZE_MAX = 24;
 export const SIDEBAR_FONT_SIZE_DEFAULT = 14;
@@ -959,7 +981,7 @@ export type DisconnectTabHandlingMode = (typeof DISCONNECT_TAB_HANDLING_MODES)[n
 const DELETE_CONNECTION_TAB_HANDLING_MODES = ["close-tabs", "keep-sql-tabs", "keep-pinned-sql-tabs", "keep-all-tabs"] as const;
 export type DeleteConnectionTabHandlingMode = (typeof DELETE_CONNECTION_TAB_HANDLING_MODES)[number];
 
-const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "ddl", "sidebar"] as const;
+const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "structure", "ddl", "sidebar"] as const;
 export type ClickTableNavigationTarget = (typeof CLICK_TABLE_NAVIGATION_TARGETS)[number];
 
 /**
@@ -1079,7 +1101,7 @@ export const DEFAULT_CUSTOM_THEMES: CustomTheme[] = [
   },
 ];
 
-export type SidebarObjectInfoMode = "comment-inline" | "comment-aligned" | "comment-right" | "size" | "comment-and-size" | "hidden";
+export type SidebarObjectInfoMode = "comment-inline" | "comment-aligned" | "comment-right" | "comment-below" | "size" | "comment-and-size" | "hidden";
 
 /**
  * 删除连接时记住的「连接名 → 数据库」。带上 `dbType` 是为了只在新建同名**同类型**
@@ -1094,6 +1116,7 @@ export interface RememberedConnectionDatabase {
 export type SnippetTriggerKey = "tab" | "space" | "both";
 
 export type WebLogoPosition = "left" | "right" | "hidden";
+export type WindowControlsStyle = "native" | "traffic-lights";
 
 export interface EditorSettings {
   snippetTriggerKey: SnippetTriggerKey;
@@ -1162,6 +1185,7 @@ export interface EditorSettings {
   includeDdlStorage: boolean;
   compactDdlSql: boolean;
   separateDdlIndexes: boolean;
+  includeDdlSchema: boolean;
   vimModeEnabled: boolean;
   /** 是否允许按 F7 切换浏览器的插入光标浏览模式（关闭时拦截 F7 避免误触）。 */
   caretBrowsingEnabled: boolean;
@@ -1192,6 +1216,7 @@ export interface EditorSettings {
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
   queryResultsOnRight: boolean;
+  colorizeConnectionSidebar: boolean;
   colorizeConnectionTabs: boolean;
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
@@ -1206,6 +1231,7 @@ export interface EditorSettings {
   tabGroupFollowsSidebar: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
+  windowControlsStyle: WindowControlsStyle;
   pageSize: number;
   tableOpenPageSize: number;
   tableOpenSortMode: "none" | "database" | "local";
@@ -1273,8 +1299,11 @@ export interface EditorSettings {
   colorizeDataGridCellTypes: boolean;
   dataGridTypeColorSchemes: DataGridTypeColorScheme[];
   activeDataGridTypeColorSchemeId: string;
+  dataGridThemeTypeColorSchemeIds: DataGridThemeTypeColorSchemeIds;
   showIndexIndicatorsInHeader: boolean;
   compactColumnHeaderActions: boolean;
+  queryResultHeaderClickOpensFilter: boolean;
+  hideColumnHeaderActions: boolean;
   columnWidthDensity: ColumnWidthDensity;
   dataGridColumnWidthMode: DataGridColumnWidthMode;
   dataGridQuickEntry: boolean;
@@ -1291,6 +1320,7 @@ export interface EditorSettings {
   dataGridRowNumberMode: DataGridRowNumberMode;
   dataGridCopyExtractor: DataGridCopyPreference;
   dataGridSmartSingleColumnFormat: DataGridSmartSingleColumnFormat;
+  dataGridSmartMultiColumnFormat: DataGridSmartMultiColumnFormat;
   dataGridExtractorOptions: DataGridExtractorOptions;
   dataGridVisibleCopyExtractors: DataGridCopyExtractorId[];
   dataGridVisibleCopyExtractorsMigrationVersion: number;
@@ -1313,6 +1343,8 @@ export interface EditorSettings {
   dataGridPrimaryKeyColumnColor: string;
   dataGridNotNullColumnColorEnabled: boolean;
   dataGridNotNullColumnColor: string;
+  dataGridRowPadding: number | "auto";
+  dataGridConnectionColors: boolean;
   dataGridStripedRows: boolean;
   dataGridZebraRowBg: string;
   dataGridResultBackground: string;
@@ -1365,6 +1397,7 @@ export interface EditorSettings {
   openTabsRestoreMode: OpenTabsRestoreMode;
   autoReloadRestoredDataTabsOnOpen: boolean;
   disconnectTabHandlingMode: DisconnectTabHandlingMode;
+  disconnectConnectionsOnExit: boolean;
   deleteConnectionTabHandlingMode: DeleteConnectionTabHandlingMode;
   /** 删除连接时记住「连接名 → 数据库名」，新建同名同类型连接时自动回填并重绑保留的 SQL 页签。 */
   rememberConnectionDatabaseOnDelete: boolean;
@@ -1387,6 +1420,7 @@ export interface EditorSettings {
   /** Legacy setting retained for compatibility. Mirrors autoUpdateApp after the centralized update controls are enabled. */
   autoDownloadUpdates: boolean;
   autoUpdateApp: boolean;
+  driverUpdateNotificationsEnabled: boolean;
   autoUpdateDrivers: boolean;
   autoUpdateJdbc: boolean;
   autoUpdateMcp: boolean;
@@ -1398,9 +1432,11 @@ export interface EditorSettings {
   sidebarShowConnectionNotes: boolean;
   sidebarShowConnectionEndpoints: boolean;
   sidebarShowGroupConnectionCounts: boolean;
+  sidebarEmacsNavigation: boolean;
   sidebarShowPinnedObjects: boolean;
   sidebarHoverEnabled: boolean;
   sidebarHoverDelay: number;
+  hoverTooltipDelayMs: number;
   sidebarShowTooltips: boolean;
   /** Legacy input for the one-time connection visibility migration. */
   sidebarShowUserAdmin?: boolean;
@@ -1662,6 +1698,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   includeDdlStorage: false,
   compactDdlSql: true,
   separateDdlIndexes: false,
+  includeDdlSchema: true,
   vimModeEnabled: false,
   caretBrowsingEnabled: false,
   doubleClickStringSelectionMode: "content",
@@ -1687,6 +1724,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabWrapMaxRows: 0,
   tabPlacement: "top",
   queryResultsOnRight: false,
+  colorizeConnectionSidebar: true,
   colorizeConnectionTabs: true,
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
@@ -1699,6 +1737,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabGroupFollowsSidebar: false,
   appLayout: "classic",
   webLogoPosition: "left",
+  windowControlsStyle: "native",
   pageSize: 100,
   tableOpenPageSize: 100,
   tableOpenSortMode: "none",
@@ -1738,8 +1777,11 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeDataGridCellTypes: false,
   dataGridTypeColorSchemes: [],
   activeDataGridTypeColorSchemeId: DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID,
+  dataGridThemeTypeColorSchemeIds: { ...DEFAULT_DATA_GRID_THEME_TYPE_COLOR_SCHEME_IDS },
   showIndexIndicatorsInHeader: true,
   compactColumnHeaderActions: true,
+  queryResultHeaderClickOpensFilter: false,
+  hideColumnHeaderActions: false,
   columnWidthDensity: "standard",
   dataGridColumnWidthMode: "content",
   dataGridQuickEntry: false,
@@ -1755,6 +1797,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridRowNumberMode: "view",
   dataGridCopyExtractor: "smart",
   dataGridSmartSingleColumnFormat: "default",
+  dataGridSmartMultiColumnFormat: "default",
   dataGridExtractorOptions: normalizeDataGridExtractorOptions(DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS),
   dataGridVisibleCopyExtractors: normalizeVisibleDataGridCopyExtractors(undefined),
   dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
@@ -1776,6 +1819,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   dataGridPrimaryKeyColumnColor: "",
   dataGridNotNullColumnColorEnabled: false,
   dataGridNotNullColumnColor: "",
+  dataGridRowPadding: "auto",
+  dataGridConnectionColors: false,
   dataGridStripedRows: true,
   dataGridZebraRowBg: "",
   dataGridResultBackground: "",
@@ -1828,6 +1873,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   openTabsRestoreMode: "all",
   autoReloadRestoredDataTabsOnOpen: false,
   disconnectTabHandlingMode: "close-tabs",
+  disconnectConnectionsOnExit: false,
   deleteConnectionTabHandlingMode: "close-tabs",
   rememberConnectionDatabaseOnDelete: true,
   rememberedConnectionDatabases: {},
@@ -1842,6 +1888,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   updateNotificationsEnabled: true,
   autoDownloadUpdates: true,
   autoUpdateApp: true,
+  driverUpdateNotificationsEnabled: true,
   autoUpdateDrivers: true,
   autoUpdateJdbc: true,
   autoUpdateMcp: true,
@@ -1853,9 +1900,11 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarShowConnectionNotes: false,
   sidebarShowConnectionEndpoints: false,
   sidebarShowGroupConnectionCounts: true,
+  sidebarEmacsNavigation: false,
   sidebarShowPinnedObjects: true,
   sidebarHoverEnabled: true,
   sidebarHoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT,
+  hoverTooltipDelayMs: HOVER_TOOLTIP_DELAY_DEFAULT,
   sidebarShowTooltips: true,
   sidebarAllowHorizontalScroll: false,
   sidebarIndent: SIDEBAR_INDENT_DEFAULT,
@@ -1999,6 +2048,10 @@ function normalizeTabLayout(value: unknown): TabLayoutMode {
 
 export function normalizeWebLogoPosition(value: unknown): WebLogoPosition {
   return value === "right" || value === "hidden" ? value : "left";
+}
+
+export function normalizeWindowControlsStyle(value: unknown): WindowControlsStyle {
+  return value === "traffic-lights" ? "traffic-lights" : "native";
 }
 
 function normalizeTabPlacement(value: unknown): TabPlacement {
@@ -2219,7 +2272,7 @@ function normalizeRememberedConnectionDatabases(value: unknown): Record<string, 
 }
 
 function normalizeClickTableNavigationTarget(value: unknown): ClickTableNavigationTarget {
-  return value === "data" || value === "ddl" || value === "sidebar" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
+  return value === "data" || value === "structure" || value === "ddl" || value === "sidebar" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
 }
 
 function normalizeDefaultTransactionMode(value: unknown): DefaultTransactionMode {
@@ -2241,7 +2294,7 @@ function normalizeConnectionListSortMode(value: unknown): ConnectionListSortMode
 }
 
 function normalizeSidebarObjectInfoMode(value: unknown, legacyCommentLayout?: unknown, legacyHideTableComments?: unknown, legacyShowDatabaseSizes?: unknown): SidebarObjectInfoMode {
-  if (value === "comment-inline" || value === "comment-aligned" || value === "comment-right" || value === "size" || value === "comment-and-size" || value === "hidden") return value;
+  if (value === "comment-inline" || value === "comment-aligned" || value === "comment-right" || value === "comment-below" || value === "size" || value === "comment-and-size" || value === "hidden") return value;
   if (legacyCommentLayout === "hidden" || legacyHideTableComments === true) return "hidden";
   if (legacyShowDatabaseSizes === true) return "size";
   if (legacyCommentLayout === "aligned") return "comment-aligned";
@@ -2519,6 +2572,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     includeDdlStorage: typeof settings.includeDdlStorage === "boolean" ? settings.includeDdlStorage : typeof legacyExcludeDdlStorage === "boolean" ? !legacyExcludeDdlStorage : DEFAULT_EDITOR_SETTINGS.includeDdlStorage,
     compactDdlSql: typeof settings.compactDdlSql === "boolean" ? settings.compactDdlSql : DEFAULT_EDITOR_SETTINGS.compactDdlSql,
     separateDdlIndexes: typeof settings.separateDdlIndexes === "boolean" ? settings.separateDdlIndexes : DEFAULT_EDITOR_SETTINGS.separateDdlIndexes,
+    includeDdlSchema: typeof settings.includeDdlSchema === "boolean" ? settings.includeDdlSchema : DEFAULT_EDITOR_SETTINGS.includeDdlSchema,
     ddlOpenMode: settings.ddlOpenMode === "tab" ? "tab" : DEFAULT_EDITOR_SETTINGS.ddlOpenMode,
     ddlDisplayMode: normalizeDdlDisplayMode(settings.ddlDisplayMode),
     refreshDdlOnOpen: typeof settings.refreshDdlOnOpen === "boolean" ? settings.refreshDdlOnOpen : DEFAULT_EDITOR_SETTINGS.refreshDdlOnOpen,
@@ -2545,6 +2599,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabWrapMaxRows: normalizeTabWrapMaxRows(settings.tabWrapMaxRows),
     tabPlacement: normalizeTabPlacement(settings.tabPlacement),
     queryResultsOnRight: settings.queryResultsOnRight === true,
+    colorizeConnectionSidebar: typeof settings.colorizeConnectionSidebar === "boolean" ? settings.colorizeConnectionSidebar : DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar,
     colorizeConnectionTabs: typeof settings.colorizeConnectionTabs === "boolean" ? settings.colorizeConnectionTabs : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs,
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
@@ -2557,6 +2612,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
+    windowControlsStyle: normalizeWindowControlsStyle(settings.windowControlsStyle),
     pageSize: normalizeResultPageSize(settings.pageSize),
     tableOpenPageSize: normalizeResultPageSize(settings.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize),
     tableOpenSortMode: settings.tableOpenSortMode === "database" || settings.tableOpenSortMode === "local" ? settings.tableOpenSortMode : "none",
@@ -2596,8 +2652,11 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeDataGridCellTypes: settings.colorizeDataGridCellTypes ?? DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes,
     dataGridTypeColorSchemes,
     activeDataGridTypeColorSchemeId: normalizeActiveDataGridTypeColorSchemeId(dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId),
+    dataGridThemeTypeColorSchemeIds: normalizeDataGridThemeTypeColorSchemeIds(dataGridTypeColorSchemes, settings.dataGridThemeTypeColorSchemeIds),
     showIndexIndicatorsInHeader: settings.showIndexIndicatorsInHeader ?? DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader,
     compactColumnHeaderActions: settings.compactColumnHeaderActions ?? DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions,
+    queryResultHeaderClickOpensFilter: settings.queryResultHeaderClickOpensFilter === true,
+    hideColumnHeaderActions: settings.hideColumnHeaderActions === true,
     columnWidthDensity: normalizeColumnWidthDensity(settings.columnWidthDensity),
     dataGridColumnWidthMode: normalizeDataGridColumnWidthMode(settings.dataGridColumnWidthMode),
     dataGridQuickEntry: settings.dataGridQuickEntry ?? DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry,
@@ -2613,6 +2672,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridRowNumberMode: normalizeDataGridRowNumberMode(settings.dataGridRowNumberMode),
     dataGridCopyExtractor: normalizeDataGridCopyPreference(settings.dataGridCopyExtractor),
     dataGridSmartSingleColumnFormat: normalizeDataGridSmartSingleColumnFormat(settings.dataGridSmartSingleColumnFormat),
+    dataGridSmartMultiColumnFormat: normalizeDataGridSmartMultiColumnFormat(settings.dataGridSmartMultiColumnFormat),
     dataGridExtractorOptions,
     dataGridVisibleCopyExtractors,
     dataGridVisibleCopyExtractorsMigrationVersion: DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION,
@@ -2634,6 +2694,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     dataGridPrimaryKeyColumnColor: typeof settings.dataGridPrimaryKeyColumnColor === "string" ? settings.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor,
     dataGridNotNullColumnColorEnabled: typeof settings.dataGridNotNullColumnColorEnabled === "boolean" ? settings.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled,
     dataGridNotNullColumnColor: typeof settings.dataGridNotNullColumnColor === "string" ? settings.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor,
+    dataGridRowPadding: isDataGridRowPadding(settings.dataGridRowPadding) ? settings.dataGridRowPadding : DEFAULT_EDITOR_SETTINGS.dataGridRowPadding,
+    dataGridConnectionColors: typeof settings.dataGridConnectionColors === "boolean" ? settings.dataGridConnectionColors : DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors,
     dataGridStripedRows: typeof settings.dataGridStripedRows === "boolean" ? settings.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows,
     dataGridZebraRowBg: typeof settings.dataGridZebraRowBg === "string" ? settings.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg,
     dataGridResultBackground: normalizeDataGridResultBackground(settings.dataGridResultBackground),
@@ -2701,6 +2763,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       ).restoreOpenTabsOnLaunch,
     ),
     autoReloadRestoredDataTabsOnOpen: settings.autoReloadRestoredDataTabsOnOpen === true,
+    disconnectConnectionsOnExit: settings.disconnectConnectionsOnExit === true,
     disconnectTabHandlingMode: normalizeDisconnectTabHandlingMode(
       (settings as Partial<EditorSettings>).disconnectTabHandlingMode,
       (
@@ -2736,6 +2799,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     updateNotificationsEnabled: autoUpdateApp,
     autoDownloadUpdates,
     autoUpdateApp,
+    driverUpdateNotificationsEnabled: typeof settings.driverUpdateNotificationsEnabled === "boolean" ? settings.driverUpdateNotificationsEnabled : DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled,
     autoUpdateDrivers,
     autoUpdateJdbc,
     autoUpdateMcp,
@@ -2764,9 +2828,11 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sidebarShowConnectionNotes: settings.sidebarShowConnectionNotes === true,
     sidebarShowConnectionEndpoints: settings.sidebarShowConnectionEndpoints === true,
     sidebarShowGroupConnectionCounts: typeof settings.sidebarShowGroupConnectionCounts === "boolean" ? settings.sidebarShowGroupConnectionCounts : DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts,
+    sidebarEmacsNavigation: settings.sidebarEmacsNavigation === true,
     sidebarShowPinnedObjects: typeof settings.sidebarShowPinnedObjects === "boolean" ? settings.sidebarShowPinnedObjects : DEFAULT_EDITOR_SETTINGS.sidebarShowPinnedObjects,
     sidebarHoverEnabled: typeof settings.sidebarHoverEnabled === "boolean" ? settings.sidebarHoverEnabled : DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled,
     sidebarHoverDelay: normalizeSidebarHoverDelay(settings.sidebarHoverDelay),
+    hoverTooltipDelayMs: normalizeHoverTooltipDelayMs(settings.hoverTooltipDelayMs),
     sidebarShowTooltips: settings.sidebarShowTooltips ?? DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips,
     ...(typeof settings.sidebarShowUserAdmin === "boolean" ? { sidebarShowUserAdmin: settings.sidebarShowUserAdmin } : {}),
     sidebarAllowHorizontalScroll: settings.sidebarAllowHorizontalScroll ?? DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll,
@@ -3492,7 +3558,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (!activeModel.value) return false;
     const config = aiConfigs.value.find((c) => c.id === activeModel.value!.configId);
     if (!config) return false;
-    const preset = getAiProviderPreset(config.provider, config.endpoint);
+    const requiresApiKey = aiConfigRequiresApiKey(config.provider, config.endpoint);
     if (
       config.provider === "codex-cli" ||
       config.provider === "claude-code-cli" ||
@@ -3504,7 +3570,7 @@ export const useSettingsStore = defineStore("settings", () => {
       config.provider === "qoder-cli"
     )
       return true;
-    return !!config.endpoint && !!activeModel.value!.modelId && (!preset.requiresApiKey || !!config.apiKey);
+    return !!config.endpoint && !!activeModel.value!.modelId && (!requiresApiKey || !!config.apiKey);
   });
 
   function applyEditorSettingsPatch(partial: Partial<EditorSettings>) {
@@ -3597,6 +3663,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.includeDdlStorage !== undefined) editorSettings.value.includeDdlStorage = partial.includeDdlStorage === true;
     if (partial.compactDdlSql !== undefined) editorSettings.value.compactDdlSql = partial.compactDdlSql === true;
     if (partial.separateDdlIndexes !== undefined) editorSettings.value.separateDdlIndexes = partial.separateDdlIndexes === true;
+    if (partial.includeDdlSchema !== undefined) editorSettings.value.includeDdlSchema = partial.includeDdlSchema === true;
     if (partial.ddlOpenMode !== undefined) editorSettings.value.ddlOpenMode = partial.ddlOpenMode === "tab" ? "tab" : "dialog";
     if (partial.ddlDisplayMode !== undefined) editorSettings.value.ddlDisplayMode = normalizeDdlDisplayMode(partial.ddlDisplayMode);
     if (partial.refreshDdlOnOpen !== undefined) editorSettings.value.refreshDdlOnOpen = partial.refreshDdlOnOpen === true;
@@ -3636,6 +3703,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabWrapMaxRows !== undefined) editorSettings.value.tabWrapMaxRows = normalizeTabWrapMaxRows(partial.tabWrapMaxRows);
     if (partial.tabPlacement !== undefined) editorSettings.value.tabPlacement = normalizeTabPlacement(partial.tabPlacement);
     if (partial.queryResultsOnRight !== undefined) editorSettings.value.queryResultsOnRight = partial.queryResultsOnRight === true;
+    if (partial.colorizeConnectionSidebar !== undefined) editorSettings.value.colorizeConnectionSidebar = partial.colorizeConnectionSidebar === true;
     if (partial.colorizeConnectionTabs !== undefined) editorSettings.value.colorizeConnectionTabs = partial.colorizeConnectionTabs === true;
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
@@ -3648,6 +3716,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
+    if (partial.windowControlsStyle !== undefined) editorSettings.value.windowControlsStyle = normalizeWindowControlsStyle(partial.windowControlsStyle);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);
     if (partial.tableOpenPageSize !== undefined) editorSettings.value.tableOpenPageSize = normalizeResultPageSize(partial.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize);
     if (partial.tableOpenSortMode !== undefined) editorSettings.value.tableOpenSortMode = partial.tableOpenSortMode === "database" || partial.tableOpenSortMode === "local" ? partial.tableOpenSortMode : "none";
@@ -3694,8 +3763,13 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.activeDataGridTypeColorSchemeId !== undefined) {
       editorSettings.value.activeDataGridTypeColorSchemeId = normalizeActiveDataGridTypeColorSchemeId(editorSettings.value.dataGridTypeColorSchemes, partial.activeDataGridTypeColorSchemeId);
     }
+    if (partial.dataGridTypeColorSchemes !== undefined || partial.dataGridThemeTypeColorSchemeIds !== undefined) {
+      editorSettings.value.dataGridThemeTypeColorSchemeIds = normalizeDataGridThemeTypeColorSchemeIds(editorSettings.value.dataGridTypeColorSchemes, partial.dataGridThemeTypeColorSchemeIds ?? editorSettings.value.dataGridThemeTypeColorSchemeIds);
+    }
     if (partial.showIndexIndicatorsInHeader !== undefined) editorSettings.value.showIndexIndicatorsInHeader = partial.showIndexIndicatorsInHeader;
     if (partial.compactColumnHeaderActions !== undefined) editorSettings.value.compactColumnHeaderActions = partial.compactColumnHeaderActions;
+    if (partial.queryResultHeaderClickOpensFilter !== undefined) editorSettings.value.queryResultHeaderClickOpensFilter = partial.queryResultHeaderClickOpensFilter === true;
+    if (partial.hideColumnHeaderActions !== undefined) editorSettings.value.hideColumnHeaderActions = partial.hideColumnHeaderActions === true;
     if (partial.columnWidthDensity !== undefined) editorSettings.value.columnWidthDensity = normalizeColumnWidthDensity(partial.columnWidthDensity);
     if (partial.dataGridColumnWidthMode !== undefined) editorSettings.value.dataGridColumnWidthMode = normalizeDataGridColumnWidthMode(partial.dataGridColumnWidthMode);
     if (partial.dataGridQuickEntry !== undefined) editorSettings.value.dataGridQuickEntry = partial.dataGridQuickEntry;
@@ -3712,6 +3786,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridRowNumberMode !== undefined) editorSettings.value.dataGridRowNumberMode = normalizeDataGridRowNumberMode(partial.dataGridRowNumberMode);
     if (partial.dataGridCopyExtractor !== undefined) editorSettings.value.dataGridCopyExtractor = normalizeDataGridCopyPreference(partial.dataGridCopyExtractor);
     if (partial.dataGridSmartSingleColumnFormat !== undefined) editorSettings.value.dataGridSmartSingleColumnFormat = normalizeDataGridSmartSingleColumnFormat(partial.dataGridSmartSingleColumnFormat);
+    if (partial.dataGridSmartMultiColumnFormat !== undefined) editorSettings.value.dataGridSmartMultiColumnFormat = normalizeDataGridSmartMultiColumnFormat(partial.dataGridSmartMultiColumnFormat);
     if (partial.dataGridExtractorOptions !== undefined) editorSettings.value.dataGridExtractorOptions = normalizeDataGridExtractorOptions(partial.dataGridExtractorOptions);
     if (partial.dataGridVisibleCopyExtractors !== undefined) editorSettings.value.dataGridVisibleCopyExtractors = normalizeVisibleDataGridCopyExtractors(partial.dataGridVisibleCopyExtractors);
     if (partial.dataGridVisibleCopyExtractorsMigrationVersion !== undefined) editorSettings.value.dataGridVisibleCopyExtractorsMigrationVersion = DATA_GRID_VISIBLE_COPY_EXTRACTORS_MIGRATION_VERSION;
@@ -3734,6 +3809,8 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.dataGridPrimaryKeyColumnColor !== undefined) editorSettings.value.dataGridPrimaryKeyColumnColor = typeof partial.dataGridPrimaryKeyColumnColor === "string" ? partial.dataGridPrimaryKeyColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridPrimaryKeyColumnColor;
     if (partial.dataGridNotNullColumnColorEnabled !== undefined) editorSettings.value.dataGridNotNullColumnColorEnabled = typeof partial.dataGridNotNullColumnColorEnabled === "boolean" ? partial.dataGridNotNullColumnColorEnabled : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColorEnabled;
     if (partial.dataGridNotNullColumnColor !== undefined) editorSettings.value.dataGridNotNullColumnColor = typeof partial.dataGridNotNullColumnColor === "string" ? partial.dataGridNotNullColumnColor.trim() : DEFAULT_EDITOR_SETTINGS.dataGridNotNullColumnColor;
+    if (isDataGridRowPadding(partial.dataGridRowPadding)) editorSettings.value.dataGridRowPadding = partial.dataGridRowPadding;
+    if (partial.dataGridConnectionColors !== undefined) editorSettings.value.dataGridConnectionColors = typeof partial.dataGridConnectionColors === "boolean" ? partial.dataGridConnectionColors : DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors;
     if (partial.dataGridStripedRows !== undefined) editorSettings.value.dataGridStripedRows = typeof partial.dataGridStripedRows === "boolean" ? partial.dataGridStripedRows : DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     if (partial.dataGridZebraRowBg !== undefined) editorSettings.value.dataGridZebraRowBg = typeof partial.dataGridZebraRowBg === "string" ? partial.dataGridZebraRowBg.trim() : DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
     if (partial.dataGridResultBackground !== undefined) editorSettings.value.dataGridResultBackground = normalizeDataGridResultBackground(partial.dataGridResultBackground);
@@ -3785,6 +3862,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.openTabsRestoreMode !== undefined) editorSettings.value.openTabsRestoreMode = normalizeOpenTabsRestoreMode(partial.openTabsRestoreMode);
     if (partial.autoReloadRestoredDataTabsOnOpen !== undefined) editorSettings.value.autoReloadRestoredDataTabsOnOpen = partial.autoReloadRestoredDataTabsOnOpen === true;
     if (partial.disconnectTabHandlingMode !== undefined) editorSettings.value.disconnectTabHandlingMode = normalizeDisconnectTabHandlingMode(partial.disconnectTabHandlingMode);
+    if (partial.disconnectConnectionsOnExit !== undefined) editorSettings.value.disconnectConnectionsOnExit = partial.disconnectConnectionsOnExit === true;
     if (partial.deleteConnectionTabHandlingMode !== undefined) editorSettings.value.deleteConnectionTabHandlingMode = normalizeDeleteConnectionTabHandlingMode(partial.deleteConnectionTabHandlingMode);
     if (partial.rememberConnectionDatabaseOnDelete !== undefined) editorSettings.value.rememberConnectionDatabaseOnDelete = partial.rememberConnectionDatabaseOnDelete === true;
     if (partial.rememberedConnectionDatabases !== undefined) editorSettings.value.rememberedConnectionDatabases = normalizeRememberedConnectionDatabases(partial.rememberedConnectionDatabases);
@@ -3813,6 +3891,7 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.autoUpdateApp = partial.autoDownloadUpdates === true;
       editorSettings.value.updateNotificationsEnabled = partial.autoDownloadUpdates === true;
     }
+    if (partial.driverUpdateNotificationsEnabled !== undefined) editorSettings.value.driverUpdateNotificationsEnabled = partial.driverUpdateNotificationsEnabled === true;
     if (partial.autoUpdateDrivers !== undefined) editorSettings.value.autoUpdateDrivers = partial.autoUpdateDrivers;
     if (partial.autoUpdateJdbc !== undefined) editorSettings.value.autoUpdateJdbc = partial.autoUpdateJdbc;
     if (partial.autoUpdateMcp !== undefined) editorSettings.value.autoUpdateMcp = partial.autoUpdateMcp;
@@ -3824,9 +3903,11 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sidebarShowConnectionNotes !== undefined) editorSettings.value.sidebarShowConnectionNotes = partial.sidebarShowConnectionNotes === true;
     if (partial.sidebarShowConnectionEndpoints !== undefined) editorSettings.value.sidebarShowConnectionEndpoints = partial.sidebarShowConnectionEndpoints === true;
     if (partial.sidebarShowGroupConnectionCounts !== undefined) editorSettings.value.sidebarShowGroupConnectionCounts = partial.sidebarShowGroupConnectionCounts === true;
+    if (partial.sidebarEmacsNavigation !== undefined) editorSettings.value.sidebarEmacsNavigation = partial.sidebarEmacsNavigation === true;
     if (partial.sidebarShowPinnedObjects !== undefined) editorSettings.value.sidebarShowPinnedObjects = partial.sidebarShowPinnedObjects === true;
     if (partial.sidebarHoverEnabled !== undefined) editorSettings.value.sidebarHoverEnabled = partial.sidebarHoverEnabled === true;
     if (partial.sidebarHoverDelay !== undefined) editorSettings.value.sidebarHoverDelay = normalizeSidebarHoverDelay(partial.sidebarHoverDelay);
+    if (partial.hoverTooltipDelayMs !== undefined) editorSettings.value.hoverTooltipDelayMs = normalizeHoverTooltipDelayMs(partial.hoverTooltipDelayMs);
     if (partial.sidebarShowTooltips !== undefined) editorSettings.value.sidebarShowTooltips = partial.sidebarShowTooltips;
     if (partial.sidebarAllowHorizontalScroll !== undefined) editorSettings.value.sidebarAllowHorizontalScroll = partial.sidebarAllowHorizontalScroll;
     if (partial.sidebarIndent !== undefined) editorSettings.value.sidebarIndent = normalizeSidebarIndent(partial.sidebarIndent);

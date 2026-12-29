@@ -8,12 +8,14 @@ use super::column_alter::{
     build_postgres_existing_column_sql, build_questdb_existing_column_sql, build_saphana_existing_column_sql,
     build_sqlite_existing_column_sql, build_sqlserver_drop_default_constraint_sql, build_sqlserver_existing_column_sql,
     build_sundb_existing_column_sql, build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
-    has_existing_column_attribute_change, validate_dameng_existing_identity_change,
+    has_existing_column_attribute_change, sqlserver_column_needs_computed_rebuild,
+    validate_dameng_existing_identity_change,
 };
 use super::column_format::{
-    column_definition, column_definition_with, has_dameng_identity, is_dameng_identity_compatible_type,
-    is_mysql_character_data_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
-    original_mysql_generated_clause, original_mysql_generated_values,
+    column_definition, column_definition_with, has_dameng_identity, has_sqlserver_identity,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_sqlserver_computed_column_draft,
+    is_sqlserver_identity_compatible_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
+    original_mysql_generated_clause, original_mysql_generated_values, validate_sqlserver_computed_column,
 };
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, is_oracle_like, supports_named_primary_key, StructureDialect};
@@ -131,6 +133,22 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             return Vec::new();
         }
     }
+    if dialect == StructureDialect::SqlServer {
+        let identity_columns: Vec<_> = active_columns.iter().filter(|column| has_sqlserver_identity(column)).collect();
+        if identity_columns.len() > 1
+            || identity_columns.iter().any(|column| {
+                column.original.is_none()
+                    && column
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.identity.as_ref())
+                        .and_then(|identity| identity.increment)
+                        == Some(0)
+            })
+        {
+            return Vec::new();
+        }
+    }
     if is_oracle_like(dialect)
         && active_columns.is_empty()
         && options.columns.iter().any(|column| column.marked_for_drop)
@@ -213,7 +231,11 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 warnings.push(format!("Adding columns is not supported for {database_label} from this editor."));
                 continue;
             }
+            if dialect == StructureDialect::SqlServer && validate_sqlserver_computed_column(column).is_some() {
+                continue;
+            }
             if dialect == StructureDialect::SqlServer
+                && !is_sqlserver_computed_column_draft(column)
                 && has_sqlserver_identity(column)
                 && !is_sqlserver_identity_compatible_type(&column.data_type)
             {
@@ -378,14 +400,27 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 if has_position_change { &position_clause } else { "" },
             )),
             StructureDialect::Informix => statements.extend(build_informix_existing_column_sql(&table, column)),
-            StructureDialect::SqlServer => statements.extend(build_sqlserver_existing_column_sql(
-                &table,
-                column,
-                options.schema.as_deref(),
-                &options.table_name,
-                options.driver_profile.as_deref(),
-                warnings,
-            )),
+            StructureDialect::SqlServer => {
+                if sqlserver_column_needs_computed_rebuild(column) {
+                    let dependencies = sqlserver_computed_rebuild_dependencies(options, &original.name);
+                    if !dependencies.is_empty() {
+                        warnings.push(format!(
+                            "Cannot rebuild SQL Server computed column \"{}\": drop dependent index or foreign key ({}) first.",
+                            original.name,
+                            dependencies.join(", ")
+                        ));
+                        continue;
+                    }
+                }
+                statements.extend(build_sqlserver_existing_column_sql(
+                    &table,
+                    column,
+                    options.schema.as_deref(),
+                    &options.table_name,
+                    options.driver_profile.as_deref(),
+                    warnings,
+                ))
+            }
             StructureDialect::Sqlite => statements.extend(build_sqlite_existing_column_sql(&table, column, warnings)),
             #[cfg(feature = "duckdb-sidecar")]
             StructureDialect::DuckDb => statements.extend(build_duckdb_existing_column_sql(&table, column)),
@@ -702,36 +737,35 @@ fn drop_primary_key_statement(
     }
 }
 
-fn has_sqlserver_identity(column: &EditableStructureColumn) -> bool {
-    column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some())
-}
-
-fn is_sqlserver_identity_compatible_type(data_type: &str) -> bool {
-    let trimmed = data_type.trim();
-    let (base_type, params) = match trimmed.find('(') {
-        Some(open_index) => {
-            let close_index = trimmed.rfind(')').unwrap_or(trimmed.len());
-            (&trimmed[..open_index], trimmed.get(open_index + 1..close_index).unwrap_or(""))
+fn sqlserver_computed_rebuild_dependencies(options: &TableStructureSqlOptions, column_name: &str) -> Vec<String> {
+    let mut dependencies = Vec::new();
+    for index in &options.indexes {
+        let Some(original) = index.original.as_ref() else {
+            continue;
+        };
+        if original.is_primary {
+            continue;
         }
-        None => (trimmed, ""),
-    };
-    let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    if matches!(normalized.as_str(), "tinyint" | "smallint" | "int" | "integer" | "bigint") {
-        return true;
+        let references_column = original
+            .columns
+            .iter()
+            .chain(original.included_columns.iter().flatten())
+            .any(|candidate| clean(candidate).eq_ignore_ascii_case(column_name));
+        if references_column && !dependencies.iter().any(|existing| existing == &original.name) {
+            dependencies.push(original.name.clone());
+        }
     }
-    if !matches!(normalized.as_str(), "decimal" | "numeric") {
-        return false;
+    for fk in &options.foreign_keys {
+        let Some(original) = fk.original.as_ref() else {
+            continue;
+        };
+        let references_column =
+            original.column.split(',').any(|candidate| clean(candidate).eq_ignore_ascii_case(column_name));
+        if references_column && !dependencies.iter().any(|existing| existing == &original.name) {
+            dependencies.push(original.name.clone());
+        }
     }
-    let normalized_params = params.split_whitespace().collect::<String>();
-    if normalized_params.is_empty() {
-        return true;
-    }
-    let parts = normalized_params.split(',').collect::<Vec<_>>();
-    match parts.as_slice() {
-        [precision] => precision.parse::<u32>().is_ok(),
-        [precision, scale] => precision.parse::<u32>().is_ok() && *scale == "0",
-        _ => false,
-    }
+    dependencies
 }
 
 pub(super) fn build_add_column_sql(

@@ -64,8 +64,12 @@ fn quotes_identifiers_by_database_type() {
     assert_eq!(quote_table_identifier(Some(DatabaseType::Informix), "users_1"), "users_1");
     // SUNDB folds unquoted names to uppercase, so a simple lowercase name must stay
     // unquoted; quoting it preserved the case and the statement found no such table (#11986).
+    // Reserved spellings stay quoted (shared with the structure editor's Sundb arm, #18160),
+    // while STATUS (#18156) and YEAR (#12002) are not reserved and stay bare.
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "rs_salest_budget"), "rs_salest_budget");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "YEAR"), "YEAR");
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "ORDER"), "\"ORDER\"");
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "comment"), "\"comment\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "user name"), "\"user name\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "user\"name"), "\"user\"\"name\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Jdbc), "users_1"), "users_1");
@@ -299,6 +303,33 @@ fn maps_table_pagination_strategy_by_database_type() {
     // Both Spanner dialects support `LIMIT n OFFSET m`; pin the fallback.
     assert_eq!(table_pagination_strategy(Some(DatabaseType::Spanner)), TablePaginationStrategy::LimitOffset);
     assert_eq!(table_pagination_strategy(None), TablePaginationStrategy::LimitOffset);
+}
+
+/// #17706: H2 2.x rejects `LIMIT` in its Oracle, MSSQLServer, Derby and STRICT modes.
+#[test]
+fn h2_table_data_pages_use_fetch_first_instead_of_limit() {
+    let page = |offset| {
+        build_table_data_select_sql(TableDataSelectSqlOptions {
+            database_type: Some(DatabaseType::H2),
+            schema: Some("PUBLIC".to_string()),
+            table_name: "USERS".to_string(),
+            primary_keys: vec!["ID".to_string()],
+            columns: vec!["ID".to_string(), "NAME".to_string()],
+            limit: Some(100),
+            offset,
+            ..Default::default()
+        })
+    };
+
+    let first = page(None);
+    assert!(first.ends_with(" FETCH FIRST 100 ROWS ONLY"), "{first}");
+    let second = page(Some(100));
+    assert!(second.ends_with(" OFFSET 100 ROWS FETCH FIRST 100 ROWS ONLY"), "{second}");
+    assert!(!first.contains("LIMIT") && !second.contains("LIMIT"), "{first} / {second}");
+
+    let h2 = Some(DatabaseType::H2);
+    assert_eq!(pagination_strategy(h2, PaginationContext::BoundedRead), TablePaginationStrategy::FetchFirst);
+    assert_eq!(pagination_strategy(h2, PaginationContext::UserQuery), TablePaginationStrategy::LimitOffset);
 }
 
 /// #14604: Teradata rejects `LIMIT`, so a user query must run unmodified and rely

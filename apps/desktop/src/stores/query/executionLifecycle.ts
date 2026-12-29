@@ -1,3 +1,4 @@
+import { useToast } from "@/composables/useToast";
 import * as api from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { canCancelQueryExecution } from "@/lib/sql/queryExecutionState";
@@ -61,6 +62,11 @@ interface ExecutionContext {
   clearLiveBatchSqlExecution: (tab: QueryTab, executionId: string) => void;
 }
 
+interface ExecutionOptions {
+  preserveResult?: (tab: QueryTab) => boolean;
+  onPageCancel?: () => void;
+}
+
 export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restorePendingResultRun, pendingResultRunRestores, releaseReplacedResultLargeValues, finishBatchSqlExecution, failBatchSqlExecution, clearLiveBatchSqlExecution }: ExecutionContext) {
   const redisMonitors = new Map<string, () => void>();
   const pendingResultRunPreparations = new WeakMap<QueryTab, string>();
@@ -68,16 +74,17 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
   const active = new WeakMap<QueryTab, ReturnType<typeof track>>();
 
   function reset(tab: QueryTab) {
-    tab.isExecuting = false;
+    tab.isExecuting = !!tab.parallelResultRuns?.length;
     tab.isCancelling = false;
     tab.executionId = undefined;
-    tab.executingResultRunId = undefined;
-    tab.queryExecutionStartedAt = undefined;
+    tab.executingResultRunId = tab.isExecuting ? null : undefined;
+    tab.pendingResultRun = undefined;
+    tab.queryExecutionStartedAt = tab.parallelResultRuns?.[0]?.createdAt;
   }
 
   // A target switch invalidates publication immediately. Only the owner of the
   // running slot can clear its flags, including when the old target is gone.
-  function track(tab: QueryTab, executionId: string, connectionId: string) {
+  function track(tab: QueryTab, executionId: string, connectionId: string, { preserveResult, onPageCancel }: ExecutionOptions = {}) {
     const epoch = targetEpoch(tab);
     const cancelCount = tab.cancelRequestCount ?? 0;
     let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -89,6 +96,13 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       if (settleTimer !== undefined) clearTimeout(settleTimer);
       if (active.get(tab) !== run) return;
       active.delete(tab);
+      if (tab.pendingResultRun?.id === executionId) {
+        // Target changes clear the old grid. Retain its selection without
+        // publishing a previous connection's rows under the new target.
+        const previous = tab.pendingResultRun.previousRunId;
+        if (!tab.activeResultRunId && !tab.result && previous && tab.resultRuns?.some((item) => item.id === previous)) tab.activeResultRunId = previous;
+        tab.pendingResultRun = undefined;
+      }
       if (pendingResultRunPreparations.get(tab) === executionId) pendingResultRunPreparations.delete(tab);
       pendingResultRunRestores.delete(executionId);
       clearLiveBatchSqlExecution(tab, executionId);
@@ -106,7 +120,8 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
     }
 
     function settle(status: "acknowledged" | "missing" | "failed", error?: unknown) {
-      if (!current()) {
+      // Cancellation of a follow-up read cannot change a published SQL outcome.
+      if (!current() || run.resultFinalized) {
         finish();
         return;
       }
@@ -119,10 +134,18 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
         failBatchSqlExecution(tab, executionId, error, false);
       }
       finishBatchSqlExecution(tab, executionId, status === "acknowledged");
-      if (!restorePendingResultRun(tab, executionId) && status !== "missing") {
+      if (!onPageCancel && !restorePendingResultRun(tab, executionId) && status !== "missing" && !preserveResult?.(tab)) {
         publishError(tab, status === "failed" ? error : new Error("Query canceled"));
       }
       finish();
+    }
+
+    // A cancellation acknowledgement only means the request reached DBX.
+    // Keep ownership until MySQL replies, including a possible rollback result.
+    function pendingMysqlCancel() {
+      if (!current() || run.resultFinalized) return;
+      tab.isCancelling = false;
+      useToast().toast(i18n.global.t("contextMenu.tableOperationOutcomeUnknown", { name: tab.title || tab.database }), 6000);
     }
 
     function acknowledge() {
@@ -131,18 +154,18 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
         finish();
         return;
       }
-      settleTimer = setTimeout(() => settle("acknowledged"), CANCEL_ACK_SETTLE_TIMEOUT_MS);
+      settleTimer = setTimeout(() => (run.waitForMysqlResponse ? pendingMysqlCancel() : settle("acknowledged")), CANCEL_ACK_SETTLE_TIMEOUT_MS);
     }
 
-    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge };
+    const run = { executionId, current, cancelled, retire, finish, settle, acknowledge, pendingMysqlCancel, onPageCancel, resultFinalized: false, waitForMysqlResponse: false };
     active.set(tab, run);
     return run;
   }
 
-  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now()) {
+  function beginExecution(tab: QueryTab, executionId: string, connectionId = tab.connectionId, runId: string | null = null, startedAt = Date.now(), options?: ExecutionOptions) {
     // Transfer the slot without emitting a transient idle state to synchronous watchers.
     active.get(tab)?.retire();
-    const run = track(tab, executionId, connectionId);
+    const run = track(tab, executionId, connectionId, options);
     tab.isExecuting = true;
     tab.isCancelling = false;
     tab.executingResultRunId = runId;
@@ -213,14 +236,18 @@ export function createExecutionLifecycle({ findExecutionTab, targetEpoch, restor
       run.finish();
       return true;
     }
+    // A cancelled page keeps the displayed rows but cannot reuse its cursor.
+    if (run.current()) run.onPageCancel?.();
     const cancellationStartedAt = performance.now();
     try {
       const canceled = await withFrontendQueryTimeout(api.cancelQuery(executionId), CANCEL_QUERY_TIMEOUT_SECS, "Cancel request timed out after 10s.");
       if (canceled) run.acknowledge();
+      else if (run.waitForMysqlResponse) run.pendingMysqlCancel();
       else run.settle("missing");
       return canceled;
     } catch (error) {
-      run.settle("failed", error);
+      if (run.waitForMysqlResponse) run.pendingMysqlCancel();
+      else run.settle("failed", error);
       return false;
     } finally {
       recordQueryCancellationLatency(performance.now() - cancellationStartedAt);

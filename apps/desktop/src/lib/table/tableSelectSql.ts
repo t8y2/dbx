@@ -4,7 +4,7 @@ import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabili
 import { jdbcDriverProfileUsesSchemaQualification } from "@/lib/database/jdbcDialect";
 import * as api from "@/lib/backend/api.ts";
 import { parseSqlServerLinkedSchema, sqlServerLinkedTableName } from "@/lib/database/sqlServerLinkedServers.ts";
-import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
+import { isExplicitlyQuotedSqlIdentifier, quoteGaussDbJdbcIdentifier, requiresClickhouseIdentifierQuote, requiresDamengIdentifierQuote, requiresMysqlIdentifierQuote, requiresOracleIdentifierQuote, requiresPostgresIdentifierQuote, requiresSapHanaIdentifierQuote } from "@/lib/sql/sqlIdentifier.ts";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { sqlSemanticTableNameSpans } from "@/lib/sql/semantic/model";
 import { tokenIsIdentifier, tokenizeSqlSemantic, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
@@ -182,6 +182,8 @@ function requiresIdentifierQuote(databaseType: DatabaseType | undefined, name: s
       return requiresOracleIdentifierQuote(name);
     case "dameng":
       return requiresDamengIdentifierQuote(name);
+    case "saphana":
+      return requiresSapHanaIdentifierQuote(name);
     case "postgres":
     case "gaussdb":
     case "opengauss":
@@ -490,6 +492,14 @@ export function normalizeWhereInput(whereInput?: string): string {
  */
 export function requiresEagerTableMetadataForDataOpen(databaseType: DatabaseType | undefined): boolean {
   return databaseType === "mysql" || databaseType === "postgres" || databaseType === "oracle" || databaseType === "salesforce" || databaseType === "neo4j" || databaseType === "nebula";
+}
+
+export function buildDamengPartitionSelectSql(options: { schema?: string; database?: string; tableName: string; partitionName: string; isSubpartition?: boolean; quoteIdentifiers?: boolean }): string {
+  const quote = (name: string) => (options.quoteIdentifiers === false ? quoteTableIdentifierIfNeeded("dameng", name) : quoteTableIdentifier("dameng", name));
+  const effectiveSchema = options.schema?.trim() ? options.schema : options.database?.trim() ? options.database : undefined;
+  const tableRef = effectiveSchema ? `${quote(effectiveSchema)}.${quote(options.tableName)}` : quote(options.tableName);
+  const clause = options.isSubpartition ? "SUBPARTITION" : "PARTITION";
+  return `SELECT * FROM ${tableRef} ${clause} (${quote(options.partitionName)});`;
 }
 
 export async function buildTableSelectSql(options: BuildTableSelectSqlOptions): Promise<string> {

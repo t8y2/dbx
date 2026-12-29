@@ -127,7 +127,11 @@ pub async fn redis_key_metadata_batch_in_db_core(
     connection_id: &str,
     db: u32,
     key_raws: &[String],
+    include_string_preview: bool,
 ) -> Result<Vec<RedisKeyMetadata>, String> {
+    if include_string_preview && key_raws.len() > 20 {
+        return Err("Redis string previews are limited to 20 keys per page".to_string());
+    }
     ensure_redis_pool(state, connection_id).await?;
     let pool = state.pool_handle(connection_id).await.ok_or("Not found")?;
     let mut keys = Vec::with_capacity(key_raws.len());
@@ -139,7 +143,7 @@ pub async fn redis_key_metadata_batch_in_db_core(
             RedisConnection::Direct(con) => {
                 let mut con = con.lock().await;
                 redis_driver::select_db(&mut *con, db).await?;
-                redis_driver::key_metadata_batch(&mut *con, &keys).await
+                redis_driver::key_metadata_batch_with_previews(&mut *con, &keys, include_string_preview).await
             }
             RedisConnection::Cluster(cluster) => {
                 redis_driver::ensure_cluster_database(cluster, db).await?;
@@ -148,7 +152,14 @@ pub async fn redis_key_metadata_batch_in_db_core(
                 let mut result = Vec::with_capacity(keys.len());
                 for key in &keys {
                     let mut con = redis_driver::cluster_key_connection_in_db(cluster, key, db).await?;
-                    result.extend(redis_driver::key_metadata_batch(&mut con, std::slice::from_ref(key)).await?);
+                    result.extend(
+                        redis_driver::key_metadata_batch_with_previews(
+                            &mut con,
+                            std::slice::from_ref(key),
+                            include_string_preview,
+                        )
+                        .await?,
+                    );
                 }
                 Ok(result)
             }
@@ -1589,5 +1600,41 @@ mod scan_count_limit_tests {
         remember_redis_scan_count_limit(&state, "conn-b", RedisScanCountLimit::new()).await;
         assert_eq!(state.redis_scan_count_limit("conn-b").await, None);
         assert_eq!(state.redis_scan_count_limit_count().await, 1);
+    }
+}
+
+pub async fn redis_transfer_keys_core(
+    state: &AppState,
+    connection_id: &str,
+    db: u32,
+    key_raws: &[String],
+    action: &redis_driver::RedisTransfer,
+) -> Result<Vec<redis_driver::RedisTransferResult>, String> {
+    action.validate(db, key_raws.len())?;
+    let keys = key_raws.iter().map(|key| redis_driver::redis_key_raw_to_bytes(key)).collect::<Result<Vec<_>, _>>()?;
+    ensure_redis_pool(state, connection_id).await?;
+    let pool = state.pool_handle(connection_id).await.ok_or("Connection not found")?;
+    let PoolKind::Redis(redis) = &pool else {
+        return Err("Not a Redis connection".into());
+    };
+    match redis.as_ref() {
+        RedisConnection::Direct(con) => {
+            let mut con = con.lock().await;
+            redis_driver::select_db(&mut *con, db).await?;
+            redis_driver::transfer_keys(&mut *con, db, &keys, action, true).await
+        }
+        RedisConnection::Cluster(cluster) => {
+            use redis_driver::RedisTransfer;
+            if let RedisTransfer::Copy { target, .. } | RedisTransfer::Move { target } = action {
+                redis_driver::ensure_cluster_database(cluster, *target).await?;
+            }
+            let mut results = Vec::with_capacity(keys.len());
+            for key in &keys {
+                let mut con = redis_driver::cluster_key_connection_in_db(cluster, key, db).await?;
+                let single = std::slice::from_ref(key);
+                results.extend(redis_driver::transfer_keys(&mut con, db, single, action, false).await?);
+            }
+            Ok(results)
+        }
     }
 }

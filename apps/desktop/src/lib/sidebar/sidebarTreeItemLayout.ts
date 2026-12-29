@@ -1,5 +1,6 @@
 import type { DatabaseType, TreeNode, TreeNodeType } from "@/types/database";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
+import { isUnavailableSqlServerDatabase } from "@/lib/sidebar/sqlServerDatabaseStatus";
 
 const leafTypes: Set<TreeNodeType> = new Set([
   "column",
@@ -7,6 +8,8 @@ const leafTypes: Set<TreeNodeType> = new Set([
   "fkey",
   "trigger",
   "constraint",
+  "partition",
+  "subpartition",
   "event",
   "procedure",
   "function",
@@ -166,6 +169,10 @@ export function sidebarTreeNodeComment(node: TreeNode, showConnectionNotes: bool
   return node.comment || null;
 }
 
+export function sidebarTreeCommentBelowName(node: TreeNode): boolean {
+  return (node.type === "table" || node.type === "view" || node.type === "materialized_view") && !!node.comment?.trim();
+}
+
 export function isSidebarCommentSupportedType(type: TreeNodeType): boolean {
   return commentTypes.has(type);
 }
@@ -210,6 +217,7 @@ export function canSidebarTreeNodeShowExpander(
   },
 ): boolean {
   if (node.type === "connection" && options?.databaseType === "mqtt") return false;
+  if (isUnavailableSqlServerDatabase(node)) return false;
   const childCount = node.children?.length ?? 0;
   const childrenLoaded = Boolean(options?.childrenLoaded) && !node.isLoading && !options?.hasActiveChildSearch;
   // PostgreSQL-family custom types: only show the expander when the type has

@@ -111,6 +111,21 @@ describe("tableStructureEditorState", () => {
     });
   });
 
+  it("shows the length, precision and scale of Informix columns", () => {
+    const columns = [
+      { data_type: "CHAR", character_maximum_length: 8 },
+      { data_type: "LVARCHAR", character_maximum_length: 2048 },
+      { data_type: "DECIMAL", numeric_precision: 12, numeric_scale: 2 },
+      { data_type: "DECIMAL", numeric_precision: 16 },
+      { data_type: "MONEY", numeric_precision: 16, numeric_scale: 2 },
+      { data_type: "INTEGER" },
+    ].map((column, index) => ({ name: `value_${index}`, is_nullable: true, column_default: null, is_primary_key: false, ...column }));
+    expect(createColumnDrafts(columns, "informix").map((column) => column.dataType)).toEqual(["CHAR(8)", "LVARCHAR(2048)", "DECIMAL(12,2)", "DECIMAL(16)", "MONEY(16,2)", "INTEGER"]);
+    const money = { name: "price", data_type: "MONEY", is_nullable: true, column_default: null, is_primary_key: false, numeric_precision: 19, numeric_scale: 4 };
+    expect(createColumnDrafts([money], "gbase8s")[0]?.dataType).toBe("MONEY(19,4)");
+    expect(createColumnDrafts([money], "sqlserver")[0]?.dataType).toBe("MONEY");
+  });
+
   describe("DuckDB type parameters", () => {
     it("does not populate, expose, or save modifiers for %s", () => {
       for (const baseType of [
@@ -1086,6 +1101,48 @@ describe("tableStructureEditorState", () => {
     expect(isSqlServerIdentityCompatibleDataType("decimal(10)")).toBe(true);
     expect(isSqlServerIdentityCompatibleDataType("varchar(255)")).toBe(false);
     expect(isSqlServerIdentityCompatibleDataType("numeric(18, 2)")).toBe(false);
+  });
+
+  it("hydrates SQL Server identity seed, increment, and current value cleanly without dirty drift", () => {
+    const [populated, fresh] = createColumnDrafts(
+      [
+        {
+          name: "id",
+          data_type: "bigint",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: true,
+          extra: "identity(10,2)",
+          identity_seed: "10",
+          identity_increment: "2",
+          identity_current: "42",
+        },
+        {
+          name: "seq_id",
+          data_type: "int",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: false,
+          extra: "identity(1,1)",
+          identity_seed: "1",
+          identity_increment: "1",
+          identity_current: null,
+        },
+      ],
+      "sqlserver",
+    );
+
+    expect(populated!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 10, increment: 2, currentValue: "42" },
+    });
+    expect(JSON.stringify(populated!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(populated!.original!.extra, "sqlserver", populated!.original)));
+
+    expect(fresh!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 1, increment: 1 },
+    });
+    expect(JSON.stringify(fresh!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(fresh!.original!.extra, "sqlserver", fresh!.original)));
   });
 
   it("limits Dameng identity columns to supported data types", () => {

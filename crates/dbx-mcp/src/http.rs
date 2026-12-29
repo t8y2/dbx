@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::{
+    cursor::QueryCursorStore,
     diagnostics::health,
     http_auth::{authorize_request, HttpAuth},
     runtime::{HttpRuntimeConfig, McpTransport},
@@ -35,10 +36,12 @@ pub fn streamable_http_router(
         None,
         Default::default(),
         McpSessionStore::new(),
+        QueryCursorStore::new(),
         PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_streamable_http_router(
     backend: Arc<dyn DbxBackend>,
     path: &str,
@@ -48,6 +51,7 @@ fn build_streamable_http_router(
     cancellation: Option<CancellationToken>,
     session_manager: Arc<NeverSessionManager>,
     sessions: Arc<McpSessionStore>,
+    cursors: Arc<QueryCursorStore>,
     pending_salesforce_writes: Arc<PendingSalesforceWrites>,
 ) -> Result<Router, String> {
     auth.set_allowed_hosts(allowed_hosts.clone())?;
@@ -75,10 +79,11 @@ fn build_streamable_http_router(
     let server_backend = backend.clone();
     let scope = McpScope::from_env();
     let plugin_tools_mode = PluginToolsMode::from_env();
+    let server_auth = auth.clone();
     // Stateless requests, tool-schema discovery, and session restoration each
-    // call the factory again. Session and pending-write state belongs to the
-    // endpoint, not to one instance, so a request can still find the DBX session
-    // an earlier request opened.
+    // call the factory again. Session, cursor, and pending-write state belongs
+    // to the endpoint, not to one instance, so a request can still find the DBX
+    // session or query cursor an earlier request opened.
     let service: StreamableHttpService<DbxMcpServer, NeverSessionManager> = StreamableHttpService::new(
         move || {
             Ok(DbxMcpServer::with_shared_state(
@@ -87,7 +92,9 @@ fn build_streamable_http_router(
                 web_mode,
                 plugin_tools_mode,
                 sessions.clone(),
+                cursors.clone(),
                 pending_salesforce_writes.clone(),
+                Some(server_auth.clone()),
             )
             .with_transport(McpTransport::StreamableHttp))
         },
@@ -149,6 +156,7 @@ pub async fn serve_streamable_http_on_listener(
 ) -> io::Result<()> {
     let session_manager = Arc::new(NeverSessionManager::default());
     let sessions = McpSessionStore::new();
+    let cursors = QueryCursorStore::new();
     let pending_salesforce_writes = PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL);
     let mcp_router = build_streamable_http_router(
         backend.clone(),
@@ -159,6 +167,7 @@ pub async fn serve_streamable_http_on_listener(
         Some(cancellation.child_token()),
         session_manager.clone(),
         sessions.clone(),
+        cursors,
         pending_salesforce_writes,
     )
     .map_err(io::Error::other)?;
@@ -394,6 +403,7 @@ mod tests {
             Some(cancellation.child_token()),
             Arc::new(NeverSessionManager::default()),
             sessions.clone(),
+            QueryCursorStore::new(),
             PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL),
         )
         .unwrap();

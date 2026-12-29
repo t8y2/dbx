@@ -4,12 +4,13 @@ export interface ColumnIdentity {
   generation?: "BY DEFAULT" | "ALWAYS";
   seed?: number;
   increment?: number;
+  currentValue?: string;
 }
 
 export interface ColumnGenerated {
   /** Generation expression without the surrounding parentheses; empty means "not generated". */
   expression: string;
-  storage?: "VIRTUAL" | "STORED";
+  storage?: "VIRTUAL" | "STORED" | "PERSISTED";
 }
 
 export interface ColumnExtra {

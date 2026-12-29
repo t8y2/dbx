@@ -31,6 +31,7 @@ fn editable_column(column: &ColumnInfo, index: usize) -> EditableStructureColumn
             comment: column.comment.clone(),
             character_set: column.character_set.clone(),
             collation: column.collation.clone(),
+            ..Default::default()
         }),
         original_position: Some(index),
         marked_for_drop: false,

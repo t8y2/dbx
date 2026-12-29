@@ -6,12 +6,13 @@ import { EditorView } from "@codemirror/view";
 import { createPinia, setActivePinia } from "pinia";
 import { computed, reactive, shallowRef } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { codeMirrorSqlDialect } from "@/lib/database/jdbcDialect";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
-import type { CompletionAssistantRequest, ConnectionConfig } from "@/types/database";
+import type { CompletionAssistantRequest } from "@/types/database";
 
 const api = vi.hoisted(() => ({
   checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -40,9 +41,9 @@ afterEach(() => {
 
 function createSapHanaCompletion(sql: string) {
   const connectionStore = useConnectionStore();
-  connectionStore.connections = [{ id: "hana-1", name: "SAP HANA", db_type: "saphana", database: "", username: "SYSTEM", transport_layers: [] } as unknown as ConnectionConfig];
+  connectionStore.connections = [{ id: "hana-1", name: "SAP HANA", db_type: "saphana", database: "", host: "localhost", port: 30015, username: "SYSTEM", password: "", transport_layers: [] }];
   connectionStore.connectedIds.add("hana-1");
-  const props = reactive<QueryEditorProps>({ connectionId: "hana-1", database: "", schema: undefined, databaseType: "saphana", dialect: "generic", modelValue: sql });
+  const props = reactive<QueryEditorProps>({ connectionId: "hana-1", database: "", schema: undefined, databaseType: "saphana", dialect: codeMirrorSqlDialect("saphana"), modelValue: sql });
   const parent = document.createElement("div");
   document.body.append(parent);
   const currentView = new EditorView({ parent, state: EditorState.create({ doc: sql, selection: { anchor: sql.length } }) });
@@ -91,7 +92,7 @@ describe("SAP HANA schema-qualified fuzzy table completion (#16950)", () => {
     const result = await createSapHanaCompletion("SELECT * FROM saphanadb.zmess")();
 
     expect(result?.options.map((option) => option.label)).toContain("ZMEST_MESSAGE");
-    const tableRequests = api.completionAssistantSearch.mock.calls.map(([request]) => request as CompletionAssistantRequest).filter((request) => request.object_kinds.includes("table"));
+    const tableRequests = api.completionAssistantSearch.mock.calls.map(([request]) => request as CompletionAssistantRequest).filter((request) => request.object_kinds?.includes("table"));
     expect(tableRequests.map((request) => ({ schema: request.schema, mask: request.mask, match_mode: request.match_mode }))).toEqual([
       { schema: "SAPHANADB", mask: "ZMESS", match_mode: "prefix" },
       { schema: "SAPHANADB", mask: "ZMESS", match_mode: "contains" },
@@ -103,8 +104,14 @@ describe("SAP HANA schema-qualified fuzzy table completion (#16950)", () => {
     const result = await createSapHanaCompletion("SELECT * FROM saphanadb.missing")();
 
     expect(result).toBeNull();
-    const tableRequests = api.completionAssistantSearch.mock.calls.map(([request]) => request as CompletionAssistantRequest).filter((request) => request.object_kinds.includes("table"));
-    expect(tableRequests.every((request) => request.schema === "SAPHANADB" && request.mask === "MISSING")).toBe(true);
-    expect(api.listTables.mock.calls.every((call) => call[2] === "SAPHANADB")).toBe(true);
+    const tableRequests = api.completionAssistantSearch.mock.calls.map(([request]) => request as CompletionAssistantRequest).filter((request) => request.object_kinds?.includes("table"));
+    expect(tableRequests.map(({ schema, mask, match_mode }) => ({ schema, mask, match_mode }))).toEqual([
+      { schema: "SAPHANADB", mask: "MISSING", match_mode: "prefix" },
+      { schema: "SAPHANADB", mask: "MISSING", match_mode: "contains" },
+    ]);
+    expect(api.listTables.mock.calls.map((call) => call.slice(2, 4))).toEqual([
+      ["SAPHANADB", "MISSING"],
+      ["SAPHANADB", "MI"],
+    ]);
   });
 });

@@ -9,8 +9,9 @@ import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
 import { buildSqlCompletionThemeRules } from "@/lib/editor/editorThemes";
+import { codeMirrorSqlDialect } from "@/lib/database/jdbcDialect";
 import { useConnectionStore } from "@/stores/connectionStore";
-import type { CompletionAssistantRequest, CompletionAssistantResponse, ConnectionConfig } from "@/types/database";
+import type { ColumnInfo, CompletionAssistantRequest, CompletionAssistantResponse } from "@/types/database";
 
 const api = vi.hoisted(() => ({
   checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -18,7 +19,10 @@ const api = vi.hoisted(() => ({
   listTables: vi.fn().mockResolvedValue([]),
   listSchemas: vi.fn().mockResolvedValue(["SAPHANADB"]),
   listCompletionObjects: vi.fn().mockResolvedValue([]),
-  getColumns: vi.fn().mockResolvedValue([]),
+  getColumns: vi.fn<typeof import("@/lib/backend/api").getColumns>(),
+  loadSchemaCache: vi.fn().mockResolvedValue(null),
+  saveSchemaCache: vi.fn().mockResolvedValue(undefined),
+  listForeignKeys: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
@@ -30,6 +34,10 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+
+function columnInfo(name: string, dataType = "NVARCHAR"): ColumnInfo {
+  return { name, data_type: dataType, is_nullable: true, is_primary_key: false, column_default: null, extra: null };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -73,9 +81,12 @@ async function mountSapHanaEditor(
       name: "SAP HANA",
       db_type: "saphana",
       database: "",
+      host: "localhost",
+      port: 30015,
       username: "SYSTEM",
+      password: "",
       transport_layers: [],
-    } as unknown as ConnectionConfig,
+    },
   ];
   connectionStore.connectedIds.add("hana-1");
   const prewarmedTables = options.prewarmedTables ?? [];
@@ -109,18 +120,7 @@ async function mountSapHanaEditor(
     ];
   }
   for (const entry of options.prewarmedColumns ?? []) {
-    api.completionAssistantSearch.mockResolvedValueOnce({
-      candidates: entry.columns.map((column) => ({
-        name: column.name,
-        kind: "column",
-        schema: entry.schema,
-        parent_schema: entry.schema,
-        parent_name: entry.table,
-        data_type: column.dataType ?? "NVARCHAR",
-      })),
-      incomplete: false,
-      fallback_used: false,
-    });
+    api.getColumns.mockResolvedValueOnce(entry.columns.map((column) => columnInfo(column.name, column.dataType)));
     await connectionStore.listCompletionColumns("hana-1", "", entry.table, entry.schema, { tableQuoted: false, schemaQuoted: false });
   }
 
@@ -136,7 +136,7 @@ async function mountSapHanaEditor(
         database: "",
         schema: undefined,
         databaseType: "saphana",
-        dialect: "generic",
+        dialect: codeMirrorSqlDialect("saphana"),
         autoFocus: false,
         "onUpdate:modelValue": (value: string) => {
           state.sql = value;
@@ -177,7 +177,7 @@ describe("completion popup in-popup async loading indicator (#16950)", () => {
   it("shows a loading-more-tables footer inside an already-open popup and clears it once remote fuzzy tables arrive", async () => {
     const remoteFuzzySearch = deferred<CompletionAssistantResponse>();
     api.completionAssistantSearch.mockImplementation((request: CompletionAssistantRequest) => {
-      if (request.object_kinds.includes("table") && request.mask === "ZMESS") {
+      if (request.object_kinds?.includes("table") && request.mask === "ZMESS") {
         if (request.match_mode === "prefix") {
           return Promise.resolve({ candidates: [], incomplete: false, fallback_used: false });
         }
@@ -233,17 +233,15 @@ describe("completion popup in-popup async loading indicator (#16950)", () => {
   });
 
   it("shows a loading-more-columns footer when cached columns are visible while joined table columns load asynchronously", async () => {
-    const remoteColumns = deferred<CompletionAssistantResponse>();
+    const remoteColumns = deferred<ColumnInfo[]>();
     const sql = "SELECT  FROM saphanadb.t_cached a JOIN saphanadb.zmest_message b ON a.id = b.id";
     const { view } = await mountSapHanaEditor(sql, "SELECT ".length, {
       prewarmedColumns: [{ table: "T_CACHED", schema: "SAPHANADB", columns: [{ name: "CLIENT_ID", dataType: "NVARCHAR" }] }],
     });
 
-    api.completionAssistantSearch.mockImplementation((request: CompletionAssistantRequest) => {
-      if (request.object_kinds.includes("column") && request.parent_name === "ZMEST_MESSAGE") {
-        return remoteColumns.promise;
-      }
-      return Promise.resolve({ candidates: [], incomplete: false, fallback_used: false });
+    api.getColumns.mockImplementation(async (_connectionId, _database, schema, table) => {
+      if (schema === "SAPHANADB" && table === "ZMEST_MESSAGE") return remoteColumns.promise;
+      return [];
     });
 
     // Simulate typing `c` so the local column result opens the popup immediately
@@ -273,11 +271,11 @@ describe("completion popup in-popup async loading indicator (#16950)", () => {
       { timeout: 1000 },
     );
 
-    remoteColumns.resolve({
-      candidates: [{ name: "CREATED_AT", kind: "column", schema: "SAPHANADB", parent_schema: "SAPHANADB", parent_name: "ZMEST_MESSAGE", data_type: "TIMESTAMP" }],
-      incomplete: false,
-      fallback_used: false,
-    });
+    expect(api.getColumns.mock.calls.map((call) => call.slice(2, 4))).toEqual([
+      ["SAPHANADB", "T_CACHED"],
+      ["SAPHANADB", "ZMEST_MESSAGE"],
+    ]);
+    remoteColumns.resolve([columnInfo("CREATED_AT", "TIMESTAMP")]);
 
     await vi.waitFor(
       () => {

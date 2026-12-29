@@ -6401,11 +6401,7 @@ export async function readPluginLocalFolderBinary(_pluginId: string, _folderHand
   throw new Error("Plugin folder reading is not available in the web backend");
 }
 
-export async function openPluginLocalFolderEntryWithDefaultApp(_pluginId: string, _folderHandleId: string, _relativePath: string): Promise<void> {
-  throw new Error("Plugin folder reading is not available in the web backend");
-}
-
-export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number): Promise<Extract<import("@/lib/backend/tauri").PluginLocalFolderEntryOpened, { kind: "editor" }>> {
+export async function readPluginLocalFolderEditorEntry(_pluginId: string, _folderHandleId: string, _relativePath: string, _maxSizeBytes?: number): Promise<never> {
   throw new Error("Plugin folder reading is not available in the web backend");
 }
 

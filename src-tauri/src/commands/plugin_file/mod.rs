@@ -504,8 +504,14 @@ pub async fn plugin_file_pick_folder(
         let identity = folder::grant_identity(state.inner(), &plugin_id, &meta.folder_handle_id)?;
         let install_token = folder::install_token(&install_dir);
         // Hand back only the opaque id.
-        meta.id =
-            Some(folder::remember_recent_folder(&data_dir, &canonical, read_only, identity, install_token.as_deref()));
+        meta.id = Some(folder::remember_recent_folder(
+            state.inner(),
+            &data_dir,
+            &canonical,
+            read_only,
+            identity,
+            install_token.as_deref(),
+        ));
         Ok(meta)
     })
     .await
@@ -519,13 +525,15 @@ pub async fn plugin_file_pick_folder(
 #[tauri::command]
 pub async fn plugin_file_recent_folders(
     state: State<'_, Arc<AppState>>,
+    app: tauri::AppHandle,
     plugin_id: String,
 ) -> Result<Vec<folder::RecentFolderMeta>, String> {
     let data_dir = state.plugins.plugin_data_dir(&plugin_id);
     let install_dir = state.plugins.root_dir().join(&plugin_id);
     tauri::async_runtime::spawn_blocking(move || {
         let install_token = folder::install_token(&install_dir);
-        folder::recent_folder_metas(&data_dir, install_token.as_deref())
+        let file_state = app.state::<PluginFileState>();
+        folder::recent_folder_metas(file_state.inner(), &data_dir, install_token.as_deref())
     })
     .await
     .map_err(|error| error.to_string())
@@ -736,46 +744,42 @@ pub async fn plugin_file_folder_read_binary(
     Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
 }
 
-/// Where a granted folder entry ended up once the host opened it.
+/// A granted folder entry read for an editor tab.
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-pub enum FolderEntryOpened {
-    /// Handed to the OS default handler; no path crosses back to the renderer.
-    DefaultApp,
-    /// Read through the verified descriptor for an editor tab.
-    Editor { path: String, content: String, version: super::external_sql::ExternalSqlFileVersion, encoding: String },
+#[serde(rename_all = "camelCase")]
+pub struct FolderEntryEditor {
+    /// Path of the descriptor that was read, for the tab title and the existing
+    /// external-file save path.
+    path: String,
+    content: String,
+    version: super::external_sql::ExternalSqlFileVersion,
+    encoding: String,
 }
 
-/// Opens one entry of a granted folder for a consumer outside the plugin.
+/// Reads one entry of a granted folder for an editor tab.
 ///
-/// Verification and the hand-off are one operation: the entry is opened relative
-/// to the granted directory handle, and the path given to the OS handler — or
-/// the text given to the editor — comes from that very descriptor. A path string
-/// never reaches the renderer, so replacing the entry after the check cannot
-/// turn a later open into a symlink that escapes the grant.
+/// The entry is opened relative to the granted directory handle and the text is
+/// read from that descriptor, so an entry replaced after the check cannot change
+/// what the tab shows. Handing the file to another application is deliberately
+/// not offered: that hand-off can only carry a name, and the other process would
+/// re-open it, which no descriptor-anchored check can prevent.
 #[tauri::command]
 pub async fn plugin_file_folder_open_entry(
     app: tauri::AppHandle,
     plugin_id: String,
     folder_handle_id: String,
     relative_path: String,
-    target: String,
     max_size_bytes: Option<u64>,
-) -> Result<FolderEntryOpened, String> {
-    let editor = target == "editor";
-    let limit = if editor { Some(max_size_bytes.unwrap_or_else(super::external_sql::max_editor_bytes)) } else { None };
+) -> Result<FolderEntryEditor, String> {
+    let limit = Some(max_size_bytes.unwrap_or_else(super::external_sql::max_editor_bytes));
     let (file, size) = open_folder_entry_gated(&app, &plugin_id, &folder_handle_id, &relative_path, limit).await?;
     tauri::async_runtime::spawn_blocking(move || {
         let path = folder::descriptor_path(&file)?;
-        if !editor {
-            super::fs_open::open_with_default_app(&path)?;
-            return Ok(FolderEntryOpened::DefaultApp);
-        }
         let metadata = file.metadata().map_err(|_| "cannot stat file".to_string())?;
         let bytes = folder::read_entry_binary(file, size)?;
         let (content, version, encoding) =
             super::external_sql::verified_bytes_snapshot(&metadata, &bytes, Some("auto"))?;
-        Ok(FolderEntryOpened::Editor { path: path.to_string_lossy().into_owned(), content, version, encoding })
+        Ok(FolderEntryEditor { path: path.to_string_lossy().into_owned(), content, version, encoding })
     })
     .await
     .map_err(|error| error.to_string())?

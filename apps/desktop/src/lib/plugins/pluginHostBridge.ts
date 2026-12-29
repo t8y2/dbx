@@ -342,7 +342,7 @@ export interface PluginHostBridgeApi {
   folderReadText?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
   /** Read raw base64 bytes (images) inside a granted folder handle. */
   folderReadBinary?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
-  /** Open a granted folder entry outside the plugin: SQL as an editor tab ("app") or any file with the OS default handler ("system"). */
+  /** Open a granted folder entry inside DBX: SQL/script files become an editor tab ("app"), read through the verified directory descriptor. "system" is rejected in this version — an external handler can only be given a name and would re-open it, which no anchored check covers. */
   openFolderFile?(pluginId: string, folderHandleId: string, relativePath: string, target: "app" | "system"): Promise<void>;
   /** Write a UTF-8 text file inside a granted folder handle; parent dirs created. Returns on success; absolute paths never leave the sandbox. */
   folderWriteText?(pluginId: string, folderHandleId: string, relativePath: string, content: string, options?: { create?: boolean }): Promise<void>;

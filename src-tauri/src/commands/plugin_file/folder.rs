@@ -303,6 +303,20 @@ pub(super) fn install_token(plugin_dir: &Path) -> Option<String> {
     Some(token)
 }
 
+/// Locks the grant store for one read-modify-write cycle.
+///
+/// Every update of `recent-folders.json` — recording a consent, reordering on
+/// reopen, dropping a revoked record, and the cleanup in [`recent_folder_metas`]
+/// — runs while holding this gate. Without it two concurrent writers each load
+/// the whole list and write it back, so the later write silently drops the other
+/// change: a revocation can be resurrected, or a freshly recorded grant lost.
+fn lock_grant_store(state: &PluginFileState) -> std::sync::MutexGuard<'_, ()> {
+    // A panic while the gate was held must not fail every later grant operation.
+    // The guarded value is unit and the file is always replaced atomically, so
+    // there is no invariant a poisoning could keep inconsistent.
+    state.recent_gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Records one user consent (canonical path), deduplicated and capped, and
 /// returns the stable opaque id for it. Only a successful native-picker
 /// selection calls this, so the renderer can never add a grant on its own.
@@ -312,12 +326,14 @@ pub(super) fn install_token(plugin_dir: &Path) -> Option<String> {
 /// either value here would let a directory that replaced the selected one
 /// between the dialog and this write become the recorded consent.
 pub(super) fn remember_recent_folder(
+    state: &PluginFileState,
     data_dir: &Path,
     root: &Path,
     read_only: bool,
     identity: DirIdentity,
     install_token: Option<&str>,
 ) -> String {
+    let _gate = lock_grant_store(state);
     let mut records = load_recent_folders(data_dir);
     let canonical = root.to_string_lossy().into_owned();
     let existing = records.iter().find(|record| record.path == canonical).cloned();
@@ -344,6 +360,8 @@ pub(super) fn remember_recent_folder(
 /// Moves an existing record to the front without recomputing or overwriting
 /// its identity. `openFolderRef` uses this after verification so a race during
 /// the reorder cannot re-anchor the grant to a different directory.
+///
+/// The caller must hold the grant gate ([`lock_grant_store`]).
 pub(super) fn touch_recent_folder(data_dir: &Path, id: &str) {
     let mut records = load_recent_folders(data_dir);
     if let Some(index) = records.iter().position(|record| record.id == id) {
@@ -355,12 +373,16 @@ pub(super) fn touch_recent_folder(data_dir: &Path, id: &str) {
 
 /// Resolves an opaque id to a recorded grant; callers validate the directory
 /// still exists before opening it.
+///
+/// The caller must hold the grant gate ([`lock_grant_store`]).
 pub(super) fn find_recent_folder(data_dir: &Path, id: &str) -> Option<RecentFolderRecord> {
     load_recent_folders(data_dir).into_iter().find(|record| record.id == id)
 }
 
 /// Drops one persisted grant, which is how a user withdraws consent for a
 /// folder without uninstalling the plugin. Reports whether a record existed.
+///
+/// The caller must hold the grant gate ([`lock_grant_store`]).
 pub(super) fn forget_recent_folder(data_dir: &Path, id: &str) -> bool {
     let mut records = load_recent_folders(data_dir);
     let before = records.len();
@@ -389,9 +411,7 @@ pub(super) fn forget_recent_folder(data_dir: &Path, id: &str) -> bool {
 /// [`open_recent_folder`]), so a `openFolderRef` that verified the record just
 /// before the user revoked it cannot insert a handle afterwards.
 pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plugin_id: &str, id: &str) -> bool {
-    let Ok(_gate) = state.recent_gate.lock() else {
-        return false;
-    };
+    let _gate = lock_grant_store(state);
     let Some(record) = find_recent_folder(data_dir, id) else {
         return false;
     };
@@ -441,7 +461,7 @@ pub(super) fn open_recent_folder(
     session_id: &str,
     install_token: Option<&str>,
 ) -> Result<FolderHandleMeta, String> {
-    let _gate = state.recent_gate.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
+    let _gate = lock_grant_store(state);
     let (record, path, identity) =
         verify_recent_grant(data_dir, reference, install_token).map_err(|error| match error {
             RecentGrantError::Missing => "folder is not in this plugin's recent grants".to_string(),
@@ -502,7 +522,15 @@ pub(super) fn verify_recent_grant(
 }
 
 /// Lists recent projects, dropping folders that were deleted or moved.
-pub(crate) fn recent_folder_metas(data_dir: &Path, install_token: Option<&str>) -> Vec<RecentFolderMeta> {
+///
+/// The cleanup is a read-modify-write, so it takes the grant gate: a listing
+/// that ran unlocked could write a list it read before a revocation and undo it.
+pub(crate) fn recent_folder_metas(
+    state: &PluginFileState,
+    data_dir: &Path,
+    install_token: Option<&str>,
+) -> Vec<RecentFolderMeta> {
+    let _gate = lock_grant_store(state);
     let mut stored = load_recent_folders(data_dir);
     let before = stored.len();
     stored.retain(|record| Path::new(&record.path).is_dir());
@@ -2309,7 +2337,14 @@ mod tests {
         std::fs::create_dir_all(&container).unwrap();
         let token = install_token(&container).expect("install token");
         let canonical = dir.canonicalize().expect("canonical folder");
-        remember_recent_folder(data, &canonical, false, dir_identity(&canonical).unwrap(), Some(&token))
+        remember_recent_folder(
+            &PluginFileState::default(),
+            data,
+            &canonical,
+            false,
+            dir_identity(&canonical).unwrap(),
+            Some(&token),
+        )
     }
 
     /// Token of the current installation, creating it on demand like the
@@ -2499,6 +2534,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Compares two paths from different producers. Windows hands back verbatim
+    /// paths (`\\?\C:\...`, `\\?\UNC\server\share`) from both
+    /// `GetFinalPathNameByHandleW` and `canonicalize`, and only one side strips
+    /// the prefix, so both are canonicalized and stripped before comparing.
+    fn normalize(path: &Path) -> PathBuf {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let text = canonical.to_string_lossy();
+        let stripped = text
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .unwrap_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_string());
+        PathBuf::from(stripped)
+    }
+
+    /// Every update of the grant store loads and rewrites the whole list, so one
+    /// gate has to cover all of them: without it the later writer silently drops
+    /// the other change, which can resurrect a revocation or lose a consent that
+    /// was just recorded.
+    #[test]
+    fn concurrent_grant_store_updates_do_not_overwrite_each_other() {
+        let dir = temp_dir("grant-store-race");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        let revoking = dir.join("revoking");
+        let recording = dir.join("recording");
+        std::fs::create_dir_all(&revoking).unwrap();
+        std::fs::create_dir_all(&recording).unwrap();
+        let identity = DirIdentity { a: 7, b: 8 };
+        let state = Arc::new(PluginFileState::default());
+
+        for round in 0..40 {
+            let revoked_id = remember_recent_folder(&state, &data, &revoking, false, identity, None);
+            // Both writers start together so their load/write cycles overlap.
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let writer = {
+                let (state, data, recording, barrier) =
+                    (Arc::clone(&state), data.clone(), recording.clone(), Arc::clone(&barrier));
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    remember_recent_folder(&state, &data, &recording, false, identity, None)
+                })
+            };
+            barrier.wait();
+            assert!(revoke_recent_folder(&state, &data, OWNER, &revoked_id), "round {round}: seed must be revoked");
+            let recorded_id = writer.join().unwrap();
+
+            assert!(
+                find_recent_folder(&data, &revoked_id).is_none(),
+                "round {round}: a concurrent write resurrected a revoked grant"
+            );
+            assert!(
+                find_recent_folder(&data, &recorded_id).is_some(),
+                "round {round}: a concurrent write lost the grant that was just recorded"
+            );
+            let _ = forget_recent_folder(&data, &recorded_id);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The hand-off to another consumer must stay anchored on the descriptor
     /// that was verified: replacing the entry with a symlink after the open may
     /// not change what is read, and the reported path must point at the file
@@ -2514,7 +2609,7 @@ mod tests {
 
         let (file, opened) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "doc.sql").unwrap();
         let handed_off = descriptor_path(&file).unwrap();
-        assert_eq!(handed_off, std::fs::canonicalize(dir.join("doc.sql")).unwrap());
+        assert_eq!(normalize(&handed_off), normalize(&dir.join("doc.sql")));
 
         // Swap the entry out from under the caller: the read and the reported
         // path must still describe the file that was opened.
@@ -3301,11 +3396,11 @@ mod tests {
         let legacy = serde_json::to_vec(&vec![granted.to_string_lossy().into_owned()]).unwrap();
         std::fs::write(recent_folders_path(&data), legacy).unwrap();
 
-        let first = recent_folder_metas(&data, None);
+        let first = recent_folder_metas(&PluginFileState::default(), &data, None);
         assert_eq!(first.len(), 1);
         // The legacy list is upgraded on disk immediately, so a restart (which
         // re-reads the file) keeps the same opaque id and `openFolderRef` works.
-        let second = recent_folder_metas(&data, None);
+        let second = recent_folder_metas(&PluginFileState::default(), &data, None);
         assert_eq!(second[0].id, first[0].id);
         // A legacy record has no identity to compare against, so it must ask
         // for native re-consent instead of silently re-granting access.
@@ -3335,7 +3430,7 @@ mod tests {
         }
         // Re-granting an older folder moves it back to the front instead of duplicating.
         let kept_id = record_grant(&data, &dirs[2]);
-        let metas = recent_folder_metas(&data, current_token(&data).as_deref());
+        let metas = recent_folder_metas(&PluginFileState::default(), &data, current_token(&data).as_deref());
         assert_eq!(metas.len(), MAX_RECENT_FOLDERS);
         assert_eq!(metas[0].id, kept_id);
         assert_eq!(metas[0].name, "project-2");
@@ -3363,7 +3458,7 @@ mod tests {
         record_grant(&data, &gone);
         std::fs::remove_dir_all(&gone).unwrap();
 
-        let metas = recent_folder_metas(&data, current_token(&data).as_deref());
+        let metas = recent_folder_metas(&PluginFileState::default(), &data, current_token(&data).as_deref());
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].name, "alive");
 
@@ -3498,7 +3593,7 @@ mod tests {
             verify_recent_grant(&data, &id, current_token(&data).as_deref()).unwrap_err(),
             RecentGrantError::Missing
         );
-        assert!(recent_folder_metas(&data, current_token(&data).as_deref()).is_empty());
+        assert!(recent_folder_metas(&PluginFileState::default(), &data, current_token(&data).as_deref()).is_empty());
         assert!(data.join("storage.json").exists(), "unrelated plugin data must be preserved");
         // Revoking twice (or on a plugin that never had grants) is a no-op.
         forget_recent_folders(&data);
@@ -3609,7 +3704,7 @@ mod tests {
 
         let token = current_token(&data);
         assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
-        let metas = recent_folder_metas(&data, token.as_deref());
+        let metas = recent_folder_metas(&PluginFileState::default(), &data, token.as_deref());
         assert_eq!(metas.len(), 1);
         assert!(metas[0].needs_confirmation, "a replaced directory must require re-consent");
 
@@ -3635,7 +3730,7 @@ mod tests {
         // link points at the original directory.
         let token = current_token(&data);
         assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
-        assert!(recent_folder_metas(&data, token.as_deref())[0].needs_confirmation);
+        assert!(recent_folder_metas(&PluginFileState::default(), &data, token.as_deref())[0].needs_confirmation);
 
         let _ = std::fs::remove_file(&dir);
         let _ = std::fs::remove_dir_all(&data);
@@ -3658,7 +3753,7 @@ mod tests {
             verify_recent_grant(&data, "legacy-id", token.as_deref()).unwrap_err(),
             RecentGrantError::NeedsConfirmation
         );
-        assert!(recent_folder_metas(&data, token.as_deref())[0].needs_confirmation);
+        assert!(recent_folder_metas(&PluginFileState::default(), &data, token.as_deref())[0].needs_confirmation);
 
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&dir);
@@ -3682,7 +3777,7 @@ mod tests {
         let token = current_token(&data);
         assert_eq!(verify_recent_grant(&data, &id, token.as_deref()).unwrap_err(), RecentGrantError::NeedsConfirmation);
         assert!(
-            recent_folder_metas(&data, token.as_deref())[0].needs_confirmation,
+            recent_folder_metas(&PluginFileState::default(), &data, token.as_deref())[0].needs_confirmation,
             "a leftover record from another install must require re-consent"
         );
 

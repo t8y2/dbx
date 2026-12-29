@@ -282,24 +282,20 @@ async function tauriFileApi() {
  * the plugin sandbox.
  */
 /**
- * Opens a granted folder entry outside the plugin: SQL/script files become
- * editor tabs (same resolution as opening a file from the OS), everything else
- * goes to the system default handler.
+ * Opens a granted folder entry in an editor tab, with the same routing as opening
+ * a file from the OS.
  *
- * One Rust call does both the verification and the hand-off, anchored on the
- * granted directory handle: the launcher receives the path of the descriptor
- * that was verified, and the editor receives text read from that descriptor. No
- * path crosses this boundary, so an entry swapped after the check cannot turn
- * the second open into a symlink outside the grant. The SQL routing stays here
- * because the host decides how a file is presented in this app, and the decision
- * only needs the extension of the relative path.
+ * Only SQL/script entries are supported: the host reads them through the granted
+ * directory handle and hands the tab text taken from that verified descriptor.
+ * Handing an entry to another application (`"system"`) or to a non-SQL view is
+ * refused — such a hand-off can only carry a name, and the other process
+ * re-opens it, which no descriptor-anchored check can cover.
  */
 async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: string, relativePath: string, target: "app" | "system"): Promise<void> {
-  const fileApi = await tauriFileApi();
   if (target === "system" || !isSqlOrScriptFilePath(relativePath)) {
-    await fileApi.openPluginLocalFolderEntryWithDefaultApp(pluginId, folderHandleId, relativePath);
-    return;
+    throw new Error("Only SQL and script entries of a granted folder can be opened");
   }
+  const fileApi = await tauriFileApi();
   const entry = await fileApi.readPluginLocalFolderEditorEntry(pluginId, folderHandleId, relativePath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
   const destination = resolveExternalSqlFileTarget(entry.path, (savedConnectionId) => !!useConnectionStore().getConfig(savedConnectionId), unassociatedExternalSqlFileTarget());
   useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, entry.path, entry.content, entry.version, destination.catalog, destination.schema, undefined, entry.encoding);

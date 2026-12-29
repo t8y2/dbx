@@ -241,6 +241,12 @@ func parseConnectionConfig(params connectParams) (connectionConfig, error) {
 		config.Endpoints = parsed.endpoints
 	}
 	applyOpenSessionVariables(&config, values, hiveConfs, hiveVars)
+	if config.DatabaseType == "kyuubi" {
+		if !hasStructuredEndpoint {
+			config.selectKyuubiEngine(hiveParameterSections{session: parsed.parameters, hiveConfs: parsed.hiveConfs, hiveVars: parsed.hiveVars})
+		}
+		config.selectKyuubiEngine(urlSections)
+	}
 	if config.Database == "" && !config.isKyuubiTrino() {
 		config.Database = defaultHiveDatabase
 	}
@@ -725,6 +731,30 @@ func applyOpenSessionVariables(config *connectionConfig, values, hiveConfs, hive
 	}
 	if value := firstNonEmpty(parameter(values, "applicationname"), parameter(values, "ApplicationName")); value != "" {
 		config.HiveConfiguration["set:hivevar:wmapp"] = value
+	}
+}
+
+// Kyuubi consumes the engine from both HiveConf and HiveVar. Send one
+// setting even if a connection edit overrides a JDBC URL in a different
+// section. Keep the same precedence as the desktop's kyuubiEngineSetting.
+func (config *connectionConfig) selectKyuubiEngine(sections hiveParameterSections) {
+	const key = kyuubiEngineTypeSetting
+	const variable, conf = "set:hivevar:" + key, "set:hiveconf:" + key
+	for _, source := range []struct {
+		values       map[string]string
+		name, target string
+	}{
+		{sections.hiveVars, key, variable},
+		{sections.hiveConfs, key, conf},
+		{sections.session, "hivevar:" + key, variable},
+		{sections.session, "hiveconf:" + key, conf},
+		{sections.session, key, variable},
+	} {
+		if engine, found := firstParameter(source.values, source.name); found {
+			deleteHiveParameters(config.HiveConfiguration, variable, conf)
+			config.HiveConfiguration[source.target] = engine
+			return
+		}
 	}
 }
 

@@ -324,16 +324,47 @@ export function connectionUsesDatabaseObjectTreeMode(connection?: JdbcDialectCon
   return !usesTreeSchemaMode(dialect);
 }
 
+// Split before decoding so an escaped delimiter never becomes another
+// setting. Like hive-go, keep the last assignment for each key.
+function kyuubiEngineSetting(raw: string | undefined): string | undefined {
+  if (!raw) return;
+  const key = "kyuubi.engine.type";
+  const params = (section = "", standardQuery = false) => {
+    const values = new Map<string, string>();
+    // net/url rejects query fields containing an unescaped semicolon.
+    const query = standardQuery
+      ? section
+          .split("&")
+          .filter((entry) => !entry.includes(";"))
+          .join("&")
+      : section.replace(/;/g, "&");
+    for (const [name, value] of new URLSearchParams(query)) {
+      const setting = standardQuery ? name : name.trim().replace(/^[?#]+/, "");
+      values.set(setting.toLowerCase(), value.trim().toLowerCase());
+    }
+    return values;
+  };
+
+  // hive:// uses only standard query parameters. JDBC and DBX URL params
+  // have separate session, ?HiveConf and #HiveVar sections.
+  const [beforeVars, vars] = raw.trim().split(/#(.*)/s, 2);
+  const [session, conf] = beforeVars.split(/\?(.*)/s, 2);
+  const hiveUrl = /^hive:\/\//i.test(session);
+  // JDBC session parameters begin after the database path, never in user info.
+  const jdbcSession = /^jdbc:hive2:\/\//i.test(session) ? session.match(/^jdbc:hive2:\/\/[^/]*\/[^;]*;(.*)/i)?.[1] : session;
+  const settings = hiveUrl ? params(conf, true) : params(jdbcSession);
+  const scoped = hiveUrl ? undefined : (params(vars).get(key) ?? params(conf).get(key));
+  return scoped ?? settings.get("hivevar:" + key) ?? settings.get("hiveconf:" + key) ?? settings.get(key);
+}
+
 // Kyuubi is still a HiveServer2 transport. Only sessions explicitly selecting
 // its Trino engine have a separate catalog and schema in the database tree.
 export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
   if (connection?.db_type !== "kyuubi") return false;
-  const mode = connection.database_info?.compatibilityMode?.trim().toLowerCase();
-  const engineSetting = /(?:^|[;?#&])\s*(?:hive(?:var|conf):)?kyuubi\.engine\.type\s*=\s*([^;?#&]+)/i;
   // hive-go ignores a stale JDBC URL for a structured host.
-  const jdbcEngine = connection.host?.trim() ? undefined : engineSetting.exec(connection.connection_string ?? "")?.[1];
-  const engine = engineSetting.exec(connection.url_params ?? "")?.[1] ?? jdbcEngine;
-  return engine ? engine.trim().toLowerCase() === "trino" : mode === "trino";
+  const jdbcEngine = connection.host?.trim() ? undefined : kyuubiEngineSetting(connection.connection_string);
+  const engine = kyuubiEngineSetting(connection.url_params) ?? jdbcEngine ?? connection.database_info?.compatibilityMode?.trim().toLowerCase();
+  return engine === "trino";
 }
 
 export function connectionUsesTreeSchemaMode(connection?: JdbcDialectConnection): boolean {

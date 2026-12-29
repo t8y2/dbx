@@ -12,8 +12,9 @@ it.each([
   ["oceanbase-oracle", "TABLE", true, true],
 ] as const)("object browser exports %s %s with storage=%s and portable=%s", async (databaseType, type, includeDdlStorage, portable) => {
   getTableDdl.mockResolvedValueOnce("CREATE TABLE A(id NUMBER) PCTFREE 11;");
-  const content = await objectBrowserStructureExport({ name: "A", type, schema: "APP" }, { connectionId: "c", database: "db", selectedSchema: "OTHER", catalog: "cat", databaseType }, { includeDdlStorage, separateDdlIndexes: true, compactDdlSql: false });
+  const content = await objectBrowserStructureExport({ name: "A", type, schema: "APP" }, { connectionId: "c", database: "db", selectedSchema: "OTHER", catalog: "cat", databaseType }, { includeDdlStorage, separateDdlIndexes: true, compactDdlSql: false, includeDdlSchema: true });
   expect(getTableDdl).toHaveBeenLastCalledWith("c", "db", "APP", "A", type === "TABLE" ? undefined : type, "cat", portable, ...(type === "TABLE" ? [undefined, true, "APP"] : []));
+  expect(content).toContain('CREATE TABLE "APP".A');
   if (databaseType === "oracle" && type === "TABLE") expect(content.includes("PCTFREE 11")).toBe(includeDdlStorage);
 });
 
@@ -22,8 +23,11 @@ it.each(["oracle", "oceanbase-oracle"] as const)("aligns non-compact %s table ex
   const ddl = "CREATE TABLE A (ID NUMBER(12,0),\n  FULL_NAME VARCHAR2(64));\n" + suffix;
   const row = { name: "A", type: "TABLE", schema: "APP" } as const;
   const context = { connectionId: "c", database: "db", databaseType };
-  const preferences = { includeDdlStorage: true, separateDdlIndexes: true, compactDdlSql: false };
+  const preferences = { includeDdlStorage: true, separateDdlIndexes: true, compactDdlSql: false, includeDdlSchema: false };
   getTableDdl.mockResolvedValueOnce(ddl);
   const content = await objectBrowserStructureExport(row, context, preferences);
   expect(content).toBe("CREATE TABLE A (\n  ID         NUMBER(12,0),\n  FULL_NAME  VARCHAR2(64)\n);\n" + suffix + "\n");
+  getTableDdl.mockResolvedValueOnce(ddl);
+  const qualified = await objectBrowserStructureExport(row, context, { ...preferences, includeDdlSchema: true });
+  expect(qualified).toBe('CREATE TABLE "APP".A (\n  ID         NUMBER(12,0),\n  FULL_NAME  VARCHAR2(64)\n);\nCREATE INDEX "APP".IX ON "APP".A(ID);\nCOMMENT ON TABLE "APP".A IS \'a  b\';\n');
 });

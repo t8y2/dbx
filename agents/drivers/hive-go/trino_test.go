@@ -154,6 +154,7 @@ func TestTrinoCatalogOnlySwitchDropsThePreviousSchema(t *testing.T) {
 	}
 	s := newScriptedServer(t, behavior)
 	s.config.DatabaseType = "kyuubi"
+	s.config.Database = "configured"
 	s.config.HiveConfiguration = map[string]string{"set:hivevar:kyuubi.engine.type": "TRINO"}
 	if err := s.applySchemaContext(context.Background(), s.connection, "a", "sales"); err != nil {
 		t.Fatal(err)
@@ -176,6 +177,67 @@ func TestTrinoCatalogOnlySwitchDropsThePreviousSchema(t *testing.T) {
 		_, _, err := s.dispatch(method, rawParams(map[string]any{"database": "denied", "sql": "DELETE FROM orders", "statements": []string{"DELETE FROM orders"}}))
 		if !errors.Is(err, denied) {
 			t.Fatalf("%s must stop on failed catalog switch: %v", method, err)
+		}
+	}
+}
+
+func TestTrinoRPCResolvesDefaultCatalogAfterExplicitSwitch(t *testing.T) {
+	denied := errors.New("default catalog denied")
+	behavior := &scriptedBehavior{
+		exec: func(_ context.Context, sql string) (driver.Result, error) {
+			if sql == `USE "default""db"."blocked"` {
+				return nil, denied
+			}
+			return driver.RowsAffected(0), nil
+		},
+		query: func(ctx context.Context, sql string) (driver.Rows, error) {
+			return newScriptedRows(ctx, []string{"n"}, []string{"INT"}, [][]driver.Value{{1}}), nil
+		},
+	}
+	s := newScriptedServer(t, behavior)
+	s.config.DatabaseType = "kyuubi"
+	s.config.Database = `default"db`
+	s.config.HiveConfiguration = map[string]string{"set:hivevar:kyuubi.engine.type": "TRINO"}
+
+	for _, test := range []struct{ database, schema, want string }{
+		{"other", "sales", `USE "other"."sales"`},
+		{"", "sales", `USE "default""db"."sales"`},
+		{"", "", `USE "default""db"."information_schema"`},
+	} {
+		_, before, _, _ := behavior.snapshot()
+		_, _, err := s.dispatch("execute_query", rawParams(map[string]any{"database": test.database, "schema": test.schema, "sql": "SELECT 1"}))
+		_, after, _, _ := behavior.snapshot()
+		if err != nil || !reflect.DeepEqual(after[len(before):], []string{test.want}) {
+			t.Fatalf("execution scope %q/%q: %#v, %v", test.database, test.schema, after, err)
+		}
+	}
+	for _, method := range []string{"get_explain_info", "execute_query", "execute_query_page", "start_table_read", "execute_batch", "execute_transaction"} {
+		_, _, err := s.dispatch(method, rawParams(map[string]any{"schema": "blocked", "sql": "SELECT 1", "statements": []string{"SELECT 1"}}))
+		if !errors.Is(err, denied) {
+			t.Fatalf("%s must stop if selecting the configured catalog fails: %v", method, err)
+		}
+	}
+}
+
+func TestKyuubiEngineSelectionUsesOneExplicitValue(t *testing.T) {
+	for _, tt := range []struct{ url, params, key, value string }{
+		{"", "kyuubi.engine.type=SPARK;KYUUBI.ENGINE.TYPE=TRINO", "hivevar", "TRINO"},
+		{"", "kyuubi.engine.type=TRINO&kyuubi.engine.type=SPARK", "hivevar", "SPARK"},
+		{"", "auth=NONE;hivevar%3Akyuubi.engine.type=%54RINO", "hivevar", "TRINO"},
+		{"", "kyuubi.engine.type=SPARK?kyuubi.engine.type=TRINO", "hiveconf", "TRINO"},
+		{"?kyuubi.engine.type=TRINO", "#kyuubi.engine.type=SPARK", "hivevar", "SPARK"},
+		{"#kyuubi.engine.type=SPARK", ";hiveconf:kyuubi.engine.type=TRINO", "hiveconf", "TRINO"},
+	} {
+		config, err := parseConnectionConfig(connectParams{DatabaseType: "kyuubi", ConnectionString: "jdbc:hive2://example.org/default" + tt.url, URLParams: tt.params})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := "set:hiveconf:" + kyuubiEngineTypeSetting
+		if tt.key == "hiveconf" {
+			other = "set:hivevar:" + kyuubiEngineTypeSetting
+		}
+		if config.isKyuubiTrino() != (tt.value == "TRINO") || config.HiveConfiguration["set:"+tt.key+":kyuubi.engine.type"] != tt.value || hasParameter(config.HiveConfiguration, other) {
+			t.Errorf("%s + %s: %#v", tt.url, tt.params, config.HiveConfiguration)
 		}
 	}
 }

@@ -877,12 +877,17 @@ func (server *server) getRoutineSource(database, schema, name, routineType strin
 	return "", nil
 }
 
-func (server *server) getExplainInfo(sqlText string) (string, error) {
-	sqlText = trimStatementSQL(sqlText)
+func (server *server) getExplainInfo(params map[string]json.RawMessage) (string, error) {
+	sqlText := trimStatementSQL(stringParam(params, "sql"))
 	if sqlText == "" {
 		return "", errors.New("SQL is required")
 	}
-	result, err := server.executeQuery(queryOptions{SQL: "EXPLAIN " + sqlText, MaxRows: metadataQueryLimit})
+	options := queryOptions{SQL: "EXPLAIN " + sqlText, MaxRows: metadataQueryLimit}
+	if server.config.isKyuubiTrino() {
+		options.Database = server.executionDatabase(params)
+		options.Schema = stringParam(params, "schema")
+	}
+	result, err := server.executeQuery(options)
 	if err != nil {
 		return "", err
 	}

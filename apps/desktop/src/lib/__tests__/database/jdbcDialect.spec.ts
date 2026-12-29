@@ -937,3 +937,28 @@ it("keeps a Kyuubi Trino catalog separate from its execution and metadata schema
     expect(connectionObjectTreeQuerySchema(other, "db")).toBe("db");
   }
 });
+
+it.each([
+  ["kyuubi.engine.type=SPARK;KYUUBI.ENGINE.TYPE=TRINO", ""],
+  ["kyuubi.engine.type=TRINO&kyuubi.engine.type=SPARK", "app"],
+  ["auth=NONE;hivevar%3Akyuubi.engine.type=%54RINO", ""],
+  ["?kyuubi.engine.type=TRINO%20", ""],
+  ["#kyuubi.engine.type=TRINO;kyuubi.engine.type=", "app"],
+  ["?hiveconf:kyuubi.engine.type=TRINO", "app"],
+  ["auth=NONE;other=foo%3Bkyuubi.engine.type%3DTRINO", "app"],
+] as const)("matches the Kyuubi agent's decoded engine selection for %s", (url_params, expected) => {
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", url_params }, "app")).toBe(expected);
+});
+
+it.each([
+  ["jdbc:hive2://example.org/default?kyuubi.engine.type=TRINO", "#kyuubi.engine.type=SPARK", "app"],
+  ["jdbc:hive2://example.org/default#kyuubi.engine.type=SPARK", "hiveconf:kyuubi.engine.type=TRINO", ""],
+  ["hive://example.org/default?hivevar%3Akyuubi.engine.type=%54RINO", "", ""],
+  ["hive://example.org/default#kyuubi.engine.type=TRINO", "", "app"],
+  ["hive://example.org/default?x=1;kyuubi.engine.type=TRINO", "", "app"],
+  ["jdbc:hive2://example.org/default;kyuubi.engine.type=TRINO", "", ""],
+  ["jdbc:hive2://user;kyuubi.engine.type=TRINO;tag@example.org/default", "", "app"],
+  ["jdbc:hive2://example.org/default?x=a?b&kyuubi.engine.type=TRINO", "", ""],
+] as const)("uses the effective Kyuubi engine in %s with %s", (connection_string, url_params, expected) => {
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", connection_string, url_params }, "app")).toBe(expected);
+});

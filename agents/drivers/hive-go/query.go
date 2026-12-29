@@ -307,7 +307,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 	ctx, cancel := queryContext(intParam(params, "timeoutSecs"))
 	server.setActiveOperation(cancel)
 	defer server.clearActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, stringParam(params, "database"), stringParam(params, "schema")); err != nil {
+	if err := server.applySchemaContext(ctx, connection, server.executionDatabase(params), stringParam(params, "schema")); err != nil {
 		return queryResult{}, err
 	}
 

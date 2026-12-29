@@ -16,6 +16,7 @@ import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { createTunnelProfile, createTunnelProfileTestGuard, tunnelProfileSummary, type TunnelProfileType } from "@/lib/connection/tunnelProfiles";
 import {
   addTunnelProfileGroup,
+  areTunnelProfileGroupStatesEqual,
   assignTunnelProfileGroup,
   deleteTunnelProfileGroup,
   groupTunnelProfiles,
@@ -80,6 +81,7 @@ async function updateStartupForward(connectionId: string, event: Event) {
 const draft = ref<TunnelProfile[]>([]);
 const selectedId = ref<string | null>(null);
 const groupState = ref<TunnelProfileGroupState>(loadTunnelProfileGroupState());
+const savedGroupState = ref(groupState.value);
 const collapsedGroups = ref<Set<string>>(new Set());
 const newGroupName = ref("");
 const renamingGroupName = ref<string | null>(null);
@@ -99,22 +101,26 @@ function cloneProfiles(profiles: TunnelProfile[]): TunnelProfile[] {
 
 function resetDraft() {
   draft.value = cloneProfiles(store.profiles);
-  groupState.value = pruneTunnelProfileGroupAssignments(loadTunnelProfileGroupState(), draft.value);
+  const loaded = pruneTunnelProfileGroupAssignments(loadTunnelProfileGroupState(), draft.value);
+  savedGroupState.value = loaded;
+  groupState.value = loaded;
+  renamingGroupName.value = null;
+  renamingGroupDraft.value = "";
   if (!draft.value.some((profile) => profile.id === selectedId.value)) {
     selectedId.value = draft.value[0]?.id || null;
   }
 }
 
-const isDirty = computed(() => JSON.stringify(draft.value) !== JSON.stringify(store.profiles));
+const serializedDraft = computed(() => JSON.stringify(draft.value));
+const profilesChanged = computed(() => serializedDraft.value !== JSON.stringify(store.profiles));
+const isDirty = computed(() => profilesChanged.value || !areTunnelProfileGroupStatesEqual(groupState.value, savedGroupState.value));
 const groupedProfiles = computed(() => groupTunnelProfiles(draft.value, groupState.value));
 const UNGROUPED_SELECT_VALUE = "__ungrouped__";
 const selectedProfileGroup = computed({
   get: () => (selected.value ? groupState.value.assignments[selected.value.id] || UNGROUPED_SELECT_VALUE : UNGROUPED_SELECT_VALUE),
   set: (value: string) => {
     if (!selected.value) return;
-    const next = assignTunnelProfileGroup(groupState.value, selected.value.id, value === UNGROUPED_SELECT_VALUE ? "" : value);
-    groupState.value = next;
-    saveTunnelProfileGroupState(next);
+    groupState.value = assignTunnelProfileGroup(groupState.value, selected.value.id, value === UNGROUPED_SELECT_VALUE ? "" : value);
   },
 });
 
@@ -128,9 +134,7 @@ function toggleGroupCollapsed(name: string) {
 function handleCreateGroup() {
   const trimmed = newGroupName.value.trim();
   if (!trimmed) return;
-  const next = addTunnelProfileGroup(groupState.value, trimmed);
-  groupState.value = next;
-  saveTunnelProfileGroupState(next);
+  groupState.value = addTunnelProfileGroup(groupState.value, trimmed);
   newGroupName.value = "";
 }
 
@@ -141,17 +145,35 @@ function startRenameGroup(name: string) {
 
 function commitRenameGroup() {
   if (!renamingGroupName.value) return;
-  const next = renameTunnelProfileGroup(groupState.value, renamingGroupName.value, renamingGroupDraft.value);
-  groupState.value = next;
-  saveTunnelProfileGroupState(next);
+  const from = renamingGroupName.value;
+  const to = renamingGroupDraft.value.trim();
+  groupState.value = renameTunnelProfileGroup(groupState.value, from, to);
+  if (to && from !== to && collapsedGroups.value.has(from)) {
+    const next = new Set(collapsedGroups.value);
+    next.delete(from);
+    next.add(to);
+    collapsedGroups.value = next;
+  }
   renamingGroupName.value = null;
   renamingGroupDraft.value = "";
 }
 
 function handleDeleteGroup(name: string) {
-  const next = deleteTunnelProfileGroup(groupState.value, name);
-  groupState.value = next;
-  saveTunnelProfileGroupState(next);
+  groupState.value = deleteTunnelProfileGroup(groupState.value, name);
+  if (collapsedGroups.value.has(name)) {
+    const next = new Set(collapsedGroups.value);
+    next.delete(name);
+    collapsedGroups.value = next;
+  }
+  if (renamingGroupName.value === name) {
+    renamingGroupName.value = null;
+    renamingGroupDraft.value = "";
+  }
+}
+
+function resolveProfileDropPosition(event: DragEvent): "before" | "after" {
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+  return rect && rect.height > 0 && event.clientY > rect.top + rect.height / 2 ? "after" : "before";
 }
 
 function onProfileDragStart(event: DragEvent, profileId: string) {
@@ -163,11 +185,13 @@ function onProfileDragStart(event: DragEvent, profileId: string) {
 }
 
 function onProfileDragOver(event: DragEvent, targetId: string) {
-  if (!draggingProfileId.value || draggingProfileId.value === targetId) return;
+  if (!draggingProfileId.value) return;
+  if (draggingProfileId.value === targetId) {
+    dragOverTarget.value = null;
+    return;
+  }
   event.preventDefault();
-  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
-  const position: "before" | "after" = rect && event.clientY > rect.top + rect.height / 2 ? "after" : "before";
-  dragOverTarget.value = { kind: "profile", id: targetId, position };
+  dragOverTarget.value = { kind: "profile", id: targetId, position: resolveProfileDropPosition(event) };
 }
 
 function onProfileDrop(event: DragEvent, targetId: string, targetGroupName: string) {
@@ -177,11 +201,9 @@ function onProfileDrop(event: DragEvent, targetId: string, targetGroupName: stri
     onProfileDragEnd();
     return;
   }
-  const position = dragOverTarget.value?.kind === "profile" && dragOverTarget.value.id === targetId ? dragOverTarget.value.position : "before";
+  const position = dragOverTarget.value?.kind === "profile" && dragOverTarget.value.id === targetId ? dragOverTarget.value.position : resolveProfileDropPosition(event);
   draft.value = reorderTunnelProfiles(draft.value, draggedId, targetId, position);
-  const nextGroups = assignTunnelProfileGroup(groupState.value, draggedId, targetGroupName);
-  groupState.value = nextGroups;
-  saveTunnelProfileGroupState(nextGroups);
+  groupState.value = assignTunnelProfileGroup(groupState.value, draggedId, targetGroupName);
   onProfileDragEnd();
 }
 
@@ -198,9 +220,7 @@ function onGroupDrop(event: DragEvent, groupName: string) {
     onProfileDragEnd();
     return;
   }
-  const nextGroups = assignTunnelProfileGroup(groupState.value, draggedId, groupName);
-  groupState.value = nextGroups;
-  saveTunnelProfileGroupState(nextGroups);
+  groupState.value = assignTunnelProfileGroup(groupState.value, draggedId, groupName);
   onProfileDragEnd();
 }
 
@@ -333,9 +353,7 @@ function removeSelected() {
   const current = selected.value;
   if (!current) return;
   draft.value = draft.value.filter((profile) => profile.id !== current.id);
-  const nextGroups = pruneTunnelProfileGroupAssignments(groupState.value, draft.value);
-  groupState.value = nextGroups;
-  saveTunnelProfileGroupState(nextGroups);
+  groupState.value = pruneTunnelProfileGroupAssignments(groupState.value, draft.value);
   selectedId.value = draft.value[0]?.id || null;
 }
 
@@ -394,10 +412,19 @@ async function save() {
   invalidateProfileTest();
   isSaving.value = true;
   try {
-    // Pasted credentials may carry invisible characters that trim() keeps (#9043).
-    const sanitized = cloneProfiles(draft.value);
-    sanitized.forEach(stripInvisibleCharactersFromLayer);
-    await store.saveProfiles(sanitized);
+    const prunedGroups = pruneTunnelProfileGroupAssignments(groupState.value, draft.value);
+    if (profilesChanged.value) {
+      const snapshot = serializedDraft.value;
+      // Pasted credentials may carry invisible characters that trim() keeps (#9043).
+      const sanitized = cloneProfiles(draft.value);
+      sanitized.forEach(stripInvisibleCharactersFromLayer);
+      await store.saveProfiles(sanitized);
+      if (serializedDraft.value === snapshot) draft.value = cloneProfiles(sanitized);
+    }
+    if (!areTunnelProfileGroupStatesEqual(prunedGroups, savedGroupState.value)) {
+      saveTunnelProfileGroupState(prunedGroups);
+      savedGroupState.value = prunedGroups;
+    }
     toast(t("settings.tunnelsSaved"));
   } catch (error) {
     toast(t("settings.tunnelsSaveFailed", { message: translateBackendError(t, error) }), 5000);
@@ -501,7 +528,7 @@ async function testSelected() {
             ]"
             @click="selectedId = profile.id"
             @dragstart="onProfileDragStart($event, profile.id)"
-            @dragover="onProfileDragOver($event, profile.id)"
+            @dragover.stop="onProfileDragOver($event, profile.id)"
             @drop.stop="onProfileDrop($event, profile.id, section.name)"
             @dragend="onProfileDragEnd"
           >

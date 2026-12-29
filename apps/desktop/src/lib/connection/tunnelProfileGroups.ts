@@ -51,6 +51,11 @@ export function normalizeTunnelProfileGroupState(raw: unknown): TunnelProfileGro
   return { groups, assignments };
 }
 
+export function areTunnelProfileGroupStatesEqual(a: TunnelProfileGroupState, b: TunnelProfileGroupState): boolean {
+  const assignments = Object.entries(a.assignments);
+  return a.groups.length === b.groups.length && a.groups.every((name, index) => name === b.groups[index]) && assignments.length === Object.keys(b.assignments).length && assignments.every(([id, name]) => b.assignments[id] === name);
+}
+
 export function loadTunnelProfileGroupState(storage: Pick<Storage, "getItem"> | undefined = typeof localStorage !== "undefined" ? localStorage : undefined): TunnelProfileGroupState {
   if (!storage) return { groups: [], assignments: {} };
   try {
@@ -62,13 +67,8 @@ export function loadTunnelProfileGroupState(storage: Pick<Storage, "getItem"> | 
   }
 }
 
-export function saveTunnelProfileGroupState(state: TunnelProfileGroupState, storage: Pick<Storage, "setItem"> | undefined = typeof localStorage !== "undefined" ? localStorage : undefined): void {
-  if (!storage) return;
-  try {
-    storage.setItem(TUNNEL_PROFILE_GROUPS_STORAGE_KEY, JSON.stringify(normalizeTunnelProfileGroupState(state)));
-  } catch {
-    // Ignore quota or privacy-mode storage errors.
-  }
+export function saveTunnelProfileGroupState(state: TunnelProfileGroupState, storage: Pick<Storage, "setItem"> = localStorage): void {
+  storage.setItem(TUNNEL_PROFILE_GROUPS_STORAGE_KEY, JSON.stringify(normalizeTunnelProfileGroupState(state)));
 }
 
 export function pruneTunnelProfileGroupAssignments(state: TunnelProfileGroupState, profiles: readonly Pick<TunnelProfile, "id">[]): TunnelProfileGroupState {

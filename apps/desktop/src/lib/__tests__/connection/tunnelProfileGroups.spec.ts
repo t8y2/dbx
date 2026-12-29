@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createTunnelProfile } from "@/lib/connection/tunnelProfiles";
 import {
   addTunnelProfileGroup,
+  areTunnelProfileGroupStatesEqual,
   assignTunnelProfileGroup,
   deleteTunnelProfileGroup,
   groupTunnelProfiles,
@@ -71,5 +72,13 @@ describe("tunnelProfileGroups", () => {
 
     const pruned = pruneTunnelProfileGroupAssignments(loaded, [makeProfile("p2", "Other")]);
     expect(pruned).toEqual({ groups: ["EmptyGroup", "Prod"], assignments: {} });
+  });
+
+  it("compares group states regardless of assignment key order", () => {
+    const first = { groups: ["Prod", "Staging"], assignments: { p1: "Prod", p2: "Staging" } };
+    const reorderedKeys = { groups: ["Prod", "Staging"], assignments: { p2: "Staging", p1: "Prod" } };
+    const changedGroup = { groups: ["Prod", "Staging"], assignments: { p1: "Staging", p2: "Staging" } };
+    expect(areTunnelProfileGroupStatesEqual(first, reorderedKeys)).toBe(true);
+    expect(areTunnelProfileGroupStatesEqual(first, changedGroup)).toBe(false);
   });
 });

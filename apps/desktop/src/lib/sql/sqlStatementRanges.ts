@@ -1,3 +1,4 @@
+import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 import { sqlBlockCommentEnd, sqlSupportsNestedBlockComments, sqlStartsSlashLineComment } from "./sqlBlockComments";
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
@@ -376,12 +377,7 @@ const MYSQL_ROUTINE_BLOCK_DATABASES: ReadonlySet<DatabaseType> = new Set(["mysql
 // (`CREATE PROCEDURE p AS DECLARE ... BEGIN ... END;`) and closed by a standalone `/` line.
 // Mirrors SqlDialectProfile::postgres_family in dbx-sql — keep both in sync.
 const POSTGRES_FAMILY_DATABASES: ReadonlySet<DatabaseType> = new Set(["postgres", "opengauss"]);
-// Backslash escaping inside '...'/"..." strings is a MySQL-family extension; in standard SQL '\'
-// is a complete one-char string and quotes are escaped by doubling (''). Treating backslash as an
-// escape unconditionally makes ESCAPE '\' swallow its closing quote and the following statement
-// boundary, so the next statement loses its run button (#8189). Gate it by dialect, matching the
-// tokenizer/completion side.
-export const BACKSLASH_ESCAPE_STRING_DIALECTS: ReadonlySet<DatabaseType> = new Set(["mysql", "doris", "starrocks", "clickhouse", "hive", "argo", "transwarp", "impala", "spark", "databend"]);
+export { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 function allowsBackslashStringEscape(databaseType?: DatabaseType): boolean {
   return !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
 }
@@ -646,7 +642,7 @@ export function splitSqlStatementRanges(
 
     if (state === "double") {
       markContent(i);
-      if (parameterOptions?.backslashEscapes && ch === "\\" && next) {
+      if (backslashEscapes && ch === "\\" && next) {
         i += 2;
         continue;
       }
@@ -1619,6 +1615,10 @@ function topLevelSoftStatementStarts(sql: string, statement: RawStatement, datab
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -1952,6 +1952,10 @@ function topLevelWordsInRange(sql: string, from: number, to: number, databaseTyp
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -2427,6 +2431,11 @@ function trimRangeEndBeforeNextBoundary(sql: string, from: number, nextBoundaryF
     }
 
     if (state === "double") {
+      if (backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        lastContentEnd = i;
+        continue;
+      }
       lastContentEnd = i + 1;
       if (ch === '"') {
         if (next === '"') {

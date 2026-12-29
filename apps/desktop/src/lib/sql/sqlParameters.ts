@@ -1,3 +1,4 @@
+import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
@@ -2085,9 +2086,10 @@ function skipQuoted(sql: string, start: number, quote: string, databaseType?: Da
     const end = skipOracleAlternativeQuoted(sql, start);
     if (end !== null) return end;
   }
+  const escapeBackslashes = quote === "'" ? databaseType !== "oracle" && databaseType !== "oceanbase-oracle" : quote === '"' && !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
   let i = start + 1;
   while (i < sql.length) {
-    if (sql[i] === "\\" && quote === "'" && databaseType !== "oracle" && databaseType !== "oceanbase-oracle" && i + 1 < sql.length) {
+    if (sql[i] === "\\" && escapeBackslashes && i + 1 < sql.length) {
       i += 2;
       continue;
     }

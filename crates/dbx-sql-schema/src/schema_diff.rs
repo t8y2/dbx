@@ -1742,6 +1742,15 @@ impl RollbackGraph {
         renames: &[RenameCandidate],
         dep_graph: &DependencyGraph,
     ) -> Self {
+        Self::for_target(forward_diffs, renames, dep_graph, None)
+    }
+
+    fn for_target(
+        forward_diffs: &[TableDiff],
+        renames: &[RenameCandidate],
+        dep_graph: &DependencyGraph,
+        target_mysql_version: Option<MysqlServerVersion>,
+    ) -> Self {
         let mut forward_nodes = Vec::new();
         let mut rollback_nodes = Vec::new();
         let consistency_issues = Vec::new();
@@ -1772,8 +1781,22 @@ impl RollbackGraph {
                 (None, None, None)
             };
 
+            // Invert only operations the forward plan can execute. A skipped replacement
+            // must never become a DROP (or DROP + CREATE) in the rollback script.
+            let mut table_diff = diff.clone();
+            if table_diff.diff_type == "modified" {
+                if let Some(indexes) = &mut table_diff.indexes {
+                    indexes.retain(|index| {
+                        !matches!(index.diff_type.as_str(), "added" | "modified")
+                            || !index.source.as_ref().is_some_and(|source| {
+                                unsupported_functional_index_version(source, target_mysql_version).is_some()
+                            })
+                    });
+                }
+            }
+            let rollback_diff = Self::invert_diff(&table_diff);
             forward_nodes.push(DiffNode {
-                table_diff: diff.clone(),
+                table_diff,
                 direction: DiffDirection::Forward,
                 dependency_order: order,
                 rename_source,
@@ -1781,7 +1804,6 @@ impl RollbackGraph {
                 rename_score,
             });
 
-            let rollback_diff = Self::invert_diff(diff);
             rollback_nodes.push(DiffNode {
                 table_diff: rollback_diff,
                 direction: DiffDirection::Rollback,
@@ -2566,7 +2588,12 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
     };
 
     let rollback_graph = if options.enable_rollback {
-        let mut graph = RollbackGraph::from_forward_diffs(&diffs, &rename_candidates, &dep_graph);
+        let mut graph = RollbackGraph::for_target(
+            &diffs,
+            &rename_candidates,
+            &dep_graph,
+            mysql_sync_target_version(options.database_type, options.target_server_version.as_deref()),
+        );
         let _ = graph.validate_consistency();
         Some(graph)
     } else {
@@ -5432,9 +5459,22 @@ fn postgres_index_column_sql(
     decorate_postgres_index_key(&base, opclass, key_options)
 }
 
-pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseType, schema: Option<&str>) -> String {
-    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
-    create_index_sql_for_version(table_name, index, db_type, schema, None, &mut ignored_report)
+fn mysql_sync_target_version(db_type: DatabaseType, version: Option<&str>) -> Option<MysqlServerVersion> {
+    matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+        .then_some(())
+        .and_then(|()| version.and_then(parse_mysql_server_version))
+}
+
+fn unsupported_functional_index_version(
+    index: &IndexInfo,
+    target: Option<MysqlServerVersion>,
+) -> Option<MysqlServerVersion> {
+    target.filter(|version| {
+        !version.supports_functional_indexes()
+            && index.columns.iter().enumerate().any(|(i, column)| {
+                mysql_version_compat::is_mysql_functional_index_column(column, index.key_is_expression.get(i).copied())
+            })
+    })
 }
 
 fn create_index_sql_for_version(
@@ -5444,21 +5484,18 @@ fn create_index_sql_for_version(
     schema: Option<&str>,
     target_mysql_version: Option<MysqlServerVersion>,
     report: &mut mysql_version_compat::VersionCompatReport,
-) -> String {
-    if let Some(version) = target_mysql_version.filter(|v| !v.supports_functional_indexes()) {
-        if index.columns.iter().enumerate().any(|(i, column)| {
-            mysql_version_compat::is_mysql_functional_index_column(column, index.key_is_expression.get(i).copied())
-        }) {
-            let original = create_index_sql(table_name, index, db_type, schema);
-            return mysql_version_compat::format_skipped_functional_index(
-                table_name,
-                &index.name,
-                &original,
-                version,
-                report,
-            );
-        }
+) -> Option<String> {
+    let sql = create_index_sql(table_name, index, db_type, schema);
+    if let Some(version) = unsupported_functional_index_version(index, target_mysql_version) {
+        let comment =
+            mysql_version_compat::format_skipped_functional_index(table_name, &index.name, &sql, version, report);
+        report.comments.push(comment);
+        return None;
     }
+    Some(sql)
+}
+
+pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseType, schema: Option<&str>) -> String {
     use crate::sql_dialect::ddl_profile::IndexTypePlacement;
     let profile = profile_for(db_type);
     let table = qualified_name(table_name, db_type, schema);
@@ -6859,7 +6896,7 @@ fn generate_create_table_sql_for_version(
         if idx.is_primary {
             continue;
         }
-        lines.push(create_index_sql_for_version(name, idx, db_type, schema, target_mysql_version, &mut report));
+        lines.extend(create_index_sql_for_version(name, idx, db_type, schema, target_mysql_version, &mut report));
     }
     if !indexes.is_empty() {
         lines.push(String::new());
@@ -7339,7 +7376,12 @@ pub fn generate_schema_sync_sql_plan_with_target_options(
 
     let (rollback_sync_sql, missing_rollback_objects) = if enable_rollback {
         let dependency_graph = DependencyGraph { nodes: HashMap::new(), topological_order: Vec::new() };
-        let rollback_graph = RollbackGraph::from_forward_diffs(diffs, &[], &dependency_graph);
+        let rollback_graph = RollbackGraph::for_target(
+            diffs,
+            &[],
+            &dependency_graph,
+            mysql_sync_target_version(db_type, target_server_version),
+        );
         let (sql, missing) = if let Some(sources) = oracle_ddl {
             let rollback_diffs =
                 rollback_graph.rollback_nodes.iter().map(|node| node.table_diff.clone()).collect::<Vec<_>>();
@@ -7620,9 +7662,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     let mut deferred_oracle_triggers = Vec::new();
     let mut missing_objects: Vec<MissingRollbackObject> = Vec::new();
     let mut all_version_warnings: Vec<SchemaSyncVersionCompatibilityWarning> = Vec::new();
-    let target_mysql_version = matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
-        .then_some(())
-        .and_then(|()| target_server_version.and_then(parse_mysql_server_version));
+    let target_mysql_version = mysql_sync_target_version(db_type, target_server_version);
     let profile = profile_for(db_type);
     // SQL Server has no DROP ... CASCADE syntax (related constraints are handled explicitly
     // by the comparison plan), and Oracle spells the clause `CASCADE CONSTRAINTS` — which
@@ -8346,10 +8386,10 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     }
                 }
                 match index.diff_type.as_str() {
-                    "added" => {
+                    "added" | "modified" => {
                         if let Some(source) = &index.source {
                             let mut idx_report = mysql_version_compat::VersionCompatReport::default();
-                            let sql = create_index_sql_for_version(
+                            let create = create_index_sql_for_version(
                                 target_name,
                                 source,
                                 db_type,
@@ -8359,32 +8399,17 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             );
                             lines.extend(idx_report.comments);
                             all_version_warnings.extend(idx_report.warnings);
-                            lines.push(sql);
-                        }
-                    }
-                    "removed" => {
-                        if db_type != DatabaseType::SqlServer {
-                            lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
-                        }
-                    }
-                    "modified" => {
-                        if let Some(source) = &index.source {
-                            if db_type != DatabaseType::SqlServer {
-                                lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
+                            if let Some(sql) = create {
+                                // SQL Server drops modified indexes before column changes.
+                                if index.diff_type == "modified" && db_type != DatabaseType::SqlServer {
+                                    lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
+                                }
+                                lines.push(sql);
                             }
-                            let mut idx_report = mysql_version_compat::VersionCompatReport::default();
-                            let sql = create_index_sql_for_version(
-                                target_name,
-                                source,
-                                db_type,
-                                schema,
-                                target_mysql_version,
-                                &mut idx_report,
-                            );
-                            lines.extend(idx_report.comments);
-                            all_version_warnings.extend(idx_report.warnings);
-                            lines.push(sql);
                         }
+                    }
+                    "removed" if db_type != DatabaseType::SqlServer => {
+                        lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
                     }
                     _ => {}
                 }
@@ -12634,6 +12659,76 @@ mod tests {
             assert!(sql.contains("-- Compatibility (MySQL 5.7.44)"), "{sql}");
         }
         assert!(prepared.version_compatibility_warnings.iter().any(|w| w.table == "users" && w.column == "name"));
+    }
+
+    #[test]
+    fn mysql_target_version_skips_both_sides_of_an_unsupported_unique_index_replacement() {
+        let mut options = mysql_charset_options(false).with_target_server_version(Some("5.7.44".into()));
+        options.enable_rollback = true;
+        let existing = IndexInfo {
+            owner: None,
+            name: "uq_name".into(),
+            columns: vec!["name".into()],
+            is_unique: true,
+            is_primary: false,
+            index_type: None,
+            filter: None,
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+        let replacement = IndexInfo { columns: vec!["((lower(`name`)))".into()], ..existing.clone() };
+        options.source_details[0].indexes = vec![
+            replacement.clone(),
+            IndexInfo { name: "added_expr".into(), columns: vec!["(lower(`name`))".into()], ..replacement },
+            IndexInfo { name: "added_plain".into(), ..existing.clone() },
+        ];
+        options.target_details[0].indexes = vec![existing];
+
+        let prepared = prepare_schema_diff(options);
+        let generate = |version| {
+            generate_schema_sync_sql_plan_with_target_version(
+                &prepared.diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                None,
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                true,
+                false,
+                None,
+                false,
+                Some(version),
+            )
+        };
+        let legacy = generate("8.0.12");
+        for sql in [&prepared.sync_sql, prepared.diffs[0].sync_sql.as_ref().unwrap(), &legacy.sync_sql] {
+            assert!(sql.contains("Skipped incompatible functional index `uq_name`"), "{sql}");
+            assert!(sql.contains("Skipped incompatible functional index `added_expr`"), "{sql}");
+            assert!(!sql.contains("DROP INDEX `uq_name`"), "{sql}");
+            assert!(sql.contains("CREATE UNIQUE INDEX `added_plain`"), "{sql}");
+        }
+        for warnings in [&prepared.version_compatibility_warnings, &legacy.version_compatibility_warnings] {
+            assert!(warnings.iter().any(|w| w.column == "uq_name" && w.risk == "high"));
+        }
+        for sql in [prepared.rollback_sync_sql.unwrap(), legacy.rollback_sync_sql.unwrap()] {
+            assert!(!sql.contains("uq_name") && !sql.contains("added_expr"), "{sql}");
+            assert!(sql.contains("DROP INDEX `added_plain`"), "{sql}");
+        }
+        let supported = generate("8.0.13");
+        assert!(supported.sync_sql.contains("DROP INDEX `uq_name`"));
+        assert!(supported.sync_sql.contains("CREATE UNIQUE INDEX `uq_name`"));
+        assert!(supported.rollback_sync_sql.unwrap().contains("CREATE UNIQUE INDEX `uq_name`"));
     }
 
     #[test]

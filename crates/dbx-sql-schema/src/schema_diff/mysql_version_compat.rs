@@ -596,7 +596,9 @@ pub fn record_charset_or_collation_adaptation(
 /// Check if a standalone `CREATE INDEX` statement uses MySQL 8.0.13+ functional key parts.
 pub fn is_mysql_functional_index_column(column: &str, is_expression: Option<bool>) -> bool {
     let trimmed = column.trim();
-    is_expression.unwrap_or(false) || (trimmed.starts_with("((") && trimmed.ends_with("))"))
+    // append_mysql_index_row wraps INFORMATION_SCHEMA.EXPRESSION in one pair
+    // of parentheses. The key-list parentheses are not part of this value.
+    is_expression.unwrap_or_else(|| trimmed.starts_with('(') && trimmed.ends_with(')'))
 }
 
 pub fn format_skipped_functional_index(

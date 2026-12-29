@@ -13,6 +13,7 @@ pub mod products;
 pub mod runtime;
 pub mod server;
 pub mod session;
+mod sql_file;
 pub mod transaction;
 pub mod transport;
 

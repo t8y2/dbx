@@ -21,6 +21,17 @@ final class GenericJdbcDdlBuilder {
     }
 
     static String buildTableDdl(String schema, String table, JsonNode columns, JsonNode indexes, JsonNode foreignKeys) {
+        return buildTableDdl(schema, table, columns, indexes, foreignKeys, null);
+    }
+
+    static String buildTableDdl(
+        String schema,
+        String table,
+        JsonNode columns,
+        JsonNode indexes,
+        JsonNode foreignKeys,
+        String tableComment
+    ) {
         String tableRef = qualifiedName(schema, table);
         List<String> columnLines = new ArrayList<>();
         for (JsonNode column : columns) {
@@ -57,6 +68,25 @@ final class GenericJdbcDdlBuilder {
         ddl.append("CREATE TABLE ").append(tableRef).append(" (\n");
         ddl.append(String.join(",\n", columnLines));
         ddl.append("\n);\n");
+
+        boolean appendedComment = false;
+        if (notBlank(tableComment)) {
+            ddl.append("\nCOMMENT ON TABLE ").append(tableRef)
+                .append(" IS '").append(sqlStringBody(tableComment)).append("';");
+            appendedComment = true;
+        }
+        for (JsonNode column : columns) {
+            String name = column.path("name").asText("");
+            String comment = column.path("comment").asText("");
+            if (!name.isBlank() && notBlank(comment)) {
+                ddl.append("\nCOMMENT ON COLUMN ").append(tableRef).append(".").append(quoteIdent(name))
+                    .append(" IS '").append(sqlStringBody(comment)).append("';");
+                appendedComment = true;
+            }
+        }
+        if (appendedComment) {
+            ddl.append("\n");
+        }
 
         for (JsonNode index : indexes) {
             if (index.path("is_primary").asBoolean()) {
@@ -197,7 +227,19 @@ final class GenericJdbcDdlBuilder {
     }
 
     private static String quoteIdent(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+        return "\"" + sanitizeString(identifier).replace("\"", "\"\"") + "\"";
+    }
+
+    private static String sanitizeString(String value) {
+        if (value == null) {
+            return "";
+        }
+        int nullIndex = value.indexOf('\0');
+        return nullIndex >= 0 ? value.substring(0, nullIndex) : value;
+    }
+
+    private static String sqlStringBody(String value) {
+        return sanitizeString(value).replace("'", "''");
     }
 
     private static String joinQuoted(Iterable<String> values) {
@@ -231,6 +273,6 @@ final class GenericJdbcDdlBuilder {
     }
 
     private static boolean notBlank(String value) {
-        return value != null && !value.trim().isEmpty();
+        return value != null && !sanitizeString(value).trim().isEmpty();
     }
 }

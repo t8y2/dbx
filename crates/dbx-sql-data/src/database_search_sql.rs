@@ -3,8 +3,8 @@ use serde_json::Value;
 
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::{
-    firebird_rows_clause, pagination_strategy, qualified_table_name, quote_table_identifier, PaginationContext,
-    TablePaginationStrategy,
+    firebird_rows_clause, pagination_strategy, qualified_table_name, quote_table_identifier,
+    sqlserver_select_top_clause, PaginationContext, TablePaginationStrategy,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,7 +151,7 @@ pub fn build_database_search_sql(options: DatabaseSearchSqlOptions) -> Option<Da
         }
         // Totality arm: the guard above already handled Teradata.
         TablePaginationStrategy::TeradataTop => format!("SELECT TOP {limit} * FROM {table} WHERE ({where_clause})"),
-        TablePaginationStrategy::SqlServerTop => format!("SELECT TOP {limit} * FROM {table} WHERE ({where_clause})"),
+        TablePaginationStrategy::SqlServerTop => format!("SELECT {} * FROM {table} WHERE ({where_clause})", sqlserver_select_top_clause(limit)),
         TablePaginationStrategy::IrisTop => format!("SELECT TOP {limit} * FROM {table} WHERE ({where_clause})"),
         TablePaginationStrategy::InformixFirst => format!("SELECT FIRST {limit} * FROM {table} WHERE ({where_clause})"),
         TablePaginationStrategy::FirebirdRows => {

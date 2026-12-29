@@ -17,9 +17,51 @@ export function transferStrategyOptions(strategy: TransferStrategy): Pick<Transf
 }
 
 const REBUILD_TARGET_TYPES = new Set<DatabaseType>(["mysql", "postgres", "sqlserver", "kingbase", "gaussdb", "opengauss", "kwdb", "goldendb", "sqlite", "duckdb", "cloudflare-d1"]);
+const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES = new Set(["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"]);
+
+const MYSQL_DDL_FAMILY_TYPES = new Set<DatabaseType>(["mysql", "doris", "starrocks", "goldendb", "sundb"]);
+const POSTGRES_DDL_FAMILY_TYPES = new Set<DatabaseType>(["postgres", "gaussdb", "opengauss", "redshift", "kingbase", "highgo", "uxdb", "kwdb", "vastbase"]);
+
+export interface TransferDialectEndpoint {
+  dbType?: DatabaseType;
+  driverProfile?: string | null;
+}
+
+function isOceanbaseMysqlProfile(endpoint: TransferDialectEndpoint): boolean {
+  return endpoint.dbType === "mysql" && endpoint.driverProfile?.trim().toLowerCase() === "oceanbase";
+}
+
+/**
+ * Whether the "strip NOT NULL constraints" option applies to this transfer pair.
+ * Mirrors `supports_transfer_strip_not_null` in dbx-core: only cross-dialect
+ * table creation omits non-PK NOT NULL constraints; same-dialect transfers stay
+ * on the lossless native DDL reuse path.
+ */
+export function supportsTransferStripNotNull(source: TransferDialectEndpoint, target: TransferDialectEndpoint): boolean {
+  if (!source.dbType || !target.dbType || target.dbType === "mongodb") return false;
+  if (isOceanbaseMysqlProfile(source) && !isOceanbaseMysqlProfile(target)) return true;
+  const sameDialectPair = source.dbType === target.dbType || (MYSQL_DDL_FAMILY_TYPES.has(source.dbType) && MYSQL_DDL_FAMILY_TYPES.has(target.dbType)) || (POSTGRES_DDL_FAMILY_TYPES.has(source.dbType) && POSTGRES_DDL_FAMILY_TYPES.has(target.dbType));
+  return !sameDialectPair;
+}
 
 export function supportsTransferUpsert(targetType: DatabaseType | undefined): boolean {
   return targetType !== "db2" && targetType !== "iris" && targetType !== "xugu";
+}
+
+/** Whether the target connection supports session-scoped foreign key check disabling during transfer. */
+export function supportsTransferTargetForeignKeyChecks(config: ConnectionConfig | undefined): boolean {
+  if (!config) return false;
+  if (config.db_type === "mysql") {
+    const profile = config.driver_profile?.trim().toLowerCase() ?? "";
+    const profileSupported = !profile || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.has(profile);
+    const statelessTunnel = config.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && (layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql")) ?? false;
+    return profileSupported && !statelessTunnel;
+  }
+  if (config.db_type === "sqlite") {
+    const remoteWorker = config.transport_layers?.some((layer) => layer.enabled !== false) ?? false;
+    return !remoteWorker;
+  }
+  return false;
 }
 
 export function rebuildUnavailableReason(content: TransferContent, targetType: DatabaseType | undefined): "dataOnly" | "unsupported" | undefined {

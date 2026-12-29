@@ -315,7 +315,7 @@ import { buildSidebarDdlTemplateSql, formatSidebarDdlTemplateForDisplay } from "
 import { resolveSidebarDdlTargets } from "@/lib/sidebar/sidebarDdlTargets";
 import { sidebarTableDataExportTargets } from "@/lib/sidebar/sidebarExportRuntime";
 import { createColumnDrafts } from "@/lib/table/tableStructureEditorState";
-import type { BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructureEditorSql";
+import { columnAddDdlPreviewDraft, type BuildSingleColumnAlterSqlOptions } from "@/lib/table/tableStructureEditorSql";
 import { formatSidebarTableCopyText, type FormatSidebarTableNamesOptions } from "@/lib/sidebar/sidebarTableNameCopy";
 import { supportsScheduledDatabaseBackup } from "@/lib/backup/scheduledDatabaseBackup";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -3170,21 +3170,13 @@ async function openColumnDdl() {
   if (columns.some((column) => !column)) return;
   const drafts = createColumnDrafts(columns as ColumnInfo[], databaseType);
   if (!drafts.length || drafts.length !== columnNodes.length) return;
-  for (const draft of drafts) {
-    // Keep the original snapshot so MySQL generated-column expressions remain
-    // available to the SQL builder. The internal id marks this request as an
-    // ADD preview without changing the meaning of originalPosition.
-    draft.id = `ddl-preview:${draft.id}`;
-    draft.markedForDrop = false;
-  }
-
   const tableSchema = connectionObjectTreeNodeSchema(config, firstNode.database, firstNode.schema);
   const options: BuildSingleColumnAlterSqlOptions[] = drafts.map((columnDraft) => ({
     databaseType,
     driverProfile: config?.driver_profile,
     schema: tableSchema,
     tableName: firstNode.tableName,
-    column: columnDraft,
+    column: columnAddDdlPreviewDraft(columnDraft),
   }));
   const names = drafts.map((draft) => draft.name).join(", ");
   const tableLabel = `${firstNode.tableName}.${names}`;

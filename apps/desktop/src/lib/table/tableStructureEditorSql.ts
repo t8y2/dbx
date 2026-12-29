@@ -331,6 +331,11 @@ export interface SqliteTableStructureChangePreview extends TableStructureChangeS
   schemaRevision: string;
 }
 
+/** Request an ADD preview while retaining the original metadata for generated expressions. */
+export function columnAddDdlPreviewDraft(draft: EditableStructureColumn): EditableStructureColumn {
+  return { ...draft, id: `ddl-preview:${draft.id}`, markedForDrop: false };
+}
+
 export interface BuildSingleColumnAlterSqlOptions {
   databaseType?: DatabaseType;
   driverProfile?: string | null;

@@ -2,7 +2,7 @@
  * Utilities for SQL identifier navigation (Ctrl/Cmd + click on table/column names).
  */
 
-import type { ObjectSourceKind, PackageMemberFocus, QueryTab } from "@/types/database";
+import type { DdlViewerColumn, ObjectSourceKind, PackageMemberFocus, QueryTab } from "@/types/database";
 import { isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
 const SQL_KEYWORDS_SET = new Set([
@@ -149,6 +149,8 @@ export type SqlObjectNavigationRole = "relation_column_list" | "routine_call" | 
 
 export interface SqlObjectNavigationTarget {
   name: string;
+  /** Physical column to preview when the action is View DDL. */
+  ddlColumn?: DdlViewerColumn;
   database?: string;
   schema?: string;
   type?: SqlObjectNavigationType;

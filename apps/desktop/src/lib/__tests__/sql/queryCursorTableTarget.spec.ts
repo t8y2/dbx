@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { normalizeLocateCandidate, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
+import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { normalizeLocateCandidate, queryColumnDdlTarget, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { TreeNode } from "@/types/database";
@@ -141,5 +142,26 @@ describe("normalizeLocateCandidate for editor context lookup", () => {
     const mysqlCandidate = { connectionId: "conn-1", database: "shop", tableName: "orders" };
 
     expect(normalizeLocateCandidate(mysqlCandidate, [viewNode], { db_type: "mysql", username: "root" })).toEqual(mysqlCandidate);
+  });
+});
+
+describe("queryColumnDdlTarget", () => {
+  function target(marked: string) {
+    const model = buildSqlSemanticModel(marked.replace("|", ""), marked.indexOf("|"), { databaseType: "postgres" });
+    return queryColumnDdlTarget({ connectionId: "pg", database: "sales", databaseType: "postgres" }, model);
+  }
+
+  it.each([
+    "WITH unused AS (SELECT 1) SELECT i|d FROM public.orders",
+    "SELECT i|d FROM public.orders UNION ALL SELECT id FROM archive.orders",
+    "SELECT id FROM archive.orders UNION ALL SELECT i|d FROM public.orders",
+    "SELECT o.i|d FROM public.orders o JOIN public.customers c ON o.customer_id = c.id",
+    "SELECT id FROM public.customers WHERE EXISTS (SELECT 1 FROM public.orders WHERE i|d > 0)",
+  ])("resolves the physical source in the active query branch of %s", (sql) => {
+    expect(target(sql)).toEqual({ name: "orders", schema: "public", database: "sales", ddlColumn: { name: "id", quoted: false } });
+  });
+
+  it.each(["WITH x AS (SELECT id FROM orders) SELECT i|d FROM x", "SELECT i|d FROM orders o JOIN customers c ON o.customer_id = c.id", "SELECT id AS order_|id FROM orders", "SELECT id FROM or|ders"])("does not guess a physical column in %s", (sql) => {
+    expect(target(sql)).toBeNull();
   });
 });

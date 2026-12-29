@@ -197,6 +197,7 @@ import {
   normalizeLocateCandidate,
   queryContextObjectRoute,
   queryTableCandidateAtSqlPosition,
+  queryColumnDdlTarget,
   resolveQueryContextCandidateDatabase,
   resolveQueryContextObjectTarget,
   type QueryContextObjectAction,
@@ -728,6 +729,7 @@ const completionMetadata = useQueryEditorCompletionMetadata({
 const {
   sqlCompletionDialectOptions,
   getEditorSqlCompletionContext,
+  getEditorSemanticModel,
   ensureColumnsForTable,
   completionCacheKey,
   usesOracleSessionCompletionColumns,
@@ -1124,6 +1126,12 @@ function selectStarExpansionTargetForView(currentView: EditorViewType, position?
   };
 }
 
+function resolveContextColumnDdlTarget(currentView: EditorViewType, sql: string, position: number): SqlObjectNavigationTarget | null {
+  if (!props.connectionId || props.database == null || queryEditorSelectionLanguage() !== "sql" || contextObjectIsRoutineCall.value) return null;
+  const model = getEditorSemanticModel(sql, position, currentView.state);
+  return model ? queryColumnDdlTarget({ connectionId: props.connectionId, database: props.database, schema: props.schema, databaseType: props.databaseType }, model) : null;
+}
+
 function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEvent) {
   const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
   contextMenuPosition.value = pos ?? currentView.state.selection.main.head;
@@ -1497,9 +1505,13 @@ function emitContextObjectAction(action: QueryContextObjectAction) {
     case "openObjectSource":
       emit("openObjectSource", route.payload[0], route.payload[1]);
       break;
-    case "viewTableDdl":
-      emit("viewTableDdl", route.payload[0]);
+    case "viewTableDdl": {
+      const currentView = view.value;
+      const position = contextMenuPosition.value;
+      const column = currentView && position !== null ? resolveContextColumnDdlTarget(currentView, currentEditorDocText(currentView), position) : null;
+      emit("viewTableDdl", column ?? route.payload[0]);
       break;
+    }
   }
   focusEditor();
 }

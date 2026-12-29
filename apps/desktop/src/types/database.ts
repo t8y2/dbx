@@ -2893,6 +2893,11 @@ export interface DatabaseSearchTabState {
   activePerTableLimit: number;
 }
 
+export interface DdlViewerColumn {
+  name: string;
+  quoted: boolean;
+}
+
 export interface QueryTab extends ResultPayload, ResultViewState, ResultResidency {
   /** Ephemeral per-statement progress for the latest multi-statement execution. */
   batchSqlExecution?: BatchSqlExecution;
@@ -3147,6 +3152,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     schema?: string;
     explicitOwner?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;

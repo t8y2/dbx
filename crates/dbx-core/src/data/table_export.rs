@@ -2982,6 +2982,88 @@ mod tests {
         .is_empty());
     }
 
+    #[tokio::test]
+    async fn postgres_native_sql_export_fetches_only_selected_columns_and_keeps_key_order() {
+        let (port, server) = crate::transfer::tests::spawn_mock_pg_wire_server(|sql| {
+            if sql.ends_with("ORDER BY 1 DESC") {
+                Ok(Vec::new())
+            } else if sql.contains("FROM \"public\".\"orders\"") {
+                Ok(vec![vec!["0x01ff".into()], vec!["__PG_NULL__".into()]])
+            } else {
+                Ok(vec![vec!["1".into()]])
+            }
+        })
+        .await;
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        let pool = crate::db::postgres::connect(
+            &format!("postgres://postgres@127.0.0.1:{port}/db?sslmode=disable"),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("pg".into(), PoolKind::Postgres(pool));
+            })
+            .await;
+
+        let path = dir.path().join("orders.sql");
+        let mut request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": "pg-projection", "connectionId": "pg", "database": "db", "schema": "public",
+            "tableName": "orders", "format": "sql", "filePath": path, "whereInput": "id > 0",
+            "selectedColumns": [{"sourceIndex": 1, "name": "raw"}]
+        }))
+        .unwrap();
+        let columns = vec!["id".to_string(), "raw".to_string(), "notes".to_string()];
+        let types = vec![Some("integer".into()), Some("bytea".into()), Some("text".into())];
+        let db = DatabaseType::Postgres;
+        let context = table_export_sql_context(db, request.schema.as_deref());
+        let projection = SqlExportProjection::resolve(&columns, request.selected_columns.as_deref()).unwrap();
+        for order in [None, Some("1 DESC".to_string())] {
+            request.order_by = order;
+            assert!(try_export_native_table_stream(
+                &state,
+                "pg",
+                &request,
+                &path,
+                &db,
+                &context,
+                &columns,
+                &columns,
+                &types,
+                &[],
+                Some(&projection),
+                &["id".to_string()],
+                None,
+                None,
+                100,
+                &|_| {},
+                &TableExportCancellation::default(),
+                None,
+            )
+            .await
+            .unwrap());
+            if request.order_by.is_none() {
+                assert_eq!(
+                    std::fs::read_to_string(&path).unwrap(),
+                    "INSERT INTO \"public\".\"orders\" (\"raw\") VALUES\n(decode('01ff','hex')),\n(NULL);\n"
+                );
+            }
+        }
+        drop(state);
+        let queries = server.await.unwrap();
+        let reads = queries.iter().filter(|sql| sql.contains("FROM \"public\".\"orders\"")).collect::<Vec<_>>();
+        assert_eq!(
+            reads,
+            [
+                r#"SELECT "raw" FROM "public"."orders" WHERE (id > 0) ORDER BY "id" ASC"#,
+                r#"SELECT "id", "raw", "notes" FROM "public"."orders" WHERE (id > 0) ORDER BY 1 DESC"#,
+            ]
+        );
+    }
+
     #[test]
     fn sql_export_primary_key_exclusions_resolve_before_projection() {
         let columns = vec!["ID".into(), "id".into(), "name".into()];

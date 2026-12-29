@@ -14817,7 +14817,8 @@ watch(
   (model) => {
     if (!model) return;
     for (const id of transposePinnedHighlights.value) {
-      if (model.indexOf(id) < 0) transposePinnedHighlights.value.delete(id);
+      // Source rows may reappear after filtering. Only pending IDs are reused.
+      if (id < 0 && model.indexOf(id) < 0) transposePinnedHighlights.value.delete(id);
     }
   },
 );
@@ -18631,6 +18632,19 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <div class="shrink-0" :style="{ width: `${transposeAfterSpacerWidth}px` }" />
                       <div v-if="transposeMetadataInInfoColumn" data-grid-transpose-column-info class="flex shrink-0 items-center overflow-hidden border-r border-border/70 px-3 text-muted-foreground" :style="{ width: `${transposeInfoWidth}px` }" :title="columnInfoText(item.columnIndex, false)">
                         <span class="min-w-0 truncate select-text">{{ columnInfoText(item.columnIndex, false) }}</span>
+                        <button
+                          v-if="item.comment"
+                          type="button"
+                          data-grid-transpose-copy-comment
+                          class="ml-1 flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-accent hover:text-foreground"
+                          :title="columnHeaderLabels.copyColumnComment"
+                          :aria-label="columnHeaderLabels.copyColumnComment"
+                          @mousedown.stop
+                          @keydown.stop
+                          @click.stop="copyColumnHeaderComment(item.column, item.columnIndex)"
+                        >
+                          <Copy class="h-2.5 w-2.5" />
+                        </button>
                       </div>
                     </div>
                   </template>

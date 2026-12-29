@@ -47,6 +47,10 @@ it("pins a transposed record independently of selection and clears pins when the
     expect(host.querySelector("[data-grid-transpose-type-line]")?.textContent).toMatch(/varchar/i);
     host.querySelectorAll<HTMLButtonElement>("[data-grid-transpose-copy-comment]")[1]!.click();
     expect(copy).toHaveBeenCalledWith("City name");
+    useSettingsStore().updateEditorSettings({ dataGridTransposeMetadataInInfoColumn: true });
+    await nextTick();
+    host.querySelector<HTMLButtonElement>("[data-grid-transpose-column-info] [data-grid-transpose-copy-comment]")!.click();
+    expect(copy).toHaveBeenLastCalledWith("User name");
     pins()[1]!.click();
     await nextTick();
     expect(pins()[1]!.getAttribute("aria-pressed")).toBe("true");

@@ -1,3 +1,4 @@
+import jdbcDialectRules from "../../../../../crates/dbx-sql-core/assets/jdbc-dialect-rules.json";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 import { isSchemaAware, spannerObjectTreeSchema, usesDatabaseObjectTreeMode, usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import type { CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
@@ -21,36 +22,13 @@ export const GAUSSDB_DWS_PRODUCT_PROFILE = "huawei-dws";
 const DATABASE_AS_EXECUTION_SCHEMA_TYPES = new Set<DatabaseType>(["hive", "kyuubi", "impala", "argo", "transwarp", "spark"]);
 const CONNECTION_ROOT_SCHEMA_TYPES = new Set<DatabaseType>(["oracle", "dameng", "oceanbase-oracle"]);
 
-const JDBC_DIALECT_MATCHERS: Array<{ type: DatabaseType; patterns: RegExp[] }> = [
-  { type: "databend", patterns: [/jdbc:databend:/i, /com\.databend\.jdbc\.DatabendDriver/i, /databend-jdbc/i] },
-  { type: "starrocks", patterns: [/starrocks/i] },
-  // Phoenix remains a generic JDBC connection, but exposes queryable schemas.
-  // Returning `jdbc` keeps its generic SQL behavior while enabling the schema tree.
-  { type: "jdbc", patterns: [/phoenix/i] },
-  { type: "doris", patterns: [/doris/i] },
-  { type: "goldendb", patterns: [/jdbc:goldendb:/i, /goldendb/i] },
-  // GBase 8a only: 8s (`gbasedbt`/`jdbc:gbasedbt-sqli`) is Informix-based and must stay on jdbc.
-  { type: "gbase", patterns: [/jdbc:gbase:/i, /cn\.gbase\./i, /gbase(?!dbt)(?!8s).*jdbc/i] },
-  { type: "mysql", patterns: [/kyuubi/i] },
-  { type: "hive", patterns: [/inceptor/i, /\bapache\s+hive\b/i, /org\.apache\.hive\.jdbc\.HiveDriver/i, /hive-jdbc/i] },
-  { type: "mysql", patterns: [/jdbc:mysql:/i, /mysql/i, /mariadb/i, /hive2/i] },
-  { type: "gaussdb", patterns: [/jdbc:gaussdb:/i, /com\.huawei\.gaussdb/i, /gaussdb/i] },
-  { type: "dameng", patterns: [/jdbc:dm\d*:/i, /dm\d*\.jdbc\.driver/i, /dameng/i] },
-  { type: "opengauss", patterns: [/jdbc:opengauss:/i, /org\.opengauss/i, /opengauss/i] },
-  { type: "postgres", patterns: [/jdbc:postgresql:/i, /postgres/i] },
-  { type: "sqlserver", patterns: [/jdbc:sqlserver:/i, /sqlserver/i, /mssql/i] },
-  { type: "oracle", patterns: [/jdbc:oracle:/i, /oracle/i, /ojdbc/i] },
-  { type: "clickhouse", patterns: [/jdbc:clickhouse:/i, /clickhouse/i] },
-  { type: "tdengine", patterns: [/jdbc:taos(?:-rs|-ws)?:/i, /taosdata/i, /tdengine/i] },
-  { type: "h2", patterns: [/jdbc:h2:/i, /\bh2\b/i] },
-  { type: "sqlite", patterns: [/jdbc:sqlite:/i, /sqlite/i] },
-  { type: "db2", patterns: [/jdbc:db2:/i, /\bdb2\b/i] },
-  { type: "informix", patterns: [/jdbc:informix/i, /informix/i] },
-  { type: "firebird", patterns: [/jdbc:firebird(?:sql)?:/i, /firebird/i, /org\.firebirdsql\./i] },
-  // CacheDB.jar (legacy Caché driver) carries none of the intersystems URL or
-  // class-name markers, so match the jar file name / driver label directly.
-  { type: "iris", patterns: [/jdbc:(?:iris|cache):/i, /com\.intersystems\.jdbc\.(?:IRIS|Cache)Driver/i, /intersystems-jdbc/i, /\bcache(?:db)?\b/i] },
-];
+// First match wins across all driver metadata, including the URL. The
+// SQL file guard compiles the same rules. Keep patterns valid in JS and Rust.
+// Phoenix intentionally stays generic, and GBase 8a excludes gbasedbt and gbase8s.
+const JDBC_DIALECT_MATCHERS = jdbcDialectRules.map(({ type, pattern }) => ({
+  type: type as DatabaseType,
+  pattern: new RegExp(pattern, "i"),
+}));
 
 // ASE uses Transact-SQL, but treating it as SQL Server globally would also
 // enable SQL Server metadata, pagination, and identifier rules. Keep this
@@ -61,18 +39,35 @@ export function inferJdbcDialect(connection?: JdbcDialectConnection): DatabaseTy
   if (!connection || connection.db_type !== "jdbc") return undefined;
   if (isGbase8sProfile(connection.driver_profile)) return undefined;
   const connectionString = connection.connection_string?.trim() ?? "";
-  if (isSavedCredential(connectionString)) {
+  const savedUrl = isSavedCredential(connectionString);
+  if (savedUrl) {
     if (connection.jdbc_dialect === "oceanbase-oracle") return "oceanbase-oracle";
     if (connection.jdbc_dialect === "oracle") return "oracle";
+    if (connection.jdbc_dialect === "redshift") return "redshift";
   }
   if (/^jdbc:oceanbase:oracle:\/\//i.test(connectionString)) return "oceanbase-oracle";
   if (/^jdbc:oracle:/i.test(connectionString)) return "oracle";
+  if (/^jdbc:redshift:/i.test(connectionString)) return "redshift";
+  // Saved connections from older servers may only expose the driver or product metadata.
+  if (!connectionString || savedUrl) {
+    if (/^(?:Amazon\s+)?Redshift$/i.test(connection.database_info?.productName?.trim() ?? "")) return "redshift";
+    if (/^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.Driver$/i.test(connection.jdbc_driver_class?.trim() ?? "")) return "redshift";
+    if (!connection.jdbc_driver_class?.trim() && connection.jdbc_driver_paths?.some((path) => /(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[\w.-]+)?\.jar$/i.test(path))) return "redshift";
+  }
   const haystack = [connection.driver_profile, connection.driver_label, connection.connection_string, connection.jdbc_driver_class, ...(connection.jdbc_driver_paths ?? []), connection.database_info?.productName, connection.database_info?.serverComment, connection.database_info?.driverName]
     .filter(Boolean)
     .join("\n");
   if (!haystack) return undefined;
-  if (/clickhouse/i.test(haystack)) return "clickhouse";
-  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.patterns.some((pattern) => pattern.test(haystack)))?.type;
+  return JDBC_DIALECT_MATCHERS.find((matcher) => matcher.pattern.test(haystack))?.type;
+}
+
+// A missing or redacted jTDS URL can point to SQL Server or Sybase. Both use T-SQL,
+// but a syntax choice must not enable SQL Server metadata for Sybase.
+function usesJtdsSyntax(connection: JdbcDialectConnection): boolean {
+  if (connection.jdbc_driver_class?.trim().toLowerCase() !== "net.sourceforge.jtds.jdbc.driver" || isGbase8sProfile(connection.driver_profile)) return false;
+  const url = connection.connection_string?.trim();
+  if (url && !isSavedCredential(url)) return /^jdbc:jtds:sybase:/i.test(url);
+  return !/^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "");
 }
 
 export function jdbcDriverProfileUsesSchemaQualification(driverProfile?: string): boolean {
@@ -122,6 +117,20 @@ export function effectiveDatabaseTypeForConnection(connection?: JdbcDialectConne
   }
   if (connection.db_type !== "jdbc") return connection.db_type;
   return inferJdbcDialect(connection) ?? "jdbc";
+}
+
+// SQL splitting can use driver evidence without changing metadata or pagination capabilities.
+// A database named "dameng" is not a driver. Only the subprotocol identifies a driver in a URL.
+export function jdbcStatementRangeDialect(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  if (connection?.db_type !== "jdbc") return;
+  const type = effectiveDatabaseTypeForConnection(connection);
+  const url = connection.connection_string?.trim() ?? "";
+  const hidden = !url || isSavedCredential(url);
+  if (type === "jdbc" && hidden && /^(?:dm\d*|dm6-custom)$/i.test(connection.driver_profile?.trim() ?? "")) return "dameng";
+  if (type !== "dameng") return;
+  if (hidden) return type;
+  const subprotocol = /^jdbc:[^:]+:/i.exec(url)?.[0] ?? "";
+  return inferJdbcDialect({ ...connection, connection_string: subprotocol }) ?? "jdbc";
 }
 
 /**
@@ -439,6 +448,7 @@ export function codeMirrorSqlDialectForConnection(connection?: JdbcDialectConnec
   const kingbaseType = kingbaseSqlDatabaseType(connection);
   if (kingbaseType) return kingbaseType;
   const databaseType = effectiveDatabaseTypeForConnection(connection);
+  if (databaseType === "jdbc" && connection && usesJtdsSyntax(connection) && !inferJdbcDialect(connection)) return "sqlserver";
   if (databaseType === "kingbase") return "postgres";
   if (databaseType === "clickhouse") return "clickhouse";
   return codeMirrorSqlDialect(databaseType);
@@ -472,7 +482,7 @@ function isJdbcAseProfile(connection?: JdbcDialectConnection): boolean {
 }
 
 function isGbase8sProfile(driverProfile?: string): boolean {
-  return driverProfile === "gbase8s";
+  return driverProfile?.trim().toLowerCase() === "gbase8s";
 }
 
 function externalConfigRecord(value: unknown): Record<string, unknown> {

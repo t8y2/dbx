@@ -3453,6 +3453,11 @@ fn mysql_connection_session_variable_assignments(url: &str) -> Vec<String> {
 /// Initialize native MySQL sessions in auto-commit mode unless the connection
 /// URL explicitly configures it. Apply this only during connection setup/reset,
 /// never on checkout: changing it on a live session could commit a transaction.
+///
+/// Use `SET autocommit = 1` rather than `SET SESSION autocommit = 1`. Both set
+/// the MySQL session value, but ClickHouse/CNCH MySQL protocol only treats
+/// `SET AUTOCOMMIT ...` as a compatibility no-op; the `SESSION` form is parsed
+/// as ClickHouse SQL and rejected.
 pub fn default_autocommit_setup_query(url: &str) -> Option<&'static str> {
     let configured = mysql_connection_session_variable_assignments(url).into_iter().any(|assignment| {
         let Some((name, _)) = assignment.split_once('=') else {
@@ -3463,7 +3468,7 @@ pub fn default_autocommit_setup_query(url: &str) -> Option<&'static str> {
         let name = name.strip_prefix("session.").or_else(|| name.strip_prefix("local.")).unwrap_or(name);
         name.trim_matches('`') == "autocommit"
     });
-    (!configured).then_some("SET SESSION autocommit = 1")
+    (!configured).then_some("SET autocommit = 1")
 }
 
 /// Detects an explicit `group_concat_max_len` assignment in the connection URL.
@@ -6103,9 +6108,22 @@ pub async fn list_objects(
     limit: Option<usize>,
     offset: Option<usize>,
 ) -> Result<PagedObjectList, String> {
+    list_objects_inner(pool, database, object_types, limit, offset, false).await
+}
+
+async fn list_objects_inner(
+    pool: &MySqlPool,
+    database: &str,
+    object_types: Option<&[String]>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    supplemental: bool,
+) -> Result<PagedObjectList, String> {
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
     let wants_tables = wants_table_objects(object_types);
     let wants_routines = wants_routine_objects(object_types);
+    let wants_triggers = wants_trigger_objects(object_types);
+    let wants_events = wants_event_objects(object_types);
     let paging_applied = limit.is_some() && object_query_supports_paging(object_types);
     let (query_limit, query_offset) = if paging_applied { (limit, offset) } else { (None, None) };
     let mut objects = Vec::new();
@@ -6146,21 +6164,21 @@ pub async fn list_objects(
         }
     }
 
-    // Routines are queried separately: some MySQL-compatible servers (sharding proxies,
-    // OceanBase/TiDB variants, restricted accounts) reject information_schema.ROUTINES with
-    // ER_UNKNOWN_ERROR (1105). Degrading gracefully keeps tables/views usable.
+    // SHOW FULL TABLES may have already supplied the tables before this supplemental read.
+    // Only a standalone routine-only request needs to distinguish failure from an empty catalog.
     if wants_routines {
         match query_routine_rows(&mut conn, database, object_types, query_limit, query_offset).await {
             Ok(routine_rows) => {
                 objects.extend(routine_rows.iter().map(|row| row_to_object(row, database)));
             }
+            Err(e) if !supplemental && !wants_tables && !wants_triggers && !wants_events => return Err(e),
             Err(e) => {
                 log::warn!("Skipping routines for database `{}` in object browser: {}", database, e);
             }
         }
     }
 
-    if wants_trigger_objects(object_types) {
+    if wants_triggers {
         let triggers_sql = list_triggers_objects_sql(database);
         match conn.query_iter(&triggers_sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -6177,7 +6195,7 @@ pub async fn list_objects(
         }
     }
 
-    if wants_event_objects(object_types) {
+    if wants_events {
         let events_sql = list_events_objects_sql(database);
         match conn.query_iter(&events_sql).await {
             Ok(result) => match result.collect_and_drop::<mysql_async::Row>().await {
@@ -6305,7 +6323,7 @@ pub async fn list_objects_with_logical_tables(
         list_logical_table_objects_show_filtered(pool, database, object_types, query_limit, query_offset).await?;
     let supplemental_types = logical_table_supplemental_types(object_types);
     if !supplemental_types.is_empty() {
-        objects.extend(list_objects(pool, database, Some(&supplemental_types), None, None).await?.objects);
+        objects.extend(list_objects_inner(pool, database, Some(&supplemental_types), None, None, true).await?.objects);
     }
 
     Ok(PagedObjectList { objects, paging_applied })
@@ -13935,7 +13953,8 @@ mod tests {
                     if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
-                    } else if upper == "SHOW FULL TABLES" && recorded_queries.iter().any(|sql| sql == "USE `proxy``db`")
+                    } else if upper == "SHOW FULL TABLES FROM `ROUTINE_DENIED`"
+                        || (upper == "SHOW FULL TABLES" && recorded_queries.iter().any(|sql| sql == "USE `proxy``db`"))
                     {
                         mysql_tls_test_write(&mut socket, 1, &[1]).await;
                         mysql_tls_test_write(&mut socket, 2, &mysql_test_column_def("Tables_in_proxy")).await;
@@ -13950,6 +13969,11 @@ mod tests {
                         }
                     } else if upper.starts_with("SHOW ") && upper.contains("FROM `DENIED`") {
                         let err = mysql_test_err_packet(1044, "42000", "Access denied for database 'denied'");
+                        mysql_tls_test_write(&mut socket, 1, &err).await;
+                    } else if upper.contains("INFORMATION_SCHEMA.ROUTINES")
+                        && upper.contains("ROUTINE_SCHEMA = 'ROUTINE_DENIED'")
+                    {
+                        let err = mysql_test_err_packet(1044, "42000", "Access denied for routines");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
                     } else if upper.contains("INFORMATION_SCHEMA.STATISTICS") && upper.contains("EXPRESSION") {
                         let err = mysql_test_err_packet(
@@ -13984,6 +14008,49 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn mysql_routine_only_listing_reports_denied_metadata_after_fallback() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_doris_metadata_test_server(listener));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(1), 1, &[]).await.unwrap();
+
+        let routines = ["PROCEDURE".into(), "FUNCTION".into()];
+        let result = list_objects(&pool, "routine_denied", Some(&routines), None, None).await;
+        assert!(matches!(result, Err(error) if error.contains("Access denied for routines")));
+        let mixed = ["TABLE".into(), "FUNCTION".into()];
+        list_objects(&pool, "routine_denied", Some(&mixed), None, None).await.unwrap();
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        assert_eq!(queries.iter().filter(|sql| sql.contains("information_schema.ROUTINES")).count(), 4);
+    }
+
+    #[tokio::test]
+    async fn mysql_logical_tables_survive_denied_supplemental_routines() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_doris_metadata_test_server(listener));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(1), 1, &[]).await.unwrap();
+
+        let routines = ["FUNCTION".into()];
+        let result = list_objects_with_logical_tables(&pool, "routine_denied", Some(&routines), None, None).await;
+        assert!(matches!(result, Err(error) if error.contains("Access denied for routines")));
+        let mixed = ["TABLE".into(), "FUNCTION".into()];
+        let result = list_objects_with_logical_tables(&pool, "routine_denied", Some(&mixed), None, None).await.unwrap();
+        assert_eq!(result.objects.len(), 1);
+        assert_eq!(result.objects[0].name, "visible");
+        let all = list_objects_with_logical_tables(&pool, "routine_denied", None, None, None).await.unwrap();
+        assert_eq!(all.objects.len(), 1);
+        assert_eq!(all.objects[0].name, "visible");
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        assert_eq!(queries.iter().filter(|sql| sql.contains("information_schema.ROUTINES")).count(), 6);
+        assert!(queries.iter().any(|sql| sql.contains("information_schema.TRIGGERS")));
+        assert!(queries.iter().any(|sql| sql.contains("information_schema.EVENTS")));
     }
 
     #[tokio::test]
@@ -15798,6 +15865,16 @@ mod tests {
     }
 
     #[test]
+    fn mysql_default_autocommit_uses_clickhouse_compatible_session_syntax() {
+        // ClickHouse/CNCH MySQL protocol accepts `SET AUTOCOMMIT ...` as a no-op,
+        // but `SET SESSION autocommit = 1` falls through to the ClickHouse parser
+        // and fails at position 13 (`SESSION ` is 12 characters).
+        let query = default_autocommit_setup_query("mysql://host/db").expect("default autocommit setup");
+        assert_eq!(query, "SET autocommit = 1");
+        assert!(!query.to_ascii_lowercase().contains("session"));
+    }
+
+    #[test]
     fn mysql_default_autocommit_ignores_user_and_global_variables() {
         for url in [
             "mysql://host/db",
@@ -15806,7 +15883,7 @@ mod tests {
             "mysql://host/db?sessionVariables=%40%40global.autocommit%3D0",
             "mysql://host/db?sessionVariables=sql_mode%3D%27autocommit%3D0%27",
         ] {
-            assert_eq!(default_autocommit_setup_query(url), Some("SET SESSION autocommit = 1"), "{url}");
+            assert_eq!(default_autocommit_setup_query(url), Some("SET autocommit = 1"), "{url}");
         }
     }
 

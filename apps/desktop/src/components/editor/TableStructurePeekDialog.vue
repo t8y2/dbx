@@ -4,6 +4,8 @@ import { GripVertical, KeyRound, Loader2, Maximize2, Minus, X } from "@lucide/vu
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
+import { canFullHighlightTextContent } from "@/lib/common/textContentSearch";
 import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType";
 import { STRUCTURE_PEEK_MAX_Z_INDEX, STRUCTURE_PEEK_MIN_HEIGHT, STRUCTURE_PEEK_MIN_WIDTH, centeredStructurePeekRect, clampStructurePeekRect, defaultStructurePeekSize, resizeStructurePeekRect, type StructurePeekResizeEdge } from "@/lib/editor/structurePeekPanel";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
@@ -16,6 +18,7 @@ defineOptions({ name: "TableStructurePeekDialog" });
 
 const props = defineProps<{
   tableName: string;
+  tableComment?: string | null;
   schema?: string;
   columns: ColumnInfo[];
   ddl?: string;
@@ -41,6 +44,17 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { highlight } = useSqlHighlighter();
+const highlightedDdl = computed(() => {
+  const ddl = props.ddl;
+  if (!ddl || !canFullHighlightTextContent(ddl.length)) return null;
+  // Shiki emits <br> for both LF and CRLF. Preserve the original breaks in
+  // selectable text and encode CR so the HTML parser won't normalize it.
+  const newlines = ddl.matchAll(/\r?\n/g);
+  return highlight(ddl)
+    .replaceAll("\r", "&#13;")
+    .replaceAll("<br>", () => (newlines.next().value?.[0] === "\r\n" ? "&#13;\n" : "\n"));
+});
 const minimized = defineModel<boolean>("minimized", { default: false });
 const collapsed = computed(() => Boolean(props.ddl && minimized.value));
 const searchQuery = ref("");
@@ -63,8 +77,10 @@ let originWidth = 0;
 let originHeight = 0;
 
 const title = computed(() => {
-  const parts = [props.schema, props.tableName].filter((part) => typeof part === "string" && part.length > 0);
-  return parts.length > 0 ? parts.join(".") : props.tableName;
+  const name = props.schema ? `${props.schema}.${props.tableName}` : props.tableName;
+  const label = t("editor.structurePeek.title", { name });
+  const comment = props.tableComment?.trim().replace(/\s+/g, " ");
+  return comment ? `${label} — ${comment}` : label;
 });
 
 const filteredColumns = computed(() => filterObjectBrowserTableColumns(props.columns, searchQuery.value));
@@ -309,7 +325,7 @@ watch(
       :data-pinned-sql-preview="props.ddl ? '' : undefined"
       role="dialog"
       aria-modal="false"
-      :aria-label="t('editor.structurePeek.title', { name: title })"
+      :aria-label="title"
       class="dbx-structure-peek-panel fixed flex flex-col overflow-hidden rounded-lg border border-border bg-popover text-popover-foreground shadow-xl ring-1 ring-border/60"
       :class="{ 'is-dragging': interacting }"
       :style="panelStyle"
@@ -327,7 +343,7 @@ watch(
           <GripVertical class="pointer-events-none h-4 w-4" />
         </button>
         <div class="min-w-0 flex-1 select-none">
-          <div class="truncate text-sm font-medium">{{ t("editor.structurePeek.title", { name: title }) }}</div>
+          <div class="truncate text-sm font-medium" :title="title">{{ title }}</div>
           <div v-if="insertEnabled" class="truncate text-xs text-muted-foreground">{{ t("editor.structurePeek.hint") }}</div>
         </div>
         <Button
@@ -356,7 +372,7 @@ watch(
       </div>
 
       <div v-show="!collapsed" data-no-drag class="dbx-structure-peek-body min-h-0 flex-1 overflow-auto" @pointerdown.stop="onPanelActivate">
-        <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed">{{ props.ddl }}</pre>
+        <pre v-if="props.ddl" class="m-0 cursor-text select-text px-4 py-3 font-mono text-xs leading-relaxed"><span v-if="highlightedDdl" v-html="highlightedDdl" /><template v-else>{{ props.ddl }}</template></pre>
         <div v-else-if="props.loading" class="flex h-40 items-center justify-center">
           <Loader2 class="h-4 w-4 animate-spin text-muted-foreground" />
         </div>

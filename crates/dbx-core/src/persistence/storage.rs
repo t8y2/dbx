@@ -74,6 +74,7 @@ const CONFIG_SECRET_BLOB_KEY: &str = "config";
 pub(crate) const GLOBAL_SECRET_NAMESPACE: &str = "dbx.global";
 const STORAGE_DB_FILE_NAME: &str = "dbx.db";
 static DATA_MIGRATION_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+const STARTUP_SSH_FORWARD_KEY_PREFIX: &str = "startup_ssh_forward:";
 const APP_STATE_EDITOR_SETTINGS_KEY: &str = "editor_settings";
 const APP_STATE_OPEN_TABS_KEY: &str = "open_tabs";
 const APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY: &str = "saved_sql_editor_positions";
@@ -616,6 +617,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1252,6 +1255,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -3432,6 +3436,26 @@ fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
         .map_err(|e| format!("Failed to open db read-only: {e}"))
 }
 
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
+}
+
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
     for table_name in USER_DATA_TABLES {
         if sqlite_table_has_rows(conn, table_name)? {
@@ -4092,6 +4116,22 @@ fn map_history_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<HistoryEntry> {
     })
 }
 
+fn prune_history_source(conn: &Connection, source: &str, limit: u32) -> Result<u64, String> {
+    if limit == 0 {
+        return Ok(0);
+    }
+    // Use idx_history_source_time for both the cutoff and the older range. An
+    // absent cutoff yields NULL, so a short history is left untouched.
+    conn.execute(
+        "DELETE FROM history WHERE source = ?1 AND (executed_at, id) < \
+         (SELECT executed_at, id FROM history WHERE source = ?1 \
+          ORDER BY executed_at DESC, id DESC LIMIT 1 OFFSET ?2)",
+        rusqlite::params![source, limit - 1],
+    )
+    .map(|count| count as u64)
+    .map_err(|e| e.to_string())
+}
+
 fn history_retention_limit_from_settings(settings: &serde_json::Map<String, serde_json::Value>) -> u32 {
     settings
         .get(HISTORY_RETENTION_LIMIT_KEY)
@@ -4234,14 +4274,7 @@ impl Storage {
             )
             .map_err(|e| e.to_string())?;
 
-            if limit != 0 {
-                tx.execute(
-                    "DELETE FROM history WHERE source = ?2 AND id NOT IN \
-                     (SELECT id FROM history WHERE source = ?2 ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                    rusqlite::params![i64::from(limit), source],
-                )
-                .map_err(|e| e.to_string())?;
-            }
+            prune_history_source(&tx, source, limit)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -4417,20 +4450,8 @@ impl Storage {
     }
 
     pub async fn cleanup_mcp_history_retention(&self) -> Result<u64, String> {
-        self.with_conn(|conn| {
-            let limit = load_mcp_history_retention_limit_from_conn(conn)?;
-            if limit == 0 {
-                return Ok(0);
-            }
-            conn.execute(
-                "DELETE FROM history WHERE source = 'mcp' AND id NOT IN \
-                 (SELECT id FROM history WHERE source = 'mcp' ORDER BY executed_at DESC, id DESC LIMIT ?1)",
-                [i64::from(limit)],
-            )
-            .map(|count| count as u64)
-            .map_err(|e| e.to_string())
-        })
-        .await
+        self.with_conn(|conn| prune_history_source(conn, "mcp", load_mcp_history_retention_limit_from_conn(conn)?))
+            .await
     }
 
     pub async fn delete_history_entry(&self, id: &str) -> Result<(), String> {
@@ -5649,6 +5670,8 @@ impl Storage {
                 .optional()
                 .map_err(|e| e.to_string())?;
             let dedicated_keys = [
+                SNIPPET_SYNC_IDS_KEY,
+                SNIPPET_PENDING_CLEANUPS_KEY,
                 APP_APPEARANCE_SETTINGS_KEY,
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
@@ -6182,6 +6205,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6278,11 +6305,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -6411,6 +6438,42 @@ impl Storage {
             })
             .await?;
         json.map(|value| serde_json::from_str(&value).map_err(|e| e.to_string())).transpose()
+    }
+
+    pub async fn load_startup_ssh_forward_ids(&self) -> Result<Vec<String>, String> {
+        self.with_conn(|conn| {
+            let mut statement = conn
+                .prepare("SELECT substr(key, length(?1) + 1) FROM app_state WHERE key GLOB (?1 || '*') ORDER BY key")
+                .map_err(|error| error.to_string())?;
+            let rows = statement
+                .query_map([STARTUP_SSH_FORWARD_KEY_PREFIX], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            rows.collect::<Result<Vec<String>, _>>().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    pub async fn set_startup_ssh_forward(&self, connection_id: &str, enabled: bool) -> Result<(), String> {
+        let key = format!("{STARTUP_SSH_FORWARD_KEY_PREFIX}{connection_id}");
+        let connection_id = connection_id.to_owned();
+        self.with_conn(move |conn| {
+            if enabled {
+                let saved = conn
+                    .execute(
+                        "INSERT OR REPLACE INTO app_state (key, value_json)
+                         SELECT ?1, 'true' WHERE EXISTS (SELECT 1 FROM connections WHERE id = ?2)",
+                        params![key, connection_id],
+                    )
+                    .map_err(|error| error.to_string())?;
+                if saved == 0 {
+                    return Err("The saved connection no longer exists.".into());
+                }
+            } else {
+                conn.execute("DELETE FROM app_state WHERE key = ?1", [key]).map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     pub async fn save_editor_settings(&self, settings: &serde_json::Value) -> Result<(), String> {
@@ -6731,20 +6794,63 @@ impl Storage {
         self.save_app_settings_json(&settings).await
     }
 
+    // Read and write the two per-provider maps in one transaction. A late
+    // cleanup must not restore an ID changed by another settings window.
+    async fn update_snippet_settings<T, F>(&self, provider: &str, update: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut SnippetSyncState) -> Result<T, String> + Send + 'static,
+    {
+        let provider = provider.to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = app_settings_map_from_conn(&tx)?;
+            let mut state = Self::snippet_state_from_settings(&settings, &provider)?;
+            let result = update(&mut state)?;
+            let cleanup = state.pending_cleanup.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
+            for (key, value) in [
+                (SNIPPET_SYNC_IDS_KEY, state.snippet_id.map(serde_json::Value::String)),
+                (SNIPPET_PENDING_CLEANUPS_KEY, cleanup),
+            ] {
+                let entries = settings
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid snippet settings: {key}"))?;
+                if let Some(value) = value {
+                    entries.insert(provider.clone(), value);
+                } else {
+                    entries.remove(&provider);
+                }
+            }
+            write_app_settings_map(&tx, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_snippet_sync_id(&self, provider: &str, snippet_id: Option<&str>) -> Result<(), String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        match snippet_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => {
-                ids.insert(provider.to_string(), serde_json::Value::String(id.to_string()));
+        let id = snippet_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            state.snippet_id = id;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
             }
-            None => {
-                ids.remove(provider);
-            }
-        }
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-        self.save_app_settings_json(&settings).await
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
@@ -6757,34 +6863,36 @@ impl Storage {
         replacement_snippet_id: &str,
         legacy_snippet_id: &str,
         expected_content_hash: &str,
+        expected_saved_id: Option<&str>,
     ) -> Result<(), String> {
-        let replacement_snippet_id = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?;
-        let legacy_snippet_id = required_snippet_state_value(legacy_snippet_id, "legacy snippet id")?;
-        let expected_content_hash = required_snippet_state_value(expected_content_hash, "legacy content hash")?;
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        ids.insert(provider.to_string(), serde_json::Value::String(replacement_snippet_id.to_string()));
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        pending_cleanups.insert(
-            provider.to_string(),
-            serde_json::to_value(SnippetPendingCleanup {
-                snippet_id: legacy_snippet_id.to_string(),
-                expected_content_hash: expected_content_hash.to_string(),
-            })
-            .map_err(|e| e.to_string())?,
-        );
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await
+        let replacement = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?.to_string();
+        let pending = validate_snippet_pending_cleanup(SnippetPendingCleanup {
+            snippet_id: legacy_snippet_id.to_string(),
+            expected_content_hash: expected_content_hash.to_string(),
+        })?;
+        let expected = expected_saved_id.map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id != expected {
+                return Err(format!(
+                    "The saved snippet changed during migration. Encrypted snippet {replacement} was created, but the saved ID was not replaced and legacy snippet {} was not deleted.",
+                    pending.snippet_id
+                ));
+            }
+            state.snippet_id = Some(replacement);
+            state.pending_cleanup = Some(pending);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_state(&self, provider: &str) -> Result<SnippetSyncState, String> {
-        let settings = self.load_app_settings_json().await?;
+        Self::snippet_state_from_settings(&self.load_app_settings_json().await?, provider)
+    }
+
+    fn snippet_state_from_settings(
+        settings: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Result<SnippetSyncState, String> {
         let snippet_id = settings
             .get(SNIPPET_SYNC_IDS_KEY)
             .and_then(serde_json::Value::as_object)
@@ -6811,31 +6919,15 @@ impl Storage {
         provider: &str,
         expected: &SnippetPendingCleanup,
     ) -> Result<bool, String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let Some(current) = pending_cleanups
-            .get(provider)
-            .cloned()
-            .map(serde_json::from_value::<SnippetPendingCleanup>)
-            .transpose()
-            .map_err(|e| format!("invalid pending snippet cleanup state: {e}"))?
-            .map(validate_snippet_pending_cleanup)
-            .transpose()?
-        else {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        };
-        if current != *expected {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        }
-        pending_cleanups.remove(provider);
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await?;
-        Ok(true)
+        let expected = expected.clone();
+        self.update_snippet_settings(provider, move |state| {
+            if state.pending_cleanup.as_ref() != Some(&expected) {
+                return Ok(false);
+            }
+            state.pending_cleanup = None;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn save_max_agent_turns(&self, max_agent_turns: u32) -> Result<(), String> {
@@ -8171,6 +8263,18 @@ fn preserve_unreadable_connections_for_replacement(
     Ok(preserved_ids)
 }
 
+fn delete_unreferenced_startup_ssh_forwards(tx: &Transaction<'_>) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM app_state
+         WHERE key GLOB (?1 || '*') AND NOT EXISTS (
+             SELECT 1 FROM connections WHERE id = substr(app_state.key, length(?1) + 1)
+         )",
+        [STARTUP_SSH_FORWARD_KEY_PREFIX],
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
+}
+
 fn delete_unreferenced_connection_secrets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     retained_ids: &[String],
@@ -8390,6 +8494,7 @@ impl Storage {
                 )
                 .map_err(|e| e.to_string())?;
             }
+            delete_unreferenced_startup_ssh_forwards(&tx)?;
             tx.commit().map_err(|e| e.to_string())
         })
         .await
@@ -8509,6 +8614,7 @@ impl Storage {
                     params![mqtt_history_key, mqtt_retention_key],
                 )
                 .map_err(|e| e.to_string())?;
+                delete_unreferenced_startup_ssh_forwards(&tx)?;
             }
             tx.commit().map_err(|e| e.to_string())?;
             Ok(removed)
@@ -9543,38 +9649,39 @@ impl Storage {
 
     pub async fn load_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
         let id = id.to_string();
-        self.with_conn(move |conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
-                     FROM saved_sql_files WHERE id = ?1",
-                )
-                .map_err(|e| e.to_string())?;
-            match stmt.query_row([id], |row| {
-                Ok(SavedSqlFile {
-                    id: row.get(0)?,
-                    connection_id: row.get(1)?,
-                    folder_id: row.get(2)?,
-                    name: row.get(3)?,
-                    database: row.get(4)?,
-                    catalog: row.get(5)?,
-                    schema: row.get(6)?,
-                    sql: row.get(7)?,
-                    sql_loaded: true,
-                    order_index: row.get(8)?,
-                    open_count: row.get(9)?,
-                    opened_at: row.get(10)?,
-                    created_at: row.get(11)?,
-                    updated_at: row.get(12)?,
-                    is_default_query: row.get(13)?,
-                })
-            }) {
-                Ok(file) => Ok(Some(file)),
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(err) => Err(err.to_string()),
-            }
-        })
-        .await
+        self.with_conn(move |conn| Self::select_saved_sql_file(conn, &id)).await
+    }
+
+    fn select_saved_sql_file(conn: &rusqlite::Connection, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query \
+                 FROM saved_sql_files WHERE id = ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        match stmt.query_row([id], |row| {
+            Ok(SavedSqlFile {
+                id: row.get(0)?,
+                connection_id: row.get(1)?,
+                folder_id: row.get(2)?,
+                name: row.get(3)?,
+                database: row.get(4)?,
+                catalog: row.get(5)?,
+                schema: row.get(6)?,
+                sql: row.get(7)?,
+                sql_loaded: true,
+                order_index: row.get(8)?,
+                open_count: row.get(9)?,
+                opened_at: row.get(10)?,
+                created_at: row.get(11)?,
+                updated_at: row.get(12)?,
+                is_default_query: row.get(13)?,
+            })
+        }) {
+            Ok(file) => Ok(Some(file)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
     }
 
     pub async fn save_saved_sql_folder(&self, folder: &SavedSqlFolder) -> Result<(), String> {
@@ -9637,46 +9744,114 @@ impl Storage {
 
     pub async fn save_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
         let file = file.clone();
+        self.with_conn(move |conn| Self::write_saved_sql_file(conn, &file, true).map(|_| ())).await
+    }
+
+    pub async fn restore_saved_sql_file(&self, file: &SavedSqlFile) -> Result<(), String> {
+        let file = file.clone();
         self.with_conn(move |conn| {
-            conn.execute(
-                "INSERT INTO saved_sql_files \
-                 (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
-                 ON CONFLICT(id) DO UPDATE SET \
-                 connection_id = excluded.connection_id, \
-                 folder_id = excluded.folder_id, \
-                 name = excluded.name, \
-                 database_name = excluded.database_name, \
-                 catalog_name = excluded.catalog_name, \
-                 schema_name = excluded.schema_name, \
-                 sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
-                 order_index = excluded.order_index, \
-                 open_count = excluded.open_count, \
-                 opened_at = excluded.opened_at, \
-                 updated_at = excluded.updated_at, \
-                 is_default_query = excluded.is_default_query",
-                params![
-                    file.id,
-                    file.connection_id,
-                    file.folder_id,
-                    file.name,
-                    file.database,
-                    file.catalog,
-                    file.schema,
-                    file.sql,
-                    file.order_index,
-                    file.open_count,
-                    file.opened_at,
-                    file.created_at,
-                    file.updated_at,
-                    file.is_default_query,
-                    file.sql_loaded
-                ],
-            )
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, file.folder_id.as_deref())?;
+            if Self::write_saved_sql_file(&tx, &file, false)? == 0 {
+                return Err("This SQL file already exists.".to_string());
+            }
+            tx.commit().map_err(|error| error.to_string())
         })
         .await
+    }
+
+    fn check_saved_sql_restore_folder(conn: &rusqlite::Connection, folder_id: Option<&str>) -> Result<(), String> {
+        if let Some(folder_id) = folder_id {
+            let exists: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM saved_sql_folders WHERE id = ?1)", [folder_id], |row| {
+                    row.get(0)
+                })
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("The original SQL library folder no longer exists.".to_string());
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn restore_saved_sql_file_location(
+        &self,
+        id: String,
+        from_folder_id: Option<String>,
+        to_folder_id: Option<String>,
+        order_index: i64,
+    ) -> Result<(), String> {
+        if from_folder_id == to_folder_id {
+            return Ok(());
+        }
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            Self::check_saved_sql_restore_folder(&tx, to_folder_id.as_deref())?;
+            let changed = tx
+                .execute(
+                    "UPDATE saved_sql_files SET folder_id = ?3, order_index = ?4 \
+                     WHERE id = ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '')",
+                    params![id, from_folder_id, to_folder_id, order_index],
+                )
+                .map_err(|error| error.to_string())?;
+            if changed != 1 {
+                return Err("The SQL file was moved or deleted in another window.".to_string());
+            }
+            tx.execute(
+                "UPDATE saved_sql_files SET order_index = order_index + 1 \
+                 WHERE id != ?1 AND COALESCE(folder_id, '') = COALESCE(?2, '') AND order_index >= ?3",
+                params![id, to_folder_id, order_index],
+            )
+            .map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())
+        })
+        .await
+    }
+
+    fn write_saved_sql_file(
+        conn: &rusqlite::Connection,
+        file: &SavedSqlFile,
+        allow_update: bool,
+    ) -> Result<usize, String> {
+        conn.execute(
+            "INSERT INTO saved_sql_files \
+             (id, connection_id, folder_id, name, database_name, catalog_name, schema_name, sql_text, order_index, open_count, opened_at, created_at, updated_at, is_default_query) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+             ON CONFLICT(id) DO UPDATE SET \
+             connection_id = excluded.connection_id, \
+             folder_id = excluded.folder_id, \
+             name = excluded.name, \
+             database_name = excluded.database_name, \
+             catalog_name = excluded.catalog_name, \
+             schema_name = excluded.schema_name, \
+             sql_text = CASE WHEN ?15 THEN excluded.sql_text ELSE saved_sql_files.sql_text END, \
+             order_index = excluded.order_index, \
+             open_count = excluded.open_count, \
+             opened_at = excluded.opened_at, \
+             updated_at = excluded.updated_at, \
+             is_default_query = excluded.is_default_query WHERE ?16",
+            params![
+                file.id,
+                file.connection_id,
+                file.folder_id,
+                file.name,
+                file.database,
+                file.catalog,
+                file.schema,
+                file.sql,
+                file.order_index,
+                file.open_count,
+                file.opened_at,
+                file.created_at,
+                file.updated_at,
+                file.is_default_query,
+                file.sql_loaded,
+                allow_update
+            ],
+        )
+        .map_err(|e| e.to_string())
     }
 
     /// One transaction and one prepared statement per selection. A row failure
@@ -9735,6 +9910,19 @@ impl Storage {
                 return Err("Default query no longer exists".to_string());
             }
             Ok(())
+        })
+        .await
+    }
+
+    pub async fn take_saved_sql_file(&self, id: &str) -> Result<Option<SavedSqlFile>, String> {
+        let id = id.to_string();
+        self.with_conn(move |conn| {
+            let tx =
+                conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
+            let file = Self::select_saved_sql_file(&tx, &id)?;
+            tx.execute("DELETE FROM saved_sql_files WHERE id = ?1", [&id]).map_err(|error| error.to_string())?;
+            tx.commit().map_err(|error| error.to_string())?;
+            Ok(file)
         })
         .await
     }
@@ -10717,7 +10905,8 @@ fn apply_sync_connections_in_tx(
     if merge_existing {
         Ok(())
     } else {
-        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)
+        delete_unreferenced_connection_secrets_in_tx(tx, &retained_ids)?;
+        delete_unreferenced_startup_ssh_forwards(tx)
     }
 }
 
@@ -11005,6 +11194,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -13760,6 +13950,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn history_retention_cutoff_handles_ties_and_late_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        storage.save_history_retention_limit(200).await.unwrap();
+        seed_history_backlog(&storage, 199).await;
+        let entry = history_entry("z", "conn", "Main", "app", "select 2", "2026-07-18T12:00:00Z", true);
+        storage.save_history_entry(&entry).await.unwrap();
+        storage.save_history_entry(&entry).await.unwrap();
+        let older = history_entry("old", "conn", "Main", "app", "select 3", "2026-07-17T12:00:00Z", true);
+        storage.save_history_entry(&older).await.unwrap();
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "old"));
+        write_source_history(&storage, "sql").await;
+        let rows = storage.load_history_entries(201, 0, None).await.unwrap();
+        assert_eq!(rows.len(), 200);
+        assert!(!rows.iter().any(|r| r.id == "00000"));
+    }
+
+    #[tokio::test]
     async fn history_retention_sources_are_independent_and_unlimited() {
         for (sql_limit, mcp_limit, sql_expected, mcp_expected) in [
             (200, 1000, 200, 1000),
@@ -15975,6 +16185,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_ssh_forward_selection_follows_saved_connection_lifetime() {
+        let path = temp_db_path("startup-ssh-forward-lifetime");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let kept = plain_connection("kept", "");
+        let removed = plain_connection("removed", "");
+        storage.save_connections(&[kept.clone(), removed.clone()]).await.unwrap();
+        storage.set_startup_ssh_forward(&kept.id, true).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+
+        storage.save_connections(std::slice::from_ref(&kept)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept.id.clone(), removed.id.clone()]);
+
+        storage.delete_connections(std::slice::from_ref(&removed.id)).await.unwrap();
+        assert!(storage.set_startup_ssh_forward(&removed.id, true).await.is_err());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.save_mcp_global_policy(&McpGlobalPolicy { read_only: false, ..Default::default() }).await.unwrap();
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        assert!(storage.remove_connection_for_mcp(&removed.id).await.unwrap());
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap().as_slice(), std::slice::from_ref(&kept.id));
+
+        storage.set_startup_ssh_forward(&removed.id, true).await.unwrap();
+        let codec = storage.secret_codec_for_write(false).await.unwrap();
+        let kept_id = kept.id.clone();
+        storage
+            .with_conn(move |conn| {
+                let tx = conn
+                    .transaction_with_behavior(TransactionBehavior::Immediate)
+                    .map_err(|error| error.to_string())?;
+                super::apply_sync_connections_in_tx(&tx, &codec, &[kept], false)?;
+                tx.commit().map_err(|error| error.to_string())
+            })
+            .await
+            .unwrap();
+        storage.save_connections(std::slice::from_ref(&removed)).await.unwrap();
+        assert_eq!(storage.load_startup_ssh_forward_ids().await.unwrap(), [kept_id]);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
     async fn mcp_connection_mutations_are_atomic_and_recheck_policy() {
         let path = temp_db_path("mcp-connection-mutation-guard");
         let storage = crate::persistence::test_storage::open(&path).await.unwrap();
@@ -16259,6 +16512,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -16285,6 +16539,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -18280,10 +18535,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_app_settings_and_cleanup_cannot_undo_a_snippet_selection() {
+        let db = temp_db_path("snippet-target-race");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_migration_state("github", "replacement", "legacy", "hash", None).await.unwrap();
+        storage.save_app_settings_json(&stale).await.unwrap();
+        let migrated = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(migrated.snippet_id.as_deref(), Some("replacement"));
+        let pending = migrated.pending_cleanup.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_sync_id("github", Some("other")).await.unwrap();
+        assert!(storage.clear_snippet_pending_cleanup_if_matches("github", &pending).await.unwrap());
+        storage.save_app_settings_json(&stale).await.unwrap();
+        drop(storage);
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let current = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("other"));
+        assert!(current.pending_cleanup.is_none());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[tokio::test]
     async fn pending_snippet_cleanup_survives_restart_and_clears_only_when_matched() {
         let db = temp_db_path("snippet-cleanup-restart");
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();

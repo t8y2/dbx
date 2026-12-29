@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h } from "vue";
+import { createApp, h, nextTick } from "vue";
 import { createPinia } from "pinia";
 import { afterEach, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -40,12 +40,17 @@ const columns = names.map((name) => ({ name, data_type: "NUMBER", is_nullable: f
 const pk = { name: "PK_ITEMS", constraint_type: "PRIMARY KEY", columns: names, definition: "", ref_columns: [] };
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["existingPrimaryKey"]) {
+  // The debounced SQL preview reads the same metadata as an explicit key edit.
+  // Keep it out of the interaction under test, even on a busy worker.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.mocked(api.getColumns).mockResolvedValue(columns);
   vi.mocked(api.listConstraints).mockResolvedValue([pk]);
+  vi.mocked(api.getTablePartitionStatus).mockResolvedValue({ isPartitionedParent: false, isPartition: false, isForeign: false });
   const host = document.createElement("div");
   document.body.append(host);
   const draft: TableStructureEditorDraft = {
@@ -69,7 +74,8 @@ async function mountEditor(existingPrimaryKey?: TableStructureEditorDraft["exist
   vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   app.mount(host);
   const drop = () => host.querySelector<HTMLButtonElement>('[data-test="structure-drop-primary-key"]')!;
-  await vi.waitFor(() => expect(drop()).toBeTruthy());
+  await nextTick();
+  expect(drop()).toBeTruthy();
   return {
     host,
     drop,
@@ -121,6 +127,7 @@ it("keeps a column edit made while the primary key metadata is loading", async (
     expect(name.disabled).toBe(false);
     name.value = "CHANGED";
     name.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
     finish();
     await vi.waitFor(() => expect(readOracleIndexSnapshot).toHaveBeenCalledOnce());
     await vi.waitFor(() => expect(editor.host.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("CHANGED"));

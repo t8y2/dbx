@@ -16,6 +16,7 @@ public final class AgentProtocol {
     public static final String METHOD_VALIDATE_SESSION = "validate_session";
     public static final String METHOD_CANCEL_SESSION = "cancel_session";
     public static final String METHOD_TEST_CONNECTION = "test_connection";
+    public static final String METHOD_CHANGE_EXPIRED_PASSWORD = "change_expired_password";
     public static final String METHOD_CONNECTION_PARAMETERS = "connection_parameters";
     public static final String METHOD_VALIDATE_CONNECTION = "validate_connection";
     public static final String METHOD_CONNECTION_INFO = "connection_info";
@@ -70,6 +71,9 @@ public final class AgentProtocol {
     // DatabaseAgent implementation. They are intentionally excluded from
     // COMMON_METHODS so the handshake of unrelated drivers stays unchanged.
     public static final String METHOD_PL_DEBUG_PROBE = "pl_debug_probe";
+    public static final String METHOD_PL_ROUTINE_INSPECT = "pl_routine_inspect";
+    public static final String METHOD_PL_ROUTINE_EXECUTE = "pl_routine_execute";
+    public static final String METHOD_PL_ROUTINE_CANCEL = "pl_routine_cancel";
     public static final String METHOD_PL_DEBUG_INSPECT = "pl_debug_inspect";
     public static final String METHOD_PL_DEBUG_RESOLVE_TARGET = "pl_debug_resolve_target";
     public static final String METHOD_PL_DEBUG_COMPILE = "pl_debug_compile";
@@ -211,6 +215,8 @@ public final class AgentProtocol {
     public static final String CAPABILITY_EXACT_METADATA_IDENTITY_V1 = "exact_metadata_identity_v1";
     public static final String CAPABILITY_DATAPUMP_V1 = "datapump_v1";
     public static final String CAPABILITY_QUERY_PAGE_BYTES_V1 = "query_page_bytes_v1";
+    public static final String CAPABILITY_PL_ROUTINE_INSPECT_V1 = "pl_routine_inspect_v1";
+    public static final String CAPABILITY_PL_ROUTINE_EXECUTE_V2 = "pl_routine_execute_v2";
     public static final String CAPABILITY_ZOOKEEPER_ENDPOINT_ROUTES = "zookeeper_endpoint_routes";
 
     public static final List<String> CAPABILITIES = Collections.unmodifiableList(Arrays.asList(
@@ -254,7 +260,9 @@ public final class AgentProtocol {
         CAPABILITY_NATIVE_JOB_SESSION_V1,
         CAPABILITY_EXACT_METADATA_IDENTITY_V1,
         CAPABILITY_DATAPUMP_V1,
-        CAPABILITY_QUERY_PAGE_BYTES_V1
+        CAPABILITY_QUERY_PAGE_BYTES_V1,
+        CAPABILITY_PL_ROUTINE_INSPECT_V1,
+        CAPABILITY_PL_ROUTINE_EXECUTE_V2
     ));
 
     public static final List<String> MULTI_SESSION_CAPABILITIES;
@@ -370,6 +378,8 @@ public final class AgentProtocol {
             METHOD_VALIDATE_SESSION,
             METHOD_CANCEL_SESSION
         ));
+        int changeExpiredAt = methods.indexOf(METHOD_TEST_CONNECTION) + 1;
+        methods.add(changeExpiredAt, METHOD_CHANGE_EXPIRED_PASSWORD);
         // Data Pump RPCs only exist in the multi-session (v2) protocol surface;
         // inserted before disconnect to mirror the v2 contract file order.
         int datapumpAt = methods.indexOf(METHOD_DISCONNECT);
@@ -457,6 +467,14 @@ public final class AgentProtocol {
         if (!supported) return result;
         java.util.ArrayList<String> capabilities = new java.util.ArrayList<>(result.capabilities);
         capabilities.add(CAPABILITY_EXACT_METADATA_IDENTITY_V1);
+        return new HandshakeResult(result.protocolVersion, result.agentProtocolVersion, capabilities, result.plDebug);
+    }
+
+    public static HandshakeResult withOrdinaryRoutines(HandshakeResult result, boolean supported) {
+        if (!supported) return result;
+        java.util.ArrayList<String> capabilities = new java.util.ArrayList<>(result.capabilities);
+        capabilities.add(CAPABILITY_PL_ROUTINE_INSPECT_V1);
+        capabilities.add(CAPABILITY_PL_ROUTINE_EXECUTE_V2);
         return new HandshakeResult(result.protocolVersion, result.agentProtocolVersion, capabilities, result.plDebug);
     }
 

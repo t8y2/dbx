@@ -5,6 +5,7 @@ import { DynamicScroller, DynamicScrollerItem } from "vue-virtual-scroller";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
 import { countCompareSelection, isCompareRowSelected, setCompareSelection, toggleCompareSelection } from "@/lib/dataGrid/dataCompareSelection";
 import { useI18n } from "vue-i18n";
+import dayjs from "dayjs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -1002,7 +1003,7 @@ async function exportDiffResultsXlsx() {
 
   exportingDiffs.value = true;
   try {
-    let outputPath = `data-compare-diffs-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    let outputPath = `data-compare-diffs-${dayjs().format("YYYY-MM-DD")}.xlsx`;
     if (isTauriRuntime()) {
       const path = await promptExportSavePath({ defaultFileName: outputPath, filters: [{ name: "Excel", extensions: ["xlsx"] }] });
       if (!path) return;

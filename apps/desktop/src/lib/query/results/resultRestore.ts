@@ -28,6 +28,11 @@ export function createResultSelection(findTab: (id: string) => QueryTab | undefi
     const current = () => selections.get(tab) === selection && findTab(tab.id) === tab && (!guard || guard());
 
     async function select(runId: string, trim = true) {
+      const parallel = tab.parallelResultRuns?.find((run) => run.id === runId);
+      if (parallel && current()) {
+        projectResultRun(tab, parallel);
+        return true;
+      }
       if (tab.pendingResultRun?.id === runId && current()) {
         // A pending tab has no snapshot. Project its loading state without
         // making it the active owner of a saved result.

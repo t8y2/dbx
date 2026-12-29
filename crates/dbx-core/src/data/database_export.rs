@@ -12099,6 +12099,8 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         .unwrap();
 
         let exported_sql = build_export_sql_insert(options).unwrap();
+        assert!(!exported_sql.contains("SQL%ROWCOUNT"));
+        assert!(!exported_sql.contains(":dbx_lob_"));
         let split = crate::sql::split_sql_statements_for_database(&exported_sql, DatabaseType::Oracle);
         assert_eq!(split.len(), 5);
 
@@ -12118,6 +12120,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             assert!(statement.ends_with("RAISE;\nEND;\nEND;"), "{statement}");
             assert!(statement.contains(&format!("VALUES ({expected_id}, dbx_blob_blk.dbx_lob_0,")), "{statement}");
             assert!(!statement.contains("EXECUTE IMMEDIATE"));
+            assert_eq!(statement.matches("FREETEMPORARY(dbx_lob_0)").count(), 2);
             let mut reassembled = String::new();
             for line in statement.lines() {
                 if let Some(rest) = line.strip_prefix("DBMS_LOB.WRITEAPPEND(dbx_lob_0, ") {

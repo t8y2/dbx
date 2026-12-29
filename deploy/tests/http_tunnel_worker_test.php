@@ -207,6 +207,37 @@ function assert_http_open_waits_for_target(string $baseDir, $target, int $target
             fclose($peer);
             file_get_contents($script . 'dbx_action=close&dbx_session=ready123', false, $context);
             wait_for_path($stateDir . '/ready123/closed', 2);
+
+            $body = file_get_contents($script . $open . $targetPort . '&dbx_session=halfclose123', false, $context);
+            assert_same('{"ok":true}', $body, 'half-close session opens');
+            $peer = stream_socket_accept($target, 1);
+            assert_same(true, is_resource($peer), 'half-close worker connects to the target');
+            stream_set_timeout($peer, 2);
+            $write = stream_context_create(['http' => [
+                'method' => 'POST',
+                'header' => "X-DBX-Tunnel-Token: $token\r\nContent-Type: application/octet-stream\r\n",
+                'content' => 'TDS-PRELOGIN',
+                'timeout' => 4,
+            ]]);
+            $body = file_get_contents($script . 'dbx_action=write&dbx_session=halfclose123', false, $write);
+            assert_same('{"ok":true}', $body, 'last write is queued');
+            $read = $script . 'dbx_action=read&dbx_session=halfclose123';
+            file_get_contents($read . '&dbx_wait_ms=0&dbx_write_eof=1', false, $context);
+            assert_same(true, str_contains($http_response_header[0] ?? '', ' 204 '), 'empty poll keeps the read side open');
+            assert_same(true, in_array('X-DBX-Tunnel-Write-EOF: 1', $http_response_header, true), 'worker supports write EOF');
+            assert_same('TDS-PRELOGIN', stream_get_contents($peer), 'target receives the entire request before FIN');
+            assert_same(true, feof($peer), 'target receives FIN without a full close');
+            write_all($peer, 'TDS-');
+            assert_same('TDS-', file_get_contents($read, false, $context), 'target can reply after FIN');
+            file_get_contents($read . '&dbx_wait_ms=50', false, $context);
+            assert_same(true, str_contains($http_response_header[0] ?? '', ' 204 '), 'reply can pause between chunks');
+            write_all($peer, 'ACK');
+            fclose($peer);
+            wait_for_path($stateDir . '/halfclose123/closed', 2);
+            assert_same('ACK', file_get_contents($read, false, $context), 'final bytes precede target EOF');
+            file_get_contents($read, false, $context);
+            assert_same(true, str_contains($http_response_header[0] ?? '', ' 410 '), 'read closes after final bytes');
+            file_get_contents($script . 'dbx_action=close&dbx_session=halfclose123', false, $context);
         } finally {
             fclose($closedTarget);
         }

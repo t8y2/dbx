@@ -124,6 +124,9 @@ function handle_write(): void
 {
     $dir = existing_session_dir(request_session());
     ensure_session_alive($dir);
+    if (is_file($dir . DIRECTORY_SEPARATOR . 'write.eof')) {
+        respond_error(410, 'Tunnel write side closed');
+    }
     $data = file_get_contents('php://input');
     if ($data !== false && $data !== '') {
         append_chunk($dir, 'in', $data);
@@ -134,6 +137,13 @@ function handle_write(): void
 function handle_read(): void
 {
     $dir = existing_session_dir(request_session());
+    // 客户端收到最后一次写入确认后，借下一次读取通知工作进程关闭写端。
+    if (request_param('dbx_write_eof') === '1' && function_exists('stream_socket_shutdown')) {
+        if (!touch($dir . DIRECTORY_SEPARATOR . 'write.eof')) {
+            throw new RuntimeException('Failed to signal tunnel write shutdown');
+        }
+        header('X-DBX-Tunnel-Write-EOF: 1');
+    }
     $waitMs = max(0, min(5000, (int) (request_param('dbx_wait_ms', '1000'))));
     $deadline = microtime(true) + ($waitMs / 1000);
 
@@ -226,6 +236,7 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout, b
     $expiresAt = time() + $DBX_TUNNEL_MAX_SESSION_SECONDS;
     $lastActivity = time();
     $idlePolls = 0;
+    $writeClosed = false;
 
     try {
         while (time() < $expiresAt) {
@@ -234,11 +245,21 @@ function run_worker(string $dir, string $host, int $port, int $connectTimeout, b
             }
 
             $activity = false;
-            $inbound = drain_chunks($dir, 'in');
-            if ($inbound !== '') {
-                write_all($socket, $inbound);
-                $lastActivity = time();
-                $activity = true;
+            if (!$writeClosed) {
+                // 先检查标记再取队列，避免最后一批数据在取队列和发送 FIN 之间入队。
+                $finishWriting = is_file($dir . DIRECTORY_SEPARATOR . 'write.eof');
+                $inbound = drain_chunks($dir, 'in');
+                if ($inbound !== '') {
+                    write_all($socket, $inbound);
+                    $lastActivity = time();
+                    $activity = true;
+                }
+                if ($finishWriting) {
+                    if (!stream_socket_shutdown($socket, STREAM_SHUT_WR)) {
+                        throw new RuntimeException('Failed to shut down target database write side');
+                    }
+                    $writeClosed = true;
+                }
             }
 
             $read = [$socket];

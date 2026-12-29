@@ -72,7 +72,7 @@ export const COLUMN_WIDTH_DENSITY_PRESETS: Record<ColumnWidthDensity, ColumnWidt
 };
 
 // 全角字符（CJK 等）按 2 倍宽度估算，确保中文字段名完整显示
-function estimateTextWidth(text: string, padding: number, charWidth: number): number {
+export function estimateTextWidth(text: string, padding: number, charWidth: number): number {
   let width = 0;
   for (const ch of text) {
     width += ch.codePointAt(0)! > 0x7e ? charWidth * 2 : charWidth;

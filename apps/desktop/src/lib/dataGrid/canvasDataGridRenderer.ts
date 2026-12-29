@@ -1,4 +1,5 @@
 import { gridCellDisplayValue, type CellValue } from "@/lib/dataGrid/cellValue";
+import { splitZeroWidthText, type ZeroWidthSegment } from "@/lib/dataGrid/zeroWidthChars";
 import { BOOLEAN_CHECKBOX_SIZE, isBooleanCellValue, normalizeBooleanCellValue } from "@/lib/dataGrid/dataGridBooleanColumn";
 import { resolveDataGridCellTextRole } from "@/lib/dataGrid/dataGridCellTextVisual";
 import type { DataGridTypeVisualKind } from "@/lib/dataGrid/dataGridColumnType";
@@ -167,6 +168,7 @@ export interface DrawCanvasDataGridOptions {
   booleanDisplayMode?: "checkbox" | "dropdown";
   flatteningMultiLineEnabled: boolean;
   showWhitespace?: boolean;
+  showZeroWidthChars?: boolean;
   stripedRows?: boolean;
   zebraStriping?: boolean;
   zebraRowBg?: string;
@@ -390,6 +392,44 @@ function fillCanvasText(ctx: CanvasRenderingContext2D, text: string, x: number, 
   ctx.fillText(text, x, alignCanvasPixel(centerY + (offset ?? 0), scaleY));
 }
 
+function drawZeroWidthText(ctx: CanvasRenderingContext2D, segments: ZeroWidthSegment[], anchorX: number, textY: number, maxWidth: number, rowHeight: number, isDark: boolean, scaleY: number, baselineOffsets: ReadonlyMap<string, number | null>): number {
+  const right = ctx.textAlign === "right";
+  const direction = right ? -1 : 1;
+  const ellipsisWidth = ctx.measureText("...").width;
+  let used = 0;
+  // 从对齐端依次排版。标记必须完整显示，不能把截断的码位误读成另一个字符。
+  for (let i = 0; i < segments.length; i++) {
+    const { raw, code } = segments[right ? segments.length - 1 - i : i]!;
+    const x = anchorX + used * direction;
+    const remaining = maxWidth - used;
+    const width = ctx.measureText(code ?? raw).width + (code ? 8 : 0);
+    if (width > remaining || (!code && i + 1 < segments.length && width + ellipsisWidth > remaining)) {
+      if (remaining < ellipsisWidth) break;
+      const text = code ? "..." : fitCanvasText(ctx, right ? "..." + raw : raw + "...", remaining, right ? "right" : "left");
+      fillCanvasText(ctx, text, x, textY, scaleY, baselineOffsets);
+      used += ctx.measureText(text).width;
+      break;
+    }
+    if (code) {
+      // 标记的画笔状态只在本段生效，后续文字继续使用单元格原有的类型色和字体。
+      ctx.save();
+      try {
+        const height = Math.max(1, rowHeight - 8);
+        ctx.fillStyle = isDark ? "rgba(245, 158, 11, 0.22)" : "rgba(245, 158, 11, 0.16)";
+        ctx.fillRect((right ? x - width : x) + 1, textY - height / 2, width - 2, height);
+        ctx.fillStyle = isDark ? "rgb(253, 224, 71)" : "rgb(180, 83, 9)";
+        fillCanvasText(ctx, code, x + direction * 4, textY, scaleY, baselineOffsets);
+      } finally {
+        ctx.restore();
+      }
+    } else {
+      fillCanvasText(ctx, raw, x, textY, scaleY, baselineOffsets);
+    }
+    used += width;
+  }
+  return used;
+}
+
 function resolveCanvasRenderState(canvas: HTMLCanvasElement, ctx: CanvasRenderingContext2D, isDark: boolean, styleKey?: string): CanvasRenderState {
   const canvasStyle = getComputedStyle(canvas);
   const cacheKey = `${styleKey ?? "default"}:${isDark ? "dark" : "light"}:${canvasStyle.fontFamily}:${canvasStyle.fontSize}`;
@@ -496,6 +536,7 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
     booleanDisplayMode = "dropdown",
     flatteningMultiLineEnabled,
     showWhitespace = false,
+    showZeroWidthChars = false,
     stripedRows: rawStripedRows,
     zebraStriping,
     zebraRowBg,
@@ -779,12 +820,19 @@ export function drawCanvasDataGrid(options: DrawCanvasDataGridOptions): boolean 
         }
       } else {
         const rawDisplayText = (value === null ? newRowCellPlaceholder?.(item, actualColIdx) : null) ?? formatCell(value, actualColIdx, item);
-        const displayText = isEditingThisCell ? "" : gridCellDisplayValue(rawDisplayText, flatteningMultiLineEnabled, showWhitespace && value !== null);
-        const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, cellMaxWidth, isBooleanNullCell ? "left" : isRightAlign ? "right" : "left");
+        const showMarkers = showZeroWidthChars && !isNullCell && !isEditingThisCell;
+        const displayText = isEditingThisCell ? "" : gridCellDisplayValue(rawDisplayText, flatteningMultiLineEnabled, showWhitespace && value !== null, showMarkers);
+        const segments = showMarkers ? splitZeroWidthText(displayText) : null;
         const anchorX = isBooleanNullCell ? alignCanvasPixel(drawX + colWidth / 2, scaleX) : textAnchorX;
-        fillCanvasText(ctx, text, anchorX, textY, scaleY, baselineOffsets);
-        if (item.isDeleted && text) {
-          const textWidth = ctx.measureText(text).width;
+        let textWidth = 0;
+        if (segments) {
+          textWidth = drawZeroWidthText(ctx, segments, anchorX, textY, cellMaxWidth, rowHeight, isDark, scaleY, baselineOffsets);
+        } else {
+          const text = isEditingThisCell ? displayText : fitCanvasText(ctx, displayText, cellMaxWidth, isBooleanNullCell ? "left" : isRightAlign ? "right" : "left");
+          fillCanvasText(ctx, text, anchorX, textY, scaleY, baselineOffsets);
+          if (item.isDeleted && text) textWidth = ctx.measureText(text).width;
+        }
+        if (item.isDeleted && textWidth > 0) {
           const lineStartX = isBooleanNullCell ? anchorX - textWidth / 2 : isRightAlign ? textAnchorX - textWidth : textAnchorX;
           ctx.strokeStyle = cellTextColor;
           ctx.beginPath();

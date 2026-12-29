@@ -4307,7 +4307,7 @@ export default withEnglishFallback({
     filterConfigurationImport: "Importar JSON",
     filterConfigurationExport: "Exportar JSON",
     filterConfigurationSaved: "Configuração de filtro salva.",
-    filterConfigurationLoaded: "Carregada como um novo grupo de condições; clique em \"Aplicar filtro\" para que tenha efeito.",
+    filterConfigurationLoaded: 'Carregada como um novo grupo de condições; clique em "Aplicar filtro" para que tenha efeito.',
     filterConfigurationDeleted: "Configuração de filtro excluída.",
     filterConfigurationStorageFailed: "Não foi possível salvar ou excluir a configuração de filtro.",
     filterConfigurationIncompatible: "Os campos ou operadores da configuração não se aplicam à tabela atual.",

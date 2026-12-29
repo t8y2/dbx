@@ -4437,7 +4437,7 @@ export default withEnglishFallback({
     filterConfigurationImport: "นำเข้า JSON",
     filterConfigurationExport: "ส่งออก JSON",
     filterConfigurationSaved: "บันทึกการตั้งค่าตัวกรองแล้ว",
-    filterConfigurationLoaded: "โหลดเป็นกลุ่มเงื่อนไขใหม่แล้ว จะมีผลหลังคลิก \"ใช้ตัวกรอง\"",
+    filterConfigurationLoaded: 'โหลดเป็นกลุ่มเงื่อนไขใหม่แล้ว จะมีผลหลังคลิก "ใช้ตัวกรอง"',
     filterConfigurationDeleted: "ลบการตั้งค่าตัวกรองแล้ว",
     filterConfigurationStorageFailed: "ไม่สามารถบันทึกหรือลบการตั้งค่าตัวกรองได้",
     filterConfigurationIncompatible: "ฟิลด์หรือตัวดำเนินการในการตั้งค่าไม่เหมาะกับตารางปัจจุบัน",

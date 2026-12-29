@@ -3638,7 +3638,7 @@ export default withEnglishFallback({
     filterConfigurationImport: "Impor JSON",
     filterConfigurationExport: "Ekspor JSON",
     filterConfigurationSaved: "Konfigurasi filter telah disimpan.",
-    filterConfigurationLoaded: "Telah dimuat sebagai grup kondisi baru, klik \"Terapkan Filter\" agar berlaku.",
+    filterConfigurationLoaded: 'Telah dimuat sebagai grup kondisi baru, klik "Terapkan Filter" agar berlaku.',
     filterConfigurationDeleted: "Konfigurasi filter telah dihapus.",
     filterConfigurationStorageFailed: "Tidak dapat menyimpan atau menghapus konfigurasi filter.",
     filterConfigurationIncompatible: "Field atau operator dalam konfigurasi tidak berlaku untuk tabel saat ini.",

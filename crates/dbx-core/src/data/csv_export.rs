@@ -52,7 +52,7 @@ async fn connection_server_version_and_type(
         .get(connection_id)
         .map(|config| {
             let server_version = config.database_info.as_ref().and_then(|info| info.product_version.clone());
-            (server_version, config.db_type)
+            (server_version, super::table_read_dialect(config))
         })
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))
 }
@@ -129,6 +129,7 @@ where
         let sql = build_table_data_select_sql(TableDataSelectSqlOptions {
             database_type: Some(database_type),
             server_version: server_version.map(str::to_owned),
+            database: (database_type == DatabaseType::Tdengine).then(|| options.database.clone()),
             schema: options.schema.clone(),
             table_name: options.table_name.clone(),
             table_type: None,
@@ -231,6 +232,28 @@ mod tests {
             "has_more": has_more
         }))
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn tdengine_jdbc_csv_export_qualifies_each_page_without_a_schema() {
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "csv-test", "name": "TDengine", "db_type": "jdbc", "host": "", "port": 0,
+            "username": "", "password": "", "database": "", "connection_string": "jdbc:TAOS-WS://localhost:6041/"
+        }))
+        .unwrap();
+        let dialect = crate::data::table_read_dialect(&config);
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        let mut pages = [page(&[1, 2], None, false), page(&[3], None, false)].into_iter();
+        let mut sqls = Vec::new();
+        write_table_csv_pages(&mut Vec::new(), dialect, None, &export_options(2), None, |sql, _| {
+            sqls.push(sql);
+            std::future::ready(Ok(pages.next().unwrap()))
+        })
+        .await
+        .unwrap();
+        assert_eq!(sqls.len(), 2);
+        assert!(sqls.iter().all(|sql| sql.contains("FROM `app`.`events` LIMIT 2")));
+        assert!(sqls[1].contains("OFFSET 2"));
     }
 
     #[tokio::test]

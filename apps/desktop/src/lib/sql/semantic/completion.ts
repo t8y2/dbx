@@ -340,6 +340,9 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     return base;
   }
   const replacementRange = model.cursorIntent.replacementRange;
+  // T-SQL EXEC only accepts stored procedures here, while the semantic routine
+  // intent also covers functions and other dialects' routine-call syntax.
+  if (model.dialectId === "sqlserver" && base.contextKind === "exec") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   if (model.cursorIntent.confidence === "low") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   if ((base.suggestTables || base.exclusiveTableSuggestions) && model.cursorIntent.kind !== "table" && model.cursorIntent.kind !== "schema" && model.cursorIntent.kind !== "catalog" && model.cursorIntent.kind !== "delete_target") {
     return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
@@ -378,7 +381,7 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
     suggestColumns,
     suggestKeywords: scope.kind === "keyword" || (!suggestTables && !suggestColumns && !suggestRoutines),
     suggestRoutines,
-    suggestJoinConditions: model.cursorIntent.kind === "join_condition",
+    suggestJoinConditions: !!base.joinContinuation || model.cursorIntent.kind === "join_condition",
     exclusiveTableSuggestions: suggestTables,
     exclusiveColumnSuggestions: model.cursorIntent.kind === "alias_column" || model.cursorIntent.kind === "insert_column" || model.cursorIntent.kind === "update_column",
     exclusiveRoutineSuggestions: scope.kind === "routine",

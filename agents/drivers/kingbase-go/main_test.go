@@ -81,9 +81,10 @@ type modeDetectionConn struct {
 }
 
 type metadataDriverState struct {
-	mu      sync.Mutex
-	queries []string
-	query   func(string) (driver.Rows, error)
+	sysBitOID uint32
+	mu        sync.Mutex
+	queries   []string
+	query     func(string) (driver.Rows, error)
 }
 
 type metadataDriver struct{}
@@ -6002,6 +6003,24 @@ func TestIsGokbProtocolDesync(t *testing.T) {
 	}
 	if isGokbProtocolDesync(nil) {
 		t.Fatal("nil must not be treated as a protocol desync")
+	}
+}
+
+func TestRpcErrorMessagePreservesKingbasePosition(t *testing.T) {
+	err := &gokb.Error{Message: `column "detail_code" must appear in the GROUP BY clause`, Position: "73"}
+	message := rpcErrorMessage(err)
+	if !strings.Contains(message, "column \"detail_code\"") {
+		t.Fatalf("expected the database error message, got %q", message)
+	}
+	if !strings.Contains(message, "\n  Position: 73") {
+		t.Fatalf("expected the server position, got %q", message)
+	}
+}
+
+func TestRpcErrorMessageLeavesNonNumericPositionUntouched(t *testing.T) {
+	err := &gokb.Error{Message: "syntax error", Position: "unknown"}
+	if got := rpcErrorMessage(err); got != "kb: syntax error" {
+		t.Fatalf("unexpected message: %q", got)
 	}
 }
 

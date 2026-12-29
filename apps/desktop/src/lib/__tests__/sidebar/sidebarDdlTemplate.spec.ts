@@ -73,6 +73,12 @@ describe("sidebar DDL template", () => {
     expect(formatSidebarDdlTemplateForDisplay(ORACLE_COMMENTED_TABLE_DDL, "oracle", "oracle", true, undefined, true, KEEP_DDL_TEXT)).toBe(ORACLE_COMMENTED_TABLE_DDL);
   });
 
+  it("strips optional quotes using the Kingbase Oracle-mode folding dialect (#17260)", () => {
+    const ddl = 'CREATE TABLE "T_USER" ("ID" integer)';
+    expect(formatSidebarDdlTemplateForDisplay(ddl, "postgres", "kingbase", false, undefined, false, KEEP_DDL_TEXT, undefined, "oracle")).toBe("CREATE TABLE T_USER (ID integer)");
+    expect(formatSidebarDdlTemplateForDisplay(ddl, "postgres", "kingbase", false, undefined, false, KEEP_DDL_TEXT, undefined, "postgres")).toBe(ddl);
+  });
+
   it("keeps DDL targets in the active SQL execution context", () => {
     const active = { id: "active", connectionId: "c1", database: "db1", catalog: "catalog1" };
     const sameContext = { id: "same", connectionId: "c1", database: "db1", catalog: "catalog1" };

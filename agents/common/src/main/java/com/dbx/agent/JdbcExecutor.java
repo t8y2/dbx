@@ -1,6 +1,7 @@
 package com.dbx.agent;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.ResultSet;
@@ -41,7 +42,15 @@ public final class JdbcExecutor {
 
     /** Latch cancellation across the sequential statements of one native driver operation. */
     public NativeOperation beginNativeOperation() {
-        NativeOperation operation = new NativeOperation();
+        return beginNativeOperation(false);
+    }
+
+    NativeOperation beginRoutineOperation() {
+        return beginNativeOperation(true);
+    }
+
+    private NativeOperation beginNativeOperation(boolean routine) {
+        NativeOperation operation = new NativeOperation(routine);
         nativeOperations.add(operation);
         return operation;
     }
@@ -49,8 +58,10 @@ public final class JdbcExecutor {
     public final class NativeOperation implements AutoCloseable {
         private final java.util.concurrent.atomic.AtomicBoolean cancelled = new java.util.concurrent.atomic.AtomicBoolean();
         private final NativeOperation parent = AgentExecutionContext.statementOperation();
+        private final Set<Statement> routineStatements;
 
-        private NativeOperation() {
+        private NativeOperation(boolean routine) {
+            routineStatements = routine ? java.util.concurrent.ConcurrentHashMap.newKeySet() : null;
         }
 
         public void checkCancelled() {
@@ -58,6 +69,20 @@ public final class JdbcExecutor {
             if (cancelled.get()) {
                 throw new java.util.concurrent.CancellationException("Native JDBC operation cancelled");
             }
+        }
+
+        void cancelRoutine() throws SQLException {
+            if (!cancelled.compareAndSet(false, true)) return;
+            SQLException failure = null;
+            for (Statement statement : routineStatements) {
+                try {
+                    statement.cancel();
+                } catch (SQLException error) {
+                    if (failure == null) failure = error;
+                    else failure.addSuppressed(error);
+                }
+            }
+            if (failure != null) throw failure;
         }
 
         @Override
@@ -75,21 +100,28 @@ public final class JdbcExecutor {
     public <S extends Statement> TrackedStatement<S> trackStatement(S statement) {
         java.util.Objects.requireNonNull(statement, "statement");
         activeStatements.add(statement);
-        return new TrackedStatement<>(statement);
+        NativeOperation operation = AgentExecutionContext.statementOperation();
+        if (operation != null && operation.routineStatements != null) operation.routineStatements.add(statement);
+        return new TrackedStatement<>(statement, operation);
     }
 
     /** Owns the original JDBC Statement without changing its identity or unwrap behavior. */
     public final class TrackedStatement<S extends Statement> implements AutoCloseable {
         private final S statement;
         private boolean closed;
+        private boolean closeConfirmed;
+        private final NativeOperation operation;
 
-        private TrackedStatement(S statement) {
+        private TrackedStatement(S statement, NativeOperation operation) {
             this.statement = statement;
+            this.operation = operation;
         }
 
         public S statement() {
             return statement;
         }
+
+        public boolean closeConfirmed() { return closeConfirmed; }
 
         @Override
         public void close() throws SQLException {
@@ -97,8 +129,10 @@ public final class JdbcExecutor {
             closed = true;
             try {
                 statement.close();
+                closeConfirmed = true;
             } finally {
                 activeStatements.remove(statement);
+                if (operation != null && operation.routineStatements != null) operation.routineStatements.remove(statement);
             }
         }
     }
@@ -504,6 +538,20 @@ public final class JdbcExecutor {
             statementMessageReader, sessions, false, true);
     }
 
+    public QueryPageResult executePreparedBoundedPage(
+        Connection conn,
+        String sql,
+        String schema,
+        Function<String, String> setSchemaSql,
+        Supplier<String> resetSchemaSql,
+        QueryPageOptions options,
+        ResultValueReader valueReader,
+        StatementMessageReader statementMessageReader
+    ) {
+        return executePage(conn, sql, schema, setSchemaSql, resetSchemaSql, options, valueReader,
+            statementMessageReader, sessions, false, true, true);
+    }
+
     public QueryPageResult startTableRead(
         Connection conn,
         String sql,
@@ -513,6 +561,10 @@ public final class JdbcExecutor {
         QueryPageOptions options,
         ResultValueReader valueReader
     ) {
+        if (options.getMaxPageBytes() > 0) {
+            return executePage(conn, sql, schema, setSchemaSql, resetSchemaSql, options, valueReader,
+                StatementMessageReader.NONE, tableReadSessions, false, false, true);
+        }
         return executePage(conn, sql, schema, setSchemaSql, resetSchemaSql, options, valueReader, StatementMessageReader.NONE, tableReadSessions);
     }
 
@@ -570,6 +622,24 @@ public final class JdbcExecutor {
         boolean advancePastUpdateCounts,
         boolean boundStatementRows
     ) {
+        return executePage(conn, sql, schema, setSchemaSql, resetSchemaSql, options, valueReader,
+            statementMessageReader, targetSessions, advancePastUpdateCounts, boundStatementRows, false);
+    }
+
+    private QueryPageResult executePage(
+        Connection conn,
+        String sql,
+        String schema,
+        Function<String, String> setSchemaSql,
+        Supplier<String> resetSchemaSql,
+        QueryPageOptions options,
+        ResultValueReader valueReader,
+        StatementMessageReader statementMessageReader,
+        ConcurrentHashMap<String, QuerySession> targetSessions,
+        boolean advancePastUpdateCounts,
+        boolean boundStatementRows,
+        boolean preparedCursor
+    ) {
         return unchecked(() -> {
             expireIdleSessions(targetSessions, System.currentTimeMillis(), QUERY_SESSION_IDLE_TIMEOUT_MILLIS);
             String trimmedSql = trimSql(sql);
@@ -580,7 +650,8 @@ public final class JdbcExecutor {
             QueryTiming.record("schema", phaseStarted);
             phaseStarted = System.nanoTime();
 
-            Statement stmt = conn.createStatement();
+            PreparedStatement prepared = preparedCursor ? conn.prepareStatement(trimmedSql) : null;
+            Statement stmt = prepared == null ? conn.createStatement() : prepared;
             QuerySession createdSession = null;
             activeStatements.add(stmt);
             try {
@@ -588,16 +659,19 @@ public final class JdbcExecutor {
                     stmt.setMaxRows(statementMaxRows(options.getMaxRows()));
                 }
                 applyQueryTimeout(stmt, options.getTimeoutSecs());
-                if (options.getFetchSize() != null && options.getFetchSize() > 0) {
-                    stmt.setFetchSize(options.getFetchSize());
-                } else if (boundStatementRows) {
+                Integer fetchSize = options.getFetchSize();
+                boolean hasFetchSize = fetchSize != null && fetchSize > 0;
+                boolean hasPageBudget = options.getMaxPageBytes() > 0;
+                if (hasFetchSize) {
+                    stmt.setFetchSize(preparedCursor && hasPageBudget ? Math.min(fetchSize, 64) : fetchSize);
+                } else if (boundStatementRows && !hasPageBudget) {
                     stmt.setFetchSize(Math.max(1, Math.min(options.getPageSize(), Math.max(options.getMaxRows(), 1))));
                 }
                 // Keep script transaction-control statements in the SQL stream.
                 // JDBC transaction APIs are reserved for executeTransaction.
                 QueryTiming.record("statement_prepare", phaseStarted);
                 phaseStarted = System.nanoTime();
-                boolean hasResultSet = stmt.execute(trimmedSql);
+                boolean hasResultSet = prepared == null ? stmt.execute(trimmedSql) : prepared.execute();
                 QueryTiming.record("jdbc_execute", phaseStarted);
                 long elapsed = System.currentTimeMillis() - start;
                 long affectedRows;
@@ -667,6 +741,9 @@ public final class JdbcExecutor {
                     columnTypes.add(typeName);
                     typeNameByIndex[i - 1] = typeName;
                 }
+                if (preparedCursor && hasPageBudget && hasFetchSize) {
+                    adjustBoundedCursorFetchSize(rs, meta, sqlTypeByIndex, options);
+                }
                 QuerySession session = new QuerySession(
                     sessionId,
                     stmt,
@@ -676,6 +753,7 @@ public final class JdbcExecutor {
                     sqlTypeByIndex,
                     typeNameByIndex,
                     Math.max(options.getMaxRows(), 1),
+                    options.getMaxPageBytes(),
                     valueReader,
                     statementMessageReader
                 );
@@ -987,20 +1065,31 @@ public final class JdbcExecutor {
             session.lastAccessedAtMillis = System.currentTimeMillis();
             int effectivePageSize = Math.max(pageSize, 1);
             List<List<Object>> rows = new ArrayList<>(initialRowCapacity(effectivePageSize));
+            long pageBytes = 0;
 
             if (session.pendingRow != null) {
+                if (session.maxPageBytes > 0) pageBytes = QueryPageBudget.rowBytes(session.pendingRow);
                 rows.add(session.pendingRow);
                 session.pendingRow = null;
             }
 
-            while (rows.size() < effectivePageSize && session.rowsRead < session.maxRows) {
+            while (rows.size() < effectivePageSize && session.rowsRead < session.maxRows
+                && (session.maxPageBytes == 0 || pageBytes < session.maxPageBytes)) {
                 if (!session.resultSet.next()) {
                     QueryPageResult page = sessionPageResult(session, rows, executionTimeMs, false, null, false);
                     appendStatementReaderMessages(page, closeSessionMessages(targetSessions, session.id));
                     return page;
                 }
-                rows.add(rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex));
+                List<Object> row = rowValues(session.resultSet, session.valueReader, session.sqlTypeByIndex, session.typeNameByIndex);
                 session.rowsRead += 1;
+                if (session.maxPageBytes > 0) {
+                    pageBytes = QueryPageBudget.add(pageBytes, QueryPageBudget.rowBytes(row));
+                    if (!rows.isEmpty() && pageBytes > session.maxPageBytes) {
+                        session.pendingRow = row;
+                        return sessionPageResult(session, rows, executionTimeMs, false, session.id, true);
+                    }
+                }
+                rows.add(row);
             }
 
             if (session.rowsRead >= session.maxRows) {
@@ -1010,6 +1099,9 @@ public final class JdbcExecutor {
                 return page;
             }
 
+            if (session.maxPageBytes > 0 && (pageBytes >= session.maxPageBytes || rows.size() >= effectivePageSize)) {
+                return sessionPageResult(session, rows, executionTimeMs, false, session.id, true);
+            }
             boolean hasMore = session.resultSet.next();
             if (!hasMore) {
                 QueryPageResult page = sessionPageResult(session, rows, executionTimeMs, false, null, false);
@@ -1021,6 +1113,31 @@ public final class JdbcExecutor {
             session.rowsRead += 1;
             return sessionPageResult(session, rows, executionTimeMs, false, session.id, true);
         });
+    }
+
+    private static void adjustBoundedCursorFetchSize(
+        ResultSet rows, ResultSetMetaData metadata, int[] types, QueryPageOptions options
+    ) {
+        try {
+            long rowBytes = 24;
+            for (int i = 0; i < types.length; i++) {
+                switch (types[i]) {
+                    case Types.CHAR, Types.NCHAR, Types.VARCHAR, Types.NVARCHAR -> {
+                        int width = metadata.getColumnDisplaySize(i + 1);
+                        if (width <= 0) return;
+                        rowBytes += 24 + 6L * width;
+                    }
+                    case Types.NUMERIC, Types.DECIMAL, Types.BIGINT, Types.INTEGER, Types.SMALLINT, Types.TINYINT -> rowBytes += 128;
+                    default -> { return; }
+                }
+            }
+            // The driver retains its raw fetch alongside the decoded RPC page.
+            long budget = Math.min(options.getMaxPageBytes() / 2L, 4L * 1024 * 1024);
+            int fetchSize = (int) Math.min(Math.min(options.getPageSize(), 640), budget / rowBytes);
+            if (fetchSize > 0 && fetchSize > rows.getFetchSize()) rows.setFetchSize(fetchSize);
+        } catch (SQLException ignored) {
+            // Metadata and fetch size are advisory. Keep the initial fetch on unsupported drivers.
+        }
     }
 
     private static QueryPageResult sessionPageResult(
@@ -1357,6 +1474,7 @@ public final class JdbcExecutor {
         private final int[] sqlTypeByIndex;
         private final String[] typeNameByIndex;
         private final int maxRows;
+        private final int maxPageBytes;
         private final ResultValueReader valueReader;
         private final StatementMessageReader statementMessageReader;
         private int rowsRead;
@@ -1372,6 +1490,7 @@ public final class JdbcExecutor {
             int[] sqlTypeByIndex,
             String[] typeNameByIndex,
             int maxRows,
+            int maxPageBytes,
             ResultValueReader valueReader,
             StatementMessageReader statementMessageReader
         ) {
@@ -1383,6 +1502,7 @@ public final class JdbcExecutor {
             this.sqlTypeByIndex = sqlTypeByIndex;
             this.typeNameByIndex = typeNameByIndex;
             this.maxRows = maxRows;
+            this.maxPageBytes = maxPageBytes;
             this.valueReader = valueReader;
             this.statementMessageReader = statementMessageReader;
             this.lastAccessedAtMillis = System.currentTimeMillis();

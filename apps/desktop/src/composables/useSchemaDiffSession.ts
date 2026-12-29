@@ -348,6 +348,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     }
 
     publishProgress(session, { phase: "comparing" });
+    const targetEngine = input.targetEngineDbType ?? input.targetDbType;
     const targetServerVersion = await resolveSessionTargetServerVersion(input, signal);
     session.targetServerVersion = targetServerVersion;
     const result = await api.prepareSchemaDiff({
@@ -365,8 +366,8 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       sourceOwners,
       targetOwners,
       tableMappings: sessionOptions.selectedTables === undefined ? undefined : sessionOptions.tableMappings,
-      databaseType: input.targetEngineDbType ?? input.targetDbType,
-      targetSchema: schemaDiffDeployTargetSchema(input.targetDbType, input.targetDatabase, input.targetSchema),
+      databaseType: targetEngine,
+      targetSchema: schemaDiffDeployTargetSchema(targetEngine, input.targetDatabase, input.targetSchema),
       ...(targetServerVersion ? { targetServerVersion } : {}),
       ignoreComments: input.ignoreComments,
       cascadeDelete: sessionOptions.cascadeDelete ?? false,

@@ -1237,7 +1237,7 @@ function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
     databaseType: engineDbType,
     compareCharset: options.compareCharset,
     ...(targetServerVersion ? { targetServerVersion } : {}),
-    targetSchema: schemaDiffDeployTargetSchema(getDbType(), targetDatabase.value, targetSchema.value),
+    targetSchema: schemaDiffDeployTargetSchema(engineDbType, targetDatabase.value, targetSchema.value),
     cascadeDelete: options.cascadeDelete,
     sourceDialect: options.sourceDialect ? normalizeDialectKind(options.sourceDialect) : sourceEngineDbType.value ? databaseTypeToDialectKind(sourceEngineDbType.value) : undefined,
     fieldMappings: options.fieldMappings,

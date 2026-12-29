@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
@@ -46,7 +46,8 @@ const queryStore = useQueryStore();
 const settingsStore = useSettingsStore();
 const { toast } = useToast();
 const connectionTreeRef = ref<InstanceType<typeof ConnectionTree>>();
-const showDeleteSelectedConfirm = ref(false);
+const deleteTargets = ref<string[]>([]);
+const deletingConnections = ref(false);
 const showCreateSelectedGroupDialog = ref(false);
 const selectedGroupName = ref("");
 const UNGROUPED_GROUP_VALUE = "__ungrouped";
@@ -84,12 +85,11 @@ const activeConnectionEndpoint = computed(() => {
   const host = connection.host?.trim();
   return host ? `${host}:${connection.port}` : "";
 });
-const connectionIdSet = computed(() => new Set(connectionStore.connections.map((connection) => connection.id)));
-const allConnectionIds = computed(() => connectionStore.connections.map((connection) => connection.id));
-const selectedConnectionIds = computed(() => (connectionStore.connectionMultiSelectActive ? connectionStore.selectedTreeNodeIds.filter((id) => connectionIdSet.value.has(id)) : []));
+const visibleConnectionIds = computed(() => connectionTreeRef.value?.visibleConnectionIds ?? new Set<string>());
+const selectedConnectionIds = computed(() => (connectionStore.connectionMultiSelectActive ? connectionStore.selectedTreeNodeIds.filter((id) => visibleConnectionIds.value.has(id)) : []));
 const selectedConnectionCount = computed(() => selectedConnectionIds.value.length);
 const showConnectionMultiSelectToolbar = computed(() => connectionStore.connectionMultiSelectActive && selectedConnectionCount.value > 0);
-const allConnectionsSelected = computed(() => allConnectionIds.value.length > 0 && selectedConnectionCount.value === allConnectionIds.value.length);
+const allConnectionsSelected = computed(() => visibleConnectionIds.value.size > 0 && selectedConnectionCount.value === visibleConnectionIds.value.size);
 const selectAllIcon = computed(() => (allConnectionsSelected.value ? Check : selectedConnectionCount.value > 0 ? Minus : Square));
 const selectAllLabel = computed(() => (allConnectionsSelected.value ? t("connectionGroup.deselectAllConnections") : t("connectionGroup.selectAllConnections")));
 const moveGroupItems = computed(() => [
@@ -170,16 +170,33 @@ function toggleAllConnectionsSelected() {
     return;
   }
 
-  const ids = allConnectionIds.value;
-  connectionStore.connectionMultiSelectActive = ids.length > 0;
-  connectionStore.selectedTreeNodeIds = ids;
-  connectionStore.selectedTreeNodeId = ids[0] ?? null;
-  connectionStore.treeSelectionAnchorId = ids[0] ?? null;
+  const ids = [...visibleConnectionIds.value];
+  if (!ids.length) return;
+  applyConnectionMultiSelection(connectionStore, {
+    connectionIds: ids,
+    activeConnectionId: ids[0]!,
+    anchorConnectionId: ids[0]!,
+    active: true,
+  });
 }
 
+// Changing the selection or scope must never retarget an open confirmation,
+// even if the replacement selection happens to have the same count.
+const showDeleteSelectedConfirm = computed({
+  get: () => deleteTargets.value.length > 0,
+  set: (open: boolean) => {
+    deleteTargets.value = open ? [...selectedConnectionIds.value] : [];
+  },
+});
+const deletionStillMatches = computed(() => deleteTargets.value.length === selectedConnectionCount.value && deleteTargets.value.every((id, index) => id === selectedConnectionIds.value[index]));
+watch(deletionStillMatches, (matches) => {
+  if (!matches && !deletingConnections.value) showDeleteSelectedConfirm.value = false;
+});
+
 async function confirmDeleteSelectedConnections() {
-  const ids = selectedConnectionIds.value;
-  if (ids.length === 0) return;
+  if (deletingConnections.value || !deletionStillMatches.value || deleteTargets.value.length === 0) return;
+  const ids = [...deleteTargets.value];
+  deletingConnections.value = true;
   try {
     await connectionStore.removeConnections(ids);
     for (const connectionId of ids) {
@@ -189,11 +206,16 @@ async function confirmDeleteSelectedConnections() {
         console.warn("[DBX][connection:delete:disconnect-failed]", { connectionId, error });
       });
     }
-    clearConnectionMultiSelection();
+    // removeConnections may already have pruned every deleted ID while
+    // leaving checkbox mode active. Preserve a different, newer selection.
+    if (deletionStillMatches.value || (connectionStore.connectionMultiSelectActive && !connectionStore.selectedTreeNodeIds.length)) clearConnectionMultiSelection();
     showDeleteSelectedConfirm.value = false;
     toast(t("connection.deletedSelected", { count: ids.length }), 2000);
   } catch (e: any) {
     toast(t("connection.saveFailed", { message: e?.message || String(e) }), 5000);
+  } finally {
+    deletingConnections.value = false;
+    if (!deletionStillMatches.value) showDeleteSelectedConfirm.value = false;
   }
 }
 
@@ -272,6 +294,20 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           @update:model-value="selectConnectionTransferAction"
         />
         <span class="flex-1 self-stretch" data-tauri-drag-region />
+        <LightTooltip :text="selectAllLabel" side="bottom" :delay="0" :close-delay="0" nowrap>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-5 w-5 shrink-0"
+            data-sidebar-select-all-connections
+            :aria-label="selectAllLabel"
+            :aria-pressed="allConnectionsSelected ? 'true' : selectedConnectionCount ? 'mixed' : 'false'"
+            :disabled="!visibleConnectionIds.size"
+            @click="toggleAllConnectionsSelected"
+          >
+            <component :is="selectAllIcon" class="h-3 w-3" />
+          </Button>
+        </LightTooltip>
         <template v-if="showConnectionMultiSelectToolbar">
           <LightTooltip :text="t('connectionGroup.createGroup')" side="bottom" :delay="0" :close-delay="0" nowrap>
             <Button variant="ghost" size="icon" class="h-5 w-5" @click="openCreateSelectedGroupDialog">
@@ -298,13 +334,8 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
             </span>
           </LightTooltip>
           <LightTooltip :text="t('contextMenu.deleteSelectedConnections', { count: selectedConnectionCount })" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5 text-destructive hover:text-destructive" @click="showDeleteSelectedConfirm = true">
+            <Button variant="ghost" size="icon" class="h-5 w-5 text-destructive hover:text-destructive" data-sidebar-delete-selected :disabled="deletingConnections" :aria-label="t('contextMenu.deleteSelectedConnections', { count: selectedConnectionCount })" @click="showDeleteSelectedConfirm = true">
               <Trash2 class="h-3 w-3" />
-            </Button>
-          </LightTooltip>
-          <LightTooltip :text="selectAllLabel" side="bottom" :delay="0" :close-delay="0" nowrap>
-            <Button variant="ghost" size="icon" class="h-5 w-5" @click="toggleAllConnectionsSelected">
-              <component :is="selectAllIcon" class="h-3 w-3" />
             </Button>
           </LightTooltip>
           <LightTooltip :text="t('connectionGroup.exitMultiSelect')" side="bottom" :delay="0" :close-delay="0" nowrap>
@@ -360,11 +391,11 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
           <DialogTitle>{{ t("contextMenu.confirmDeleteTitle") }}</DialogTitle>
         </DialogHeader>
         <p class="text-sm text-muted-foreground">
-          {{ t("contextMenu.confirmDeleteSelectedMessage", { count: selectedConnectionCount }) }}
+          {{ t("contextMenu.confirmDeleteSelectedMessage", { count: deleteTargets.length }) }}
         </p>
         <DialogFooter>
-          <Button variant="outline" @click="showDeleteSelectedConfirm = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button variant="destructive" @click="confirmDeleteSelectedConnections">{{ t("contextMenu.deleteSelectedConnections", { count: selectedConnectionCount }) }}</Button>
+          <Button variant="outline" data-sidebar-cancel-delete :disabled="deletingConnections" @click="showDeleteSelectedConfirm = false">{{ t("dangerDialog.cancel") }}</Button>
+          <Button variant="destructive" data-sidebar-confirm-delete :disabled="deletingConnections || !deletionStillMatches" @click="confirmDeleteSelectedConnections">{{ t("contextMenu.deleteSelectedConnections", { count: deleteTargets.length }) }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

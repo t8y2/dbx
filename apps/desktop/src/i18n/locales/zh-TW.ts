@@ -4655,7 +4655,7 @@ export default withEnglishFallback({
     deselectGroup: "取消選擇群組",
     selectConnection: "選擇連接",
     deselectConnection: "取消選擇連接",
-    selectAllConnections: "全選連接",
+    selectAllConnections: "全選目前顯示的連線",
     deselectAllConnections: "取消全選連接",
     selectedConnections: "已選 {count}",
     exitMultiSelect: "退出多選",

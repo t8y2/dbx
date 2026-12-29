@@ -4699,7 +4699,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Nom du groupe",
     selectConnection: "Sélectionner la connexion",
     deselectConnection: "Désélectionner la connexion",
-    selectAllConnections: "Sélectionner toutes les connexions",
+    selectAllConnections: "Sélectionner toutes les connexions visibles",
     deselectAllConnections: "Désélectionner toutes les connexions",
     selectedConnections: "{count} sélectionnée(s)",
     exitMultiSelect: "Quitter la sélection",

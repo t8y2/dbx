@@ -5038,7 +5038,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "分组名称",
     selectConnection: "选择连接",
     deselectConnection: "取消选择连接",
-    selectAllConnections: "全选连接",
+    selectAllConnections: "全选当前显示的连接",
     deselectAllConnections: "取消全选连接",
     selectedConnections: "已选 {count}",
     exitMultiSelect: "退出多选",

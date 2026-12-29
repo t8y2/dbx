@@ -4670,7 +4670,7 @@ export default withEnglishFallback({
     deselectGroup: "Deseleziona gruppo",
     selectConnection: "Seleziona connessione",
     deselectConnection: "Deseleziona connessione",
-    selectAllConnections: "Seleziona tutte le connessioni",
+    selectAllConnections: "Seleziona tutte le connessioni visibili",
     deselectAllConnections: "Deseleziona tutte le connessioni",
     selectedConnections: "{count} selezionate",
     exitMultiSelect: "Esci dalla selezione multipla",

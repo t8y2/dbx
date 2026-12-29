@@ -4759,7 +4759,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Название группы",
     selectConnection: "Выбрать подключение",
     deselectConnection: "Снять выбор с подключения",
-    selectAllConnections: "Выбрать все подключения",
+    selectAllConnections: "Выбрать все видимые подключения",
     deselectAllConnections: "Снять выбор со всех подключений",
     selectedConnections: "Выбрано: {count}",
     exitMultiSelect: "Выйти из режима выбора",

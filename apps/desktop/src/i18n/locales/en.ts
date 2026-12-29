@@ -5117,7 +5117,7 @@ export default {
     groupNamePlaceholder: "Group name",
     selectConnection: "Select connection",
     deselectConnection: "Deselect connection",
-    selectAllConnections: "Select all connections",
+    selectAllConnections: "Select all visible connections",
     deselectAllConnections: "Deselect all connections",
     selectedConnections: "Selected {count}",
     exitMultiSelect: "Exit selection",

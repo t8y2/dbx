@@ -181,7 +181,7 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
     selectedSearchScopes: ref<string[]>([]),
     regexMode: ref(false),
   };
-  const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "resetSearchExpandedIdsForQueryChange"]);
+  const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "normalizedSearchQuery", "resetSearchExpandedIdsForQueryChange"]);
   const view = new Function(...Object.keys(bindings), `${script}; return { navigationNodes, selectSidebarListOption, onSearchToggle, resetSearchExpandedIdsForQueryChange };`)(...Object.values(bindings)) as {
     navigationNodes: Ref<TreeNode[]>;
     resetSearchExpandedIdsForQueryChange: (query: string, previous: string) => void;

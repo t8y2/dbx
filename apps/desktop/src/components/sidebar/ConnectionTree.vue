@@ -313,9 +313,13 @@ type TableSearchFocusRestore = {
   selection: TableSearchSelection | null;
 };
 
+function normalizedSearchQuery(value: string) {
+  return regexMode.value ? value.trim() : value.trim().toLowerCase();
+}
+
 function resetSearchExpandedIdsForQueryChange(value: string, previousValue: string) {
-  const normalized = regexMode.value ? value.trim() : value.trim().toLowerCase();
-  const previousNormalized = regexMode.value ? previousValue.trim() : previousValue.trim().toLowerCase();
+  const normalized = normalizedSearchQuery(value);
+  const previousNormalized = normalizedSearchQuery(previousValue);
   if (!normalized || normalized !== previousNormalized) searchExpandedIds.value = new Set();
   // Once the unfiltered tree is back, its live expansion should control the
   // next search's navigation paths. A type-only projection still needs its folds.
@@ -325,7 +329,7 @@ function resetSearchExpandedIdsForQueryChange(value: string, previousValue: stri
 watch(
   searchQuery,
   (value, previousValue) => {
-    const normalized = regexMode.value ? value.trim() : value.trim().toLowerCase();
+    const normalized = normalizedSearchQuery(value);
     window.clearTimeout(searchTimer);
     resetSearchExpandedIdsForQueryChange(value, previousValue);
 
@@ -341,12 +345,12 @@ watch(
   { flush: "sync" },
 );
 
-watch(regexMode, (enabled) => {
+watch(regexMode, () => {
   window.clearTimeout(searchTimer);
   searchTimer = undefined;
   // Re-evaluate immediately so a pending ordinary-search debounce cannot
   // overwrite a case-sensitive regular expression after the mode changes.
-  deferredSearchQuery.value = enabled ? searchQuery.value.trim() : searchQuery.value.trim().toLowerCase();
+  deferredSearchQuery.value = normalizedSearchQuery(searchQuery.value);
 });
 
 watch(
@@ -1127,16 +1131,20 @@ const sidebarSearchHighlightResolver = computed(() => {
   };
 });
 
-const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
-  if (!isRootListPartial.value && !deferredSearchQuery.value) return null;
+const searchProjectionPending = computed(() => normalizedSearchQuery(searchQuery.value) !== deferredSearchQuery.value);
+const projectedConnectionIds = computed<ReadonlySet<string>>(() => {
   const connectionIds = new Set<string>();
+  // Never select against the previous results during the search debounce.
+  if (searchProjectionPending.value) return connectionIds;
   const visit = (nodes: readonly TreeNode[]) => {
     for (const node of nodes) {
-      if (node.type === "connection" && node.connectionId) connectionIds.add(node.connectionId);
-      if (node.children?.length) visit(node.children);
+      if (node.type === "connection" && node.connectionId === node.id) connectionIds.add(node.id);
+      if (node.type === "connection-group" && node.children?.length) visit(node.children);
     }
   };
-  visit(navigationNodes.value);
+  // Navigation can retain non-matching offline connections during a search.
+  // Only matches can be included by either the group or toolbar checkbox.
+  visit(filteredNodes.value);
   return connectionIds;
 });
 
@@ -1434,6 +1442,18 @@ const flatTreeIndex = computed(() =>
     isSchemaContainer: (type) => SCHEMA_LEVEL_TYPES.has(type),
   }),
 );
+// Match the tree's selection pruning, including virtualized rows but not
+// collapsed descendants. Only the explicit group checkbox expands a group.
+const visibleConnectionIds = computed(() => {
+  const ids = new Set<string>();
+  const matches = projectedConnectionIds.value;
+  if (!matches.size) return ids;
+  const { nodeById } = flatTreeIndex.value;
+  for (const { id } of store.connections) {
+    if (matches.has(id) && nodeById.get(id)?.type === "connection") ids.add(id);
+  }
+  return ids;
+});
 const visibleNodes = computed<TreeNode[]>(() => flatTreeIndex.value.visibleNodes);
 const selectableVisibleNodes = computed<TreeNode[]>(() => flatTreeIndex.value.selectableVisibleNodes);
 const selectableVisibleNodeIndexById = computed(() => flatTreeIndex.value.selectableVisibleNodeIndexById);
@@ -1556,11 +1576,20 @@ watch(
   () => (hasTreeMultiSelection.value ? flatTreeIndex.value.nodeById : null),
   (visibleNodeIds) => {
     if (!visibleNodeIds) return;
-    const next = pruneTreeSelectionToVisibleNodeIds(visibleNodeIds, {
-      nodeIds: store.selectedTreeNodeIds,
-      activeNodeId: store.selectedTreeNodeId,
-      anchorNodeId: store.treeSelectionAnchorId,
-    });
+    const next = pruneTreeSelectionToVisibleNodeIds(
+      {
+        has(id) {
+          const node = visibleNodeIds.get(id);
+          if (!node) return false;
+          return node.type !== "connection" || !store.connectionMultiSelectActive || searchProjectionPending.value || visibleConnectionIds.value.has(id);
+        },
+      },
+      {
+        nodeIds: store.selectedTreeNodeIds,
+        activeNodeId: store.selectedTreeNodeId,
+        anchorNodeId: store.treeSelectionAnchorId,
+      },
+    );
     const selectionChanged = next.nodeIds.length !== store.selectedTreeNodeIds.length || next.nodeIds.some((id, index) => id !== store.selectedTreeNodeIds[index]);
     if (!selectionChanged && next.activeNodeId === store.selectedTreeNodeId && next.anchorNodeId === store.treeSelectionAnchorId) return;
     store.selectedTreeNodeIds = [...next.nodeIds];
@@ -2082,6 +2111,20 @@ provide(sidebarTreeContextKey, {
     void focusSidebarTreeNode(nodeId);
   },
   getProjectedConnectionIds: () => projectedConnectionIds.value,
+  expandSearchGroupsForSelection: (groupIds) => {
+    if (!isTreeSearchFiltering.value) return false;
+    // A search owns its expansion state. Expanding the saved layout here
+    // would leave folded matches invisible and mutate unrelated groups.
+    const collapsed = new Set(searchCollapsedIds.value);
+    const expanded = new Set(searchExpandedIds.value);
+    for (const id of groupIds) {
+      collapsed.delete(id);
+      expanded.add(id);
+    }
+    searchCollapsedIds.value = collapsed;
+    searchExpandedIds.value = expanded;
+    return true;
+  },
   // Cover both sides of the input debounce: the immediate query prevents a
   // collapse while a projection is about to start, and the deferred query
   // keeps the currently rendered projection alive while clearing settles.
@@ -3845,6 +3888,7 @@ onUnmounted(() => {
 });
 
 defineExpose({
+  visibleConnectionIds,
   focusSearch,
   createNewGroup,
   collapseAllTreeNodes,

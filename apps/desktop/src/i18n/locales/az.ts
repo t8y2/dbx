@@ -3797,7 +3797,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Qrup adı",
     selectConnection: "Əlaqə seç",
     deselectConnection: "Əlaqənin seçimini ləğv et",
-    selectAllConnections: "Bütün əlaqələri seç",
+    selectAllConnections: "Bütün görünən əlaqələri seç",
     deselectAllConnections: "Bütün əlaqələrin seçimini ləğv et",
     selectedConnections: "{count} seçilib",
     exitMultiSelect: "Seçimdən çıx",

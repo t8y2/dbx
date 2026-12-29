@@ -4944,7 +4944,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "ชื่อกลุ่ม",
     selectConnection: "เลือกการเชื่อมต่อ",
     deselectConnection: "ยกเลิกการเลือกการเชื่อมต่อ",
-    selectAllConnections: "เลือกการเชื่อมต่อทั้งหมด",
+    selectAllConnections: "เลือกการเชื่อมต่อที่แสดงทั้งหมด",
     deselectAllConnections: "ยกเลิกการเลือกการเชื่อมต่อทั้งหมด",
     selectedConnections: "เลือกแล้ว {count}",
     exitMultiSelect: "ออกจากการเลือก",

@@ -3773,7 +3773,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "Grup adı",
     selectConnection: "Bağlantı seç",
     deselectConnection: "Bağlantı seçimini kaldır",
-    selectAllConnections: "Tüm bağlantıları seç",
+    selectAllConnections: "Görünen tüm bağlantıları seç",
     deselectAllConnections: "Tüm bağlantı seçimlerini kaldır",
     selectedConnections: "{count} seçildi",
     exitMultiSelect: "Seçimden çık",

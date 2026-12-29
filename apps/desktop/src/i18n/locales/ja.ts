@@ -5003,7 +5003,7 @@ export default withEnglishFallback({
     deselectGroup: "グループの選択を解除",
     selectConnection: "接続を選択",
     deselectConnection: "接続の選択を解除",
-    selectAllConnections: "すべての接続を選択",
+    selectAllConnections: "表示中の接続をすべて選択",
     deselectAllConnections: "すべての接続の選択を解除",
     selectedConnections: "{count}件選択",
     exitMultiSelect: "複数選択を終了",

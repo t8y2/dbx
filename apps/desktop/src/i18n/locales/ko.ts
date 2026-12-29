@@ -4611,7 +4611,7 @@ export default withEnglishFallback({
     groupNamePlaceholder: "그룹 이름",
     selectConnection: "연결 선택",
     deselectConnection: "연결 선택 해제",
-    selectAllConnections: "모든 연결 선택",
+    selectAllConnections: "표시된 모든 연결 선택",
     deselectAllConnections: "모든 연결 선택 해제",
     selectedConnections: "{count}개 선택",
     exitMultiSelect: "선택 종료",

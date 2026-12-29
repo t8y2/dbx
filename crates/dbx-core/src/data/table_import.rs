@@ -6394,6 +6394,7 @@ fn infer_column_type(
     rows: &[Vec<serde_json::Value>],
     source_index: usize,
     sql_hex_literals: bool,
+    preserve_numeric_text: bool,
 ) -> ImportInferredType {
     let mut inferred = None;
     for value in rows.iter().filter_map(|row| row.get(source_index)) {
@@ -6405,6 +6406,13 @@ fn infer_column_type(
             continue;
         }
         if let Some(value_type) = infer_value_type(value) {
+            // Excel 文本中的账号和编号需要原样写入，不能按数值归一化。
+            if preserve_numeric_text
+                && value.is_string()
+                && matches!(value_type, ImportInferredType::Integer | ImportInferredType::Decimal)
+            {
+                return ImportInferredType::Text;
+            }
             inferred = Some(merge_inferred_type(inferred, value_type));
         }
     }
@@ -6613,7 +6621,7 @@ pub fn build_import_create_table_plan(
     schema: &str,
     db_type: &DatabaseType,
 ) -> Result<ImportCreateTablePlan, String> {
-    build_import_create_table_plan_with_identifier_quote(data, mappings, table, schema, db_type, None)
+    build_import_create_table_plan_with_identifier_quote(data, mappings, table, schema, db_type, None, None)
 }
 
 fn build_import_create_table_plan_with_identifier_quote(
@@ -6623,6 +6631,7 @@ fn build_import_create_table_plan_with_identifier_quote(
     schema: &str,
     db_type: &DatabaseType,
     identifier_quote: Option<&str>,
+    source_format: Option<TableImportSourceFormat>,
 ) -> Result<ImportCreateTablePlan, String> {
     if table.trim().is_empty() {
         return Err("Target table name is required".to_string());
@@ -6634,7 +6643,12 @@ fn build_import_create_table_plan_with_identifier_quote(
             Some(data_type) => data_type,
             None => {
                 let inferred_type = match source_index {
-                    Some(idx) => infer_column_type(&data.rows, idx, data.sql_hex_literals),
+                    Some(idx) => infer_column_type(
+                        &data.rows,
+                        idx,
+                        data.sql_hex_literals,
+                        *db_type == DatabaseType::SqlServer && source_format == Some(TableImportSourceFormat::Excel),
+                    ),
                     None => match mapping.generator.as_deref().and_then(TableImportGenerator::parse) {
                         Some(TableImportGenerator::Uuid | TableImportGenerator::UuidSimple) => ImportInferredType::Text,
                         Some(TableImportGenerator::CurrentTimestamp) => ImportInferredType::Timestamp,
@@ -6764,6 +6778,7 @@ pub async fn preview_table_import_create_sql(
         &request.schema,
         &db_type,
         identifier_quote.as_deref(),
+        None,
     )
     .map(|plan| plan.sql)
 }
@@ -9141,6 +9156,7 @@ where
             &request.schema,
             db_type,
             identifier_quote,
+            Some(source_format),
         ) {
             Ok(plan) => plan,
             Err(error) => {
@@ -15315,6 +15331,56 @@ second</t></si>
     }
 
     #[test]
+    fn excel_sqlserver_preserves_numeric_text_when_creating_columns() {
+        let file = tempfile::Builder::new().suffix(".xlsx").tempfile().unwrap();
+        let workbook = build_xlsx_workbook_multi(&[XlsxWorksheetData {
+            sheet_name: None,
+            columns: vec!["account".into(), "amount".into(), "code".into()],
+            column_types: vec![],
+            column_comments: vec![],
+            rows: vec![vec![
+                serde_json::json!("9223372036854775808"),
+                serde_json::json!(1.25),
+                serde_json::json!("1.20"),
+            ]],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
+        }])
+        .unwrap();
+        std::fs::write(file.path(), workbook).unwrap();
+        let parsed =
+            parse_xlsx_file_with_options(&file.path().to_string_lossy(), &TableImportParseOptions::default(), 10)
+                .unwrap();
+        let mappings = parsed
+            .columns
+            .iter()
+            .map(|c| TableImportColumnMapping {
+                source_column: c.clone(),
+                target_column: c.clone(),
+                target_data_type: None,
+                generator: None,
+            })
+            .collect::<Vec<_>>();
+        let plan = build_import_create_table_plan_with_identifier_quote(
+            &parsed,
+            &mappings,
+            "orders",
+            "dbo",
+            &DatabaseType::SqlServer,
+            None,
+            Some(TableImportSourceFormat::Excel),
+        )
+        .unwrap();
+        assert_eq!(plan.columns[0].data_type, "NVARCHAR(MAX)");
+        assert_eq!(plan.columns[1].data_type, "FLOAT");
+        assert_eq!(plan.columns[2].data_type, "NVARCHAR(MAX)");
+        let csv =
+            build_import_create_table_plan(&parsed, &mappings, "orders", "dbo", &DatabaseType::SqlServer).unwrap();
+        assert_eq!(csv.columns[2].data_type, "FLOAT");
+    }
+
+    #[test]
     fn parses_excel_temporal_styles_before_type_inference() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-temporal-{}.xlsx", uuid::Uuid::new_v4()));
         std::fs::write(
@@ -15831,6 +15897,7 @@ second</t></si>
             "",
             &DatabaseType::Jdbc,
             Some("`"),
+            None,
         )
         .unwrap();
         assert_eq!(plan.sql, "CREATE TABLE `table_b` (\n  `id` VARCHAR(100),\n  `col_name` VARCHAR(100)\n)");

@@ -308,6 +308,7 @@ import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { sidebarTreeArrowAction } from "@/lib/sidebar/sidebarTreeArrowNavigation";
 import { batchTableEmptyFeedback, runBatchTableEmpty } from "@/lib/sidebar/batchTableEmpty";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
+import { queryResultFailure } from "@/lib/query/queryResultError";
 import { runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { FOREIGN_KEY_CHECKS_MODES, foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
 import type { SidebarDangerDialogOption, SidebarDangerDialogSelect } from "@/lib/sidebar/sidebarDangerDialog";
@@ -5934,6 +5935,7 @@ async function confirmBatchTruncate() {
         const startTime = Date.now();
         const result = await executeTreeNodeSqlWithProductionGuard(target, sql, { database: target.database, schema: target.schema });
         if (result === undefined) return false;
+        if (result.execution_error) throw queryResultFailure(result);
         await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
           connectionId: target.connectionId,
           connectionName: connectionStore.getConfig(target.connectionId)?.name,
@@ -5985,6 +5987,7 @@ async function confirmBatchEmpty() {
       const startTime = Date.now();
       const guardResult = await executeTreeNodeSqlWithProductionGuard(target, sql, { database: target.database, schema: target.schema });
       if (guardResult === undefined) return false;
+      if (guardResult.execution_error) throw queryResultFailure(guardResult);
       await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
         connectionId: target.connectionId,
         connectionName: connectionStore.getConfig(target.connectionId)?.name,

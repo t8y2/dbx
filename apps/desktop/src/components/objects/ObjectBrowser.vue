@@ -294,6 +294,7 @@ import { filterObjectBrowserTableColumns, objectBrowserStructurePeekTarget, sort
 import { visibleMongoCollections } from "@/lib/sidebar/mongoCollectionMutation";
 import { createSidePanelRequestGuard } from "@/lib/table/sidePanelRequestGuard";
 import { runBatchTableTruncate } from "@/lib/table/batchTableTruncate";
+import { queryResultFailure } from "@/lib/query/queryResultError";
 import { tableColumnDefaultDisplayValue } from "@/lib/table/tableColumnDefaultPresentation";
 import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
@@ -4408,7 +4409,8 @@ async function confirmBatchTruncateTables() {
       await runBatchTableTruncate(
         statements,
         async ({ sql }) => {
-          await api.executeQuery(props.connection.id, props.database, sql);
+          const result = await api.executeQuery(props.connection.id, props.database, sql);
+          if (result.execution_error) throw queryResultFailure(result);
         },
         async (succeeded) => refreshMutatedTableDataTabsForRows(succeeded.map(({ row }) => row)),
         { continueOnError, label: ({ row }) => row.name },
@@ -4493,7 +4495,8 @@ async function confirmBatchEmptyTables() {
     return runBatchTableEmpty(
       plan,
       async ({ sql }) => {
-        await api.executeQuery(props.connection.id, props.database, sql);
+        const result = await api.executeQuery(props.connection.id, props.database, sql);
+        if (result.execution_error) throw queryResultFailure(result);
       },
       { continueOnError },
     );

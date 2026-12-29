@@ -1813,14 +1813,18 @@ it("keeps the accepted batch targets when a later batch conflicts with a dismiss
 });
 
 it.each([
-  ["truncateTable", "batchTruncate", false, 2],
-  ["emptyTable", "batchEmpty", true, 1],
-] as const)("applies the continue-on-error choice to %s", async (action, key, initial, count) => {
+  ["truncateTable", "batchTruncate", false, 2, "throw"],
+  ["emptyTable", "batchEmpty", true, 1, "throw"],
+  ["emptyTable", "batchEmpty", true, 1, "result"],
+] as const)("applies the continue-on-error choice to %s ($4)", async (action, key, initial, count, failure) => {
   const { requestNode, execute, store } = mountSidebar();
   const [alpha, beta] = ["alpha", "beta"].map((label): TreeNode => ({ id: label, type: "table", connectionId: "pg", database: "test", schema: "lab", label, tableName: label }));
   store.treeNodes = [{ id: "pg", type: "connection", connectionId: "pg", label: "Test", isExpanded: true, children: [alpha, beta] }];
   store.selectedTreeNodeIds = [alpha.id, beta.id];
-  execute.mockRejectedValueOnce(new Error("locked")).mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 5 });
+  const success = { columns: [], rows: [], affected_rows: 0, execution_time_ms: 5 };
+  if (failure === "result") execute.mockResolvedValueOnce({ ...success, rows: [["locked"]], execution_error: true });
+  else execute.mockRejectedValueOnce(new Error("locked"));
+  execute.mockResolvedValue(success);
   await requestNode(alpha, action);
   await vi.waitFor(() => expect(dialog()?.textContent).toContain('"beta"'));
   const label = [...dialog()!.querySelectorAll("label")].find((el) => el.textContent?.includes(t("diff.continueOnError")))!;

@@ -14872,12 +14872,22 @@ fn kingbase_mysql_auto_increment_create_and_add_use_the_server_quote() {
     assert!(create.warnings.is_empty(), "{:?}", create.warnings);
     assert!(create.statements[0].contains("`order``id` integer AUTO_INCREMENT"), "{create:?}");
     let add = build_table_structure_change_sql(options.clone());
-    assert!(
-        add.statements.iter().any(|sql| sql.contains("ADD `order``id` integer NOT NULL AUTO_INCREMENT")),
-        "{add:?}"
-    );
+    assert!(add.warnings.is_empty(), "{add:?}");
+    assert_eq!(add.statements, ["ALTER TABLE `app`.`orders` ADD COLUMN `order``id` integer NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`order``id`);"]);
     options.identifier_quote = Some("\"".to_string());
     assert!(build_create_table_sql(options).statements.iter().all(|sql| !sql.contains("AUTO_INCREMENT")));
+}
+
+#[test]
+fn kingbase_mysql_primary_key_and_auto_increment_move_together() {
+    let old = existing_pk_column("old_id", "integer", true, false);
+    let mut id = existing_pk_column("id", "bigint", false, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![old, id]);
+    options.identifier_quote = Some("`".to_string());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert_eq!(result.statements, ["ALTER TABLE `app`.`orders` DROP PRIMARY KEY, MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`id`);"]);
 }
 
 #[test]

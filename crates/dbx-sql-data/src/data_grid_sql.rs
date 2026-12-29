@@ -2393,16 +2393,6 @@ fn build_data_grid_rollback_statements(
                 !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
-        if options.database_type == Some(DatabaseType::Oracle)
-            && insert_pairs.iter().any(|(column, value)| {
-                let info = column_info_for(column_info, column);
-                is_oracle_blob_column(options.database_type, info)
-                    && !value.is_null()
-                    && oracle_blob_hex(value).is_none()
-            })
-        {
-            return Vec::new();
-        }
         let overriding = if supports_overriding_system_value(options.database_type)
             && insert_pairs
                 .iter()
@@ -2481,17 +2471,6 @@ fn build_data_grid_rollback_statements(
                 Some((change, column))
             })
             .collect();
-        if options.database_type == Some(DatabaseType::Oracle)
-            && writable_changes.iter().any(|((column_index, _), column)| {
-                let info = column_info_for(column_info, column);
-                let old_value = row.get(*column_index).unwrap_or(&Value::Null);
-                is_oracle_blob_column(options.database_type, info)
-                    && !old_value.is_null()
-                    && oracle_blob_hex(old_value).is_none()
-            })
-        {
-            return Vec::new();
-        }
         let sets = writable_changes
             .iter()
             .map(|((column_index, _), column)| {
@@ -4582,15 +4561,22 @@ fn append_oracle_lob_save_guards(
     indexes: impl Iterator<Item = usize>,
     where_clause: &mut String,
 ) -> bool {
-    if options.database_type != Some(DatabaseType::OceanbaseOracle) {
+    if !is_oracle_family(options.database_type) {
         return false;
     }
-    let mut guarded = false;
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    let primary_keys = &options.table_meta.primary_keys;
+    // 主键谓词已包含 BLOB 比对，只需检查影响行数，避免重复生成大对象。
+    let mut guarded = primary_keys
+        .iter()
+        .any(|key| is_oracle_blob_column(options.database_type, column_info_for(column_info, key)));
     for index in indexes {
         let Some(column) = columns.get(index).and_then(|column| column.as_deref()) else {
             continue;
         };
+        if primary_keys.iter().any(|key| key == column) {
+            continue;
+        }
         let ident = predicate_ident(options.database_type, column, options.identifier_quote.as_deref());
         if let Some(predicate) = oracle_lob_predicate(
             options.database_type,
@@ -4769,8 +4755,7 @@ fn is_oracle_blob_column_type(data_type: &str) -> bool {
 }
 
 fn is_oracle_blob_column(database_type: Option<DatabaseType>, column_info: Option<&DataGridColumnInfo>) -> bool {
-    is_oracle_family(database_type)
-        && column_info.is_some_and(|column| is_oracle_blob_column_type(&column.data_type))
+    is_oracle_family(database_type) && column_info.is_some_and(|column| is_oracle_blob_column_type(&column.data_type))
 }
 
 fn oracle_blob_hex(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
@@ -4784,10 +4769,6 @@ fn oracle_blob_hex(value: &Value) -> Option<std::borrow::Cow<'_, str>> {
         return compact.len().is_multiple_of(2).then_some(std::borrow::Cow::Owned(compact));
     }
     None
-}
-
-fn is_valid_oracle_blob_save_value(value: &Value, column_info: Option<&DataGridColumnInfo>) -> bool {
-    value.is_null() || empty_string_saves_as_null(value, column_info) || oracle_blob_hex(value).is_some()
 }
 
 /// Reuse grid LOB constructors without applying save-time transaction or row guards.
@@ -4836,77 +4817,64 @@ fn validate_oracle_blob_save(options: &DataGridSaveStatementOptions) -> Option<S
     };
     let columns = effective_columns(options);
     let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
-    let col_info_at = |index: usize| {
-        columns.get(index).and_then(|column| column.as_deref()).and_then(|column| column_info_for(info, column))
-    };
-    let valid_exact_blob = |index: usize, value: &Value| {
-        !is_oracle_blob_column(options.database_type, col_info_at(index))
-            || value.is_null()
+    let blob_columns: Vec<_> = columns
+        .iter()
+        .map(|name| {
+            name.as_deref()
+                .and_then(|name| column_info_for(info, name))
+                .filter(|column| is_oracle_blob_column_type(&column.data_type))
+        })
+        .collect();
+    // 删除整行会丢失所有 BLOB，即使查询只投影了主键也必须先加载原值。
+    if !is_oceanbase
+        && !options.deleted_rows.is_empty()
+        && info.iter().any(|column| {
+            is_oracle_blob_column_type(&column.data_type)
+                && !blob_columns.iter().flatten().any(|loaded| loaded.name == column.name)
+        })
+    {
+        return Some(error_message());
+    }
+    let valid_write = |index: usize, value: &Value| {
+        let Some(Some(column)) = blob_columns.get(index) else { return true };
+        value.is_null()
+            || (!is_oceanbase && empty_string_saves_as_null(value, Some(column)))
             || oracle_blob_hex(value).is_some()
     };
-    let valid_oracle_write = |index: usize, value: &Value| {
-        let col_info = col_info_at(index);
-        !is_oracle_blob_column(options.database_type, col_info) || is_valid_oracle_blob_save_value(value, col_info)
+    // 原值缺失不能当作数据库中的 NULL，只有显式 NULL 才能生成 IS NULL 条件。
+    let valid_original = |row: &[Value], index: usize| {
+        !matches!(blob_columns.get(index), Some(Some(_)))
+            || row.get(index).is_some_and(|value| value.is_null() || oracle_blob_hex(value).is_some())
     };
     // Require complete hex for original BLOB values whenever the UPDATE/DELETE row
     // predicate itself compares that column; otherwise `oracle_lob_predicate` emits `1 = 0`.
-    let predicate_blob_indexes: Vec<usize> =
-        if options.table_meta.primary_keys.is_empty() && uses_keyless_row_predicate(options.database_type) {
-            columns
-                .iter()
-                .enumerate()
-                .filter_map(|(index, column)| {
-                    let column = column.as_deref()?;
-                    (!is_synthetic_row_id(options.database_type, Some(column))
-                        && is_oracle_blob_column(options.database_type, column_info_for(info, column)))
-                    .then_some(index)
-                })
-                .collect()
-        } else {
-            options
-                .table_meta
-                .primary_keys
-                .iter()
-                .filter_map(|primary_key| {
-                    let index = find_column_index(options.database_type, &columns, primary_key)?;
-                    is_oracle_blob_column(options.database_type, column_info_for(info, primary_key)).then_some(index)
-                })
-                .collect()
-        };
-    let has_invalid_predicate_blob = |row_index: usize| {
-        !predicate_blob_indexes.is_empty()
-            && options.rows.get(row_index).is_some_and(|row| {
-                predicate_blob_indexes
-                    .iter()
-                    .any(|index| !valid_exact_blob(*index, row.get(*index).unwrap_or(&Value::Null)))
-            })
-    };
+    let predicate_blob_indexes: Vec<_> = blob_columns
+        .iter()
+        .enumerate()
+        .filter_map(|(index, blob)| {
+            blob.as_ref()?;
+            let keys = &options.table_meta.primary_keys;
+            (keys.is_empty() || keys.contains(columns[index].as_ref()?)).then_some(index)
+        })
+        .collect();
     for (row_index, changes) in &options.dirty_rows {
-        if !changes.is_empty() && has_invalid_predicate_blob(*row_index) {
+        let Some(row) = options.rows.get(*row_index) else { continue };
+        if !changes.is_empty() && predicate_blob_indexes.iter().any(|&index| !valid_original(row, index)) {
             return Some(error_message());
         }
         for (index, value) in changes {
-            let valid_write =
-                if is_oceanbase { valid_exact_blob(*index, value) } else { valid_oracle_write(*index, value) };
-            if !valid_write
-                || options
-                    .rows
-                    .get(*row_index)
-                    .is_some_and(|row| !valid_exact_blob(*index, row.get(*index).unwrap_or(&Value::Null)))
-            {
+            if !valid_write(*index, value) || !valid_original(row, *index) {
                 return Some(error_message());
             }
         }
     }
     for row in options.deleted_rows.iter().filter_map(|index| options.rows.get(*index)) {
-        if row.iter().enumerate().any(|(index, value)| !valid_exact_blob(index, value)) {
+        if (0..columns.len()).any(|index| !valid_original(row, index)) {
             return Some(error_message());
         }
     }
     for row in &options.new_rows {
-        if row.iter().enumerate().any(|(index, value)| {
-            if is_oceanbase { !valid_exact_blob(index, value) } else { !valid_oracle_write(index, value) }
-        }) {
+        if row.iter().enumerate().any(|(index, value)| !valid_write(index, value)) {
             return Some(error_message());
         }
     }

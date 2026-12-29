@@ -10,7 +10,7 @@ import { loadSchemaDetails, schemaDiffDeferredDdlTables } from "@/lib/schema/sch
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { registerSchemaDiffTask } from "@/lib/schema/schemaDiffCancellation";
 import type { SchemaDiffTableIdentity, SchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
-import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, shouldLoadSchemaDiffRoutines, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
+import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, shouldLoadSchemaDiffRoutines, shouldLoadSchemaDiffSequences, usesSchemaDiffMysqlSequenceMode, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
 import { schemaDiffRoutineObjectTypesIntersection, schemaDiffRoutineProductType } from "@/lib/database/databaseObjectCapabilities";
 import { convertToSchemaDiffObjects, databaseTypeToDialectKind, normalizeDialectKind, schemaDiffDeployTargetSchema, type SchemaDiffObject } from "@/lib/schema/schemaDiff";
 import { normalizeSchemaDiffCompareOptions, type OracleRoutineCompareContext, type OracleRoutineKind, type OracleRoutineSnapshot, type SchemaDiffCompareOptions } from "@/types/schemaDiff";
@@ -173,6 +173,24 @@ async function settleRequests<T>(requests: Promise<T>[]): Promise<T[]> {
   });
 }
 
+/** Resolve compatibility on the exact databases even for queued or restored sessions.
+ * Never load just one catalog: an empty source would look like a request to drop the target. */
+async function supportsSequenceCatalogPair(input: SchemaDiffSessionConfig, signal: AbortSignal): Promise<boolean> {
+  const endpoints = [
+    { type: input.sourceDbType.toLowerCase(), profile: input.sourceDriverProfile, id: input.sourceConnectionId, database: input.sourceDatabase },
+    { type: input.targetDbType.toLowerCase(), profile: input.targetDriverProfile, id: input.targetConnectionId, database: input.targetDatabase },
+  ];
+  if (endpoints.some(({ type, profile }) => type === "gaussdb" && usesSchemaDiffMysqlSequenceMode({ db_type: type, driver_profile: profile }))) return false;
+  for (const { type, id, database } of endpoints) {
+    if (type !== "kingbase" && type !== "gaussdb") continue;
+    const quote = await api.connectionIdentifierQuote(id, database);
+    signal.throwIfAborted();
+    if (quote === "`") return false;
+    if (quote !== '"') throw new Error(`Could not confirm ${type} compatibility mode for ${database}. Disable sequence comparison to compare other objects.`);
+  }
+  return true;
+}
+
 async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: SchemaDiffSessionDependencies, signal: AbortSignal, handoff?: OraclePackageComparisonHandoff): Promise<void> {
   const input = session.config;
   const tracker = useExportTracker();
@@ -184,7 +202,6 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
   const loadRoutines = shouldLoadSchemaDiffRoutines(sourceRoutineType, targetRoutineType, options);
   const sessionOptions = options;
   const isPostgresLike = isSchemaDiffPostgresLike(input.targetDbType);
-  const hasExtraObjectPhase = shouldLoadSchemaDiffExtraObjectPhase(sourceRoutineType, targetRoutineType, sessionOptions);
   const loadTableMetadata = !!(sessionOptions.tables || sessionOptions.views);
 
   try {
@@ -268,12 +285,14 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     }
 
     signal.throwIfAborted();
+    const loadSequences = shouldLoadSchemaDiffSequences(input.sourceDbType, input.targetDbType, sessionOptions) && (await supportsSequenceCatalogPair(input, signal));
+    signal.throwIfAborted();
     const promises: Promise<unknown>[] = [];
     if (loadRoutines) {
       promises.push(loadSessionRoutines(session, "source", signal));
       promises.push(loadSessionRoutines(session, "target", signal));
     }
-    if (isPostgresLike && sessionOptions.sequences) {
+    if (loadSequences) {
       promises.push(api.listSequences(input.sourceConnectionId, input.sourceDatabase, input.sourceSchema, !!sessionOptions.sequenceLastValues));
       promises.push(api.listSequences(input.targetConnectionId, input.targetDatabase, input.targetSchema, !!sessionOptions.sequenceLastValues));
     }
@@ -286,7 +305,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       promises.push(api.listOwners(input.targetConnectionId, input.targetDatabase, input.targetSchema));
     }
 
-    if (hasExtraObjectPhase) publishProgress(session, { phase: "loading-extra-objects" });
+    if (promises.length) publishProgress(session, { phase: "loading-extra-objects" });
     const extraObjects = await settleRequests(promises);
     signal.throwIfAborted();
     let index = 0;
@@ -294,8 +313,8 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     const listedTargetFunctions = loadRoutines ? filterFunctionsByRoutineKinds(extraObjects[index++] as FunctionInfo[], routineKinds, typedRoutines) : [];
     const selectedRoutineKeys = typedRoutines ? sessionOptions.selectedRoutineObjects?.map((object) => schemaDiffRoutineKeyFromFunction({ name: object.name, function_type: object.kind, arguments: "" }, true)) : sessionOptions.selectedRoutines;
     const { sourceFunctions, targetFunctions } = filterSchemaDiffFunctions(listedSourceFunctions, listedTargetFunctions, selectedRoutineKeys, sessionOptions.routineMappings ?? [], typedRoutines);
-    const sourceSequences = sessionOptions.sequences && isPostgresLike ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listSequences>>) : [];
-    const targetSequences = sessionOptions.sequences && isPostgresLike ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listSequences>>) : [];
+    const sourceSequences = loadSequences ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listSequences>>) : [];
+    const targetSequences = loadSequences ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listSequences>>) : [];
     const sourceRules = sessionOptions.rules && isPostgresLike ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listRules>>) : [];
     const targetRules = sessionOptions.rules && isPostgresLike ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listRules>>) : [];
     const sourceOwners = sessionOptions.owners && isPostgresLike ? (extraObjects[index++] as Awaited<ReturnType<typeof api.listOwners>>) : [];

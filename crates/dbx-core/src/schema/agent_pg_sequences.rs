@@ -175,13 +175,19 @@ fn sequence_source_sql(schema: &str, name: &str, catalog: PgCatalog) -> String {
     )
 }
 
-fn sequence_infos_from_query_result(result: db::QueryResult) -> Vec<db::SequenceInfo> {
+fn sequence_infos_from_query_result(result: db::QueryResult) -> Result<Vec<db::SequenceInfo>, String> {
+    // A partial source catalog would turn every omitted sequence into a DROP on the target.
+    if result.truncated || result.has_more {
+        return Err("Sequence catalog is incomplete: the agent returned a partial result".to_string());
+    }
     result
         .rows
         .into_iter()
-        .filter_map(|row| {
-            let name = query_result_cell_string(&row, 0)?;
-            Some(db::SequenceInfo {
+        .map(|row| {
+            let name = query_result_cell_string(&row, 0)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| "Sequence catalog contains a row without a name".to_string())?;
+            Ok(db::SequenceInfo {
                 name,
                 data_type: query_result_cell_string(&row, 1).unwrap_or_else(|| "bigint".to_string()),
                 start_value: query_result_cell_string(&row, 2).unwrap_or_else(|| "1".to_string()),
@@ -258,7 +264,7 @@ pub(super) async fn list_sequences(
         },
     };
 
-    let mut sequences = sequence_infos_from_query_result(result);
+    let mut sequences = sequence_infos_from_query_result(result)?;
     if !with_last_values || sequences.is_empty() {
         return Ok(sequences);
     }
@@ -405,6 +411,25 @@ mod tests {
     }
 
     #[test]
+    fn sequence_infos_reject_partial_catalogs() {
+        for (truncated, has_more) in [(true, false), (false, true), (true, true)] {
+            let mut result = sequence_query_result(vec![vec![serde_json::json!("first_seq")]]);
+            result.truncated = truncated;
+            result.has_more = has_more;
+            assert!(sequence_infos_from_query_result(result).unwrap_err().contains("incomplete"));
+        }
+    }
+
+    #[test]
+    fn sequence_infos_reject_missing_names_instead_of_skipping_rows() {
+        for row in [vec![], vec![serde_json::Value::Null], vec![serde_json::json!("")]] {
+            let result = sequence_query_result(vec![vec![serde_json::json!("first_seq")], row]);
+            assert!(sequence_infos_from_query_result(result).is_err());
+        }
+        assert!(sequence_infos_from_query_result(sequence_query_result(vec![])).unwrap().is_empty());
+    }
+
+    #[test]
     fn sequence_infos_map_catalog_rows_and_cycle_flag() {
         let result = sequence_query_result(vec![
             vec![
@@ -427,7 +452,7 @@ mod tests {
             ],
         ]);
 
-        let sequences = sequence_infos_from_query_result(result);
+        let sequences = sequence_infos_from_query_result(result).unwrap();
 
         assert_eq!(sequences.len(), 2);
         assert_eq!(sequences[0].name, "dbx_seq");
@@ -464,7 +489,8 @@ mod tests {
                 serde_json::json!("1"),
                 serde_json::json!("NO"),
             ],
-        ]));
+        ]))
+        .unwrap();
 
         let last_values = db::QueryResult {
             columns: vec!["relname".to_string(), "last_value".to_string()],

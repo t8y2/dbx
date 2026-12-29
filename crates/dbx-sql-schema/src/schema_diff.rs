@@ -17149,22 +17149,28 @@ mod tests {
             changes: vec![],
         };
 
-        let sql = generate_schema_sync_sql(
-            &[table_diff],
-            &[],
-            &[sequence_diff],
-            &[],
-            &[],
-            DatabaseType::Postgres,
-            Some("public"),
-            false,
-            Some(DialectKind::Postgres),
-            &[],
-        );
+        for db_type in [DatabaseType::Postgres, DatabaseType::Kingbase, DatabaseType::Gaussdb] {
+            let sql = generate_schema_sync_sql(
+                std::slice::from_ref(&table_diff),
+                &[],
+                std::slice::from_ref(&sequence_diff),
+                &[],
+                &[],
+                db_type,
+                Some("public"),
+                false,
+                Some(DialectKind::Postgres),
+                &[],
+            );
 
-        let sequence_position = sql.find("CREATE SEQUENCE").expect("sequence DDL");
-        let table_position = sql.find("CREATE TABLE public.events").expect("table DDL");
-        assert!(sequence_position < table_position, "{sql}");
+            let sequence_position = sql.find(r#"CREATE SEQUENCE "public"."events_id_seq""#).expect("sequence DDL");
+            let table_position = sql.find("CREATE TABLE public.events").expect("table DDL");
+            assert!(sequence_position < table_position, "{sql}");
+            assert!(sql.contains("nextval('public.events_id_seq'::regclass)"), "{sql}");
+            let create = &sql[sequence_position..table_position];
+            assert_eq!(create.contains(" AS bigint"), db_type != DatabaseType::Gaussdb, "{sql}");
+            assert!(create.contains("START WITH 1"), "{sql}");
+        }
     }
 
     #[test]

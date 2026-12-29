@@ -30,7 +30,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { getSchemaDiffOptionsForDbType } from "@/lib/schema/schemaDiffOptions";
 import { buildContinueOnErrorDeployLog, buildDeployTxResult, type DeployTxResult } from "@/lib/schema/deployTxResult";
-import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
+import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, usesSchemaDiffMysqlSequenceMode, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
 import { schemaDiffDefersTableDdl } from "@/lib/schema/schemaDiffMetadataLoad";
 import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
 import { countSchemaDiffActionableObjects, partitionSchemaDiffObjectsByResultTab, swapSchemaDiffRoutineMappings } from "@/lib/schema/schemaDiffRoutine";
@@ -146,10 +146,22 @@ watch([sourceDbType, targetDbType], ([src, tgt]) => {
     handleFieldMappingsUpdate([]);
   }
 });
+// A Kingbase connection's default database may use a different mode from the selected one.
+const sequenceEndpoints = computed(() => [
+  { id: sourceConnectionId.value, database: sourceDatabase.value },
+  { id: targetConnectionId.value, database: targetDatabase.value },
+]);
+watch(sequenceEndpoints, (endpoints) => {
+  for (const { id, database } of endpoints) {
+    if (database && store.getConfig(id)?.db_type === "kingbase") void store.ensureConnectionIdentifierQuote?.(id, database);
+  }
+});
+const mysqlSequenceMode = computed(() => sequenceEndpoints.value.some(({ id, database }) => usesSchemaDiffMysqlSequenceMode(store.getConfig(id), database ? store.connectionIdentifierQuote?.(id, database) : undefined)));
 const optionTree = computed(() => {
   const targetConfig = store.getConfig(targetConnectionId.value);
   const dbType = schemaDiffEngineDatabaseType(targetConfig) || targetConfig?.db_type || "postgres";
-  return getSchemaDiffOptionsForDbType(dbType);
+  const options = getSchemaDiffOptionsForDbType(dbType);
+  return mysqlSequenceMode.value ? options.filter(({ id }) => id !== "sequences" && id !== "sequenceLastValues") : options;
 });
 
 // Compare state
@@ -1119,6 +1131,7 @@ function handleCompare(): SchemaDiffSession | undefined {
   const targetDbType = (targetConfig?.db_type || "mysql") as DatabaseType;
   const sourceDbType = sourceConfig?.db_type || targetDbType;
   const options = normalizeSchemaDiffCompareOptions(activeConfig.value?.options, targetDbType);
+  if (mysqlSequenceMode.value) options.sequences = false;
 
   appliedSessionResult = null;
   shownSessionError = "";

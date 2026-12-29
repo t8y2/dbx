@@ -9724,6 +9724,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Qabiliyyətlər",
     mcpOpenCallHistory: "MCP çağırış tarixçəsinə bax",
     mcpAccessTreeTitle: "Girişə nəzarət",
+    mcpAccessTreeOneTimeHint: "MCP yalnız saxlanmış bağlantıları dəstəkləyir. Birdəfəlik bağlantılar burada göstərilmir və MCP vasitəsilə əlçatan deyil.",
     mcpAccessTreeDescription: "Qruplar, əlaqələr və verilənlər bazaları üçün icazələr təyin edin. Miras alma üst səviyyənin parametrini istifadə edir; qüvvədə olan icazə və mənbə ayrıca göstərilir.",
     mcpAccessTreeSummary: "{visible}/{total} bağlantı görünür · istisnalar: {groups} qrup, {connections} bağlantı, {databases} verilənlər bazası",
     mcpAccessTreeScopeLabel: "Bağlantı görünürlüğü",

@@ -12846,6 +12846,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "能力",
     mcpOpenCallHistory: "查看 MCP 调用记录",
     mcpAccessTreeTitle: "访问控制",
+    mcpAccessTreeOneTimeHint: "MCP 仅支持已保存的连接。一次性连接不会在此列出，也无法通过 MCP 访问。",
     mcpAccessTreeDescription: "为分组、连接和数据库单独设置权限。选择“继承”时使用上级设置，“生效”列显示最终权限及来源。",
     mcpAccessTreeSummary: "可见连接 {visible}/{total} · 例外：{groups} 个分组、{connections} 个连接、{databases} 个库",
     mcpAccessTreeScopeLabel: "连接可见范围",

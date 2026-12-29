@@ -773,6 +773,7 @@ export const useConnectionStore = defineStore("connection", () => {
     disconnectAndForgetConnectionPassword,
     retirePasswordAfterChange,
     warmConnection,
+    pendingConnectionWarmup,
     clearPoolWarmup,
     setBeforeConnectHandler,
   } = createConnectionLifecycle({
@@ -9600,6 +9601,7 @@ export const useConnectionStore = defineStore("connection", () => {
     ensureConnected,
     reconnectConnection,
     warmConnection,
+    pendingConnectionWarmup,
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,
     canUseLoadedTreeNodeToggle,

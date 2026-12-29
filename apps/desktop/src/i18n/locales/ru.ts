@@ -12751,6 +12751,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Возможности",
     mcpOpenCallHistory: "Просмотреть историю вызовов MCP",
     mcpAccessTreeTitle: "Управление доступом",
+    mcpAccessTreeOneTimeHint: "MCP поддерживает только сохранённые подключения. Одноразовые подключения здесь не отображаются и недоступны через MCP.",
     mcpAccessTreeDescription: "Задавайте разрешения для групп, подключений и баз данных. Наследование использует настройку родителя; столбец действующих прав показывает результат и источник.",
     mcpAccessTreeSummary: "Видимые подключения: {visible}/{total} · исключения: {groups} групп, {connections} подключений, {databases} баз данных",
     mcpAccessTreeScopeLabel: "Видимость подключений",

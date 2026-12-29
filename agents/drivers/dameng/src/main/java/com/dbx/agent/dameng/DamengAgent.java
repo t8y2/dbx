@@ -51,6 +51,7 @@ import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.SQLXML;
 import java.sql.Statement;
+import java.sql.Struct;
 import java.sql.Types;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -81,6 +82,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
     // declaredWithCharacterLength.
     private static final int CHARACTER_SCALE_VARIABLE = 7;
     private static final int CHARACTER_SCALE_FIXED = 8;
+    private static final Pattern VIEW_DECLARATION =
+        Pattern.compile("(?i)CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:FORCE\\s+)?VIEW\\s+");
     private static final Pattern DATABASE_VERSION_MAJOR_PATTERN = Pattern.compile("(\\d+)\\.");
     // Word-boundary match so a type or default merely containing the letters is not mistaken
     // for the IDENTITY keyword.
@@ -2214,7 +2217,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
      * [‑2207] 无法解析的成员访问表达式，如 SF_DBMS_METADATA_RETURN_DDL），
      * 从系统字典视图重建对象源码：
      * <ul>
-     *   <li>VIEW/MATERIALIZED_VIEW → ALL_VIEWS.TEXT</li>
+     *   <li>VIEW → SYS.SYSTEXTS 中的原始建视图语句，再回退至 ALL_VIEWS.TEXT</li>
+     *   <li>MATERIALIZED_VIEW → ALL_VIEWS.TEXT</li>
      *   <li>TRIGGER → ALL_TRIGGERS.TRIGGER_BODY</li>
      *   <li>SEQUENCE → 由 ALL_SEQUENCES 元数据重建 CREATE SEQUENCE 语句</li>
      *   <li>PROCEDURE/FUNCTION/PACKAGE/PACKAGE_BODY/TYPE/TYPE_BODY → ALL_SOURCE 按 LINE 拼接，
@@ -2232,6 +2236,12 @@ public final class DamengAgent extends AbstractJdbcAgent {
         String type = normalizeObjectSourceType(objectType);
         switch (type) {
             case "VIEW", "MATERIALIZED_VIEW" -> {
+                if ("VIEW".equals(type)) {
+                    ObjectSource original = originalViewSource(schema, name, objectType);
+                    if (original != null) {
+                        return original;
+                    }
+                }
                 ObjectSource fromView = catalogTextSource(
                     schema,
                     name,
@@ -2295,6 +2305,20 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 return rs.next() ? coalesce(readTextColumn(rs, 1)) : "";
             }
         }
+    }
+
+    private ObjectSource originalViewSource(String schema, String name, String objectType) {
+        // Only SEQNO 0 holds the original declaration. SEQNO 1 repeats the normalized SELECT.
+        ObjectSource original = catalogTextSource(schema, name, objectType, """
+            SELECT t.TXT FROM SYS.SYSTEXTS t
+            JOIN ALL_OBJECTS o ON o.OBJECT_ID = t.ID
+            WHERE o.OWNER = ? AND o.OBJECT_NAME = ? AND o.OBJECT_TYPE = 'VIEW' AND t.SEQNO = 0
+            """, true);
+        if (original == null) {
+            return null;
+        }
+        String ddl = original.getSource();
+        return VIEW_DECLARATION.matcher(ddl).region(skipSqlTrivia(ddl, 0), ddl.length()).lookingAt() ? original : null;
     }
 
     private ObjectSource catalogTextSource(String schema, String name, String objectType, String sql, boolean editable) {
@@ -2726,6 +2750,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
         }
 
+        ObjectSource original = originalViewSource(schema, table, "VIEW");
+        if (original != null) {
+            return original.getSource();
+        }
         String viewText = readCatalogText(
             "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?",
             schema,
@@ -3679,6 +3707,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     private static Object normalizeResultValue(Object value) {
         if (value == null) return null;
+        if (value instanceof Struct struct) {
+            return unchecked(() -> geometryOrStructText(struct));
+        }
         if (value instanceof Clob) {
             Clob clob = (Clob) value;
             return unchecked(() -> clob.getSubString(1, Math.toIntExact(clob.length())));
@@ -3695,6 +3726,25 @@ public final class DamengAgent extends AbstractJdbcAgent {
             return bytesToHex((byte[]) value);
         }
         return value instanceof Number || value instanceof Boolean ? value : value.toString();
+    }
+
+    private static String geometryOrStructText(Struct struct) throws SQLException {
+        Object[] attributes;
+        try {
+            if (!"sysgeo.ST_GEOMETRY".equalsIgnoreCase(struct.getSQLTypeName())) {
+                return struct.toString();
+            }
+            attributes = struct.getAttributes();
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unsupported) {
+            return struct.toString();
+        }
+        // DmdbStruct.toString() renders the nested WKB as a DmdbBlob object identity.
+        if (attributes != null && attributes.length == 3 && attributes[0] instanceof Number srid
+            && (attributes[1] instanceof Blob || attributes[1] instanceof byte[])
+            && attributes[2] instanceof Number kind) {
+            return "sysgeo.ST_GEOMETRY(" + srid + "," + normalizeResultValue(attributes[1]) + "," + kind + ")";
+        }
+        return struct.toString();
     }
 
     private static String sqlXmlToString(SQLXML value) {

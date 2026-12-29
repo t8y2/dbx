@@ -11481,6 +11481,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Capacidades",
     mcpOpenCallHistory: "Ver histórico de chamadas MCP",
     mcpAccessTreeTitle: "Controle de acesso",
+    mcpAccessTreeOneTimeHint: "O MCP aceita apenas conexões salvas. As conexões de uso único não aparecem aqui e não estão disponíveis pelo MCP.",
     mcpAccessTreeDescription: "Defina permissões para grupos, conexões e bancos de dados. Herdar usa a configuração superior; a permissão efetiva mostra o resultado e sua origem.",
     mcpAccessTreeSummary: "{visible}/{total} conexões visíveis · exceções: {groups} grupos, {connections} conexões, {databases} bancos de dados",
     mcpAccessTreeScopeLabel: "Visibilidade das conexões",

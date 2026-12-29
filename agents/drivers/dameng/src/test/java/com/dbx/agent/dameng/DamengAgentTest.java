@@ -24,7 +24,9 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
+import java.sql.Struct;
 import java.sql.Types;
+import javax.sql.rowset.serial.SerialBlob;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -79,6 +81,39 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
         JdbcExecutor.ColumnAwareResultValueReader reader = (JdbcExecutor.ColumnAwareResultValueReader) agent.resultValueReader();
 
         assertEquals("001", reader.read(resultSet, 1, Types.NUMERIC, "VARCHAR2"));
+    }
+
+    @Test
+    void geometryReadsWkbFromNestedBlobAndKeepsNonSpatialStructsOpaque() throws Exception {
+        DamengAgent agent = new DamengAgent();
+        byte[] wkb = java.util.HexFormat.of().parseHex("0101000000000000000000f03f0000000000000040");
+        String literal = "sysgeo.ST_GEOMETRY(4326,0x0101000000000000000000f03f0000000000000040,1)";
+        ResultSet geometry = structCell("sysgeo.ST_GEOMETRY", 4326, new SerialBlob(wkb), 1);
+        assertEquals(literal, agent.resultValue(geometry, 1, Types.STRUCT));
+        assertEquals(literal, agent.resultValue(structCell("SYSGEO.ST_GEOMETRY", 4326, wkb, 1), 1, Types.OTHER));
+        assertEquals("opaque", agent.resultValue(structCell("CUSTOM.ST_GEOMETRY", 4326, wkb, 1), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell(null), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell("sysgeo.ST_GEOMETRY", 4326, null, 1), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell("sysgeo.ST_GEOMETRY", 4326, wkb), 1, Types.STRUCT));
+    }
+
+    private static ResultSet structCell(String name, Object... attributes) {
+        Struct value = (Struct) Proxy.newProxyInstance(Struct.class.getClassLoader(), new Class<?>[] {Struct.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getSQLTypeName" -> {
+                    if (name == null) throw new SQLFeatureNotSupportedException();
+                    yield name;
+                }
+                case "getAttributes" -> attributes;
+                case "toString" -> "opaque";
+                default -> throw new AssertionError(method.getName());
+            });
+        return (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[] {ResultSet.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getObject" -> value;
+                case "wasNull" -> false;
+                default -> throw new AssertionError(method.getName());
+            });
     }
 
     @Test

@@ -11095,6 +11095,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Funzionalità",
     mcpOpenCallHistory: "Visualizza cronologia chiamate MCP",
     mcpAccessTreeTitle: "Controllo accessi",
+    mcpAccessTreeOneTimeHint: "MCP supporta solo le connessioni salvate. Le connessioni temporanee non sono elencate qui e non sono accessibili tramite MCP.",
     mcpAccessTreeDescription: "Imposta i permessi per gruppi, connessioni e database. Eredita usa il valore del livello superiore; il permesso effettivo mostra il risultato e la sua origine.",
     mcpAccessTreeSummary: "{visible}/{total} connessioni visibili · eccezioni: {groups} gruppi, {connections} connessioni, {databases} database",
     mcpAccessTreeScopeLabel: "Visibilità connessioni",

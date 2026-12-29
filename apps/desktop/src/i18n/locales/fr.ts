@@ -11986,6 +11986,7 @@ export default withEnglishFallback({
     mcpAccessTreeDatabaseScopeNone: "Aucune base de données",
     mcpAccessTreeDatabaseScopeSelected: "Sélectionnées ({count})",
     mcpAccessTreeDatabases: "Bases de données",
+    mcpAccessTreeOneTimeHint: "MCP prend uniquement en charge les connexions enregistrées. Les connexions temporaires sont masquées ici et inaccessibles via MCP.",
     mcpAccessTreeDescription: "Définissez les autorisations pour les groupes, les connexions et les bases de données. « Hériter » utilise le réglage parent ; « Effectif » montre l’autorisation résultante et sa source.",
     mcpAccessTreeEmpty: "Aucune connexion pour l’instant",
     mcpAccessTreeExceptionsOnly: "Afficher uniquement les réglages individuels",

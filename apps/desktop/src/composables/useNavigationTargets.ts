@@ -1,3 +1,4 @@
+import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
 import { canPreviewOracleTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
@@ -325,9 +326,10 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     let pendingMetadata: Promise<TableMetadataLoadResult> | undefined;
     let firstPage: TablePreviewMetadata | undefined;
     const sortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
+    const sharedMysqlRead = canShareMysqlTableRead(config, effectiveDbType, targetTab, targetTableType, sortMode, whereInput, savedOrderBy);
     if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
-        const preview = canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
+        const preview = sharedMysqlRead || canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
         const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady });
         const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
         if ("metadata" in ready) eagerMetadata = ready;
@@ -368,18 +370,23 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       limit: restoredPageLimit,
     };
     const sql = await buildTableSelectSql(tableSelectSqlOptions);
+    if (sharedMysqlRead) await connectionStore.pendingConnectionWarmup(target.connectionId, { database: target.database, catalog: target.catalog });
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
     if (!firstPage)
-      queryStore.setTableMeta(tabId, {
-        schema: tableSchema,
-        catalog: target.catalog,
-        database: target.database,
-        tableName: target.tableName,
-        tableType: targetTableType,
-        columns: eagerColumns,
-        primaryKeys: eagerPrimaryKeys,
-      });
+      queryStore.setTableMeta(
+        tabId,
+        {
+          schema: tableSchema,
+          catalog: target.catalog,
+          database: target.database,
+          tableName: target.tableName,
+          tableType: targetTableType,
+          columns: eagerColumns,
+          primaryKeys: eagerPrimaryKeys,
+        },
+        { rowIdentityPending: effectiveDbType === "mysql" && eagerMetadata?.metadata.rowIdentityResolved === false && !eagerPrimaryKeys.length },
+      );
     firstExecuteStarted = true;
     // 取消计数快照：isCancelling 是瞬态的（取消失败/查询先完成会被清掉），
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"
@@ -395,7 +402,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
         targetTab.orderByInput = savedOrderBy ?? defaultSort.orderBy;
       }
     }
-    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: restoredPageLimit, offset: restoredPageOffset }, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });
+    await queryStore.executeTabSql(tabId, sql, { pagination: { limit: restoredPageLimit, offset: restoredPageOffset }, sharedMysqlRead, ...(firstPage ? { tablePreviewMetadata: firstPage } : {}) });
     if (!isCurrentTarget()) return;
     // 首次查询被停止/失败（executeTabSql 以 Error 结果表达，不抛出）时，
     // 后续不得自动启动第二次查询（synthetic row-id/TDengine 重查）——用户
@@ -470,16 +477,20 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       if (!isCurrentTarget() || !isCurrentGeneration()) return;
       const resolvedTableType = effectiveDbType === "postgres" ? (metadata.tableType ?? targetTableType) : targetTableType;
       const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, resolvedTableType, metadata.accessMethod) && !rowIdLocatorUnsupported(target.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(target.connectionId));
-      queryStore.setTableMeta(tabId, {
-        schema: tableSchema,
-        catalog: target.catalog,
-        database: target.database,
-        tableName: target.tableName,
-        tableType: resolvedTableType,
-        columns,
-        primaryKeys,
-        ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
-      });
+      queryStore.setTableMeta(
+        tabId,
+        {
+          schema: tableSchema,
+          catalog: target.catalog,
+          database: target.database,
+          tableName: target.tableName,
+          tableType: resolvedTableType,
+          columns,
+          primaryKeys,
+          ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
+        },
+        { rowIdentityPending: effectiveDbType === "mysql" && metadata.rowIdentityResolved === false && !primaryKeys.length },
+      );
       if (!fellBackToLimitZero && !firstQueryFailed && ((useRowId && !eagerIncludeRowId) || config.db_type === "tdengine")) {
         const postMetaSqlOptions = {
           databaseType: effectiveDbType,

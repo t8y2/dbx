@@ -1143,6 +1143,11 @@ fn format_export_sql_literal_typed(
     if matches!(database_type, Some(DatabaseType::Mysql)) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
+    if database_type == Some(DatabaseType::Dameng) {
+        if let Some(literal) = crate::data_grid_sql::format_dameng_geometry_literal(value, column_type) {
+            return literal;
+        }
+    }
     if let Some(literal) = format_mysql_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
@@ -12071,6 +12076,27 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "INSERT INTO `flags` (`enabled`, `mask`, `label`) VALUES\n(b'1', b'1010', '1010'),\n(b'0', 3, 'off');"
             ]
         );
+    }
+
+    #[test]
+    fn dameng_geometry_export_only_replays_typed_wkb_constructors() {
+        let shape = "sysgeo.ST_GEOMETRY(4326,0x0101000000000000000000f03f0000000000000040,1)";
+        let render = |db, ty, text: &str| super::format_export_sql_literal_typed(&json!(text), Some(db), ty, false);
+        for ty in ["sysgeo.ST_GEOMETRY", "ST_GEOMETRY", r#""sysgeo"."ST_GEOMETRY""#] {
+            assert_eq!(render(DatabaseType::Dameng, Some(ty), shape), shape);
+        }
+        assert_eq!(render(DatabaseType::Dameng, Some("VARCHAR"), shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Dameng, None, shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Oracle, Some("ST_GEOMETRY"), shape), format!("'{shape}'"));
+        for invalid in [
+            "sysgeo.ST_GEOMETRY(4326,0x,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x001,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00 + 1,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00,1); SELECT (1)",
+            "sysgeo.ST_GEOMETRY(1+1,0x00,1)",
+        ] {
+            assert_eq!(render(DatabaseType::Dameng, Some("ST_GEOMETRY"), invalid), format!("'{invalid}'"));
+        }
     }
 
     #[test]

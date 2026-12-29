@@ -4,7 +4,7 @@ import { tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructur
 import type { EditableStructureColumn } from "@/lib/table/tableStructureEditorSql";
 
 export const COLUMN_PASTE_MAX_LENGTH = 65536;
-export type ColumnPasteErrorCode = "syntax" | "unsupported" | "ambiguous" | "duplicate" | "tooLarge" | "precision";
+export type ColumnPasteErrorCode = "syntax" | "unsupported" | "ambiguous" | "duplicate" | "nullablePrimaryKey" | "tooLarge" | "precision";
 export interface ColumnPasteDiagnostic {
   code: ColumnPasteErrorCode;
   line: number;
@@ -318,7 +318,7 @@ function parseColumn(tokens: SqlSemanticToken[], source: string): PastedColumnDe
 }
 
 /** All-or-nothing import; existing names include rows marked for deletion. */
-export function parseTableColumnDefinitions(text: string, existingNames: readonly string[] = []): ColumnPasteResult {
+export function parseTableColumnDefinitions(text: string, existingNames: readonly string[] = [], targets?: ReadonlyMap<string, EditableStructureColumn>): ColumnPasteResult {
   try {
     if (text.length > COLUMN_PASTE_MAX_LENGTH) throw new ColumnPasteError("tooLarge", 0, "");
     const allTokens = tokenizeSqlSemantic(text, "mysql", { mysqlDashCommentRequiresWhitespace: true, mysqlBackslashEscape: true });
@@ -385,6 +385,7 @@ export function parseTableColumnDefinitions(text: string, existingNames: readonl
       const column = parseColumn(tokens.slice(definitionStart, index), source);
       const key = tableStructureIdentifierComparisonKey(column.name, "mysql");
       if (names.has(key)) throw new ColumnPasteError("duplicate", tokens[definitionStart].span.start, column.name);
+      if (column.isNullable && targets?.get(key)?.isPrimaryKey) throw new ColumnPasteError("nullablePrimaryKey", tokens[definitionStart].span.start, column.name);
       names.add(key);
       columns.push(column);
       start = index + 1;
@@ -416,15 +417,11 @@ export function planTableColumnPaste(text: string, existing: readonly EditableSt
     if (byName.has(key) || column.markedForDrop || column.extra.generated !== undefined || /\b(?:(?:VIRTUAL|STORED) GENERATED|GENERATED ALWAYS AS)\b/i.test(column.original?.extra ?? "")) blocked.push(column.name);
     byName.set(key, column);
   }
-  const parsed = parseTableColumnDefinitions(text, blocked);
+  const parsed = parseTableColumnDefinitions(text, blocked, byName);
   const replacements = new Map<string, EditableStructureColumn>();
   for (const column of parsed.columns) {
     const target = byName.get(pasteNameKey(column.name));
     if (!target) continue;
-    // Primary keys cannot be made nullable or assigned a NULL default.
-    if (target.isPrimaryKey && column.isNullable) {
-      return { ...parseTableColumnDefinitions(text, [column.name]), replacements: new Map<string, EditableStructureColumn>(), confirmation: "" };
-    }
     replacements.set(column.name, target);
   }
   // The approval applies to this input and these exact drafts, not to new

@@ -80,6 +80,7 @@ describe("clipboard replacement", () => {
     for (const existing of [[draft, draft], [{ ...draft, markedForDrop: true }], [{ ...draft, name: "renamed" }], [{ ...draft, extra: { generated: { expression: "2+2" } } }]]) {
       expect(planTableColumnPaste(text, existing).columns).toHaveLength(0);
     }
+    expect(planTableColumnPaste("title TEXT,\nuserid INT", [draft]).diagnostics).toEqual([{ code: "nullablePrimaryKey", line: 2, column: 1, detail: "userid" }]);
     for (const invalid of ["userid INT NULL, title TEXT", "userid INT NOT NULL, UserId INT NOT NULL", "userid INT NOT NULL, title TEXT; DROP TABLE users"]) {
       expect(planTableColumnPaste(invalid, [draft]).columns).toHaveLength(0);
     }

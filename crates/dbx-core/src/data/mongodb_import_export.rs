@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -2252,7 +2252,7 @@ fn format_csv_document_line(fields: &[String], document: &serde_json::Value) -> 
 }
 
 fn push_csv_field_name(name: &str, fields: &mut Vec<String>, seen: &mut HashSet<String>) -> Result<(), String> {
-    if !seen.insert(name.to_string()) {
+    if seen.contains(name) {
         return Ok(());
     }
     if fields.len() >= MAX_CSV_FIELDS {
@@ -2260,6 +2260,7 @@ fn push_csv_field_name(name: &str, fields: &mut Vec<String>, seen: &mut HashSet<
             "CSV export found more than {MAX_CSV_FIELDS} unique fields; use NDJSON for this collection"
         ));
     }
+    seen.insert(name.to_string());
     fields.push(name.to_string());
     Ok(())
 }
@@ -2315,35 +2316,16 @@ fn move_id_first(fields: &mut Vec<String>) {
     }
 }
 
-fn write_csv_header_and_buffer(
-    include_header: bool,
-    fields: &mut Vec<String>,
-    buffered: &mut Vec<serde_json::Value>,
-    writer: &mut BufWriter<File>,
-    bytes_written: &mut u64,
-    documents_read: &mut u64,
-) -> Result<(), String> {
-    if fields.is_empty() {
-        fields.push("_id".to_string());
-    }
-    move_id_first(fields);
-    if include_header {
-        let mut line = String::new();
-        for (index, field) in fields.iter().enumerate() {
-            if index > 0 {
-                line.push(',');
-            }
-            push_csv_field(&mut line, field, CsvQuoteMode::Necessary);
+fn write_csv_header(fields: &[String], writer: &mut BufWriter<File>) -> Result<u64, String> {
+    let mut line = String::new();
+    for (index, field) in fields.iter().enumerate() {
+        if index > 0 {
+            line.push(',');
         }
-        line.push('\n');
-        *bytes_written += write_export_line(writer, &line)?;
+        push_csv_field(&mut line, field, CsvQuoteMode::Necessary);
     }
-    for json in buffered.drain(..) {
-        let line = format_csv_document_line(fields, &json);
-        *bytes_written += write_export_line(writer, &line)?;
-        *documents_read += 1;
-    }
-    Ok(())
+    line.push('\n');
+    write_export_line(writer, &line)
 }
 
 fn export_progress(
@@ -2600,12 +2582,20 @@ fn cleanup_export_temp(path: &Path, evidence: Option<&MongoExportEvidence>) -> R
     }
 }
 
+fn export_filter_matches_all(filter: Option<&str>) -> bool {
+    let Some(text) = filter.map(str::trim).filter(|text| !text.is_empty()) else {
+        return true;
+    };
+    // An empty document matches the whole collection, including when pretty-printed.
+    text.starts_with('{') && text.ends_with('}') && text[1..text.len() - 1].trim().is_empty()
+}
+
 async fn count_export_documents(
     state: &AppState,
     request: &MongoExportRequest,
     evidence: Option<&MongoExportEvidence>,
 ) -> Option<u64> {
-    if request.filter.as_deref().is_some_and(|filter| !filter.trim().is_empty() && filter.trim() != "{}") {
+    if !export_filter_matches_all(request.filter.as_deref()) {
         return None;
     }
     let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await.ok()?;
@@ -2641,11 +2631,55 @@ async fn count_export_documents(
     result.ok()
 }
 
+async fn consume_native_export_cursor<C, F>(
+    mut cursor: impl futures::Stream<Item = mongodb::error::Result<Document>> + Unpin,
+    export_id: &str,
+    is_cancelled: &mut C,
+    mut on_document: F,
+    evidence: Option<&MongoExportEvidence>,
+) -> Result<(), String>
+where
+    C: FnMut(&str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>>,
+    F: FnMut(serde_json::Value) -> Result<(), String>,
+{
+    use futures::StreamExt;
+
+    let mut read = 0u64;
+    while let Some(document) = cursor.next().await {
+        let document = document.map_err(|error| {
+            if let Some(evidence) = evidence {
+                evidence.unknown();
+            }
+            error.to_string()
+        })?;
+        if let Err(error) = on_document(document_to_canonical_extended_json(&document)) {
+            // A local write/field-limit failure on the final document is a known
+            // failure. A live cursor, however, only schedules killCursors on Drop.
+            if let Some(evidence) = evidence {
+                if cursor.next().await.is_some() {
+                    evidence.unknown();
+                }
+            }
+            return Err(error);
+        }
+        read += 1;
+        // Check at the same boundaries as progress, before spooling the next
+        // batch. Don't drop an in-flight driver operation on cancellation.
+        if (read == 1 || read.is_multiple_of(500)) && is_cancelled(export_id).await {
+            if let Some(evidence) = evidence {
+                evidence.unknown();
+            }
+            return Err("Export cancelled".to_string());
+        }
+    }
+    Ok(())
+}
+
 async fn for_each_export_json_document<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
     is_cancelled: &mut C,
-    mut on_document: F,
+    on_document: F,
     evidence: Option<&MongoExportEvidence>,
 ) -> Result<(), String>
 where
@@ -2655,7 +2689,7 @@ where
     let pool = mongo_pool_for_database(state, &request.connection_id, &request.database).await?;
     match pool {
         PoolKind::MongoDb(client) => {
-            let result = for_each_find_document(
+            let cursor = mongo_driver::find_document_cursor(
                 &client,
                 &request.database,
                 &request.collection,
@@ -2664,15 +2698,14 @@ where
                 request.sort.as_deref(),
                 request.collation.as_deref(),
                 DEFAULT_EXPORT_BATCH_SIZE,
-                |document| on_document(document_to_canonical_extended_json(&document)),
             )
-            .await;
-            if result.is_err() {
+            .await
+            .inspect_err(|_| {
                 if let Some(evidence) = evidence {
                     evidence.unknown();
                 }
-            }
-            result
+            })?;
+            consume_native_export_cursor(cursor, &request.export_id, is_cancelled, on_document, evidence).await
         }
         PoolKind::Agent(client) => {
             for_each_agent_export_document(&client, request, is_cancelled, on_document, evidence).await
@@ -2709,19 +2742,10 @@ fn agent_keyset_base_filter(request: &MongoExportRequest) -> Option<serde_json::
     if request.sort.is_some() || request.collation.is_some() || !projection_keeps_id(request.projection.as_deref()) {
         return None;
     }
-    match request.filter.as_deref() {
-        None => Some(serde_json::Map::new()),
-        Some(filter) => {
-            let trimmed = filter.trim();
-            if trimmed.is_empty() || trimmed == "{}" {
-                return Some(serde_json::Map::new());
-            }
-            match serde_json::from_str::<serde_json::Value>(trimmed) {
-                Ok(serde_json::Value::Object(object)) => Some(object),
-                _ => None,
-            }
-        }
+    if export_filter_matches_all(request.filter.as_deref()) {
+        return Some(serde_json::Map::new());
     }
+    serde_json::from_str(request.filter.as_deref()?).ok()
 }
 
 /// A keyset export has to read each page's last `_id`, so an unparseable projection counts as
@@ -3014,7 +3038,7 @@ where
     if javascript {
         let database = serde_json::to_string(&request.database).map_err(|error| error.to_string())?;
         let collection = serde_json::to_string(&request.collection).map_err(|error| error.to_string())?;
-        let header = format!("{{\n  const collection = db.getSiblingDB({database}).getCollection({collection});\n");
+        let header = format!("{{\n  const targetDb = db.getSiblingDB({database});\n  const collection = targetDb.getCollection({collection});\n");
         bytes_written += write_export_line(&mut writer, &header)?;
     }
     for_each_export_json_document(
@@ -3048,6 +3072,15 @@ where
     )
     .await?;
     if javascript {
+        // Nonempty exports create the namespace on the first insert. An empty
+        // whole-collection export must create it explicitly; a filter with no
+        // matches should still replay without modifying the destination.
+        if documents_read == 0 && export_filter_matches_all(request.filter.as_deref()) {
+            bytes_written += write_export_line(
+                &mut writer,
+                "  try {\n    targetDb.createCollection(collection.getName());\n  } catch (error) {\n    if (error.code !== 48) throw error; // NamespaceExists\n  }\n",
+            )?;
+        }
         bytes_written += write_export_line(&mut writer, "}\n")?;
     }
     writer.flush().map_err(|error| error.to_string())?;
@@ -3200,8 +3233,6 @@ where
     Ok((documents_read, bytes_written))
 }
 
-const CSV_FIELD_DISCOVERY_DOCS: usize = 10_000;
-
 async fn export_csv<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
@@ -3222,54 +3253,29 @@ where
         }
         return Err("Export cancelled".to_string());
     }
-    let file = File::create(temp).map_err(|error| error.to_string())?;
-    let mut writer = BufWriter::new(file);
+    // A CSV header needs the full field set. Spool the same documents we inspect
+    // so we don't retain the collection in memory or query it a second time.
+    let directory = temp.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let mut spool_file = tempfile::tempfile_in(directory).map_err(|error| error.to_string())?;
+    let mut spool = BufWriter::new(&mut spool_file);
     let mut fields = Vec::new();
     let mut seen = HashSet::new();
-    let mut buffered = Vec::new();
-    let mut header_ready = false;
     let mut documents_read = 0u64;
-    let mut bytes_written = 0u64;
-
     for_each_export_json_document(
         state,
         request,
         is_cancelled,
         |json| {
-            if !header_ready {
-                collect_csv_fields(&json, &mut fields, &mut seen)?;
-                buffered.push(json);
-                if buffered.len() >= CSV_FIELD_DISCOVERY_DOCS {
-                    write_csv_header_and_buffer(
-                        request.include_header,
-                        &mut fields,
-                        &mut buffered,
-                        &mut writer,
-                        &mut bytes_written,
-                        &mut documents_read,
-                    )?;
-                    header_ready = true;
-                    on_progress(export_progress(
-                        &request.export_id,
-                        MongoExportStatus::Running,
-                        documents_read,
-                        bytes_written,
-                        total_documents,
-                        None,
-                        started_at,
-                    ));
-                }
-                return Ok(());
-            }
-            let line = format_csv_document_line(&fields, &json);
-            bytes_written += write_export_line(&mut writer, &line)?;
+            collect_csv_fields(&json, &mut fields, &mut seen)?;
+            serde_json::to_writer(&mut spool, &json).map_err(|error| error.to_string())?;
+            spool.write_all(b"\n").map_err(|error| error.to_string())?;
             documents_read += 1;
-            if documents_read.is_multiple_of(500) {
+            if documents_read == 1 || documents_read.is_multiple_of(500) {
                 on_progress(export_progress(
                     &request.export_id,
                     MongoExportStatus::Running,
                     documents_read,
-                    bytes_written,
+                    0,
                     total_documents,
                     None,
                     started_at,
@@ -3280,23 +3286,41 @@ where
         evidence,
     )
     .await?;
-    if !header_ready {
-        write_csv_header_and_buffer(
-            request.include_header,
-            &mut fields,
-            &mut buffered,
-            &mut writer,
-            &mut bytes_written,
-            &mut documents_read,
-        )?;
+    spool.into_inner().map_err(|error| error.to_string())?;
+    spool_file.rewind().map_err(|error| error.to_string())?;
+
+    if fields.is_empty() {
+        fields.push("_id".to_string());
+    }
+    move_id_first(&mut fields);
+    let mut writer = BufWriter::new(File::create(temp).map_err(|error| error.to_string())?);
+    let mut bytes_written = if request.include_header { write_csv_header(&fields, &mut writer)? } else { 0 };
+    let mut spool = BufReader::new(spool_file);
+    let mut line = String::new();
+    for index in 0..documents_read {
+        if index.is_multiple_of(500) && is_cancelled(&request.export_id).await {
+            if let Some(evidence) = evidence {
+                evidence.cancelled();
+            }
+            return Err("Export cancelled".to_string());
+        }
+        line.clear();
+        spool.read_line(&mut line).map_err(|error| error.to_string())?;
+        let json = serde_json::from_str(&line).map_err(|error| error.to_string())?;
+        bytes_written += write_export_line(&mut writer, &format_csv_document_line(&fields, &json))?;
+        if (index + 1).is_multiple_of(500) {
+            on_progress(export_progress(
+                &request.export_id,
+                MongoExportStatus::Running,
+                documents_read,
+                bytes_written,
+                total_documents,
+                None,
+                started_at,
+            ));
+        }
     }
     writer.flush().map_err(|error| error.to_string())?;
-    if is_cancelled(&request.export_id).await {
-        if let Some(evidence) = evidence {
-            evidence.cancelled();
-        }
-        return Err("Export cancelled".to_string());
-    }
     Ok((documents_read, bytes_written))
 }
 
@@ -3318,6 +3342,64 @@ pub fn format_mongo_csv_row(fields: &[String], document: &serde_json::Value) -> 
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn native_csv_discovery_cancellation_stops_before_the_next_batch() {
+        use std::sync::atomic::Ordering;
+        for cancel_after in [1, 500] {
+            let mut read = 0;
+            let mut checks = 0;
+            let evidence = MongoExportEvidence::default();
+            let cursor = futures::stream::iter((0..10_001).map(|id| Ok(doc! { "_id": id })));
+            let result = consume_native_export_cursor(
+                cursor,
+                "csv",
+                &mut |_| {
+                    checks += 1;
+                    Box::pin(std::future::ready(cancel_after == 1 || checks == 2))
+                },
+                |_| {
+                    read += 1;
+                    Ok(())
+                },
+                Some(&evidence),
+            )
+            .await;
+            assert_eq!(result.unwrap_err(), "Export cancelled");
+            assert_eq!(read, cancel_after);
+            assert!(evidence.unknown.load(Ordering::Relaxed), "native cursor close is asynchronous");
+        }
+    }
+
+    #[tokio::test]
+    async fn native_csv_field_limit_distinguishes_exhausted_and_pending_cursors() {
+        use std::sync::atomic::Ordering;
+        for has_more in [false, true] {
+            let mut wide = Document::new();
+            for i in 0..=MAX_CSV_FIELDS {
+                wide.insert(format!("field_{i}"), "value");
+            }
+            let mut documents = vec![Ok(wide)];
+            if has_more {
+                documents.push(Ok(doc! { "next": 1 }));
+            }
+            let evidence = MongoExportEvidence::default();
+            let mut fields = Vec::new();
+            let mut seen = HashSet::new();
+            let result = consume_native_export_cursor(
+                futures::stream::iter(documents),
+                "csv",
+                &mut |_| Box::pin(std::future::ready(false)),
+                |json| collect_csv_fields(&json, &mut fields, &mut seen),
+                Some(&evidence),
+            )
+            .await;
+            assert!(result.unwrap_err().contains("256 unique fields"));
+            assert_eq!(evidence.unknown.load(Ordering::Relaxed), has_more);
+            assert_eq!(fields.len(), MAX_CSV_FIELDS);
+            assert_eq!(seen.len(), MAX_CSV_FIELDS);
+        }
+    }
+
     #[tokio::test]
     async fn reported_mongo_cursor_requires_explicit_exhaustion_and_actual_close() {
         use super::*;
@@ -4715,6 +4797,61 @@ def handle(request):
         assert_eq!(summary.documents_exported, 1);
         assert!(body.contains("507f1f77bcf86cd799439011"));
         assert!(body.contains("Ada"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_agent_empty_js_export_recreates_only_unfiltered_collections() {
+        let (state, directory) = legacy_mongo_import_export_state(
+            r#"
+def handle(request):
+    method = request.get("method")
+    if method == "handshake":
+        return {"protocolVersion": 1, "agentProtocolVersion": 1, "capabilities": CAPABILITIES}
+    if method in ("validate_connection", "connect"):
+        return {"ok": True}
+    if method == "count_documents":
+        return 0
+    if method == "find_documents_extended_json":
+        return {"documents": [], "total": 0}
+    return None
+"#,
+            &["mongo_insert_documents"],
+        )
+        .await;
+        for (index, (filter, recreate)) in [
+            (None, true),
+            (Some("   "), true),
+            (Some("{}"), true),
+            (Some(" { \n } "), true),
+            (Some(r#"{"absent":true}"#), false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let target = directory.path().join(format!("empty-{index}.js"));
+            let request = MongoExportRequest {
+                export_id: format!("empty-{index}"),
+                connection_id: "legacy".to_string(),
+                database: "app".to_string(),
+                collection: "users".to_string(),
+                filter: filter.map(str::to_owned),
+                sort: None,
+                projection: None,
+                collation: None,
+                format: MongoExportFormat::Js,
+                include_header: true,
+                gzip: false,
+                file_path: target.to_string_lossy().to_string(),
+                execution_id: None,
+            };
+            let summary =
+                export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+            assert_eq!(summary.documents_exported, 0);
+            let script = std::fs::read_to_string(&target).unwrap();
+            assert_eq!(script.contains("targetDb.createCollection(collection.getName())"), recreate, "{filter:?}");
+            assert!(!script.contains("insertOne("));
+        }
     }
 
     #[cfg(unix)]

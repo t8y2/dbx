@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const DEFAULT_ASSET_MANIFEST = join(REPO_ROOT, "apps/desktop/src/lib/database/managedJdbcAssets.json");
+const MAVEN_CENTRAL = "https://repo.maven.apache.org/maven2/";
+const CENTRAL_MIRROR = "https://maven-central.storage-download.googleapis.com/maven2/";
 
 function fail(message) {
   throw new Error(message);
@@ -39,19 +41,27 @@ function loadAssetManifest(path) {
   return { manifest, bundles };
 }
 
-function resolveBundle(resolver, coordinate, localRepository, repositories) {
+function resolveBundle(resolver, coordinate, cache, repository) {
   const javaToolOptions = [process.env.JAVA_TOOL_OPTIONS, "-Djava.net.preferIPv4Stack=true", "-Daether.connector.connectTimeout=30000", "-Daether.connector.requestTimeout=300000"].filter(Boolean).join(" ");
-  const args = ["resolve", "--coordinate", coordinate, "--local-repo", localRepository];
-  for (const repository of repositories) args.push("--repo", repository);
-  const result = spawnSync(resolver, args, {
+  const localRepository = repository === CENTRAL_MIRROR ? join(cache, "central-mirror") : cache;
+  const result = spawnSync(resolver, ["resolve", "--coordinate", coordinate, "--local-repo", localRepository, "--repo", repository], {
     encoding: "utf8",
     maxBuffer: 128 * 1024 * 1024,
     env: { ...process.env, JAVA_TOOL_OPTIONS: javaToolOptions },
   });
   if (result.error) fail(`Failed to start JDBC Maven resolver for ${coordinate}: ${result.error.message}`);
-  if (result.status !== 0) fail(`Failed to resolve ${coordinate}: ${(result.stderr || result.stdout).trim()}`);
+  if (result.status !== 0) {
+    const diagnostic = (result.stderr || result.stdout || "").trim();
+    // The resolver writes a JSON error after the JVM's JAVA_TOOL_OPTIONS banner.
+    const rateLimited = /(?:^|\n)\{\s*"error"\s*:\s*"HTTP Status: 429"\s*\}$/.test(diagnostic);
+    if ((repository === MAVEN_CENTRAL || repository + "/" === MAVEN_CENTRAL) && rateLimited) {
+      console.warn(`Maven Central rate-limited ${coordinate}; retrying with the Google-hosted Central mirror`);
+      return resolveBundle(resolver, coordinate, cache, CENTRAL_MIRROR);
+    }
+    fail(`Failed to resolve ${coordinate}: ${diagnostic}`);
+  }
   try {
-    return JSON.parse(result.stdout);
+    return { resolved: JSON.parse(result.stdout), repository };
   } catch (error) {
     fail(`Failed to parse Maven resolver output for ${coordinate}: ${error.message}`);
   }
@@ -152,7 +162,7 @@ async function main() {
   copyFileSync(pluginZip, join(payloadDir, "plugin.zip"));
 
   const externalCache = process.env.DBX_OFFLINE_JDBC_MAVEN_CACHE?.trim();
-  const resolverRepository = process.env.DBX_OFFLINE_JDBC_MAVEN_REPOSITORY?.trim() || assetManifest.repository;
+  let resolverRepository = process.env.DBX_OFFLINE_JDBC_MAVEN_REPOSITORY?.trim() || assetManifest.repository;
   const workDir = externalCache ? null : mkdtempSync(join(tmpdir(), "dbx-offline-jdbc-"));
   const localRepository = externalCache ? resolve(externalCache) : join(workDir, "maven-cache");
   mkdirSync(localRepository, { recursive: true });
@@ -161,8 +171,9 @@ async function main() {
   try {
     for (const bundle of bundles) {
       console.log(`Resolving offline JDBC bundle ${bundle.coordinate}`);
-      const resolved = resolveBundle(resolver, bundle.coordinate, localRepository, [resolverRepository]);
+      const { resolved, repository } = resolveBundle(resolver, bundle.coordinate, localRepository, resolverRepository);
       const artifact = await validateAndCopyBundle(bundle, resolved, mavenDir);
+      resolverRepository = repository;
       manifestBundles.push({ id: bundle.id, coordinate: bundle.coordinate });
       notices.push({ id: bundle.id, coordinate: bundle.coordinate, artifact, redistribution: bundle.redistribution });
       console.log(`Prepared ${bundle.coordinate} (approved SHA-256 ${artifact.sha256})`);

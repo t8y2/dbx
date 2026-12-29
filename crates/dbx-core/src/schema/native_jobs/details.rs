@@ -57,6 +57,20 @@ pub(super) fn file_watcher_reference_present(row: &NativeJobRow) -> bool {
 pub async fn read_native_job_details_with<Q, F>(
     dialect: NativeJobCatalogDialect,
     target: &NativeJobRef,
+    query: Q,
+) -> Result<NativeJobDetails, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+{
+    let mut unavailable_sources = HashSet::new();
+    read_native_job_details_with_hints(dialect, target, &mut unavailable_sources, query).await
+}
+
+pub(super) async fn read_native_job_details_with_hints<Q, F>(
+    dialect: NativeJobCatalogDialect,
+    target: &NativeJobRef,
+    unavailable_sources: &mut HashSet<&'static str>,
     mut query: Q,
 ) -> Result<NativeJobDetails, &'static str>
 where
@@ -64,8 +78,14 @@ where
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
     target.validate()?;
-    let before =
-        read_native_job_catalog_part_with(dialect, target, NativeJobCatalogPart::Generation, &mut query).await?;
+    let before = read_native_job_catalog_part_with_hints(
+        dialect,
+        target,
+        NativeJobCatalogPart::Generation,
+        unavailable_sources,
+        &mut query,
+    )
+    .await?;
     let mut sources = BTreeMap::new();
     let mut partitions = BTreeMap::new();
     for (key, part) in [
@@ -76,7 +96,8 @@ where
         ("running", NativeJobCatalogPart::Running),
         ("history", NativeJobCatalogPart::History),
     ] {
-        let section = read_native_job_catalog_part_with(dialect, target, part, &mut query).await?;
+        let section =
+            read_native_job_catalog_part_with_hints(dialect, target, part, unavailable_sources, &mut query).await?;
         sources.insert(
             key.into(),
             NativeJobCatalogSource { source: section.source.map(str::to_string), coverage: section.coverage },
@@ -86,9 +107,14 @@ where
     let mut definition =
         map_metadata(partitions.remove("definition").unwrap(), |rows| rows.into_iter().next().unwrap_or_default());
     if dialect == NativeJobCatalogDialect::OceanbaseOracle && matches!(target, NativeJobRef::Scheduler { .. }) {
-        let native =
-            read_native_job_catalog_part_with(dialect, target, NativeJobCatalogPart::NativeAttributes, &mut query)
-                .await?;
+        let native = read_native_job_catalog_part_with_hints(
+            dialect,
+            target,
+            NativeJobCatalogPart::NativeAttributes,
+            unavailable_sources,
+            &mut query,
+        )
+        .await?;
         sources.insert(
             "nativeDefinition".into(),
             NativeJobCatalogSource { source: native.source.map(str::to_string), coverage: native.coverage },
@@ -112,9 +138,14 @@ where
     }
     let legacy_definition =
         if dialect == NativeJobCatalogDialect::Dameng && matches!(target, NativeJobRef::Legacy { .. }) {
-            let legacy =
-                read_native_job_catalog_part_with(dialect, target, NativeJobCatalogPart::NativeAttributes, &mut query)
-                    .await?;
+            let legacy = read_native_job_catalog_part_with_hints(
+                dialect,
+                target,
+                NativeJobCatalogPart::NativeAttributes,
+                unavailable_sources,
+                &mut query,
+            )
+            .await?;
             sources.insert(
                 "legacyDefinition".into(),
                 NativeJobCatalogSource { source: legacy.source.map(str::to_string), coverage: legacy.coverage },
@@ -136,11 +167,25 @@ where
                     offset: 0,
                     limit: 1,
                 };
-                let program = super::references::read_references_with(dialect, &request, None, &mut query).await?;
+                let program = super::references::read_references_with_hints(
+                    dialect,
+                    &request,
+                    None,
+                    unavailable_sources,
+                    &mut query,
+                )
+                .await?;
                 sources.insert("program".into(), program.source);
                 request.kind = NativeJobReferenceKind::ProgramArguments;
                 request.limit = 10_000;
-                let arguments = super::references::read_references_with(dialect, &request, None, &mut query).await?;
+                let arguments = super::references::read_references_with_hints(
+                    dialect,
+                    &request,
+                    None,
+                    unavailable_sources,
+                    &mut query,
+                )
+                .await?;
                 sources.insert("programArguments".into(), arguments.source);
                 (
                     Some(map_metadata(program.objects, |rows| rows.into_iter().next().unwrap_or_default())),
@@ -159,8 +204,14 @@ where
     } else {
         (None, None)
     };
-    let after =
-        read_native_job_catalog_part_with(dialect, target, NativeJobCatalogPart::Generation, &mut query).await?;
+    let after = read_native_job_catalog_part_with_hints(
+        dialect,
+        target,
+        NativeJobCatalogPart::Generation,
+        unavailable_sources,
+        &mut query,
+    )
+    .await?;
     sources.insert(
         "identity".into(),
         NativeJobCatalogSource { source: after.source.map(str::to_string), coverage: after.coverage },

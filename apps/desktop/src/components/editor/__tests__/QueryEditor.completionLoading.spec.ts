@@ -8,6 +8,7 @@ import { Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
+import { buildSqlCompletionThemeRules } from "@/lib/editor/editorThemes";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { CompletionAssistantRequest, CompletionAssistantResponse, ConnectionConfig } from "@/types/database";
 
@@ -157,6 +158,22 @@ async function mountSapHanaEditor(
 }
 
 describe("completion popup in-popup async loading indicator (#16950)", () => {
+  it("pins the in-popup async loading footer at the bottom of the completion menu", () => {
+    const rules = buildSqlCompletionThemeRules();
+
+    expect(rules[".cm-tooltip.cm-tooltip-autocomplete"]).toMatchObject({
+      display: "flex",
+      flexDirection: "column",
+    });
+    expect(rules[".cm-completion-popup-loading"]).toMatchObject({
+      display: "flex",
+      order: "1",
+    });
+    expect(rules[".cm-completion-loading-spinner"]).toMatchObject({
+      animation: "dbx-completion-loading-spin 0.75s linear infinite",
+    });
+  });
+
   it("shows a loading-more-tables footer inside an already-open popup and clears it once remote fuzzy tables arrive", async () => {
     const remoteFuzzySearch = deferred<CompletionAssistantResponse>();
     api.completionAssistantSearch.mockImplementation((request: CompletionAssistantRequest) => {

@@ -507,6 +507,20 @@ GO`;
   assert.equal(sqlSemanticDiagnosticRangesForViewport(commentedGo, [{ from: 0, to: commentedGo.length }], "sqlserver").length, 1);
 });
 
+test("keeps SQL Server control flow in the GO batch when DECLARE consumes its guard", () => {
+  for (const batch of [
+    "DECLARE @x int = 1\nIF @x = 1\n SELECT @x\nELSE\n SELECT 2\nSELECT 3",
+    "DECLARE @x int = 1\nWHILE @x > 0\n SET @x = @x - 1\nSELECT 3",
+    "DECLARE @x int = 1;\nDECLARE c CURSOR FOR SELECT @x;\nOPEN c;\nCLOSE c",
+  ]) {
+    const sql = `SELECT 0;\nGO\n${batch};\nGO\nSELECT 4;`;
+    const from = sql.indexOf(batch);
+    const cursor = sql.indexOf("@x");
+    const ranges = sqlSemanticDiagnosticRangesForViewport(sql, [{ from: cursor, to: cursor + 1 }], "sqlserver");
+    assert.deepEqual(ranges, [{ from, to: from + batch.length, sql: batch }]);
+  }
+});
+
 test("keeps ordinary SQL Server statements viewport-local", () => {
   const sql = "SELECT id FROM first;\nSELECT id, missing_field FROM second;\nSELECT id FROM third;";
   const visibleFrom = sql.indexOf("missing_field");

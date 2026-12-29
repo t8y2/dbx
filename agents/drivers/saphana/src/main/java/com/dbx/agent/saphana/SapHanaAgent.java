@@ -7,11 +7,14 @@ import com.dbx.agent.CompletionAssistantObjectKind;
 import com.dbx.agent.CompletionAssistantRequest;
 import com.dbx.agent.CompletionAssistantResponse;
 import com.dbx.agent.ConfiguredJdbcAgent;
+import com.dbx.agent.BlobBoundExecutor;
+import com.dbx.agent.BlobBoundStatement;
 import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.MetadataSqlSupport;
 import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.ObjectSource;
+import com.dbx.agent.QueryResult;
 import com.dbx.agent.TableInfo;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -35,6 +38,18 @@ public final class SapHanaAgent extends ConfiguredJdbcAgent {
 
     public SapHanaAgent() {
         super(SAPHANA_PROFILE);
+    }
+
+    @Override
+    public boolean supportsBlobBindStatements() {
+        return true;
+    }
+
+    @Override
+    public QueryResult executeBlobBoundStatements(List<String> previews, List<BlobBoundStatement> statements,
+        String schema, int timeoutSecs, boolean transaction) {
+        return BlobBoundExecutor.execute(requireConnected(), previews, statements, schema,
+            this::setSchemaSQL, this::resetSchemaSQL, timeoutSecs, transaction);
     }
 
     @Override
@@ -494,6 +509,6 @@ public final class SapHanaAgent extends ConfiguredJdbcAgent {
     }
 
     public static void main(String[] args) {
-        new MultiSessionJsonRpcServer(SapHanaAgent::new).run();
+        MultiSessionJsonRpcServer.withBlobBindings(SapHanaAgent::new).run();
     }
 }

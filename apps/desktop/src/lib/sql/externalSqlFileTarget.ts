@@ -1,9 +1,11 @@
+import { ref } from "vue";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import { supportsSqlFileExecution } from "@/lib/database/databaseFeatureSupport";
 import type { ConnectionConfig, QueryTab } from "@/types/database";
 
 export const EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY = "dbx-external-sql-file-targets-v1";
 export const MAX_EXTERNAL_SQL_FILE_TARGETS = 200;
+const fileTargetsRevision = ref(0);
 
 export interface ExternalSqlFileTarget {
   connectionId: string;
@@ -63,6 +65,7 @@ function loadExternalSqlFileTargets(): StoredExternalSqlFileTarget[] {
 function saveExternalSqlFileTargets(targets: StoredExternalSqlFileTarget[]): boolean {
   try {
     localStorage.setItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY, JSON.stringify(targets));
+    fileTargetsRevision.value++;
     return true;
   } catch {
     return false;
@@ -123,6 +126,12 @@ export function forgetExternalSqlFolderTargets(path: string) {
   if (!normalized) return;
   const prefix = `${normalized}/`;
   saveExternalSqlFileTargets(loadExternalSqlFileTargets().filter((item) => item.path !== normalized && !item.path.startsWith(prefix)));
+}
+
+/** Read remembered bindings once for a scan and react to updates from the editor or file panel. */
+export function externalSqlFileConnectionIds(): ReadonlyMap<string, string> {
+  void fileTargetsRevision.value;
+  return new Map(loadExternalSqlFileTargets().map((target) => [target.path, target.connectionId]));
 }
 
 export function resolveExternalSqlFileTarget(path: string, connectionExists: (connectionId: string) => boolean, fallback: ExternalSqlFileTarget): ExternalSqlFileTarget {

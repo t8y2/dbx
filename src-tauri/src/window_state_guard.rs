@@ -139,7 +139,10 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
     let primary = window.primary_monitor().ok().flatten().map(|monitor| MonitorRect::from(&monitor));
 
     if let Some(state) = &state {
-        let _ = window.set_decorations(state.decorated);
+        let decorated = crate::native_window_decorations_override(std::env::consts::OS).unwrap_or(state.decorated);
+        if window.is_decorated().ok() != Some(decorated) {
+            let _ = window.set_decorations(decorated);
+        }
     }
     // Only macOS has one logical frame for all displays (AppKit points), which
     // is the setup issue #13168 is about. Elsewhere displays have separate pixel
@@ -422,10 +425,38 @@ fn monitor_rects<R: Runtime>(window: &WebviewWindow<R>) -> Vec<MonitorRect> {
     monitors
 }
 
+fn main_window_state_path<R: Runtime>(app: &AppHandle<R>) -> Option<std::path::PathBuf> {
+    Some(app.path().app_config_dir().ok()?.join(app.filename()))
+}
+
+pub(crate) fn saved_main_window_state_entry<R: Runtime>(app: &AppHandle<R>) -> Option<serde_json::Value> {
+    let states: serde_json::Value = serde_json::from_slice(&fs::read(main_window_state_path(app)?).ok()?).ok()?;
+    states.get(MAIN_WINDOW_LABEL).cloned()
+}
+
 fn load_main_window_state<R: Runtime>(app: &AppHandle<R>) -> Option<PersistedWindowState> {
-    let path = app.path().app_config_dir().ok()?.join(app.filename());
-    let states: serde_json::Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-    serde_json::from_value(states.get("main")?.clone()).ok()
+    serde_json::from_value(saved_main_window_state_entry(app)?).ok()
+}
+
+/// The window-state plugin flushes the initial hidden frame before the app's
+/// Exit callback. Put back the last displayed frame if no reveal ever occurred.
+pub(crate) fn preserve_unopened_main_window_state<R: Runtime>(app: &AppHandle<R>, saved: &serde_json::Value) {
+    let save = || -> Option<()> {
+        use std::io::Write;
+        let path = main_window_state_path(app)?;
+        let mut states: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+        if states.get(MAIN_WINDOW_LABEL) == Some(saved) {
+            return Some(());
+        }
+        states.insert(MAIN_WINDOW_LABEL.to_string(), saved.clone());
+        let mut temporary = tempfile::NamedTempFile::new_in(path.parent()?).ok()?;
+        temporary.write_all(&serde_json::to_vec_pretty(&states).ok()?).ok()?;
+        temporary.persist(path).ok()?;
+        Some(())
+    };
+    if save().is_none() {
+        log::warn!("[WINDOW] Could not preserve the window state of an unopened tray start");
+    }
 }
 
 fn saved_physical_rect(state: &PersistedWindowState) -> PhysicalWindowRect {

@@ -217,6 +217,8 @@ test("Oracle and OceanBase-Oracle text BLOB editor decodes UTF-8 and writes edit
 
   for (const databaseType of ["oracle", "oceanbase-oracle"] as const) {
     assert.equal(dataGridCellEditorText({ value: oldValue, databaseType, columnInfo }), "#2005805");
+    assert.equal(coerceDataGridCellValue({ value: "0x00ff", oldValue, databaseType, columnInfo, binaryFileImport: true }), "0x00ff");
+    assert.equal(coerceDataGridCellValue({ value: "0x00ff", oldValue, databaseType, columnInfo }), "0x307830306666");
     assert.strictEqual(coerceDataGridCellValue({ value: "#2005805", oldValue, databaseType, columnInfo }), oldValue);
     assert.equal(coerceDataGridCellValue({ value: "新表达式", oldValue, databaseType, columnInfo }), "0xe696b0e8a1a8e8bebee5bc8f");
     assert.equal(coerceDataGridCellValue({ value: "", oldValue, databaseType, columnInfo }), "0x");

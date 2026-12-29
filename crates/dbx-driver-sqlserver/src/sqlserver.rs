@@ -7784,7 +7784,9 @@ mod tests {
         assert!(predicate.contains("DB_NAME() IN ('master', 'model', 'msdb', 'tempdb')"));
         assert!(sqlserver_list_tables_sql("dbo", None, Some(200), None).contains(predicate));
         assert!(sqlserver_table_objects_sql("dbo", None, Some(200), None).contains(predicate));
-        assert!(sqlserver_list_objects_sql("dbo").contains(predicate));
+        for split_function_kinds in [false, true] {
+            assert!(sqlserver_list_objects_sql("dbo", split_function_kinds).contains(predicate));
+        }
         assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains(predicate));
         assert!(super::sqlserver_object_statistics_catalog_sql("dbo").contains(predicate));
     }

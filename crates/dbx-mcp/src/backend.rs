@@ -748,7 +748,7 @@ impl WebBackend {
         tool_name: &str,
         arguments: Value,
         permissions: AgentSqlPermissions,
-        snapshot_row_limit: Option<usize>,
+        snapshot_byte_limit: Option<usize>,
     ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
         let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
         let result = async {
@@ -794,12 +794,12 @@ impl WebBackend {
                 .and_then(Value::as_u64)
                 .unwrap_or(100)
                 .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
-            let fetch_rows = match snapshot_row_limit {
-                Some(snapshot_cap) => snapshot_cap.clamp(max_rows, dbx_core::query::MAX_ROWS),
-                None => max_rows,
-            };
+            // Web接口没有逐行预算能力协商，远端只请求当前页，并在本地限制响应体大小。
             let mut body =
-                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": fetch_rows });
+                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
+            if let Some(bytes) = snapshot_byte_limit {
+                body["maxResultBytes"] = json!(bytes);
+            }
             // Stateful MCP sessions pin every query to the same backend pool.
             if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
                 body["clientSessionId"] = json!(client_session_id);
@@ -813,16 +813,32 @@ impl WebBackend {
                 arguments.get("timeout_secs").and_then(Value::as_u64),
                 Some(connection),
             ));
-            let response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
-            let query_result: dbx_core::db::QueryResult =
-                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?;
-            let content = if snapshot_row_limit.is_some() {
-                String::new()
-            } else {
-                match explicit_cell_window {
-                    Some(window) => format_query_result_as_text(&query_result, max_rows, window)?,
-                    None => format_query_result(&query_result, max_rows),
+            let mut response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
+            let query_result: dbx_core::db::QueryResult = if let Some(limit) = snapshot_byte_limit {
+                let mut bytes = Vec::new();
+                while let Some(chunk) =
+                    response.chunk().await.map_err(|error| format!("Invalid query response: {error}"))?
+                {
+                    if chunk.len() > limit.saturating_sub(bytes.len()) {
+                        return Err(
+                            "Web query page exceeds the byte limit. Reduce max_rows or select fewer columns.".into()
+                        );
+                    }
+                    bytes.extend_from_slice(&chunk);
                 }
+                let result =
+                    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid query response: {error}"))?;
+                let mut page = dbx_core::query::truncate_result_with_max_rows(result, Some(max_rows));
+                page.spatial_values.truncate(page.rows.len());
+                page.deferred_large_value_cells.retain(|cell| cell.row_index < page.rows.len());
+                page.session_id = None;
+                page
+            } else {
+                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?
+            };
+            let content = match explicit_cell_window {
+                Some(window) => format_query_result_as_text(&query_result, max_rows, window)?,
+                None => format_query_result(&query_result, max_rows),
             };
             Ok((content, query_result))
         }
@@ -2416,20 +2432,14 @@ impl DbxBackend for WebBackend {
         database: &str,
         arguments: Value,
         permissions: AgentSqlPermissions,
-        snapshot_max_rows: usize,
+        _snapshot_max_rows: usize,
     ) -> QueryToolExecution {
+        use dbx_core::db::QuerySnapshotBudget;
+        let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
         let (tool_result, query_result) = self
-            .execute_web_query_tool(
-                connection,
-                database,
-                "execute_query",
-                arguments,
-                permissions,
-                Some(snapshot_max_rows),
-            )
+            .execute_web_query_tool(connection, database, "execute_query", arguments, permissions, Some(bytes))
             .await;
-        let snapshot_buffered = !tool_result.is_error && query_result.is_some();
-        QueryToolExecution { tool_result, query_result, snapshot_buffered }
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
 
     #[cfg(feature = "mq-admin")]
@@ -4856,6 +4866,62 @@ mod tests {
         assert_eq!(agent_tools::agent_query_timeout_secs(Some(60), Some(&spanner)), 120);
         assert_eq!(agent_tools::agent_query_timeout_secs(Some(0), Some(&spanner)), 0);
         assert_eq!(agent_tools::agent_query_timeout_secs(None, Some(&spanner)), 120);
+    }
+
+    #[tokio::test]
+    async fn web_cursor_requests_one_page_and_stops_on_oversized_responses() {
+        use axum::{routing::post, Json, Router};
+        use dbx_core::db::QuerySnapshotBudget;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send, mut requests) = tokio::sync::mpsc::channel(2);
+        let router = Router::new().route(
+            "/api/query/execute",
+            post(move |Json(body): Json<Value>| {
+                let send = send.clone();
+                async move {
+                    send.send(body).await.unwrap();
+                    // 模拟忽略maxRows的旧服务，客户端也必须守住单页上限。
+                    let mut result = scalar_query_result("payload", json!("x".repeat(65536)));
+                    result.rows.push(vec![json!("extra")]);
+                    result.spatial_values = vec![vec![Some(4326)], vec![Some(3857)]];
+                    Json(result)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = mutation_test_connection();
+        backend.connected.lock().await.insert(connection.id.clone(), connection.clone());
+
+        for bytes in [128 * 1024, 1024] {
+            let query = backend.execute_query_for_cursor(
+                &connection,
+                "postgres",
+                json!({ "sql": "SELECT payload FROM items", "limit": 1 }),
+                AgentSqlPermissions::default(),
+                10_000,
+            );
+            let execution = QuerySnapshotBudget::new(10_000, bytes).scope(query).await;
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request["maxRows"], 1);
+            assert_eq!(request["maxResultBytes"], bytes);
+            assert!(!execution.snapshot_buffered);
+            if bytes == 1024 {
+                assert!(execution.tool_result.is_error);
+                assert!(execution.tool_result.content.contains("byte limit"));
+                assert!(execution.query_result.is_none());
+            } else {
+                assert!(!execution.tool_result.is_error);
+                let page = execution.query_result.unwrap();
+                assert_eq!(page.rows.len(), 1);
+                assert_eq!(page.spatial_values, vec![vec![Some(4326)]]);
+                assert!(page.truncated);
+            }
+        }
+        server.abort();
     }
 
     #[tokio::test]

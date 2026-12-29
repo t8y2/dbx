@@ -4,6 +4,7 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import { disconnectConnectionsBeforeQuit, type DisconnectConnectionsBeforeQuitOptions } from "@/lib/app/appQuitCleanup";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
@@ -26,6 +27,31 @@ import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOp
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
+
+import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
+
+export function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
+  return invoke("pl_routine_supports", { connectionId, database });
+}
+
+export function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
+  return invoke("pl_routine_inspect", { request });
+}
+export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
+  return invokeBackend("pl_routine_execute", { request });
+}
+export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
+  return invoke("pl_routine_status", { connectionId, executionId });
+}
+export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
+  return invoke("pl_routine_cancel", { connectionId, executionId, scope });
+}
+export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
+  return invoke("pl_routine_result_page", { connectionId, executionId, generation, resultId, offset, limit });
+}
+export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
+  return invoke("pl_routine_release_results", { connectionId, executionId });
+}
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return invoke("pl_debug_bootstrap");
@@ -69,6 +95,10 @@ export function plDebugOperate(request: PlDebugOperationRequest): Promise<PlDebu
 
 export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string, unknown> | unknown[]> {
   return invoke("pl_debug_read", { request });
+}
+
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return invoke("pl_debug_discard_results", { reference, generation });
 }
 
 export function databaseBackupCommand<T = unknown>(command: DatabaseBackupCommand): Promise<T> {
@@ -405,6 +435,7 @@ export interface DriverRuntimeSummary {
 
 export interface DesktopSettings {
   show_tray_icon: boolean;
+  minimize_to_tray_on_start: boolean;
   app_theme_mode?: AppThemeMode;
   linux_floating_frame_enabled?: boolean;
   icon_theme: "default" | "black";
@@ -628,6 +659,7 @@ export interface SnippetSyncSummary {
   exportedAt?: string;
   appVersion?: string;
   remoteContentHash?: string;
+  encryptedSecretsPresent?: boolean;
   unchanged: boolean;
   legacyCleanupRequiredId?: string;
 }
@@ -1298,8 +1330,14 @@ export async function saveTransferTaskLibrary(library: unknown): Promise<void> {
   return invoke("save_transfer_task_library", { library });
 }
 
-export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string): Promise<void> {
-  return invoke("complete_app_close", { action, ...(quitRequestId ? { quitRequestId } : {}) });
+export async function completeAppClose(action: "quit" | "hide", quitRequestId?: string, cleanup?: DisconnectConnectionsBeforeQuitOptions): Promise<void> {
+  const disconnectConnectionIds = action === "quit" && cleanup?.enabled ? [...cleanup.connectionIds] : undefined;
+  const plan = await invoke<{ requestId: string; connectionIds: string[] } | null>("complete_app_close", { action, quitRequestId, disconnectConnectionIds });
+  if (!plan) return;
+
+  // Only the last approving window receives the combined connection list.
+  await disconnectConnectionsBeforeQuit({ enabled: true, connectionIds: plan.connectionIds, disconnect: cleanup?.disconnect ?? disconnectDb, timeoutMs: cleanup?.timeoutMs });
+  await invoke("complete_app_close", { action, quitRequestId: plan.requestId });
 }
 
 export async function completeWindowClose(): Promise<void> {
@@ -1479,8 +1517,12 @@ export async function saveSnippetSyncId(provider: SnippetProvider, snippetId?: s
   return invoke("save_snippet_sync_id", { provider, snippetId, instanceUrl });
 }
 
-export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig): Promise<SnippetSyncSettings> {
-  return invoke("retry_snippet_legacy_cleanup", { config });
+export async function initializeSnippetSyncId(provider: SnippetProvider, snippetId: string, instanceUrl?: string): Promise<boolean> {
+  return invoke("initialize_snippet_sync_id", { provider, snippetId, instanceUrl });
+}
+
+export async function retrySnippetLegacyCleanup(config: SnippetSyncConfig, expectedLegacyId?: string): Promise<SnippetSyncSettings> {
+  return invoke("retry_snippet_legacy_cleanup", { config, expectedLegacyId });
 }
 
 export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassphrase?: string, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
@@ -1960,6 +2002,14 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
+export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, _publicProof?: string): Promise<string | null> {
+  return invokeBackend("capture_postgres_schema_rename_target", { connectionId, endpoint });
+}
+
+export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
+  return invokeBackend("save_postgres_schema_rename_preferences", { update: { connectionId, database, oldName, newName, expected } });
+}
+
 export interface WriteUnlockState {
   remainingMs: number;
 }
@@ -2179,6 +2229,7 @@ export async function listObjects(
     executionId,
     ...(readOptions?.identityMode ? { identityMode: readOptions.identityMode } : {}),
     ...(readOptions?.lightweight !== undefined ? { lightweight: readOptions.lightweight } : {}),
+    ...(readOptions?.directoryPage ? { directoryPage: true } : {}),
     ...(options === true ? { exactIdentity: true } : {}),
   });
 }
@@ -2213,12 +2264,12 @@ export async function getEventInfo(connectionId: string, database: string, schem
   return invoke("get_event_info", { connectionId, database, schema, name });
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
-  return invoke("list_schemas", { connectionId, database, applyVisibleFilter });
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
+  return invoke("list_schemas", { connectionId, database, applyVisibleFilter, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
 }
 
-export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
-  return invoke("list_schema_infos", { connectionId, database });
+export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
+  return invoke("list_schema_infos", { connectionId, database, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
 }
 
 export async function getCustomTypeDetails(connectionId: string, database: string, schema: string, name: string): Promise<CustomTypeDetails> {
@@ -2234,11 +2285,11 @@ export function nativeJobList(request: NativeJobListRequest): Promise<NativeJobL
 export function nativeJobReferences(request: NativeJobReferenceListRequest): Promise<NativeJobReferenceCatalog> {
   return invokeBackend("native_job_references", { request });
 }
-export function nativeJobRead(target: NativeJobRef): Promise<NativeJobDetails> {
-  return invokeBackend("native_job_read", { target });
+export function nativeJobRead(target: NativeJobRef, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobDetails> {
+  return invokeBackend("native_job_read", pageScope ? { target, pageScope } : { target });
 }
-export function nativeJobPrepare(mutation: NativeJobRequest): Promise<NativeJobPreparedPlan> {
-  return invokeBackend("native_job_prepare", { mutation });
+export function nativeJobPrepare(mutation: NativeJobRequest, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobPreparedPlan> {
+  return invokeBackend("native_job_prepare", pageScope ? { mutation, pageScope } : { mutation });
 }
 export function nativeJobApply(planId: string): Promise<NativeJobOperationStatus> {
   return invokeBackend("native_job_apply", { planId });
@@ -2398,6 +2449,8 @@ export async function executeMulti(
   schema?: string,
   executionId?: string,
   options?: {
+    /** Local-only precondition, never serialized. */
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2421,6 +2474,8 @@ export async function executeMulti(
     reportCompilationErrors?: boolean;
   },
 ): Promise<QueryResult[]> {
+  const { assertDestination, ...invokeOptions } = options ?? {};
+  assertDestination?.();
   const diagnosticsEnabled = isDebugLoggingEnabled();
   const startedAt = diagnosticsEnabled ? performance.now() : 0;
   try {
@@ -2430,7 +2485,7 @@ export async function executeMulti(
       sql,
       schema,
       executionId,
-      ...options,
+      ...invokeOptions,
     });
     if (diagnosticsEnabled) {
       appendDebugLog("info", "[DBX][query-transport:tauri]", {
@@ -2477,6 +2532,7 @@ export async function executeMultiWithProgress(
   onProgress: (progress: ExecuteMultiProgress) => void,
   schema?: string,
   options?: {
+    assertDestination?: () => void;
     maxRows?: number;
     catalog?: string;
     fetchSize?: number;
@@ -2499,11 +2555,12 @@ export async function executeMultiWithProgress(
   },
 ): Promise<QueryResult[]> {
   const executionId = options?.executionId ?? uuid();
-  const { executionId: _executionId, ...invokeOptions } = options ?? {};
+  const { executionId: _executionId, assertDestination, ...invokeOptions } = options ?? {};
   const unlisten = await listen<ExecuteMultiProgress>("query-batch-progress", (event) => {
     if (event.payload.executionId === executionId) onProgress(event.payload);
   });
   try {
+    assertDestination?.();
     return await invoke("execute_multi", { connectionId, database, sql, schema, executionId, ...invokeOptions });
   } catch (error) {
     throw new BackendErrorException(error);
@@ -2622,8 +2679,8 @@ export async function executeInTransaction(connectionId: string, database: strin
   });
 }
 
-export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string): Promise<string> {
-  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog });
+export async function beginManualTransaction(connectionId: string, database: string, schema?: string, catalog?: string, workspaceClientSessionId?: string): Promise<string> {
+  return invokeBackend("begin_manual_transaction", { connectionId, database, schema, catalog, ...(workspaceClientSessionId === undefined ? {} : { workspaceClientSessionId }) });
 }
 
 export async function executeInManualTransaction(
@@ -7245,6 +7302,7 @@ export interface TableExportProgress {
   totalRows: number | null;
   status: TableExportStatus;
   errorMessage?: string;
+  webQueryResultDownloadGeneration?: string;
 }
 
 export interface QueryResultExportRequest {

@@ -75,6 +75,31 @@ describe("export task persistence", () => {
     expect(snapshot[snapshot.length - 1].exportId).toBe("task-29");
   });
 
+  it("restores the download generation for a finished web query export", async () => {
+    const { deserializeExportTasks, serializeExportTasks } = await import("@/lib/export/exportTaskPersistence");
+    const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
+    const snapshot = serializeExportTasks([
+      {
+        exportId: "query-export",
+        kind: "table-export",
+        tableName: "Query Result",
+        format: "csv",
+        filePath: "staff.csv",
+        rowsExported: 2,
+        totalRows: 2,
+        status: "Done",
+        errorMessage: null,
+        webQueryResultDownloadGeneration: generation,
+      },
+    ]);
+
+    expect(deserializeExportTasks(snapshot)[0]).toMatchObject({
+      exportId: "query-export",
+      status: "Done",
+      webQueryResultDownloadGeneration: generation,
+    });
+  });
+
   it("forgets finished tasks once they are a day old", async () => {
     const { serializeExportTasks } = await import("@/lib/export/exportTaskPersistence");
     const base = {

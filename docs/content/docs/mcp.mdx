@@ -325,6 +325,24 @@ This is a bounded snapshot, not a continuous consumer or a topic-wide text searc
 - Each batch gets a dedicated connection for its full lifetime, so temporary tables and `SET` state are preserved between its statements. To preserve that state across multiple MCP calls, open a session with `dbx_open_session` and pass its `session_id`.
 - `dbx_execute_batch` is not available for Redis or MongoDB connections.
 
+### Running a local SQL file
+
+For a local stdio server, set `DBX_MCP_SQL_DIR` to the absolute path of a dedicated directory containing reviewed scripts, then restart the server. Use a directory that only trusted users can modify. The server reads a single file up to 8 MiB directly from that directory. Supply exactly one of `sql` or `sql_file`.
+
+```json
+{
+  "name": "dbx_execute_batch",
+  "arguments": {
+    "connection_name": "Reporting",
+    "database": "analytics",
+    "sql_file": "daily report.sql",
+    "continue_on_error": false
+  }
+}
+```
+
+Only a plain `.sql` file name is accepted. Subdirectories, symbolic links, URLs and desktop directives (`-- @dbx`, `-- @include`) are rejected. SQL file decoding follows DBX's encoding detection. The selected connection, database scope, approvals, transaction settings and history work as for inline SQL. The file contents may therefore appear in history and results. Local file access is disabled by default and is unavailable over Streamable HTTP.
+
 ## Stateful Query Sessions
 
 Regular `dbx_execute_query` calls are independent. When a workflow must preserve database session state, call `dbx_open_session` first and pass its returned `sessionId` to later `dbx_execute_query` or `dbx_execute_batch` calls. Typical uses include:
@@ -561,6 +579,7 @@ Updated servers do not let `DBX_MCP_ALLOW_WRITES` or `DBX_MCP_ALLOW_DANGEROUS_SQ
 | `DBX_WEB_MCP_ALLOWED_ORIGINS` | Comma-separated browser Origins allowed for native Web MCP |
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` forces the current run to be read-only, including saved group, connection, and database overrides; `1`/`true` never widens the central policy. Applies to local and Web backends. |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | Compatibility scope for one connection ID |
+| `DBX_MCP_SQL_DIR` | Absolute directory for `dbx_execute_batch.sql_file` (local stdio only, disabled by default) |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | Compatibility scope for multiple connection IDs |
 | `DBX_MCP_SCOPE_GROUP_IDS` | Comma-separated stable group IDs including descendants. Prefer IDs over names |
 | `DBX_MCP_SCOPE_GROUPS` | Exact paths from the root (case and spaces matter), e.g. `Dev/A,Dev/B`. Falls back to `DBX_MCP_SCOPE_GROUP` if unset. Use IDs for ambiguous paths |

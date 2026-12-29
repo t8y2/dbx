@@ -9,8 +9,9 @@
 //      浏览器版行为不变。
 //
 // 用法：node scripts/kylin/patch-web-source.mjs [--root .] [--check]
-//   --check 只校验规则是否仍然匹配，不写文件（CI 可用）
-import { readFile, writeFile } from "node:fs/promises";
+//   --check 校验源码已打完补丁，不写文件
+import { readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import path from "node:path";
 
 import { updatePatches } from "./update-patches.mjs";
@@ -667,45 +668,30 @@ function parseArgs(argv) {
   return args;
 }
 
-const { root, check } = parseArgs(process.argv.slice(2));
-let failures = 0;
-let changed = 0;
-
-for (const rule of [...RULES, ...workspacePatches, ...sqlFilePatches, ...updatePatches]) {
-  const file = path.join(root, rule.file);
-  let source;
-  try {
-    source = await readFile(file, "utf8");
-  } catch (error) {
-    console.error(`patch-web-source: 读不到 ${rule.file}: ${error.message}`);
-    failures += 1;
-    continue;
+// Some rules match code inserted by earlier rules. Stage the entire sequence
+// in memory so a drifted anchor never leaves a partly patched checkout.
+export function planSourcePatches(read) {
+  const changes = new Map();
+  const failures = [];
+  for (const rule of [...RULES, ...workspacePatches, ...sqlFilePatches(read), ...updatePatches]) {
+    const source = changes.get(rule.file) ?? read(rule.file);
+    if (source.includes(rule.alreadyWhen ?? rule.to)) continue;
+    if (!source.includes(rule.from)) {
+      failures.push(`[${rule.name}] 规则不再匹配 ${rule.file}，上游结构变了（fail-closed）`);
+      continue;
+    }
+    changes.set(rule.file, rule.replaceAll ? source.split(rule.from).join(rule.to) : source.replace(rule.from, rule.to));
   }
-
-  if (source.includes(rule.alreadyWhen ?? rule.to)) {
-    console.log(`patch-web-source: [${rule.name}] 已打，跳过`);
-    continue;
-  }
-  if (!source.includes(rule.from)) {
-    console.error(`patch-web-source: [${rule.name}] 规则不再匹配 ${rule.file}，上游结构变了（fail-closed）`);
-    failures += 1;
-    continue;
-  }
-
-  if (check) {
-    console.error(`patch-web-source: [${rule.name}] 未打补丁（--check 模式）`);
-    failures += 1;
-    continue;
-  }
-
-  const patched = rule.replaceAll ? source.split(rule.from).join(rule.to) : source.replace(rule.from, rule.to);
-  await writeFile(file, patched);
-  console.log(`patch-web-source: [${rule.name}] 已应用`);
-  changed += 1;
+  if (failures.length) throw new Error(failures.join("\n"));
+  return changes;
 }
 
-if (failures > 0) {
-  console.error(`patch-web-source: ${failures} 条规则失败`);
-  process.exit(1);
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const { root, check } = parseArgs(process.argv.slice(2));
+  const changes = planSourcePatches((file) => readFileSync(path.join(root, file), "utf8"));
+  if (check && changes.size) {
+    throw new Error(`patch-web-source: 未打补丁（--check 模式）: ${[...changes.keys()].join(", ")}`);
+  }
+  for (const [file, source] of changes) writeFileSync(path.join(root, file), source);
+  console.log(`patch-web-source: 完成（本次改动 ${changes.size} 个文件）`);
 }
-console.log(`patch-web-source: 完成（本次改动 ${changed} 处）`);

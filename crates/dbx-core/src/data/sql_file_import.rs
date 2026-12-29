@@ -1264,7 +1264,7 @@ async fn execute_sql_file_paths_inner(
     let mut prev_affected_rows = 0u64;
     let mut splitter = zip_package.then(|| StreamingSqlFileSplitter::for_import(import_target.as_ref(), true));
     let mut pending_statements = Vec::with_capacity(SQL_FILE_STATEMENT_BATCH_SIZE);
-    let import_result = async {
+    let import_result = Box::pin(async {
         for (file_index, file_path) in file_paths.iter().enumerate() {
             if !zip_package {
                 splitter = Some(StreamingSqlFileSplitter::for_import(import_target.as_ref(), false));
@@ -1503,7 +1503,7 @@ async fn execute_sql_file_paths_inner(
             }
         }
         Ok(())
-    }
+    })
     .await;
     if constraints_disabled && !request.mysql_disable_autocommit {
         if let Some(executor) = mysql_executor.as_mut() {
@@ -2709,7 +2709,7 @@ async fn execute_sql_file_statement_batch(
         request.txn_session_id.is_some(),
         max_insert_batch_statements,
     );
-    execute_planned_statements_with_progress(
+    Box::pin(execute_planned_statements_with_progress(
         state,
         request,
         token,
@@ -2719,7 +2719,7 @@ async fn execute_sql_file_statement_batch(
         session_id,
         progress,
         emit,
-    )
+    ))
     .await
 }
 

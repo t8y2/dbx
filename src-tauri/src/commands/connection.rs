@@ -6,6 +6,7 @@ pub use dbx_core::agent_connection::{
     agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver, oracle_alternate_connect_config,
     oracle_error_with_driver_hint, should_retry_mongo_with_legacy_driver, with_zookeeper_endpoint_routes,
 };
+use dbx_core::connection::connect_native_postgres_pool;
 pub use dbx_core::connection::{
     agent_connect_timeout, clickhouse_http_proxy, connect_bare_metadata_pool, connect_mysql_metadata_pool,
     connection_configs_pool_equivalent, connection_configs_session_credentials_compatible, connection_url_for_endpoint,
@@ -2057,24 +2058,29 @@ async fn test_connection_with_info_impl(
                 | DatabaseType::Gaussdb
                 | DatabaseType::Kwdb
                 | DatabaseType::Questdb
-                | DatabaseType::OpenGauss => match db::postgres::connect(&url, connect_timeout).await {
-                    Ok(pool) => {
-                        // Non-DWS native GaussDB reports its real version only through
-                        // `pg_settings`; surface it in the test result so the connection
-                        // dialog shows the server and hot-patch versions.
-                        if config.db_type == DatabaseType::Gaussdb
-                            && !dbx_core::query::plugin_plan::is_explicit_gaussdb_dws_profile(&config)
-                        {
-                            database_info = Some(
-                                dbx_core::connection::gaussdb_native_database_info(&pool, config.effective_database())
+                | DatabaseType::OpenGauss => {
+                    match connect_native_postgres_pool(&config, &url, connect_timeout, None).await {
+                        Ok(pool) => {
+                            // Non-DWS native GaussDB reports its real version only through
+                            // `pg_settings`; surface it in the test result so the connection
+                            // dialog shows the server and hot-patch versions.
+                            if config.db_type == DatabaseType::Gaussdb
+                                && !dbx_core::query::plugin_plan::is_explicit_gaussdb_dws_profile(&config)
+                            {
+                                database_info = Some(
+                                    dbx_core::connection::gaussdb_native_database_info(
+                                        &pool,
+                                        config.effective_database(),
+                                    )
                                     .await,
-                            );
+                                );
+                            }
+                            pool.close();
+                            Ok("Connection successful".to_string())
                         }
-                        pool.close();
-                        Ok("Connection successful".to_string())
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
-                },
+                }
                 DatabaseType::Sqlite => {
                     match connect_sqlite_from_config_with_state(
                         Some((state.as_ref(), &prepared.stamp)),
@@ -2738,7 +2744,9 @@ async fn connect_db_inner(
             | DatabaseType::Gaussdb
             | DatabaseType::Kwdb
             | DatabaseType::Questdb
-            | DatabaseType::OpenGauss => PoolKind::Postgres(db::postgres::connect(&url, connect_timeout).await?),
+            | DatabaseType::OpenGauss => {
+                PoolKind::Postgres(connect_native_postgres_pool(&db_config, &url, connect_timeout, None).await?)
+            }
             DatabaseType::Sqlite => PoolKind::Sqlite(
                 connect_sqlite_from_config_with_state(Some((state.inner().as_ref(), &prepared.stamp)), &id, &db_config)
                     .await?,

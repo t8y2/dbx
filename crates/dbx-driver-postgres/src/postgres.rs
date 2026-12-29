@@ -1427,6 +1427,80 @@ fn pg_value_to_json_with_srid(
     (serde_json::Value::Null, None)
 }
 
+/// Simple-query results are text for the whole row. Preserve the binary-path
+/// JSON types of columns returned alongside a GaussDB numeric, including exports.
+struct PgTextColumns<'a> {
+    classes: Vec<PgColType>,
+    gaussdb_types: Option<&'a [String]>,
+}
+
+impl<'a> PgTextColumns<'a> {
+    fn new(client: &deadpool_postgres::Client, types: Option<&'a [String]>) -> Self {
+        let classes = classify_pg_column_types(types.unwrap_or_default());
+        let gaussdb_types = types.filter(|_| gaussdb_numeric_text_required(client, &classes));
+        Self { classes, gaussdb_types }
+    }
+
+    fn decode(&self, index: usize, width: usize, value: &str) -> (serde_json::Value, Option<u32>, bool) {
+        if let Some(types) = self.gaussdb_types {
+            if types.len() != width {
+                return (serde_json::Value::String(value.to_owned()), None, false);
+            }
+            if let Some(decoded) = types.get(index).and_then(|ty| gaussdb_text_value(ty, value)) {
+                return (decoded, None, false);
+            }
+        }
+        pg_text_fallback_value_with_spatial(value, self.classes.get(index).copied())
+    }
+}
+
+fn gaussdb_text_value(ty: &str, value: &str) -> Option<serde_json::Value> {
+    use serde_json::Value;
+    match ty {
+        "int2" | "int4" | "int8" => value.parse().ok().map(super::safe_i64_to_json),
+        "oid" | "xid" | "cid" => value.parse().ok().map(pg_u32_number),
+        "float4" => value.parse().ok().map(pg_float4_number),
+        "float8" => value.parse().ok().map(pg_float_number),
+        "bool" => parse_pg_bool_text(value).map(Value::Bool),
+        "numeric" | "decimal" => Some(Value::String(normalize_pg_numeric_text(value))),
+        "bytea" => gaussdb_text_bytea(value),
+        // Match the binary Vec<T> path. Nested arrays fall through to the original
+        // PostgreSQL literal, just like PgNdimArrayLiteral.
+        "_text" | "_varchar" | "_bpchar" | "_name" | "_uuid" | "_json" | "_jsonb" | "_inet" | "_cidr" | "_macaddr"
+        | "_macaddr8" | "_bit" | "_varbit" => pg_text_array_to_json(value, 1, Value::String),
+        "_int2" | "_int4" | "_int8" | "_oid" | "_float4" | "_float8" | "_bool" | "_numeric" | "_decimal" | "_bytea" => {
+            let element = &ty[1..];
+            pg_text_array_to_json(value, 1, |item| gaussdb_text_value(element, &item).unwrap_or(Value::String(item)))
+        }
+        _ => None,
+    }
+}
+
+fn gaussdb_text_bytea(value: &str) -> Option<serde_json::Value> {
+    // bytea_output supports both hex and the older backslash/octal escape format.
+    if let Some(hex) = value.strip_prefix(r"\x") {
+        return dbx_sql_core::value_literals::is_postgres_bytea_hex_payload(hex)
+            .then(|| serde_json::Value::String(format!("0x{}", hex.to_ascii_lowercase())));
+    }
+    let mut bytes = Vec::with_capacity(value.len());
+    let mut input = value.bytes();
+    while let Some(byte) = input.next() {
+        bytes.push(match byte {
+            b'\\' => match input.next()? {
+                b'\\' => b'\\',
+                first @ b'0'..=b'3' => {
+                    let octal = [first, input.next()?, input.next()?];
+                    u8::from_str_radix(std::str::from_utf8(&octal).ok()?, 8).ok()?
+                }
+                _ => return None,
+            },
+            other => other,
+        });
+    }
+    Some(super::binary_value_to_json(&bytes))
+}
+
+#[cfg(test)]
 fn pg_text_fallback_value(value: &str, col_type: Option<PgColType>) -> (serde_json::Value, Option<u32>) {
     let (value, srid, _) = pg_text_fallback_value_with_spatial(value, col_type);
     (value, srid)
@@ -1462,7 +1536,8 @@ fn pg_text_fallback_value_with_spatial(
             .or_else(|| split_pg_ewkt(value, false).map(|(value, srid)| (value, srid, true)))
             .unwrap_or_else(|| (serde_json::Value::String(value.to_string()), None, true)),
         Some(PgColType::Temporal { fallback: PgTemporalFallback::GenericArray }) => {
-            pg_temporal_array_text_to_json(value)
+            const PG_MAXDIM: usize = 6;
+            pg_text_array_to_json(value, PG_MAXDIM, |item| serde_json::Value::String(normalize_pg_temporal_text(&item)))
                 .map(|value| (value, None, false))
                 .unwrap_or_else(|| (serde_json::Value::String(normalize_pg_temporal_text(value)), None, false))
         }
@@ -1515,7 +1590,11 @@ fn normalize_pg_temporal_text(value: &str) -> String {
     normalized
 }
 
-fn pg_temporal_array_text_to_json(value: &str) -> Option<serde_json::Value> {
+fn pg_text_array_to_json(
+    value: &str,
+    max_dimensions: usize,
+    map: impl Fn(String) -> serde_json::Value,
+) -> Option<serde_json::Value> {
     fn skip_whitespace(input: &[u8], cursor: &mut usize) {
         while input.get(*cursor).is_some_and(u8::is_ascii_whitespace) {
             *cursor += 1;
@@ -1543,8 +1622,13 @@ fn pg_temporal_array_text_to_json(value: &str) -> Option<serde_json::Value> {
         None
     }
 
-    fn parse_array(input: &[u8], cursor: &mut usize) -> Option<serde_json::Value> {
-        if input.get(*cursor) != Some(&b'{') {
+    fn parse_array(
+        input: &[u8],
+        cursor: &mut usize,
+        map: &impl Fn(String) -> serde_json::Value,
+        remaining_dimensions: usize,
+    ) -> Option<serde_json::Value> {
+        if remaining_dimensions == 0 || input.get(*cursor) != Some(&b'{') {
             return None;
         }
         *cursor += 1;
@@ -1556,18 +1640,19 @@ fn pg_temporal_array_text_to_json(value: &str) -> Option<serde_json::Value> {
                     *cursor += 1;
                     return Some(serde_json::Value::Array(values));
                 }
-                b'{' => values.push(parse_array(input, cursor)?),
-                b'"' => values.push(serde_json::Value::String(parse_quoted(input, cursor)?)),
+                b'{' => values.push(parse_array(input, cursor, map, remaining_dimensions - 1)?),
+                b'"' => values.push(map(parse_quoted(input, cursor)?)),
                 _ => {
                     let start = *cursor;
                     while input.get(*cursor).is_some_and(|byte| !matches!(byte, b',' | b'}')) {
                         *cursor += 1;
                     }
-                    let token = std::str::from_utf8(input.get(start..*cursor)?).ok()?.trim();
+                    // Non-ASCII spaces belong to the element, even when they surround "NULL".
+                    let token = std::str::from_utf8(input.get(start..*cursor)?).ok()?.trim_ascii();
                     if token.eq_ignore_ascii_case("NULL") {
                         values.push(serde_json::Value::Null);
                     } else {
-                        values.push(serde_json::Value::String(token.to_string()));
+                        values.push(map(token.to_string()));
                     }
                 }
             }
@@ -1580,17 +1665,7 @@ fn pg_temporal_array_text_to_json(value: &str) -> Option<serde_json::Value> {
         }
     }
 
-    fn normalize_array_value(value: serde_json::Value) -> serde_json::Value {
-        match value {
-            serde_json::Value::Array(values) => {
-                serde_json::Value::Array(values.into_iter().map(normalize_array_value).collect())
-            }
-            serde_json::Value::String(value) => serde_json::Value::String(normalize_pg_temporal_text(&value)),
-            value => value,
-        }
-    }
-
-    let input = value.trim().as_bytes();
+    let input = value.trim_ascii().as_bytes();
     let mut cursor = 0;
     // PostgreSQL prefixes arrays with dimension bounds when a lower bound is
     // not one, for example `[0:1]={...}`. JSON has no lower-bound metadata,
@@ -1607,9 +1682,9 @@ fn pg_temporal_array_text_to_json(value: &str) -> Option<serde_json::Value> {
         }
         cursor += 1;
     }
-    let parsed = parse_array(input, &mut cursor)?;
+    let parsed = parse_array(input, &mut cursor, &map, max_dimensions)?;
     skip_whitespace(input, &mut cursor);
-    (cursor == input.len()).then(|| normalize_array_value(parsed))
+    (cursor == input.len()).then_some(parsed)
 }
 
 fn decode_pg_text_wkb(value: &str) -> Option<super::wkb::DecodedGeometry> {
@@ -2221,6 +2296,11 @@ struct PreparedSelectMetadata {
     unsupported_type: Option<String>,
 }
 
+fn gaussdb_numeric_text_required(client: &deadpool_postgres::Client, classes: &[PgColType]) -> bool {
+    classes.contains(&PgColType::Numeric)
+        && postgres_client_settings(client).is_some_and(|settings| settings.gaussdb_numeric_as_text)
+}
+
 fn prepared_select_metadata(
     columns: &[tokio_postgres::Column],
     encoding: Option<TextEncoding>,
@@ -2245,7 +2325,9 @@ async fn prepare_select_with_metadata(
     let client = &EncodingClient::new(client);
     let mut stmt = client.prepare_cached(sql).await?;
     let mut metadata = prepared_select_metadata(stmt.columns(), client.encoding)?;
-    if metadata.unsupported_type.is_some() {
+    // The simple query will execute fresh SQL, so its decoder must not rely on
+    // cached column positions after a schema or search_path change.
+    if metadata.unsupported_type.is_some() || gaussdb_numeric_text_required(client, &metadata.column_classes) {
         stmt = client.prepare(sql).await?;
         metadata = prepared_select_metadata(stmt.columns(), client.encoding)?;
     }
@@ -2294,21 +2376,22 @@ async fn start_postgres_select_stream(
             unsupported_type: "binary result format".to_string(),
         });
     }
-    if force_unnamed || postgres_client_uses_unnamed_statements(client) {
-        let metadata = prepare_unnamed_select_metadata(client, sql).await?;
-        if let Some(unsupported_type) = metadata.unsupported_type {
-            return Ok(PostgresSelectStreamOutcome::TextFallback {
-                column_types: metadata.column_types,
-                unsupported_type,
-            });
-        }
-        return postgres_query_unnamed(client, sql).await.and_then(postgres_select_stream_outcome);
-    }
-
-    let (stmt, metadata) = prepare_select_with_metadata(client, sql).await?;
-    if let Some(unsupported_type) = metadata.unsupported_type {
+    let (stmt, metadata) = if force_unnamed || postgres_client_uses_unnamed_statements(client) {
+        (None, prepare_unnamed_select_metadata(client, sql).await?)
+    } else {
+        let (stmt, metadata) = prepare_select_with_metadata(client, sql).await?;
+        (Some(stmt), metadata)
+    };
+    // Decide from the described columns before execution. Retrying a SELECT after
+    // seeing a bad value could repeat side effects or duplicate streamed rows.
+    if let Some(unsupported_type) = metadata.unsupported_type.or_else(|| {
+        gaussdb_numeric_text_required(client, &metadata.column_classes).then(|| "GaussDB numeric".to_string())
+    }) {
         return Ok(PostgresSelectStreamOutcome::TextFallback { column_types: metadata.column_types, unsupported_type });
     }
+    let Some(stmt) = stmt else {
+        return postgres_query_unnamed(client, sql).await.and_then(postgres_select_stream_outcome);
+    };
 
     let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = Vec::new();
     match client.query_raw(&stmt, params).await {
@@ -2447,10 +2530,10 @@ async fn execute_select_text(
     let mut columns: Vec<String> = Vec::new();
     let mut result_rows: Vec<Vec<serde_json::Value>> = Vec::new();
     let mut spatial_values: Vec<Vec<Option<u32>>> = Vec::new();
-    let column_classes =
-        prepared_column_types.as_ref().map(|types| classify_pg_column_types(types)).unwrap_or_default();
+    let text_columns = PgTextColumns::new(client, prepared_column_types.as_deref());
     let mut spatial_columns = SpatialColumnBuilder::new(
-        column_classes
+        text_columns
+            .classes
             .iter()
             .enumerate()
             .filter_map(|(index, col_type)| (*col_type == PgColType::Geometry).then_some(index)),
@@ -2487,10 +2570,8 @@ async fn execute_select_text(
                 for (i, row_srid) in row_srids.iter_mut().enumerate() {
                     match row.try_get(i).map_err(pg_error_to_string)? {
                         Some(value) => {
-                            let (decoded, srid, is_spatial) = pg_text_fallback_value_with_spatial(
-                                &client.decode(value).map_err(pg_error_to_string)?,
-                                column_classes.get(i).copied(),
-                            );
+                            let (decoded, srid, is_spatial) =
+                                text_columns.decode(i, row.len(), &client.decode(value).map_err(pg_error_to_string)?);
                             values.push(decoded);
                             if is_spatial {
                                 spatial_columns.observe(i, srid);
@@ -2689,8 +2770,7 @@ async fn stream_select_query_text(
     let stream = client.simple_query_raw(sql).await.map_err(pg_error_to_string)?;
     tokio::pin!(stream);
     let mut columns: Vec<String> = Vec::new();
-    let column_classes =
-        prepared_column_types.as_ref().map(|types| classify_pg_column_types(types)).unwrap_or_default();
+    let text_columns = PgTextColumns::new(client, prepared_column_types.as_deref());
     let mut rows_streamed = 0_u64;
     while let Some(message) = stream.next().await {
         match message.map_err(pg_error_to_string)? {
@@ -2721,11 +2801,7 @@ async fn stream_select_query_text(
                 for i in 0..row.len() {
                     values.push(match row.try_get(i).map_err(pg_error_to_string)? {
                         Some(value) => {
-                            pg_text_fallback_value(
-                                &client.decode(value).map_err(pg_error_to_string)?,
-                                column_classes.get(i).copied(),
-                            )
-                            .0
+                            text_columns.decode(i, row.len(), &client.decode(value).map_err(pg_error_to_string)?).0
                         }
                         None => serde_json::Value::Null,
                     });
@@ -2885,8 +2961,7 @@ async fn stream_query_rows_on_client(
                 "[postgres][row_stream:text_fallback] unsupported_type={} switching_to=simple_query",
                 unsupported_type
             );
-            let column_classes = classify_pg_column_types(&column_types);
-            return stream_query_rows_text_on_client(client, sql, max_rows, cancelled, Some(&column_classes), on_row)
+            return stream_query_rows_text_on_client(client, sql, max_rows, cancelled, Some(&column_types), on_row)
                 .await;
         }
     };
@@ -2918,10 +2993,11 @@ async fn stream_query_rows_text_on_client(
     sql: &str,
     max_rows: Option<usize>,
     cancelled: &AtomicBool,
-    column_classes: Option<&[PgColType]>,
+    column_types: Option<&[String]>,
     on_row: &mut impl FnMut(&[serde_json::Value]) -> Result<(), String>,
 ) -> Result<u64, String> {
     let client = &EncodingClient::new(client);
+    let text_columns = PgTextColumns::new(client, column_types);
     let stream = client.simple_query_raw(sql).await.map_err(pg_error_to_string)?;
     tokio::pin!(stream);
     let row_limit = max_rows.unwrap_or(usize::MAX);
@@ -2940,11 +3016,7 @@ async fn stream_query_rows_text_on_client(
             for i in 0..row.len() {
                 values.push(match row.try_get(i).map_err(pg_error_to_string)? {
                     Some(value) => {
-                        pg_text_fallback_value(
-                            &client.decode(value).map_err(pg_error_to_string)?,
-                            column_classes.and_then(|classes| classes.get(i)).copied(),
-                        )
-                        .0
+                        text_columns.decode(i, row.len(), &client.decode(value).map_err(pg_error_to_string)?).0
                     }
                     None => serde_json::Value::Null,
                 });
@@ -2973,7 +3045,13 @@ pub async fn connect_with_max_connections(
     // Leave the PostgreSQL session timezone untouched. PostgreSQL owns the
     // timezone used for timestamptz text output; deriving one from DBX's host
     // would make the client's OS timezone override the server configuration.
-    connect_with_optional_local_timezone_with_max_connections(url, fallback_timeout, None, max_connections).await
+    connect_postgres_pool(url, fallback_timeout, None, max_connections, false).await
+}
+
+/// Native GaussDB 505.1.0 can misreport numeric values under LOCAL GATHER (#17457).
+/// Only queries returning numeric columns need the compatibility path.
+pub async fn connect_gaussdb(url: &str, fallback_timeout: Duration, max_connections: usize) -> Result<Pool, String> {
+    connect_postgres_pool(url, fallback_timeout, None, max_connections, true).await
 }
 
 /// Test-only thin wrappers (the library now connects through
@@ -3096,33 +3174,36 @@ fn postgres_client_keys() -> &'static Mutex<PostgresClientKeys> {
     KEYS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Startup database name requested for each physical connection, keyed by its
-/// `StatementCache` pointer (same lifecycle guard as `postgres_client_keys` and
-/// `text_encoding`). Used to detect database-remapping proxies like PgBouncer
-/// where `current_database()` returns the backend physical name instead of the
-/// exposed virtual pool alias.
-type PostgresConfiguredDatabases = HashMap<usize, (Weak<deadpool_postgres::StatementCache>, String)>;
-
-fn postgres_configured_databases() -> &'static Mutex<PostgresConfiguredDatabases> {
-    static DATABASES: OnceLock<Mutex<PostgresConfiguredDatabases>> = OnceLock::new();
-    DATABASES.get_or_init(|| Mutex::new(HashMap::new()))
+/// Register settings on each physical client even if the best-effort backend
+/// identity query for notices fails. Weak keys guard against address reuse.
+struct PostgresClientSettings {
+    // The startup name can differ from current_database() behind a remapping proxy.
+    database: Option<String>,
+    gaussdb_numeric_as_text: bool,
 }
 
-fn register_postgres_configured_database(client: &deadpool_postgres::ClientWrapper, database: &str) {
-    let cache = &client.statement_cache;
-    let mut databases = postgres_configured_databases().lock().unwrap_or_else(|error| error.into_inner());
-    databases.retain(|_, (weak, _)| weak.strong_count() > 0);
-    databases.insert(Arc::as_ptr(cache) as usize, (Arc::downgrade(cache), database.to_string()));
+type PostgresClientSettingsMap = HashMap<usize, (Weak<deadpool_postgres::StatementCache>, Arc<PostgresClientSettings>)>;
+
+fn postgres_client_settings_map() -> &'static Mutex<PostgresClientSettingsMap> {
+    static SETTINGS: OnceLock<Mutex<PostgresClientSettingsMap>> = OnceLock::new();
+    SETTINGS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn postgres_configured_database_for_client(client: &deadpool_postgres::Client) -> Option<String> {
+fn register_postgres_client_settings(client: &deadpool_postgres::ClientWrapper, settings: Arc<PostgresClientSettings>) {
     let cache = &client.statement_cache;
-    postgres_configured_databases()
+    let mut clients = postgres_client_settings_map().lock().unwrap_or_else(|error| error.into_inner());
+    clients.retain(|_, (weak, _)| weak.strong_count() > 0);
+    clients.insert(Arc::as_ptr(cache) as usize, (Arc::downgrade(cache), settings));
+}
+
+fn postgres_client_settings(client: &deadpool_postgres::Client) -> Option<Arc<PostgresClientSettings>> {
+    let cache = &client.statement_cache;
+    postgres_client_settings_map()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(&(Arc::as_ptr(cache) as usize))
         .filter(|(weak, _)| weak.ptr_eq(&Arc::downgrade(cache)))
-        .map(|(_, database)| database.clone())
+        .map(|(_, settings)| Arc::clone(settings))
 }
 
 /// Establishes connections like deadpool's `ConfigConnectImpl`, but drives
@@ -3523,24 +3604,36 @@ async fn connect_with_optional_local_timezone(
     connect_with_optional_local_timezone_with_max_connections(url, fallback_timeout, timezone, 10).await
 }
 
+#[cfg(test)]
 async fn connect_with_optional_local_timezone_with_max_connections(
     url: &str,
     fallback_timeout: Duration,
     timezone: Option<&str>,
     max_connections: usize,
 ) -> Result<Pool, String> {
+    connect_postgres_pool(url, fallback_timeout, timezone, max_connections, false).await
+}
+
+async fn connect_postgres_pool(
+    url: &str,
+    fallback_timeout: Duration,
+    timezone: Option<&str>,
+    max_connections: usize,
+    gaussdb_numeric_as_text: bool,
+) -> Result<Pool, String> {
     let url_with_keepalive = inject_postgres_keepalive_params(url);
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let timeout = super::parse_connect_timeout_with_fallback(url, fallback_timeout);
 
-    let first_attempt = connect_postgres_pool_attempt(&url_with_keepalive, timeout, max_connections).await;
+    let first_attempt =
+        connect_postgres_pool_attempt(&url_with_keepalive, timeout, max_connections, gaussdb_numeric_as_text).await;
     let (pool, client) = match first_attempt {
         Err(error) if postgres_error_should_retry_without_tls(&error) => {
             let Some(fallback_url) = postgres_ssl_fallback_url(&url_with_keepalive) else {
                 return Err(error);
             };
             log::info!("PostgreSQL TLS handshake failed in sslmode=prefer; retrying without TLS");
-            connect_postgres_pool_attempt(&fallback_url, timeout, max_connections).await?
+            connect_postgres_pool_attempt(&fallback_url, timeout, max_connections, gaussdb_numeric_as_text).await?
         }
         result => result?,
     };
@@ -3563,6 +3656,7 @@ async fn connect_postgres_pool_attempt(
     url: &str,
     timeout: Duration,
     max_connections: usize,
+    gaussdb_numeric_as_text: bool,
 ) -> Result<(Pool, deadpool_postgres::Client), String> {
     let postgres_url = postgres_connection_url(url)?;
     super::with_connection_timeout("PostgreSQL", timeout, async {
@@ -3597,11 +3691,14 @@ async fn connect_postgres_pool_attempt(
                 mgr_config,
             )
         };
-        let configured_database = pg_config.get_dbname().filter(|name| !name.trim().is_empty()).map(str::to_string);
+        let settings = Arc::new(PostgresClientSettings {
+            database: pg_config.get_dbname().filter(|name| !name.trim().is_empty()).map(str::to_string),
+            gaussdb_numeric_as_text,
+        });
         let text_encoding = postgres_url.text_encoding;
         let pool = Pool::builder(mgr)
             .post_create(deadpool_postgres::Hook::async_fn(move |client, _| {
-                let configured_database = configured_database.clone();
+                let settings = Arc::clone(&settings);
                 Box::pin(async move {
                     if let Some(encoding) = text_encoding {
                         let row = client
@@ -3629,8 +3726,8 @@ async fn connect_postgres_pool_attempt(
                         }
                         crate::text_encoding::register(client, encoding);
                     }
-                    if let Some(database) = configured_database.as_deref() {
-                        register_postgres_configured_database(client, database);
+                    if settings.database.is_some() || settings.gaussdb_numeric_as_text {
+                        register_postgres_client_settings(client, settings);
                     }
                     Ok(())
                 })
@@ -4404,7 +4501,7 @@ fn configured_database_for_alias_mode(
     match alias_mode {
         PostgresDatabaseAliasMode::Disabled => None,
         PostgresDatabaseAliasMode::Exact | PostgresDatabaseAliasMode::AsciiCaseInsensitive => {
-            postgres_configured_database_for_client(client)
+            postgres_client_settings(client).and_then(|settings| settings.database.clone())
         }
     }
 }
@@ -14352,6 +14449,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gaussdb_numeric_text_survives_failed_identity_lookup_on_each_client() {
+        // This server rejects SELECT probes, including the notice identity query.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(serve_recording_plaintext_postgres(listener, Arc::default(), stop.clone()));
+        let url = format!("postgres://postgres@127.0.0.1:{port}/postgres?sslmode=disable");
+        let pool = connect_gaussdb(&url, Duration::from_secs(2), 2).await.unwrap();
+        let first = pool.get().await.unwrap();
+        let second = pool.get().await.unwrap();
+        for client in [&first, &second] {
+            assert!(postgres_client_key(client).await.is_none());
+            assert!(gaussdb_numeric_text_required(client, &[PgColType::Numeric]));
+            assert!(!gaussdb_numeric_text_required(client, &[PgColType::Other]));
+        }
+        let ordinary = connect(&url, Duration::from_secs(2)).await.unwrap();
+        let other = ordinary.get().await.unwrap();
+        assert!(!gaussdb_numeric_text_required(&other, &[PgColType::Numeric]));
+        stop.cancel();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
     async fn postgres_empty_schema_skips_search_path_and_preserves_quoted_whitespace_schema_on_wire() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -15152,6 +15272,54 @@ mod tests {
         assert_eq!(pg_text_fallback_value("maybe", Some(PgColType::Bool)), (serde_json::json!("maybe"), None));
         // Without a classified column type nothing is coerced.
         assert_eq!(pg_text_fallback_value("f", None), (serde_json::json!("f"), None));
+    }
+
+    #[test]
+    fn gaussdb_mixed_numeric_results_keep_typed_values() {
+        use serde_json::json;
+        for (ty, input, expected) in [
+            ("numeric", "-.7000", json!("-0.7000")),
+            ("numeric", "123456789012345678901234567890.1234", json!("123456789012345678901234567890.1234")),
+            ("int4", "123", json!(123)),
+            ("int8", "9007199254740993", json!("9007199254740993")),
+            ("float4", "1.25", json!(1.25)),
+            ("float8", "Infinity", json!("Infinity")),
+            ("_int4", "{1,NULL,-2}", json!([1, null, -2])),
+            ("_text", r#"{"a,b","NULL",NULL}"#, json!(["a,b", "NULL", null])),
+            (
+                "_text",
+                "{\u{3000}中文\u{3000},\u{3000}NULL\u{3000},\u{a0}NULL\u{a0}, NULL }",
+                json!(["\u{3000}中文\u{3000}", "\u{3000}NULL\u{3000}", "\u{a0}NULL\u{a0}", null]),
+            ),
+            ("_name", r#"{"{a}",NULL}"#, json!(["{a}", null])),
+            ("_inet", "{192.168.1.1,NULL,2001:db8::1}", json!(["192.168.1.1", null, "2001:db8::1"])),
+            ("_cidr", "{192.168.1.0/24,NULL}", json!(["192.168.1.0/24", null])),
+            ("_macaddr", "{08:00:2b:01:02:03,NULL}", json!(["08:00:2b:01:02:03", null])),
+            ("_macaddr8", "{08:00:2b:ff:fe:01:02:03}", json!(["08:00:2b:ff:fe:01:02:03"])),
+            ("_bit", "[0:1]={001,NULL}", json!(["001", null])),
+            ("_varbit", r#"{001,"",NULL}"#, json!(["001", "", null])),
+            ("_inet", "{}", json!([])),
+            ("_numeric", "{.5,1.200,NULL}", json!(["0.5", "1.200", null])),
+            ("bytea", r"\x0102ff", json!("0x0102ff")),
+            ("bytea", r"A\\\377", json!("0x415cff")),
+        ] {
+            assert_eq!(gaussdb_text_value(ty, input), Some(expected), "{ty} {input}");
+        }
+        assert_eq!(gaussdb_text_value("text", "00123"), None);
+        assert_eq!(gaussdb_text_value("bytea", r"\xZZ"), None);
+    }
+
+    #[test]
+    fn gaussdb_mixed_numeric_results_keep_multidimensional_array_literals() {
+        for (ty, literal) in [
+            ("_int4", "{{1,2},{3,NULL}}"),
+            ("_text", r#"{{"a,b","NULL"},{"",NULL}}"#),
+            ("_bit", "[0:1][1:2]={{001,010},{NULL,111}}"),
+        ] {
+            let types = ["numeric".to_string(), ty.to_string()];
+            let columns = PgTextColumns { classes: classify_pg_column_types(&types), gaussdb_types: Some(&types) };
+            assert_eq!(columns.decode(1, types.len(), literal).0, serde_json::json!(literal), "{ty}");
+        }
     }
 
     #[test]
@@ -20368,6 +20536,62 @@ cat >&3"#,
         let client = pool.get().await.expect("checkout postgres");
         let timezone: String = client.query_one("SHOW timezone", &[]).await.unwrap().get(0);
         assert_ne!(timezone, "Invalid/DBX_Timezone");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a PostgreSQL database"]
+    async fn gaussdb_numeric_protocol_selection_preserves_mixed_query_and_export_rows() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").unwrap();
+        let pool = connect_gaussdb(&url, Duration::from_secs(5), 1).await.unwrap();
+        let client = pool.get().await.unwrap();
+        let sql = "SELECT 123::int4, 1.25::float8, ARRAY[1,NULL,2]::int4[], decode('0102','hex'),
+                          12345678901234567890.1200::numeric, NULL::numeric, '001'::text,
+                          ARRAY['192.168.1.1'::inet,NULL], ARRAY[B'001'::varbit,NULL], ARRAY[[1,2],[3,NULL]]::int4[],
+                          ARRAY['\u{3000}中文\u{3000}','\u{3000}NULL\u{3000}','\u{a0}NULL\u{a0}',NULL]::text[]";
+        let expected = serde_json::json!([[
+            123,
+            1.25,
+            [1, null, 2],
+            "0x0102",
+            "12345678901234567890.1200",
+            null,
+            "001",
+            ["192.168.1.1", null],
+            ["001", null],
+            "{{1,2},{3,NULL}}",
+            ["\u{3000}中文\u{3000}", "\u{3000}NULL\u{3000}", "\u{a0}NULL\u{a0}", null]
+        ]]);
+        for unnamed in [false, true] {
+            assert!(matches!(
+                start_postgres_select_stream(&client, sql, unnamed).await.unwrap(),
+                PostgresSelectStreamOutcome::TextFallback { .. }
+            ));
+            assert!(matches!(
+                start_postgres_select_stream(&client, "SELECT 123::int4", unnamed).await.unwrap(),
+                PostgresSelectStreamOutcome::Binary { .. }
+            ));
+        }
+        let result = execute_select_query(&client, sql, Instant::now(), 10).await.unwrap();
+        assert_eq!(serde_json::json!(result.rows), expected);
+        let mut streamed = Vec::new();
+        stream_select_query_inner_unnamed(&client, sql, None, &mut |item| {
+            if let PostgresQueryStreamItem::Row(row) = item {
+                streamed.push(row);
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(streamed), expected);
+        drop(client);
+        let mut exported = Vec::new();
+        stream_query_rows(&pool, sql, None, &AtomicBool::new(false), |row| {
+            exported.push(row.to_vec());
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert_eq!(serde_json::json!(exported), expected);
     }
 
     #[tokio::test]

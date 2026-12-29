@@ -1585,6 +1585,26 @@ pub fn gaussdb_uses_m_jdbc_driver(config: &ConnectionConfig) -> bool {
             .is_some_and(|profile| profile.eq_ignore_ascii_case(GAUSSDB_M_JDBC_DRIVER_PROFILE))
 }
 
+fn is_native_gaussdb(config: &ConnectionConfig) -> bool {
+    config.db_type == DatabaseType::Gaussdb
+        && !gaussdb_uses_m_jdbc_driver(config)
+        && !crate::query::plugin_plan::is_explicit_gaussdb_dws_profile(config)
+}
+
+pub async fn connect_native_postgres_pool(
+    config: &ConnectionConfig,
+    url: &str,
+    timeout: Duration,
+    client_session_id: Option<&str>,
+) -> Result<deadpool_postgres::Pool, String> {
+    let max_connections = postgres_pool_max_connections_for_session(client_session_id);
+    if is_native_gaussdb(config) {
+        db::postgres::connect_gaussdb(url, timeout, max_connections).await
+    } else {
+        db::postgres::connect_with_max_connections(url, timeout, max_connections).await
+    }
+}
+
 pub fn gaussdb_m_jdbc_config_for_endpoint(config: &ConnectionConfig, host: &str, port: u16) -> ConnectionConfig {
     let mut jdbc_config = config.clone();
     let mut jdbc_url = format!("jdbc:{}", config.redacted_connection_url_with_host(host, port));
@@ -4168,12 +4188,7 @@ impl AppState {
                 // A session pool must have one physical client: sequential
                 // statements can otherwise lose temp tables/SET state when a
                 // pool checkout selects another PostgreSQL connection.
-                let pg_pool = db::postgres::connect_with_max_connections(
-                    &url,
-                    connect_timeout,
-                    postgres_pool_max_connections_for_session(client_session_id),
-                )
-                .await?;
+                let pg_pool = connect_native_postgres_pool(&db_config, &url, connect_timeout, client_session_id).await?;
                 // Build TLS cancel context for reconstructing TLS connection during cancel
                 if let Some(ctx) = db::postgres::build_postgres_cancel_context(&url) {
                     self.postgres_cancel_contexts.write().await.insert(pool_key.clone(), ctx);
@@ -10910,6 +10925,29 @@ mod tests {
             )
         );
         assert_eq!(jdbc_config.url_params, None);
+    }
+
+    #[test]
+    fn gaussdb_numeric_compatibility_only_applies_to_native_postgres() {
+        let mut config = mysql_config(Some("postgres"));
+        config.db_type = DatabaseType::Gaussdb;
+        config.driver_profile = None;
+        config.external_config = None;
+        assert!(super::is_native_gaussdb(&config));
+        config.driver_profile = Some("gaussdb".into());
+        assert!(super::is_native_gaussdb(&config));
+        config.external_config = Some(serde_json::json!({"gaussdbProductProfile": "huawei-dws"}));
+        assert!(!super::is_native_gaussdb(&config));
+        config.driver_profile = None;
+        assert!(!super::is_native_gaussdb(&config));
+        config.external_config = None;
+        config.driver_profile = Some(GAUSSDB_M_JDBC_DRIVER_PROFILE.into());
+        assert!(!super::is_native_gaussdb(&config));
+        config.driver_profile = None;
+        for db_type in [DatabaseType::Postgres, DatabaseType::OpenGauss, DatabaseType::Kwdb, DatabaseType::Questdb] {
+            config.db_type = db_type;
+            assert!(!super::is_native_gaussdb(&config));
+        }
     }
 
     #[test]

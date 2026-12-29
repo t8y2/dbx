@@ -5913,6 +5913,7 @@ async function executeSidebarForeignKeyChecksTableBatch(targets: TreeNode[], con
 }
 
 async function confirmBatchTruncate() {
+  const stopped = (success: number, skipped: number) => [t("databaseEmpty.result", { success, failed: 1 }), t("databaseEmpty.skipped", { count: skipped })].join(" · ");
   const targets = batchTruncateTargets.value.slice();
   if (!targets.length) return;
   try {
@@ -5920,7 +5921,12 @@ async function confirmBatchTruncate() {
     if (batchForeignKeyChecksActive(targets)) {
       const outcome = await executeSidebarForeignKeyChecksTableBatch(targets, batchTruncateContinueOnError.value, (target) => truncateSqlForTreeNode(target, { cascade: useCascade }));
       if (!outcome) return;
-      if (outcome.failed.length) throw new Error(outcome.failed.map(({ target, error }) => `${target.label}: ${error.message}`).join("\n"));
+      if (outcome.failed.length) {
+        const messages = outcome.failed.map(({ target, error }) => `${target.label}: ${error.message}`);
+        const skipped = targets.length - outcome.succeeded.length - outcome.failed.length;
+        if (skipped > 0) messages.push(stopped(outcome.succeeded.length, skipped));
+        throw new Error(messages.join("\n"));
+      }
       toast(t("contextMenu.batchTruncateSuccess", { count: targets.length }), 3000);
       showBatchTruncateConfirm.value = false;
       return;
@@ -5948,7 +5954,7 @@ async function confirmBatchTruncate() {
         return undefined;
       },
       refreshMutatedTableDataTabsForNodes,
-      { continueOnError: batchTruncateContinueOnError.value, label: (target) => target.label },
+      { continueOnError: batchTruncateContinueOnError.value, label: (target) => target.label, stopped },
     );
     if (!completed) return;
     toast(t("contextMenu.batchTruncateSuccess", { count: targets.length }), 3000);

@@ -4379,6 +4379,7 @@ async function refreshMutatedTableDataTabsForRows(rows: readonly ObjectBrowserRo
 }
 
 async function confirmBatchTruncateTables() {
+  const stopped = (success: number, skipped: number) => [t("databaseEmpty.result", { success, failed: 1 }), t("databaseEmpty.skipped", { count: skipped })].join(" · ");
   const targets = [...selectedTableRows.value];
   if (targets.length === 0) return;
   const continueOnError = batchTruncateContinueOnError.value;
@@ -4403,7 +4404,12 @@ async function confirmBatchTruncateTables() {
           { continueOnError, excludeUnattempted: true },
         );
         if (outcome.succeeded.length) await refreshMutatedTableDataTabsForRows(outcome.succeeded);
-        if (outcome.failed.length) throw new Error(outcome.failed.map(({ target, error }) => `${target.name}: ${error.message}`).join("\n"));
+        if (outcome.failed.length) {
+          const messages = outcome.failed.map(({ target, error }) => `${target.name}: ${error.message}`);
+          const skipped = statements.length - outcome.succeeded.length - outcome.failed.length;
+          if (skipped > 0) messages.push(stopped(outcome.succeeded.length, skipped));
+          throw new Error(messages.join("\n"));
+        }
         return true;
       }
       await runBatchTableTruncate(
@@ -4413,7 +4419,7 @@ async function confirmBatchTruncateTables() {
           if (result.execution_error) throw queryResultFailure(result);
         },
         async (succeeded) => refreshMutatedTableDataTabsForRows(succeeded.map(({ row }) => row)),
-        { continueOnError, label: ({ row }) => row.name },
+        { continueOnError, label: ({ row }) => row.name, stopped },
       );
       return true;
     });

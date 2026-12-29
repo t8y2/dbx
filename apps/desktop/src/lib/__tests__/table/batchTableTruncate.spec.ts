@@ -54,3 +54,18 @@ it("stops after a declined guard even when continuing after statement errors", a
   expect(execute).toHaveBeenCalledTimes(2);
   expect(refresh).toHaveBeenCalledExactlyOnceWith(["a"]);
 });
+
+it("reports the unattempted tail when truncation stops on a failure", async () => {
+  const refresh = vi.fn(async () => {});
+  await expect(
+    runBatchTableTruncate(
+      ["ok", "locked", "later"],
+      async (name) => {
+        if (name === "locked") throw new Error("denied");
+      },
+      refresh,
+      { continueOnError: false, label: (name) => name, stopped: (done, skipped) => done + " done, " + skipped + " skipped" },
+    ),
+  ).rejects.toThrow("locked: denied\n1 done, 1 skipped");
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(["ok"]);
+});

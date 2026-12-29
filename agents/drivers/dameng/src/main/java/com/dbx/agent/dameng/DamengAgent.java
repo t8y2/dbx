@@ -30,15 +30,11 @@ import com.dbx.agent.TriggerInfo;
 import com.dbx.agent.StandardJdbcMetadata;
 import java.io.PrintStream;
 import java.io.Reader;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.net.SocketTimeoutException;
-import java.nio.file.Paths;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
-import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -126,10 +122,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         ) mv ON mv.OWNER = o.OWNER AND mv.MVIEW_NAME = o.OBJECT_NAME
         """.stripIndent().trim();
     private String connectedUsername;
-    private Driver externalDriver;
-    private URLClassLoader externalDriverLoader;
-    private List<URL> externalDriverUrls;
-    private String externalDriverClass;
+    private DamengDriverLoader.LoadedDriver externalDriver;
 
     @Override
     protected JdbcExecutor.ResultValueReader resultValueReader() {
@@ -169,53 +162,24 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     @Override
     protected java.sql.Driver connectionMetadataDriver(String jdbcUrl) throws Exception {
-        return externalDriver == null ? super.connectionMetadataDriver(jdbcUrl) : externalDriver;
+        return externalDriver == null ? super.connectionMetadataDriver(jdbcUrl) : externalDriver.driver();
     }
 
     @Override
     protected void loadDriver(ConnectParams params) throws Exception {
         withSuppressedStdout(() -> {
             if (params.getJdbc_driver_paths() == null || params.getJdbc_driver_paths().isEmpty()) {
-                // Keep an existing external loader open: pooled connections may
-                // still hold classes loaded from it. Only stop using it here.
                 externalDriver = null;
                 super.loadDriver(params);
                 return;
             }
-
-            List<URL> urls = new ArrayList<>();
-            for (String path : params.getJdbc_driver_paths()) {
-                urls.add(Paths.get(path).toUri().toURL());
-            }
-            String driverClass = params.getJdbc_driver_class();
-            if (driverClass == null || driverClass.trim().isEmpty()) {
-                driverClass = driverClass();
-            }
-            // Reuse the loader for unchanged paths and class: recreating it
-            // would strand classes that live pooled connections still need
-            // (lazy driver classes would fail with NoClassDefFoundError). A
-            // loader dropped for changed paths is never closed here for the
-            // same reason; disconnect() releases the active one.
-            if (externalDriverLoader != null
-                && urls.equals(externalDriverUrls)
-                && driverClass.equals(externalDriverClass)) {
-                if (externalDriver == null) {
-                    externalDriver = (Driver) Class.forName(driverClass, true, externalDriverLoader)
-                        .getDeclaredConstructor()
-                        .newInstance();
-                }
-                return;
-            }
-            externalDriverLoader = new URLClassLoader(
-                urls.toArray(new URL[0]),
-                ClassLoader.getPlatformClassLoader()
-            );
-            externalDriverUrls = urls;
-            externalDriverClass = driverClass;
-            externalDriver = (Driver) Class.forName(driverClass, true, externalDriverLoader)
-                .getDeclaredConstructor()
-                .newInstance();
+            externalDriver = DamengDriverLoader.loadExternal(params.getJdbc_driver_paths(), params.getJdbc_driver_class());
         });
+    }
+
+    @Override
+    protected String loadedDriverIdentity() {
+        return externalDriver == null ? null : externalDriver.identity();
     }
 
     @Override
@@ -231,7 +195,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             if (params.getPassword() != null) {
                 properties.setProperty("password", params.getPassword());
             }
-            Connection connection = externalDriver.connect(buildUrl(params), properties);
+            Connection connection = externalDriver.driver().connect(buildUrl(params), properties);
             if (connection == null) {
                 throw new SQLException("Selected Dameng JDBC driver does not accept URL: " + buildUrl(params));
             }
@@ -246,22 +210,11 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     @Override
     public synchronized void disconnect() {
+        // External drivers are process-scoped because pooled physical
+        // connections may still use classes loaded from their class loader.
+        // DamengDriverLoader owns their lifecycle; a logical session must not
+        // close or clear the shared driver here.
         super.disconnect();
-        try {
-            closeExternalDriverLoader();
-        } catch (Exception error) {
-            // Best-effort release during teardown.
-        }
-    }
-
-    private void closeExternalDriverLoader() throws Exception {
-        externalDriver = null;
-        externalDriverUrls = null;
-        externalDriverClass = null;
-        if (externalDriverLoader != null) {
-            externalDriverLoader.close();
-            externalDriverLoader = null;
-        }
     }
 
     @Override
@@ -361,13 +314,15 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     private Object physicalConnectionIdentity(Connection connection) {
         try {
-            String driverClassName = externalDriver == null ? driverClass() : externalDriver.getClass().getName();
+            String driverClassName = externalDriver == null ? driverClass() : externalDriver.driver().getClass().getName();
             int packageSeparator = driverClassName.lastIndexOf('.');
             if (packageSeparator < 0) {
                 return connection;
             }
             String connectionClassName = driverClassName.substring(0, packageSeparator + 1) + "DmdbConnection";
-            ClassLoader loader = externalDriverLoader == null ? getClass().getClassLoader() : externalDriverLoader;
+            ClassLoader loader = externalDriver == null
+                ? getClass().getClassLoader()
+                : externalDriver.classLoader();
             Class<?> connectionClass = Class.forName(connectionClassName, false, loader);
             return connection.unwrap(connectionClass);
         } catch (Exception | AbstractMethodError ignored) {

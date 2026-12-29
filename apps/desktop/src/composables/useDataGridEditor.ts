@@ -38,6 +38,7 @@ import { DBX_NEO4J_ELEMENT_ID_COLUMN, usesSyntheticRowIdKey } from "@/lib/table/
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import i18n from "@/i18n";
 
 const KEYLESS_GUARD_UNVERIFIED_ERROR = "Cannot safely update or delete this row: the table has no primary key, and DBX could not check on the server whether the row can be targeted uniquely. Add a primary key or unique index before editing.";
@@ -3202,6 +3203,57 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     });
   }
 
+  async function executeMysqlSavedRevert(batch: DataGridSavedBatchRecord, txnSessionId: string | undefined, canExecute: () => boolean) {
+    const db = database.value ?? "";
+    const session = txnSessionId || (await api.beginManualTransaction(connectionId.value!, db, batch.executionSchema));
+    if (!session) throw new Error("Manual transaction session was not initialized");
+    const execute = (sql: string) => api.executeInManualTransaction(session, sql, db, batch.executionSchema);
+    // 用户的手动事务可能已有其他修改，撤销冲突时只回退本次操作。
+    const savepoint = txnSessionId ? `dbx_revert_${uuid().replaceAll("-", "")}` : undefined;
+    if (savepoint) await execute(`SAVEPOINT ${savepoint}`);
+    const rollback = async () => {
+      if (savepoint) {
+        await execute(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        await execute(`RELEASE SAVEPOINT ${savepoint}`);
+      } else {
+        await api.rollbackManualTransaction(session);
+      }
+    };
+    const expected = batch.expectedAffectedRows ?? batch.rollbackStatements.length;
+    let affected = 0;
+    let conflict: { actual: number | undefined; expected: number } | undefined;
+    try {
+      if (savepoint && canExecute()) options.onManualTransactionMutation?.();
+      for (const sql of batch.rollbackStatements) {
+        if (!canExecute()) break;
+        // 仅恢复删除行的 INSERT 可能合并多行。分批时只统计顶层分隔符，忽略值中的逗号。
+        let rows = 1;
+        if (expected > batch.rollbackStatements.length && sql.startsWith("INSERT INTO ")) {
+          rows = batch.rollbackStatements.length === 1 ? expected : 1 + tokenizeSqlSemantic(sql, "mysql", { mysqlBackslashEscape: true }).filter((token) => token.depth === 0 && token.text === ",").length;
+        }
+        const results = await execute(sql);
+        const count = results.length === 1 ? results[0]?.affected_rows : undefined;
+        if (count !== rows) {
+          conflict = { actual: count, expected: rows };
+          break;
+        }
+        affected += count;
+      }
+      if (!conflict && canExecute() && affected === expected) {
+        if (savepoint) await execute(`RELEASE SAVEPOINT ${savepoint}`);
+        else await api.commitManualTransaction(session);
+        return { affected_rows: affected };
+      }
+    } catch (error) {
+      // 后端遇到 SQL 错误可能已结束会话，保留原始执行错误。
+      await rollback().catch((rollbackError) => console.warn("[DBX] failed to roll back data grid revert", rollbackError));
+      throw error;
+    }
+    await rollback();
+    if (!canExecute()) return undefined;
+    return { conflict: conflict ?? { actual: affected, expected } };
+  }
+
   async function revertSavedChange(batchId?: string): Promise<DataGridRevertSavedChangeResult> {
     if (!editable.value || isSaving.value || isRevertingSavedChange.value) {
       return { status: "blocked", reason: "" };
@@ -3287,7 +3339,13 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       }
 
       let apiResult: { affected_rows?: number } | undefined;
-      if (txnSessionId && hasBackendSaveTarget.value) {
+      let conflict: { actual: number | undefined; expected: number } | undefined;
+      if (transactionDatabaseType.value === "mysql" && hasBackendSaveTarget.value) {
+        const result = await executeMysqlSavedRevert(batch, txnSessionId, canExecute);
+        if (!result) return { status: "cancelled" };
+        if ("conflict" in result) conflict = result.conflict;
+        else apiResult = result;
+      } else if (txnSessionId && hasBackendSaveTarget.value) {
         options.onManualTransactionMutation?.();
         const results = batch.rollbackBoundStatements?.length
           ? await api.executeInManualTransaction(txnSessionId, batch.rollbackStatements.join(";\n"), database.value ?? "", batch.executionSchema, undefined, undefined, undefined, undefined, undefined, undefined, undefined, batch.rollbackBoundStatements)
@@ -3314,9 +3372,12 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
       const actualAffectedRows = apiResult?.affected_rows;
       if (hasBackendSaveTarget.value && batch.expectedAffectedRows !== undefined && typeof actualAffectedRows === "number" && Number.isInteger(actualAffectedRows) && actualAffectedRows !== batch.expectedAffectedRows) {
+        conflict = { actual: actualAffectedRows, expected: batch.expectedAffectedRows };
+      }
+      if (conflict) {
         const conflictMessage = i18n.global.t("grid.revertSavedConflictAffectedRows", {
-          actual: actualAffectedRows,
-          expected: batch.expectedAffectedRows,
+          actual: conflict.actual ?? "?",
+          expected: conflict.expected,
         });
         if (isCurrent()) {
           saveError.value = conflictMessage;

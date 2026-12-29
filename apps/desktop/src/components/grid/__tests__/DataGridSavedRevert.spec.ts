@@ -11,6 +11,8 @@ const apiMocks = vi.hoisted(() => ({
   prepareDataGridSave: vi.fn(),
   executeBatch: vi.fn(),
   executeInTransaction: vi.fn(),
+  beginManualTransaction: vi.fn(),
+  commitManualTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
   executeQuery: vi.fn(),
   toast: vi.fn(),
@@ -23,6 +25,8 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
     prepareDataGridSave: apiMocks.prepareDataGridSave,
     executeBatch: apiMocks.executeBatch,
     executeInTransaction: apiMocks.executeInTransaction,
+    beginManualTransaction: apiMocks.beginManualTransaction,
+    commitManualTransaction: apiMocks.commitManualTransaction,
     executeInManualTransaction: apiMocks.executeInManualTransaction,
     executeQuery: apiMocks.executeQuery,
     saveEditorSettings: vi.fn().mockResolvedValue(undefined),
@@ -176,6 +180,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearAllDataGridSavedRevertHistory();
   apiMocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+  apiMocks.beginManualTransaction.mockResolvedValue("revert-txn");
+  apiMocks.executeInManualTransaction.mockResolvedValue([{ affected_rows: 1 }]);
+  apiMocks.commitManualTransaction.mockResolvedValue({});
   apiMocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
 });
 
@@ -264,7 +271,8 @@ describe("DataGrid saved-change revert UI (#15818)", () => {
     await flushUi();
 
     expect(apiMocks.executeQuery).toHaveBeenCalledWith("conn-1", "app", guardSql, undefined);
-    expect(apiMocks.executeBatch).toHaveBeenCalledWith("conn-1", "app", [rollbackSql], undefined);
+    expect(apiMocks.executeInManualTransaction).toHaveBeenCalledWith("revert-txn", rollbackSql, "app", undefined);
+    expect(apiMocks.commitManualTransaction).toHaveBeenCalledWith("revert-txn");
     expect(onReload).toHaveBeenCalled();
     expect(apiMocks.toast).toHaveBeenCalledWith(i18n.global.t("grid.revertSavedChangeSuccess"), 3000);
     expect(host.querySelector('[data-toolbar-action="revertSaved"]')).toBeNull();

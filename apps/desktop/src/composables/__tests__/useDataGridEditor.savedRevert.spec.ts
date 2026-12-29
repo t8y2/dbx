@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
   prepareDataGridSave: vi.fn(),
   executeBatch: vi.fn(),
   executeInTransaction: vi.fn(),
+  beginManualTransaction: vi.fn(),
+  commitManualTransaction: vi.fn(),
+  rollbackManualTransaction: vi.fn(),
   executeInManualTransaction: vi.fn(),
   executeQuery: vi.fn(),
   addHistory: vi.fn(),
@@ -22,6 +25,9 @@ vi.mock("@/lib/backend/api", () => ({
   prepareDataGridSave: mocks.prepareDataGridSave,
   executeBatch: mocks.executeBatch,
   executeInTransaction: mocks.executeInTransaction,
+  beginManualTransaction: mocks.beginManualTransaction,
+  commitManualTransaction: mocks.commitManualTransaction,
+  rollbackManualTransaction: mocks.rollbackManualTransaction,
   executeInManualTransaction: mocks.executeInManualTransaction,
   executeQuery: mocks.executeQuery,
   unlockConnectionWrites: vi.fn(),
@@ -137,6 +143,10 @@ beforeEach(() => {
   mocks.getConfig.mockReturnValue({ id: "conn-1", name: "Local MySQL", db_type: "mysql", read_only: false, is_production: false });
   mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
   mocks.executeInTransaction.mockResolvedValue({ affected_rows: 1 });
+  mocks.beginManualTransaction.mockResolvedValue("revert-txn");
+  mocks.executeInManualTransaction.mockResolvedValue([{ affected_rows: 1 }]);
+  mocks.commitManualTransaction.mockResolvedValue({});
+  mocks.rollbackManualTransaction.mockResolvedValue({});
   mocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
   mocks.addHistory.mockResolvedValue(undefined);
   mocks.requestProductionConfirmation.mockResolvedValue(true);
@@ -180,7 +190,8 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(outcome.status).toBe("reverted");
     expect(confirmRevert).toHaveBeenCalledOnce();
     expect(mocks.executeQuery).toHaveBeenCalledWith("conn-1", "app", guardSql, undefined);
-    expect(mocks.executeBatch).toHaveBeenLastCalledWith("conn-1", "app", [rollbackSql], undefined);
+    expect(mocks.executeInManualTransaction).toHaveBeenCalledWith("revert-txn", rollbackSql, "app", undefined);
+    expect(mocks.commitManualTransaction).toHaveBeenCalledWith("revert-txn");
     expect(mocks.addHistory).toHaveBeenLastCalledWith(
       expect.objectContaining({
         operation: "ROLLBACK",
@@ -196,7 +207,7 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
   it("reverts saved INSERT via DELETE and saved DELETE via INSERT", async () => {
     mocks.prepareDataGridSave.mockResolvedValueOnce({
       statements: ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740993;", "INSERT INTO `app`.`ledger` (`id`, `note`) VALUES (9007199254740994, '  padded  ');"],
-      rollbackStatements: ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994;", "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);"],
+      rollbackStatements: ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994 AND BINARY `note` = '  padded  ';", "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);"],
       rollbackGuards: [
         { sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740994 AND BINARY `note` = '  padded  ')", minMatchedRows: 1, maxMatchedRows: 1, message: "ambiguous", minMessage: "conflict" },
         { sql: "SELECT COUNT(*) FROM `app`.`ledger` WHERE (`id` = 9007199254740993)", minMatchedRows: 0, maxMatchedRows: 0, message: "already exists" },
@@ -217,12 +228,11 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(editor.canRevertSavedChange.value).toBe(true);
     const outcome = await editor.revertSavedChange();
     expect(outcome.status).toBe("reverted");
-    expect(mocks.executeInTransaction).toHaveBeenLastCalledWith(
-      "conn-1",
-      "app",
-      ["DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994;", "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);"],
-      undefined,
-    );
+    expect(mocks.executeInManualTransaction.mock.calls.map((call) => call[1])).toEqual([
+      "DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994 AND BINARY `note` = '  padded  ';",
+      "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);",
+    ]);
+    expect(mocks.commitManualTransaction).toHaveBeenCalledWith("revert-txn");
   });
 
   it("explicitly disables revert for keyless tables with clear missing-primary-key reason", async () => {
@@ -319,9 +329,11 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
 
     // Case 2: Race window — pre-flight passes, then UPDATE affects 0 rows -> conflict reported
     mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
-    mocks.executeBatch.mockResolvedValueOnce({ affected_rows: 0 });
+    mocks.executeInManualTransaction.mockResolvedValueOnce([{ affected_rows: 0 }]);
     const raceConflict = await editor.revertSavedChange();
     expect(raceConflict.status).toBe("conflict");
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(onSaveConflict).toHaveBeenCalledTimes(2);
     expect(editor.savedRevertHistory.value).toHaveLength(1);
   });

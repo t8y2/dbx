@@ -102,6 +102,26 @@ describe("query execution ownership", () => {
     return { store, id, tab, a, b, first, second, result, one: one!, two: two! };
   }
 
+  it("matches ByteHouse MySQL SELECT * comments and types by returned name even when metadata is reordered", async () => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    const column = { is_nullable: false, is_primary_key: false, column_default: null, extra: null };
+    vi.mocked(api.getColumns).mockResolvedValue([
+      { ...column, name: "active_count", data_type: "INT", comment: "活跃会员数" },
+      { ...column, name: "bizkey", data_type: "TEXT", comment: "业务标识" },
+      { ...column, name: "shop_id", data_type: "BIGINT", comment: "店铺编号" },
+    ]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["bizkey", "shop_id", "unknown"], rows: [["a", 1, 2]] }]);
+
+    await store.executeCurrentSql("SELECT * FROM shop_stats", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toEqual(["业务标识", "店铺编号", undefined]);
+    expect(tab.resultColumnTypeLabels).toEqual(["TEXT", "BIGINT", undefined]);
+    expect(tab.queryDisplaySourceColumns?.map((ref) => ref?.sourceColumn)).toEqual(["bizkey", "shop_id", undefined]);
+  });
+
   async function startParallelMetadata() {
     clearTableMetadataCache();
     const { store, id, tab } = setupSql();

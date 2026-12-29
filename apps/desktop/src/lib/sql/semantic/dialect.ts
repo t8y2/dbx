@@ -33,6 +33,11 @@ function upperUnquoted(identifier: string, quoted?: boolean): string {
   return quoted ? identifier : identifier.toUpperCase();
 }
 
+/** After parsing, a second case fold would conflate quoted names with unquoted ones. */
+export function foldsUnquotedIdentifiers(dialect: SqlSemanticDialectAdapter): boolean {
+  return dialect.normalizeIdentifier === lowerUnquoted || dialect.normalizeIdentifier === upperUnquoted;
+}
+
 const defaultProjectionAliasVisibility: SqlSemanticProjectionAliasVisibility = {
   where: false,
   groupBy: false,
@@ -193,6 +198,9 @@ export const SQL_SEMANTIC_DIALECTS: Record<string, SqlSemanticDialectAdapter> = 
 
 export function sqlReferenceAnalysisDialectFor(options: { databaseType?: DatabaseType; identifierQuote?: string; fallbackDialect: string }): string {
   if (options.databaseType === "kyuubi") return "spark";
+  // Transwarp Inceptor and ArgoDB are Hive dialects; the generic grammar rejects
+  // `COMMENT ... PARTITIONED BY` DDL and `INSERT ... PARTITION (...) (columns)`.
+  if (options.databaseType === "hive" || options.databaseType === "transwarp" || options.databaseType === "argo") return "hive";
   if (options.databaseType === "kingbase" && options.identifierQuote === "`") return "mysql";
   if (options.databaseType === "doris" || options.databaseType === "starrocks") return "doris";
   return options.fallbackDialect;

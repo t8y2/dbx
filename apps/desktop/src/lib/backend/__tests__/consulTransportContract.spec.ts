@@ -125,9 +125,11 @@ function snakeCase(value: string): string {
 }
 
 describe("Consul dual transport contract", () => {
-  it.each(operations)("exports %s in Tauri and Web transports", (operation) => {
-    expect(tauri).toContain(`function ${operation}`);
-    expect(http).toContain(`function ${operation}`);
+  it("exports %s in Tauri and Web transports", () => {
+    for (const operation of operations) {
+      expect(tauri).toContain(`function ${operation}`);
+      expect(http).toContain(`function ${operation}`);
+    }
   });
 
   it("covers every public Consul operation", () => {
@@ -135,14 +137,16 @@ describe("Consul dual transport contract", () => {
     expect(new Set(operations).size).toBe(operations.length);
   });
 
-  it.each(expectedOperations)("registers %s end-to-end", (operation) => {
-    const command = functionBody(tauri, operation).match(/invoke\("([^"]+)"/)?.[1];
-    const httpBody = functionBody(http, operation);
-    const route = httpBody.match(/post\("([^"]+)"/)?.[1] ?? (operation === "consulWatchStart" && httpBody.includes("consulBlockingQuery") ? "/api/consul/blocking-query" : undefined);
-    expect(command, `${operation} invoke command`).toBe(snakeCase(operation));
-    expect(route, `${operation} HTTP route`).toMatch(/^\/api\/consul\//);
-    expect(tauriRegistry).toContain(`commands::${command},`);
-    expect(webRegistry).toContain(`.route("${route?.replace(/^\/api/, "")}", post(`);
+  it("registers %s end-to-end", () => {
+    for (const operation of expectedOperations) {
+      const command = functionBody(tauri, operation).match(/invoke\("([^"]+)"/)?.[1];
+      const httpBody = functionBody(http, operation);
+      const route = httpBody.match(/post\("([^"]+)"/)?.[1] ?? (operation === "consulWatchStart" && httpBody.includes("consulBlockingQuery") ? "/api/consul/blocking-query" : undefined);
+      expect(command, `${operation} invoke command`).toBe(snakeCase(operation));
+      expect(route, `${operation} HTTP route`).toMatch(/^\/api\/consul\//);
+      expect(tauriRegistry).toContain(`commands::${command},`);
+      expect(webRegistry).toContain(`.route("${route?.replace(/^\/api/, "")}", post(`);
+    }
   });
 
   it("routes cancellable Catalog and Health watches through both transports", () => {

@@ -20,17 +20,20 @@ interface SqlRiskOptions {
   dialect?: DatabaseType | string;
 }
 
-interface SqlRiskToken {
+export interface SqlRiskToken {
   text: string;
   normalized: string;
 }
 
 const READ_KEYWORDS = new Set(["select", "show", "describe", "desc", "values", "table"]);
 const WRITE_KEYWORDS = new Set(["insert", "update", "delete", "merge", "replace", "upsert", "load", "call", "exec", "execute", "flush"]);
-const DDL_KEYWORDS = new Set(["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "deny", "comment", "reindex", "vacuum", "optimize"]);
+export const SQL_DDL_KEYWORDS = new Set(["create", "alter", "drop", "truncate", "rename", "grant", "revoke", "deny", "comment", "reindex", "vacuum", "optimize"]);
 const TRANSACTION_KEYWORDS = new Set(["begin", "start", "commit", "rollback", "abort", "savepoint", "release"]);
-const EXPLAIN_OPTION_KEYWORDS = new Set(["explain", "analyze", "analyse", "verbose", "query", "plan", "format", "type", "costs", "buffers", "timing", "summary", "settings", "wal", "generic_plan"]);
-const PRIMARY_STATEMENT_KEYWORDS = new Set([...READ_KEYWORDS, ...WRITE_KEYWORDS, ...DDL_KEYWORDS, ...TRANSACTION_KEYWORDS, "with", "copy", "pragma", "use", "set"]);
+export const SQL_EXPLAIN_OPTION_KEYWORDS = new Set(["explain", "analyze", "analyse", "verbose", "query", "plan", "format", "type", "costs", "buffers", "timing", "summary", "settings", "wal", "generic_plan"]);
+export const SQL_PRIMARY_STATEMENT_KEYWORDS = new Set([...READ_KEYWORDS, ...WRITE_KEYWORDS, ...SQL_DDL_KEYWORDS, ...TRANSACTION_KEYWORDS, "with", "copy", "pragma", "use", "set"]);
+const DDL_KEYWORDS = SQL_DDL_KEYWORDS;
+const EXPLAIN_OPTION_KEYWORDS = SQL_EXPLAIN_OPTION_KEYWORDS;
+const PRIMARY_STATEMENT_KEYWORDS = SQL_PRIMARY_STATEMENT_KEYWORDS;
 const SAFE_READ_PRAGMA_NAMES = new Set(["table_info", "table_xinfo", "index_list", "index_info", "foreign_key_list", "database_list", "compile_options", "data_version"]);
 
 /**
@@ -56,14 +59,14 @@ export function usesMysqlLexerRules(dialect?: DatabaseType | string): boolean {
 }
 
 /**
- * PostgreSQL-family engines also read a backslash as an escape inside `E'...'`
- * literals, even though `standard_conforming_strings` keeps ordinary `'...'`
- * literals backslash-literal. The `E`/`e` must start its own token, so
+ * DuckDB and PostgreSQL-family engines read backslashes as escapes inside
+ * `E'...'` literals while keeping them literal in ordinary strings.
+ * The `E`/`e` must start its own token, so
  * `DATE'2020-01-01'` and `x$e'...'` stay ordinary strings. Mirrors the
  * `postgres_escape_strings` rule of `SqlScanLexerRules` in
  * `crates/dbx-core/src/safety/production_safety.rs`.
  */
-const POSTGRES_ESCAPE_STRING_DATABASE_TYPES = new Set<string>(["postgres", "opengauss", "gaussdb", "vastbase", "kingbase", "highgo", "uxdb", "kwdb"]);
+const POSTGRES_ESCAPE_STRING_DATABASE_TYPES = new Set<string>(["postgres", "opengauss", "gaussdb", "vastbase", "kingbase", "highgo", "uxdb", "kwdb", "duckdb"]);
 
 export function usesPostgresEscapeStrings(dialect?: DatabaseType | string): boolean {
   return typeof dialect === "string" && POSTGRES_ESCAPE_STRING_DATABASE_TYPES.has(dialect.trim().toLowerCase());
@@ -168,7 +171,7 @@ export function classifySqlStatementRisk(sql: string, options: SqlRiskOptions = 
   if (dynamodbRisk) return dynamodbRisk;
   const searchEngineRisk = searchEngineAssessment(sql, options.dialect, { elasticsearch: classifyElasticsearchRequestRisk, solr: classifySolrRequestRisk, couchdb: classifyCouchDbRequestRisk });
   if (searchEngineRisk) return searchEngineRisk;
-  return classifyTokens(tokenizeSqlForRisk(sql));
+  return classifyTokens(tokenizeSqlForRisk(sql), options.dialect);
 }
 
 /**
@@ -195,7 +198,7 @@ function searchEngineAssessment(
   return { risk: risk === "read" ? "read" : risk === "write" ? "write" : "ddl", firstKeyword: "rest" };
 }
 
-const MONGO_READ_KINDS = new Set<MongoCommand["kind"]>(["find", "findExplain", "findOne", "countDocuments", "distinct", "getIndexes", "collectionStats", "version", "showDatabases", "use"]);
+const MONGO_READ_KINDS = new Set<MongoCommand["kind"]>(["find", "findExplain", "findOne", "countDocuments", "distinct", "getIndexes", "collectionStats", "version", "showDatabases", "showCollections", "use"]);
 const MONGO_DDL_KINDS = new Set<MongoCommand["kind"]>(["createIndex", "dropIndex", "dropIndexes", "dropCollection", "createUser"]);
 
 /**
@@ -254,6 +257,8 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
   const postgresEscapeStrings = usesPostgresEscapeStrings(dialect);
   const oracleAlternativeQuotes = usesOracleAlternativeQuotes(dialect);
   let output = "";
+  let statementStart = 0;
+  let duckdbQuery: boolean | undefined;
   let index = 0;
 
   while (index < sql.length) {
@@ -312,22 +317,36 @@ export function sqlSafetyText(sql: string, dialect?: DatabaseType | string): str
       continue;
     }
 
-    if (char === '"' || char === "`" || char === "[") {
+    // DuckDB brackets delimit list expressions and subscripts, so scan their contents normally.
+    if (char === '"' || char === "`" || (char === "[" && dialect !== "duckdb")) {
       const close = char === "[" ? "]" : char;
       const end = readQuotedEnd(sql, index, char, close, mysqlLexer);
+      // Keep DuckDB query identifiers opaque so names like "comment" and "into" cannot act as keywords.
+      if (dialect === "duckdb" && char === '"') {
+        duckdbQuery ??= /^[\s(]*(?:from|with|select)\b/i.test(output.slice(statementStart));
+        if (duckdbQuery) {
+          output += " _ ";
+          index = end;
+          continue;
+        }
+      }
       output += ` ${unquoteIdentifier(sql.slice(index, end), char, close).replace(/[;]/g, " ")} `;
       index = end;
       continue;
     }
 
     output += char;
+    if (char === ";") {
+      statementStart = output.length;
+      duckdbQuery = undefined;
+    }
     index += 1;
   }
 
   return output;
 }
 
-function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
+export function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
   const tokens: SqlRiskToken[] = [];
   const re = /[A-Za-z_@$#][A-Za-z0-9_@$#-]*|[0-9]+|[(),.;*]|\S/g;
   for (const match of sql.matchAll(re)) {
@@ -337,17 +356,22 @@ function tokenizeSqlForRisk(sql: string): SqlRiskToken[] {
   return tokens;
 }
 
-function classifyTokens(tokens: SqlRiskToken[]): SqlRiskStatementAssessment {
+function classifyTokens(tokens: SqlRiskToken[], dialect?: string): SqlRiskStatementAssessment {
   const useful = trimWrappingParentheses(tokens);
   const firstKeyword = useful.find((token) => /^[a-z_]/i.test(token.text))?.normalized;
   if (!firstKeyword) return { risk: "unknown" };
+
+  // DuckDB accepts FROM-first queries. Keep embedded writes and SELECT INTO guarded.
+  if (dialect === "duckdb" && useful[0]?.normalized === "from") {
+    return { risk: hasTopLevelSelectInto(useful) ? "write" : (highestRiskInTokens(useful, true) ?? "read"), firstKeyword };
+  }
 
   if (READ_KEYWORDS.has(firstKeyword)) {
     return { risk: firstKeyword === "select" && hasTopLevelSelectInto(useful) ? "write" : "read", firstKeyword };
   }
 
   if (firstKeyword === "with") {
-    return { risk: highestRiskInTokens(useful) ?? "read", firstKeyword };
+    return { risk: highestRiskInTokens(useful, dialect === "duckdb") ?? "read", firstKeyword };
   }
 
   if (firstKeyword === "explain") {
@@ -400,7 +424,7 @@ function classifySetTokens(tokens: SqlRiskToken[]): SqlRiskLevel {
 
   // Verify there are no write/ddl/transaction verbs in subqueries or clauses.
   // Scalar function calls like replace(...) and insert(...) are allowed.
-  const innerRisk = highestRiskInSetTokens(afterSet);
+  const innerRisk = highestRiskInTokens(afterSet, true);
   if (innerRisk) return innerRisk;
 
   let hasAssignment = false;
@@ -427,25 +451,16 @@ function classifySetTokens(tokens: SqlRiskToken[]): SqlRiskLevel {
   return "unknown";
 }
 
-function highestRiskInSetTokens(tokens: SqlRiskToken[]): SqlRiskLevel | undefined {
+function highestRiskInTokens(tokens: SqlRiskToken[], allowScalarCalls = false): SqlRiskLevel | undefined {
   let result: SqlRiskLevel | undefined;
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i];
     if (!token) continue;
     const norm = token.normalized;
-    if ((norm === "replace" || norm === "insert") && tokens[i + 1]?.text === "(") {
+    if (allowScalarCalls && (norm === "replace" || norm === "insert") && tokens[i + 1]?.text === "(") {
       continue;
     }
     const risk = WRITE_KEYWORDS.has(norm) ? "write" : DDL_KEYWORDS.has(norm) ? "ddl" : TRANSACTION_KEYWORDS.has(norm) ? "transaction" : undefined;
-    if (risk && (!result || RISK_ORDER[risk] > RISK_ORDER[result])) result = risk;
-  }
-  return result;
-}
-
-function highestRiskInTokens(tokens: SqlRiskToken[]): SqlRiskLevel | undefined {
-  let result: SqlRiskLevel | undefined;
-  for (const token of tokens) {
-    const risk = WRITE_KEYWORDS.has(token.normalized) ? "write" : DDL_KEYWORDS.has(token.normalized) ? "ddl" : TRANSACTION_KEYWORDS.has(token.normalized) ? "transaction" : undefined;
     if (risk && (!result || RISK_ORDER[risk] > RISK_ORDER[result])) result = risk;
   }
   return result;

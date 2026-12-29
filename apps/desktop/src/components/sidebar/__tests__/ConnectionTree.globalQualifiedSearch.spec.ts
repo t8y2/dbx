@@ -1,7 +1,8 @@
-import { computed, ref } from "vue";
+import { computed, ref, type Ref } from "vue";
 import { expect, test } from "vitest";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
-import { mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
+import { filterSidebarTree, mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import type { TreeNode } from "@/types/database";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
@@ -151,4 +152,81 @@ test("a flat engine resolves database.table through the database node", () => {
   const view = fixture("mydb.orders", [flatScope()]);
   const result = view.filterGloballyIndexedTables([flatTree()]);
   expect(labels(result)).toContain("ORDERS");
+});
+
+test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search hits for %s", (query) => {
+  const root = flatTree();
+  const active = root.children![0];
+  const cold: TreeNode = { id: "conn:cold", type: "database", label: "cold", database: "cold", connectionId: "conn", children: [] };
+  root.children!.unshift(cold);
+  const offline: TreeNode = { id: "offline", type: "connection", label: "offline", connectionId: "offline", children: [] };
+  const folder: TreeNode = { id: "folder", type: "connection-group", label: "folder", isExpanded: false, children: [offline] };
+  const roots = [folder, root];
+  const matches = query.includes(".") ? fixture(query, [flatScope()]).filterGloballyIndexedTables(roots) : filterSidebarTree(roots, query, new Set());
+  const bindings = {
+    computed,
+    ref,
+    retainInactiveSidebarNodes,
+    sidebarDatabaseSearchNodeTypes,
+    displayedTreeNodes: ref(roots),
+    filteredNodes: ref(matches),
+    store: { connectedIds: new Set(["conn"]), isTreeNodeChildrenLoaded: (id: string) => id === active.id },
+    queryStore: { openDatabaseKeys: new Set<string>(), tabs: [] },
+    deferredSearchQuery: ref(query),
+    showConnectedConnectionsOnly: ref(false),
+    activeSearchDatabase: ref<TreeNode>(),
+    isTreeSearchFiltering: ref(true),
+    searchCollapsedIds: ref(new Set()),
+    searchExpandedIds: ref(new Set()),
+    selectedSearchScopes: ref<string[]>([]),
+    regexMode: ref(false),
+  };
+  const script = compileConnectionTreeTestScript(["keepInactiveVisible", "onSearchToggle", "selectSidebarListOption", "navigationNodes", "hasSearchScopeFilter", "searchableNodeTypes", "SEARCH_SCOPE_TO_NODE_TYPES", "resetSearchExpandedIdsForQueryChange"]);
+  const view = new Function(...Object.keys(bindings), `${script}; return { navigationNodes, selectSidebarListOption, onSearchToggle, resetSearchExpandedIdsForQueryChange };`)(...Object.values(bindings)) as {
+    navigationNodes: Ref<TreeNode[]>;
+    resetSearchExpandedIdsForQueryChange: (query: string, previous: string) => void;
+    onSearchToggle: (node: TreeNode) => void;
+    selectSidebarListOption: (value: string) => void;
+  };
+  expect(labels(view.navigationNodes.value)).toEqual(labels(matches));
+  view.selectSidebarListOption("keep-inactive");
+  expect(labels(view.navigationNodes.value)).toEqual(expect.arrayContaining(["ORDERS", "cold", "offline"]));
+  bindings.showConnectedConnectionsOnly.value = true;
+  expect(labels(view.navigationNodes.value)).not.toContain("offline");
+  expect(labels(view.navigationNodes.value)).toContain("cold");
+  bindings.activeSearchDatabase.value = active;
+  expect(labels(view.navigationNodes.value)).toEqual(labels(matches));
+
+  bindings.activeSearchDatabase.value = undefined;
+  bindings.showConnectedConnectionsOnly.value = false;
+  bindings.filteredNodes.value = [];
+  for (const scopes of [["table"], ["schema", "view"], ["table", "view"]]) {
+    bindings.selectedSearchScopes.value = scopes;
+    expect(view.navigationNodes.value).toEqual([]);
+  }
+  bindings.selectedSearchScopes.value = ["connection", "view"];
+  expect(labels(view.navigationNodes.value)).toEqual(["folder", "offline"]);
+  bindings.selectedSearchScopes.value = ["database", "table"];
+  expect(labels(view.navigationNodes.value)).toEqual(["north", "cold"]);
+  bindings.selectedSearchScopes.value = ["database", "connection"];
+  expect(labels(view.navigationNodes.value)).toEqual(["folder", "offline", "north", "cold"]);
+  bindings.selectedSearchScopes.value = [];
+  bindings.displayedTreeNodes.value = [folder, { ...root, isExpanded: false }];
+  for (const index of [0, 1]) {
+    expect(view.navigationNodes.value[index].isExpanded).toBe(false);
+    view.onSearchToggle(view.navigationNodes.value[index]);
+    expect(view.navigationNodes.value[index].isExpanded).toBe(true);
+    view.onSearchToggle(view.navigationNodes.value[index]);
+    expect(view.navigationNodes.value[index].isExpanded).toBe(false);
+    expect(bindings.displayedTreeNodes.value[index].isExpanded).toBe(false);
+  }
+  bindings.selectedSearchScopes.value = ["database"];
+  view.resetSearchExpandedIdsForQueryChange("", query);
+  expect(bindings.searchCollapsedIds.value.has(root.id)).toBe(true);
+  bindings.selectedSearchScopes.value = [];
+  view.resetSearchExpandedIdsForQueryChange("", query);
+  bindings.displayedTreeNodes.value = [root];
+  expect(view.navigationNodes.value[0].isExpanded).toBe(true);
+  view.selectSidebarListOption("keep-inactive");
+  expect(view.navigationNodes.value).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import { canSidebarTreeNodeShowExpander, canTreeNodePin, canTreeNodeShowExpander, treeLabelWidthClass } from "../../apps/desktop/src/lib/sidebar/sidebarTreeItemLayout.ts";
+import { canSidebarTreeNodeShowExpander, canTreeNodeExpand, canTreeNodePin, canTreeNodeShowExpander, treeLabelWidthClass } from "../../apps/desktop/src/lib/sidebar/sidebarTreeItemLayout.ts";
 
 test("mongodb collection rows can show an expander for metadata groups", () => {
   assert.equal(canTreeNodeShowExpander({ type: "mongo-collection", childCount: 0 }), true);
@@ -29,6 +29,13 @@ test("loaded nodes with zero children hide their expander while unloaded nodes k
   assert.equal(canSidebarTreeNodeShowExpander({ id: "pkg", label: "PKG", type: "package", children: [] }, { childrenLoaded: true }), false);
 });
 
+test("native job admin leaf rows do not show an expander, matching user-admin", () => {
+  for (const type of ["user-admin", "database-job-admin", "dameng-job-admin"] as const) {
+    assert.equal(canTreeNodeExpand(type), false, type);
+    assert.equal(canTreeNodeShowExpander({ type, childCount: 0 }), false, type);
+  }
+});
+
 test("Nacos namespace rows can show the pin action", () => {
   assert.equal(canTreeNodePin("nacos-namespace"), true);
 });
@@ -42,4 +49,12 @@ test("labels with trailing comments consume the available row width when aligned
 
 test("horizontal-scroll labels keep their intrinsic width", () => {
   assert.equal(treeLabelWidthClass({ fullWidth: true, hasTrailingComment: true }), "shrink-0 whitespace-nowrap");
+});
+
+test("MQTT 连接即使残留旧控制台子节点也不显示展开箭头", () => {
+  for (const children of [[], [{ id: "mqtt:mqtt-topic:__console__", label: "Console", type: "mqtt-topic" as const }]]) {
+    const node = { id: "mqtt", label: "MQTT", type: "connection" as const, children };
+    assert.equal(canSidebarTreeNodeShowExpander(node, { databaseType: "mqtt" }), false);
+    assert.equal(canSidebarTreeNodeShowExpander(node, { databaseType: "mysql" }), true);
+  }
 });

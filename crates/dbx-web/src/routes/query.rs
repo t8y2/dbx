@@ -734,6 +734,7 @@ pub async fn execute_multi(
                 page_size: req.page_size,
                 row_offset: req.row_offset,
                 max_result_bytes: req.max_result_bytes,
+                agent_export_page_bytes: None,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
                 catalog: req.catalog,
@@ -1163,7 +1164,7 @@ pub async fn build_sorted_query_sql(
 pub async fn build_explain_sql(
     Json(req): Json<BuildExplainSqlRequest>,
 ) -> Json<dbx_core::query_execution_sql::ExplainSqlBuildResult> {
-    Json(dbx_core::query_execution_sql::build_explain_sql(req.options))
+    Json(dbx_core::query_execution_sql::build_editor_explain_sql(req.options))
 }
 
 #[derive(Deserialize)]
@@ -1463,6 +1464,12 @@ pub async fn build_executable_object_source_statements(
     Json(req): Json<BuildExecutableObjectSourceRequest>,
 ) -> Result<Json<Vec<String>>, AppError> {
     dbx_core::object_source_sql::build_executable_object_source_statements(req.input).map(Json).map_err(AppError::from)
+}
+
+pub async fn build_new_object_source_statements(
+    Json(req): Json<BuildExecutableObjectSourceRequest>,
+) -> Result<Json<dbx_core::object_source_sql::NewObjectSourceStatements>, AppError> {
+    dbx_core::object_source_sql::build_new_object_source_statements(req.input).map(Json).map_err(AppError::from)
 }
 
 pub async fn build_oracle_type_management_sql(
@@ -2043,9 +2050,11 @@ mod tests {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_session_ended: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
+            mysql_source_session_token: None,
         };
 
         let response = execute_multi_response(vec![result], 17).unwrap();

@@ -40,6 +40,11 @@ describe("sqlFormatterConfig shortcut storage", () => {
     });
   });
 
+  it("does not register a PostgreSQL question-mark parameter when positional parameters are disabled", () => {
+    const settings = { paramTypes: { positional: false } };
+    expect(sqlFormatterOptions(settings, "postgres").paramTypes).toEqual(sqlFormatterOptions(settings).paramTypes);
+  });
+
   it("recognizes DBX positional and named parameter syntaxes by default", () => {
     expect(sqlFormatterOptions({}).paramTypes).toEqual({
       positional: true,
@@ -119,6 +124,14 @@ describe("sqlFormatterConfig layout style", () => {
     const parsed = parseSqlFormatterConfig(serializeSqlFormatterConfig({ layoutStyle: "classic" }));
     expect(parsed).toEqual(expect.objectContaining({ ok: true }));
     if (parsed.ok) expect(parsed.settings.layoutStyle).toBe("classic");
+  });
+
+  it("round-trips the DataGrip layout style", () => {
+    const serialized = JSON.parse(serializeSqlFormatterConfig({ layoutStyle: "datagrip" }));
+    expect(serialized.options.layoutStyle).toBe("datagrip");
+    const parsed = parseSqlFormatterConfig(serializeSqlFormatterConfig({ layoutStyle: "datagrip" }));
+    expect(parsed).toEqual(expect.objectContaining({ ok: true }));
+    if (parsed.ok) expect(parsed.settings.layoutStyle).toBe("datagrip");
   });
 
   it("rejects a layout style outside the accepted values", () => {

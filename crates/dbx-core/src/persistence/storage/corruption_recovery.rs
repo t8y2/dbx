@@ -265,16 +265,14 @@ pub(super) fn prepare_storage_open(db_path: &Path) -> Result<Option<std::fs::Fil
     }
 }
 
-fn copy_and_sync_file(source: &Path, destination: &Path) -> Result<(), String> {
+#[cfg(unix)]
+fn copy_and_sync_file(source: &Path, destination: &Path) -> Result<std::fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+
     let mut src =
         std::fs::File::open(source).map_err(|e| format!("Failed to open {} for backup: {e}", source.display()))?;
     let mut dst_options = std::fs::OpenOptions::new();
-    dst_options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        dst_options.mode(0o600);
-    }
+    dst_options.write(true).create_new(true).mode(0o600);
     let mut dst = dst_options
         .open(destination)
         .map_err(|e| format!("Failed to create backup file {}: {e}", destination.display()))?;
@@ -282,7 +280,8 @@ fn copy_and_sync_file(source: &Path, destination: &Path) -> Result<(), String> {
         .map_err(|e| format!("Failed to copy {} to {}: {e}", source.display(), destination.display()))?;
     dst.sync_all().map_err(|e| format!("Failed to flush backup file {}: {e}", destination.display()))?;
     restrict_backup_file_permissions(destination);
-    Ok(())
+    // POSIX 关闭同一文件的任意描述符都会释放本进程的记录锁，复制源必须保留到改名完成。
+    Ok(src)
 }
 
 fn sync_file_rw(path: &Path) -> Result<(), String> {
@@ -314,7 +313,11 @@ fn write_recovery_manifest(backup_dir: &Path, manifest: &serde_json::Value) -> R
     Ok(())
 }
 
-fn create_corrupt_db_backup(db_path: &Path, damaged_tables: &[(String, Vec<String>)]) -> Result<PathBuf, String> {
+fn create_corrupt_db_backup(
+    source_tx: &Transaction<'_>,
+    db_path: &Path,
+    damaged_tables: &[(String, Vec<String>)],
+) -> Result<PathBuf, String> {
     let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
     let timestamp = Utc::now().format("%Y%m%d-%H%M%S");
     let short_id = &Uuid::new_v4().simple().to_string()[..8];
@@ -324,33 +327,31 @@ fn create_corrupt_db_backup(db_path: &Path, damaged_tables: &[(String, Vec<Strin
     restrict_backup_permissions(&backup_dir);
 
     let result = (|| -> Result<(), String> {
-        let mut copied_files = Vec::new();
-        for source_file in sqlite_file_set(db_path) {
-            if !source_file.is_file() {
-                continue;
-            }
-            let file_name =
-                source_file.file_name().ok_or_else(|| format!("Invalid SQLite file path {}", source_file.display()))?;
-            let destination = backup_dir.join(file_name);
-            copy_and_sync_file(&source_file, &destination)?;
-            copied_files.push(file_name.to_string_lossy().into_owned());
-        }
-        if copied_files.is_empty() {
-            return Err(format!("Source database {} disappeared before backup", db_path.display()));
-        }
+        let file_name = db_path.file_name().ok_or_else(|| format!("Invalid SQLite path {}", db_path.display()))?;
+        let destination = backup_dir.join(file_name);
+        let pending = backup_dir.join(".backup-in-progress");
+        // SQLite 从重建使用的读事务中合并主库和 WAL 页。中途退出时未完成的文件不能冒充完整备份。
+        source_tx
+            .backup(rusqlite::DatabaseName::Main, &pending, None)
+            .map_err(|e| format!("Failed to back up SQLite snapshot: {e}"))?;
+        restrict_backup_file_permissions(&pending);
+        sync_file_rw(&pending)?;
+        std::fs::rename(&pending, &destination).map_err(|e| format!("Failed to publish SQLite backup: {e}"))?;
         let manifest = serde_json::json!({
             "operation": "sqlite-non-critical-table-recovery",
             "version": 1,
             "status": "in_progress",
             "timestampUtc": Utc::now().to_rfc3339(),
             "sourcePath": db_path.to_string_lossy(),
-            "backedUpFiles": copied_files,
+            "backedUpFiles": [file_name.to_string_lossy()],
             "damagedTables": damaged_tables
                 .iter()
                 .map(|(table, findings)| serde_json::json!({ "table": table, "findings": findings }))
                 .collect::<Vec<_>>(),
         });
         write_recovery_manifest(&backup_dir, &manifest)?;
+        sync_parent_dir(&destination);
+        sync_parent_dir(&backup_dir);
         Ok(())
     })();
 
@@ -592,7 +593,7 @@ struct RebuildSummary {
 }
 
 fn rebuild_database_with_table_hook<F>(
-    source_conn: &mut Connection,
+    source_tx: Transaction<'_>,
     target_path: &Path,
     damaged_recoverable: &HashSet<String>,
     mut after_table: F,
@@ -600,14 +601,6 @@ fn rebuild_database_with_table_hook<F>(
 where
     F: FnMut(&str),
 {
-    // Pin one consistent WAL/database read snapshot across schema inspection,
-    // every verbatim table copy, and `app_state` salvage. Under `query_only`,
-    // `BEGIN DEFERRED` starts a read-only transaction whose snapshot is fixed on
-    // the first SELECT (`read_schema_objects`) and held until `source_tx` drops.
-    let source_tx = source_conn
-        .transaction_with_behavior(TransactionBehavior::Deferred)
-        .map_err(|e| format!("Failed to start read snapshot transaction on source database: {e}"))?;
-
     let objects = read_schema_objects(&source_tx)?;
     let snapshot_data_version: i64 = source_tx
         .pragma_query_value(None, "data_version", |row| row.get(0))
@@ -836,10 +829,10 @@ fn staging_old_path_for(db_path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-fn stage_original_for_atomic_replace(db_path: &Path, staging_old: &Path) -> Result<(), String> {
+fn stage_original_for_atomic_replace(db_path: &Path, staging_old: &Path) -> Result<Option<std::fs::File>, String> {
     match std::fs::hard_link(db_path, staging_old) {
-        Ok(()) => Ok(()),
-        Err(_) => copy_and_sync_file(db_path, staging_old),
+        Ok(()) => Ok(None),
+        Err(_) => copy_and_sync_file(db_path, staging_old).map(Some),
     }
 }
 
@@ -875,11 +868,8 @@ where
     let staging_old = staging_old_path_for(db_path);
     // 旧库已在独占事务中完成 WAL 写回。改名后同名文件可能属于新库，不能再清理。
     remove_sqlite_sidecars(db_path)?;
-    if let Err(error) = stage_original_for_atomic_replace(db_path, &staging_old) {
-        let _ = exclusive_conn.execute_batch("ROLLBACK;");
-        drop(exclusive_conn);
-        return Err(format!("Failed to stage original database before swap: {error}"));
-    }
+    let _source_file = stage_original_for_atomic_replace(db_path, &staging_old)
+        .map_err(|error| format!("Failed to stage original database before swap: {error}"))?;
 
     before_rename();
 
@@ -1059,20 +1049,31 @@ where
     };
 
     for attempt in 0..MAX_RECOVERY_ATTEMPTS {
+        let mut source_conn = match open_query_only_source(db_path) {
+            Ok(conn) => conn,
+            Err(reason) => return StorageRecoveryOutcome::Aborted { reason, backup_path: None },
+        };
+        // 在 query_only 下，BEGIN DEFERRED 从首次检查表结构的 SELECT 起固定读快照。
+        // 备份、读取表结构、整表复制和 app_state 抢救都使用该快照，直到释放 source_tx。
+        let source_tx = match source_conn.transaction_with_behavior(TransactionBehavior::Deferred) {
+            Ok(tx) => tx,
+            Err(error) => {
+                return StorageRecoveryOutcome::Aborted {
+                    reason: format!("Failed to start read snapshot transaction on source database: {error}"),
+                    backup_path: None,
+                };
+            }
+        };
         // Re-check integrity after acquiring the cross-process lock in case another
         // DBX process already completed recovery while we waited.
         let damaged_tables = {
-            let source_conn = match open_query_only_source(db_path) {
-                Ok(conn) => conn,
-                Err(reason) => return StorageRecoveryOutcome::Aborted { reason, backup_path: None },
-            };
-            let initial = detect_recoverable_table_corruption(&source_conn, candidate_tables);
+            let initial = detect_recoverable_table_corruption(&source_tx, candidate_tables);
             if initial.is_empty() {
                 return StorageRecoveryOutcome::AlreadyHealthy;
             }
             // Inspect all recoverable tables so a single rebuild heals co-occurring
             // non-critical cache/UI corruption (e.g. app_state + schema_cache).
-            let all_recoverable = detect_recoverable_table_corruption(&source_conn, RECOVERABLE_NON_CRITICAL_TABLES);
+            let all_recoverable = detect_recoverable_table_corruption(&source_tx, RECOVERABLE_NON_CRITICAL_TABLES);
             if all_recoverable.is_empty() {
                 initial
             } else {
@@ -1089,7 +1090,7 @@ where
             );
         }
 
-        let backup_dir = match create_corrupt_db_backup(db_path, &damaged_tables) {
+        let backup_dir = match create_corrupt_db_backup(&source_tx, db_path, &damaged_tables) {
             Ok(dir) => dir,
             Err(reason) => {
                 error!("Aborting SQLite self-healing because backup failed: {reason}");
@@ -1100,18 +1101,8 @@ where
         let damaged_set: HashSet<String> = damaged_tables.iter().map(|(table, _)| table.clone()).collect();
         let recovering_path = data_dir.join(format!("{STORAGE_DB_FILE_NAME}.recovering-{}", Uuid::new_v4().simple()));
 
-        let mut source_conn = match open_query_only_source(db_path) {
-            Ok(conn) => conn,
-            Err(reason) => {
-                // `db_path` was never modified, so remove the unused backup directory to
-                // avoid accumulating duplicate backups across repeated launches.
-                let _ = std::fs::remove_dir_all(&backup_dir);
-                return StorageRecoveryOutcome::Aborted { reason, backup_path: None };
-            }
-        };
-
         let rebuild_summary =
-            match rebuild_database_with_table_hook(&mut source_conn, &recovering_path, &damaged_set, |table_name| {
+            match rebuild_database_with_table_hook(source_tx, &recovering_path, &damaged_set, |table_name| {
                 after_table(attempt, table_name)
             }) {
                 Ok(summary) => summary,
@@ -1182,6 +1173,8 @@ where
                     );
                     Some(backup_dir)
                 } else {
+                    // `db_path` was never modified, so remove the unused backup directory to
+                    // avoid accumulating duplicate backups across repeated launches.
                     let _ = std::fs::remove_dir_all(&backup_dir);
                     None
                 };
@@ -1679,7 +1672,8 @@ mod tests {
         let mut source_conn = open_query_only_source(&db_path).unwrap();
         let mut injected = false;
         let db_path_for_writer = db_path.clone();
-        let summary = rebuild_database_with_table_hook(&mut source_conn, &snapshot_target, &damaged, |table| {
+        let source_tx = source_conn.transaction().unwrap();
+        let summary = rebuild_database_with_table_hook(source_tx, &snapshot_target, &damaged, |table| {
             if table == "connections" && !injected {
                 injected = true;
                 let mut writer = Connection::open(&db_path_for_writer).unwrap();
@@ -1814,8 +1808,8 @@ mod tests {
             let recovering_path = dir.path().join("dbx.db.recovering-test");
             let mut source_conn = open_query_only_source(&db_path).unwrap();
             let damaged = HashSet::from([APP_STATE_TABLE.to_string()]);
-            let summary =
-                rebuild_database_with_table_hook(&mut source_conn, &recovering_path, &damaged, |_| {}).unwrap();
+            let source_tx = source_conn.transaction().unwrap();
+            let summary = rebuild_database_with_table_hook(source_tx, &recovering_path, &damaged, |_| {}).unwrap();
             let exclusive_conn = acquire_exclusive_swap_lock(source_conn, summary.snapshot_data_version)
                 .unwrap_or_else(|_| panic!("expected exclusive swap lock to succeed when no other writer exists"));
 

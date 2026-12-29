@@ -139,6 +139,25 @@ final class InterSystemsNumericTest {
         assertEquals("NUMBER", paged.get(0).asText());
     }
 
+    @Test
+    void unsupportedTypeNamesDoNotFailDirectOrPagedReads() throws Exception {
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, new String[] { "1.5", "10", "12" }, null);
+        fixture.typeNamesUnsupported = true;
+        for (String method : new String[] { "executeQuery", "executeQueryPage" }) {
+            JsonNode response = fixture.query(method);
+            assertFalse(response.has("error"), response.toString());
+            JsonNode result = response.path("result");
+            assertEquals("", result.path("column_types").get(0).textValue());
+            assertValue("1.5", result.path("rows").get(0).get(0));
+            if ("executeQueryPage".equals(method)) {
+                ObjectNode params = fixture.params().put("sessionId", result.path("session_id").asText());
+                JsonNode tail = call("fetchQueryPage", params).path("result");
+                assertEquals("", tail.path("column_types").get(0).textValue());
+                assertValue("12", tail.path("rows").get(0).get(0));
+            }
+        }
+    }
+
     private static void assertValue(String expected, JsonNode actual) {
         if (expected == null) assertTrue(actual.isNull());
         else {
@@ -153,6 +172,7 @@ final class InterSystemsNumericTest {
         final int type;
         final String[] values;
         final SQLException failure;
+        boolean typeNamesUnsupported;
         int decimalReads;
         int closedStatements;
 
@@ -207,7 +227,10 @@ final class InterSystemsNumericTest {
             ResultSetMetaData meta = proxy(ResultSetMetaData.class, (proxyInstance, invokedMethod, arguments) -> switch (invokedMethod.getName()) {
                 case "getColumnCount" -> 1;
                 case "getColumnType" -> type;
-                case "getColumnTypeName" -> type == Types.DECIMAL || type == Types.NUMERIC ? "NUMBER" : "VARCHAR2";
+                case "getColumnTypeName" -> {
+                    if (typeNamesUnsupported) throw new UnsupportedOperationException();
+                    yield type == Types.DECIMAL || type == Types.NUMERIC ? "NUMBER" : "VARCHAR2";
+                }
                 case "getColumnLabel", "getColumnName" -> "value";
                 default -> defaultValue(invokedMethod.getReturnType());
             });

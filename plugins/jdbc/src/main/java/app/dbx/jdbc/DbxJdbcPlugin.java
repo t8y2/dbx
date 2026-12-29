@@ -6728,13 +6728,7 @@ public final class DbxJdbcPlugin {
     private static ArrayNode columnTypeNames(ResultSetMetaData meta, int columnCount) {
         ArrayNode types = MAPPER.createArrayNode();
         for (int i = 1; i <= columnCount; i++) {
-            String name;
-            try {
-                name = meta.getColumnTypeName(i);
-            } catch (SQLException e) {
-                name = null;
-            }
-            types.add(name == null ? "" : name);
+            types.add(columnTypeName(meta, i));
         }
         return types;
     }

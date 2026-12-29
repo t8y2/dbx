@@ -19,6 +19,8 @@ const CATEGORY_COLORS: Record<PlanCanvasCategory, string> = {
   other: "var(--muted-foreground)",
 };
 
+// Categories are presentation metadata (icon and color only). Operator names come
+// straight from the engine so a broad category label cannot rename a seek as a scan.
 const CATEGORY_ICONS = {
   result: MonitorCheck,
   sort: ArrowDownWideNarrow,
@@ -32,20 +34,6 @@ const CATEGORY_ICONS = {
   mod: Pencil,
   other: CircleHelp,
 } as const;
-
-const CATEGORY_LABEL_KEYS: Record<PlanCanvasCategory, string> = {
-  result: "explain.catResult",
-  sort: "explain.catSort",
-  join: "explain.catJoin",
-  tscan: "explain.catTscan",
-  iscan: "explain.catIscan",
-  lookup: "explain.catLookup",
-  mat: "explain.catMat",
-  agg: "explain.catAgg",
-  xchg: "explain.catXchg",
-  mod: "explain.catMod",
-  other: "explain.catOther",
-};
 
 const HEAT_COLORS = {
   none: "var(--muted-foreground)",
@@ -280,7 +268,6 @@ watch(
             </span>
             <div class="min-w-0">
               <div class="truncate text-sm font-semibold">{{ selected.node.nodeType || selected.node.title }}</div>
-              <div class="text-[11px] font-medium" :style="{ color: categoryColor(selected.category) }">{{ t(CATEGORY_LABEL_KEYS[selected.category]) }}</div>
             </div>
           </div>
           <div v-if="selected.node.relation || selected.node.index" class="mt-2 truncate font-mono text-[11px] text-muted-foreground">

@@ -69,6 +69,7 @@ import {
   RotateCcw,
   Scissors,
   Search,
+  ScanSearch,
   ScrollText,
   ShieldCheck,
   Sparkles,
@@ -92,6 +93,8 @@ import ToolbarOverflowMenu from "@/components/ui/ToolbarOverflowMenu.vue";
 import { useToolbarOverflow } from "@/composables/useToolbarOverflow";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ObjectNameLabel from "@/components/objects/ObjectNameLabel.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
+import { createSidebarHighlightMatcher } from "@/lib/sidebar/sidebarSearch";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import ProcedureExecutionDialog from "@/components/objects/ProcedureExecutionDialog.vue";
 import { launchPlDebug } from "@/components/debug/plDebugLaunch";
@@ -441,6 +444,10 @@ const rows = ref<ObjectBrowserRow[]>([]);
 const rootRef = ref<HTMLElement>();
 const search = ref(props.initialSearchQuery ?? "");
 const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
+const quickLocateHighlight = computed(() => {
+  const query = quickLocate.query.value.trim();
+  return query ? createSidebarHighlightMatcher(query, { matchMode: "fuzzy" }) : undefined;
+});
 /**
  * Single normalization for the first mount and for tab reuse. The sidebar sets
  * the preferred category when a group row is double-clicked; resolving it in one
@@ -796,6 +803,7 @@ const selectedRowId = ref<string | null>(null);
 const expandedPartitionParentIds = ref<Set<string>>(new Set());
 const showBatchDropConfirm = ref(false);
 const batchDropExecuting = ref(false);
+const batchDropContinueOnError = ref(false);
 const batchDropProgress = ref({ completed: 0, total: 0 });
 const batchDropPreviewSql = ref("");
 const batchDropPreviewError = ref("");
@@ -817,7 +825,7 @@ const batchTruncateDisplaySql = computed(() => foreignKeyChecksPreview(batchTrun
 const batchEmptyDisplaySql = computed(() => foreignKeyChecksPreview(batchEmptyPreviewSql.value, batchForeignKeyChecks.value, effectiveDatabaseType.value));
 
 /** Run one statement per row with the chosen FOREIGN_KEY_CHECKS on a single session. */
-async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void) {
+async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -832,6 +840,7 @@ async function runObjectBrowserForeignKeyChecksBatch<T>(plan: readonly { target:
       },
     },
     (progress) => onProgress?.(progress.completed),
+    batchOptions,
   );
   return foreignKeyChecksTargetResults(plan, results);
 }
@@ -2976,8 +2985,31 @@ async function openNewQuery(row: ObjectBrowserRow, forceNew = false) {
   );
 }
 
-function openProcedureExecution(row: ObjectBrowserRow) {
-  if (row.type !== "PROCEDURE") return;
+let routineOpen: object | undefined;
+async function openProcedureExecution(row: ObjectBrowserRow) {
+  const opening = {};
+  routineOpen = opening;
+  const connectionId = props.connection.id;
+  const database = props.database;
+  const schema = row.schema || selectedSchema.value;
+  const current = () => routineOpen === opening && props.connection.id === connectionId && props.database === database && (row.schema || selectedSchema.value) === schema;
+  if ((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci" && ["PROCEDURE", "FUNCTION"].includes(row.type)) {
+    try {
+      const supported = await api.plRoutineSupports(connectionId, database);
+      if (!current()) return;
+      if (supported) {
+        queryStore.openRoutineExecution({ connectionId, database, schema, objectType: row.type, objectName: row.name });
+        return;
+      }
+    } catch (error) {
+      if (current()) toast(String(error));
+      return;
+    }
+  }
+  if (row.type !== "PROCEDURE") {
+    toast(t("routineExecution.signatureUnavailable"));
+    return;
+  }
   procedureExecutionTarget.value = row;
   showProcedureExecutionConfirm.value = true;
 }
@@ -4172,6 +4204,7 @@ function requestBatchDropTables() {
   batchForeignKeyChecks.value = "default";
   batchDropProgress.value = { completed: 0, total: 0 };
   batchDropPreviewSql.value = "";
+  batchDropContinueOnError.value = false;
   showBatchDropConfirm.value = true;
   void refreshBatchDropPreviewSql();
 }
@@ -4193,20 +4226,27 @@ async function confirmBatchDropTables() {
     if (plan.length === 0) return;
     targets = plan.map(({ target }) => target);
     batchDropProgress.value = { completed: 0, total: targets.length };
+    const tablesOnly = targets.every((row) => row.type === "TABLE");
+    const continueOnError = tablesOnly && targets.length > 1 && batchDropContinueOnError.value;
     const useForeignKeyChecks = batchForeignKeyChecksOverride.value;
     batchSql = useForeignKeyChecks ? foreignKeyChecksPreview(plan.map(({ sql }) => sql).join("\n"), batchForeignKeyChecks.value, effectiveDatabaseType.value) : plan.map(({ sql }) => sql).join(";\n");
     const result = await executeObjectBrowserSqlWithProductionGuard(batchSql, async () => {
       if (useForeignKeyChecks) {
-        const outcome = await runObjectBrowserForeignKeyChecksBatch(plan, (completed) => {
-          batchDropProgress.value = { completed, total: targets.length };
-        });
-        return { succeeded: outcome.succeeded, failed: outcome.failed[0]?.error };
+        const outcome = await runObjectBrowserForeignKeyChecksBatch(
+          plan,
+          (completed) => {
+            batchDropProgress.value = { completed, total: targets.length };
+          },
+          { continueOnError },
+        );
+        return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
       }
       return runBatchTableDrop({
         databaseType: effectiveDatabaseType.value,
         plan,
+        continueOnError,
         executeStatement: (sql) => api.executeQuery(props.connection.id, props.database, sql),
-        executeBatch: (sql, onProgress) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress),
+        executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(props.connection.id, props.database, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
         onProgress: (progress) => {
           batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
         },
@@ -4226,7 +4266,6 @@ async function confirmBatchDropTables() {
       target: targets.map((t) => t.name).join(", "),
     }).catch((err) => console.warn("[DBX] failed to record batch drop history", err));
 
-    const tablesOnly = hasSelectedTablesOnly.value;
     for (const row of result.succeeded) closeDroppedTableObjectTabsForRow(row);
     if (result.succeeded.length > 0) {
       if (sourceRow.value && result.succeeded.some((row) => row.id === sourceRow.value?.id)) closeSource();
@@ -4246,7 +4285,21 @@ async function confirmBatchDropTables() {
       await Promise.all(treeSchemas.map((schema) => (props.catalog ? connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema, props.catalog) : connectionStore.refreshObjectListTreeNode(props.connection.id, props.database, schema))));
     }
 
-    if (result.failed) throw result.failed;
+    if (result.failed) {
+      if (continueOnError && result.succeeded.length > 0 && result.failures?.length) {
+        toast(
+          t("contextMenu.batchDropPartialFailure", {
+            success: result.succeeded.length,
+            failed: result.failures.length,
+            message: result.failed.message || String(result.failed),
+          }),
+          { persistent: true },
+        );
+        showBatchDropConfirm.value = false;
+        return;
+      }
+      throw result.failed;
+    }
     toast(tablesOnly ? t("objects.batchDropSuccess", { count: result.succeeded.length }) : t("contextMenu.batchDropSuccess", { count: result.succeeded.length }));
   } catch (e: any) {
     if (!batchDropRecorded && batchSql) {
@@ -5282,6 +5335,29 @@ function scrollObjectRowIntoView(itemIndex: number) {
   if (nextScrollTop === null) return;
   applyObjectBrowserScrollTop(nextScrollTop);
   if (scroller && !(scroller instanceof HTMLElement)) scroller.updateVisibleItems?.(false);
+}
+
+const quickLocate = useObjectQuickLocate(filteredRows, locateBrowserObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : search.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else search.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  getSearchInput()?.focus();
+}
+
+function locateBrowserObject(id: string) {
+  const index = filteredRows.value.findIndex((row) => row.id === id);
+  if (index < 0) return;
+
+  clearArrowSyncTimer();
+  selectedRowId.value = id;
+  scrollObjectRowIntoView(index);
 }
 
 function confirmKeyboardTableSwitch() {
@@ -6899,6 +6975,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function recordSearch() {
+  if (quickLocateActive.value) return;
   searchHistory.value?.record(search.value);
 }
 
@@ -6908,7 +6985,8 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) recordSearch();
+  if (event.defaultPrevented || quickLocate.onKeydown(event)) return;
+  if (event.key === "Enter" && !event.isComposing) recordSearch();
   if (!isCancelSearchShortcut(event)) return;
   event.preventDefault();
   clearObjectSearch();
@@ -7241,6 +7319,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
 }
 
 function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
+  const executeAction = item.type === "FUNCTION" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure";
   return [
     ...oracleObjectCompileMenuItem(item),
     ...(supportsPlDebugRoutine(effectiveDatabaseType.value)
@@ -7254,8 +7333,10 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           },
         ]
       : []),
-    ...(item.type === "PROCEDURE" ? [{ label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
-    ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
+    ...(item.type === "PROCEDURE" || (["oracle", "oceanbase-oracle"].includes(effectiveDatabaseType.value) && (props.connection.driver_profile ?? "").trim().toLowerCase() !== "oci") ? [{ label: t(executeAction), action: () => openProcedureExecution(item), icon: Play }] : []),
+    ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name })
+      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }]
+      : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...(canRename(item) ? [{ label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
@@ -7512,10 +7593,40 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
       <div class="flex flex-1 items-center gap-2">
         <div class="relative min-w-[12rem] flex-1">
-          <Search class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input v-model="search" data-object-search-input class="h-7 pl-8 pr-12 text-xs" :placeholder="isMongodb ? t('objects.searchCollections') : t('objects.search')" @change="recordSearch" @keydown="onSearchKeydown" />
-          <ObjectSearchHistory ref="searchHistory" scope="objects" class="absolute right-1 top-1/2 -translate-y-1/2" @select="selectSearchHistory" />
-          <button v-if="search" type="button" class="absolute right-6 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" :aria-label="t('common.clear')" @click="clearObjectSearch">
+          <button
+            type="button"
+            class="absolute left-1 top-1/2 flex h-5 w-6 -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3.5 w-3.5 text-primary" />
+            <Search v-else class="h-3.5 w-3.5" />
+          </button>
+          <ObjectSearchHistory ref="searchHistory" :disabled="quickLocateActive" scope="objects" @select="selectSearchHistory" v-slot="{ inputProps }">
+            <Input
+              v-bind="inputProps"
+              v-model="visibleSearchInput"
+              data-object-search-input
+              class="h-7 pl-8 text-xs"
+              :class="quickLocateActive ? 'pr-14' : 'pr-6'"
+              :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : isMongodb ? t('objects.searchCollections') : t('objects.search')"
+              @change="recordSearch"
+              @keydown="onSearchKeydown"
+              @blur="quickLocate.stop"
+            />
+          </ObjectSearchHistory>
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <button
+            v-if="!quickLocateActive && search"
+            type="button"
+            class="absolute right-1 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            :aria-label="t('common.clear')"
+            @mousedown.prevent
+            @click="clearObjectSearch"
+          >
             <X class="h-3 w-3" />
           </button>
         </div>
@@ -8050,7 +8161,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                         <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" />
                         <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                       </span>
-                      <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
+                      <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="truncate text-[13px] font-medium text-foreground focus-visible:outline focus-visible:outline-primary" />
                       <span v-if="item.partitionCount" class="shrink-0 rounded border bg-muted/40 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
                         {{ t("objects.partitions", { count: item.partitionCount }) }}
                       </span>
@@ -8209,7 +8320,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <component :is="iconFor(item)" class="h-6 w-6" :class="iconClass(item.type)" />
                       <CircleX v-if="item.valid === false" data-invalid-object-indicator="true" class="pointer-events-none absolute -right-0.5 -bottom-0.5 h-4 w-4 rounded-full bg-background text-destructive stroke-[3]" aria-hidden="true" />
                     </div>
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="w-full truncate text-sm font-medium leading-tight text-foreground focus-visible:outline focus-visible:outline-primary" />
                     <div class="flex items-center gap-1.5">
                       <span class="text-xs text-muted-foreground">{{ typeLabel(item) }}</span>
                       <span v-if="item.valid != null" class="rounded border px-1 py-px text-[10px] font-medium" :class="item.valid ? 'border-emerald-500/30 text-emerald-600' : 'border-destructive/30 text-destructive'">
@@ -8253,7 +8364,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                       <Square v-else class="h-3.5 w-3.5" />
                     </button>
                     <component :is="iconFor(item)" class="h-3.5 w-3.5 shrink-0" :class="iconClass(item.type)" aria-hidden="true" />
-                    <ObjectNameLabel :row="item" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
+                    <ObjectNameLabel :row="item" :highlight="quickLocateHighlight" v-bind="objectTableFocusAttrs(item, active)" class="min-w-0 truncate font-medium focus-visible:outline focus-visible:outline-primary" />
                   </div>
                 </CustomContextMenu>
               </div>
@@ -8729,6 +8840,13 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
         <span class="grid gap-0.5">
           <span class="font-medium text-foreground">{{ t("contextMenu.dropTableCascade") }}</span>
           <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.dropTableCascadeHint") }}</span>
+        </span>
+      </label>
+      <label v-if="selectedTableRows.length > 1 && hasSelectedTablesOnly && !batchTriggerDropRequested" class="mb-3 flex items-start gap-2 rounded-md border bg-muted/20 px-3 py-2 text-sm">
+        <input v-model="batchDropContinueOnError" type="checkbox" class="mt-0.5 h-3.5 w-3.5 shrink-0 accent-primary" :disabled="batchDropExecuting" />
+        <span class="grid gap-0.5">
+          <span class="font-medium text-foreground">{{ t("contextMenu.batchDropContinueOnError") }}</span>
+          <span class="text-xs leading-5 text-muted-foreground">{{ t("contextMenu.batchDropContinueOnErrorHint") }}</span>
         </span>
       </label>
     </template>

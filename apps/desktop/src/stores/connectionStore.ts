@@ -56,6 +56,7 @@ import {
   type DropPosition,
   type ReorderEntriesOptions,
 } from "@/lib/sidebar/sidebarLayout";
+import { CONNECTION_PICKER_OPTIONS } from "@/types/generated/connectionProfiles";
 import {
   applyTableVGroupsToChildren,
   databaseVGroupMembers,
@@ -9828,6 +9829,29 @@ export const useConnectionStore = defineStore("connection", () => {
     moveConnectionToGroup(connectionId: string, groupId: string | null) {
       markSidebarLayoutPlacementsEdited([connectionId]);
       updateLayoutAndRebuild(moveConnectionToGroupOp(sidebarLayout.value, connectionId, groupId));
+    },
+    groupConnectionsByDatabaseType(connectionIds: readonly string[]) {
+      let layout = sidebarLayout.value;
+      const moved: string[] = [];
+      for (const connectionId of new Set(connectionIds)) {
+        const config = getConfig(connectionId);
+        if (!config) continue;
+        const databaseType = effectiveDatabaseTypeForConnection(config) ?? config.db_type;
+        const name = CONNECTION_PICKER_OPTIONS.find((option) => option.value === databaseType)?.label ?? databaseType;
+        let groupId = layout.groups.find((group) => group.name === name && layout.order.some((entry) => entry.type === "group" && entry.id === group.id))?.id;
+        if (!groupId) {
+          const created = createGroupOp(layout, name);
+          layout = created.layout;
+          groupId = created.groupId;
+        }
+        if (findConnectionLocation(layout, connectionId)?.groupId === groupId) continue;
+        layout = moveConnectionToGroupOp(layout, connectionId, groupId);
+        moved.push(connectionId);
+      }
+      if (moved.length === 0) return;
+      markSidebarLayoutPlacementsEdited(moved);
+      updateLayoutAndRebuild(layout);
+      console.info("[DBX][sidebar:group-by-database-type]", { connectionCount: moved.length });
     },
     groupIdForConnection(connectionId: string): string | null {
       return findConnectionLocation(sidebarLayout.value, connectionId)?.groupId ?? null;

@@ -5015,6 +5015,7 @@ export default withEnglishFallback({
     deleteSelectedGroups: "删除选中的 {count} 个分组",
     moveToGroup: "移至分组",
     moveToNewGroup: "移至新分组",
+    groupByDatabaseType: "按数据库类型分组",
     ungrouped: "取消分组",
     ungroupedLabel: "默认",
     newGroup: "新建分组...",

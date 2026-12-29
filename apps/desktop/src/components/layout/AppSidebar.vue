@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server } from "@lucide/vue";
+import { Upload, Download, ArrowDownUp, FolderPlus, FolderOpen, RefreshCw, ChevronsLeft, ChevronsDownUp, Trash2, FolderInput, Check, Minus, Square, X, Server, Layers } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -50,6 +50,7 @@ const showDeleteSelectedConfirm = ref(false);
 const showCreateSelectedGroupDialog = ref(false);
 const selectedGroupName = ref("");
 const UNGROUPED_GROUP_VALUE = "__ungrouped";
+const GROUP_BY_DATABASE_TYPE_VALUE = "__database_type";
 const importSourceItems = computed(() => [
   { value: "dbx", label: t("sidebar.importDbx") },
   { value: "navicat", label: t("sidebar.importNavicat") },
@@ -93,17 +94,23 @@ const allConnectionsSelected = computed(() => allConnectionIds.value.length > 0 
 const selectAllIcon = computed(() => (allConnectionsSelected.value ? Check : selectedConnectionCount.value > 0 ? Minus : Square));
 const selectAllLabel = computed(() => (allConnectionsSelected.value ? t("connectionGroup.deselectAllConnections") : t("connectionGroup.selectAllConnections")));
 const moveGroupItems = computed(() => [
-  ...connectionGroupDestinationRows(connectionStore.sidebarLayout).map((group) => ({
-    value: group.id,
+  {
+    value: GROUP_BY_DATABASE_TYPE_VALUE,
+    label: t("connectionGroup.groupByDatabaseType"),
+    icon: Layers,
+  },
+  ...connectionGroupDestinationRows(connectionStore.sidebarLayout).map((group, index) => ({
+    value: `group:${group.id}`,
     label: group.name,
     title: group.path.join(" / "),
     icon: FolderOpen,
     indentLevel: group.depth,
+    separatorBefore: index === 0,
   })),
   {
     value: UNGROUPED_GROUP_VALUE,
     label: t("connectionGroup.ungrouped"),
-    separatorBefore: connectionStore.sidebarLayout.groups.length > 0,
+    separatorBefore: true,
   },
 ]);
 
@@ -198,10 +205,14 @@ async function confirmDeleteSelectedConnections() {
 }
 
 function moveSelectedConnectionsToGroup(value: string) {
-  const groupId = value === UNGROUPED_GROUP_VALUE ? null : value;
   const ids = selectedConnectionIds.value;
-  for (const connectionId of ids) {
-    connectionStore.moveConnectionToGroup(connectionId, groupId);
+  if (value === GROUP_BY_DATABASE_TYPE_VALUE) {
+    connectionStore.groupConnectionsByDatabaseType(ids);
+  } else {
+    const groupId = value === UNGROUPED_GROUP_VALUE ? null : value.slice("group:".length);
+    for (const connectionId of ids) {
+      connectionStore.moveConnectionToGroup(connectionId, groupId);
+    }
   }
   // The moved connections stay selected otherwise, so the next batch would be
   // moved together with them (issue #5758).
@@ -287,7 +298,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
                 :trigger-icon="FolderInput"
                 trigger-class="inline-flex h-5 w-5 items-center justify-center rounded-md outline-none hover:bg-muted hover:text-foreground focus-visible:ring-0"
                 trigger-icon-class="h-3.5 w-3.5"
-                content-class="w-44"
+                content-class="w-52"
                 :show-trigger-label="false"
                 :show-chevron="false"
                 :highlight-selected="false"

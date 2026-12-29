@@ -5094,6 +5094,7 @@ export default {
     deleteSelectedGroups: "Delete {count} Selected Groups",
     moveToGroup: "Move to Group",
     moveToNewGroup: "Move to New Group",
+    groupByDatabaseType: "Group by database type",
     ungrouped: "Ungrouped",
     ungroupedLabel: "Default",
     newGroup: "New Group...",

@@ -4608,6 +4608,7 @@ export default withEnglishFallback({
     deleteSelectedGroups: "刪除選取的 {count} 個群組",
     moveToGroup: "移至群組",
     moveToNewGroup: "移至新群組",
+    groupByDatabaseType: "依資料庫類型分組",
     ungrouped: "取消群組",
     ungroupedLabel: "預設",
     newGroup: "新增群組……",

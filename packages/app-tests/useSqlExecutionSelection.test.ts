@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, test, vi } from "vitest";
 
@@ -49,6 +49,102 @@ beforeEach(() => {
   installLocalStorage();
   setActivePinia(createPinia());
   vi.clearAllMocks();
+});
+
+function manualDdlExecution(sql: string, { dbType = "oracle", autoCommit = false, production = false } = {}) {
+  const config = { ...connection(), db_type: dbType, is_production: production };
+  const tab = { id: "ddl", connectionId: config.id, database: "app", mode: "query", title: "DDL", sql, autoCommit };
+  const store = useQueryStore();
+  store.tabs.push(tab as any);
+  useConnectionStore().connections = [config] as any;
+  vi.spyOn(useHistoryStore(), "add").mockResolvedValue(undefined);
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  const settled = vi.fn();
+  const execution = useSqlExecution({
+    activeTab: computed(() => store.tabs[0]),
+    activeConnection: computed(() => useConnectionStore().connections[0]),
+    executableSql: computed(() => sql),
+    activeOutputView: ref("result"),
+    onDeferredExecutionSettled: settled,
+  });
+  return { execution, run, settled };
+}
+
+test("Oracle manual CREATE waits for confirmation and dismissing it sends no SQL", async () => {
+  const sql = "/* migration */ CREATE TABLE invoices (id NUMBER)";
+  const { execution, run, settled } = manualDdlExecution(sql);
+  assert.deepEqual(await execution.tryExecute(sql), { status: "deferred", reason: "danger", tabId: "ddl" });
+  assert.equal(execution.dangerDialogMode.value, "oracle-manual-ddl");
+  assert.equal(execution.dangerSql.value, sql);
+  assert.equal(run.mock.calls.length, 0);
+  execution.showDangerDialog.value = false;
+  await nextTick();
+  assert.deepEqual(settled.mock.calls, [[{ status: "not-started", reason: "cancelled", tabId: "ddl" }]]);
+  assert.equal(run.mock.calls.length, 0);
+});
+
+test("Oracle manual batch with DDL resumes the original SQL exactly once", async () => {
+  const sql = "UPDATE invoices SET amount = 0; ALTER TABLE invoices ADD paid NUMBER";
+  const { execution, run } = manualDdlExecution(sql);
+  await execution.tryExecute(sql);
+  assert.equal(execution.dangerDialogMode.value, "oracle-manual-ddl");
+  assert.equal(run.mock.calls.length, 0);
+  await execution.onDangerConfirm();
+  assert.equal(run.mock.calls.length, 1);
+  assert.equal(run.mock.calls[0]![0], sql);
+  assert.equal(run.mock.calls[0]![1]!.tabId, "ddl");
+});
+
+test.each([
+  { dbType: "oracle", autoCommit: true, sql: "CREATE TABLE invoices (id NUMBER)" },
+  { dbType: "postgres", autoCommit: false, sql: "CREATE TABLE invoices (id INT)" },
+  { dbType: "oracle", autoCommit: false, sql: "SELECT 'CREATE TABLE invoices' FROM dual /* DROP TABLE invoices */" },
+])("does not warn for $dbType autoCommit=$autoCommit $sql", async ({ dbType, autoCommit, sql }) => {
+  const { execution, run } = manualDdlExecution(sql, { dbType, autoCommit });
+  await execution.tryExecute(sql);
+  assert.equal(execution.showDangerDialog.value, false);
+  assert.equal(run.mock.calls.length, 1);
+});
+
+test("Oracle manual DDL respects the existing DDL block and confirmation preferences", async () => {
+  const sql = "CREATE TABLE invoices (id NUMBER)";
+  const { execution, run } = manualDdlExecution(sql);
+  const settings = useSettingsStore().editorSettings;
+  settings.blockDdlExecution = true;
+  await execution.tryExecute(sql);
+  assert.equal(execution.dangerDialogMode.value, "ddl-blocked");
+  assert.equal(run.mock.calls.length, 0);
+  execution.showDangerDialog.value = false;
+  await nextTick();
+  settings.confirmDangerousSqlExecution = false;
+  await execution.tryExecute(sql);
+  assert.equal(execution.showDangerDialog.value, false);
+  assert.equal(run.mock.calls.length, 1);
+});
+
+test("Oracle manual DDL cannot bypass a denied read-only unlock", async () => {
+  const { useReadOnlyUnlockStore } = await import("../../apps/desktop/src/stores/readOnlyUnlockStore.ts");
+  const sql = "CREATE TABLE invoices (id NUMBER)";
+  const { execution, run } = manualDdlExecution(sql);
+  useConnectionStore().connections[0]!.read_only = true;
+  const unlock = vi.spyOn(useReadOnlyUnlockStore(), "requestUnlock").mockResolvedValue(false);
+  await execution.tryExecute(sql);
+  assert.equal(unlock.mock.calls.length, 1);
+  assert.equal(execution.showDangerDialog.value, false);
+  assert.equal(run.mock.calls.length, 0);
+});
+
+test("Oracle manual DDL keeps production confirmation even when ordinary warnings are off", async () => {
+  const { useProductionSafetyStore } = await import("../../apps/desktop/src/stores/productionSafetyStore.ts");
+  const sql = "CREATE TABLE invoices (id NUMBER)";
+  const { execution, run } = manualDdlExecution(sql, { production: true });
+  useSettingsStore().editorSettings.confirmDangerousSqlExecution = false;
+  const production = vi.spyOn(useProductionSafetyStore(), "requestConfirmation").mockResolvedValue(false);
+  await execution.tryExecute(sql);
+  assert.equal(production.mock.calls.length, 1);
+  assert.equal(production.mock.calls[0]![0].oracleManualDdl, true);
+  assert.equal(execution.showDangerDialog.value, false);
+  assert.equal(run.mock.calls.length, 0);
 });
 
 test.each([

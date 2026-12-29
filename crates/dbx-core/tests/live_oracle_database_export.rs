@@ -39,6 +39,116 @@ fn first_cell(result: &dbx_core::types::QueryResult) -> String {
     }
 }
 
+#[tokio::test]
+#[ignore = "需要 DBX_LIVE_ORACLE_* 指向可建表的独立 Oracle 测试库"]
+async fn live_oracle_blob_rejects_stale_update_and_delete_and_replays_export() -> Result<(), String> {
+    use dbx_core::data_grid_sql::{prepare_data_grid_save, DataGridSaveStatementOptions};
+    use dbx_core::database_export::build_export_sql_insert;
+    use serde_json::json;
+
+    let suffix = uuid::Uuid::new_v4().simple().to_string()[..8].to_uppercase();
+    let table = format!("DBX_BLOB_{suffix}");
+    let reader = format!("blob-reader-{suffix}");
+    let writer = format!("blob-writer-{suffix}");
+    let service = std::env::var("DBX_LIVE_ORACLE_SERVICE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&dir.path().join("storage.db")).await?;
+    let state = AppState::new(storage);
+    for id in [&reader, &writer] {
+        state.configs.write().await.insert(id.clone(), live_oracle_config(id));
+    }
+    let run = |id: &str, sql: String| {
+        let id = id.to_owned();
+        let state = &state;
+        let service = &service;
+        async move { execute_sql_statement(state, &id, service, &sql, None, None).await }
+    };
+    let save_sql = |options| {
+        let prepared = prepare_data_grid_save(options);
+        if let Some(error) = prepared.validation_error {
+            return Err(error);
+        }
+        let [sql]: [String; 1] = prepared.statements.try_into().map_err(|_| "expected one Oracle grid statement")?;
+        Ok(sql)
+    };
+
+    run(&reader, format!("CREATE TABLE {table} (ID NUMBER PRIMARY KEY, B BLOB)")).await?;
+    let outcome = async {
+        let prefix = "00ff".repeat(18_000);
+        let original = format!("0x{prefix}01");
+        let current = format!("0x{prefix}02");
+        let mut grid: DataGridSaveStatementOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableMeta": {
+                "tableName": table,
+                "primaryKeys": ["ID"],
+                "columns": [{"name": "ID", "data_type": "NUMBER"}, {"name": "B", "data_type": "BLOB"}]
+            },
+            "columns": ["ID", "B"],
+            "newRows": [[1, original]]
+        }))
+        .unwrap();
+        run(&reader, save_sql(grid.clone())?).await?;
+        let read = format!("SELECT B FROM {table} WHERE ID = 1");
+        let snapshot = first_cell(&run(&reader, read.clone()).await?);
+        if snapshot != original {
+            return Err("Oracle BLOB insert changed bytes".to_string());
+        }
+        grid.new_rows.clear();
+        grid.rows = vec![vec![json!(1), json!(snapshot)]];
+
+        // 第二个连接只改最后一字节，读取时的主键和长度仍然匹配。
+        grid.dirty_rows = vec![(0, vec![(1, json!(current))])];
+        run(&writer, save_sql(grid.clone())?).await?;
+        if first_cell(&run(&reader, read.clone()).await?) != current {
+            return Err("Oracle BLOB update was not visible to the first connection".to_string());
+        }
+        grid.dirty_rows = vec![(0, vec![(1, json!(format!("0x{prefix}03")))])];
+        let stale_update = save_sql(grid.clone())?;
+        grid.dirty_rows.clear();
+        grid.deleted_rows = vec![0];
+        let stale_delete = save_sql(grid)?;
+        for sql in [stale_update, stale_delete] {
+            match run(&reader, sql).await {
+                Err(error) if error.contains("LOB target changed or missing") => {}
+                Err(error) => return Err(error),
+                Ok(_) => return Err("Oracle accepted a stale BLOB mutation".to_string()),
+            }
+            if first_cell(&run(&reader, read.clone()).await?) != current {
+                return Err("stale save changed the other connection's BLOB".to_string());
+            }
+        }
+
+        // 将读回的内容导出到新主键，重导后在数据库端逐字节比对两行。
+        let row = run(&reader, format!("SELECT 2 AS ID, B FROM {table} WHERE ID = 1")).await?;
+        let exported = build_export_sql_insert(
+            serde_json::from_value(json!({
+                "databaseType": "oracle", "tableName": table, "columns": row.columns,
+                "columnTypes": ["NUMBER", "BLOB"], "rows": row.rows
+            }))
+            .unwrap(),
+        )?;
+        let path = dir.path().join("blob.sql");
+        std::fs::write(&path, exported).map_err(|error| error.to_string())?;
+        let request: SqlFileRequest = serde_json::from_value(json!({
+            "executionId": suffix, "connectionId": reader, "database": service,
+            "filePath": path, "continueOnError": false
+        }))
+        .unwrap();
+        execute_sql_file_path(&state, &request, &path, CancellationToken::new(), std::time::Instant::now(), |_| {})
+            .await?;
+        let compare =
+            format!("SELECT DBMS_LOB.COMPARE(a.B, b.B) FROM {table} a, {table} b WHERE a.ID = 1 AND b.ID = 2");
+        if first_cell(&run(&reader, compare).await?) != "0" {
+            return Err("reimported Oracle BLOB differs from the original".to_string());
+        }
+        Ok(())
+    }
+    .await;
+    run(&reader, format!("DROP TABLE {table} PURGE")).await?;
+    outcome
+}
+
 /// The export covers the whole schema and the replay recreates every object in it,
 /// so `DBX_LIVE_ORACLE_USER` must own an otherwise empty, disposable schema.
 #[tokio::test]

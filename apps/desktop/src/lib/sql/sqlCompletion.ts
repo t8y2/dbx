@@ -3832,7 +3832,8 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   if (cursor >= statementSpan.end && !qualifier && !exclusiveTableSuggestions) {
     const space = /\s$/.test(beforeCursor);
     if (statementKind === "select" && referencedTables.length >= 2 && (space || prefix.toLowerCase() === "on")) {
-      joinSlot = joinContinuation(tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId(options), { parameterOptions: options.parameterOptions }), space);
+      const tokens = tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId(options), { parameterOptions: options.parameterOptions });
+      joinSlot = joinContinuation(options.databaseType === "sqlserver" ? tokens.filter((token) => token.kind !== "comment") : tokens, space);
     } else if (statementKind === "update" && space && statementSpan.start > 0) {
       updateSlot = updateContinuation(sql, statementSpan.start, tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId(options), { parameterOptions: options.parameterOptions }), options);
     }
@@ -3851,7 +3852,8 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   const localVariables = prefix.startsWith("@") ? collectSqlServerLocalVariables(sql, cursor, options) : mysqlVariablesAllowed ? collectMysqlRoutineVariables(sql, cursor) : undefined;
   // Without AS, a partial clause keyword can look like an alias until it is complete.
   const suppressSqlServerTableAliasCompletion = aliasAtCursor && statementKind === "select" && !suggestColumns && !exclusiveTableSuggestions && (lastWord === "as" || !SQLSERVER_TABLE_REFERENCE_CONTINUATIONS.some((keyword) => keyword.toLowerCase().startsWith(prefix.toLowerCase())));
-  const sqlServerStatementStart = trackTableAlias && /^se/i.test(prefix) && !maskSqlLiteralsAndComments(beforeToken, options.databaseType, options.parameterOptions).trim();
+  // The newline after a standalone GO separates batches; beforeToken trims it.
+  const sqlServerStatementStart = trackTableAlias && /^se/i.test(prefix) && /(?:^|(?:^|\n)[ \t]*GO(?:[ \t]+\d+)?[ \t]*\r?\n)\s*$/i.test(maskSqlLiteralsAndComments(beforeCursor.slice(0, bareStart), options.databaseType, options.parameterOptions));
   const preferredKeywords = qualifier ? [] : preferredKeywordsForCompletion(beforeCursor, beforeToken, selectListColumnContext, exclusiveTableSuggestions, updateInfo, deleteInfo, options.databaseType, options.driverProfile, options.parameterOptions);
   const contextKind = detectCompletionContextKind({
     qualifier,
@@ -4805,7 +4807,10 @@ function preferredKeywordsForCompletion(
   }
   // Distinguish the first letter of ON from ORDER after a completed JOIN.
   if (databaseType === "sqlserver" && /\so$/i.test(beforeCursor)) {
-    const continuation = joinContinuation(tokenizeSqlSemantic(beforeToken, "sqlserver", { parameterOptions }), true);
+    const continuation = joinContinuation(
+      tokenizeSqlSemantic(beforeToken, "sqlserver", { parameterOptions }).filter((token) => token.kind !== "comment"),
+      true,
+    );
     if (continuation === "table" || continuation === "alias") keywords.push("ON");
   }
   if (selectListColumnContext && hasSelectListExpression(beforeCursor, databaseType, parameterOptions)) keywords.push("FROM");

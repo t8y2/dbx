@@ -1,6 +1,8 @@
 import type { ConnectionConfig, DatabaseStorageInfo, ObjectStatistics, TreeNode } from "@/types/database";
 import { databaseVGroupMembers } from "@/lib/table/tableVGroup";
 
+export const SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES = 64;
+
 const sidebarTableStorageTypes = new Set<ConnectionConfig["db_type"]>(["mysql", "postgres", "sqlserver", "oracle", "clickhouse", "dameng", "gaussdb", "kingbase", "gbase", "doris", "starrocks"]);
 
 export function supportsSidebarDatabaseStorage(connection: ConnectionConfig | undefined): boolean {
@@ -57,6 +59,24 @@ export function sidebarTableStorageScopes(nodes: readonly TreeNode[]): SidebarTa
 
 export function indexSidebarTableStorage(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, number | null> {
   return new Map(statistics.filter((item) => !scope.schema || !item.schema || item.schema === scope.schema).map((item) => [item.name, item.total_bytes ?? null] as const));
+}
+
+// Table names must retain their case. Duplicate keys can occur when the driver
+// lists several owners in a database-wide response. Never guess the owner.
+export function indexSidebarTableEstimates(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, number | undefined> {
+  const estimates = new Map<string, number | undefined>();
+  for (const item of statistics) {
+    if (item.schema && item.schema !== (scope.schema || scope.database)) continue;
+    const count = item.estimated_rows;
+    estimates.set(item.name, !estimates.has(item.name) && typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined);
+  }
+  return estimates;
+}
+
+const compactEstimate = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
+
+export function formatSidebarTableEstimate(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? `≈${compactEstimate.format(value)}` : "";
 }
 
 export function applySidebarTableStorage(nodes: readonly TreeNode[] | undefined, scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[] | Map<string, number | null>): boolean {

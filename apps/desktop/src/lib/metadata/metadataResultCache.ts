@@ -54,7 +54,7 @@ export class MetadataResultCache<T> {
     this.now = options.now ?? (() => Date.now());
   }
 
-  get(scope: MetadataScopeInput, options?: { allowStale?: boolean }): MetadataCacheHit<T> | undefined {
+  get(scope: MetadataScopeInput, options?: { allowStale?: boolean; touch?: boolean }): MetadataCacheHit<T> | undefined {
     const key = metadataScopeKey(scope);
     const entry = this.entries.get(key);
     if (!entry) return undefined;
@@ -62,8 +62,10 @@ export class MetadataResultCache<T> {
     const stale = ageMs > this.options.ttlMs;
     if (stale && !options?.allowStale) return undefined;
 
-    this.entries.delete(key);
-    this.entries.set(key, entry);
+    if (options?.touch !== false) {
+      this.entries.delete(key);
+      this.entries.set(key, entry);
+    }
     return { value: entry.value, cachedAt: entry.cachedAt, ageMs, stale };
   }
 

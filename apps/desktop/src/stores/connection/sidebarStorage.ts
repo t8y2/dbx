@@ -4,11 +4,21 @@ import * as api from "@/lib/backend/api";
 import type { useSettingsStore } from "@/stores/settingsStore";
 import type { MetadataScopeInput } from "@/lib/metadata/metadataLoadScope";
 import { MetadataResultCache } from "@/lib/metadata/metadataResultCache";
-import { applySidebarDatabaseStorage, applySidebarTableStorage, indexSidebarTableStorage, sidebarDatabaseNames, sidebarTableStorageScopeForNode, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
+import {
+  applySidebarDatabaseStorage,
+  applySidebarTableStorage,
+  indexSidebarTableStorage,
+  indexSidebarTableEstimates,
+  SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES,
+  sidebarDatabaseNames,
+  sidebarTableStorageScopeForNode,
+  supportsSidebarDatabaseStorage,
+  supportsSidebarTableStorage,
+  type SidebarTableStorageScope,
+} from "@/lib/sidebar/sidebarDatabaseStorage";
 
 const SIDEBAR_DATABASE_STORAGE_CACHE_TTL_MS = 30_000;
 const SIDEBAR_DATABASE_STORAGE_CACHE_MAX_ENTRIES = 32;
-const SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES = 64;
 
 interface SidebarStorageOptions {
   settingsStore: ReturnType<typeof useSettingsStore>;
@@ -25,7 +35,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
   });
   const sidebarDatabaseStorageInFlight = new Map<string, Promise<DatabaseStorageInfo[]>>();
   const sidebarTableStorageRevision = ref(0);
-  const sidebarTableStorageCache = new MetadataResultCache<Map<string, number | null>>({
+  const sidebarTableStorageCache = new MetadataResultCache<{ sizes: Map<string, number | null>; estimates: Map<string, number | undefined> }>({
     ttlMs: SIDEBAR_DATABASE_STORAGE_CACHE_TTL_MS,
     maxEntries: SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES,
   });
@@ -106,33 +116,46 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     if (!scope || !connectedIds.value.has(scope.connectionId)) return;
     // Search results can represent tables that have not been loaded into the live tree.
     void sidebarTableStorageRevision.value;
-    return sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true })?.value.get(node.label);
+    return sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true })?.value.sizes.get(node.label);
+  }
+
+  function sidebarTableEstimatedRows(node: TreeNode): number | undefined {
+    const scope = sidebarTableStorageScopeForNode(node);
+    if (!scope || !connectedIds.value.has(scope.connectionId)) return;
+    void sidebarTableStorageRevision.value;
+    // Only viewport loads should refresh the LRU. Mounted off-screen rows and
+    // horizontal measurements may read the entire tree in document order.
+    return sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true, touch: false })?.value.estimates.get(node.label);
   }
 
   async function loadSidebarTableStorage(scope: SidebarTableStorageScope, options?: { force?: boolean }): Promise<void> {
-    if ((settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") || !connectedIds.value.has(scope.connectionId)) return;
-    if (!supportsSidebarTableStorage(getConfig(scope.connectionId))) return;
+    const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
+    if ((mode !== "size" && mode !== "comment-and-size" && mode !== "estimated-rows") || !connectedIds.value.has(scope.connectionId)) return;
+    const config = getConfig(scope.connectionId);
+    if (!supportsSidebarTableStorage(config)) return;
     const requestKey = sidebarTableStorageRequestKey(scope);
     const cacheScope = sidebarTableStorageCacheScope(scope);
     const cached = sidebarTableStorageCache.get(cacheScope);
     if (!options?.force && cached) {
-      applySidebarTableStorage(treeNodes.value, scope, cached.value);
+      if (mode !== "estimated-rows") applySidebarTableStorage(treeNodes.value, scope, cached.value.sizes);
       return;
     }
 
     let request = options?.force ? undefined : sidebarTableStorageInFlight.get(requestKey);
     if (!request) {
-      request = api.listObjectStatistics(scope.connectionId, scope.database, scope.schema);
+      // Sidebar owner names come from the catalog. Preserve quoted Oracle owners.
+      request = config?.db_type === "oracle" && scope.schema ? api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, true) : api.listObjectStatistics(scope.connectionId, scope.database, scope.schema);
       sidebarTableStorageInFlight.set(requestKey, request);
     }
     try {
       const statistics = await request;
       if (sidebarTableStorageInFlight.get(requestKey) !== request || !connectedIds.value.has(scope.connectionId)) return;
       const sizes = indexSidebarTableStorage(scope, statistics);
-      sidebarTableStorageCache.set(cacheScope, sizes);
+      sidebarTableStorageCache.set(cacheScope, { sizes, estimates: indexSidebarTableEstimates(scope, statistics) });
       sidebarTableStorageRevision.value++;
-      applySidebarTableStorage(treeNodes.value, scope, sizes);
+      if (settingsStore.editorSettings.sidebarObjectInfoMode !== "estimated-rows") applySidebarTableStorage(treeNodes.value, scope, sizes);
     } catch (error) {
+      if (sidebarTableStorageInFlight.get(requestKey) === request && sidebarTableStorageCache.invalidate(cacheScope)) sidebarTableStorageRevision.value++;
       console.debug("[DBX][sidebar-table-storage:unavailable]", { ...scope, error });
     } finally {
       if (sidebarTableStorageInFlight.get(requestKey) === request) {
@@ -166,5 +189,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
     sidebarTableSizeBytes,
+    sidebarTableEstimatedRows,
+    sidebarTableStorageRevision,
   };
 }

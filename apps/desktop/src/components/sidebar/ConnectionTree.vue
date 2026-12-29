@@ -152,7 +152,8 @@ import { refreshSidebarDatabaseAliases } from "@/lib/sidebar/sidebarDatabaseAlia
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
 import { canTreeNodePin, sidebarPinnedActionSlotWidthPx, alignedSidebarCommentLabelWidths, isSidebarCommentAlignableNode, sidebarTreeNaturalContentWidth, sidebarTreeCommentBelowName, sidebarTreeNodeComment, usesFullWidthTreeLabel } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { sidebarHorizontalWheelDelta } from "@/lib/sidebar/sidebarScrollbar";
-import { formatSidebarObjectStorage, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
+import { createConcurrencyLimiter } from "@/lib/schema/schemaDiffMetadataLoad";
+import { SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES, formatSidebarObjectStorage, formatSidebarTableEstimate, sidebarTableStorageScopes, supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { sidebarScrollbarGeometry as calculateSidebarScrollbarGeometry } from "@/lib/sidebar/sidebarScrollbar";
 import { captureSidebarTreeScrollSnapshot, isSidebarVirtualScrollerReady, resolveSidebarTreeRestoredScrollTop, type SidebarTreeScrollSnapshot } from "@/lib/sidebar/sidebarTreeScrollAnchor";
 import { createSidebarLayoutMonitor, type SidebarExpandedConnectionInfo } from "@/lib/sidebar/sidebarLayoutMonitor";
@@ -1366,6 +1367,9 @@ function measureSidebarTreeContentWidth() {
   sidebarTreeContentWidth.value = sidebarTreeNaturalContentWidth(
     sidebarTreeNaturalWidthItems.value.map((item) => ({
       ...item,
+      // Read estimates once per measurement frame rather than rebuilding
+      // all row descriptions for every schema that finishes loading.
+      trailingText: settingsStore.editorSettings.sidebarObjectInfoMode === "estimated-rows" && (item.node.type === "table" || item.node.type === "materialized_view") ? formatSidebarTableEstimate(store.sidebarTableEstimatedRows(item.node)) : item.trailingText,
       leadingWidth: Math.max(item.alignedWidth, measureSidebarTreeLeadingWidth(item, context)),
     })),
     (text) => context.measureText(text).width,
@@ -1404,7 +1408,15 @@ watch(
 );
 
 watch(
-  [sidebarTreeNaturalWidthItems, () => settingsStore.editorSettings.uiFontFamily, () => settingsStore.editorSettings.uiScale, () => settingsStore.editorSettings.sidebarIndent, () => settingsStore.editorSettings.sidebarFontSize, () => settingsStore.editorSettings.sidebarDensity],
+  [
+    sidebarTreeNaturalWidthItems,
+    () => settingsStore.editorSettings.sidebarAllowHorizontalScroll && settingsStore.editorSettings.sidebarObjectInfoMode === "estimated-rows" && store.sidebarTableStorageRevision,
+    () => settingsStore.editorSettings.uiFontFamily,
+    () => settingsStore.editorSettings.uiScale,
+    () => settingsStore.editorSettings.sidebarIndent,
+    () => settingsStore.editorSettings.sidebarFontSize,
+    () => settingsStore.editorSettings.sidebarDensity,
+  ],
   scheduleSidebarTreeContentWidthMeasure,
   {
     flush: "post",
@@ -1412,15 +1424,39 @@ watch(
   },
 );
 
+const sidebarScrollMetrics = ref({ scrollTop: 0, scrollLeft: 0, clientHeight: 0, clientWidth: 0, scrollHeight: 0, scrollWidth: 0 });
+// Estimates use single-height rows. Advance in small blocks instead of
+// rescheduling metadata work for every pixel of a wheel or trackpad event.
+const estimateRowBlock = 8;
+const estimateStart = computed(() => Math.max(0, Math.floor(sidebarScrollMetrics.value.scrollTop / sidebarTreeRowHeight.value / estimateRowBlock) - 1) * estimateRowBlock);
+const estimateWindow = computed(() => Math.max(SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES, Math.ceil(sidebarScrollMetrics.value.clientHeight / sidebarTreeRowHeight.value) + 2 * estimateRowBlock));
+
 const visibleSidebarTableStorageScopes = computed(() => {
-  if (settingsStore.editorSettings.sidebarObjectInfoMode !== "size" && settingsStore.editorSettings.sidebarObjectInfoMode !== "comment-and-size") return [];
-  return sidebarTableStorageScopes(flatNodes.value.map(({ node }) => node)).filter((scope) => supportsSidebarTableStorage(store.getConfig(scope.connectionId)));
+  const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
+  if (mode !== "size" && mode !== "comment-and-size" && mode !== "estimated-rows") return [];
+  // Cross-database searches may cover hundreds of schemas. Follow the viewport
+  // so later results are reachable without fetching the entire search.
+  const rows = mode === "estimated-rows" ? flatNodes.value.slice(estimateStart.value, estimateStart.value + estimateWindow.value) : flatNodes.value;
+  const scopes = sidebarTableStorageScopes(rows.map(({ node }) => node)).filter((scope) => store.connectedIds.has(scope.connectionId) && supportsSidebarTableStorage(store.getConfig(scope.connectionId)));
+  return mode === "estimated-rows" ? scopes.slice(0, SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES) : scopes;
 });
 
+const runSidebarEstimate = createConcurrencyLimiter(2);
 watch(
   visibleSidebarTableStorageScopes,
-  (scopes) => {
-    for (const scope of scopes) void store.loadSidebarTableStorage(scope);
+  (scopes, _, onCleanup) => {
+    if (settingsStore.editorSettings.sidebarObjectInfoMode !== "estimated-rows") {
+      for (const scope of scopes) void store.loadSidebarTableStorage(scope);
+      return;
+    }
+    let cancelled = false;
+    onCleanup(() => {
+      cancelled = true;
+    });
+    for (const scope of scopes)
+      void runSidebarEstimate(async () => {
+        if (!cancelled) await store.loadSidebarTableStorage(scope);
+      });
   },
   { flush: "post", immediate: true },
 );
@@ -1578,7 +1614,6 @@ watch(
 const stickyScrollTop = ref(0);
 const plainStickyContainerIndex = ref(-1);
 const plainStickyConnectionIndex = ref(-1);
-const sidebarScrollMetrics = ref({ scrollTop: 0, scrollLeft: 0, clientHeight: 0, clientWidth: 0, scrollHeight: 0, scrollWidth: 0 });
 const stickyRowRef = ref<HTMLElement | null>(null);
 const stickyConnectionRowRef = ref<HTMLElement | null>(null);
 const isScrollingSidebar = ref(false);

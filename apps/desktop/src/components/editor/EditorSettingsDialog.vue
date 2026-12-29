@@ -11830,6 +11830,7 @@ onUnmounted(() => {
                   <Label for="sidebar-object-info-mode">{{ t("settings.sidebarObjectInfoMode") }}</Label>
                   <HelpTooltip :label="t('settings.sidebarObjectInfoMode')">
                     {{ t("settings.sidebarObjectInfoModeDescription") }}
+                    {{ t("grid.tableInfoEstimatedRows") }} · {{ t("objects.statisticsHint") }}
                   </HelpTooltip>
                 </div>
                 <Select :model-value="editSidebarObjectInfoMode" @update:model-value="(value) => (editSidebarObjectInfoMode = value as SidebarObjectInfoMode)">
@@ -11843,6 +11844,7 @@ onUnmounted(() => {
                     <SelectItem value="comment-below">{{ t("settings.sidebarObjectInfoModeCommentBelow") }}</SelectItem>
                     <SelectItem value="size">{{ t("settings.sidebarObjectInfoModeSize") }}</SelectItem>
                     <SelectItem value="comment-and-size">{{ t("settings.sidebarObjectInfoModeCommentAndSize") }}</SelectItem>
+                    <SelectItem value="estimated-rows">{{ t("grid.tableInfoEstimatedRows") }}</SelectItem>
                     <SelectItem value="hidden">{{ t("settings.sidebarObjectInfoModeHidden") }}</SelectItem>
                   </SelectContent>
                 </Select>

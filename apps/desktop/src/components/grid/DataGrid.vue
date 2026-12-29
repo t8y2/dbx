@@ -546,7 +546,7 @@ import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useDataGridColumnFormatter } from "@/composables/useDataGridColumnFormatter";
 import { useDataGridTableMetadataLoaders } from "@/composables/useDataGridTableMetadataLoaders";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
-import { DATA_GRID_SERVER_COLUMN_FILTER_LIMIT, useDataGridColumnFilters } from "@/composables/useDataGridColumnFilters";
+import { useDataGridColumnFilters } from "@/composables/useDataGridColumnFilters";
 import { useDataGridLargeValues, type LargeValueSnapshotDownloadTarget } from "@/composables/useDataGridLargeValues";
 import { useDataGridSaveConfirmation } from "@/composables/useDataGridSaveConfirmation";
 
@@ -1813,13 +1813,12 @@ const effectiveFilterValueSuggestionSource = computed<DataGridDistinctValueSourc
 });
 
 const pageFilterValueSuggestions = computed(() => {
-  if (effectiveFilterValueSuggestionSource.value !== "page" || !filterValueSuggestionRuleId.value) {
-    return { options: [] as DataGridLocalFilterOption[], limited: false };
-  }
+  const empty = { options: [] as DataGridLocalFilterOption[], limited: false, total: 0 };
+  if (effectiveFilterValueSuggestionSource.value !== "page" || !filterValueSuggestionRuleId.value) return empty;
   const rule = filterValueSuggestionRule();
-  if (!rule || !rule.columnName) return { options: [] as DataGridLocalFilterOption[], limited: false };
+  if (!rule || !rule.columnName) return empty;
   const columnIndex = filterValueSuggestionColumnIndex(rule.columnName);
-  if (columnIndex < 0) return { options: [] as DataGridLocalFilterOption[], limited: false };
+  if (columnIndex < 0) return empty;
   const columnInfo = filterBuilderColumns.value.find((c) => c.name === rule.columnName)?.columnInfo;
 
   const rawOptions = buildDataGridLocalFilterOptions({
@@ -1842,6 +1841,7 @@ const pageFilterValueSuggestions = computed(() => {
   return {
     options: filtered.slice(0, limit),
     limited: filtered.length > limit,
+    total: filtered.length,
   };
 });
 
@@ -1856,7 +1856,7 @@ const filterValueSuggestionState = computed<DataGridDistinctValueSuggestionState
     loading: isPage ? false : filterValueSuggestionLoader.loading.value,
     error: isPage ? "" : filterValueSuggestionLoader.error.value,
     limited: isPage ? pageFilterValueSuggestions.value.limited : filterValueSuggestionLoader.limited.value,
-    limit: DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT,
+    total: isPage ? pageFilterValueSuggestions.value.total : filterValueSuggestionLoader.total.value,
     selectedKeys: new Set(filterValueSuggestionDraftValues.value.keys()),
     canUseServerFilter: canUseServerColumnFilter.value,
   };
@@ -1954,7 +1954,7 @@ const {
   filterButtonActive,
   localFilterSummaries,
   localFilteredRows,
-  localFilterAllOptions,
+  filterOptionCount,
   localFilterOptions,
   localFilterSort,
   toggleLocalFilterSort,
@@ -19115,13 +19115,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :options="localFilterOptions"
                           :sort="localFilterSort"
                           @sort="toggleLocalFilterSort"
-                          :all-options-count="localFilterAllOptions.length"
+                          :total="filterOptionCount"
                           :can-apply-typed-value="canApplyTypedLocalFilterValue"
                           :typed-value="localFilterTypedValue"
                           :server-loading="serverFilterLoading"
                           :server-error="serverFilterError"
                           :server-limited="serverFilterLimited"
-                          :server-value-limit="DATA_GRID_SERVER_COLUMN_FILTER_LIMIT"
                           @update:open="(value) => handleLocalFilterOpenChange(value, col.actualColIdx)"
                           @update:search="localFilterSearch = $event"
                           @resize-start="onLocalFilterResizeStart"

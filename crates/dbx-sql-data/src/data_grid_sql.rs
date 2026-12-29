@@ -410,6 +410,8 @@ pub struct DataGridColumnDistinctValuesSqlOptions {
     pub include_counts: bool,
     #[serde(default)]
     pub exclude_nulls: bool,
+    #[serde(default)]
+    pub count_only: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1433,14 +1435,18 @@ pub fn build_data_grid_column_distinct_values_sql(mut options: DataGridColumnDis
     }
     let where_clause =
         if predicates.is_empty() { String::new() } else { format!(" WHERE {}", predicates.join(" AND ")) };
+    let grouped = format!(" FROM {table}{where_clause} GROUP BY {column}");
+    if options.count_only {
+        // Count groups, not COUNT(DISTINCT column): NULL is a selectable group too.
+        return format!("SELECT COUNT(*) AS dbx_total FROM (SELECT 1 AS dbx_group{grouped}) dbx_groups");
+    }
     let select_list = if options.include_counts {
         format!("{column} AS dbx_value, COUNT(*) AS dbx_count")
     } else {
         format!("{column} AS dbx_value")
     };
-    let group_by = format!(" GROUP BY {column}");
     let order_by = if options.include_counts { " ORDER BY dbx_count DESC, dbx_value" } else { " ORDER BY dbx_value" };
-    let from_clause = format!(" FROM {table}{where_clause}{group_by}{order_by}");
+    let from_clause = format!("{grouped}{order_by}");
 
     match table_pagination_strategy(options.database_type) {
         TablePaginationStrategy::SqlServerTop if is_sqlserver_legacy_profile(options.driver_profile.as_deref()) => {
@@ -1635,7 +1641,9 @@ fn build_neo4j_data_grid_column_distinct_values_sql(options: &DataGridColumnDist
     }
     let where_clause =
         if predicates.is_empty() { String::new() } else { format!(" WHERE {}", predicates.join(" AND ")) };
-    if options.include_counts {
+    if options.count_only {
+        format!("MATCH (n:{label}){where_clause} WITH DISTINCT {column} AS dbx_value RETURN count(*) AS dbx_total")
+    } else if options.include_counts {
         format!(
             "MATCH (n:{label}){where_clause} RETURN {column} AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT {limit}"
         )
@@ -10642,6 +10650,67 @@ mod tests {
     }
 
     #[test]
+    fn distinct_values_total_counts_filtered_groups_before_limiting() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE items (v TEXT, active INTEGER);
+             INSERT INTO items VALUES (NULL,1),(NULL,1),('item_0001',1),('item_0000',0);
+             WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<1000)
+             INSERT INTO items SELECT printf('item_%04d',i),1 FROM seq;",
+        )
+        .unwrap();
+        for total in [999, 1000, 1001] {
+            let mut options: DataGridColumnDistinctValuesSqlOptions = serde_json::from_value(json!({
+                "databaseType": "sqlite", "tableName": "items", "columnName": "v", "includeCounts": true,
+                "whereInput": format!("active = 1 AND (v IS NULL OR v < 'item_{total:04}')"),
+            }))
+            .unwrap();
+            let list = build_data_grid_column_distinct_values_sql(options.clone());
+            let mut stmt = db.prepare(&list).unwrap();
+            let rows = stmt.query_map([], |row| row.get::<_, Option<String>>(0)).unwrap();
+            let values = rows.collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(values.len(), total.min(1000));
+            assert_eq!(values[0], None);
+
+            let count = |opts| {
+                let sql = build_data_grid_column_distinct_values_sql(opts);
+                db.query_row(&sql, [], |row| row.get::<_, usize>(0)).unwrap()
+            };
+            options.count_only = true;
+            assert_eq!(count(options.clone()), total);
+            options.exclude_nulls = true;
+            assert_eq!(count(options.clone()), total - 1);
+            options.search_value = Some("item_00".into());
+            assert_eq!(count(options), 99);
+        }
+    }
+
+    #[test]
+    fn distinct_values_total_skips_pagination_and_preserves_cypher_filters() {
+        let count = |db| {
+            build_data_grid_column_distinct_values_sql(
+                serde_json::from_value(json!({
+                    "databaseType": db, "tableName": "User", "columnName": "city", "countOnly": true,
+                    "whereInput": "n.active = 1", "searchValue": "Ber", "limit": 10,
+                }))
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            count("neo4j"),
+            "MATCH (n:`User`) WHERE (n.active = 1) AND toString(n.`city`) CONTAINS 'Ber' WITH DISTINCT n.`city` AS dbx_value RETURN count(*) AS dbx_total"
+        );
+        for db in ["sqlserver", "oracle", "postgres"] {
+            let sql = count(db);
+            assert!(sql.starts_with("SELECT COUNT(*) AS dbx_total FROM (SELECT 1 AS dbx_group FROM "), "{sql}");
+            assert!(sql.contains(" LIKE ") && sql.contains(" GROUP BY "), "{sql}");
+            for clause in ["ORDER BY", "TOP ", "ROWNUM", "LIMIT"] {
+                assert!(!sql.contains(clause), "{sql}");
+            }
+        }
+    }
+
+    #[test]
     fn builds_column_distinct_values_sql() {
         assert_eq!(
             build_data_grid_column_distinct_values_sql(DataGridColumnDistinctValuesSqlOptions {
@@ -10659,6 +10728,7 @@ mod tests {
                 limit: None,
                 include_counts: true,
                 exclude_nulls: true,
+                count_only: false,
             }),
             "SELECT \"status\" AS dbx_value, COUNT(*) AS dbx_count FROM \"public\".\"users\" WHERE (deleted_at IS NULL) AND \"status\" IS NOT NULL AND \"status\" LIKE '%act%' ESCAPE '~' GROUP BY \"status\" ORDER BY dbx_count DESC, dbx_value LIMIT 1000"
         );
@@ -10678,6 +10748,7 @@ mod tests {
                 limit: Some(25),
                 include_counts: false,
                 exclude_nulls: true,
+                count_only: false,
             }),
             "SELECT TOP 25 [status] AS dbx_value FROM [users] WHERE [status] IS NOT NULL GROUP BY [status] ORDER BY dbx_value"
         );
@@ -10697,6 +10768,7 @@ mod tests {
                 limit: Some(25),
                 include_counts: true,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT TOP 25 [id] AS dbx_value, COUNT(*) AS dbx_count FROM [users] WHERE [id] = 42 GROUP BY [id] ORDER BY dbx_count DESC, dbx_value"
         );
@@ -10716,6 +10788,7 @@ mod tests {
                 limit: Some(25),
                 include_counts: true,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT [status] AS dbx_value, COUNT(*) AS dbx_count FROM [users] GROUP BY [status] ORDER BY dbx_count DESC, dbx_value"
         );
@@ -10735,6 +10808,7 @@ mod tests {
                 limit: Some(10),
                 include_counts: true,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT * FROM (SELECT \"KIND\" AS dbx_value, COUNT(*) AS dbx_count FROM \"APP\".\"EVENTS\" GROUP BY \"KIND\" ORDER BY dbx_count DESC, dbx_value) WHERE ROWNUM <= 10"
         );
@@ -10754,6 +10828,7 @@ mod tests {
                 limit: Some(25),
                 include_counts: false,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT \"STATUS\" AS dbx_value FROM \"USERS\" WHERE (DELETED_AT IS NULL) GROUP BY \"STATUS\" ORDER BY dbx_value ROWS 25"
         );
@@ -10774,6 +10849,7 @@ mod tests {
                 limit: Some(10),
                 include_counts: false,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT `status` AS dbx_value FROM `iceberg_catalog`.`sales`.`orders` GROUP BY `status` ORDER BY dbx_value LIMIT 10"
         );
@@ -10793,6 +10869,7 @@ mod tests {
                 limit: Some(10),
                 include_counts: true,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT `status` AS dbx_value, COUNT(*) AS dbx_count FROM `hive_catalog`.`orders` GROUP BY `status` ORDER BY dbx_count DESC, dbx_value LIMIT 10"
         );
@@ -10813,6 +10890,7 @@ mod tests {
                 limit: Some(10),
                 include_counts: false,
                 exclude_nulls: false,
+                count_only: false,
             }),
             "SELECT `status` AS dbx_value FROM `orders` GROUP BY `status` ORDER BY dbx_value LIMIT 10"
         );
@@ -10832,6 +10910,7 @@ mod tests {
                 limit: Some(10),
                 include_counts: true,
                 exclude_nulls: true,
+                count_only: false,
             }),
             "MATCH (n:`User`) WHERE (n.active = true) AND n.`status` IS NOT NULL RETURN n.`status` AS dbx_value, count(*) AS dbx_count ORDER BY dbx_count DESC, dbx_value LIMIT 10"
         );
@@ -10858,6 +10937,7 @@ mod tests {
                     limit: Some(10),
                     include_counts: false,
                     exclude_nulls: false,
+                    count_only: false,
                 }),
                 "MATCH (n:`User`) WHERE (n.status = 1 OR n.kind = 2) AND toString(n.`city`) CONTAINS 'Ber' RETURN DISTINCT n.`city` AS dbx_value ORDER BY dbx_value LIMIT 10"
             );
@@ -10883,6 +10963,7 @@ mod tests {
             limit: Some(10),
             include_counts: false,
             exclude_nulls: false,
+            count_only: false,
         });
 
         assert!(sql.starts_with("SELECT TOP 10 "), "{sql}");
@@ -10930,6 +11011,7 @@ mod tests {
                     limit: Some(10),
                     include_counts: false,
                     exclude_nulls: false,
+                    count_only: false,
                 });
                 let predicate = sql
                     .split_once(" WHERE ")
@@ -18039,6 +18121,7 @@ mod tests {
             limit: Some(100),
             include_counts: true,
             exclude_nulls: false,
+            count_only: false,
         });
         assert!(distinct_sql.contains("WHERE `code` = toFloat32(0.000001)"), "{distinct_sql}");
     }

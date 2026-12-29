@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, Database, Filter, Loader2, Search, X } from "@lucide/vue";
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Database, Filter, Search, X } from "@lucide/vue";
+import DataGridDistinctValueStatus from "@/components/grid/DataGridDistinctValueStatus.vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
@@ -22,13 +23,12 @@ interface DataGridColumnFilterPopoverProps {
   draftValues?: Set<string>;
   options: DataGridLocalFilterOption[];
   sort?: DataGridLocalFilterSort;
-  allOptionsCount: number;
+  total: number | null;
   canApplyTypedValue: boolean;
   typedValue: string;
   serverLoading: boolean;
   serverError: string;
   serverLimited: boolean;
-  serverValueLimit: number;
 }
 
 const props = defineProps<DataGridColumnFilterPopoverProps>();
@@ -136,14 +136,7 @@ const { t } = useI18n();
           <span class="text-right">{{ t("grid.count") }}</span>
         </template>
       </div>
-      <div v-if="props.draftMode === 'server' && (props.serverLoading || props.serverError || props.serverLimited)" class="flex items-center gap-1.5 border-b px-2 py-1 text-[11px] text-muted-foreground">
-        <Loader2 v-if="props.serverLoading" class="h-3 w-3 animate-spin" />
-        <span class="min-w-0 truncate">
-          <template v-if="props.serverLoading">{{ t("grid.loadingValues") }}</template>
-          <template v-else-if="props.serverError">{{ props.serverError }}</template>
-          <template v-else>{{ t("grid.serverValuesLimited", { count: props.serverValueLimit }) }}</template>
-        </span>
-      </div>
+      <DataGridDistinctValueStatus :loading="props.serverLoading" :error="props.serverError" :page="props.draftMode === 'local'" :search="props.search" :total="props.total" :shown="props.options.length" :limited="props.serverLimited" />
       <div class="max-h-72 overflow-auto py-0.5">
         <LightTooltip v-for="option in props.options" :key="option.key" :text="option.label" side="left" content-class="w-max max-w-[min(32rem,calc(100vw-2rem))]">
           <button type="button" class="grid w-full grid-cols-[1.75rem_minmax(0,1fr)_3.5rem] items-center px-2 py-1 text-left text-xs hover:bg-accent" @click="emit('toggleValue', option.key)">
@@ -159,8 +152,8 @@ const { t } = useI18n();
             <div class="max-h-72 overflow-auto whitespace-pre-wrap break-all px-3 py-2 font-mono">{{ option.label }}</div>
           </template>
         </LightTooltip>
-        <div v-if="props.draftMode === 'local' && props.allOptionsCount > props.options.length" class="px-2 py-0.5 text-center text-[10px] text-muted-foreground">
-          {{ t("grid.moreValues", { count: props.allOptionsCount - props.options.length }) }}
+        <div v-if="props.draftMode === 'local' && props.total !== null && props.total > props.options.length" class="px-2 py-0.5 text-center text-[10px] text-muted-foreground">
+          {{ t("grid.moreValues", { count: props.total - props.options.length }) }}
         </div>
         <button v-if="props.canApplyTypedValue" type="button" class="grid w-full grid-cols-[1.75rem_minmax(0,1fr)] items-center px-2 py-1 text-left text-xs text-primary hover:bg-accent" @click="emit('applyTypedValue')">
           <Search class="h-3.5 w-3.5" />

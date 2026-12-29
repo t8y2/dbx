@@ -133,6 +133,7 @@ export interface DataGridColumnDistinctValuesSqlOptions {
   limit?: number;
   includeCounts?: boolean;
   excludeNulls?: boolean;
+  countOnly?: boolean;
 }
 
 export interface DataGridCountSqlOptions {

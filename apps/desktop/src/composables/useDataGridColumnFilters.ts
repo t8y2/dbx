@@ -195,16 +195,17 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const columnIndex = state.localFilterDraft.value?.columnIndex;
     return columnIndex === undefined ? [] : buildLocalFilterOptions(columnIndex);
   });
+  const matchingOptions = computed(() => filterDataGridLocalFilterOptions(localFilterAllOptions.value, state.localFilterSearch.value));
+  const filterOptionCount = computed(() => (state.localFilterDraft.value?.mode === "server" ? distinctValueLoader.total.value : matchingOptions.value.length));
   const localFilterOptions = computed(() => {
     // Server values arrive as COUNT(*) DESC, value; keep that as the default
     // order but let the same header toggles re-sort the loaded set.
     if (state.localFilterDraft.value?.mode === "server") return serverFilterSortTouched.value ? sortDataGridLocalFilterOptions(serverFilterOptions.value, localFilterSort.value) : serverFilterOptions.value;
-    const matchingOptions = filterDataGridLocalFilterOptions(localFilterAllOptions.value, state.localFilterSearch.value);
     // Sort before limiting so frequent values outside the default first 500 remain discoverable.
     // buildDataGridLocalFilterOptions already returns value-ascending options, so the default
     // sort state skips the re-sort instead of re-running it on every search keystroke.
     const sort = localFilterSort.value;
-    const sorted = sort.field === "value" && sort.direction === "asc" ? matchingOptions : sortDataGridLocalFilterOptions(matchingOptions, sort);
+    const sorted = sort.field === "value" && sort.direction === "asc" ? matchingOptions.value : sortDataGridLocalFilterOptions(matchingOptions.value, sort);
     return sorted.slice(0, 500);
   });
   const localFilterTypedValue = computed(() => state.localFilterSearch.value.trim());
@@ -468,7 +469,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     localFilterSummaries,
     localFilteredRows,
     rowMatchesLocalColumnFilters,
-    localFilterAllOptions,
+    filterOptionCount,
     localFilterOptions,
     localFilterSort,
     toggleLocalFilterSort,

@@ -1144,7 +1144,7 @@ fn format_export_sql_literal_typed(
         return format_mysql_bit_literal(value);
     }
     if database_type == Some(DatabaseType::Dameng) {
-        if let Some(literal) = format_dameng_geometry_literal(value, column_type) {
+        if let Some(literal) = crate::data_grid_sql::format_dameng_geometry_literal(value, column_type) {
             return literal;
         }
     }
@@ -1187,28 +1187,6 @@ fn format_export_sql_literal_typed(
         }
     }
     format_export_sql_literal_for_database(value, database_type)
-}
-
-// The DM JDBC agent renders SYSGEO.ST_GEOMETRY as a constructor. Rebuild it from
-// typed fields so neither unrelated text columns nor arbitrary SQL are replayed.
-fn format_dameng_geometry_literal(value: &Value, column_type: Option<&str>) -> Option<String> {
-    let ty = column_type?.trim();
-    if !["ST_GEOMETRY", "SYSGEO.ST_GEOMETRY", r#""SYSGEO"."ST_GEOMETRY""#]
-        .iter()
-        .any(|name| ty.eq_ignore_ascii_case(name))
-    {
-        return None;
-    }
-    let args = value.as_str()?.strip_prefix("sysgeo.ST_GEOMETRY(")?.strip_suffix(')')?;
-    let (srid, rest) = args.split_once(',')?;
-    let (wkb, kind) = rest.split_once(',')?;
-    let srid = srid.parse::<i32>().ok()?;
-    let kind = kind.parse::<i32>().ok()?;
-    let hex = wkb.strip_prefix("0x")?;
-    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    Some(format!("sysgeo.ST_GEOMETRY({srid},0x{hex},{kind})"))
 }
 
 fn format_postgres_bytea_export_literal(value: &Value) -> String {

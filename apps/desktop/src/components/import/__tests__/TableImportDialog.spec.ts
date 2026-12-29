@@ -8,6 +8,13 @@ import TableImportDialog from "../TableImportDialog.vue";
 
 const backend = vi.hoisted(() => ({
   getConfig: vi.fn(),
+  previewTableImportFile: vi.fn(),
+  previewSqlFile: vi.fn(),
+  releaseSqlFilePreview: vi.fn(),
+  openSqlFile: vi.fn(),
+  executeSqlFiles: vi.fn(),
+  isTauriRuntime: vi.fn(() => false),
+  openFile: vi.fn(),
   getColumns: vi.fn(),
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
@@ -15,24 +22,19 @@ const backend = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/backend/api", () => ({
   ...backend,
-  listSchemas: async () => ["public"],
+  listSchemas: async () => ["public", "archive"],
   listTables: async () => [{ name: "customers" }],
   listDataTypes: async () => [],
-  previewTableImportFile: async () => ({
-    fileName: "incoming.csv",
-    filePath: "/fixtures/incoming.csv",
-    fileType: "csv",
-    sizeBytes: 5,
-    columns: ["id"],
-    rows: [[1]],
-    totalRows: 1,
-    sourceFingerprint: "incoming",
-  }),
 }));
-vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+vi.mock("@/lib/backend/http", () => ({ previewSqlFile: backend.previewSqlFile }));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: backend.isTauriRuntime }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: backend.openFile }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     getConfig: backend.getConfig,
+    set sqlFileSource(source: unknown) {
+      backend.openSqlFile(source);
+    },
     ensureConnected: async () => {},
     invalidateMetadataCache: () => {},
     refreshObjectListTreeNode: async () => {},
@@ -70,14 +72,47 @@ async function openWithCsv(prefillTable?: string) {
   app.use(createI18n({ legacy: false, locale: "en", messages: { en } }));
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
-  const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], "incoming.csv")] });
-  input.dispatchEvent(new Event("change", { bubbles: true }));
+  chooseFile(new File(["id\n1\n"], "incoming.csv"));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
+}
+
+function chooseFile(file: File) {
+  const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+async function selectArchiveSchema() {
+  await click("public");
+  const archive = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".dbx-searchable-select-list button")).find((button) => button.textContent?.trim() === "archive");
+  await vi.waitFor(() => expect(archive()).toBeDefined());
+  archive()!.click();
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("test / archive /"));
+}
+
+async function chooseMultiTableSql(desktop = false) {
+  backend.previewTableImportFile.mockRejectedValueOnce(new Error("SQL import supports one table per file; found 'orders' and 'items'"));
+  if (desktop) {
+    backend.isTauriRuntime.mockReturnValue(true);
+    backend.openFile.mockResolvedValue(["backup.sql"]);
+    await click("Change File");
+    return;
+  }
+  chooseFile(new File(["INSERT INTO orders VALUES (1); INSERT INTO items VALUES (2);"], "backup.sql"));
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  backend.previewTableImportFile.mockResolvedValue({
+    fileName: "incoming.csv",
+    filePath: "/fixtures/incoming.csv",
+    fileType: "csv",
+    sizeBytes: 5,
+    columns: ["id"],
+    rows: [[1]],
+    totalRows: 1,
+    sourceFingerprint: "incoming",
+  });
   backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "postgres" });
   backend.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, is_primary_key: true }]);
   backend.cancelTableImport.mockResolvedValue(undefined);
@@ -91,6 +126,35 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it.each(["desktop", "web"])("opens a multi-table SQL preview with the schema selected before changing files on %s", async (runtime) => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "opengauss" });
+    const preview = { fileName: "backup.sql", filePath: "upload.sql", cleanupToken: "preview" };
+    backend.previewSqlFile.mockResolvedValue(preview);
+    await openWithCsv();
+    await selectArchiveSchema();
+    await chooseMultiTableSql(runtime === "desktop");
+
+    await vi.waitFor(() => expect(backend.openSqlFile).toHaveBeenCalledOnce());
+    expect(backend.openSqlFile).toHaveBeenCalledWith({ connectionId: "db", database: "test", schema: "archive", ...(runtime === "desktop" ? { filePath: "backup.sql" } : { preview }) });
+    expect(backend.importTableFile).not.toHaveBeenCalled();
+    expect(backend.executeSqlFiles).not.toHaveBeenCalled();
+  });
+
+  it("releases an uploaded SQL preview if the selected schema changes while uploading", async () => {
+    const pending = Promise.withResolvers<{ cleanupToken: string }>();
+    backend.previewSqlFile.mockReturnValue(pending.promise);
+    backend.releaseSqlFilePreview.mockResolvedValue(undefined);
+    await openWithCsv();
+    await chooseMultiTableSql();
+    await vi.waitFor(() => expect(backend.previewSqlFile).toHaveBeenCalledOnce());
+    await selectArchiveSchema();
+    pending.resolve({ cleanupToken: "stale" });
+
+    await vi.waitFor(() => expect(backend.releaseSqlFilePreview).toHaveBeenCalledWith("stale"));
+    expect(backend.openSqlFile).not.toHaveBeenCalled();
+    expect(backend.executeSqlFiles).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["mysql", undefined, 10_000],
     ["mysql", "mysql", 10_000],

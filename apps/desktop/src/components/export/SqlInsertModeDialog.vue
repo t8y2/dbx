@@ -17,6 +17,7 @@ const batchSize = ref(props.defaultBatchSize ?? 0);
 const concurrency = ref(1);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 const selectedColumnIndexes = ref(props.columns?.map((column) => column.sourceIndex) ?? []);
+const includeSchema = ref(props.targetSchema?.included ?? false);
 const splitSqlOutput = ref(false);
 const splitSqlPartMaxMb = ref(100);
 const MIN_SPLIT_SQL_PART_MB = 1;
@@ -50,6 +51,7 @@ function onConfirm() {
   open.value = false;
   emit("confirm", {
     insertMode: selected.value,
+    ...(props.format === "sql" && props.targetSchema ? { includeSchema: includeSchema.value } : {}),
     splitMaxMb: props.allowSplit && splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
     ...(columnSelectionEnabled.value ? { selectedColumns: selectedColumns.value } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
@@ -100,6 +102,11 @@ function onOpenChange(value: boolean) {
               <span class="block text-sm font-medium">{{ t("grid.sqlInsertModeSingle") }}</span>
               <span class="mt-1 block text-xs text-muted-foreground">{{ t("grid.sqlInsertModeSingleDescription") }}</span>
             </span>
+          </label>
+          <label v-if="props.targetSchema" class="flex cursor-pointer items-center gap-2 text-sm">
+            <input v-model="includeSchema" type="checkbox" class="h-4 w-4 shrink-0" data-sql-include-schema />
+            <span class="shrink-0">{{ t("contextMenu.includeDdlSchema") }}</span>
+            <span v-if="props.targetSchema.name" class="truncate font-mono text-muted-foreground" :title="props.targetSchema.name">{{ props.targetSchema.name }}</span>
           </label>
         </template>
         <div v-if="columnSelectionEnabled" class="space-y-2 rounded-md border p-3" data-sql-export-columns>

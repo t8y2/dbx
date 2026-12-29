@@ -1390,7 +1390,14 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
     const sqlMetadata = projectSql?.([]);
     const insertOptions = sqlMetadata
-      ? { databaseType: databaseType.value, identifierQuote: options.identifierQuote?.value, schema: sqlInsertTargetSchema(insertTarget), tableName: sqlInsertTargetName(insertTarget), insertMode: exportOptions.sql?.insertMode, excludeColumns: sqlExportExcludedColumns(sqlMetadata.columns) }
+      ? {
+          databaseType: databaseType.value,
+          identifierQuote: options.identifierQuote?.value,
+          schema: sqlInsertTargetSchema(insertTarget, exportOptions.sql),
+          tableName: sqlInsertTargetName(insertTarget),
+          insertMode: exportOptions.sql?.insertMode,
+          excludeColumns: sqlExportExcludedColumns(sqlMetadata.columns),
+        }
       : undefined;
     const connections = native && getActivePinia() ? useConnectionStore() : undefined;
     const resourceConnectionId = selected.context.connectionId;
@@ -1590,7 +1597,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         ? {
             databaseType: databaseType.value,
             identifierQuote: options.identifierQuote?.value,
-            schema: sqlInsertTargetSchema(insertTarget),
+            schema: sqlInsertTargetSchema(insertTarget, sqlOptions),
             tableName: sqlInsertTargetName(insertTarget),
             insertMode: sqlOptions?.insertMode,
           }
@@ -2645,8 +2652,14 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return tableMeta.value;
   }
 
-  function sqlInsertTargetSchema(meta: DataGridTableMeta | undefined): string | undefined {
-    if (!meta?.schema || dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog)) return undefined;
+  function sqlInsertSchemaChoice() {
+    const target = sqlInsertTargetMeta();
+    if (databaseType.value !== "kingbase" || !target?.tableName || !target.schema) return undefined;
+    return { name: target.schema, included: !!sqlInsertTargetSchema(target) };
+  }
+
+  function sqlInsertTargetSchema(meta: DataGridTableMeta | undefined, sqlOptions?: SqlExportOptions): string | undefined {
+    if (!meta?.schema || dropsSchemaQualifier(databaseType.value, sqlOptions?.includeSchema ?? options.includeDatabaseName?.value, meta.catalog)) return undefined;
     return meta.schema;
   }
 
@@ -2731,7 +2744,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             insertMode: sqlExportOptions.insertMode,
             splitMaxMb: sqlExportOptions.splitMaxMb,
             selectedColumns: sqlExportOptions.selectedColumns?.map((column) => ({ ...column })),
-            omitDatabaseQualifier: dropsSchemaQualifier(databaseType.value, options.includeDatabaseName?.value, meta.catalog),
+            omitDatabaseQualifier: dropsSchemaQualifier(databaseType.value, sqlExportOptions.includeSchema ?? options.includeDatabaseName?.value, meta.catalog),
           }
         : {}),
       csvWithoutBom: editorSettings.csvWithoutBom,
@@ -2998,7 +3011,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       format,
       includeSqlSheet,
       exportTableName: insertTarget?.tableName,
-      exportSchema: insertTarget?.tableName ? sqlInsertTargetSchema(insertTarget) : undefined,
+      exportSchema: insertTarget?.tableName ? sqlInsertTargetSchema(insertTarget, sqlExportOptions) : undefined,
       exportColumnTypes: format === "sql" || format === "xlsx" ? allColumnTypes.value?.map((type) => type ?? null) : undefined,
       exportColumnExtras: format === "sql" ? sqlExportColumnExtras(allColumns.value) : undefined,
       ...(format === "sql" && sqlExportOptions ? { insertMode: sqlExportOptions.insertMode } : {}),
@@ -3135,6 +3148,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       const canStreamQuery = isTauriRuntime() && context.value === "results" && !hasCompleteLocalResult?.value && databaseType.value !== "mongodb" && !!queryResultExportRequest;
       const selectedSqlExportOptions = (await showSqlInsertModeDialog({
         allowSplit: rowIds === undefined && columnIndexes === undefined && context.value === "table-data",
+        targetSchema: sqlInsertSchemaChoice(),
         columns: sqlExportChoices(rowIds === undefined, chosenColumns),
         showExecutionMode: isTauriRuntime(),
         ...(rowIds === undefined && (canStreamTable || canStreamQuery) && supportsExportReadBatches(databaseType.value) ? { defaultBatchSize: exportBatchSize.value } : {}),
@@ -3194,7 +3208,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const content = await formatSqlInsert({
           databaseType: databaseType.value,
           identifierQuote: options.identifierQuote?.value,
-          schema: sqlInsertTargetSchema(insertTarget),
+          schema: sqlInsertTargetSchema(insertTarget, sqlExportOptions),
           tableName: sqlInsertTargetName(insertTarget),
           columns: exportData.columns,
           columnTypes: exportData.columnTypes,
@@ -3232,7 +3246,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (!allowExport("sql")) return;
     await runExclusiveExport(async () => {
       const chosenColumns = columnIndexes !== undefined ? columnIndexes.map((i) => columns.value[i]).filter((c): c is string => !!c) : undefined;
-      const selectedSqlExportOptions = (await showSqlInsertModeDialog({ columns: sqlExportChoices(false, chosenColumns), showExecutionMode: isTauriRuntime() })) as SqlExportOptions | SqlInsertMode | null;
+      const selectedSqlExportOptions = (await showSqlInsertModeDialog({ targetSchema: sqlInsertSchemaChoice(), columns: sqlExportChoices(false, chosenColumns), showExecutionMode: isTauriRuntime() })) as SqlExportOptions | SqlInsertMode | null;
       if (selectedSqlExportOptions === null) return;
       const sqlExportOptions: SqlExportOptions = typeof selectedSqlExportOptions === "string" ? { insertMode: selectedSqlExportOptions } : selectedSqlExportOptions;
       const insertMode = sqlExportOptions.insertMode;
@@ -3246,7 +3260,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const content = await formatSqlInsert({
           databaseType: databaseType.value,
           identifierQuote: options.identifierQuote?.value,
-          schema: sqlInsertTargetSchema(insertTarget),
+          schema: sqlInsertTargetSchema(insertTarget, sqlExportOptions),
           tableName: sqlInsertTargetName(insertTarget),
           columns: exportData.columns,
           columnTypes: exportData.columnTypes,

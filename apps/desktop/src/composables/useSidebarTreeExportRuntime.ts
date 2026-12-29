@@ -1034,7 +1034,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
 
   async function exportData(format: "csv" | "json" | "sql", insertDialect: SqlInsertDialect = "source", advanced = false) {
     const targets = currentTableExportTargets();
-    if (!targets.length) return;
+    const firstTarget = targets[0];
+    if (!firstTarget) return;
     if (format === "sql" && targets.some((target) => mysqlDataCharsetEnabled(connectionStore.getConfig(target.connectionId)))) {
       toast(t("connection.mysqlDataCharsetExportHint"), 5000);
       return;
@@ -1044,10 +1045,12 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const firstBatchableTarget = targets.find((target) => supportsExportReadBatches(target.databaseType));
     const defaultBatchSize = firstBatchableTarget ? (format === "json" ? TABLE_DATA_EXPORT_PAGE_SIZE : firstBatchableTarget.batchSize) : undefined;
     const showOptions = format === "sql" || ((targets.length > 1 || advanced) && (defaultBatchSize !== undefined || isDesktop));
-    const options = showOptions ? await showSqlInsertModeDialog({ format, defaultBatchSize, tableCount: isDesktop ? targets.length : undefined, showExecutionMode: isDesktop, ...(advanced ? { advancedOpen: true } : {}) }) : undefined;
+    const targetSchema = format === "sql" && targets.every((target) => target.databaseType === "kingbase" && target.schema) ? { name: targets.length === 1 ? firstTarget.schema : undefined, included: !firstTarget.omitDatabaseQualifier } : undefined;
+    const options = showOptions ? await showSqlInsertModeDialog({ format, targetSchema, defaultBatchSize, tableCount: isDesktop ? targets.length : undefined, showExecutionMode: isDesktop, ...(advanced ? { advancedOpen: true } : {}) }) : undefined;
     if (options === null) return;
     const configuredTargets = targets.map((target) => ({
       ...target,
+      omitDatabaseQualifier: options?.includeSchema === undefined ? target.omitDatabaseQualifier : !options.includeSchema,
       batchSize: supportsExportReadBatches(target.databaseType) ? (options?.batchSize ?? defaultBatchSize ?? target.batchSize) : TABLE_DATA_EXPORT_PAGE_SIZE,
     }));
     const mode = isDesktop ? (options?.executionMode ?? getDefaultExportExecutionMode()) : undefined;

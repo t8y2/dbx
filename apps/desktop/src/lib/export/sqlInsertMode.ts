@@ -16,6 +16,7 @@ export interface SqlExportColumnSelection {
 
 export interface SqlExportOptions extends ExportReadOptions {
   insertMode: SqlInsertMode;
+  includeSchema?: boolean;
   splitMaxMb?: number;
   selectedColumns?: SqlExportColumnSelection[];
   executionMode?: ManualExportMode;
@@ -23,6 +24,7 @@ export interface SqlExportOptions extends ExportReadOptions {
 
 export interface SqlExportDialogOptions {
   allowSplit?: boolean;
+  targetSchema?: { name?: string; included: boolean };
   columns?: SqlExportColumnSelection[];
   showExecutionMode?: boolean;
   defaultBatchSize?: number;
@@ -57,6 +59,7 @@ export function showSqlInsertModeDialog(options: SqlExportDialogOptions = {}): P
     app = createApp(SqlInsertModeDialog, {
       open: true,
       allowSplit: options.allowSplit === true,
+      targetSchema: options.targetSchema,
       columns: options.columns,
       showExecutionMode: options.showExecutionMode,
       defaultBatchSize: options.defaultBatchSize,

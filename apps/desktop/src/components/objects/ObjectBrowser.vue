@@ -4592,8 +4592,10 @@ async function exportData(row: ObjectBrowserRow, format: "csv" | "json" | "sql",
     return;
   }
   const captured = captureTableDataExport(row);
-  const sqlExportOptions = format === "sql" ? await showSqlInsertModeDialog({ allowSplit: true, showExecutionMode: isTauriRuntime() }) : undefined;
+  const targetSchema = captured.databaseType === "kingbase" && captured.schema ? { name: captured.schema, included: !captured.omitDatabaseQualifier } : undefined;
+  const sqlExportOptions = format === "sql" ? await showSqlInsertModeDialog({ allowSplit: true, targetSchema, showExecutionMode: isTauriRuntime() }) : undefined;
   if (format === "sql" && sqlExportOptions === null) return;
+  if (sqlExportOptions?.includeSchema !== undefined) captured.omitDatabaseQualifier = !sqlExportOptions.includeSchema;
   await exportTableData(row, format, undefined, "name", true, sqlExportOptions?.insertMode ?? "batch", sqlExportOptions?.splitMaxMb, insertDialect, captured, sqlExportOptions?.executionMode);
 }
 
@@ -4652,6 +4654,7 @@ function captureTableDataExport(row: ObjectBrowserRow) {
     tableName: row.name,
     tableType: row.type,
     databaseType: effectiveDatabaseType.value,
+    omitDatabaseQualifier: dropsSchemaQualifier(effectiveDatabaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.catalog),
     identifierQuote: connectionStore.connectionIdentifierQuote(props.connection.id),
     settings: { ...settingsStore.editorSettings },
   };
@@ -4837,7 +4840,7 @@ async function exportTableData(
               insertMode,
               insertDialect,
               splitMaxMb,
-              omitDatabaseQualifier: dropsSchemaQualifier(databaseType, settings.generateSqlIncludeDatabaseName, catalog),
+              omitDatabaseQualifier: captured.omitDatabaseQualifier,
             }
           : {}),
         csvQuoteMode: csvExportMode(settings),

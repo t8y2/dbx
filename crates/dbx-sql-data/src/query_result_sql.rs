@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::ControlFlow;
 
@@ -18,7 +19,9 @@ use sqlparser::ast::{
     SelectItem, SelectModifiers, SetExpr, Statement, TableFactor, Value, ValueWithSpan, Visit, Visitor,
 };
 use sqlparser::dialect::{ClickHouseDialect, GenericDialect, MsSqlDialect, MySqlDialect, OracleDialect};
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::Token;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -177,10 +180,11 @@ pub fn build_query_pagination_execution_plan(
     // COUNT(*) execution. SQL Server's TOP is covered separately from the
     // standard LIMIT/OFFSET dialects (MySQL, Postgres, etc.) since they use
     // different clause syntax.
-    let sql_server_query_base = (options.database_type == Some(DatabaseType::SqlServer))
-        .then(|| split_sql_server_variable_preamble(&options.query_base_sql).map(|(_, query)| query))
-        .flatten();
-    let effective_query_base_sql = sql_server_query_base.as_deref().unwrap_or(&options.query_base_sql);
+    let sql_server_base = sql_server_replay_preamble(&options.query_base_sql, options.database_type);
+    let effective_query_base_sql = match &sql_server_base {
+        Ok(Some((_, query))) => query,
+        _ => &options.query_base_sql,
+    };
 
     let exact_query_row_bound = match pagination_strategy(options.database_type, PaginationContext::UserQuery) {
         TablePaginationStrategy::SqlServerTop => {
@@ -216,14 +220,17 @@ pub fn build_query_pagination_execution_plan(
         single_execution: false,
     };
     // 序列取值只能随用户原始批次执行，不能为计数、翻页或导出再次执行。
-    if options.database_type == Some(DatabaseType::SqlServer)
-        && (has_sql_server_sequence_value(&options.query_base_sql)
-            || (options.sql != options.query_base_sql && has_sql_server_sequence_value(&options.sql)))
-    {
+    let replay_error = sql_server_base.as_ref().err().copied().or_else(|| {
+        if options.sql != options.query_base_sql {
+            return sql_server_replay_preamble(&options.sql, options.database_type).err();
+        }
+        None
+    });
+    if let Some(error) = replay_error {
         plan.exact_query_row_bound = None;
         if options.pagination.offset > 0 {
             plan.sql_to_execute.clear();
-            plan.pagination_error = Some("Cannot replay SQL Server NEXT VALUE FOR for pagination".into());
+            plan.pagination_error = Some(error.into());
         }
         return plan;
     }
@@ -790,12 +797,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         return err("empty");
     }
 
-    if options.database_type == Some(DatabaseType::SqlServer) && has_sql_server_sequence_value(base_sql) {
+    let Ok(sql_server_preamble_split) = sql_server_replay_preamble(base_sql, options.database_type) else {
         return err("unsupported");
-    }
-    let sql_server_preamble_split = (options.database_type == Some(DatabaseType::SqlServer))
-        .then(|| split_sql_server_variable_preamble(base_sql))
-        .flatten();
+    };
     let (sql_server_preamble, statement) = if let Some((preamble, query)) = sql_server_preamble_split {
         (Some(preamble), query)
     } else {
@@ -1156,15 +1160,41 @@ fn single_selectable_statement_with_sqlserver_preamble(
     original_sql: &str,
     database_type: Option<DatabaseType>,
 ) -> Result<(Option<String>, String), ()> {
-    if database_type == Some(DatabaseType::SqlServer) {
-        if has_sql_server_sequence_value(original_sql) {
-            return Err(());
-        }
-        if let Some((preamble, query)) = split_sql_server_variable_preamble(original_sql) {
-            return Ok((Some(preamble), query));
-        }
+    if let Some((preamble, query)) = sql_server_replay_preamble(original_sql, database_type).map_err(|_| ())? {
+        return Ok((Some(preamble), query));
     }
     single_selectable_statement(original_sql, database_type).map(|statement| (None, statement))
+}
+
+// 未能拆出安全前置语句时，不能把变量批次降级成普通 SELECT 或原样重放到下一页。
+fn sql_server_replay_preamble(
+    sql: &str,
+    database_type: Option<DatabaseType>,
+) -> Result<Option<(String, String)>, &'static str> {
+    if database_type != Some(DatabaseType::SqlServer) {
+        return Ok(None);
+    }
+    if has_sql_server_sequence_value(sql) {
+        return Err("Cannot replay SQL Server NEXT VALUE FOR for pagination");
+    }
+    if !sql.contains('@') {
+        return Ok(None);
+    }
+    let split = split_sql_server_variable_preamble(sql);
+    if split.is_none() {
+        let start = skip_tsql_leading_semicolons_and_trivia(sql, 0);
+        if let Some((first, end)) = read_tsql_word_at(sql, start) {
+            let variable = match first.as_str() {
+                "DECLARE" | "SET" => read_tsql_local_variable_at(sql, skip_tsql_trivia(sql, end)).is_some(),
+                "SELECT" => sql_server_assignment_select(sql, end).is_some(),
+                _ => false,
+            };
+            if variable {
+                return Err("Cannot replay an ambiguous SQL Server variable batch for pagination");
+            }
+        }
+    }
+    Ok(split)
 }
 
 fn prepend_sql_server_preamble(preamble: Option<&str>, sql: &str) -> String {
@@ -1495,22 +1525,31 @@ fn is_sql_server_variable_preamble_statement(statement: &str) -> bool {
 
     match first.as_str() {
         "DECLARE" => {
-            let after_declare = skip_tsql_trivia(statement, first_end);
-            let Some(var_end) = read_tsql_local_variable_at(statement, after_declare) else {
+            let Ok(mut parser) = Parser::new(&MsSqlDialect {}).try_with_sql(&statement[first_end..]) else {
                 return false;
             };
-            let mut type_start = skip_tsql_trivia(statement, var_end);
-            if let Some((word, word_end)) = read_tsql_word_at(statement, type_start) {
-                if word == "AS" {
-                    type_start = skip_tsql_trivia(statement, word_end);
-                }
-            }
-            if let Some((type_word, _)) = read_tsql_word_at(statement, type_start) {
-                if type_word == "TABLE" {
+            // 分号可省略，逐项读完类型和可选初值后只能遇到逗号或语句末尾。
+            loop {
+                let Token::Word(variable) = parser.next_token().token else {
+                    return false;
+                };
+                if variable.quote_style.is_some()
+                    || read_tsql_local_variable_at(&variable.value, 0) != Some(variable.value.len())
+                {
                     return false;
                 }
+                let _ = parser.parse_keyword(Keyword::AS);
+                if parser.parse_keyword(Keyword::TABLE)
+                    || parser.parse_keyword(Keyword::CURSOR)
+                    || parser.parse_data_type().is_err()
+                    || (parser.consume_token(&Token::Eq) && parser.parse_expr().is_err())
+                {
+                    return false;
+                }
+                if !parser.consume_token(&Token::Comma) {
+                    return parser.peek_token().token == Token::EOF;
+                }
             }
-            true
         }
         "SET" => {
             let after_set = skip_tsql_trivia(statement, first_end);
@@ -1518,17 +1557,46 @@ fn is_sql_server_variable_preamble_statement(statement: &str) -> bool {
                 return false;
             };
             let after_var = skip_tsql_trivia(statement, var_end);
-            read_tsql_assignment_operator_at(statement, after_var).is_some()
+            let Some(after_op) = read_tsql_assignment_operator_at(statement, after_var) else {
+                return false;
+            };
+            let Ok(mut parser) = Parser::new(&MsSqlDialect {}).try_with_sql(&statement[after_op..]) else {
+                return false;
+            };
+            parser.parse_expr().is_ok() && parser.peek_token().token == Token::EOF
         }
-        "SELECT" => is_sql_server_variable_assignment_select(statement, first_end),
+        "SELECT" => {
+            let Some(assignment) = sql_server_assignment_select(statement, first_end) else {
+                return false;
+            };
+            let Ok(mut parser) = Parser::new(&MsSqlDialect {}).try_with_sql(&assignment) else {
+                return false;
+            };
+            let Ok(query) = parser.parse_query() else {
+                return false;
+            };
+            let SetExpr::Select(select) = query.body.as_ref() else {
+                return false;
+            };
+            parser.peek_token().token == Token::EOF
+                && select.projection.iter().all(|item| {
+                    matches!(item, SelectItem::ExprWithAlias { alias, .. } if alias.value.starts_with('@'))
+                })
+                // 省略分号的下一条命令可能被解析成隐式表别名。
+                && select.from.iter().all(|source| {
+                    source.joins.is_empty()
+                        && matches!(&source.relation, TableFactor::Table { alias, .. } if alias.as_ref().is_none_or(|alias| alias.explicit))
+                })
+        }
         _ => false,
     }
 }
 
-fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) -> bool {
+fn sql_server_assignment_select(sql: &str, after_select_pos: usize) -> Option<Cow<'_, str>> {
     if has_top_level_select_into(sql, true) {
-        return false;
+        return None;
     }
+    let mut assignment = Cow::Borrowed(sql);
     let mut cursor = skip_tsql_trivia(sql, after_select_pos);
     if let Some((word, word_end)) = read_tsql_word_at(sql, cursor) {
         if word == "TOP" {
@@ -1543,12 +1611,16 @@ fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) 
             break;
         }
         let Some(var_end) = read_tsql_local_variable_at(sql, cursor) else {
-            return false;
+            break;
         };
         let after_var = skip_tsql_trivia(sql, var_end);
         let Some(after_op) = read_tsql_assignment_operator_at(sql, after_var) else {
-            return false;
+            break;
         };
+        // sqlparser 仅识别等号赋值。只在语法校验副本中归一化已确认的复合运算符，执行仍用原文。
+        if after_op == after_var + 2 {
+            assignment.to_mut().replace_range(after_var..after_var + 1, " ");
+        }
         item_count += 1;
 
         let mut index = after_op;
@@ -1614,7 +1686,7 @@ fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) 
                             | "EXCEPT"
                             | "INTO"
                     ) {
-                        return item_count > 0;
+                        return Some(assignment);
                     }
                     index = word_end;
                     continue;
@@ -1623,11 +1695,11 @@ fn is_sql_server_variable_assignment_select(sql: &str, after_select_pos: usize) 
             index += ch.len_utf8();
         }
         if !found_comma {
-            return item_count > 0;
+            return Some(assignment);
         }
     }
 
-    item_count > 0
+    (item_count > 0).then_some(assignment)
 }
 
 fn is_sql_server_selectable_query(statement: &str) -> bool {
@@ -1637,8 +1709,7 @@ fn is_sql_server_selectable_query(statement: &str) -> bool {
     };
     match first.as_str() {
         "SELECT" => {
-            !is_sql_server_variable_assignment_select(statement, first_end)
-                && !has_top_level_select_into(statement, true)
+            sql_server_assignment_select(statement, first_end).is_none() && !has_top_level_select_into(statement, true)
         }
         "WITH" => cte_main_statement_is_select(statement, true) && !has_top_level_select_into(statement, true),
         _ => false,

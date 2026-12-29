@@ -372,6 +372,25 @@ it("still projects an already-complete local snapshot immediately without anothe
   expect(patterns).toEqual(["*", "*"]);
 });
 
+it("preserves the current selection when history reapplies the submitted pattern", async () => {
+  mockScanPages(() => ({ cursor: 0, keys: ["order-other", "team:red", "team:blue"] }));
+  await openBrowser();
+  const search = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  type(search, "team:*");
+  await nextTick();
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await waitElement(secondary);
+  const row = await waitElement(rowSelector("team:red"));
+  const checkbox = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  checkbox.click();
+  await nextTick();
+  expect(checkbox.checked).toBe(true);
+  (await waitElement<HTMLButtonElement>("[data-redis-search-history-toggle]")).click();
+  (await waitElement("[data-redis-search-history-item]")).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  await nextTick();
+  expect(checkbox.checked).toBe(true);
+});
+
 it("does not resume an old cursor with a draft from the history menu", async () => {
   let initial = true;
   const cursors = mockScanPages((cursor) => ({ cursor: !initial && cursor === 0 ? 91 : 0, keys: ["order-other", "team:red", "team:blue"] }));

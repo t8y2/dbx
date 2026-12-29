@@ -3587,7 +3587,7 @@ function selectSearchHistory(index: number) {
   }
   searchPending.value = false;
   searchPattern.value = entry;
-  if (searchMode.value === "key") invalidateKeySearchDraft();
+  if (keySearchDraft.value) invalidateKeySearchDraft();
   dismissSearchHistoryMenu();
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
@@ -3633,7 +3633,7 @@ function selectKeyTemplate(index: number) {
   const template = keyTemplateSuggestions.value[index];
   if (!template) return;
   searchPattern.value = template;
-  invalidateKeySearchDraft();
+  if (keySearchDraft.value) invalidateKeySearchDraft();
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
 }

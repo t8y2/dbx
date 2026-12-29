@@ -367,3 +367,15 @@ async fn a_read_in_another_database_runs_again_after_a_lost_connection() {
     assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN]);
     fixture.assert_open_connections(1).await;
 }
+
+#[tokio::test]
+async fn a_write_in_another_database_does_not_run_again_after_a_lost_connection() {
+    let fixture = Fixture::new().await;
+    fixture.lose_connection.store(true, Ordering::SeqCst);
+    let sql = "USE other; DELETE FROM CONNECTION_TEST";
+    execute_sql_statement_with_options(&fixture.state, CONNECTION, "main", sql, None, None, options(None))
+        .await
+        .unwrap_err();
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN]);
+    fixture.assert_open_connections(1).await;
+}

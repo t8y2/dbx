@@ -3766,7 +3766,8 @@ async fn execute_sql_statement_with_options_typed_inner(
             .await;
             session.close(state).await;
             let reconnect = result.as_ref().err().is_some_and(|error| {
-                matches!(query_execution_error_action(db_type, sql, error), PoolErrorAction::ReconnectAndRetry)
+                let replayed = sql_after_leading_use(sql);
+                matches!(query_execution_error_action(db_type, replayed, error), PoolErrorAction::ReconnectAndRetry)
             });
             if reconnect && !retried && !is_canceled(&cancel_token) {
                 retried = true;
@@ -6202,6 +6203,18 @@ async fn sqlserver_statements_need_private_session(state: &AppState, pool_key: &
         .iter()
         .any(|sql| db::sqlserver::batch_sets_session_options(sql) || db::sqlserver::batch_switches_database(sql))
         && matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(_)))
+}
+
+/// The part of a statement that decides whether it may run again on a new private session.
+///
+/// The write classifier counts `USE` as a write, but it only changes the session, which is new as well.
+fn sql_after_leading_use(sql: &str) -> &str {
+    let Some(statement) = db::sqlserver::leading_use_statement(sql) else {
+        return sql;
+    };
+    // A comment in front can hold the same name. Then more text is left, which is the safe side.
+    let target = &statement["USE ".len()..];
+    sql.find(target).map_or(sql, |start| &sql[start + target.len()..])
 }
 
 /// A connection that serves one script and is closed after it, however the script ends.

@@ -42,7 +42,7 @@ import { SAPHANA_FUNCTION_APPLY_TEMPLATES, SAPHANA_FUNCTION_SIGNATURES } from "@
 import { STARROCKS_FUNCTION_APPLY_TEMPLATES, STARROCKS_FUNCTION_DOCS, STARROCKS_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/starrocks";
 import { TRINO_FUNCTION_APPLY_TEMPLATES, TRINO_FUNCTION_SIGNATURES } from "@/lib/sql/functionSignatures/trino";
 import { rejectsAliasReferenceInHaving } from "@/lib/database/databaseFeatureSupport";
-import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
+import { completionCandidateSchemaBoost, isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 import { normalizeSqlTableCompletionSchemaQualification, type SqlTableCompletionSchemaQualification } from "@/lib/sql/sqlCompletionSchemaQualification";
 
 export { DEFAULT_SQL_SNIPPETS, resolveSqlSnippetBodyForDatabase } from "@/lib/sql/sqlSnippetTemplates";
@@ -6663,17 +6663,18 @@ function resolveTableSchemaQualification(
   schemaQualificationMode: SqlTableCompletionSchemaQualification,
   identifierCase?: SqlKeywordCase,
   identifierDialect?: SqlCompletionApplyDialect,
-): { ambiguousTableName: boolean; schemaQualification: boolean; defaultApplyName: string } {
+): { ambiguousTableName: boolean; multipleSchemas: boolean; schemaQualification: boolean; defaultApplyName: string } {
   const oracleSchemaQualification = isOracleCompletionDatabase(databaseType) && table.schema && table.schema.toUpperCase() !== "PUBLIC" && (!currentSchema || normalizeIdentifierPart(table.schema) !== normalizeIdentifierPart(currentSchema));
   // A bare table name is ambiguous when metadata contains the same name in multiple schemas.
   // Collision mode keeps Oracle's current-schema behavior and qualifies the
   // generic/PostgreSQL/SQL Server paths only when metadata is ambiguous.
-  const ambiguousTableName = !isOracleCompletionDatabase(databaseType) && (schemasByTableName.get(databaseType === "postgres" ? table.name : normalizeIdentifierPart(table.name))?.size ?? 0) > 1;
+  const multipleSchemas = (schemasByTableName.get(databaseType === "postgres" ? table.name : normalizeIdentifierPart(table.name))?.size ?? 0) > 1;
+  const ambiguousTableName = !isOracleCompletionDatabase(databaseType) && multipleSchemas;
   const schemaQualification = !!table.schema && (schemaQualificationMode === "always" || (schemaQualificationMode === "collision" && (oracleSchemaQualification || ambiguousTableName)));
   const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
   const quotedTable = quoteCasedIdentifier(table.name, tableName, dialect);
   const defaultApplyName = schemaQualification && table.schema ? `${quoteCasedIdentifier(table.schema, applySqlIdentifierCase(table.schema, identifierCase, identifierDialect ?? dialect), dialect)}.${quotedTable}` : quotedTable;
-  return { ambiguousTableName, schemaQualification, defaultApplyName };
+  return { ambiguousTableName, multipleSchemas, schemaQualification, defaultApplyName };
 }
 
 /**
@@ -6777,10 +6778,13 @@ function buildTableItems(
   return matchingTables
     .map((table) => {
       const qualifiedByContext = !!qualifierSchema && !!table.schema && normalizeIdentifierPart(qualifierSchema) === normalizeIdentifierPart(table.schema);
-      const { ambiguousTableName, defaultApplyName } = resolveTableSchemaQualification(table, dialect, databaseType, currentSchema, schemasByTableName, schemaQualificationMode, identifierCase, identifierDialect);
+      const { ambiguousTableName, multipleSchemas, defaultApplyName } = resolveTableSchemaQualification(table, dialect, databaseType, currentSchema, schemasByTableName, schemaQualificationMode, identifierCase, identifierDialect);
       const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
       const unqualifiedApplyName = quoteCasedIdentifier(table.name, tableName, dialect);
-      const rawSuppliedApplyName = table.applyName?.trim();
+      // Oracle 的共享索引可能来自另一个模式的标签页。同名表按当前模式重新确定目标，保留自定义的完整限定名。
+      const oracleCollision = databaseType === "oracle" && multipleSchemas && !qualifierSchema && !!table.schema;
+      const useCurrentScope = oracleCollision && currentSchema && (!table.applyName || table.applyName === table.name || table.applyName === `${table.schema}.${table.name}`);
+      const rawSuppliedApplyName = useCurrentScope ? undefined : table.applyName?.trim();
       const suppliedApplyName = (dialect === "sqlserver" || dialect === "clickhouse") && rawSuppliedApplyName ? quoteCompletionApplyName(rawSuppliedApplyName, dialect) : rawSuppliedApplyName;
       const casedSuppliedApplyName = suppliedApplyName ? applySqlIdentifierCaseToName(suppliedApplyName, identifierCase, dialect, identifierDialect) : undefined;
       const suppliedApplyNameIsQualified = suppliedApplyName?.includes(".") === true;
@@ -6793,7 +6797,8 @@ function buildTableItems(
               ? defaultApplyName
               : (casedSuppliedApplyName ?? defaultApplyName);
       const alias = tableAlias?.(table.name) ?? "";
-      const schemaDetail = ambiguousTableName && table.schema ? `${table.schema}.${table.name}` : undefined;
+      const showOwner = ambiguousTableName || (oracleCollision && !table.detail?.startsWith(`${table.schema} · `));
+      const schemaDetail = showOwner && table.schema ? `${table.schema}.${table.name}` : undefined;
       const comment = tableCompletionComment(table);
       const commentDetail = comment ? `→ ${comment}` : undefined;
       const tableDetail = table.detail ?? commentDetail;
@@ -6805,7 +6810,7 @@ function buildTableItems(
         type: "table" as const,
         detail,
         apply: formatTableAliasApply(applyName, alias),
-        boost: computeTableBoost(table, prefix, matchMode) + 1000 + (table.boost ?? 0),
+        boost: computeTableBoost(table, prefix, matchMode) + 1000 + (useCurrentScope ? completionCandidateSchemaBoost(table.schema, currentSchema) : (table.boost ?? 0)),
         comment,
         dedupeKey:
           schemaQualificationMode === "never" && table.schema

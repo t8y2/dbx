@@ -18,3 +18,12 @@ export function usesOracleSessionCompletionColumns(options: { databaseType?: Dat
   const schema = options.databaseType === "oceanbase-oracle" ? options.referenceSchema : options.referenceSchema || options.selectedSchema;
   return usesOracleCurrentSchemaCompletion(options.databaseType, schema) && !!options.clientSessionId;
 }
+
+const ORACLE_SYSTEM_COMPLETION_SCHEMAS = new Set(["SYS", "SYSTEM", "SYSMAN", "DBSNMP", "OUTLN", "XDB", "MDSYS", "CTXSYS", "WMSYS"]);
+
+export function completionCandidateSchemaBoost(schema: string | null | undefined, preferredSchema?: string): number {
+  if (schema && preferredSchema && schema.toLowerCase() === preferredSchema.toLowerCase()) return 2400;
+  if (schema?.toUpperCase() === "PUBLIC") return 1200;
+  if (schema && ORACLE_SYSTEM_COMPLETION_SCHEMAS.has(schema.toUpperCase())) return -1200;
+  return 0;
+}

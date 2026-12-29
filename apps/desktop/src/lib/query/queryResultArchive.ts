@@ -1,9 +1,11 @@
 import { decode, encode } from "@msgpack/msgpack";
 import type { QueryTab } from "@/types/database";
-import { decodeTabResultSnapshot, encodeTabResultSnapshot, type TabResultSnapshot } from "@/lib/tabs/tabResultCache";
+import { decodeSnapshot, encodeTabResultSnapshot } from "./results/resultCodec";
+import type { TabResultSnapshot } from "./results/resultSnapshot";
 
 const ARCHIVE_MAGIC = "DBX_QUERY_RESULT_ARCHIVE";
 const ARCHIVE_VERSION = 1;
+const COMPACT_ARCHIVE_VERSION = 2;
 const ARCHIVE_CODEC = "msgpack-tab-result-snapshot";
 
 export interface QueryResultArchiveTab {
@@ -25,7 +27,7 @@ export interface DecodedQueryResultArchive {
 
 interface QueryResultArchiveEnvelope {
   magic: typeof ARCHIVE_MAGIC;
-  version: typeof ARCHIVE_VERSION;
+  version: typeof ARCHIVE_VERSION | typeof COMPACT_ARCHIVE_VERSION;
   codec: typeof ARCHIVE_CODEC;
   createdAt: number;
   tab: QueryResultArchiveTab;
@@ -78,7 +80,8 @@ function binaryPayload(value: unknown): Uint8Array | undefined {
 async function transformBytes(bytes: Uint8Array, stream: CompressionStream | DecompressionStream): Promise<Uint8Array> {
   const output = new Response(stream.readable).arrayBuffer();
   const writer = stream.writable.getWriter();
-  await writer.write(bytes.slice());
+  // Keep the exact view bounds without copying an entire archive before gzip.
+  await writer.write(bytes.buffer instanceof ArrayBuffer ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength) : bytes.slice());
   await writer.close();
   return new Uint8Array(await output);
 }
@@ -106,14 +109,31 @@ export function defaultQueryResultArchiveFileName(title: string | undefined): st
   return `${base || "query-results"}.dbxresults`;
 }
 
-export async function encodeQueryResultArchive(tab: QueryTab, snapshot: TabResultSnapshot): Promise<Uint8Array> {
+// Cache keys belong to the source tab. An imported run must never write or
+// delete its source's entry, including when opening an older archive.
+function portableSnapshot(snapshot: TabResultSnapshot): TabResultSnapshot {
+  if (!snapshot.resultRuns) return snapshot;
+  return {
+    ...snapshot,
+    resultRuns: snapshot.resultRuns.map((run) => ({
+      ...run,
+      resultCacheKey: undefined,
+      resultCacheState: undefined,
+      resultEvicted: undefined,
+      resultAccessedAt: undefined,
+      resultEstimatedBytes: undefined,
+    })),
+  };
+}
+
+export async function encodeQueryResultArchive(tab: QueryTab, snapshot: TabResultSnapshot, compact = false): Promise<Uint8Array> {
   const envelope: QueryResultArchiveEnvelope = {
     magic: ARCHIVE_MAGIC,
-    version: ARCHIVE_VERSION,
+    version: compact ? COMPACT_ARCHIVE_VERSION : ARCHIVE_VERSION,
     codec: ARCHIVE_CODEC,
     createdAt: Date.now(),
     tab: archiveTabMetadata(tab),
-    snapshot: encodeTabResultSnapshot(snapshot),
+    snapshot: encodeTabResultSnapshot(portableSnapshot(snapshot), { shareResults: compact, portable: true }),
   };
   return gzipBytes(encode(removeUndefinedFields(envelope)));
 }
@@ -123,16 +143,16 @@ export async function decodeQueryResultArchive(bytes: Uint8Array | ArrayBuffer):
     const rawBytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
     const decoded = decode(await gunzipBytes(rawBytes));
     if (!isRecord(decoded)) return undefined;
-    if (decoded.magic !== ARCHIVE_MAGIC || decoded.version !== ARCHIVE_VERSION || decoded.codec !== ARCHIVE_CODEC) return undefined;
+    if (decoded.magic !== ARCHIVE_MAGIC || (decoded.version !== ARCHIVE_VERSION && decoded.version !== COMPACT_ARCHIVE_VERSION) || decoded.codec !== ARCHIVE_CODEC) return undefined;
     if (!isArchiveTab(decoded.tab)) return undefined;
     const snapshotBytes = binaryPayload(decoded.snapshot);
     if (!snapshotBytes) return undefined;
-    const snapshot = decodeTabResultSnapshot(snapshotBytes);
+    const snapshot = decodeSnapshot(snapshotBytes, () => {}, true);
     if (!snapshot) return undefined;
     return {
       createdAt: typeof decoded.createdAt === "number" ? decoded.createdAt : Date.now(),
       tab: decoded.tab,
-      snapshot,
+      snapshot: portableSnapshot(snapshot),
     };
   } catch {
     return undefined;

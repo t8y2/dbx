@@ -409,3 +409,12 @@ export async function executeOceanbasePrimaryKeyPlan(plan: OceanbasePrimaryKeyPl
   }
   return result;
 }
+
+export function canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey: boolean, columns: ReadonlyArray<{ original?: { is_primary_key?: boolean } | null; markedForDrop?: boolean }>): boolean {
+  if (!canEditExistingPrimaryKey) return false;
+  return columns.some((column) => Boolean(column.original?.is_primary_key) && !column.markedForDrop);
+}
+
+export function findExistingPrimaryKeyConstraint<T extends { constraint_type?: string | null }>(constraints: readonly T[]): T | undefined {
+  return constraints.find((constraint) => constraint.constraint_type === "PRIMARY KEY");
+}

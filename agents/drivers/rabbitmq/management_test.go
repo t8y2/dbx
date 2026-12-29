@@ -43,6 +43,76 @@ func TestManagementBaseURLs(t *testing.T) {
 	}
 }
 
+func TestManagementCredentials(t *testing.T) {
+	for _, test := range []struct {
+		name, config, username, password string
+	}{
+		{"guest", `{}`, "guest", "guest"},
+		{"shared", `{"username":"app","password":"app-pass"}`, "app", "app-pass"},
+		{"separate", `{"username":"app","password":"app-pass","management_auth":{"username":"viewer","password":" secret:值 "}}`, "viewer", " secret:值 "},
+		{"guest AMQP", `{"management_auth":{"username":"viewer","password":"other"}}`, "viewer", "other"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				username, password, ok := r.BasicAuth()
+				if !ok || username != test.username || password != test.password {
+					t.Error("unexpected HTTP credentials")
+				}
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer broker.Close()
+			connection := mustObject(t, test.config)
+			connection["management_url"] = broker.URL
+			for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+				if _, err := managementRequest(connection, method, "/api/vhosts/test", nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+func TestIncompleteManagementAuthNeverFallsBack(t *testing.T) {
+	for _, auth := range []any{nil, jsonObject{}, jsonObject{"username": "reader"}, jsonObject{"password": "secret"}} {
+		config := jsonObject{"username": "app", "password": "app-pass", "management_auth": auth}
+		if _, _, err := managementCredentials(config); err == nil {
+			t.Fatal("incomplete credentials must be rejected")
+		}
+	}
+}
+
+func TestEndpointProbeReportsManagementEvenWhenAMQPFails(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, password, ok := r.BasicAuth()
+				if !ok || user != "viewer" || password != "management-secret" {
+					t.Error("probe did not use management credentials")
+				}
+				if r.Method != http.MethodGet || r.URL.Path != "/proxy/api/queues/orders" || r.URL.Query().Get("page_size") != "1" {
+					t.Errorf("unexpected probe %s %s", r.Method, r.URL)
+				}
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`[]`))
+			}))
+			defer broker.Close()
+			config := jsonObject{
+				"addresses": "", "virtual_host": "orders", "management_url": broker.URL + "/proxy",
+				"username": "app", "password": "business-secret",
+				"management_auth": jsonObject{"username": "viewer", "password": "management-secret"},
+			}
+			_, _, err := newServer().dispatch("mq_test_endpoints", jsonObject{"connection": config})
+			if err == nil || !strings.HasPrefix(err.Error(), "AMQP: ") || strings.Contains(err.Error(), "AMQP: OK") || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("missing AMQP failure or leaked secret: %v", err)
+			}
+			if status == http.StatusOK && !strings.Contains(err.Error(), "\nManagement API: OK") ||
+				status != http.StatusOK && !strings.Contains(err.Error(), "HTTP "+strconv.Itoa(status)) {
+				t.Fatalf("wrong management result: %v", err)
+			}
+		})
+	}
+}
+
 func TestManagementRequestUsesConnectOverride(t *testing.T) {
 	var observedHost string
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

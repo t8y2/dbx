@@ -70,6 +70,11 @@ describe("HTTP backend error parsing", () => {
     expect(error.message).toBe("Backend request failed");
   });
 
+  test("preserves structured data-grid extractor errors", async () => {
+    const error = await backendResponseError(new Response(JSON.stringify({ code: "output-too-large", message: "SQL output limit" }), { status: 400 }));
+    expect(error.extractorError).toEqual({ code: "output-too-large", message: "SQL output limit" });
+  });
+
   test("keeps a safe SQL diagnostic in a JSON envelope unchanged", async () => {
     const error = await backendResponseError(new Response(JSON.stringify(envelope), { status: 400 }));
     expect(error.backendError.detail).toBe("Incorrect syntax near SELECT");

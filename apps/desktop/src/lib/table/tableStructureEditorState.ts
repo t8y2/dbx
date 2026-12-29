@@ -919,6 +919,18 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: EditableStructureColumn[]): boolean {
+  if (column.extra.autoIncrement) return true;
+  return (
+    column.isPrimaryKey &&
+    /^(?:tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)(?:\s*\(\d+\))?(?:\s+unsigned)?$/i.test(column.dataType.trim()) &&
+    !column.defaultValue.trim() &&
+    !column.extra.identity &&
+    (!column.original?.extra?.trim() || column.original.extra.trim().toLowerCase() === "auto_increment") &&
+    !columns.some((other) => !other.markedForDrop && other.extra.autoIncrement)
+  );
+}
+
 export function parseExtraToColumnExtra(extra: string | null | undefined, databaseType?: DatabaseType): ColumnExtra {
   const result: ColumnExtra = {};
   if (!extra) return result;
@@ -948,6 +960,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity.increment = Number(sequenceMatch[2]);
       }
     } else if (databaseType === "kingbase") {
+      if (lower === "auto_increment") result.autoIncrement = true;
       // SQLServer compatibility reports IDENTITY(seed, increment) instead of PostgreSQL identity syntax.
       const sqlServerIdentityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
       if (sqlServerIdentityMatch) {

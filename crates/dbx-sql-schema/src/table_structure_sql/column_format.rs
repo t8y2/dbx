@@ -89,7 +89,7 @@ pub(super) fn column_definition_with(
         parts.push("NULL".to_string());
     }
     if mysql_generated_clause.is_none() {
-        if let Some(extra_clause) = column_extra_clause(dialect, column) {
+        if let Some(extra_clause) = column_extra_clause(dialect, column, database_type, identifier_quote) {
             parts.push(extra_clause);
         }
     }
@@ -275,8 +275,68 @@ pub(super) fn original_is_mysql_generated_column(column: &EditableStructureColum
             && tokens.next().is_some_and(|token| token.eq_ignore_ascii_case("generated"))
 }
 
-pub(super) fn column_extra_clause(dialect: StructureDialect, column: &EditableStructureColumn) -> Option<String> {
+// The Kingbase driver reports backticks only for the current database's
+// MySQL mode. Keep its PostgreSQL structure capabilities and schema handling.
+pub(super) fn kingbase_mysql(database_type: Option<DatabaseType>, identifier_quote: Option<&str>) -> bool {
+    database_type == Some(DatabaseType::Kingbase) && identifier_quote == Some("`")
+}
+
+pub(super) fn kingbase_auto_increment_error(options: &TableStructureSqlOptions) -> Option<String> {
+    if options.database_type != Some(DatabaseType::Kingbase) {
+        return None;
+    }
+    let mysql = kingbase_mysql(options.database_type, options.identifier_quote.as_deref());
+    let mut found = false;
+    for column in options.columns.iter().filter(|c| !c.marked_for_drop) {
+        let original = column.original.as_ref().and_then(|c| c.extra.as_deref()).unwrap_or("").trim();
+        let was_auto = original.eq_ignore_ascii_case("auto_increment");
+        let auto = column.extra.as_ref().filter(|e| e.auto_increment == Some(true));
+        if !mysql {
+            // Do not silently discard an AUTO_INCREMENT edit when restoring a draft.
+            // SQL Server compatibility uses the same flag with an IDENTITY(seed, increment) payload.
+            let sql_server_identity = auto
+                .and_then(|e| e.identity.as_ref())
+                .is_some_and(|i| i.generation.is_none() && i.seed.is_some() && i.increment.is_some());
+            if was_auto || (auto.is_some() && !sql_server_identity) {
+                return Some("Kingbase AUTO_INCREMENT requires verified MySQL mode for the target database.".into());
+            }
+            continue;
+        }
+        let Some(extra) = auto else { continue };
+        if found {
+            return Some("Kingbase MySQL mode supports only one AUTO_INCREMENT column.".to_string());
+        }
+        found = true;
+        let existing_non_primary = was_auto && column.original.as_ref().is_some_and(|c| !c.is_primary_key);
+        let base = column.data_type.trim().split(['(', ' ']).next().unwrap_or("").to_ascii_lowercase();
+        if !matches!(
+            base.as_str(),
+            "tinyint" | "smallint" | "mediumint" | "int" | "integer" | "bigint" | "int2" | "int4" | "int8"
+        ) || extra.identity.is_some()
+            || extra.generated.is_some()
+            || !column.default_value.trim().is_empty()
+            || (!original.is_empty() && !was_auto)
+            || (!column.is_primary_key && !existing_non_primary)
+        {
+            return Some(format!(
+                "Kingbase AUTO_INCREMENT requires an integer key without a default or generation clause (column {}).",
+                column.name
+            ));
+        }
+    }
+    None
+}
+
+pub(super) fn column_extra_clause(
+    dialect: StructureDialect,
+    column: &EditableStructureColumn,
+    database_type: Option<DatabaseType>,
+    identifier_quote: Option<&str>,
+) -> Option<String> {
     let extra = column.extra.as_ref()?;
+    if kingbase_mysql(database_type, identifier_quote) && extra.auto_increment == Some(true) {
+        return Some("AUTO_INCREMENT".to_string());
+    }
     match dialect {
         StructureDialect::Sqlite => {
             if extra.auto_increment.unwrap_or(false) && column.is_primary_key {

@@ -14860,3 +14860,103 @@ fn kingbase_default_and_double_quote_modes_preserve_double_quotes_and_opengauss_
         assert_eq!(result.statements, vec!["ALTER TABLE `public`.`tbXXX` ADD COLUMN `flag` varchar(100);"]);
     }
 }
+
+#[test]
+fn kingbase_mysql_auto_increment_create_and_add_use_the_server_quote() {
+    let mut id = existing_pk_column("order`id", "integer", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let create = build_create_table_sql(options.clone());
+    assert!(create.warnings.is_empty(), "{:?}", create.warnings);
+    assert!(create.statements[0].contains("`order``id` integer AUTO_INCREMENT"), "{create:?}");
+    let add = build_table_structure_change_sql(options.clone());
+    assert!(
+        add.statements.iter().any(|sql| sql.contains("ADD `order``id` integer NOT NULL AUTO_INCREMENT")),
+        "{add:?}"
+    );
+    options.identifier_quote = Some("\"".to_string());
+    assert!(build_create_table_sql(options).statements.iter().all(|sql| !sql.contains("AUTO_INCREMENT")));
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_existing_pk_round_trip() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let enable = build_table_structure_change_sql(options.clone());
+    assert_eq!(enable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT;"]);
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let disable = build_table_structure_change_sql(options);
+    assert_eq!(disable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL;"]);
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_rejects_conflicting_drafts() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    options.columns[0].default_value = "42".to_string();
+    let result = build_table_structure_change_sql(options.clone());
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+    options.columns[0].default_value.clear();
+    let mut duplicate = options.columns[0].clone();
+    duplicate.name = "other".to_string();
+    options.columns.push(duplicate);
+    let result = build_create_table_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+}
+
+#[test]
+fn kingbase_rejects_mysql_auto_increment_drafts_without_a_verified_mode() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    for quote in [None, Some("\"".to_string())] {
+        options.identifier_quote = quote;
+        let mut create = options.clone();
+        create.columns[0].original = None;
+        let result = build_create_table_sql(create);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+        let result = build_table_structure_change_sql(options.clone());
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_must_not_outlive_the_primary_key() {
+    let mut id = existing_pk_column("id", "bigint", true, false);
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    assert!(super::column_format::kingbase_auto_increment_error(&options).is_some());
+    // Existing non-primary keys may be backed by a unique index.
+    options.columns[0].original.as_mut().unwrap().is_primary_key = false;
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_sql_server_identity_is_not_a_mysql_auto_increment_draft() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2) }),
+        ..Default::default()
+    });
+    let options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert!(result.statements[0].contains("GENERATED BY DEFAULT AS IDENTITY (START WITH 10 INCREMENT BY 2)"));
+}

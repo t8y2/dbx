@@ -350,7 +350,17 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
             StructureDialect::Postgres => {
-                statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote))
+                let auto_increment = column.extra.as_ref().and_then(|extra| extra.auto_increment);
+                let original_auto_increment =
+                    original.extra.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto_increment"));
+                if super::column_format::kingbase_mysql(options.database_type, identifier_quote)
+                    && auto_increment.is_some_and(|enabled| enabled != original_auto_increment)
+                {
+                    let clause = build_mysql_existing_column_clause(column, "");
+                    statements.push(format!("ALTER TABLE {table} {clause};"));
+                } else {
+                    statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote));
+                }
             }
             StructureDialect::Oracle => {
                 if options.database_type == Some(crate::models::connection::DatabaseType::Iris) {

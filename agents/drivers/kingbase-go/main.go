@@ -151,6 +151,7 @@ type server struct {
 	catalogOIDUnsupported           bool
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
+	infoExtraUnsupported            bool
 	indexOrdinalityUnsupported      bool
 	indexOrdinalityCastUnsupported  bool
 	indexKeyCountUnsupported        bool
@@ -529,6 +530,7 @@ func (s *server) connect(cp connectParams) error {
 	s.catalogOIDUnsupported = false
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
+	s.infoExtraUnsupported = false
 	s.indexOrdinalityUnsupported = false
 	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
@@ -735,6 +737,7 @@ func (s *server) disconnect() error {
 	s.catalogOIDUnsupported = false
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
+	s.infoExtraUnsupported = false
 	s.indexOrdinalityUnsupported = false
 	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false

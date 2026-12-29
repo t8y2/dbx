@@ -41,6 +41,9 @@ describe("column conditions panel", () => {
     local.value = { 0: new Set(["new"]) };
     expect(panel.paused.value).toHaveLength(0);
     panel.toggle(0, "local");
+    panel.toggle(1, "server");
+    panel.reset(1);
+    expect(panel.paused.value.map((row) => row.columnIndex)).toEqual([0]);
     scope.value = "second";
     expect(panel.paused.value).toHaveLength(0);
     panel.toggle(0, "local");
@@ -80,4 +83,14 @@ it("removes one generated copy, keeps equal manual predicates and preserves sibl
   expect(withoutColumnConditions(where.value, restored)).toBe("x = 1");
   panel.remove(2, "server");
   expect(where.value).toBe("(x = 1) AND (x = 1)");
+});
+
+it("keeps an identical handwritten condition when restoring a paused filter", () => {
+  const { panel, where, server, run } = fixture();
+  panel.toggle(1, "server");
+  where.value = "x = 1";
+  panel.toggle(1, "server");
+  expect(where.value).toBe("x = 1");
+  expect(server.value[1]).toBeUndefined();
+  expect(run).toHaveBeenCalledTimes(1);
 });

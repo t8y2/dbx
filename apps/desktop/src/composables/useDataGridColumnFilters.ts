@@ -229,7 +229,9 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return !localFilterAllOptions.value.some((option) => option.label.toLowerCase() === normalized);
   });
 
+  let draftSession = 0;
   function openLocalFilter(columnIndex: number, requestedMode: DataGridLocalFilterMode = "local") {
+    draftSession++;
     options.onOpen?.();
     state.localFilterSearch.value = "";
     const mode = requestedMode === "server" && options.canUseServerColumnFilter.value ? "server" : "local";
@@ -357,21 +359,29 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return resultType ? { data_type: resultType } : tableColumn;
   }
 
-  function checkCurrentDraft(draft: DataGridLocalFilterDraft) {
+  function checkCurrentDraft(draft: DataGridLocalFilterDraft, typed = false) {
+    const session = draftSession;
     const scope = options.scopeIdentity.value;
     const result = options.getResult();
     const search = state.localFilterSearch.value;
     const where = options.whereFilterInput.value;
     const keys = [...draft.values];
-    return () =>
-      options.canEditServerWhere?.() !== false &&
-      draft === state.localFilterDraft.value &&
-      where === options.whereFilterInput.value &&
-      scope === options.scopeIdentity.value &&
-      result === options.getResult() &&
-      search === state.localFilterSearch.value &&
-      keys.length === draft.values.size &&
-      keys.every((key) => draft.values.has(key));
+    return () => {
+      const current = state.localFilterDraft.value;
+      return (
+        !!current &&
+        session === draftSession &&
+        current.columnIndex === draft.columnIndex &&
+        current.mode === draft.mode &&
+        current.touched === draft.touched &&
+        options.canEditServerWhere?.() !== false &&
+        where === options.whereFilterInput.value &&
+        scope === options.scopeIdentity.value &&
+        result === options.getResult() &&
+        search === state.localFilterSearch.value &&
+        (typed || (keys.length === current.values.size && keys.every((key) => current.values.has(key))))
+      );
+    };
   }
 
   async function applyServerColumnFilter(draft: DataGridLocalFilterDraft) {
@@ -419,7 +429,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const columnName = options.getResult().columns[draft.columnIndex];
     if (!columnName) return;
     const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
-    const stillCurrent = checkCurrentDraft(draft);
+    const stillCurrent = checkCurrentDraft(draft, true);
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),

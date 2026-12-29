@@ -1974,8 +1974,12 @@ const {
   toggleAllLocalFilterOptions,
   applyLocalFilter,
   applyTypedLocalFilterValue,
-  clearLocalFilter,
+  clearLocalFilter: clearActiveColumnFilters,
 } = localColumnFilterRuntime;
+function clearLocalFilter(columnIndex?: number, applyServerWhereFilter = true) {
+  columnPanel.reset(columnIndex);
+  clearActiveColumnFilters(columnIndex, applyServerWhereFilter);
+}
 
 const columnPanelScope = computed(() => JSON.stringify([structuredFilterScopeKey.value, structuredFilterCacheKey.value, props.tableMeta?.catalog, props.result.columns]));
 const columnPanel = useColumnConditionPanel({
@@ -2499,7 +2503,6 @@ function beginStructuredFilterApply(): () => boolean {
 }
 
 async function clearAllFilters() {
-  columnPanel.reset();
   beginStructuredFilterApply();
   typedWhereDraft.value = undefined;
   structuredWhereDraft.value = undefined;
@@ -2547,7 +2550,7 @@ function buildGroupedWhere(conditions: string[], rules: StructuredFilterRule[]):
   return result;
 }
 
-async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]) {
+async function applyStructuredWhere(where: string, rules: StructuredFilterRule[], nextSort?: string) {
   appliedStructuredRules.value = where ? rules : undefined;
   if (rulesReplaceWhere()) {
     typedWhereDraft.value = undefined;
@@ -2561,7 +2564,12 @@ async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]
   structuredWhereDraft.value = undefined;
   if (filterEditorView.value === "quick") filterBuilderOpen.value = false;
   persistStructuredFilterState();
-  await applyWhereFilter();
+  if (nextSort === undefined) return applyWhereFilter();
+  // Use the normal sort path for one query and the same tab state as a standalone sort.
+  const whereInput = currentWhereInput();
+  if (whereInput) rememberDataGridConditionHistory("where", conditionHistoryScope.value, whereInput);
+  emit("update:whereInput", whereInput ?? "");
+  await applyOrderBySearch(undefined, nextSort);
 }
 
 function acceptQuickFilterSuggestionForApply(ruleId?: string) {
@@ -2602,8 +2610,7 @@ async function applyStructuredFilters() {
     toast(t("grid.filterBuilderCompleteRuleFirst"));
     return;
   }
-  if (nextSort !== undefined) sortBuilder.markApplied(nextSort);
-  await applyStructuredWhere(where, rules);
+  await applyStructuredWhere(where, rules, nextSort);
 }
 
 const applyingOnlyStructuredFilter = ref(false);

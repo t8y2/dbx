@@ -2,17 +2,17 @@ import { normalizeWhereInput } from "@/lib/table/tableSelectSql";
 import { shallowRef, watch, type Ref } from "vue";
 import { appendColumnValueFilterCondition, removeColumnValueFilterCondition } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridCachedServerColumnFilter } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
-type Paused = { columnIndex: number; labels: string[] } & ({ mode: "local"; values: Set<string> } | { mode: "server"; filter: DataGridCachedServerColumnFilter });
+type Paused = { columnIndex: number; labels: string[] } & ({ mode: "local"; values: Set<string> } | { mode: "server"; filter: DataGridCachedServerColumnFilter; remaining: string });
 type Mode = Paused["mode"];
 
 // Keep inactive values out of the row matcher and the SQL/cache. A new
 // selection for the same column supersedes its previous suspended values.
 export function useColumnConditionPanel({ local, server, scope, where, run }: { local: Ref<Record<number, Set<string>>>; server: Ref<Record<number, DataGridCachedServerColumnFilter>>; scope: Readonly<Ref<string>>; where: Ref<string>; run: () => void }) {
   const paused = shallowRef<Paused[]>([]);
-  function reset() {
-    paused.value = [];
+  function reset(columnIndex?: number) {
+    paused.value = columnIndex === undefined ? [] : paused.value.filter((row) => row.columnIndex !== columnIndex);
   }
-  watch(scope, reset, { flush: "sync" });
+  watch(scope, () => reset(), { flush: "sync" });
   watch(
     [local, server],
     () => {
@@ -44,7 +44,7 @@ export function useColumnConditionPanel({ local, server, scope, where, run }: { 
       delete next[columnIndex];
       server.value = next;
       where.value = remaining;
-      if (hold) paused.value = [...paused.value, { columnIndex, mode, labels: filter.labels, filter }];
+      if (hold) paused.value = [...paused.value, { columnIndex, mode, labels: filter.labels, filter, remaining }];
       run();
     }
   }
@@ -53,7 +53,10 @@ export function useColumnConditionPanel({ local, server, scope, where, run }: { 
     if (!held) return deactivate(columnIndex, mode, true, labels);
     if (held.mode === "local") local.value = { ...local.value, [columnIndex]: held.values };
     else {
-      where.value = appendColumnValueFilterCondition(where.value, held.filter.condition);
+      // Preserve a duplicate that already existed when paused, but never adopt a new manual condition.
+      const condition = held.filter.condition;
+      if (removeColumnValueFilterCondition(held.remaining, condition) === normalizeWhereInput(held.remaining) && removeColumnValueFilterCondition(where.value, condition) !== normalizeWhereInput(where.value)) return;
+      where.value = appendColumnValueFilterCondition(where.value, condition);
       server.value = { ...server.value, [columnIndex]: held.filter };
       run();
     }

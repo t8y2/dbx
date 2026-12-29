@@ -507,6 +507,12 @@ pub fn prepare_data_grid_save_for_driver_profile(
     if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
         options.database_type = Some(DatabaseType::Tdengine);
     }
+    // The desktop uses the Informix dialect for GBase 8s connections.
+    if options.database_type == Some(DatabaseType::Informix)
+        && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("gbase8s"))
+    {
+        options.database_type = Some(DatabaseType::Gbase8s);
+    }
     let validation_error =
         prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
@@ -3194,6 +3200,18 @@ pub(crate) fn format_grid_sql_literal_with_context(
         return format_pg_array_sql_literal(arr);
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    // GBase 8s parses character literals according to the session's DBDATE.
+    // Construct a DATE from unambiguous components for both writes and predicates.
+    if database_type == Some(DatabaseType::Gbase8s)
+        && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("date"))
+        && text.len() == 10
+    {
+        if let Ok(date) = NaiveDate::parse_from_str(&text, "%Y-%m-%d") {
+            if date.year() >= 1000 && text == date.to_string() {
+                return format!("MDY({}, {}, {})", date.month(), date.day(), date.year());
+            }
+        }
+    }
     if database_type == Some(DatabaseType::Iotdb)
         && column_info.is_some_and(|column| {
             column.data_type.trim().split(['(', ' ']).next().is_some_and(|base| base.eq_ignore_ascii_case("timestamp"))
@@ -12101,6 +12119,67 @@ mod tests {
                 "INSERT INTO \"tenant_b\".\"TBLCUSPOSTMATERIALLOG\" (\"MONO\", \"ID\") VALUES ('dbx-insert-check', 461936049002043);",
             ]
         );
+    }
+
+    #[test]
+    fn gbase8s_date_edits_do_not_depend_on_session_dbdate() {
+        let save = |db, profile| {
+            prepare_data_grid_save_for_driver_profile(
+                DataGridSaveStatementOptions {
+                    database_type: Some(db),
+                    identifier_quote: Some(String::new()),
+                    compatibility_mode: None,
+                    server_version: None,
+                    table_meta: DataGridTableMeta {
+                        catalog: None,
+                        database: None,
+                        schema: None,
+                        table_name: "activity_vote_record".to_string(),
+                        primary_keys: vec!["id".to_string()],
+                        columns: Some(vec![
+                            column("id", "integer", false, None),
+                            column("created_date", "DATE", true, None),
+                        ]),
+                    },
+                    columns: vec!["id".to_string(), "created_date".to_string()],
+                    source_columns: None,
+                    rows: vec![vec![json!(1), Value::Null]],
+                    dirty_rows: vec![(0, vec![(1, json!("2026-11-09"))])],
+                    deleted_rows: vec![],
+                    new_rows: vec![vec![json!(2), json!("2024-02-29")]],
+                    include_database_name: false,
+                },
+                profile,
+            )
+        };
+        for result in [save(DatabaseType::Gbase8s, None), save(DatabaseType::Informix, Some("GBASE8S"))] {
+            assert_eq!(result.validation_error, None);
+            assert_eq!(
+                result.statements,
+                vec![
+                    "UPDATE activity_vote_record SET created_date = MDY(11, 9, 2026) WHERE id = 1;",
+                    "INSERT INTO activity_vote_record (id, created_date) VALUES (2, MDY(2, 29, 2024));"
+                ]
+            );
+            assert_eq!(
+                result.rollback_statements[1],
+                "UPDATE activity_vote_record SET created_date = NULL WHERE id = 1 AND created_date = MDY(11, 9, 2026);"
+            );
+        }
+        assert!(save(DatabaseType::Informix, None).statements[0].contains("created_date = '2026-11-09'"));
+        for (ty, value) in [
+            ("DATETIME", "2026-11-09"),
+            ("VARCHAR", "2026-11-09"),
+            ("DATE", "2026-02-29"),
+            ("DATE", "2026-11-09 15:32:00"),
+            ("DATE", "2026-11-09; DROP"),
+        ] {
+            let column = column("created_date", ty, true, None);
+            assert_eq!(
+                super::format_grid_sql_literal(&json!(value), Some(DatabaseType::Gbase8s), Some(&column)),
+                format!("'{value}'")
+            );
+        }
     }
 
     #[test]

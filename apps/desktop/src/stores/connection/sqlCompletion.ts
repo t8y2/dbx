@@ -1,3 +1,4 @@
+import { isDorisFamilyCatalogCapable } from "@/lib/database/databaseFeatureSupport";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -1803,7 +1804,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       indexCompletionTables(connectionId, database, schema, matches, catalog);
       return matches;
     }
-    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+    if (config && isDorisFamilyCatalogCapable(config.db_type, config.driver_profile?.toLowerCase())) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();

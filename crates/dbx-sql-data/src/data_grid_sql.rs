@@ -11721,7 +11721,25 @@ mod tests {
 
         let mut rowid_delete = rowid_base;
         rowid_delete.deleted_rows = vec![0];
-        assert_oracle_blob_reload_required(rowid_delete);
+        assert_oracle_blob_reload_required(rowid_delete.clone());
+        for (original, guard) in [
+            (Value::Null, "\"CONTENT\" IS NULL"),
+            (json!("0x"), "(DBMS_LOB.GETLENGTH(\"CONTENT\") = 0)"),
+            (
+                json!("0x00ff"),
+                "(DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'))",
+            ),
+        ] {
+            rowid_delete.rows[0][3] = original;
+            let prepared = prepare_data_grid_save(rowid_delete.clone());
+            assert_eq!(prepared.validation_error, None);
+            assert_eq!(
+                prepared.statements,
+                vec![expected_oracle_guarded_dml(&format!(
+                    "DELETE FROM \"APP\".\"FILES\" WHERE ROWIDTOCHAR(ROWID) = 'AAAFd1AAFAAAABSAA/' AND {guard}"
+                ))]
+            );
+        }
     }
 
     #[test]

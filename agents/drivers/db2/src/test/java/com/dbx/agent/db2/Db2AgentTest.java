@@ -607,6 +607,26 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void secondPageRetainsTheSpecificRoutineForSourceLookup() {
+        Db2Agent agent = new Db2Agent();
+        List<String> sql = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, sequentialPreparedConnection(
+            sql,
+            rows(row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", null, "SPECIFIC_NAME", "CALC_TAX_INT")),
+            rows(row("OBJECT_NAME", "CALC_TAX", "OBJECT_TYPE", "FUNCTION", "OBJECT_COMMENT", null, "SPECIFIC_NAME", "CALC_TAX_DEC")),
+            rows(row("SPECIFICNAME", "CALC_TAX_INT", "TEXT", "integer source"),
+                row("SPECIFICNAME", "CALC_TAX_DEC", "TEXT", "decimal source"))
+        ));
+        ObjectInfo first = agent.listObjects("APP", new MetadataListConstraints(null, 1, 0, List.of("FUNCTION"))).get(0);
+        ObjectInfo second = agent.listObjects("APP", new MetadataListConstraints(null, 1, 1, List.of("FUNCTION"))).get(0);
+        assertTrue(sql.get(1).contains("COUNT(*) OVER (PARTITION BY ROUTINENAME)"));
+        assertTrue(sql.get(1).endsWith("OFFSET 1 ROWS FETCH NEXT 1 ROWS ONLY"));
+        assertEquals("SPECIFIC:CALC_TAX_INT", first.getSignature());
+        assertEquals("SPECIFIC:CALC_TAX_DEC", second.getSignature());
+        assertEquals("decimal source", agent.getObjectSource("APP", second.getName(), "FUNCTION", second.getSignature()).getSource());
+    }
+
+    @Test
     void overloadedFunctionListingFallsBackToSpecificNameWhenRoutineParmsFails() {
         Db2Agent agent = new Db2Agent();
         TestSupport.setPrivateConnection(agent, sequentialPreparedConnectionWithFailureOnSecond(
@@ -620,8 +640,8 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
         List<ObjectInfo> objects = agent.listObjects("APP", new MetadataListConstraints(null, null, null, List.of("FUNCTION")));
 
         assertEquals(2, objects.size());
-        assertEquals("CALC_TAX_INT", objects.get(0).getSignature());
-        assertEquals("CALC_TAX_DEC", objects.get(1).getSignature());
+        assertEquals("SPECIFIC:CALC_TAX_INT", objects.get(0).getSignature());
+        assertEquals("SPECIFIC:CALC_TAX_DEC", objects.get(1).getSignature());
     }
 
     @Test

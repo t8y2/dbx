@@ -9515,6 +9515,49 @@ mod tests {
         assert!(triggers[0].starts_with("CREATE TRIGGER trg_work_log"));
     }
 
+    fn kingbase_table_ddl_dialect(mode: Option<&str>, quote: Option<&str>, has_functions: bool) -> DatabaseType {
+        let client = crate::db::agent_driver::AgentDriverClient::test_stub();
+        let pool =
+            crate::db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode.map(str::to_owned));
+        let pool = PoolKind::Agent(Arc::new(pool));
+        super::export_table_ddl_dialect(DatabaseType::Kingbase, Some(&pool), quote, has_functions)
+    }
+
+    #[test]
+    fn kingbase_pg_export_defers_function_indexes_and_triggers_with_their_comments() {
+        let table = r#"CREATE TABLE "public"."orders" ("id" integer, "note" text DEFAULT ';');"#;
+        let comment = r#"COMMENT ON TABLE "public"."orders" IS 'orders; CREATE INDEX';"#;
+        let index = "CREATE UNIQUE INDEX orders_id_idx ON public.orders USING btree (public.normalize_id(id));";
+        let index_comment = r#"COMMENT ON INDEX "public"."orders_id_idx" IS 'lookup; index';"#;
+        let trigger =
+            "CREATE TRIGGER orders_audit BEFORE INSERT ON public.orders FOR EACH ROW EXECUTE FUNCTION audit_orders();";
+        let ddl = [table, comment, index, index_comment, trigger].join("\n\n");
+
+        let dialect = kingbase_table_ddl_dialect(Some("pg"), Some("\""), true);
+        let (structure, indexes, triggers) = split_postgres_export_table_ddl(&ddl, dialect);
+        assert_eq!(structure, format!("{table}\n{comment}"));
+        assert_eq!(indexes, [index, index_comment]);
+        assert_eq!(triggers, [trigger]);
+    }
+
+    #[test]
+    fn kingbase_export_preserves_native_ddl_outside_pg_function_exports() {
+        for mode in [" PostgreSQL ", "POSTGRES"] {
+            assert_eq!(kingbase_table_ddl_dialect(Some(mode), Some("\""), true), DatabaseType::Postgres);
+        }
+        for (mode, quote, has_functions) in [
+            (Some("mysql"), Some("`"), true),
+            (Some("oracle"), Some("\""), true),
+            (Some("sqlserver"), Some("\""), true),
+            (None, None, true),
+            (Some("pg"), Some("`"), true),
+            (Some("pg"), Some("\""), false),
+        ] {
+            let dialect = kingbase_table_ddl_dialect(mode, quote, has_functions);
+            assert_eq!(dialect, DatabaseType::Kingbase, "{mode:?} {quote:?} {has_functions}");
+        }
+    }
+
     #[test]
     fn postgres_database_export_defers_constraint_triggers_only_for_postgres() {
         let ddl = "CREATE TABLE \"public\".\"items\" (\"id\" bigint);\nCREATE CONSTRAINT TRIGGER items_check AFTER INSERT ON public.items DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION check_items();";

@@ -13,7 +13,7 @@ use dbx_core::{
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
     document_ops::CollectionInfo,
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
@@ -165,6 +165,16 @@ pub struct BatchStatementResult {
     pub transaction_state: Option<crate::transaction::TransactionState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transaction_outcome: Option<crate::transaction::TransactionOutcome>,
+}
+
+/// Result of executing a SQL query through [`DbxBackend::execute_query_for_cursor`].
+pub struct QueryToolExecution {
+    pub tool_result: ToolResult,
+    pub query_result: Option<dbx_core::db::QueryResult>,
+    /// True when the backend executed with the server-side cursor snapshot
+    /// budget (so `query_result.rows` holds the full snapshot prefix up to
+    /// `snapshot_max_rows`). False when the backend only returned a single page.
+    pub snapshot_buffered: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -362,6 +372,9 @@ pub trait DbxBackend: Send + Sync {
             .map(|(connection_id, names)| (connection_id, McpConnectionGroupPath { ids: Vec::new(), names }))
             .collect())
     }
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
+        Ok(McpGroupLayout { connections: self.load_connection_group_details().await?, ..Default::default() })
+    }
     async fn execute_agent_tool(
         &self,
         connection: &ConnectionConfig,
@@ -384,6 +397,25 @@ pub trait DbxBackend: Send + Sync {
         permissions: AgentSqlPermissions,
     ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
         (self.execute_agent_tool(connection, database, "execute_query", arguments, permissions).await, None)
+    }
+    /// Runs `execute_query` with a bounded snapshot row budget so the MCP
+    /// server can paginate deterministically with server-side cursors.
+    ///
+    /// Backends that do not override this fall back to `execute_query_agent_tool`
+    /// with `snapshot_buffered = false`, signalling that truncated single-page
+    /// results cannot hold a server-side cursor (`cursor_unsupported: true`).
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let _ = snapshot_max_rows;
+        let (tool_result, query_result) =
+            self.execute_query_agent_tool(connection, database, arguments, permissions).await;
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
     #[cfg(feature = "mq-admin")]
     async fn send_message(
@@ -455,6 +487,15 @@ pub trait DbxBackend: Send + Sync {
     ) -> Result<Vec<BatchStatementResult>, String> {
         let _ = (connection, database, schema, sql, options);
         Err("SQL batch execution is not supported by this backend.".to_string())
+    }
+    /// Backends without a local pool can only use metadata for the selected database.
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        let info = connection.database_info.as_ref()?;
+        let known_database = info.current_database.as_deref().or(connection.database.as_deref());
+        if known_database.unwrap_or_default() != database {
+            return None;
+        }
+        info.compatibility_mode.clone()
     }
     /// Dialect-aware execution plan for a batch script, computed the way the core
     /// will split it (including the SQL Server agent `GO`-batch splitter), so the
@@ -700,6 +741,132 @@ impl std::fmt::Debug for WebBackend {
 }
 
 impl WebBackend {
+    async fn execute_web_query_tool(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        tool_name: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_byte_limit: Option<usize>,
+    ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
+        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
+        let result = async {
+            if tool_name != "execute_query" {
+                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
+            }
+            if connection.db_type == DatabaseType::MongoDb {
+                return Err(
+                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
+                );
+            }
+            self.ensure_connected(connection).await?;
+            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+
+            // Replicate the confirmed-SQL binding check here because the
+            // /api/query/execute endpoint performs its own risk checks but
+            // does NOT receive the confirmed_write_sql binding from the MCP
+            // layer.  Without this, a CLI/MCP agent could execute a different
+            // write/DDL statement after a single user confirmation.
+            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
+                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
+            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
+                if let Some(ref confirmed) = permissions.confirmed_write_sql {
+                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
+                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
+                    if normalized != normalized_confirmed {
+                        return Err(format!(
+                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
+                             Confirmed: {}\n\
+                             Attempted: {}",
+                            confirmed, sql,
+                        ));
+                    }
+                }
+            }
+
+            // Clamp page size to the published max_rows ceiling; when cursor
+            // snapshot buffering is enabled, request up to the bounded snapshot
+            // row cap so the MCP server can paginate deterministically without
+            // re-running SQL.
+            let max_rows = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
+            // Web接口没有逐行预算能力协商，远端只请求当前页，并在本地限制响应体大小。
+            let mut body =
+                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
+            if let Some(bytes) = snapshot_byte_limit {
+                body["maxResultBytes"] = json!(bytes);
+            }
+            // Stateful MCP sessions pin every query to the same backend pool.
+            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
+                body["clientSessionId"] = json!(client_session_id);
+            }
+            // The query timeout is resolved once here and carried on every
+            // request: policy > connection effective timeout (see
+            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
+            // global MCP policy value injected by the server; an absent value
+            // means inherit the connection's setting.
+            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
+                arguments.get("timeout_secs").and_then(Value::as_u64),
+                Some(connection),
+            ));
+            let mut response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
+            let query_result: dbx_core::db::QueryResult = if let Some(limit) = snapshot_byte_limit {
+                let mut bytes = Vec::new();
+                while let Some(chunk) =
+                    response.chunk().await.map_err(|error| format!("Invalid query response: {error}"))?
+                {
+                    if chunk.len() > limit.saturating_sub(bytes.len()) {
+                        return Err(
+                            "Web query page exceeds the byte limit. Reduce max_rows or select fewer columns.".into()
+                        );
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let result =
+                    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid query response: {error}"))?;
+                let mut page = dbx_core::query::truncate_result_with_max_rows(result, Some(max_rows));
+                page.spatial_values.truncate(page.rows.len());
+                page.deferred_large_value_cells.retain(|cell| cell.row_index < page.rows.len());
+                page.session_id = None;
+                page
+            } else {
+                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?
+            };
+            let content = match explicit_cell_window {
+                Some(window) => format_query_result_as_text(&query_result, max_rows, window)?,
+                None => format_query_result(&query_result, max_rows),
+            };
+            Ok((content, query_result))
+        }
+        .await;
+        match result {
+            Ok((content, query_result)) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content,
+                    is_error: false,
+                    explain_data: None,
+                },
+                Some(query_result),
+            ),
+            Err(error) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content: format!("Error: {error}"),
+                    is_error: true,
+                    explain_data: None,
+                },
+                None,
+            ),
+        }
+    }
+
     pub fn new(base_url: String, password: String) -> Result<Self, String> {
         let (proxy, no_proxy) = standard_web_proxy(&base_url);
         let tls_skip_verify = std::env::var("DBX_WEB_INSECURE_SKIP_VERIFY")
@@ -1532,12 +1699,16 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         self.state
             .storage
             .load_sidebar_layout()
             .await?
             .as_ref()
-            .map(connection_group_paths)
+            .map(connection_group_layout)
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -1589,6 +1760,36 @@ impl DbxBackend for LocalBackend {
             permissions,
         )
         .await
+    }
+
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let schema = arguments.get("schema").and_then(|value| value.as_str()).map(ToOwned::to_owned);
+        let call = ToolCall {
+            id: "mcp-execute_query".to_string(),
+            name: "execute_query".to_string(),
+            arguments,
+            provider_payload: None,
+        };
+        let (tool_result, query_result) = agent_tools::execute_query_tool_with_snapshot_limit(
+            &call,
+            &self.state,
+            &connection.id,
+            database,
+            schema.as_deref(),
+            &connection.db_type,
+            permissions,
+            snapshot_max_rows,
+        )
+        .await;
+        let snapshot_buffered = !tool_result.is_error && query_result.is_some();
+        QueryToolExecution { tool_result, query_result, snapshot_buffered }
     }
 
     #[cfg(feature = "mq-admin")]
@@ -1830,6 +2031,10 @@ impl DbxBackend for LocalBackend {
         drop(registered);
         let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
+    }
+
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        dbx_core::data::sql_file_import::sql_file_compatibility_mode(&self.state, &connection.id, database).await
     }
 
     async fn execution_plan(
@@ -2197,13 +2402,17 @@ impl DbxBackend for WebBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         let layout = self
             .request(reqwest::Method::GET, "/api/layout/sidebar", None)
             .await?
             .json::<Option<Value>>()
             .await
             .map_err(|error| format!("Invalid sidebar layout response: {error}"))?;
-        layout.as_ref().map(connection_group_paths).transpose().map(Option::unwrap_or_default)
+        layout.as_ref().map(connection_group_layout).transpose().map(Option::unwrap_or_default)
     }
 
     async fn execute_agent_tool(
@@ -2214,81 +2423,23 @@ impl DbxBackend for WebBackend {
         arguments: Value,
         permissions: AgentSqlPermissions,
     ) -> ToolResult {
-        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
-        let result = async {
-            if tool_name != "execute_query" {
-                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
-            }
-            if connection.db_type == DatabaseType::MongoDb {
-                return Err(
-                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
-                );
-            }
-            self.ensure_connected(connection).await?;
-            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+        self.execute_web_query_tool(connection, database, tool_name, arguments, permissions, None).await.0
+    }
 
-            // Replicate the confirmed-SQL binding check here because the
-            // /api/query/execute endpoint performs its own risk checks but
-            // does NOT receive the confirmed_write_sql binding from the MCP
-            // layer.  Without this, a CLI/MCP agent could execute a different
-            // write/DDL statement after a single user confirmation.
-            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
-                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
-            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
-                if let Some(ref confirmed) = permissions.confirmed_write_sql {
-                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
-                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
-                    if normalized != normalized_confirmed {
-                        return Err(format!(
-                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
-                             Confirmed: {}\n\
-                             Attempted: {}",
-                            confirmed, sql,
-                        ));
-                    }
-                }
-            }
-
-            // Clamp here too: the Web backend does not go through the in-process
-            // `execute_tool` clamp, so an unclamped value would bypass the
-            // published max_rows ceiling. `maxRows` also bounds how many rows the
-            // route fetches, not just how many are rendered.
-            let max_rows = arguments
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
-            let mut body =
-                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
-            // Stateful MCP sessions pin every query to the same backend pool.
-            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
-                body["clientSessionId"] = json!(client_session_id);
-            }
-            // The query timeout is resolved once here and carried on every
-            // request: policy > connection effective timeout (see
-            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
-            // global MCP policy value injected by the server; an absent value
-            // means inherit the connection's setting.
-            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
-                arguments.get("timeout_secs").and_then(Value::as_u64),
-                Some(connection),
-            ));
-            let response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
-            let query_result: dbx_core::db::QueryResult =
-                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?;
-            match explicit_cell_window {
-                Some(window) => format_query_result_as_text(&query_result, max_rows, window),
-                None => Ok(format_query_result(&query_result, max_rows)),
-            }
-        }
-        .await;
-        ToolResult {
-            tool_call_id: format!("mcp-{tool_name}"),
-            tool_name: tool_name.to_string(),
-            content: result.as_ref().cloned().unwrap_or_else(|error| format!("Error: {error}")),
-            is_error: result.is_err(),
-            explain_data: None,
-        }
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        _snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        use dbx_core::db::QuerySnapshotBudget;
+        let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
+        let (tool_result, query_result) = self
+            .execute_web_query_tool(connection, database, "execute_query", arguments, permissions, Some(bytes))
+            .await;
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
 
     #[cfg(feature = "mq-admin")]
@@ -3480,6 +3631,7 @@ fn infer_document_columns(documents: &[Value]) -> Vec<ColumnInfo> {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -3678,6 +3830,7 @@ mod unavailable_backend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::mcp_policy::connection_group_paths;
     use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},
@@ -4714,6 +4867,62 @@ mod tests {
         assert_eq!(agent_tools::agent_query_timeout_secs(Some(60), Some(&spanner)), 120);
         assert_eq!(agent_tools::agent_query_timeout_secs(Some(0), Some(&spanner)), 0);
         assert_eq!(agent_tools::agent_query_timeout_secs(None, Some(&spanner)), 120);
+    }
+
+    #[tokio::test]
+    async fn web_cursor_requests_one_page_and_stops_on_oversized_responses() {
+        use axum::{routing::post, Json, Router};
+        use dbx_core::db::QuerySnapshotBudget;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send, mut requests) = tokio::sync::mpsc::channel(2);
+        let router = Router::new().route(
+            "/api/query/execute",
+            post(move |Json(body): Json<Value>| {
+                let send = send.clone();
+                async move {
+                    send.send(body).await.unwrap();
+                    // 模拟忽略maxRows的旧服务，客户端也必须守住单页上限。
+                    let mut result = scalar_query_result("payload", json!("x".repeat(65536)));
+                    result.rows.push(vec![json!("extra")]);
+                    result.spatial_values = vec![vec![Some(4326)], vec![Some(3857)]];
+                    Json(result)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = mutation_test_connection();
+        backend.connected.lock().await.insert(connection.id.clone(), connection.clone());
+
+        for bytes in [128 * 1024, 1024] {
+            let query = backend.execute_query_for_cursor(
+                &connection,
+                "postgres",
+                json!({ "sql": "SELECT payload FROM items", "limit": 1 }),
+                AgentSqlPermissions::default(),
+                10_000,
+            );
+            let execution = QuerySnapshotBudget::new(10_000, bytes).scope(query).await;
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request["maxRows"], 1);
+            assert_eq!(request["maxResultBytes"], bytes);
+            assert!(!execution.snapshot_buffered);
+            if bytes == 1024 {
+                assert!(execution.tool_result.is_error);
+                assert!(execution.tool_result.content.contains("byte limit"));
+                assert!(execution.query_result.is_none());
+            } else {
+                assert!(!execution.tool_result.is_error);
+                let page = execution.query_result.unwrap();
+                assert_eq!(page.rows.len(), 1);
+                assert_eq!(page.spatial_values, vec![vec![Some(4326)]]);
+                assert!(page.truncated);
+            }
+        }
+        server.abort();
     }
 
     #[tokio::test]

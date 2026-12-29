@@ -6,11 +6,11 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { getStarRocksCapabilities } from "@/lib/table/starrocksCapabilities";
 import { starRocksAlterOptionsFromDdl, starRocksColumnDefinitionLocked, type StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import { getColumnDefaultValuePresets } from "@/lib/table/columnDefaultPresets";
-import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
-import { compactDdlSql } from "@/lib/sql/ddlCompact";
+import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
-import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { DEFAULT_DDL_TEXT_PREFERENCES, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -22,7 +22,17 @@ import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
 import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { executeOceanbasePrimaryKeyPlan, readOceanbasePrimaryKeySnapshot, prepareOraclePrimaryKeyChange, OceanbasePrimaryKeyValidationError, type ExistingPrimaryKeyChange, type OceanbasePrimaryKeyPlan, type PrimaryKeyTarget } from "@/lib/database/oceanbasePrimaryKey";
+import {
+  canQuickDropExistingPrimaryKey,
+  executeOceanbasePrimaryKeyPlan,
+  findExistingPrimaryKeyConstraint,
+  readOceanbasePrimaryKeySnapshot,
+  prepareOraclePrimaryKeyChange,
+  OceanbasePrimaryKeyValidationError,
+  type ExistingPrimaryKeyChange,
+  type OceanbasePrimaryKeyPlan,
+  type PrimaryKeyTarget,
+} from "@/lib/database/oceanbasePrimaryKey";
 import {
   executeOracleForeignKeyCreatePlan,
   executeOracleForeignKeyPlan,
@@ -111,6 +121,7 @@ import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
+import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
@@ -159,6 +170,7 @@ import {
   type TablePartitionSqlOptions,
 } from "@/lib/table/tableStructureEditorSql";
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
+import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
@@ -245,14 +257,17 @@ import {
   isMysqlEnumDataType,
   isMysqlCharacterDataType,
   isProtectedManticoreIdColumn,
+  isSqlServerComputedColumnExtra,
   isSqlServerIdentityCompatibleDataType,
   mysqlEnumDataType,
   parseExtraToColumnExtra,
   parseMysqlGeneratedColumnExtra,
+  parseSqlServerComputedColumnExtra,
   rehydrateColumnDraftsFromMetadata,
   resolveInsertColumnIndex,
   restoreCharacterLengthUnitsAfterSave,
   sameStructureIndexType,
+  sqlServerComputedColumnNeedsRebuild,
   supportsTableStructureExtendedProperties,
   structureColumnSelectionRange,
   isSyntheticContextMenuClick,
@@ -380,10 +395,25 @@ const rawDdlContent = ref("");
 const ddlStorageIncluded = ref(settingsStore.editorSettings.includeDdlStorage);
 const ddlCompacted = ref(settingsStore.editorSettings.compactDdlSql);
 const ddlIndexesSeparated = ref(settingsStore.editorSettings.separateDdlIndexes);
-const ddlContent = computed(() => {
-  const sql = applyDdlStoragePreference(rawDdlContent.value, databaseType.value, !ddlStorageIncluded.value);
-  return ddlCompacted.value ? compactDdlSql(sql, databaseType.value) : sql;
-});
+const ddlSchemaIncluded = ref(settingsStore.editorSettings.includeDdlSchema ?? DEFAULT_DDL_TEXT_PREFERENCES.includeDdlSchema);
+const ddlContent = computed(() =>
+  applyDdlTextPreferences(
+    rawDdlContent.value,
+    databaseType.value,
+    {
+      includeDdlStorage: ddlStorageIncluded.value,
+      compactDdlSql: ddlCompacted.value,
+      // Kingbase's editable DDL tab must always retain its schema qualifier (#15579).
+      includeDdlSchema: databaseType.value === "kingbase" ? true : ddlSchemaIncluded.value,
+    },
+    {
+      dialect: sqlFormatDialectForDbType(databaseType.value),
+      schema: props.schema || undefined,
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
+    },
+  ),
+);
 const ddlLoading = ref(false);
 const ddlLoadError = ref("");
 let ddlLoadRequestId = 0;
@@ -414,13 +444,14 @@ const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim()
 // editor settings, so flipping a switch in another DDL surface (dialog, sidebar
 // panel, data grid) silently changed this tab, and the other way round.
 const ddlPreferences = computed<DdlTextPreferences>({
-  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value, includeDdlSchema: ddlSchemaIncluded.value }),
   set: (next) => {
     const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
     if (!ddlDirty.value) ddlDraft.value = null;
     ddlStorageIncluded.value = next.includeDdlStorage;
     ddlCompacted.value = next.compactDdlSql;
     ddlIndexesSeparated.value = next.separateDdlIndexes;
+    ddlSchemaIncluded.value = next.includeDdlSchema;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -451,12 +482,13 @@ function formatStructureDdl(ddl: string): Promise<string> {
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
+      schema: props.schema || undefined,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
       // Kingbase can resolve an unqualified DDL target to a system table with
-      // the same name (#15579), so the editable DDL tab must keep the backend's
-      // schema qualifier. `ddlQualifiedPartCount` has no kingbase entry, so
-      // forcing the flag on only skips the stripping pass — no database segment
-      // is ever inserted.
-      includeDatabaseName: databaseType.value === "kingbase" ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      // the same name (#15579), and schema-aware engines keep their schema
+      // qualifier in the formatted baseline so the DDL tab's local "Include
+      // schema" switch can toggle it without reloading (#15020).
+      includeDatabaseName: databaseType.value === "kingbase" || supportsDdlSchemaPreference(databaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
     },
     settingsStore.editorSettings.sqlFormatter,
@@ -836,7 +868,23 @@ const pendingStatements = ref<string[]>([]);
 const warnings = ref<string[]>([]);
 function structureWarningText(warning: string): string {
   if (warning === "Table name is required.") return t("diagram.tableNameRequired");
-  return translateMysqlAutoIncrementWarning(t, warning);
+  const sqlServerEmptyExprMatch = warning.match(/^SQL Server computed column "(.+)" requires a non-empty formula expression\.$/);
+  if (sqlServerEmptyExprMatch) {
+    return t("structureEditor.sqlServerComputedEmptyExpressionWarning", { column: sqlServerEmptyExprMatch[1] });
+  }
+  const sqlServerPersistedNotNullMatch = warning.match(/^SQL Server computed column "(.+)" must be PERSISTED to be NOT NULL or part of a primary key\.$/);
+  if (sqlServerPersistedNotNullMatch) {
+    return t("structureEditor.sqlServerComputedPersistedNotNullWarning", { column: sqlServerPersistedNotNullMatch[1] });
+  }
+  const sqlServerDepMatch = warning.match(/^Cannot rebuild SQL Server computed column "(.+)": drop dependent index or foreign key \((.+)\) first\.$/);
+  if (sqlServerDepMatch) {
+    return t("structureEditor.sqlServerComputedDependencyWarning", { column: sqlServerDepMatch[1], dependencies: sqlServerDepMatch[2] });
+  }
+  const sqlServerPkRebuildMatch = warning.match(/^Primary key column "(.+)" cannot be rebuilt via DROP COLUMN and ADD from this editor; drop the primary key constraint first\.$/);
+  if (sqlServerPkRebuildMatch) {
+    return t("structureEditor.sqlServerComputedPkRebuildWarning", { column: sqlServerPkRebuildMatch[1] });
+  }
+  return translateSqlServerIdentityWarning(t, translateMysqlAutoIncrementWarning(t, warning));
 }
 const sqliteSchemaRevision = ref<string>();
 const foreignKeys = ref<EditableStructureForeignKey[]>([]);
@@ -960,10 +1008,10 @@ const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
 const partitionDialogError = ref("");
 
-// GaussDB/openGauss expose their partition tree, but their ALTER TABLE ...
+// GaussDB/openGauss/Dameng expose their partition tree, but their ALTER TABLE ...
 // ADD/DETACH and CREATE TABLE bound syntax differs from the PostgreSQL DDL this
 // editor generates, so partition changes stay disabled until that DDL exists.
-const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss");
+const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss" && databaseType.value !== "dameng");
 const canManagePartitions = computed(() => {
   if (!tableMetadataCapabilities.value.partitions || !partitionDdlSupported.value) return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
@@ -1406,7 +1454,7 @@ function columnChanged(column: EditableStructureColumn, index: number): boolean 
     column.isPrimaryKey !== original.is_primary_key ||
     !sameText(column.characterSet, original.character_set) ||
     !sameText(column.collation, original.collation) ||
-    (showExtendedProperties.value && JSON.stringify(column.extra) !== JSON.stringify(parseExtraToColumnExtra(original.extra, databaseType.value)))
+    (showExtendedProperties.value && JSON.stringify(column.extra) !== JSON.stringify(parseExtraToColumnExtra(original.extra, databaseType.value, original)))
   );
 }
 
@@ -1509,6 +1557,9 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
+const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
+const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay("Mod+Shift+C"));
+const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
 const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = embeddedShell ? 144 : 320;
@@ -1543,7 +1594,7 @@ const structureDensityMetrics: Record<
     columns: [28, 168, 136, 82, 60, 52, 108, 220, 80, 120, 144, 108],
     indexes: [280, 180, 60, 88, 124, 144, 120, 84, 70],
     minColumnWidth: 24,
-    minLengthColumnWidth: 140,
+    minLengthColumnWidth: 160,
     minIndexColumnWidth: 48,
     actionButtonWidth: 24,
     fontSize: 11,
@@ -1561,7 +1612,7 @@ const structureDensityMetrics: Record<
     columns: [32, 200, 160, 104, 72, 64, 128, 260, 90, 140, 160, 136],
     indexes: [320, 224, 72, 108, 148, 180, 148, 100, 84],
     minColumnWidth: 28,
-    minLengthColumnWidth: 156,
+    minLengthColumnWidth: 176,
     minIndexColumnWidth: 60,
     actionButtonWidth: 28,
     fontSize: 12,
@@ -1579,7 +1630,7 @@ const structureDensityMetrics: Record<
     columns: [36, 232, 188, 116, 84, 76, 152, 300, 100, 160, 188, 148],
     indexes: [360, 260, 84, 124, 176, 216, 176, 116, 104],
     minColumnWidth: 32,
-    minLengthColumnWidth: 176,
+    minLengthColumnWidth: 192,
     minIndexColumnWidth: 64,
     actionButtonWidth: 32,
     fontSize: 13,
@@ -2215,7 +2266,7 @@ const colLabels = computed(() => {
     { key: "type", label: t("structureEditor.dataType"), widthIndex: 2 },
   ];
   if (columnEditorControls.value.length) labels.push({ key: "length", label: t("structureEditor.length"), widthIndex: 3 });
-  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.nullable"), widthIndex: 4 });
+  if (columnEditorControls.value.nullable) labels.push({ key: "nullable", label: t("structureEditor.notNull"), widthIndex: 4 });
   if (columnEditorControls.value.primaryKey) labels.push({ key: "primaryKey", label: t("structureEditor.primaryKey"), widthIndex: 5 });
   if (columnEditorControls.value.defaultValue) labels.push({ key: "defaultValue", label: t("structureEditor.defaultValue"), widthIndex: 6 });
   if (columnEditorControls.value.comment) labels.push({ key: "comment", label: t("structureEditor.comment"), widthIndex: 7 });
@@ -2483,7 +2534,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
       return [dataTypeLengthInputValue(databaseType.value, column.dataType), dataTypeLengthUnitValue(databaseType.value, column.dataType)].filter(Boolean).join(" ");
     }
     case "nullable":
-      return column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
+      return !column.isNullable ? t("structureEditor.yes") : t("structureEditor.no");
     case "primaryKey":
       return column.isPrimaryKey ? t("structureEditor.yes") : t("structureEditor.no");
     case "defaultValue":
@@ -2623,6 +2674,10 @@ const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
+const forceSyncVersion = computed(() => {
+  const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
+  return tab?.structureForceSyncVersion ?? 0;
+});
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
@@ -2772,8 +2827,10 @@ watch(
   () => invalidateOracleIndexReady(),
 );
 const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle"));
+const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
+const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
 const currentPrimaryKeyIndex = computed(() => {
   const plan = existingPrimaryKeyPlan.value;
@@ -2923,19 +2980,27 @@ function primaryKeyError(error: unknown): string {
   return error instanceof OceanbasePrimaryKeyValidationError ? t(`oceanbasePrimaryKey.${error.key}`, error.values) : error instanceof Error ? error.message : String(error);
 }
 
-async function editExistingPrimaryKey(constraint: ConstraintInfo, remove = false) {
-  if (!canEditExistingPrimaryKey.value || saving.value || primaryKeyBusy.value) return;
-  const target = JSON.stringify(primaryKeyTarget());
-  await loadStructure(true, { columns: true, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true });
-  if (primaryKeyUnmounted || target !== JSON.stringify(primaryKeyTarget())) return;
-  const current = constraints.value.find((item) => item.name === constraint.name && item.constraint_type === "PRIMARY KEY");
-  if (!current || !current.columns.length) {
-    errorMessage.value = t("oceanbasePrimaryKey.incompleteMetadata");
+async function editExistingPrimaryKey(constraint: ConstraintInfo | undefined, remove = false) {
+  if (!canStartExistingPrimaryKeyEdit.value) return;
+  const target = JSON.stringify(oracleConstraintTarget());
+  const requestId = structureLoadRequestId + 1;
+  // The Oracle index baseline also reads columns. Keep edits made while that request is in flight.
+  const refresh = await loadStructure(true, { columns: false, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true, preserveIndexEdits: true });
+  if (primaryKeyUnmounted || requestId !== structureLoadRequestId || target !== JSON.stringify(oracleConstraintTarget()) || !canStartExistingPrimaryKeyEdit.value || refresh?.error) return;
+  const current = findExistingPrimaryKeyConstraint(constraints.value);
+  if (secondaryMetadataErrors.value.constraints || !current?.columns.length || (constraint && current.name !== constraint.name)) {
+    errorMessage.value = secondaryMetadataErrors.value.constraints || t("oceanbasePrimaryKey.incompleteMetadata");
     return;
   }
+  activeTab.value = "constraints";
   existingPrimaryKeyDraft.value = { name: current.name, originalColumns: [...current.columns], columns: remove ? [] : [...current.columns] };
   if (databaseType.value === "oracle") existingPrimaryKeyDraft.value.oracleIndex = { policy: "keep", owner: metadataSchema.value, name: "" };
   primaryKeyNewColumn.value = "";
+}
+
+async function startDropExistingPrimaryKey() {
+  if (!hasExistingOraclePrimaryKey.value) return;
+  await editExistingPrimaryKey(findExistingPrimaryKeyConstraint(constraints.value), true);
 }
 
 function moveExistingPrimaryKeyColumn(index: number, direction: number) {
@@ -3022,6 +3087,87 @@ function updateMysqlGeneratedStorage(column: EditableStructureColumn, storage: s
     column.extra.generated.storage = storage === "STORED" ? "STORED" : "VIRTUAL";
   }
 }
+
+// SQL Server computed columns (issue #16289). Reuses `extra.generated` with the
+// same tri-state contract: `undefined` inherits the original metadata,
+// `{ expression: "" }` (storage undefined) explicitly removes the computed
+// attribute (converting back to a plain column), and `{ expression, storage }`
+// configures `AS (<expression>) [PERSISTED]`.
+function hasOriginalSqlServerComputedColumn(column: EditableStructureColumn): boolean {
+  return structureDialect.value === "sqlserver" && isSqlServerComputedColumnExtra(column.original?.extra);
+}
+
+function isSqlServerComputedChecked(column: EditableStructureColumn): boolean {
+  if (structureDialect.value !== "sqlserver") return false;
+  if (column.extra.generated !== undefined) {
+    return column.extra.generated.expression.trim() !== "" || column.extra.generated.storage !== undefined;
+  }
+  return hasOriginalSqlServerComputedColumn(column);
+}
+
+function isSqlServerComputedActive(column: EditableStructureColumn): boolean {
+  return isSqlServerComputedChecked(column) && (column.extra.generated?.expression.trim() ?? "") !== "";
+}
+
+function isSqlServerComputedPersisted(column: EditableStructureColumn): boolean {
+  return isSqlServerComputedChecked(column) && (column.extra.generated?.storage === "PERSISTED" || column.extra.generated?.storage === "STORED");
+}
+
+function isSqlServerComputedUnloaded(column: EditableStructureColumn): boolean {
+  return hasOriginalSqlServerComputedColumn(column) && !parseSqlServerComputedColumnExtra(column.original?.extra ?? "") && column.extra.generated === undefined;
+}
+
+function sqlServerComputedExpressionPreview(column: EditableStructureColumn): string {
+  const expr = column.extra.generated?.expression.trim() ?? "";
+  if (expr) return `AS (${expr})`;
+  if (isSqlServerComputedUnloaded(column)) return t("structureEditor.computedDefinitionUnavailable");
+  return t("structureEditor.computedExpressionEmptyShort");
+}
+
+function sqlServerComputedSummaryTitle(column: EditableStructureColumn): string {
+  const expr = column.extra.generated?.expression.trim() ?? "";
+  if (!expr) return isSqlServerComputedUnloaded(column) ? t("structureEditor.computedDefinitionUnavailable") : t("structureEditor.computedExpression");
+  return isSqlServerComputedPersisted(column) ? `AS (${expr}) PERSISTED` : `AS (${expr})`;
+}
+
+function setSqlServerComputed(column: EditableStructureColumn, checked: boolean) {
+  if (column.markedForDrop) return;
+  if (checked) {
+    const original = column.original?.extra ? parseSqlServerComputedColumnExtra(column.original.extra) : undefined;
+    column.extra.generated = original ? { ...original } : { expression: "", storage: "VIRTUAL" };
+    if (!isSqlServerComputedPersisted(column)) {
+      column.isNullable = true;
+      column.isPrimaryKey = false;
+    }
+    return;
+  }
+  column.extra.generated = hasOriginalSqlServerComputedColumn(column) ? { expression: "" } : undefined;
+  if (!column.original && !column.dataType.trim()) {
+    column.dataType = defaultNewColumnDataType(databaseType.value, dataTypeOptions.value);
+  }
+}
+
+function updateSqlServerComputedExpression(column: EditableStructureColumn, expression: string) {
+  if (!column.extra.generated) {
+    column.extra.generated = { expression, storage: "VIRTUAL" };
+    return;
+  }
+  column.extra.generated.expression = expression;
+}
+
+function updateSqlServerComputedPersisted(column: EditableStructureColumn, persisted: boolean) {
+  if (!column.extra.generated) {
+    column.extra.generated = { expression: "", storage: persisted ? "PERSISTED" : "VIRTUAL" };
+  } else {
+    column.extra.generated.storage = persisted ? "PERSISTED" : "VIRTUAL";
+  }
+  if (!persisted) {
+    column.isNullable = true;
+    column.isPrimaryKey = false;
+  }
+}
+
+const sqlServerComputedRebuildColumns = computed(() => (structureDialect.value === "sqlserver" ? columns.value.filter((column) => sqlServerComputedColumnNeedsRebuild(column)) : []));
 function isSqliteAutoIncrement(column: EditableStructureColumn): boolean {
   return structureDialect.value === "sqlite" && column.isPrimaryKey && isSqliteIntegerType(column.dataType) && column.extra.autoIncrement === true;
 }
@@ -3344,6 +3490,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     includeDdlStorage: ddlStorageIncluded.value,
     compactDdlSql: ddlCompacted.value,
     separateDdlIndexes: ddlIndexesSeparated.value,
+    includeDdlSchema: ddlSchemaIncluded.value,
     newTableName: newTableName.value,
     tableComment: tableComment.value,
     originalTableComment: originalTableComment.value,
@@ -3445,6 +3592,14 @@ function restoreDraft(draft: TableStructureEditorDraft) {
     ddlStorageIncluded.value = draft.includeDdlStorage ?? !(draft.excludeDdlStorage ?? false);
     ddlCompacted.value = draft.compactDdlSql ?? false;
     ddlIndexesSeparated.value = draft.separateDdlIndexes ?? false;
+    ddlSchemaIncluded.value =
+      draft.includeDdlSchema ??
+      (databaseType.value === "kingbase" ||
+        applyDdlSchemaQualifier(rawDdlContent.value, {
+          dialect: sqlFormatDialectForDbType(databaseType.value),
+          databaseType: databaseType.value,
+          includeSchema: false,
+        }) !== rawDdlContent.value);
     ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
@@ -3852,6 +4007,13 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
       // draft (and the diff) exactly as the user last saw it.
       if (isMysqlGeneratedActive(column) && normalized.extra) {
         const { autoIncrement: _autoIncrement, onUpdateCurrentTimestamp: _onUpdate, ...restExtra } = normalized.extra;
+        normalized.extra = restExtra;
+        normalized.defaultValue = "";
+      }
+      // SQL Server computed columns cannot carry DEFAULT or IDENTITY; strip
+      // them from the SQL payload while active so unchecking restores them.
+      if (isSqlServerComputedActive(column) && normalized.extra) {
+        const { autoIncrement: _autoIncrement, identity: _identity, ...restExtra } = normalized.extra;
         normalized.extra = restExtra;
         normalized.defaultValue = "";
       }
@@ -5335,12 +5497,14 @@ function normalizedColumnSearch(value: string): string {
 
 const copyableSourceColumns = computed(() => {
   const databaseInfo = connection.value?.database_info;
-  const existingNames = new Set(columns.value.filter((column) => !column.markedForDrop).map((column) => tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo)));
-  return copySourceColumns.value.map((column) => ({
-    column,
-    details: copySourceColumnDetails(column, databaseType.value),
-    alreadyExists: existingNames.has(tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo)),
-  }));
+  const existingColumns = new Map(columns.value.filter((column) => !column.markedForDrop).map((column) => [tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo), column]));
+  const sourceDrafts = createColumnDrafts(copySourceColumns.value, databaseType.value);
+  return copySourceColumns.value.map((column, index) => {
+    const target = existingColumns.get(tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo));
+    const source = sourceDrafts[index];
+    const canSyncType = !!target && !!source.dataType.trim() && source.dataType !== target.dataType && !isColumnTypeDisabled(target);
+    return { column, details: copySourceColumnDetails(column, databaseType.value), alreadyExists: !!target, source, target, canSyncType };
+  });
 });
 
 const filteredCopyableSourceColumns = computed(() => {
@@ -5352,6 +5516,10 @@ const copyableSourceColumnNames = computed(() => copyableSourceColumns.value.fil
 const selectedCopySourceColumns = computed(() => {
   const selected = new Set(selectedCopySourceColumnNames.value);
   return copyableSourceColumns.value.filter(({ column, alreadyExists }) => !alreadyExists && selected.has(column.name)).map(({ column }) => column);
+});
+const selectedCopySourceTypes = computed(() => {
+  const selected = new Set(selectedCopySourceColumnNames.value);
+  return copyableSourceColumns.value.filter(({ column, canSyncType }) => canSyncType && selected.has(column.name));
 });
 const allCopyableSourceColumnsSelected = computed(() => copyableSourceColumnNames.value.length > 0 && copyableSourceColumnNames.value.every((name) => selectedCopySourceColumnNames.value.includes(name)));
 const copySourceTablesHasPreviousPage = computed(() => copySourceTablesOffset.value > 0);
@@ -5462,7 +5630,8 @@ async function loadCopySourceColumns(tableName: string) {
 }
 
 function toggleCopySourceColumns() {
-  selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? [] : [...copyableSourceColumnNames.value];
+  const selectedTypes = selectedCopySourceTypes.value.map(({ column }) => column.name);
+  selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? selectedTypes : [...copyableSourceColumnNames.value, ...selectedTypes];
 }
 
 function applyColumnDefinitions(text: string, reportDiagnostics = false): boolean {
@@ -5507,12 +5676,18 @@ function applyCopiedColumns() {
     return true;
   });
   const copiedColumns = createCopiedColumnDrafts(sourceColumns, databaseType.value, uuid);
-  if (!copiedColumns.length) return;
-  const insertAt = resolveInsertColumnIndex(columns.value, selectedColumnId.value);
-  columns.value.splice(insertAt, 0, ...copiedColumns);
-  const lastCopiedColumn = copiedColumns[copiedColumns.length - 1];
-  if (lastCopiedColumn) selectSingleColumn(lastCopiedColumn);
-  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  if (!copiedColumns.length && !selectedCopySourceTypes.value.length) return;
+  for (const { source, target } of selectedCopySourceTypes.value) {
+    if (!target) continue;
+    target.enumValues = source.enumValues ? [...source.enumValues] : undefined;
+    setColumnDataType(target, source.dataType);
+  }
+  if (copiedColumns.length) {
+    const insertAt = resolveInsertColumnIndex(columns.value, selectedColumnId.value);
+    columns.value.splice(insertAt, 0, ...copiedColumns);
+    selectSingleColumn(copiedColumns[copiedColumns.length - 1]);
+    if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  }
   copyColumnsDialogOpen.value = false;
 }
 
@@ -5525,6 +5700,36 @@ async function copyColumn(column: EditableStructureColumn) {
   selectSingleColumn(copiedColumn);
   if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
   await focusColumnNameInput(copiedColumn.id);
+}
+
+async function addComputedColumn(afterColumn?: EditableStructureColumn) {
+  if (!canAddColumn.value || structureDialect.value !== "sqlserver") return;
+  activeTab.value = "columns";
+  const column: EditableStructureColumn = {
+    id: `new:${uuid()}`,
+    name: "",
+    dataType: "",
+    enumValues: [],
+    isNullable: true,
+    defaultValue: "",
+    comment: "",
+    isPrimaryKey: false,
+    characterSet: "",
+    collation: "",
+    extra: {
+      generated: {
+        expression: "",
+        storage: "VIRTUAL",
+      },
+    },
+    markedForDrop: false,
+  };
+  const sourceIndex = afterColumn ? columns.value.findIndex((item) => item.id === afterColumn.id) : -1;
+  const insertAt = sourceIndex >= 0 ? sourceIndex + 1 : resolveInsertColumnIndex(columns.value, selectedColumnId.value);
+  columns.value.splice(insertAt, 0, column);
+  selectSingleColumn(column);
+  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  await focusColumnNameInput(column.id);
 }
 
 async function addColumn(afterColumn?: EditableStructureColumn) {
@@ -5692,7 +5897,74 @@ function isSqlServerIdentityChecked(column: EditableStructureColumn): boolean {
 }
 
 function canEditSqlServerIdentity(column: EditableStructureColumn): boolean {
-  return !column.original && !column.markedForDrop && isSqlServerIdentityCompatibleDataType(column.dataType);
+  if (column.original || column.markedForDrop || isSqlServerComputedChecked(column) || !isSqlServerIdentityCompatibleDataType(column.dataType)) return false;
+  return isSqlServerIdentityChecked(column) || !columns.value.some((candidate) => candidate !== column && !candidate.markedForDrop && isSqlServerIdentityChecked(candidate));
+}
+
+function sqlServerIdentityCheckboxTitle(column: EditableStructureColumn): string {
+  if (column.original) return t("structureEditor.sqlServerIdentityExistingReadonlyHint");
+  if (!isSqlServerIdentityCompatibleDataType(column.dataType)) return t("structureEditor.sqlServerIdentityTypeHint");
+  if (!canEditSqlServerIdentity(column)) return t("structureEditor.sqlServerIdentitySingleColumn");
+  return t("structureEditor.identity");
+}
+
+function sqlServerIdentitySeedDisplay(column: EditableStructureColumn): string {
+  return parseSqlServerIdentityInfo(column.original)?.seed ?? column.extra.identity?.seed?.toString() ?? "1";
+}
+
+function sqlServerIdentityIncrementDisplay(column: EditableStructureColumn): string {
+  return parseSqlServerIdentityInfo(column.original)?.increment ?? column.extra.identity?.increment?.toString() ?? "1";
+}
+
+function sqlServerIdentityOriginalCurrent(column: EditableStructureColumn): string | null {
+  return column.original?.identity_current?.trim() || null;
+}
+
+function sqlServerIdentityDraftCurrent(column: EditableStructureColumn): string {
+  if (column.extra.identity && column.extra.identity.currentValue !== undefined) {
+    return column.extra.identity.currentValue;
+  }
+  return sqlServerIdentityOriginalCurrent(column) ?? "";
+}
+
+function isSqlServerIdentityCurrentModified(column: EditableStructureColumn): boolean {
+  return isSqlServerIdentityReseedModified(sqlServerIdentityOriginalCurrent(column), column.extra.identity?.currentValue);
+}
+
+function isSqlServerIdentityCurrentValid(column: EditableStructureColumn): boolean {
+  return isSqlServerIdentityReseedInputValid(sqlServerIdentityOriginalCurrent(column), column.extra.identity?.currentValue);
+}
+
+function updateSqlServerIdentityCurrentValue(column: EditableStructureColumn, value: string) {
+  if (!column.original || column.markedForDrop || !isSqlServerIdentityChecked(column)) return;
+  const originalCurrent = sqlServerIdentityOriginalCurrent(column);
+  if (!column.extra.identity) {
+    column.extra.identity = {};
+  }
+  if (value === "" && originalCurrent === null) {
+    delete column.extra.identity.currentValue;
+  } else {
+    column.extra.identity.currentValue = value;
+  }
+}
+
+function onSqlServerIdentityCurrentInput(column: EditableStructureColumn, event: Event) {
+  const input = event.target as HTMLInputElement;
+  if (/^-?\d*$/.test(input.value)) {
+    updateSqlServerIdentityCurrentValue(column, input.value);
+    return;
+  }
+  input.value = sqlServerIdentityDraftCurrent(column);
+}
+
+function resetSqlServerIdentityCurrentValue(column: EditableStructureColumn) {
+  if (!column.extra.identity) return;
+  const originalCurrent = sqlServerIdentityOriginalCurrent(column);
+  if (originalCurrent === null) {
+    delete column.extra.identity.currentValue;
+  } else {
+    column.extra.identity.currentValue = originalCurrent;
+  }
 }
 
 function clearSqlServerIdentity(column: EditableStructureColumn) {
@@ -5809,10 +6081,14 @@ function updateDamengIdentityIncrement(column: EditableStructureColumn, value: s
 function updateColumnDataType(column: EditableStructureColumn, baseType: string) {
   if (isMysqlEnumDataType(databaseType.value, baseType)) {
     if (!column.enumValues?.length) column.enumValues = [""];
-    column.dataType = mysqlEnumDataType(column.enumValues);
+    setColumnDataType(column, mysqlEnumDataType(column.enumValues));
   } else {
-    column.dataType = combineDataTypeForDatabase(databaseType.value, baseType, getDefaultLengthForType(databaseType.value, baseType, { omitMysqlDeprecatedDefaults: usesMysql8SafeDefaults.value }));
+    setColumnDataType(column, combineDataTypeForDatabase(databaseType.value, baseType, getDefaultLengthForType(databaseType.value, baseType, { omitMysqlDeprecatedDefaults: usesMysql8SafeDefaults.value })));
   }
+}
+
+function setColumnDataType(column: EditableStructureColumn, dataType: string) {
+  column.dataType = dataType;
   syncSqlServerIdentityForDataType(column);
   syncDamengIdentityForDataType(column);
   // Clear charset/collation when switching to a non-character MySQL type
@@ -6469,6 +6745,7 @@ function commitColumnNameInput(column: EditableStructureColumn) {
 
 function isColumnTypeDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && starRocksColumnDefinitionLocked(column, starrocksAlterContext.value)) return true;
+  if (isSqlServerComputedChecked(column)) return true;
   return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterType);
 }
 
@@ -6490,12 +6767,13 @@ function isColumnLengthUnitDisabled(column: EditableStructureColumn): boolean {
 
 function isColumnNullableDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && (starRocksColumnDefinitionLocked(column, starrocksAlterContext.value) || column.original?.is_nullable)) return true;
+  if (isSqlServerComputedChecked(column) && !isSqlServerComputedPersisted(column)) return true;
   return column.markedForDrop || column.isPrimaryKey || (!!column.original && !structureCapabilities.value.alterNullability);
 }
 
 function isColumnDefaultDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && starRocksColumnDefinitionLocked(column, starrocksAlterContext.value)) return true;
-  return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterDefault) || isMysqlGeneratedActive(column);
+  return column.markedForDrop || (!!column.original && !structureCapabilities.value.alterDefault) || isMysqlGeneratedActive(column) || isSqlServerComputedChecked(column);
 }
 
 function isColumnCommentDisabled(column: EditableStructureColumn): boolean {
@@ -6511,6 +6789,7 @@ function isColumnCharsetDisabled(column: EditableStructureColumn): boolean {
 function isPrimaryKeyDisabled(column: EditableStructureColumn): boolean {
   if (isCreatingForeignTable.value) return true;
   if (column.markedForDrop) return true;
+  if (isSqlServerComputedChecked(column) && !isSqlServerComputedPersisted(column)) return true;
   if (isCreateMode.value || structureCapabilities.value.alterPrimaryKey) return false;
   if (!structureCapabilities.value.addPrimaryKey) return true;
   return columns.value.some((candidate) => candidate.original?.is_primary_key);
@@ -8337,6 +8616,18 @@ function isShiftEnterShortcut(event: KeyboardEvent): boolean {
   return !event.isComposing && event.key === "Enter" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 }
 
+function isColumnGridShortcutTarget(target: Element): boolean {
+  // Text fields, selects and combobox triggers keep their native key handling;
+  // column field inputs are handled separately via focusedEditableColumn().
+  if (target.closest(COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR)) return false;
+  if (target.closest("[data-column-shortcut-surface]")) return true;
+  // Inside the column grid only the scroller itself is the shortcut surface:
+  // focused row controls (type picker, dropdown/popover triggers, row buttons)
+  // must keep their own keyboard behavior.
+  const grid = target.closest("[data-column-shortcut-grid]");
+  return !!grid && target === grid;
+}
+
 function isPlainStructureRefreshShortcut(event: KeyboardEvent): boolean {
   return !event.isComposing && !event.repeat && event.key === "F5" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
@@ -8368,6 +8659,18 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.defaultPrevented) return;
+  if (activeTab.value === "columns" && canAddColumn.value && isModShiftShortcut(event, "c") && !event.repeat) {
+    // Open the "copy fields from another table" picker (#13719, #17001). Kept outside
+    // the native-clipboard guard below so it still works while a column field input
+    // has focus, but still only inside this editor instance and outside dialogs/popovers.
+    const target = event.target;
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
+      event.preventDefault();
+      event.stopPropagation();
+      void openCopyColumnsDialog();
+      return;
+    }
+  }
   if (activeTab.value === "columns" && !eventTargetUsesNativeClipboard(event)) {
     if (isPlainClipboardShortcut(event, "a")) {
       event.preventDefault();
@@ -8381,25 +8684,19 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
       void copySelectedStructureColumns();
       return;
     }
-    // Open the "copy fields from another table" picker (#13719). Guarded like the
-    // clipboard shortcuts above so it never fires while typing into a native input,
-    // and only when the event originates inside this editor instance.
-    if (isModShiftShortcut(event, "c") && canAddColumn.value) {
-      const target = event.target;
-      if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
-        event.preventDefault();
-        event.stopPropagation();
-        void openCopyColumnsDialog();
-        return;
-      }
-    }
   }
   const focusedColumn = activeTab.value === "columns" ? focusedEditableColumn(event.target) : undefined;
-  if (focusedColumn && isShiftEnterShortcut(event) && canAddColumn.value) {
-    event.preventDefault();
-    event.stopPropagation();
-    void addColumn(focusedColumn);
-    return;
+  if (activeTab.value === "columns" && canAddColumn.value && isShiftEnterShortcut(event) && !event.repeat) {
+    // Shift+Enter inserts below the focused field input (#9870) and also accepts
+    // the column grid surface and its toolbar buttons so the hint works when focus
+    // is on the table itself rather than an input.
+    const target = event.target;
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]') && (focusedColumn || isColumnGridShortcutTarget(target))) {
+      event.preventDefault();
+      event.stopPropagation();
+      void addColumn(focusedColumn);
+      return;
+    }
   }
   if (focusedColumn && isPlainModShortcut(event, "d") && canAddColumn.value) {
     event.preventDefault();
@@ -8944,6 +9241,38 @@ watch(refreshVersion, (version, previous) => {
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
 });
 
+async function syncStructureFromRefreshedCache() {
+  if (isCreateMode.value || saving.value || !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value) return;
+  invalidateDraftHydration();
+  draftHydrated = false;
+  loadedMetadataFacets.clear();
+  triggers.value = [];
+  triggersLoaded.value = false;
+  constraints.value = [];
+  constraintsLoaded.value = false;
+  partitioning.value = null;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  ddlFetched.value = false;
+  ddlDraft.value = null;
+  ddlNeedsRefresh.value = false;
+  if (activeTab.value === "ddl") {
+    await Promise.all([fetchDdl(false), loadVisibleTableComment(false), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (activeTab.value === "layout") {
+    await Promise.all([fetchDorisLayout(false), loadVisibleTableComment(false)]);
+    markDraftHydratedAndSync();
+  } else {
+    await Promise.all([loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: false, forceMetadata: false, preserveDraft: false }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+  }
+}
+
+watch(forceSyncVersion, (version, previous) => {
+  if (version === previous || !version || isCreateMode.value) return;
+  void syncStructureFromRefreshedCache();
+});
+
 function pendingIndexRefreshToken() {
   const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
   const token = (tab ? tab.structureDraft : props.draft)?.indexesRefreshToken;
@@ -9435,13 +9764,32 @@ watch(
               </Popover>
               <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS" data-add-column-shortcut-tooltip>
                 <TooltipTrigger as-child>
-                  <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddColumn" :title="t('structureEditor.addColumn')" :aria-label="t('structureEditor.addColumn')" @click="addColumn">
+                  <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddColumn" :aria-label="t('structureEditor.addColumn')" aria-keyshortcuts="Shift+Enter" data-column-shortcut-surface @click="addColumn">
                     <Plus :class="structureIconClass" />
                     <span class="structure-toolbar-label">{{ t("structureEditor.addColumn") }}</span>
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="bottom" class="font-mono font-medium" data-add-column-shortcut-content>Shift+Enter</TooltipContent>
+                <TooltipContent side="bottom" data-add-column-shortcut-content>
+                  <div class="flex items-center gap-2">
+                    <span>{{ t("structureEditor.addColumn") }}</span>
+                    <kbd class="font-mono font-medium">{{ addColumnShortcutLabel }}</kbd>
+                  </div>
+                </TooltipContent>
               </Tooltip>
+              <Button
+                v-if="activeTab === 'columns' && structureDialect === 'sqlserver'"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action']"
+                :disabled="!canAddColumn"
+                :title="t('structureEditor.addComputedColumn')"
+                :aria-label="t('structureEditor.addComputedColumn')"
+                data-add-computed-column-button
+                @click="addComputedColumn()"
+              >
+                <SquareFunction :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.addComputedColumn") }}</span>
+              </Button>
               <Button
                 v-if="activeTab === 'columns' && !isCreateMode && (databaseType === 'starrocks' || databaseType === 'spark')"
                 variant="outline"
@@ -9455,22 +9803,28 @@ watch(
               >
                 <SlidersHorizontal :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("starrocksLayout.copyButton") }}</span>
               </Button>
-              <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS">
+              <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS" data-copy-columns-shortcut-tooltip>
                 <TooltipTrigger as-child>
                   <Button
                     size="sm"
                     variant="outline"
                     :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
                     :disabled="!canAddColumn"
-                    :title="t('structureEditor.copyColumns') + ' ⌘/Ctrl+Shift+C'"
                     :aria-label="t('structureEditor.copyColumns')"
+                    aria-keyshortcuts="Control+Shift+C Meta+Shift+C"
+                    data-column-shortcut-surface
                     @click="openCopyColumnsDialog"
                   >
                     <Copy :class="structureIconClass" />
                     <span class="structure-toolbar-label">{{ t("structureEditor.copyColumns") }}</span>
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="bottom" class="font-mono font-medium">⌘/Ctrl+Shift+C</TooltipContent>
+                <TooltipContent side="bottom" data-copy-columns-shortcut-content>
+                  <div class="flex items-center gap-2">
+                    <span>{{ t("structureEditor.copyColumns") }}</span>
+                    <kbd class="font-mono font-medium">{{ copyColumnsShortcutLabel }}</kbd>
+                  </div>
+                </TooltipContent>
               </Tooltip>
               <Button
                 v-if="activeTab === 'columns' && databaseType === 'mysql'"
@@ -9498,6 +9852,20 @@ watch(
               >
                 <Rows3 :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("grid.copyColumnNames") }}</span>
+              </Button>
+              <Button
+                v-if="activeTab === 'columns' && hasExistingOraclePrimaryKey"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary text-destructive hover:text-destructive']"
+                :disabled="!canStartExistingPrimaryKeyEdit"
+                :title="t('structureEditor.dropPrimaryKey')"
+                :aria-label="t('structureEditor.dropPrimaryKey')"
+                data-test="structure-drop-primary-key"
+                @click="startDropExistingPrimaryKey"
+              >
+                <KeyRound :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.dropPrimaryKey") }}</span>
               </Button>
               <Button
                 v-if="activeTab === 'columns'"
@@ -9599,6 +9967,7 @@ watch(
                   item-class="structure-column-virtual-row"
                   list-class="structure-column-virtual-list"
                   tabindex="-1"
+                  data-column-shortcut-grid
                   @keydown="onColumnGridKeydown"
                   @paste="onColumnGridPaste"
                   @contextmenu="openColumnWorkspaceContextMenu($event, columnContextMenuSlot.onContextMenu)"
@@ -9791,6 +10160,9 @@ watch(
                           <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
                             <div class="flex min-w-0 items-center gap-1">
                               <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @focus="editingColumnNameId = column.id" @blur="commitColumnNameInput(column)" />
+                              <Badge v-if="isSqlServerComputedChecked(column)" variant="secondary" class="h-4 shrink-0 px-1 text-[10px] font-medium" data-sqlserver-computed-badge :title="sqlServerComputedSummaryTitle(column)">
+                                {{ t("structureEditor.computedColumnBadge") }}
+                              </Badge>
                               <span
                                 v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
                                 class="inline-flex shrink-0 cursor-help text-warning"
@@ -9828,7 +10200,15 @@ watch(
                                 <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(value)]">{{ value }}</span>
                               </template>
                             </SearchableSelect>
-                            <Input v-else :model-value="gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))" :class="[structureControlClass, 'w-full']" disabled />
+                            <Input
+                              v-else
+                              :model-value="
+                                isSqlServerComputedChecked(column) ? (column.dataType ? gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType)) : t('structureEditor.computedTypeAuto')) : gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))
+                              "
+                              :title="isSqlServerComputedChecked(column) ? t('structureEditor.sqlServerComputedTypeHint') : undefined"
+                              :class="[structureControlClass, 'w-full']"
+                              disabled
+                            />
                           </td>
                           <td v-if="columnEditorControls.length" :class="[structureCellClass, structureColumnSelectionClass('length')]" :title="structureColumnClipboardValue(column, 'length') || undefined">
                             <Popover v-if="isMysqlEnumDataType(databaseType, column.dataType)">
@@ -9889,7 +10269,7 @@ watch(
                             <div v-else class="flex min-w-0 items-center gap-1">
                               <Input :model-value="dataTypeLengthInputValue(databaseType, column.dataType)" :class="[structureControlClass, 'min-w-0 flex-1']" :disabled="isColumnLengthDisabled(column)" @update:model-value="updateColumnDataTypeLength(column, $event)" />
                               <Select v-if="columnLengthUnitOptions(column).length" :model-value="dataTypeLengthUnitValue(databaseType, column.dataType) || '__default'" :disabled="isColumnLengthUnitDisabled(column)" @update:model-value="updateColumnDataTypeLengthUnit(column, $event)">
-                                <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-16 shrink-0']">
+                                <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-auto min-w-20 shrink-0 gap-1 px-2']">
                                   <SelectValue :placeholder="t('structureEditor.unitPlaceholder')" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -9900,7 +10280,7 @@ watch(
                             </div>
                           </td>
                           <td v-if="columnEditorControls.nullable" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('nullable')]">
-                            <input v-model="column.isNullable" type="checkbox" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.nullable')" />
+                            <input v-model="column.isNullable" type="checkbox" :true-value="false" :false-value="true" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.notNull')" />
                           </td>
                           <td v-if="columnEditorControls.primaryKey" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('primaryKey')]">
                             <input
@@ -9908,6 +10288,7 @@ watch(
                               type="checkbox"
                               :class="structureCheckboxClass"
                               :disabled="isPrimaryKeyDisabled(column)"
+                              :title="isPrimaryKeyDisabled(column) && hasExistingOraclePrimaryKey ? t('structureEditor.oraclePrimaryKeyManagedInConstraintsHint') : undefined"
                               :aria-label="t('structureEditor.primaryKey')"
                               @change="
                                 () => {
@@ -10192,29 +10573,150 @@ watch(
                                   />
                                 </template>
                               </template>
-                              <!-- SQL Server: IDENTITY -->
+                              <!-- SQL Server: Computed Column + IDENTITY -->
                               <template v-else-if="structureDialect === 'sqlserver'">
-                                <label :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
-                                  <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
+                                <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.computedColumn')">
+                                  <input
+                                    :checked="isSqlServerComputedChecked(column)"
+                                    type="checkbox"
+                                    :class="[structureCheckboxClass, 'shrink-0']"
+                                    :disabled="column.markedForDrop || isSqlServerIdentityChecked(column)"
+                                    data-sqlserver-computed-checkbox
+                                    @change="setSqlServerComputed(column, ($event.target as HTMLInputElement).checked)"
+                                  />
+                                  <span>{{ t("structureEditor.computedColumn") }}</span>
+                                </label>
+                                <Popover v-if="isSqlServerComputedChecked(column)">
+                                  <PopoverTrigger as-child>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      :class="[structureControlClass, 'mr-1 max-w-48 shrink-0 gap-1 px-1.5 font-mono', !isSqlServerComputedActive(column) && !isSqlServerComputedUnloaded(column) ? 'border-destructive/50 text-destructive' : '']"
+                                      :title="sqlServerComputedSummaryTitle(column)"
+                                      :aria-label="t('structureEditor.computedExpression')"
+                                      :disabled="column.markedForDrop"
+                                      data-sqlserver-computed-expression-trigger
+                                    >
+                                      <SquareFunction :class="[structureIconClass, 'shrink-0']" />
+                                      <span class="min-w-0 truncate">{{ sqlServerComputedExpressionPreview(column) }}</span>
+                                      <Badge v-if="isSqlServerComputedPersisted(column)" variant="outline" class="h-4 shrink-0 px-1 text-[10px] font-semibold" data-sqlserver-computed-persisted-badge>PERSISTED</Badge>
+                                    </Button>
+                                  </PopoverTrigger>
+                                  <PopoverContent align="start" class="w-96 space-y-2.5 p-3" data-sqlserver-computed-popover>
+                                    <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.computedExpression") }}</label>
+                                    <Input
+                                      :model-value="column.extra.generated?.expression ?? ''"
+                                      class="w-full font-mono"
+                                      :placeholder="t('structureEditor.computedExpressionPlaceholder')"
+                                      data-sqlserver-computed-expression
+                                      :aria-label="t('structureEditor.computedExpression')"
+                                      @update:model-value="(v) => updateSqlServerComputedExpression(column, String(v ?? ''))"
+                                    />
+                                    <p v-if="!isSqlServerComputedActive(column)" class="text-xs text-destructive" data-sqlserver-computed-empty-hint>
+                                      {{ isSqlServerComputedUnloaded(column) ? t("structureEditor.computedDefinitionUnavailableHint") : t("structureEditor.computedExpressionEmptyHint") }}
+                                    </p>
+                                    <label class="flex items-center gap-2 text-xs text-foreground">
+                                      <input :checked="isSqlServerComputedPersisted(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" data-sqlserver-computed-persisted @change="updateSqlServerComputedPersisted(column, ($event.target as HTMLInputElement).checked)" />
+                                      <span class="font-mono font-medium">PERSISTED</span>
+                                      <span class="text-muted-foreground">{{ t("structureEditor.computedPersistedLabel") }}</span>
+                                    </label>
+                                    <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.computedPersistedHint") }}</p>
+                                    <div v-if="sqlServerComputedColumnNeedsRebuild(column)" data-sqlserver-computed-popover-rebuild-warning class="flex gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs leading-5 text-amber-700 dark:text-amber-300">
+                                      <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                                      <span>{{ t("structureEditor.sqlServerComputedColumnRebuildHint") }}</span>
+                                    </div>
+                                  </PopoverContent>
+                                </Popover>
+                                <label :class="[structurePropertyLabelClass, 'shrink-0']" :title="sqlServerIdentityCheckboxTitle(column)">
+                                  <input
+                                    data-sqlserver-identity-checkbox
+                                    :checked="isSqlServerIdentityChecked(column)"
+                                    type="checkbox"
+                                    :class="[structureCheckboxClass, 'shrink-0']"
+                                    :disabled="!canEditSqlServerIdentity(column)"
+                                    @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)"
+                                  />
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
-                                <template v-if="isSqlServerIdentityChecked(column)">
+                                <template v-if="isSqlServerIdentityChecked(column) && !isSqlServerComputedChecked(column)">
                                   <Input
-                                    :model-value="column.extra.identity?.seed?.toString() ?? '1'"
-                                    type="number"
-                                    :class="[structureControlClass, 'w-14']"
+                                    :model-value="sqlServerIdentitySeedDisplay(column)"
+                                    :type="column.original ? 'text' : 'number'"
+                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
                                     :placeholder="t('structureEditor.identitySeed')"
+                                    :aria-label="t('structureEditor.identitySeed')"
+                                    :title="column.original ? `${t('structureEditor.identitySeed')}: ${sqlServerIdentitySeedDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identitySeed')"
                                     :disabled="!canEditSqlServerIdentity(column)"
+                                    data-sqlserver-identity-seed
                                     @update:model-value="(v) => updateSqlServerIdentitySeed(column, v)"
                                   />
                                   <Input
-                                    :model-value="column.extra.identity?.increment?.toString() ?? '1'"
-                                    type="number"
-                                    :class="[structureControlClass, 'w-14']"
+                                    :model-value="sqlServerIdentityIncrementDisplay(column)"
+                                    :type="column.original ? 'text' : 'number'"
+                                    :class="[structureControlClass, 'w-14 shrink-0 font-mono']"
                                     :placeholder="t('structureEditor.identityIncrement')"
+                                    :aria-label="t('structureEditor.identityIncrement')"
+                                    :title="column.original ? `${t('structureEditor.identityIncrement')}: ${sqlServerIdentityIncrementDisplay(column)} — ${t('structureEditor.sqlServerIdentityExistingReadonlyHint')}` : t('structureEditor.identityIncrement')"
                                     :disabled="!canEditSqlServerIdentity(column)"
+                                    data-sqlserver-identity-increment
                                     @update:model-value="(v) => updateSqlServerIdentityIncrement(column, v)"
                                   />
+                                  <Popover v-if="column.original">
+                                    <PopoverTrigger as-child>
+                                      <Button
+                                        variant="outline"
+                                        size="sm"
+                                        :disabled="column.markedForDrop || saving"
+                                        :class="[
+                                          'h-[var(--structure-control-height)] shrink-0 gap-1 rounded-[6px] px-1.5 font-mono text-[length:var(--structure-font-size)] font-normal',
+                                          !isSqlServerIdentityCurrentValid(column) ? 'border-destructive text-destructive' : isSqlServerIdentityCurrentModified(column) ? 'border-primary/60 bg-primary/5 text-primary' : 'text-muted-foreground',
+                                        ]"
+                                        :title="t('structureEditor.editSqlServerIdentityValue', { value: sqlServerIdentityDraftCurrent(column) || '—' })"
+                                        :aria-label="t('structureEditor.editSqlServerIdentityValue', { value: sqlServerIdentityDraftCurrent(column) || '—' })"
+                                        data-sqlserver-identity-editor-trigger
+                                      >
+                                        <span class="max-w-28 truncate">{{ t("structureEditor.identityCurrentBadge", { value: sqlServerIdentityDraftCurrent(column) || "—" }) }}</span>
+                                        <Pencil :class="structureIconClass" />
+                                      </Button>
+                                    </PopoverTrigger>
+                                    <PopoverContent align="start" class="w-80 space-y-2.5 p-3">
+                                      <div class="grid grid-cols-2 gap-2 rounded-md border bg-muted/30 p-2 text-xs">
+                                        <div>
+                                          <div class="text-[11px] text-muted-foreground">{{ t("structureEditor.identitySeed") }}</div>
+                                          <div class="mt-0.5 font-mono font-medium text-foreground" data-sqlserver-identity-popover-seed>{{ sqlServerIdentitySeedDisplay(column) }}</div>
+                                        </div>
+                                        <div>
+                                          <div class="text-[11px] text-muted-foreground">{{ t("structureEditor.identityIncrement") }}</div>
+                                          <div class="mt-0.5 font-mono font-medium text-foreground" data-sqlserver-identity-popover-increment>{{ sqlServerIdentityIncrementDisplay(column) }}</div>
+                                        </div>
+                                      </div>
+                                      <p class="text-[11px] leading-4 text-muted-foreground">{{ t("structureEditor.sqlServerIdentityExistingReadonlyHint") }}</p>
+                                      <div class="space-y-1.5">
+                                        <div class="flex items-center justify-between gap-2">
+                                          <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.identityCurrentValue") }}</label>
+                                          <button v-if="isSqlServerIdentityCurrentModified(column)" type="button" class="text-[11px] text-primary hover:underline" data-sqlserver-identity-reset @click="resetSqlServerIdentityCurrentValue(column)">
+                                            {{ t("structureEditor.resetIdentityCurrentValue") }}
+                                          </button>
+                                        </div>
+                                        <Input
+                                          :model-value="sqlServerIdentityDraftCurrent(column)"
+                                          inputmode="numeric"
+                                          autocomplete="off"
+                                          data-sqlserver-identity-current-input
+                                          :aria-label="t('structureEditor.identityCurrentValue')"
+                                          :placeholder="sqlServerIdentityOriginalCurrent(column) ?? t('structureEditor.identityCurrentUnset')"
+                                          class="w-full font-mono"
+                                          :class="!isSqlServerIdentityCurrentValid(column) ? 'border-destructive focus-visible:ring-destructive/30' : ''"
+                                          :disabled="column.markedForDrop || saving"
+                                          @input.capture="(event: Event) => onSqlServerIdentityCurrentInput(column, event)"
+                                        />
+                                        <p v-if="!isSqlServerIdentityCurrentValid(column)" class="text-xs text-destructive">
+                                          {{ t("structureEditor.sqlServerIdentityReseedIntegerHint", { column: column.name }) }}
+                                        </p>
+                                        <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.sqlServerIdentityReseedHint") }}</p>
+                                      </div>
+                                    </PopoverContent>
+                                  </Popover>
                                 </template>
                               </template>
                             </div>
@@ -10559,8 +11061,8 @@ watch(
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
                   <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
                   </template>
                   <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
                     <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>
@@ -10635,6 +11137,10 @@ watch(
                       >
                     </Select>
                     <Button variant="outline" size="sm" :disabled="primaryKeyBusy || !primaryKeyNewColumn" @click="addExistingPrimaryKeyColumn">{{ t("structureEditor.addColumn") }}</Button>
+                    <Button v-if="existingPrimaryKeyChanged" size="sm" :variant="!existingPrimaryKeyDraft.columns.length ? 'destructive' : 'default'" :disabled="!canApply" data-test="existing-primary-key-apply" @click="applyChanges">
+                      <Check class="h-3.5 w-3.5" />
+                      {{ !existingPrimaryKeyDraft.columns.length ? t("structureEditor.dropPrimaryKey") : t("structureEditor.apply") }}
+                    </Button>
                     <Button variant="ghost" size="sm" :disabled="primaryKeyBusy" @click="existingPrimaryKeyDraft = undefined">{{ t("common.cancel") }}</Button>
                   </div>
                   <div v-if="existingPrimaryKeyDraft.oracleIndex" class="space-y-1">
@@ -11049,7 +11555,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
+                <DdlStorageToggle :database-type="databaseType" :show-schema-toggle="databaseType !== 'kingbase'" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}
@@ -11117,6 +11623,14 @@ watch(
           <div v-if="hasSqliteTypeChange" class="mb-2 flex gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
             <Info :class="[structureIconClass, 'mt-0.5 shrink-0']" />
             <span>{{ t("structureEditor.sqliteRebuildNotice") }}</span>
+          </div>
+          <div
+            v-if="sqlServerComputedRebuildColumns.length && !ddlDirty"
+            data-sqlserver-computed-rebuild-notice
+            class="mb-2 flex gap-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-amber-700 dark:text-amber-300"
+          >
+            <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
+            <span>{{ t("structureEditor.sqlServerComputedRebuildNotice", { columns: sqlServerComputedRebuildColumns.map((column) => column.original?.name || column.name).join(", ") }) }}</span>
           </div>
           <div v-if="warnings.length" class="mb-2 space-y-1">
             <div v-for="warning in warnings" :key="warning" class="flex gap-1.5 rounded-md border border-yellow-300/40 bg-yellow-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-yellow-700 dark:text-yellow-300">
@@ -11297,7 +11811,12 @@ watch(
             <div class="flex items-center justify-between gap-2">
               <span class="text-sm font-medium">{{ t("structureEditor.copyColumnsSelectFields") }}</span>
               <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="copySourceColumnsLoading || copyableSourceColumnNames.length === 0" @click="toggleCopySourceColumns">
-                {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearSelection") : t("structureEditor.copyColumnsSelectAll") }}
+                <template v-if="copyableSourceColumns.some(({ canSyncType }) => canSyncType)">
+                  {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearNewSelection") : t("structureEditor.copyColumnsSelectAllNew") }}
+                </template>
+                <template v-else>
+                  {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearSelection") : t("structureEditor.copyColumnsSelectAll") }}
+                </template>
               </Button>
             </div>
             <Input v-model="copySourceColumnSearch" :placeholder="t('structureEditor.copyColumnsSearchFields')" />
@@ -11312,19 +11831,27 @@ watch(
               {{ t("structureEditor.copyColumnsNoMatchingFields") }}
             </div>
             <div v-else class="max-h-72 overflow-y-auto rounded-md border">
-              <label v-for="{ column, details, alreadyExists } in filteredCopyableSourceColumns" :key="column.name" class="flex cursor-pointer items-start gap-2 border-b px-3 py-2 last:border-b-0 hover:bg-muted/50" :class="alreadyExists ? 'cursor-not-allowed opacity-60' : ''">
-                <input v-model="selectedCopySourceColumnNames" type="checkbox" :value="column.name" :disabled="alreadyExists" class="mt-0.5 size-4 shrink-0 rounded border-input" />
+              <label
+                v-for="{ column, details, alreadyExists, source, target, canSyncType } in filteredCopyableSourceColumns"
+                :key="column.name"
+                class="flex cursor-pointer items-start gap-2 border-b px-3 py-2 last:border-b-0 hover:bg-muted/50"
+                :class="alreadyExists && !canSyncType ? 'cursor-not-allowed opacity-60' : ''"
+              >
+                <input v-model="selectedCopySourceColumnNames" type="checkbox" :value="column.name" :disabled="alreadyExists && !canSyncType" class="mt-0.5 size-4 shrink-0 rounded border-input" />
                 <span class="min-w-0 flex-1">
                   <span class="flex min-w-0 items-center gap-2">
                     <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ column.name }}</span>
-                    <span class="shrink-0 text-xs text-muted-foreground">{{ displayColumnDataType(databaseType, column.data_type) }}</span>
+                    <span class="min-w-0 truncate text-xs text-muted-foreground" :title="displayColumnDataType(databaseType, source.dataType)">{{ displayColumnDataType(databaseType, source.dataType) }}</span>
+                  </span>
+                  <span v-if="target" class="mt-0.5 block truncate text-xs text-muted-foreground" :title="displayColumnDataType(databaseType, target.dataType)">
+                    {{ t("structureEditor.copyColumnsCurrentType", { type: displayColumnDataType(databaseType, target.dataType) }) }}
                   </span>
                   <span v-if="(columnEditorControls.defaultValue && details.defaultValue) || (columnEditorControls.comment && details.comment)" class="mt-0.5 flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
                     <span v-if="columnEditorControls.defaultValue && details.defaultValue" class="min-w-0 truncate" :title="`${t('structureEditor.defaultValue')}: ${details.defaultValue}`">{{ t("structureEditor.defaultValue") }}: {{ details.defaultValue }}</span>
                     <span v-if="columnEditorControls.comment && details.comment" class="min-w-0 truncate" :title="`${t('structureEditor.comment')}: ${details.comment}`">{{ t("structureEditor.comment") }}: {{ details.comment }}</span>
                   </span>
                 </span>
-                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-[10px]">{{ t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
+                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-[10px]">{{ canSyncType ? t("structureEditor.copyColumnsSyncType") : t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
               </label>
             </div>
           </template>
@@ -11332,8 +11859,8 @@ watch(
 
         <DialogFooter>
           <Button variant="outline" @click="copyColumnsDialogOpen = false">{{ t("structureEditor.copyColumnsCancel") }}</Button>
-          <Button :disabled="!canAddColumn || !copySourceCompatible || !copySourceScopeReady || copySourceScopeLoading || copySourceTablesLoading || copySourceColumnsLoading || !!copySourceError || selectedCopySourceColumns.length === 0" @click="applyCopiedColumns">
-            {{ t("structureEditor.copyColumnsApply", { count: selectedCopySourceColumns.length }) }}
+          <Button :disabled="!canAddColumn || !copySourceCompatible || !copySourceScopeReady || copySourceScopeLoading || copySourceTablesLoading || copySourceColumnsLoading || !!copySourceError || selectedCopySourceColumns.length + selectedCopySourceTypes.length === 0" @click="applyCopiedColumns">
+            {{ selectedCopySourceTypes.length ? t("structureEditor.copyColumnsApplyWithTypes", { add: selectedCopySourceColumns.length, sync: selectedCopySourceTypes.length }) : t("structureEditor.copyColumnsApply", { count: selectedCopySourceColumns.length }) }}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { effectScope, shallowRef, type EffectScope } from "vue";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { CONNECTION_CLOSED_BY_USER_MESSAGE } from "@/stores/connection/connectionLifecycle";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import * as api from "@/lib/backend/api";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
@@ -29,6 +30,7 @@ function mockStore() {
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     getConfig: vi.fn(() => ({ username: "alice", db_type: "postgres" })),
     completionCacheRevision: vi.fn(() => 0),
+    isConnectionClosedByUser: vi.fn(() => false),
     refreshCompletionSchemas: vi.fn(async () => ["public"]),
     listCompletionTables: vi.fn(async () => [{ name: "orders" }]),
     lookupLocalCompletionColumns: vi.fn(() => []),
@@ -130,6 +132,18 @@ describe("editor metadata shared within a connection", () => {
     expect(b.metadata.cachedTables[0].name).toBe("orders");
   });
 
+  it("skips SQL Server insert hints while the connection is closed by the user", () => {
+    const store = mockStore();
+    const { metadata } = editor(store, { databaseType: "sqlserver", schema: "dbo" });
+    const columns = vi.spyOn(api, "getSqlServerColumnMetadata").mockResolvedValue([]);
+    store.isConnectionClosedByUser.mockReturnValue(true);
+    metadata.requestInsertValueHintTableColumns("orders");
+    expect(columns).not.toHaveBeenCalled();
+    store.isConnectionClosedByUser.mockReturnValue(false);
+    metadata.requestInsertValueHintTableColumns("orders");
+    expect(columns).toHaveBeenCalledOnce();
+  });
+
   it("coalesces SQL Server hints, discards obsolete responses and keeps the surviving editor updated", async () => {
     const store = mockStore();
     const sql = { databaseType: "sqlserver", schema: "dbo" };
@@ -192,15 +206,48 @@ describe("editor metadata shared within a connection", () => {
   });
 });
 
-function connection() {
+function connection(databaseType: "mysql" | "oracle" | "sqlserver" = "mysql") {
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() });
   setActivePinia(createPinia());
   const store = useConnectionStore();
-  store.addEphemeralConnection({ id: "c", db_type: "mysql", username: "alice", name: "db", host: "localhost", port: 3306, password: "" });
+  store.addEphemeralConnection({ id: "c", db_type: databaseType, username: "alice", name: "db", host: "localhost", port: 3306, password: "" });
   return store;
 }
 
 describe("connection completion cache", () => {
+  it.each(["mysql", "oracle", "sqlserver"] as const)("keeps %s disconnected when a draft editor remounts after a user close", async (databaseType) => {
+    const store = connection(databaseType);
+    store.connectedIds.delete("c");
+    store.userClosedConnectionIds.add("c");
+    const connect = vi.fn(async () => {
+      throw new Error("test connection attempt");
+    });
+    store.setBeforeConnectHandler(connect);
+    const schemas = vi.spyOn(api, "listSchemas").mockResolvedValue([]);
+    const { metadata } = editor(store, { databaseType, schema: "app" });
+    await metadata.prefetchCompletionTables();
+    expect(connect).not.toHaveBeenCalled();
+    expect(schemas).not.toHaveBeenCalled();
+    const table = { name: "orders", schema: "app", span: { start_line: 1, end_line: 1, start_column: 1, end_column: 7 } };
+    await expect(metadata.findExactSemanticDiagnosticTable(table)).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    await expect(metadata.ensureColumnsForTable(table)).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(connect).not.toHaveBeenCalled();
+    await expect(store.ensureConnected("c")).rejects.toThrow("test connection attempt");
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
+  it("still allows metadata to wake an idle connection", async () => {
+    const store = connection();
+    store.connectedIds.delete("c");
+    const connect = vi.fn(async () => {
+      throw new Error("test connection attempt");
+    });
+    store.setBeforeConnectHandler(connect);
+    vi.spyOn(api, "listSchemas").mockResolvedValue([]);
+    await editor(store, { databaseType: "mysql", schema: undefined }).metadata.prefetchCompletionTables();
+    expect(connect).toHaveBeenCalledOnce();
+  });
+
   it("retries stale listings outside the in-flight promise after table invalidation", async () => {
     const store = connection();
     const old = deferred<Array<{ name: string; table_type: string }>>();

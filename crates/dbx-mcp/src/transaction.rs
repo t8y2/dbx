@@ -9,7 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use dbx_core::db::QueryResult;
+use dbx_core::db::{QueryResult, QuerySnapshotBudget};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
@@ -267,6 +267,7 @@ enum Operation {
 
 struct Command {
     operation: Operation,
+    snapshot_budget: Option<QuerySnapshotBudget>,
     request_cancellation: CancellationToken,
     response: oneshot::Sender<Result<TransactionResult, TransactionFailure>>,
 }
@@ -485,7 +486,12 @@ impl TransactionLease {
         self.owner
             .inner
             .sender
-            .send(Command { operation, request_cancellation, response })
+            .send(Command {
+                operation,
+                snapshot_budget: QuerySnapshotBudget::current(),
+                request_cancellation,
+                response,
+            })
             .await
             .map_err(|_| self.owner.terminal_failure("TRANSACTION_CLOSED", "Transaction session is closed."))?;
         let result = result.await.map_err(|_| {
@@ -523,7 +529,13 @@ async fn run_owner(
             command = receiver.recv() => command,
         };
         let Some(command) = command else { break };
-        let terminal = handle_command(io.as_mut(), &inner, command, config.operation_timeout).await;
+        // 事务使用独立的所有者任务，预算只随本次命令传递，不能影响后续SQL或回滚。
+        let budget = command.snapshot_budget;
+        let operation = handle_command(io.as_mut(), &inner, command, config.operation_timeout);
+        let terminal = match budget {
+            Some(budget) => budget.scope(operation).await,
+            None => operation.await,
+        };
         if terminal {
             break;
         }
@@ -755,6 +767,7 @@ mod tests {
     #[derive(Clone)]
     enum Step {
         Success { in_transaction: bool },
+        CheckCursorBudget(Option<(usize, usize)>),
         PolicyError,
         ServerError { code: u16, message: &'static str },
         TransportError(&'static str),
@@ -805,6 +818,11 @@ mod tests {
             self.max_active_calls.fetch_max(active, Ordering::SeqCst);
             let result = match step {
                 Step::Success { in_transaction } => Ok(TransactionIoSuccess { result: empty_result(), in_transaction }),
+                Step::CheckCursorBudget(expected) => {
+                    let budget = super::QuerySnapshotBudget::current();
+                    assert_eq!(budget.map(|b| (b.max_rows, b.remaining_bytes)), expected);
+                    Ok(TransactionIoSuccess { result: empty_result(), in_transaction: true })
+                }
                 Step::PolicyError => Err(TransactionIoError::Policy("MYSQL_DATA_CHARSET_READ_ONLY".into())),
                 Step::ServerError { code, message } => {
                     Err(TransactionIoError::Server { code, message: message.to_string() })
@@ -855,6 +873,7 @@ mod tests {
     fn step_name(step: &Step) -> &'static str {
         match step {
             Step::Success { .. } => "success",
+            Step::CheckCursorBudget(_) => "cursor budget",
             Step::PolicyError => "policy error",
             Step::ServerError { .. } => "server error",
             Step::TransportError(_) => "transport error",
@@ -892,6 +911,23 @@ mod tests {
             operation_timeout: Duration::from_secs(30),
             cleanup_timeout: Duration::from_secs(1),
         }
+    }
+
+    #[tokio::test]
+    async fn transaction_cursor_budget_crosses_owner_queue_for_one_query_only() {
+        let (io, _) = ScriptedIo::new([
+            Step::Success { in_transaction: true },
+            Step::CheckCursorBudget(Some((550, 65536))),
+            Step::CheckCursorBudget(None),
+            Step::Success { in_transaction: false },
+        ]);
+        let owner = TransactionOwner::spawn(io, config());
+        owner.acquire().await.unwrap().begin().await.unwrap();
+        let query = owner.acquire().await.unwrap().query("SELECT payload FROM items", Some(1));
+        super::QuerySnapshotBudget::new(550, 65536).scope(query).await.unwrap();
+        owner.acquire().await.unwrap().query("SELECT 1", Some(1)).await.unwrap();
+        owner.acquire().await.unwrap().rollback().await.unwrap();
+        owner.close().await.unwrap();
     }
 
     #[tokio::test]

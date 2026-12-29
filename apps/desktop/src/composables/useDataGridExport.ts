@@ -12,7 +12,16 @@ import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import { supportsExportReadBatches } from "@/lib/table/tableDataExport";
 import * as api from "@/lib/backend/api";
 import { type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
-import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, type DataGridCopyExtractorId, type DataGridCopyPreference, type DataGridExtractRequest, type DataGridExtractorOptions, type DataGridPrimaryKeyMode, type DataGridSmartSingleColumnFormat } from "@/lib/dataGrid/dataGridCopyExtractor";
+import {
+  DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
+  type DataGridCopyExtractorId,
+  type DataGridCopyPreference,
+  type DataGridExtractRequest,
+  type DataGridExtractorOptions,
+  type DataGridPrimaryKeyMode,
+  type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
+} from "@/lib/dataGrid/dataGridCopyExtractor";
 import { useToast } from "@/composables/useToast";
 import { useExportTracker } from "@/composables/useExportTracker";
 import { clipboardCellValue, type CellValue } from "@/lib/dataGrid/cellValue";
@@ -151,6 +160,7 @@ export interface UseDataGridExportOptions {
   visibleColumnIndexes?: ComputedRef<number[]>;
   extractorOptions?: ComputedRef<DataGridExtractorOptions>;
   smartSingleColumnFormat?: ComputedRef<DataGridSmartSingleColumnFormat>;
+  smartMultiColumnFormat?: ComputedRef<DataGridSmartMultiColumnFormat>;
   sql: ComputedRef<string | undefined>;
   exportSql?: ComputedRef<string | undefined>;
   pageSql?: ComputedRef<string | undefined>;
@@ -171,6 +181,7 @@ export interface UseDataGridExportOptions {
   cellClipboardText?: (value: CellValue, columnIndex: number) => string | undefined;
   externalCellValue?: (value: CellValue, columnIndex: number) => CellValue;
   identifierQuote?: ComputedRef<string | undefined>;
+  compatibilityMode?: ComputedRef<string | undefined>;
   connectionId: ComputedRef<string | undefined>;
   database: ComputedRef<string | undefined>;
   context: ComputedRef<"results" | "table-data" | undefined>;
@@ -246,6 +257,7 @@ export interface UseDataGridExportOptions {
     runningMessage?: string;
     errorMessage: string | null;
     filePath: string | null;
+    webQueryResultDownload?: { exportId: string; generation: string };
     startedAt?: number;
     finishedAt?: number;
   }>;
@@ -943,6 +955,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     return buildDataGridCopyInsertStatement({
       databaseType: databaseType.value,
       identifierQuote: options.identifierQuote?.value,
+      compatibilityMode: options.compatibilityMode?.value,
       tableMeta: tableMeta.value,
       columns: data.columns,
       columnTypes: data.columnTypes,
@@ -1159,8 +1172,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     allColumnComments: allColumnCommentsOption,
     extractorOptions: extractorOptionsOption,
     smartSingleColumnFormat: options.smartSingleColumnFormat,
+    smartMultiColumnFormat: options.smartMultiColumnFormat,
     databaseType,
     identifierQuote,
+    compatibilityMode: options.compatibilityMode,
     tableMeta,
     database: options.database,
     includeDatabaseName: options.includeDatabaseName,
@@ -2846,7 +2861,17 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const ownsView = () => !task.removed && !scopeDisposed && currentExportViewId === exportId;
     const updateView = () => {
       if (ownsView()) {
-        if (exportProgressState) exportProgressState.value = { ...exportProgressState.value, status: task.status, startedAt: task.startedAt, finishedAt: task.finishedAt, errorMessage: task.errorMessage };
+        if (exportProgressState) {
+          const generation = task.webQueryResultDownloadGeneration;
+          exportProgressState.value = {
+            ...exportProgressState.value,
+            status: task.status,
+            startedAt: task.startedAt,
+            finishedAt: task.finishedAt,
+            errorMessage: task.errorMessage,
+            webQueryResultDownload: generation ? { exportId, generation } : undefined,
+          };
+        }
         if (exportCancelHandler) exportCancelHandler.value = task.canCancel === false || task.status === "Done" || task.status === "Error" || task.status === "Cancelled" ? null : () => tracker.cancelTask(exportId);
       }
     };
@@ -2891,9 +2916,10 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           }
         });
         if (!terminalSeen) tracker.updateTableExportTask(exportId, progress);
+        updateView();
         terminalSeen ||= progress.status === "Done" || progress.status === "Error" || progress.status === "Cancelled";
         if (progress.status === "Done" && !task.removed) {
-          notifyExportSuccess(openAfterExport ? undefined : outputPath);
+          if (!progress.webQueryResultDownloadGeneration) notifyExportSuccess(openAfterExport ? undefined : outputPath);
           if (openAfterExport && isTauriRuntime()) await api.openQueryResultTempFile(outputPath);
         }
         return terminalSeen ? "settled" : "unknown";
@@ -3404,11 +3430,12 @@ function isCopyInsertOmittedColumn(databaseType: DatabaseType | undefined, colum
   //（镜像 data_grid_sql 的 is_grid_insert_omitted_column）。
   const baseType = normalizedType?.split("(")[0]?.trim();
   if (databaseType === "sqlserver" && (baseType === "timestamp" || baseType === "rowversion")) return true;
-  const extra = columnInfo?.extra?.toLowerCase() ?? "";
+  const extra = columnInfo?.extra?.trim().toLowerCase() ?? "";
   const isAutoGenerated = isAutoGeneratedColumn(databaseType, column, tableMeta);
-  // SQL Server 计算列的 extra 是裸字符串 "computed"（sys.columns），与其它方言的 generated 关键字同样受「跳过计算列」开关控制。
+  // SQL Server 计算列的 extra 为 "computed" 或 "computed AS (...) [PERSISTED]"，与其它方言的 generated 关键字同样受「跳过计算列」开关控制。
+  const isSqlServerComputed = databaseType === "sqlserver" && (extra === "computed" || extra.startsWith("computed ") || /^as\s*\(/.test(extra));
   const isGeneratedExpression = /^\s*generated\s+always\s+as\s*\(/i.test(extra);
-  const isComputed = isGeneratedExpression || ((extra.includes("generated always as") || (databaseType === "sqlserver" && extra.trim() === "computed")) && !extra.includes("identity"));
+  const isComputed = isGeneratedExpression || ((extra.includes("generated always as") || isSqlServerComputed) && !extra.includes("identity"));
   const isPrimaryKey = isPrimaryKeyColumn(databaseType, column, tableMeta, knownColumns);
   return ((extractorOptions?.sql.skipGeneratedColumns ?? true) && isAutoGenerated && !isPrimaryKey) || ((extractorOptions?.sql.skipComputedColumns ?? true) && isComputed);
 }

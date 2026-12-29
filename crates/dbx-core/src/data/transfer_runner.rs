@@ -122,6 +122,7 @@ where
         // package approvals. Keep the later check after those awaited steps too.
         super::transfer::check_data_charset_transfer(&state, &request).await?;
         super::transfer::validate_transfer_database_pair(&request, &source_db_type, &target_db_type)?;
+        super::transfer::check_mysql_doris_target(&state, &request, &target_db_type).await?;
         if super::transfer::mysql_xugu::is_pair(&source_db_type, &target_db_type) {
             super::transfer::mysql_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
         }

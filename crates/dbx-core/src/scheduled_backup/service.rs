@@ -402,6 +402,7 @@ impl BackupService {
                         destination_directory: destination_directory.clone(),
                         trigger: "manual".into(),
                         source: IMPORTED_SOURCE.into(),
+                        desktop_fallback: false,
                         status: "success".into(),
                         started_at: started_at.clone(),
                         completed_at: Some(started_at),

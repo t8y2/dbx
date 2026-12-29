@@ -370,7 +370,7 @@ async fn snapshot_skips_local_discovery_while_explicit_discovery_deduplicates_an
 
     let service = service(dir.path(), Some(root.clone())).await;
     let mut existing = service.store.enqueue(request(schedule(&root).config)).await.unwrap();
-    service.store.claim().await.unwrap();
+    service.store.claim(false).await.unwrap();
     existing.status = "success".into();
     existing.files = vec![BackupFile {
         database: "app".into(),
@@ -411,6 +411,7 @@ async fn snapshot_skips_local_discovery_while_explicit_discovery_deduplicates_an
     let gz_run = runs.iter().find(|r| r.schedule_name == "prod-dump.sql.gz").unwrap();
     assert!(gz_run.id.starts_with(service::LOCAL_DISCOVERED_ID_PREFIX));
     assert_eq!((gz_run.source.as_str(), gz_run.status.as_str()), (IMPORTED_SOURCE, "success"));
+    assert!(!gz_run.desktop_fallback);
     assert!(!gz_run.files[0].owned);
     assert_eq!(service.file(&gz_run.id, 0).await.unwrap(), top_gz.canonicalize().unwrap());
     assert!(service.file(&gz_run.id, 1).await.is_err());

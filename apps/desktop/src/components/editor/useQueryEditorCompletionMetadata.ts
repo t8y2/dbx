@@ -708,7 +708,7 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
    * unscoped listing and resolve the schema through `currentSchema` (#15630).
    */
   async function prefetchCompletionTables(): Promise<void> {
-    if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata()) return;
+    if (!props.connectionId || props.database == null || usesLocalOnlyCompletionMetadata() || connectionStore.isConnectionClosedByUser(props.connectionId)) return;
     const owner = cache.value;
     if (owner.prefetch) return owner.prefetch;
     if (owner.warmed && owner.cachedTables.length) return;

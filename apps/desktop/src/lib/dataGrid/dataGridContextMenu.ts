@@ -156,6 +156,7 @@ export function createDataGridColumnContextMenuItems(options: {
   headerColumn: boolean;
   contextColumn: boolean;
   canCopyAlterSql: boolean;
+  copyAddColumnItem?: DataGridContextMenuItem;
   canCopyMetadata?: boolean;
   /** 当前列（或选中列）解析到了非空注释时才提供「复制列注释」。 */
   canCopyComment?: boolean;
@@ -203,6 +204,7 @@ export function createDataGridColumnContextMenuItems(options: {
     clearRememberedColumnWidths?: () => void;
   };
   filterSubmenu: DataGridContextMenuItem;
+  headerTools?: readonly DataGridContextMenuItem[];
   formatterSubmenu?: DataGridContextMenuItem;
   highlightSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
@@ -215,8 +217,10 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ label: options.labels.copyNames, action: options.actions.copyNames, icon: options.icons.copy });
     items.push({ label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
+    if (options.copyAddColumnItem) items.push(options.copyAddColumnItem);
     if (options.formatterSubmenu) items.push({ label: "", separator: true }, options.formatterSubmenu);
     if (options.highlightSubmenu) items.push(...(options.formatterSubmenu ? [] : [{ label: "", separator: true }]), { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
+    if (options.headerTools?.length) items.push({ label: "", separator: true }, ...options.headerTools);
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {
@@ -231,7 +235,7 @@ export function createDataGridColumnContextMenuItems(options: {
       { cellMenuActionId: "localAscending", label: options.labels.localAscending, action: () => options.actions.sort("asc", "local"), icon: options.icons.ascending },
       { cellMenuActionId: "localDescending", label: options.labels.localDescending, action: () => options.actions.sort("desc", "local"), icon: options.icons.descending },
     );
-    if (options.hasSort) items.push({ cellMenuActionId: "clearSort", label: options.labels.clearSort, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
+    if (options.hasSort) items.push({ cellMenuActionId: "clearSort", label: options.labels.clearSort, disabled: options.sortMode === "database" && options.databaseSortEnabled === false, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
     if (options.canFilter) items.push({ label: "", separator: true }, { ...options.filterSubmenu, cellMenuActionId: "filter" });
     if (!options.headerColumn && options.highlightSubmenu) items.push({ label: "", separator: true }, { ...options.highlightSubmenu, cellMenuActionId: "highlight" });
   }
@@ -312,6 +316,7 @@ export function createDataGridCellContextMenuItems(options: {
   labels: Record<"cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose", string>;
   icons: Pick<DataGridContextMenuIcons, "cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose">;
   actions: Record<"cellDetails" | "columnDetails" | "rowDetails" | "setNull" | "bulkEdit" | "transpose", () => void>;
+  shortcuts?: Partial<Record<"cellDetails" | "rowDetails", string>>;
   binaryTextPreviewItem?: DataGridContextMenuItem | null;
   pluginDecodeItem?: DataGridContextMenuItem | null;
   importItem?: DataGridContextMenuItem | null;
@@ -326,7 +331,7 @@ export function createDataGridCellContextMenuItems(options: {
   const items: DataGridContextMenuItem[] = [];
   if (options.hasCell) {
     if (options.hasColumn) {
-      items.push({ cellMenuActionId: "cellDetails", label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails });
+      items.push({ cellMenuActionId: "cellDetails", label: options.labels.cellDetails, action: options.actions.cellDetails, icon: options.icons.cellDetails, shortcut: options.shortcuts?.cellDetails });
       if (options.binaryTextPreviewItem) items.push({ ...options.binaryTextPreviewItem, cellMenuActionId: "binaryText" });
       if (options.pluginDecodeItem) items.push({ ...options.pluginDecodeItem, cellMenuActionId: "pluginDecode" });
       if (options.importItem) items.push({ ...options.importItem, cellMenuActionId: "binaryImport" });
@@ -334,7 +339,7 @@ export function createDataGridCellContextMenuItems(options: {
       if (options.foreignKeyItem) items.push({ ...options.foreignKeyItem, cellMenuActionId: "foreignKey" });
       items.push({ cellMenuActionId: "columnDetails", label: options.labels.columnDetails, action: options.actions.columnDetails, icon: options.icons.columnDetails });
     }
-    items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails }, { label: "", separator: true });
+    items.push({ cellMenuActionId: "rowDetails", label: options.labels.rowDetails, action: options.actions.rowDetails, icon: options.icons.rowDetails, shortcut: options.shortcuts?.rowDetails }, { label: "", separator: true });
   }
   if (!options.headerColumn) items.push({ ...options.copySubmenu, cellMenuActionId: "copy" });
   if (options.pasteCellItem) items.push({ ...options.pasteCellItem, cellMenuActionId: "paste" });
@@ -417,7 +422,7 @@ export function createDataGridSortMenuItems(options: { column: string; columnInd
       : []),
     { label: labels.currentPageAscending, value: "local-asc", icon: icons.ascending, checked: sorted && state.direction === "asc" && state.mode === "local", separatorBefore: databaseSortEnabled },
     { label: labels.currentPageDescending, value: "local-desc", icon: icons.descending, checked: sorted && state.direction === "desc" && state.mode === "local" },
-    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted, separatorBefore: true },
+    { label: labels.clear, value: "clear", icon: icons.clear, disabled: !sorted || (state.mode === "database" && !databaseSortEnabled), separatorBefore: true },
   ];
 }
 

@@ -943,6 +943,9 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         }
     }
 
+    /** Drivers that allow in-place JAR updates must distinguish versions at the same path. */
+    protected String loadedDriverIdentity() { return null; }
+
     private String buildPoolIdentity(ConnectParams params) {
         StringBuilder identity = new StringBuilder();
         appendPoolIdentity(identity, "agentClass", getClass().getName());
@@ -972,6 +975,10 @@ public abstract class AbstractJdbcAgent extends BaseDatabaseAgent {
         appendPoolIdentity(identity, "driverProfile", params.getDriver_profile());
         for (Map.Entry<String, String> entry : normalizedDriverProperties(params).entrySet()) {
             appendPoolIdentity(identity, "driverProperty:" + entry.getKey(), entry.getValue());
+        }
+        String loadedDriver = loadedDriverIdentity();
+        if (loadedDriver != null) {
+            appendPoolIdentity(identity, "loadedDriver", loadedDriver);
         }
         return identity.toString();
     }

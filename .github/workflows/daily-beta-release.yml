@@ -134,13 +134,15 @@ jobs:
           # Chinese, section-grouped notes like the stable releases. The script
           # exits non-zero when the window has no user-visible changes or the
           # model is unavailable, so the release still publishes either way.
-          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 20 --json tagName,isDraft \
-            --jq '[.[] | select(.isDraft == false) | .tagName] | .[0] // empty')"
+          # Component releases may be newer than the last published app.
+          previous_tag="$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts --json tagName \
+            --jq '[.[].tagName | select(test("^v[0-9]+[.][0-9]+[.][0-9]+(-beta[.][0-9]{8}[.][0-9]+)?$"))][0] // empty')"
           notes_args=(--generate-notes)
           if [[ -n "$previous_tag" ]] && notes="$(node .github/scripts/beta-release-notes.mjs --tag "$tag" --previous "$previous_tag" --ai)"; then
             printf '%s\n' "$notes" > /tmp/beta-release-notes.md
             notes_args=(--notes-file /tmp/beta-release-notes.md)
           else
+            if [[ -n "$previous_tag" ]]; then notes_args+=(--notes-start-tag "$previous_tag"); fi
             echo "::warning::Beta release notes fell back to GitHub's generated notes (previous=${previous_tag:-none})."
           fi
           gh release create "$tag" \
@@ -149,8 +151,11 @@ jobs:
             --draft \
             --title "DBX ${base_version} Beta ${date_suffix}.${sequence}" \
             "${notes_args[@]}"
+          # Only main may update the registry shared with stable clients.
+          release_agents=false
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then release_agents=true; fi
           GH_TOKEN="$RELEASE_WORKFLOW_TOKEN" gh workflow run release.yml \
             --repo "$GITHUB_REPOSITORY" \
             --ref "$tag" \
-            -f release_tag="$tag"
+            -f release_tag="$tag" -f release_agents="$release_agents"
           echo "Created beta draft release ${tag} and dispatched the Release workflow explicitly."

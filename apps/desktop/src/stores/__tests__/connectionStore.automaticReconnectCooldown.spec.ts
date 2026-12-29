@@ -145,7 +145,6 @@ describe("connectionStore: passive reconnect backoff", () => {
     "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
     "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
     "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors",
-    "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
     "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
     "MySQL connection failed: invalid peer certificate: UnknownIssuer",
   ])(
@@ -178,6 +177,82 @@ describe("connectionStore: passive reconnect backoff", () => {
       } finally {
         nowSpy.mockRestore();
       }
+    },
+    20_000,
+  );
+
+  it("allows a different default database under the same connection ID after 1044", async () => {
+    const { store, connectDb } = await setup();
+    const mysql = { ...pgConnection("conn-a"), db_type: "mysql" as const, port: 3306, database: "a" };
+    store.connections = [mysql];
+    connectDb.mockReset().mockRejectedValueOnce(new Error("ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'a'")).mockResolvedValue("conn-a");
+
+    await expect(store.connect(mysql)).rejects.toThrow("1044");
+    await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("1044");
+    expect(connectDb).toHaveBeenCalledTimes(1);
+    store.connections = [{ ...mysql, database: "b" }];
+    await expect(store.ensureConnected("conn-a", { passive: true })).resolves.toBeUndefined();
+    expect(connectDb).toHaveBeenCalledTimes(2);
+    expect(connectDb.mock.calls[1][0].database).toBe("b");
+  }, 20_000);
+
+  it("keeps repeated 1040 failures on a bounded cooldown and recovers without a manual retry", async () => {
+    const { store, connectDb } = await setup();
+    const mysql = { ...pgConnection("conn-a"), db_type: "mysql" as const, port: 3306 };
+    store.connections = [mysql];
+    connectDb.mockReset().mockRejectedValue(new Error("MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections"));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      for (let attempt = 1; attempt <= 5; attempt++) {
+        const request = attempt === 1 ? store.connect(mysql) : store.ensureConnected("conn-a", { passive: true });
+        await expect(request).rejects.toThrow("1040");
+        now += 14_999;
+        await expect(store.ensureConnected("conn-a", { passive: true })).rejects.toThrow("1040");
+        await expect(store.listCompletionTables("conn-a", "app")).rejects.toThrow("1040");
+        await expect(store.listCompletionSchemas("conn-a", "app")).rejects.toThrow("1040");
+        await expect(store.listCompletionDatabases("conn-a")).rejects.toThrow("1040");
+        expect(connectDb).toHaveBeenCalledTimes(attempt);
+        now += 1;
+      }
+      connectDb.mockResolvedValueOnce("conn-a");
+      await expect(store.ensureConnected("conn-a", { passive: true })).resolves.toBeUndefined();
+      expect(connectDb).toHaveBeenCalledTimes(6);
+      expect(store.connectedIds.has("conn-a")).toBe(true);
+    } finally {
+      clock.mockRestore();
+    }
+  }, 20_000);
+
+  it.each(["explicit", "passive"])(
+    "ignores a late %s handshake failure after credentials are edited",
+    async (mode) => {
+      const { store, connectDb } = await setup();
+      const mysql = { ...pgConnection("conn-a"), db_type: "mysql" as const, port: 3306, password: "old" };
+      store.connections = [mysql];
+      let rejectOld!: (error: Error) => void;
+      connectDb
+        .mockReset()
+        .mockImplementationOnce(
+          () =>
+            new Promise<string>((_, reject) => {
+              rejectOld = reject;
+            }),
+        )
+        .mockResolvedValue("conn-a");
+
+      const pending = mode === "explicit" ? store.connect(mysql) : store.ensureConnected("conn-a", { passive: true });
+      await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
+      await store.updateConnection({ ...mysql, password: "updated" });
+      await store.ensureConnected("conn-a", { passive: true });
+      expect(connectDb.mock.calls[1][0].password).toBe("updated");
+      rejectOld(new Error("ERROR 1045 (28000): Access denied for user"));
+      await expect(pending).rejects.toThrow("cancelled");
+      expect(store.connectionErrors["conn-a"]).toBeUndefined();
+      expect(store.connectedIds.has("conn-a")).toBe(true);
+      store.connectedIds.delete("conn-a");
+      await expect(store.ensureConnected("conn-a", { passive: true })).resolves.toBeUndefined();
+      expect(connectDb).toHaveBeenCalledTimes(3);
     },
     20_000,
   );

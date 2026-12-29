@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isNonRetryableAuthOrAccessError, isQueryConnectionInterruption, shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
+import { isNonRetryableAuthOrAccessError, isQueryConnectionInterruption, reconnectFailureKind, shouldMarkDisconnected } from "@/lib/connection/connectionHealth";
 
 describe("connectionHealth", () => {
   it.each(["duckdb_worker_exited", "duckdb_worker_killed", "DuckDB worker process exited", "DuckDB worker process was killed", "Lost connection to MySQL server during query", "MySQL server has gone away"])("recognizes a lost query response without changing connection policy: %s", (detail) => {
@@ -68,5 +68,17 @@ describe("connectionHealth", () => {
     for (const transient of ["MySQL connection failed: Connection refused (os error 61)", "Connection timed out after 5s", "Agent RPC error: ORA-12541: TNS:no listener", "MySQL connection failed: Server error: ERROR 10450 (HY000): synthetic code sharing 1045 prefix"]) {
       expect(isNonRetryableAuthOrAccessError(transient), transient).toBe(false);
     }
+  });
+
+  it("separates the scope of immediate MySQL rejections from the reconnect duration", () => {
+    for (const error of ["ERROR 1044 (42000)", "Access denied for user 'app'@'%' to database 'prod'"]) {
+      expect(reconnectFailureKind(error)).toBe("database");
+    }
+    for (const error of ["ERROR 1040 (08004)", "errno 1203", "ERROR HY000 (1226)", "Too many connections", "too many clients already"]) {
+      expect(reconnectFailureKind(error)).toBe("capacity");
+    }
+    expect(reconnectFailureKind("ERROR 1045 (28000): Access denied for user")).toBe("auth");
+    expect(reconnectFailureKind("ERROR 10440 (42000)")).toBe("transient");
+    expect(reconnectFailureKind("ERROR 10400 (08004)")).toBe("transient");
   });
 });

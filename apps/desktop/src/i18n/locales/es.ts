@@ -3008,6 +3008,7 @@ export default withEnglishFallback({
     recentTableClosed: "Cerrada recientemente",
     recentTabsTitle: "Pestañas recientes",
     compareSelectedResults: "Comparar resultados seleccionados",
+    compareOpenNeedsResults: "Cargue al menos dos conjuntos de resultados para compararlos.",
     compareResultsTitle: "Comparación de conjuntos de resultados",
     compareResultsLoadedOnly: "Mostrar solo las filas cargadas.",
   },

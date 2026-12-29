@@ -2829,6 +2829,7 @@ export default withEnglishFallback({
     recentTableClosed: "최근에 닫음",
     recentTabsTitle: "최근 탭",
     compareSelectedResults: "선택한 결과 비교",
+    compareOpenNeedsResults: "비교할 결과 집합을 두 개 이상 불러오세요.",
     compareResultsTitle: "결과 집합 비교",
     compareResultsLoadedOnly: "로드된 행만 표시합니다.",
   },

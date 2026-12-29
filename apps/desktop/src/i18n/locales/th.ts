@@ -3068,6 +3068,7 @@ export default withEnglishFallback({
     recentTableClosed: "ปิดล่าสุด",
     recentTabsTitle: "แท็บล่าสุด",
     compareSelectedResults: "เปรียบเทียบผลลัพธ์ที่เลือก",
+    compareOpenNeedsResults: "โหลดผลลัพธ์อย่างน้อยสองชุดเพื่อเปรียบเทียบ",
     compareResultsTitle: "เปรียบเทียบชุดผลลัพธ์",
     compareResultsLoadedOnly: "แสดงเฉพาะแถวที่โหลดแล้ว",
   },

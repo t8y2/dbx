@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { comparisonSources, currentComparison, initialComparison } from "./openResultComparison";
 import { computed, inject, ref, shallowRef, defineAsyncComponent, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
@@ -26,6 +27,7 @@ import {
   Check,
   ChevronsDown,
   CheckSquare2,
+  Columns2,
   Columns3,
   Columns3Cog,
   Copy,
@@ -185,6 +187,7 @@ const DamengUserAdmin = defineAsyncComponent(() => import("@/components/admin/Da
 const DamengRoleAdmin = defineAsyncComponent(() => import("@/components/admin/DamengRoleAdmin.vue"));
 const SolrAdmin = defineAsyncComponent(() => import("@/components/solr/SolrAdmin.vue"));
 const PluginFilesystemTab = defineAsyncComponent(() => import("@/components/plugins/PluginFilesystemTab.vue"));
+const OpenResultComparisonDialog = defineAsyncComponent(() => import("./OpenResultComparisonDialog.vue"));
 const ResultSetComparisonDialog = defineAsyncComponent(() => import("@/components/layout/ResultSetComparisonDialog.vue"));
 const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explain/ExplainPlanViewer.vue"));
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
@@ -859,6 +862,37 @@ const allResultExportSheets = computed(() => {
 type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
+function loadedSources() {
+  return comparisonSources(queryStore.tabs).map((source) => {
+    const config = connectionStore.getConfig(source.location.connectionId);
+    return { ...source, connectionName: config?.name ?? source.location.connectionId, databaseType: effectiveDatabaseTypeForConnection(config) };
+  });
+}
+const openComparison = shallowRef<{ sources: ReturnType<typeof loadedSources>; pair: [number, number] }>();
+function compareWithOpenResult(runId = props.activeTab.activeResultRunId) {
+  const sources = loadedSources();
+  const tab = props.activeTab;
+  const slot = tab.activeResultRunId === runId ? tab : tab.resultRuns?.find((run) => run.id === runId);
+  const index = slot?.activeResultIndex ?? sources.find((s) => s.tabId === tab.id && s.runId === runId)?.item.index ?? 0;
+  const pair = initialComparison(sources, tab.id, runId, index);
+  if (!pair) {
+    toast(t("tabs.compareOpenNeedsResults"));
+    return;
+  }
+  openComparison.value = { sources, pair };
+}
+watch(
+  () => !openComparison.value || currentComparison(openComparison.value.sources, queryStore.tabs),
+  (current) => {
+    if (!current) openComparison.value = undefined;
+  },
+);
+watch(
+  () => props.activeTab.id,
+  () => {
+    openComparison.value = undefined;
+  },
+);
 const comparisonItems = shallowRef<ResultSetItem[]>([]);
 const comparisonOpen = computed({
   get: () => comparisonItems.value.length > 0,
@@ -2276,6 +2310,7 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
   const savedRuns = props.activeTab.resultRuns ?? [];
   const index = savedRuns.findIndex((item) => item.id === run.id);
   return [
+    ...(props.activeTab.mode === "query" ? [{ label: t("tabs.compareResultsTitle"), icon: Columns2, action: () => compareWithOpenResult(run.id) }] : []),
     {
       label: t("tabs.renameResultRun"),
       action: () => openResultRunRename(run),
@@ -3043,6 +3078,9 @@ defineExpose({
               </template>
               <div class="ml-auto flex shrink-0 items-center gap-1">
                 <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
+                  <LightTooltip v-if="activeTab.mode === 'query' && !hasNeo4jNodes" :text="t('tabs.compareResultsTitle')">
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5" :disabled="activeTab.isExecuting" :aria-label="t('tabs.compareResultsTitle')" @click="compareWithOpenResult()"><Columns2 class="size-3.5" /></Button>
+                  </LightTooltip>
                   <DataGridCopyFormatControl
                     toolbar
                     :compact="resultToolbarTier >= 1 || hideToolbarLabels"
@@ -4709,6 +4747,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <OpenResultComparisonDialog v-if="openComparison" :sources="openComparison.sources" :pair="openComparison.pair" @close="openComparison = undefined" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

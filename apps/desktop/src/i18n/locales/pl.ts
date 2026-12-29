@@ -2548,6 +2548,7 @@ export default withEnglishFallback({
     settingsSaveFailed: "Nie udało się zapisać ustawień kart: {message}",
     recentTabsTitle: "Ostatnie karty",
     compareSelectedResults: "Porównaj wybrane wyniki",
+    compareOpenNeedsResults: "Wczytaj co najmniej dwa zestawy wyników do porównania.",
     compareResultsTitle: "Porównanie zestawów wyników",
     compareResultsLoadedOnly: "Wyświetlaj tylko załadowane wiersze.",
   },

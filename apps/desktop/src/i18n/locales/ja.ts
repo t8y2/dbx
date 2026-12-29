@@ -3182,6 +3182,7 @@ export default withEnglishFallback({
     recentTableClosed: "最近閉じた",
     recentTabsTitle: "最近のタブ",
     compareSelectedResults: "選択した結果を比較",
+    compareOpenNeedsResults: "比較するには結果セットを 2 つ以上読み込んでください。",
     compareResultsTitle: "結果セットの比較",
     compareResultsLoadedOnly: "読み込み済みの行のみを表示します。",
   },

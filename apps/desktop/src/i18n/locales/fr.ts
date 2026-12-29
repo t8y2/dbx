@@ -2865,6 +2865,7 @@ export default withEnglishFallback({
     ungroupedTabs: "Non groupés",
     recentTabsTitle: "Onglets récents",
     compareSelectedResults: "Comparer les résultats sélectionnés",
+    compareOpenNeedsResults: "Chargez au moins deux jeux de résultats pour les comparer.",
     compareResultsTitle: "Comparaison des jeux de résultats",
     compareResultsLoadedOnly: "Afficher uniquement les lignes chargées.",
   },

@@ -2918,6 +2918,7 @@ export default withEnglishFallback({
     recentTableClosed: "Недавно закрытые",
     recentTabsTitle: "Недавние вкладки",
     compareSelectedResults: "Сравнить выбранные результаты",
+    compareOpenNeedsResults: "Загрузите хотя бы два набора результатов для сравнения.",
     compareResultsTitle: "Сравнение наборов результатов",
     compareResultsLoadedOnly: "Отображаются только загруженные строки.",
   },

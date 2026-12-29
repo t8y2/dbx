@@ -2253,6 +2253,7 @@ export default withEnglishFallback({
     settingsSaveFailed: "Vərəq parametrlərini yadda saxlamaq mümkün olmadı: {message}",
     recentTabsTitle: "Son tablar",
     compareSelectedResults: "Seçilmiş nəticələri müqayisə et",
+    compareOpenNeedsResults: "Müqayisə üçün ən azı iki nəticə dəsti yükləyin.",
     compareResultsTitle: "Nəticə dəsti müqayisəsi",
     compareResultsLoadedOnly: "Yalnız yüklənmiş sətirlər göstərilir.",
     batchIncompleteResult: "Tam yüklənməyib",

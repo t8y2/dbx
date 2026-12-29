@@ -3007,6 +3007,7 @@ export default withEnglishFallback({
     closeWindow: "Fechar",
     recentTabsTitle: "Abas recentes",
     compareSelectedResults: "Comparar resultados selecionados",
+    compareOpenNeedsResults: "Carregue pelo menos dois conjuntos de resultados para comparar.",
     compareResultsTitle: "Comparação de conjuntos de resultados",
     compareResultsLoadedOnly: "Exibir apenas as linhas carregadas.",
   },

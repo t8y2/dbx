@@ -13,6 +13,7 @@ const props = defineProps<{
   database?: string;
   schema?: string;
   databaseType?: DatabaseType;
+  loadedOnly?: boolean;
 }>();
 const queryStore = useQueryStore();
 const { t } = useI18n();
@@ -24,7 +25,7 @@ const result = { ...props.item.result };
 
 onMounted(async () => {
   try {
-    metadata.value = await queryStore.resolveResultMetadataForBatch(props.tabId, props.item.result, "display");
+    if (!props.loadedOnly) metadata.value = await queryStore.resolveResultMetadataForBatch(props.tabId, props.item.result, "display");
   } finally {
     ready.value = true;
   }

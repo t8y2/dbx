@@ -2513,6 +2513,7 @@ export default withEnglishFallback({
     settingsSaveFailed: "Tidak dapat menyimpan pengaturan tab: {message}",
     recentTabsTitle: "Tab Terbaru",
     compareSelectedResults: "Bandingkan hasil yang dipilih",
+    compareOpenNeedsResults: "Muat minimal dua set hasil untuk dibandingkan.",
     compareResultsTitle: "Perbandingan kumpulan hasil",
     compareResultsLoadedOnly: "Hanya menampilkan baris yang telah dimuat.",
     batchIncompleteResult: "Belum dimuat lengkap",

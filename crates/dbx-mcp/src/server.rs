@@ -25,7 +25,7 @@ use crate::backend::{
 };
 use crate::cursor::{CursorLookupError, CursorOwnerContext, CursorPageResult, QueryCursorStore};
 use crate::explain::{build_explain_structured_content, format_explain_result_text, summarize_estimated_plan};
-use crate::http_auth::HttpAuth;
+use crate::http_auth::{AuthenticatedGeneration, HttpAuth};
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
 use crate::runtime::McpTransport;
 use crate::session::{McpSession, McpSessionStore};
@@ -1248,6 +1248,7 @@ pub struct DbxMcpServer {
     cursors: Arc<QueryCursorStore>,
     pending_salesforce_writes: Arc<PendingSalesforceWrites>,
     http_auth: Option<HttpAuth>,
+    authenticated_generation: Option<u64>,
     transport: McpTransport,
     sql_file_dir: Option<std::path::PathBuf>,
     tool_router: ToolRouter<Self>,
@@ -1912,6 +1913,7 @@ impl DbxMcpServer {
             cursors,
             pending_salesforce_writes,
             http_auth,
+            authenticated_generation: None,
             transport: McpTransport::Stdio,
             sql_file_dir: None,
             tool_router,
@@ -3278,6 +3280,18 @@ impl DbxMcpServer {
         self.execute_query_impl(request, false).await
     }
 
+    async fn initial_cursor_page(
+        &self,
+        owner: CursorOwnerContext,
+        result: dbx_core::db::QueryResult,
+        page_size: usize,
+    ) -> Result<CursorPageResult, CallToolResult> {
+        self.cursors
+            .paginate_initial_checked(owner, result, page_size, self.http_auth.as_ref())
+            .await
+            .map_err(|_| tool_error("CURSOR_EXPIRED", "The token changed before the cursor was created."))
+    }
+
     async fn execute_cursor_page(
         &self,
         request: ExecuteQueryRequest,
@@ -3321,6 +3335,9 @@ impl DbxMcpServer {
                 "CURSOR_EXPIRED",
                 format!("Cursor \"{cursor_id}\" is no longer valid after authentication token rotation."),
             );
+        }
+        if owner.auth_generation != self.authenticated_generation {
+            return tool_error("CURSOR_EXPIRED", "The request was authenticated under a different token generation.");
         }
         if owner.tool_name != tool_name {
             return tool_error(
@@ -3418,7 +3435,8 @@ impl DbxMcpServer {
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
         let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
         let started_at = Instant::now();
-        let mut page = match self.cursors.take_next_page(&cursor_id, &owner, page_size).await {
+        let next = self.cursors.take_next_page_checked(&cursor_id, &owner, page_size, self.http_auth.as_ref()).await;
+        let mut page = match next {
             Ok(page) => page,
             Err(CursorLookupError::Expired) => {
                 return tool_error(
@@ -3500,6 +3518,9 @@ impl DbxMcpServer {
                 raw_sql.to_string()
             }
         };
+        if self.http_auth.as_ref().is_some_and(|auth| auth.guard_generation(self.authenticated_generation).is_none()) {
+            return tool_error("CURSOR_EXPIRED", "The request is no longer authenticated.");
+        }
         let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
             .then(|| QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit));
         let cell_window = QueryCellWindow::from_options(request.cell_char_offset, request.cell_char_limit);
@@ -3795,7 +3816,7 @@ impl DbxMcpServer {
             sql: sql.clone(),
             allow_database_switch,
             was_read_only_sql,
-            auth_generation: self.http_auth.as_ref().map(HttpAuth::token_generation),
+            auth_generation: self.authenticated_generation,
         };
         if let Some(session) = session.as_ref().filter(|session| session.transaction_owner.is_some()) {
             if let Err(error) = validate_transaction_sql_shape(&sql) {
@@ -3890,7 +3911,10 @@ impl DbxMcpServer {
                     let pagination = if execution.result.columns.is_empty() {
                         QueryPaginationMeta { max_rows_clamped_to, ..Default::default() }
                     } else {
-                        let page = self.cursors.paginate_initial(cursor_owner, execution.result, page_size).await;
+                        let page = match self.initial_cursor_page(cursor_owner, execution.result, page_size).await {
+                            Ok(page) => page,
+                            Err(error) => return error,
+                        };
                         execution.result = page.result;
                         QueryPaginationMeta {
                             next_cursor: page.next_cursor,
@@ -3983,7 +4007,10 @@ impl DbxMcpServer {
                         QueryPaginationMeta { max_rows_clamped_to, ..Default::default() },
                     );
                 }
-                let page = self.cursors.paginate_initial(cursor_owner, query_result, page_size).await;
+                let page = match self.initial_cursor_page(cursor_owner, query_result, page_size).await {
+                    Ok(page) => page,
+                    Err(error) => return error,
+                };
                 let rendered = match format_cursor_page_text(&page, page_size, cell_window) {
                     Ok(rendered) => rendered,
                     Err(error) => return backend_tool_error("QUERY_FORMAT_ERROR", error),
@@ -7451,7 +7478,21 @@ impl ServerHandler for DbxMcpServer {
                     _ = cancellation.cancelled() => Ok(tool_error("REQUEST_CANCELLED", "The MCP request was cancelled.").into()),
                 }
             } else {
-                let tcc = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+                // 只信任认证中间件随本次HTTP请求传入的代次，不能在分发时补读当前令牌。
+                let mut bound;
+                let is_query = matches!(tool_name.as_str(), "dbx_execute_query" | "dbx_query");
+                let server = if self.http_auth.is_some() && is_query {
+                    bound = self.clone();
+                    bound.authenticated_generation = context
+                        .extensions
+                        .get::<axum::http::request::Parts>()
+                        .and_then(|parts| parts.extensions.get::<AuthenticatedGeneration>())
+                        .map(|generation| generation.0);
+                    &bound
+                } else {
+                    self
+                };
+                let tcc = rmcp::handler::server::tool::ToolCallContext::new(server, request, context);
                 tokio::select! {
                     result = self.tool_router.call(tcc) => result,
                     _ = cancellation.cancelled() => Ok(tool_error("REQUEST_CANCELLED", "The MCP request was cancelled.").into()),
@@ -9875,6 +9916,7 @@ mod tests {
 
     struct FakeBackend {
         connections: Vec<ConnectionConfig>,
+        connection_gate: std::sync::Mutex<Option<Arc<tokio::sync::Barrier>>>,
         policy: McpGlobalPolicy,
         mcp_policy_configured: bool,
         recorded_arguments: std::sync::Mutex<Vec<(String, serde_json::Value)>>,
@@ -9932,6 +9974,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 connections: Vec::new(),
+                connection_gate: Default::default(),
                 policy: McpGlobalPolicy::default(),
                 mcp_policy_configured: true,
                 recorded_arguments: std::sync::Mutex::new(Vec::new()),
@@ -10403,6 +10446,11 @@ mod tests {
         }
 
         async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+            let gate = self.connection_gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.wait().await;
+                gate.wait().await;
+            }
             Ok(self.connections.clone())
         }
 
@@ -18355,6 +18403,71 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_cursor_rejects_rotation_after_authentication_before_snapshot() {
+        use rmcp::transport::{
+            streamable_http_client::StreamableHttpClientTransportConfig, StreamableHttpClientTransport,
+        };
+        use rmcp::{model::CallToolRequestParams, service::ServiceExt};
+
+        let mut snapshot = empty_query_result();
+        snapshot.columns = vec!["id".to_string()];
+        snapshot.rows = vec![vec![json!(1)], vec![json!(2)]];
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("pg", "Reporting", "postgres", "app")],
+            query_result: Some(snapshot),
+            snapshot_buffered: true,
+            ..Default::default()
+        });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let auth = HttpAuth::new("old-token".into(), Vec::<String>::new(), true).unwrap();
+        let router =
+            crate::streamable_http_router(backend.clone(), "/mcp", auth.clone(), vec![address.to_string()], false)
+                .unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let transport = |token: &'static str| {
+            StreamableHttpClientTransport::from_config(
+                StreamableHttpClientTransportConfig::with_uri(format!("http://{address}/mcp")).auth_header(token),
+            )
+        };
+        let query = || {
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                serde_json::from_value(json!({
+                    "connection_id": "pg", "sql": "SELECT id FROM items", "max_rows": 1
+                }))
+                .unwrap(),
+            )
+        };
+        let old = ().serve(transport("old-token")).await.unwrap();
+        // 连接解析发生在HTTP认证之后、生成游标归属信息之前。
+        let gate = Arc::new(tokio::sync::Barrier::new(2));
+        *backend.connection_gate.lock().unwrap() = Some(gate.clone());
+        let peer = old.peer().clone();
+        let pending = tokio::spawn(async move { peer.call_tool(query()).await.unwrap() });
+        tokio::time::timeout(Duration::from_secs(5), gate.wait()).await.unwrap();
+        auth.reconfigure(Some("new-token".into()), [address.to_string()], Vec::<String>::new()).unwrap();
+        gate.wait().await;
+        let rejected = pending.await.unwrap();
+        assert_eq!(rejected.is_error, Some(true));
+        assert!(result_text(&rejected).contains("CURSOR_EXPIRED"));
+        assert!(rejected.structured_content.as_ref().and_then(|body| body.get("next_cursor")).is_none());
+
+        let new = ().serve(transport("new-token")).await.unwrap();
+        let first = new.call_tool(query()).await.unwrap();
+        let cursor = first.structured_content.unwrap()["next_cursor"].as_str().unwrap().to_string();
+        let next = new
+            .call_tool(
+                CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                    serde_json::from_value(json!({ "connection_id": "pg", "cursor": cursor })).unwrap(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(next.structured_content.unwrap()["result"]["rows"], json!([[2]]));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn execute_query_cursor_enforces_connection_database_tool_policy_and_auth_token_rotation() {
         let pg_a = connection("pg-a", "ConnA", "postgres", "app_a");
         let pg_b = connection("pg-b", "ConnB", "postgres", "app_b");
@@ -18371,7 +18484,7 @@ mod tests {
         });
         let auth = HttpAuth::new("token-v1".to_string(), Vec::<String>::new(), true).unwrap();
         let cursors = QueryCursorStore::new();
-        let server = DbxMcpServer::with_shared_state(
+        let mut server = DbxMcpServer::with_shared_state(
             backend.clone(),
             McpScope::default(),
             false,
@@ -18381,6 +18494,8 @@ mod tests {
             PendingSalesforceWrites::new(SALESFORCE_WRITE_CONFIRM_TTL),
             Some(auth.clone()),
         );
+
+        server.authenticated_generation = Some(auth.token_generation());
 
         // Page 1 on ConnA
         let page1 = server

@@ -19,6 +19,9 @@ pub struct HttpAuth {
     config: Arc<RwLock<HttpAuthConfig>>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct AuthenticatedGeneration(pub u64);
+
 #[derive(Clone)]
 struct HttpAuthConfig {
     token: Option<Arc<[u8]>>,
@@ -91,6 +94,12 @@ impl HttpAuth {
         self.config.read().unwrap_or_else(|error| error.into_inner()).token_generation
     }
 
+    // 持有读锁直到游标写入或轮换完成，避免校验代次后令牌再次变化。
+    pub(crate) fn guard_generation(&self, generation: Option<u64>) -> Option<impl Drop + '_> {
+        let config = self.config.read().unwrap_or_else(|error| error.into_inner());
+        (config.token.is_some() && generation == Some(config.token_generation)).then_some(config)
+    }
+
     pub fn set_allowed_hosts(&self, allowed_hosts: impl IntoIterator<Item = String>) -> Result<(), String> {
         let allowed_hosts = normalize_hosts(allowed_hosts)?;
         self.config.write().unwrap_or_else(|error| error.into_inner()).allowed_hosts = allowed_hosts;
@@ -155,7 +164,7 @@ fn host_is_allowed(config: &HttpAuthConfig, uri: &Uri, headers: &axum::http::Hea
         })
 }
 
-pub async fn authorize_request(State(auth): State<HttpAuth>, request: Request, next: Next) -> Response {
+pub async fn authorize_request(State(auth): State<HttpAuth>, mut request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_string();
     {
@@ -192,6 +201,7 @@ pub async fn authorize_request(State(auth): State<HttpAuth>, request: Request, n
             log::warn!(target: "dbx_mcp::audit", "MCP HTTP request rejected: method={method} path={path} reason=invalid-bearer-token");
             return unauthorized();
         }
+        request.extensions_mut().insert(AuthenticatedGeneration(config.token_generation));
     }
 
     let response = next.run(request).await;

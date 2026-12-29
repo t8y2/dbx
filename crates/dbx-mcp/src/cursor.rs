@@ -8,6 +8,8 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use crate::http_auth::HttpAuth;
+
 /// Idle time after which an unread query cursor expires and its buffered rows
 /// are reclaimed.
 pub const CURSOR_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
@@ -197,9 +199,19 @@ impl QueryCursorStore {
     pub async fn paginate_initial(
         &self,
         owner: CursorOwnerContext,
-        mut snapshot: QueryResult,
+        snapshot: QueryResult,
         page_size: usize,
     ) -> CursorPageResult {
+        self.paginate_initial_checked(owner, snapshot, page_size, None).await.expect("no HTTP authentication")
+    }
+
+    pub(crate) async fn paginate_initial_checked(
+        &self,
+        owner: CursorOwnerContext,
+        mut snapshot: QueryResult,
+        page_size: usize,
+        auth: Option<&HttpAuth>,
+    ) -> Result<CursorPageResult, CursorLookupError> {
         let page_size = page_size.max(1);
         let rows_scanned = snapshot.rows.len() as u64;
         let source_truncated = snapshot.truncated || snapshot.has_more;
@@ -210,12 +222,12 @@ impl QueryCursorStore {
         if snapshot.rows.len() <= page_size {
             snapshot.has_more = source_truncated;
             snapshot.truncated = source_truncated;
-            return CursorPageResult {
+            return Ok(CursorPageResult {
                 result: snapshot,
                 next_cursor: None,
                 rows_scanned,
                 cursor_unsupported: source_truncated,
-            };
+            });
         }
 
         let remaining_raw_rows = snapshot.rows.split_off(page_size);
@@ -251,12 +263,20 @@ impl QueryCursorStore {
             // report honesty instead of truncating silently or omitting `has_more`.
             snapshot.has_more = true;
             snapshot.truncated = true;
-            return CursorPageResult { result: snapshot, next_cursor: None, rows_scanned, cursor_unsupported: true };
+            return Ok(CursorPageResult {
+                result: snapshot,
+                next_cursor: None,
+                rows_scanned,
+                cursor_unsupported: true,
+            });
         }
 
         let cursor_id = new_cursor_id();
         {
             let mut state = self.state.lock().await;
+            let _generation = auth
+                .map(|auth| auth.guard_generation(owner.auth_generation).ok_or(CursorLookupError::Expired))
+                .transpose()?;
             state.sweep_expired(self.idle_ttl);
             while state.entries.len() >= self.max_active_cursors
                 || (state.total_buffered_bytes.saturating_add(buffered_bytes) > self.max_store_bytes
@@ -293,7 +313,7 @@ impl QueryCursorStore {
         // Row-indexed preview metadata is only valid for the full un-sliced result.
         snapshot.deferred_large_value_cells.clear();
         snapshot.raw_key_cells.clear();
-        CursorPageResult { result: snapshot, next_cursor: Some(cursor_id), rows_scanned, cursor_unsupported: false }
+        Ok(CursorPageResult { result: snapshot, next_cursor: Some(cursor_id), rows_scanned, cursor_unsupported: false })
     }
 
     /// Peek at a cursor's ownership metadata without consuming or advancing it.
@@ -331,8 +351,21 @@ impl QueryCursorStore {
         expected_owner: &CursorOwnerContext,
         page_size: usize,
     ) -> Result<CursorPageResult, CursorLookupError> {
+        self.take_next_page_checked(cursor_id, expected_owner, page_size, None).await
+    }
+
+    pub(crate) async fn take_next_page_checked(
+        &self,
+        cursor_id: &str,
+        expected_owner: &CursorOwnerContext,
+        page_size: usize,
+        auth: Option<&HttpAuth>,
+    ) -> Result<CursorPageResult, CursorLookupError> {
         let page_size = page_size.max(1);
         let mut state = self.state.lock().await;
+        let _generation = auth
+            .map(|auth| auth.guard_generation(expected_owner.auth_generation).ok_or(CursorLookupError::Expired))
+            .transpose()?;
         state.sweep_expired(self.idle_ttl);
         match state.entries.get(cursor_id) {
             Some(entry) if &entry.owner == expected_owner => {}

@@ -51,6 +51,7 @@ import type { SqlFileEncoding } from "@/lib/backend/tauri";
 import type { FileInfo } from "@tauri-apps/plugin-fs";
 import { TABLE_IMPORT_ENCODING_OPTIONS } from "@/lib/table/tableImport";
 import { isSqlFilePath } from "@/lib/sql/sqlFileOpen";
+import { extractDroppedSqlFilePaths } from "@/lib/sidebar/sidebarSqlFileDrop";
 import { isScrolledToBottom } from "./sqlFileProgressScroll";
 import { buildDisplayFileNames, tooltipText as computeTooltipText } from "./sqlFilePreviewLabel";
 import { parseSqlFilePathInput } from "./sqlFilePathInput";
@@ -72,6 +73,7 @@ const props = defineProps<{
   prefillDatabase?: string;
   prefillSchema?: string;
   prefillFilePath?: string;
+  prefillFilePaths?: string[];
   prefillPreview?: SqlFilePreview;
 }>();
 
@@ -243,7 +245,25 @@ watch(
 
 // The web server caps SQL file uploads via DBX_SQL_FILE_UPLOAD_MAX_MB; fetch the
 // effective limit once so the client-side pre-check matches the server rule.
+function onTauriSqlFileDrop(event: Event) {
+  if (!open.value || running.value) return;
+  const routedEvent = event as CustomEvent<{ type: "enter" | "over" | "drop" | "leave"; paths?: string[] }>;
+  const payload = routedEvent.detail;
+  if (!payload) return;
+  if (payload.type === "enter" || payload.type === "over") {
+    const sqlPaths = extractDroppedSqlFilePaths(payload.paths);
+    if (!payload.paths || sqlPaths.length > 0) routedEvent.preventDefault();
+    return;
+  }
+  if (payload.type !== "drop") return;
+  const sqlPaths = extractDroppedSqlFilePaths(payload.paths);
+  if (sqlPaths.length === 0) return;
+  routedEvent.preventDefault();
+  void loadPreviews(sqlPaths);
+}
+
 onMounted(async () => {
+  if (isDesktopRuntime) document.addEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop);
   if (isDesktopRuntime) return;
   try {
     const { loadSqlFileUploadMaxBytes } = await import("@/lib/backend/http");
@@ -361,6 +381,7 @@ watch(canUseManualTransaction, (supported) => {
   if (!supported && !txnSessionId.value) manualTransaction.value = false;
 });
 onBeforeUnmount(() => {
+  if (isDesktopRuntime) document.removeEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop);
   ++previewGeneration;
   disposed = true;
   if (!running.value) void releaseManagedPreviews();
@@ -516,7 +537,7 @@ function resolveInitialTarget(): ExternalSqlFileTarget {
       schema: props.prefillSchema,
     };
   }
-  if (props.prefillFilePath) return { connectionId: "", database: "" };
+  if (props.prefillFilePaths?.length || props.prefillFilePath) return { connectionId: "", database: "" };
   return activeTabExternalSqlFileTarget(queryStore.tabs, queryStore.activeTabId, (connectionId) => store.getConfig(connectionId));
 }
 
@@ -1252,6 +1273,8 @@ watch(
     // preview automatically so the user can review statements before running.
     if (props.prefillPreview) {
       previews.value = [props.prefillPreview];
+    } else if (props.prefillFilePaths && props.prefillFilePaths.length > 0) {
+      void loadPreviews(props.prefillFilePaths);
     } else if (props.prefillFilePath) {
       void loadPreviews([props.prefillFilePath]);
     }

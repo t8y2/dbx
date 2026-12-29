@@ -13487,6 +13487,19 @@ async fn get_table_ddl_once(
             opentenbase_ddl(p, schema, table, options.include_partitions).await
         }
         PoolKind::Postgres(p) => {
+            if db_config.as_ref().is_some_and(|config| use_hologres_display_ddl(config, &options)) {
+                let client = db::postgres::checkout_postgres_client(p, None, db::connection_timeout()).await?;
+                let target = hologres_ddl_target(schema, table);
+                let row = client
+                    .query_one("SELECT hg_dump_script($1::text)", &[&target])
+                    .await
+                    .map_err(db::postgres::pg_error_to_string_plain)?;
+                return row
+                    .try_get::<_, Option<String>>(0)
+                    .map_err(db::postgres::pg_error_to_string_plain)?
+                    .filter(|ddl| !ddl.trim().is_empty())
+                    .ok_or_else(|| "Hologres hg_dump_script returned an empty definition".to_string());
+            }
             if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
@@ -13580,6 +13593,27 @@ fn with_agent_pg_sequence_objects(
 fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
     matches!(config.db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
         || matches!(config.driver_profile.as_deref(), Some("opengauss" | "gaussdb"))
+}
+
+// 原生脚本包含分布键和存储属性，只用于查看表定义，迁移与备份仍按单关系生成。
+fn use_hologres_display_ddl(config: &ConnectionConfig, options: &TableDdlOptions) -> bool {
+    options.include_postgres_access
+        && is_native_postgres_config(config)
+        && config.database_info.as_ref().is_some_and(|info| {
+            info.product_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case("Hologres"))
+                || info
+                    .product_version
+                    .as_deref()
+                    .is_some_and(|version| version.to_ascii_lowercase().contains("hologres"))
+        })
+}
+
+fn hologres_ddl_target(schema: &str, table: &str) -> String {
+    if schema.trim().is_empty() {
+        pg_ident(table)
+    } else {
+        format!("{}.{}", pg_ident(schema), pg_ident(table))
+    }
 }
 
 pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {

@@ -1511,9 +1511,8 @@ async fn serve() -> Result<(), String> {
         .route("/ai/model-effort", post(routes::ai::ai_resolve_model_effort))
         .route(
             "/ai/excel-attachment",
-            post(routes::ai::parse_ai_excel_attachment).layer(DefaultBodyLimit::max(
-                (dbx_core::excel_attachment::AI_EXCEL_ATTACHMENT_MAX_BYTES as usize) + 1024 * 1024,
-            )),
+            post(routes::ai::parse_ai_excel_attachment)
+                .layer(DefaultBodyLimit::max(routes::ai::AI_EXCEL_ATTACHMENT_BODY_LIMIT_BYTES)),
         )
         // Prompt templates
         .route(

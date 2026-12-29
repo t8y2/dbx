@@ -591,6 +591,7 @@ pub async fn parse_ai_excel_attachment(
     tokio::task::spawn_blocking(move || dbx_core::excel_attachment::parse_ai_excel_attachment(&request))
         .await
         .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

@@ -445,6 +445,14 @@ test("copying column rows uses the column name without type suffix", () => {
   );
 });
 
+test("MQTT 连接按配置的激活方式直接打开工作台", () => {
+  assert.equal(treeNodeRowAction("connection", false, "single", "mqtt"), "toggle");
+  assert.equal(treeNodeRowAction("connection", false, "double", "mqtt"), "none");
+  assert.equal(treeNodeRowDoubleClickAction("connection", false, "double", false, "mqtt"), "toggle");
+  assert.equal(treeNodeRowDoubleClickAction("connection", false, "single", false, "mqtt"), "none");
+  assert.equal(treeNodeRowAction("connection", false, "single", "mysql"), "none");
+});
+
 test("copying partition and subpartition rows uses raw partition name and builds Dameng partition queries", () => {
   const partitionNode = {
     id: "dm-1:APP:APP:SALES:__table-partitions:P2025",
@@ -471,6 +479,14 @@ test("copying partition and subpartition rows uses raw partition name and builds
   assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "dameng"), true);
   assert.equal(sidebarNodeSupportsStructureEdit(subpartitionNode, "dameng"), true);
   assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "oceanbase-oracle"), false);
+  for (const node of [partitionNode, subpartitionNode]) {
+    assert.equal(sidebarNodeSupportsStructureEdit({ ...node, database: "" }, "dameng"), true);
+    assert.equal(sidebarNodeSupportsStructureEdit({ ...node, database: "", tableName: undefined }, "dameng"), false);
+    assert.equal(sidebarNodeSupportsStructureEdit(node, "sqlite"), false);
+  }
+  const constraint = { ...partitionNode, type: "constraint" as const };
+  assert.equal(sidebarNodeSupportsStructureEdit(constraint, "postgres"), true);
+  assert.equal(sidebarNodeSupportsStructureEdit(constraint, "mysql"), false);
 
   assert.equal(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES", partitionName: "P2025" }), 'SELECT * FROM "APP"."SALES" PARTITION ("P2025");');
   assert.equal(buildDamengPartitionSelectSql({ database: "APP", tableName: "SALES", partitionName: "P2025_EAST", isSubpartition: true }), 'SELECT * FROM "APP"."SALES" SUBPARTITION ("P2025_EAST");');

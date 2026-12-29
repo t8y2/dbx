@@ -57,3 +57,11 @@ test("partition and subpartition rows are leaves and do not show an expander", (
 test("horizontal-scroll labels keep their intrinsic width", () => {
   assert.equal(treeLabelWidthClass({ fullWidth: true, hasTrailingComment: true }), "shrink-0 whitespace-nowrap");
 });
+
+test("MQTT 连接即使残留旧控制台子节点也不显示展开箭头", () => {
+  for (const children of [[], [{ id: "mqtt:mqtt-topic:__console__", label: "Console", type: "mqtt-topic" as const }]]) {
+    const node = { id: "mqtt", label: "MQTT", type: "connection" as const, children };
+    assert.equal(canSidebarTreeNodeShowExpander(node, { databaseType: "mqtt" }), false);
+    assert.equal(canSidebarTreeNodeShowExpander(node, { databaseType: "mysql" }), true);
+  }
+});

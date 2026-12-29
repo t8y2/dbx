@@ -191,7 +191,7 @@ export function supportsRoutineSourceReplaceOnRun(databaseType: DatabaseType | u
 
 // Only a plain `CREATE <same kind> <same unqualified name>(...)` replaces the tab's routine. Renames, other routines,
 // `IF NOT EXISTS` and schema-qualified targets keep the normal CREATE semantics.
-function createsSourceRoutine(objectType: ObjectSourceKind, name: string, sql: string): boolean {
+export function createsSourceRoutine(objectType: ObjectSourceKind, name: string, sql: string): boolean {
   const header = mysqlCreateRoutineHeader.exec(sql);
   if (!header || header[1].toUpperCase() !== objectType) return false;
   const declared = header[2].startsWith("`") ? header[2].slice(1, -1).replaceAll("``", "`") : header[2];

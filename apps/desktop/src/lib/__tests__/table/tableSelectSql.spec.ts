@@ -29,6 +29,20 @@ describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
   });
 });
 
+describe("qualifiedTableName — TDengine", () => {
+  it("keeps the selected database for templates and copied SQL even when optional qualifiers are off", () => {
+    const meta = { database: " metrics ", tableName: "meter`01" };
+    expect(tableMetaWithoutOptionalDatabaseQualifier(meta, "tdengine", false)).toBe(meta);
+    for (const databaseType of ["tdengine", "jdbc"] as const) {
+      const options = { ...meta, databaseType, driverProfile: " TDENGINE ", includeDatabaseName: false };
+      expect(qualifiedTableName(options)).toBe("`metrics`.`meter``01`");
+      expect(qualifiedTableName({ ...options, database: " ", schema: "fallback" })).toBe("`fallback`.`meter``01`");
+      expect(qualifiedTableName({ ...options, tableName: "meters", quoteIdentifiers: false })).toBe("metrics.meters");
+    }
+    expect(qualifiedTableName({ databaseType: "tdengine", tableName: "meters" })).toBe("`meters`");
+  });
+});
+
 describe("qualifiedTableName — optional database qualification", () => {
   it("keeps MySQL table references unchanged unless enabled", () => {
     expect(qualifiedTableName({ databaseType: "mysql", database: "analytics", tableName: "events" })).toBe("`events`");

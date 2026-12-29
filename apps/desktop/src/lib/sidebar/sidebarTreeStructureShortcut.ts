@@ -10,6 +10,7 @@ import { hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapa
  */
 export function sidebarNodeSupportsStructureEdit(node: TreeNode, dbType?: DatabaseType): boolean {
   const isPartitionChild = (node.type === "partition" || node.type === "subpartition") && !!node.tableName && getTableMetadataCapabilities(dbType).partitions;
-  const editableNode = node.type === "table" || ((node.type === "column" || node.type === "index") && !!node.tableName) || isPartitionChild;
-  return editableNode && !isSqlServerLinkedNode(node) && !!node.connectionId && hasTableStructureDatabaseContext(dbType, node.database, node.schema) && supportsTableStructureEditing(dbType);
+  const editableNode = node.type === "table" || ((node.type === "column" || node.type === "index" || node.type === "constraint") && !!node.tableName) || isPartitionChild;
+  const constraintMetadataAvailable = node.type !== "constraint" || getTableMetadataCapabilities(dbType).constraints;
+  return editableNode && constraintMetadataAvailable && !isSqlServerLinkedNode(node) && !!node.connectionId && hasTableStructureDatabaseContext(dbType, node.database, node.schema) && supportsTableStructureEditing(dbType);
 }

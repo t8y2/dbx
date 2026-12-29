@@ -78,6 +78,12 @@ describe("tableRowIdSupport", () => {
 });
 
 describe("isPostgresTupleLocatorRejection", () => {
+  it("recognizes PostgreSQL executor rejections as relation-specific", () => {
+    const message = "ERROR: cannot retrieve a system column in this context";
+    expect(isPostgresTupleLocatorRejection(message)).toBe(true);
+    expect(isConnectionWidePostgresTupleLocatorRejection(message)).toBe(false);
+  });
+
   it("matches explicit system-column rejections from PostgreSQL-compatible engines", () => {
     // Exact wording reported by Crunchy bridge for external tables (#15071).
     expect(isPostgresTupleLocatorRejection('System column "xmin" is not supported for crunchy_lake_analytics table "dim_zip3"')).toBe(true);

@@ -85,6 +85,45 @@ describe("expandSqlVariables", () => {
     expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT 30, $missing;");
   });
 
+  it("does not expand $name for non-DuckDB databases by default", () => {
+    const sql = "@set my_var = 30;\nSELECT 20 + $my_var AS total;";
+    // The declaration is still stripped, but `$my_var` stays literal.
+    expect(expandSqlVariables(sql, { databaseType: "postgres" }).sql).toBe("SELECT 20 + $my_var AS total;");
+  });
+
+  it("does not expand $name inside a larger unquoted identifier", () => {
+    // DuckDB allows `$` in unquoted identifiers, so `col$my_var` is one column name.
+    const sql = "@set my_var = 30;\nSELECT col$my_var, t1$my_var, a_$my_var, $my_var FROM t;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT col$my_var, t1$my_var, a_$my_var, 30 FROM t;");
+  });
+
+  it("does not expand $name after non-ASCII identifier characters", () => {
+    // DuckDB treats non-ASCII bytes (BMP or surrogate pair) as identifier continuation.
+    const sql = "@set my_var = 30;\nSELECT 列$my_var, x𠀀$my_var, $my_var FROM t;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT 列$my_var, x𠀀$my_var, 30 FROM t;");
+  });
+
+  it("still expands $name after punctuation and operators", () => {
+    const sql = "@set my_var = 30;\nSELECT ($my_var), $my_var+1, -$my_var, ${my_var};";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT (30), 30+1, -30, 30;");
+  });
+
+  it("still expands $name after Unicode spaces DuckDB normalizes to regular spaces", () => {
+    // U+00A0, U+3000 and U+200B are rewritten to spaces by DuckDB before lexing.
+    const sql = "@set my_var = 30;\nSELECT $my_var,　$my_var,​$my_var;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT 30,　30,​30;");
+  });
+
+  it("keeps positional $1 parameters while expanding $name", () => {
+    const sql = "@set my_var = 30;\nSELECT $1, $my_var;";
+    expect(expandSqlVariables(sql, { databaseType: "duckdb" }).sql).toBe("SELECT $1, 30;");
+  });
+
+  it("applies the same boundary guard when dollar expansion is enabled elsewhere", () => {
+    const sql = "@set my_var = 30;\nSELECT col$my_var, $my_var;";
+    expect(expandSqlVariables(sql, { databaseType: "postgres", dollarReferencesEnabled: true }).sql).toBe("SELECT col$my_var, 30;");
+  });
+
   it("does not expand references inside strings, comments, or quoted identifiers", () => {
     const sql = ["@set a = 1;", "select '@a' as s, \"@a\" as q, `@a` as b -- @a"].join("\n");
     expect(expandSqlVariables(sql).sql).toBe("select '@a' as s, \"@a\" as q, `@a` as b -- @a");

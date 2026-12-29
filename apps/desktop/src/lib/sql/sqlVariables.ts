@@ -308,7 +308,9 @@ function replaceReferences(sql: string, values: Map<string, string>, databaseTyp
           }
         }
       }
-      if (dollarReferencesEnabled) {
+      // DuckDB allows `$` inside unquoted identifiers (`col$name`, `列$name`),
+      // so only expand `$name` when the preceding code point ends a token.
+      if (dollarReferencesEnabled && !isDuckDbIdentifierChar(previousCodePoint(sql, i))) {
         const name = readVariableName(sql, i + 1);
         if (name) {
           const value = values.get(name.toLowerCase());
@@ -388,6 +390,35 @@ function readVariableName(sql: string, start: number): string {
   let i = start + 1;
   while (i < sql.length && VARIABLE_NAME_CHAR_RE.test(sql[i])) i += 1;
   return sql.slice(start, i);
+}
+
+// Return the full code point ending just before `index` so supplementary
+// characters (surrogate pairs) are not misread as a lone code unit.
+function previousCodePoint(sql: string, index: number): string {
+  if (index <= 0) return "";
+  const low = sql.charCodeAt(index - 1);
+  if (index >= 2 && low >= 0xdc00 && low <= 0xdfff) {
+    const high = sql.charCodeAt(index - 2);
+    if (high >= 0xd800 && high <= 0xdbff) return sql.slice(index - 2, index);
+  }
+  return sql.slice(index - 1, index);
+}
+
+// Unicode spaces DuckDB's parser rewrites to regular spaces before lexing
+// (Parser::StripUnicodeSpaces: U+00A0, U+2000-U+200B, U+202F, U+205F, U+2060,
+// U+3000, U+FEFF). They remain token separators, so `$name` after them is a
+// real reference. U+200B/U+2060 are not in JavaScript's `\s`, hence the list.
+const DUCKDB_NORMALIZED_SPACE_CODE_POINTS = new Set<number>([0x00a0, 0x202f, 0x205f, 0x2060, 0x3000, 0xfeff, ...Array.from({ length: 12 }, (_, k) => 0x2000 + k)]);
+
+// DuckDB's scanner treats ASCII letters/digits/underscore, `$`, and any
+// non-ASCII character as identifier continuation (libpg_query
+// `ident_cont [A-Za-z\200-\377_0-9$]`), so `col$name`, `列$name` and
+// `x𠀀$name` are single identifiers and must not be rewritten.
+function isDuckDbIdentifierChar(ch: string): boolean {
+  if (!ch) return false;
+  if (ch === "$" || /[A-Za-z0-9_]/.test(ch)) return true;
+  const codePoint = ch.codePointAt(0) ?? 0;
+  return codePoint >= 0x80 && !DUCKDB_NORMALIZED_SPACE_CODE_POINTS.has(codePoint);
 }
 
 function skipInlineWhitespace(sql: string, start: number): number {

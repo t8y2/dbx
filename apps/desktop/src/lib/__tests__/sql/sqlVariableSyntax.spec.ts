@@ -468,4 +468,27 @@ describe("updateSqlVariableSyntaxToggle", () => {
     expect(updateSqlVariableSyntaxToggle(initial, "neo4j", "named", true)).toEqual({});
     expect(updateSqlVariableSyntaxToggle(initial, "nebula", "named", true)).toEqual({});
   });
+
+  it("round-trips the dollar toggle for DuckDB", () => {
+    const disabled = updateSqlVariableSyntaxToggle({}, "duckdb", "dollar", false);
+    expect(disabled).toEqual({ duckdb: { dollar: false } });
+    expect(resolveSqlVariableSyntaxToggles(disabled, "duckdb").dollar).toBe(false);
+    // The sparse override survives persistence normalization.
+    const normalized = normalizeSqlVariableSyntaxOverrides(disabled);
+    expect(normalized).toEqual({ duckdb: { dollar: false } });
+    expect(resolveSqlVariableSyntaxToggles(normalized, "duckdb").dollar).toBe(false);
+
+    // Restoring the DuckDB default drops the sparse entry entirely.
+    const restored = updateSqlVariableSyntaxToggle(normalized, "duckdb", "dollar", true);
+    expect(restored).toEqual({});
+    expect(resolveSqlVariableSyntaxToggles(restored, "duckdb").dollar).toBe(true);
+  });
+
+  it("keeps a dollar: true override for non-DuckDB databases", () => {
+    const overrides = updateSqlVariableSyntaxToggle({}, "postgres", "dollar", true);
+    expect(overrides).toEqual({ postgres: { dollar: true } });
+    expect(normalizeSqlVariableSyntaxOverrides(overrides)).toEqual({ postgres: { dollar: true } });
+    expect(resolveSqlVariableSyntaxToggles(overrides, "postgres").dollar).toBe(true);
+    expect(resolveSqlVariableSyntaxToggles(updateSqlVariableSyntaxToggle(overrides, "postgres", "dollar", false), "postgres").dollar).toBe(false);
+  });
 });

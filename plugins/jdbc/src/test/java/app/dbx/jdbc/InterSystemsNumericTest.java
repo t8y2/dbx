@@ -124,6 +124,21 @@ final class InterSystemsNumericTest {
         }
     }
 
+    @Test
+    void reportsColumnTypesSoDecimalTextIsStillReadAsANumber() throws Exception {
+        // 光把精确十进制改成字符串还不够：没有 column_types，结果网格的大小比较会退化成
+        // localeCompare（"10" 排在 "9" 前），XLSX 导出也会写成文本单元格。
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, new String[] { "1.5", "10" }, null);
+        JsonNode direct = fixture.query("executeQuery").path("result").path("column_types");
+        assertTrue(direct.isArray() && direct.size() == 1, direct.toString());
+        assertEquals("NUMBER", direct.get(0).asText());
+
+        // 分页走的是另一条出口，类型名在建会话时就取好，每页都要带上。
+        JsonNode paged = fixture.query("executeQueryPage").path("result").path("column_types");
+        assertTrue(paged.isArray() && paged.size() == 1, paged.toString());
+        assertEquals("NUMBER", paged.get(0).asText());
+    }
+
     private static void assertValue(String expected, JsonNode actual) {
         if (expected == null) assertTrue(actual.isNull());
         else {
@@ -192,6 +207,7 @@ final class InterSystemsNumericTest {
             ResultSetMetaData meta = proxy(ResultSetMetaData.class, (proxyInstance, invokedMethod, arguments) -> switch (invokedMethod.getName()) {
                 case "getColumnCount" -> 1;
                 case "getColumnType" -> type;
+                case "getColumnTypeName" -> type == Types.DECIMAL || type == Types.NUMERIC ? "NUMBER" : "VARCHAR2";
                 case "getColumnLabel", "getColumnName" -> "value";
                 default -> defaultValue(invokedMethod.getReturnType());
             });

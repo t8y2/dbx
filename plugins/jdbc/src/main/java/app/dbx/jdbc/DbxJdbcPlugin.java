@@ -1788,6 +1788,7 @@ public final class DbxJdbcPlugin {
             }
             ObjectNode result = MAPPER.createObjectNode();
             ArrayNode columns = MAPPER.createArrayNode();
+            ArrayNode columnTypes = MAPPER.createArrayNode();
             ArrayNode rows = MAPPER.createArrayNode();
             ArrayNode largeCells = MAPPER.createArrayNode();
             boolean truncated = false;
@@ -1800,6 +1801,7 @@ public final class DbxJdbcPlugin {
                         String label = meta.getColumnLabel(i);
                         columns.add(label == null || label.isBlank() ? meta.getColumnName(i) : label);
                     }
+                    columnTypes = columnTypeNames(meta, columnCount);
                     for (int skipped = 0; skipped < rowOffset && rs.next(); skipped++) {
                         // Caché/IRIS does not support SQL offset pagination; advance
                         // the forward-only JDBC cursor before collecting this page.
@@ -1817,6 +1819,7 @@ public final class DbxJdbcPlugin {
             }
 
             result.set("columns", columns);
+            result.set("column_types", columnTypes);
             result.set("rows", rows);
             result.set("large_value_cells", largeCells);
             result.put("affected_rows", columns.isEmpty() ? Math.max(executed.updateCount(), 0) : 0);
@@ -2001,6 +2004,8 @@ public final class DbxJdbcPlugin {
         private final ResultSet resultSet;
         private final ResultSetMetaData meta;
         private final ArrayNode columns;
+        /** 建会话时就取好：每页都去问 meta 的话，游标关掉之后行为按 JDBC 规范是未定义的。 */
+        private final ArrayNode columnTypes;
         private final int maxRows;
         private final long startNanos;
         private final Connection connection;
@@ -2019,6 +2024,7 @@ public final class DbxJdbcPlugin {
             ResultSet resultSet,
             ResultSetMetaData meta,
             ArrayNode columns,
+            ArrayNode columnTypes,
             int maxRows,
             long startNanos,
             Connection connection,
@@ -2034,6 +2040,7 @@ public final class DbxJdbcPlugin {
             this.resultSet = resultSet;
             this.meta = meta;
             this.columns = columns;
+            this.columnTypes = columnTypes;
             this.maxRows = Math.max(1, maxRows);
             this.startNanos = startNanos;
             this.connection = connection;
@@ -2085,6 +2092,7 @@ public final class DbxJdbcPlugin {
             if (rs == null) {
                 ObjectNode result = MAPPER.createObjectNode();
                 result.set("columns", MAPPER.createArrayNode());
+                result.set("column_types", MAPPER.createArrayNode());
                 result.set("rows", MAPPER.createArrayNode());
                 result.put("affected_rows", Math.max(executed.updateCount(), 0));
                 result.put("execution_time_ms", (System.nanoTime() - start) / 1_000_000);
@@ -2113,6 +2121,7 @@ public final class DbxJdbcPlugin {
                 rs,
                 meta,
                 columns,
+                columnTypeNames(meta, columnCount),
                 maxRows,
                 start,
                 conn,
@@ -2289,6 +2298,7 @@ public final class DbxJdbcPlugin {
     private static ObjectNode queryPageResult(QuerySession session, ArrayNode rows, ArrayNode largeCells, boolean truncated, boolean hasMore) {
         ObjectNode result = MAPPER.createObjectNode();
         result.set("columns", session.columns.deepCopy());
+        result.set("column_types", session.columnTypes.deepCopy());
         result.set("rows", rows);
         result.set("large_value_cells", largeCells);
         result.put("affected_rows", 0);
@@ -6710,6 +6720,23 @@ public final class DbxJdbcPlugin {
     // double，17 位有效数字的 NUMBER 末位就被改掉（#18049）。Go agent 和原生驱动本来就返回字符串。
     private static Object decimalText(BigDecimal value) {
         return value == null ? null : value.toPlainString();
+    }
+
+    // 列类型名要跟着结果一起回传，否则下游只看到一串文本：结果网格的大小比较会退化成
+    // localeCompare（"10" 排在 "9" 前），XLSX 导出会写成文本单元格。驱动不给类型名就留空串，
+    // 下游按未知类型处理，和这个插件以前完全不发 column_types 时一样。
+    private static ArrayNode columnTypeNames(ResultSetMetaData meta, int columnCount) {
+        ArrayNode types = MAPPER.createArrayNode();
+        for (int i = 1; i <= columnCount; i++) {
+            String name;
+            try {
+                name = meta.getColumnTypeName(i);
+            } catch (SQLException e) {
+                name = null;
+            }
+            types.add(name == null ? "" : name);
+        }
+        return types;
     }
 
     private static String clobToString(Clob clob) throws SQLException {

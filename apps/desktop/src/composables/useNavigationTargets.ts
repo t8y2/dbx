@@ -292,7 +292,6 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
       limit: pageLimit,
     };
     const sql = await buildTableSelectSql(tableSelectSqlOptions);
-    if (sharedMysqlRead) await connectionStore.pendingConnectionWarmup(target.connectionId, { database: target.database, catalog: target.catalog });
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
     if (!firstPage)

@@ -482,7 +482,6 @@ export function useSidebarDataOpenRuntime() {
       let finalExecutedSql = sql;
       // SQL 构建是异步后端调用：期间更晚的导航（openData/openTableTarget）
       // 接管会替换 executionId，旧流程不得再覆盖 SQL/启动查询
-      if (sharedMysqlRead) await connectionStore.pendingConnectionWarmup(node.connectionId, { database: node.database, catalog: node.catalog });
       if (!isActive()) {
         logPhase("superseded-after-build-sql", { tabId });
         return;

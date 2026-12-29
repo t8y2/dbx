@@ -3683,6 +3683,7 @@ impl AppState {
             None,
             AgentSessionRole::Workload,
             Some(attempt),
+            true,
         )
         .await
     }
@@ -4042,11 +4043,30 @@ impl AppState {
             client_session_id,
             session_role,
             connection_attempt,
+            true,
         )
         .await
         .map(|receipt| receipt.pool_key)
     }
 
+    /// A bounded table read validates the physical connection on checkout in
+    /// execute_multi_mysql. A separate probe can strand the only idle socket
+    /// in the async recycler just as the real checkout starts.
+    pub(crate) async fn mysql_table_read_pool(&self, connection_id: &str) -> Result<String, String> {
+        self.get_or_create_pool_for_session_inner_with_receipt(
+            connection_id,
+            None,
+            None,
+            None,
+            AgentSessionRole::Workload,
+            None,
+            false,
+        )
+        .await
+        .map(|receipt| receipt.pool_key)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn get_or_create_pool_for_session_inner_with_receipt(
         &self,
         connection_id: &str,
@@ -4055,6 +4075,7 @@ impl AppState {
         client_session_id: Option<&str>,
         session_role: AgentSessionRole,
         connection_attempt: Option<u64>,
+        probe_on_reuse: bool,
     ) -> Result<ConnectionPoolReceipt, String> {
         let config = {
             let configs = self.configs.read().await;
@@ -4079,7 +4100,8 @@ impl AppState {
             None
         };
         let database = if shared { None } else { database };
-        let validate_existing_pool = !shared && should_validate_existing_pool_before_reuse(config.db_type);
+        let validate_existing_pool =
+            probe_on_reuse && !shared && should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);

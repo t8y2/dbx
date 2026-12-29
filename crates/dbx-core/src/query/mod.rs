@@ -4730,6 +4730,35 @@ fn batch_terminal_status(
     }
 }
 
+/// Accept only the dialect builder's bounded first page. Qualifying the
+/// identifier leaves the connection's selected database untouched. Anything
+/// else (expressions, defaults, other catalogs) keeps the normal pool route.
+fn mysql_browser_page(database: &str, sql: &str, options: &QueryExecutionOptions) -> Option<String> {
+    if options.client_session_id.is_some()
+        || options.result_session_id.is_some()
+        || options.catalog.is_some()
+        || options.use_transaction == Some(true)
+        || options.max_result_bytes.unwrap_or_default() == 0
+        || database.is_empty()
+        || database.contains('\0')
+    {
+        return None;
+    }
+    let body = sql.strip_prefix("SELECT * FROM ")?;
+    let (name, limit) = body.rsplit_once(" LIMIT ")?;
+    let digits = limit.strip_suffix(';').unwrap_or(limit);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let prefix = format!("`{}`.", database.replace('`', "``"));
+    let table = name.strip_prefix(&prefix).unwrap_or(name);
+    let identifier = table.strip_prefix('`')?.strip_suffix('`')?;
+    if identifier.is_empty() || identifier.contains('\0') || identifier.replace("``", "").contains('`') {
+        return None;
+    }
+    Some(format!("SELECT * FROM {prefix}{table} LIMIT {limit}"))
+}
+
 async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     state: &AppState,
     connection_id: &str,
@@ -4755,10 +4784,33 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         return Ok(vec![result.into()]);
     }
 
-    let pool_key = state
-        .get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
-        .await
-        .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+    let browser_page = if db_type == Some(DatabaseType::Mysql) && schema.is_none_or(str::is_empty) {
+        mysql_browser_page(database, sql, &options)
+    } else {
+        None
+    };
+    let browser_page = if browser_page.is_some() {
+        let configs = state.configs.read().await;
+        browser_page.filter(|_| {
+            configs.get(connection_id).is_some_and(|config| {
+                crate::schema::is_native_mysql_browser_config(config)
+                    && config.mysql_connection_limit == 0
+                    && !config
+                        .transport_layers
+                        .iter()
+                        .any(|layer| matches!(layer, crate::models::connection::TransportLayerConfig::HttpTunnel(_)))
+            })
+        })
+    } else {
+        None
+    };
+    let sql = browser_page.as_deref().unwrap_or(sql);
+    let pool_key = if browser_page.is_some() {
+        state.mysql_table_read_pool(connection_id).await
+    } else {
+        state.get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref()).await
+    }
+    .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
     if let Some(execution_id) = options.execution_id.as_deref() {
         state.running_queries.set_pool_key(execution_id, pool_key.clone());
     }
@@ -4953,7 +5005,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                         // read-only batch once on a fresh pool. Progress is not
                         // re-reported: the first attempt already published its
                         // terminal.
-                        let pool_database = query_pool_database(database, options.catalog.as_deref());
+                        let pool_database = if browser_page.is_some() { None } else { pool_database };
                         let reconnected = state
                             .reconnect_pool_for_session(
                                 connection_id,
@@ -10861,6 +10913,45 @@ for line in sys.stdin:
 
         assert_eq!(result.affected_rows, 1);
         assert_eq!(resolve_query_timeout(None), Some(QUERY_TIMEOUT));
+    }
+
+    #[test]
+    fn mysql_browser_page_qualifies_only_plain_table_pages() {
+        let options = QueryExecutionOptions { max_result_bytes: Some(1024), ..Default::default() };
+        let expected = "SELECT * FROM `app``main`.`order``lines` LIMIT 100;";
+        for sql in ["SELECT * FROM `order``lines` LIMIT 100;", expected] {
+            assert_eq!(mysql_browser_page("app`main", sql, &options).as_deref(), Some(expected));
+        }
+        for sql in [
+            "SELECT * FROM `other`.`users` LIMIT 1",
+            "SELECT * FROM `users` WHERE x = @session LIMIT 1",
+            "SELECT * FROM `users` ORDER BY id LIMIT 1",
+            "SELECT * FROM `users` LIMIT 1 OFFSET 1",
+            "SELECT * FROM `users` LIMIT 1; SELECT * FROM `other` LIMIT 1",
+            "SELECT * FROM `a` JOIN `b` LIMIT 1",
+            "SELECT * FROM `users` LIMIT 1 FOR UPDATE",
+            "SELECT * FROM `users` LIMIT ",
+            "SELECT * FROM `users`",
+            "SELECT name FROM `users` LIMIT 1",
+        ] {
+            assert_eq!(mysql_browser_page("app", sql, &options), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_browser_page_preserves_transaction_and_session_routing() {
+        let sql = "SELECT * FROM `items` LIMIT 10";
+        let page = QueryExecutionOptions { max_result_bytes: Some(1024), ..Default::default() };
+        assert!(mysql_browser_page("", sql, &page).is_none());
+        for options in [
+            QueryExecutionOptions::default(),
+            QueryExecutionOptions { client_session_id: Some("tab".into()), ..page.clone() },
+            QueryExecutionOptions { result_session_id: Some("cursor".into()), ..page.clone() },
+            QueryExecutionOptions { use_transaction: Some(true), ..page.clone() },
+            QueryExecutionOptions { catalog: Some("catalog".into()), ..page.clone() },
+        ] {
+            assert!(mysql_browser_page("app", sql, &options).is_none());
+        }
     }
 
     #[test]

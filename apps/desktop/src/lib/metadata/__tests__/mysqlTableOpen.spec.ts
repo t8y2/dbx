@@ -26,12 +26,10 @@ function mockServer(declaredKey = false) {
   const barrier = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const prewarm = vi.fn(async () => Response.json(null));
   const indexes = vi.fn(async () => Response.json([{ name: "PRIMARY", columns: ["id"], is_primary: true, is_unique: true }]));
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     requests.push(path);
-    if (path === "/api/connection/prewarm") return prewarm();
     if (path === "/api/query/build-table-select-sql") {
       selections.push(JSON.parse(String(init?.body)).options);
       return Response.json("SELECT * FROM items LIMIT 1000");
@@ -53,7 +51,7 @@ function mockServer(declaredKey = false) {
     }
     return Response.json(null);
   });
-  return { requests, selections, executions, release, indexes, prewarm };
+  return { requests, selections, executions, release, indexes };
 }
 
 beforeEach(() => {
@@ -132,29 +130,6 @@ describe.each(Object.entries(openers))("MySQL %s", (_, open) => {
     expect(tab.tableMeta?.tableName).toBe("replacement");
     expect(tab.tableMetaPending).toBe(true);
     expect(tab.tableMeta?.columns).toEqual([]);
-  });
-
-  it.each([true, false])("joins a pending database warmup and runs the real query even if warmup fails (success=%s)", async (success) => {
-    const server = mockServer();
-    server.release();
-    let finish!: () => void;
-    server.prewarm.mockReturnValueOnce(
-      new Promise<Response>((resolve) => {
-        finish = () => resolve(Response.json(null, { status: success ? 200 : 500 }));
-      }),
-    );
-    const connection = useConnectionStore();
-    connection.warmConnection(config.id, { database: target.database });
-    const opening = open();
-    await vi.waitFor(() => expect(server.requests).toContain("/api/query/build-table-select-sql"));
-    expect(server.executions).toHaveLength(0);
-    finish();
-    await opening;
-    expect(server.prewarm).toHaveBeenCalledOnce();
-    expect(server.executions).toHaveLength(1);
-    expect(server.executions[0].clientSessionId).toBeUndefined();
-    await vi.waitFor(() => expect(useQueryStore().tabs[0].tableMetaPending).toBe(false));
-    expect(connection.pendingConnectionWarmup(config.id, { database: target.database })).toBeUndefined();
   });
 
   it("preserves a tab session for saved predicates", async () => {

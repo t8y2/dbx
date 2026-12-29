@@ -381,24 +381,25 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   let tableCompletionRefreshActive = false;
 
-  let latestTableCompletionRefresh: { run: () => Promise<void>; cancel: () => void } | null = null;
+  let latestTableCompletionRefresh: { run: () => Promise<void>; finish: () => void } | null = null;
 
-  function queueTableCompletionRefresh(run: () => Promise<void>, cancel: () => void): void {
-    if (latestTableCompletionRefresh) {
-      latestTableCompletionRefresh.cancel();
-    }
-    latestTableCompletionRefresh = { run, cancel };
+  function queueTableCompletionRefresh(run: () => Promise<void>): void {
+    const finish = beginPendingCompletionLoad(completionEpoch, "tables");
+    latestTableCompletionRefresh?.finish();
+    latestTableCompletionRefresh = { run, finish };
     if (tableCompletionRefreshActive) return;
     tableCompletionRefreshActive = true;
     void (async () => {
-      while (latestTableCompletionRefresh) {
-        const next = latestTableCompletionRefresh;
-        latestTableCompletionRefresh = null;
-        await next.run();
+      try {
+        while (latestTableCompletionRefresh) {
+          const next = latestTableCompletionRefresh;
+          latestTableCompletionRefresh = null;
+          await next.run().finally(next.finish);
+        }
+      } finally {
+        tableCompletionRefreshActive = false;
       }
-    })().finally(() => {
-      tableCompletionRefreshActive = false;
-    });
+    })();
   }
 
   let typedCompletionActivationUntil = 0;
@@ -1315,18 +1316,15 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const isCurrent = () => epoch === completionEpoch && view.value?.state.doc === currentState.doc && view.value.state.selection.main.head === position;
         const timer = setTimeout(() => {
           if (!isCurrent()) return;
-          const finishTableRefresh = beginPendingCompletionLoad(epoch, "tables");
           queueTableCompletionRefresh(async () => {
+            if (!isCurrent()) return;
             try {
-              if (!isCurrent()) return;
               const remote = await loadCompletion();
               if (remote && isCurrent()) await refreshActiveSqlCompletion(fullDoc, position, completionContext, remote);
             } catch {
               // 远端查询失败时保留已展示的本地候选
-            } finally {
-              finishTableRefresh();
             }
-          }, finishTableRefresh);
+          });
         }, COMPLETION_DEBOUNCE_DELAY_MS);
         context.addEventListener("abort", () => clearTimeout(timer));
         return localResult;
@@ -1769,10 +1767,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const lookupLocalTables = () => connectionStore.lookupLocalCompletionTables(connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleSearch ? undefined : tableLookupTarget.schema, props.catalog);
       const localTableKeys = tableNameCompletion ? new Set(lookupLocalTables().map(localSchemaTableKey)) : undefined;
       const refreshEpoch = completionEpoch;
-      const finishTableRefresh = beginPendingCompletionLoad(refreshEpoch, "tables");
       queueTableCompletionRefresh(async () => {
+        if (refreshEpoch !== completionEpoch) return;
         try {
-          if (refreshEpoch !== completionEpoch) return;
           const tables = await connectionStore.refreshCompletionTables(connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, tableLookupTarget.schema, globalTableSearch, scope.schema, props.catalog);
           if (refreshEpoch !== completionEpoch) return;
           const scopedTables = tables.map((table) => ({ ...table, database: table.database ?? tableLookupTarget.database }));
@@ -1787,10 +1784,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           }
         } catch {
           // Local candidates remain available when the remote refresh fails.
-        } finally {
-          finishTableRefresh();
         }
-      }, finishTableRefresh);
+      });
     }
     if (!localOnlyMetadata && shouldLoadCompletionObjects(completionContext)) {
       const completionObjectScope = routineCompletionScopeForContext(completionContext, scope);

@@ -1,7 +1,8 @@
 use super::column_format::{
     column_data_type, column_extra_clause, has_dameng_identity, is_dameng_identity_compatible_type,
     is_mysql_character_data_type, is_mysql_timestamp_type, mysql_generated_clause,
-    mysql_on_update_current_timestamp_clause, strip_inherited_mysql_column_charsets,
+    mysql_on_update_current_timestamp_clause, sqlserver_computed_column_definition,
+    strip_inherited_mysql_column_charsets,
 };
 use super::comments::{build_sqlserver_column_comment_sql_for_profile, build_sqlserver_table_comment_sql_for_profile};
 use super::create_dialect::create_table_dialect;
@@ -209,7 +210,7 @@ fn build_create_table_sql_impl(
             }
         }
     }
-    validate_columns(&active_columns, &mut warnings);
+    validate_columns(dialect, &active_columns, &mut warnings);
     validate_dameng_identity(&options, &active_columns, &mut warnings);
     validate_mysql_literal_defaults(&options, &active_columns, &mut warnings);
     transwarp::validate_create_options(&options, &active_columns, &mut warnings);
@@ -266,6 +267,13 @@ fn build_create_table_sql_impl(
         if transwarp::is_partition_column(&options, column) {
             continue;
         }
+        let quoted_name = quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote);
+        if dialect == StructureDialect::SqlServer {
+            if let Some(computed_def) = sqlserver_computed_column_definition(&quoted_name, column) {
+                column_definitions.push(computed_def);
+                continue;
+            }
+        }
         let mut data_type = column_data_type(dialect, column, options.database_type);
         // SQLite accepts AUTOINCREMENT only on an exact INTEGER PRIMARY KEY,
         // so integer-family aliases are normalized when auto-increment is on.
@@ -275,8 +283,7 @@ fn build_create_table_sql_impl(
         {
             data_type = "INTEGER".to_string();
         }
-        let mut parts =
-            vec![quote_new_ident_with(options.database_type, dialect, &column.name, identifier_quote), data_type];
+        let mut parts = vec![quoted_name, data_type];
         if options.database_type == Some(DatabaseType::Mysql)
             && create_dialect.supports_column_charset()
             && is_mysql_character_data_type(&column.data_type)

@@ -141,6 +141,19 @@ describe("TableImportDialog task templates", () => {
     await vi.waitFor(() => expect(dialog()?.querySelector("#table-task-template")?.textContent).toContain("Orders"));
     expect(backend.importTableFile).not.toHaveBeenCalled();
   });
+
+  it.each(["skip", "updateExisting"] as const)("rejects a saved %s policy when the current dialect cannot apply it", async (conflictPolicy) => {
+    await saveTask();
+    const [template] = readImportTaskTemplates(scope);
+    expect(writeImportTaskTemplates(scope, [{ ...template!, conflictPolicy, mode: "truncate" }])).toBe(true);
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "oracle" });
+    await chooseTask();
+    selectFile();
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain("do not match the template"));
+    expect(buttons("Start Import")).toHaveLength(0);
+    expect(backend.importTableFile).not.toHaveBeenCalled();
+  });
+
   it("saves a complete configuration without file data and reuses it only after a new selection", async () => {
     await saveTask();
     const [template] = readImportTaskTemplates(scope);

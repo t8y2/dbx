@@ -11194,42 +11194,63 @@ mod tests {
         let database_type = Some(DatabaseType::Oracle);
         for data_type in ["BLOB", "blob", "BINARY LARGE OBJECT"] {
             let blob = column("CONTENT", data_type, true, None);
-            assert_eq!(format_grid_assignment_sql_literal(&Value::Null, database_type, Some(&blob), Default::default()), "NULL");
+            let context = GridLiteralContext::default();
+            assert_eq!(format_grid_assignment_sql_literal(&Value::Null, database_type, Some(&blob), context), "NULL");
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("0x"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("0x"), database_type, Some(&blob), context),
                 "EMPTY_BLOB()"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("0X"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("0X"), database_type, Some(&blob), context),
                 "EMPTY_BLOB()"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("  0x  "), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("  0x  "), database_type, Some(&blob), context),
                 "EMPTY_BLOB()"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("0x68656c6c6f"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("0x68656c6c6f"), database_type, Some(&blob), context),
                 "TO_BLOB(HEXTORAW('68656c6c6f'))"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("0XDEADBEEF"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("0XDEADBEEF"), database_type, Some(&blob), context),
                 "TO_BLOB(HEXTORAW('DEADBEEF'))"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!(" 0x00 ff\n01\t02 "), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!(" 0x00 ff\n01\t02 "), database_type, Some(&blob), context),
                 "TO_BLOB(HEXTORAW('00ff0102'))"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("0x123"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("0x123"), database_type, Some(&blob), context),
                 "TO_BLOB(HEXTORAW('invalid BLOB hex'))"
             );
             assert_eq!(
-                format_grid_assignment_sql_literal(&json!("[BLOB 4 bytes]"), database_type, Some(&blob), Default::default()),
+                format_grid_assignment_sql_literal(&json!("[BLOB 4 bytes]"), database_type, Some(&blob), context),
                 "TO_BLOB(HEXTORAW('invalid BLOB hex'))"
             );
         }
         let raw = column("ID", "RAW(16)", false, None);
         assert_eq!(format_grid_sql_literal(&json!(" 0X00aB "), database_type, Some(&raw)), "HEXTORAW('00aB')");
+    }
+
+    fn expected_oracle_guarded_dml(dml: &str) -> String {
+        format!("BEGIN\n{dml};\nIF SQL%ROWCOUNT <> 1 THEN\nRAISE_APPLICATION_ERROR(-20001, 'LOB target changed or missing; reload before saving');\nEND IF;\nEND;")
+    }
+
+    fn assert_oracle_blob_reload_required(options: DataGridSaveStatementOptions) {
+        let prepared = prepare_data_grid_save(options);
+        assert!(
+            prepared
+                .validation_error
+                .as_deref()
+                .is_some_and(|err| err.contains("reload the original value before saving")),
+            "{:?}",
+            prepared.validation_error
+        );
+        assert!(prepared.statements.is_empty());
+        assert!(prepared.rollback_statements.is_empty());
+        assert!(prepared.bound_statements.is_empty());
+        assert!(prepared.keyless_guards.is_empty());
     }
 
     #[test]
@@ -11275,12 +11296,12 @@ mod tests {
         assert_eq!(
             prepared.statements,
             vec![
-                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('68656C6C6F32')) WHERE \"ID\" = 1;",
-                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = EMPTY_BLOB() WHERE \"ID\" = 2;",
-                "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = NULL WHERE \"ID\" = 3;",
-                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (10, TO_BLOB(HEXTORAW('68656c6c6f32')));",
-                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (11, EMPTY_BLOB());",
-                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (12, NULL);",
+                expected_oracle_guarded_dml("UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('68656C6C6F32')) WHERE \"ID\" = 1 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 5 AND DBMS_LOB.SUBSTR(\"CONTENT\", 5, 1) = HEXTORAW('68656c6c6f'))"),
+                expected_oracle_guarded_dml("UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = EMPTY_BLOB() WHERE \"ID\" = 2 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'))"),
+                expected_oracle_guarded_dml("UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = NULL WHERE \"ID\" = 3 AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('0011'))"),
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (10, TO_BLOB(HEXTORAW('68656c6c6f32')));".to_string(),
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (11, EMPTY_BLOB());".to_string(),
+                "INSERT INTO \"APP\".\"FILES\" (\"ID\", \"CONTENT\") VALUES (12, NULL);".to_string(),
             ]
         );
         // Rollback predicates compare Oracle BLOBs via DBMS_LOB instead of `= TO_BLOB(...)` (ORA-00932).
@@ -11363,9 +11384,13 @@ mod tests {
         assert_eq!(update_sql.matches("WRITEAPPEND(dbx_lob_1").count(), 3);
         assert!(update_sql.contains("WRITEAPPEND(dbx_lob_0, 1, HEXTORAW('80'))"));
         assert!(update_sql.contains("WRITEAPPEND(dbx_lob_1, 3, HEXTORAW('1234ef'))"));
-        assert!(update_sql.contains(
-            "UPDATE \"APP\".\"FILES\" SET \"A\" = dbx_blob_blk.dbx_lob_0, \"B\" = dbx_blob_blk.dbx_lob_1 WHERE \"ID\" = 1;"
-        ));
+        assert!(update_sql.contains(&format!(
+            "UPDATE \"APP\".\"FILES\" SET \"A\" = dbx_blob_blk.dbx_lob_0, \"B\" = dbx_blob_blk.dbx_lob_1 WHERE \"ID\" = 1 \
+             AND (DBMS_LOB.GETLENGTH(\"A\") = 2 AND DBMS_LOB.SUBSTR(\"A\", 2, 1) = HEXTORAW('00ff')) \
+             AND (DBMS_LOB.GETLENGTH(\"B\") = 2000 AND DBMS_LOB.SUBSTR(\"B\", 1000, 1) = HEXTORAW('{0}') \
+             AND DBMS_LOB.SUBSTR(\"B\", 1000, 1001) = HEXTORAW('{0}'));\nIF SQL%ROWCOUNT <> 1 THEN\n",
+            "ab".repeat(1000)
+        )));
         assert_eq!(update_sql.matches("FREETEMPORARY(dbx_lob_0)").count(), 2);
         assert_eq!(update_sql.matches("FREETEMPORARY(dbx_lob_1)").count(), 2);
 
@@ -11380,6 +11405,7 @@ mod tests {
         // Large cloned-row INSERT uses the Oracle 10g-safe PL/SQL block and exact hex chunks.
         let insert_sql = &prepared.statements[2];
         assert!(insert_sql.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\nBEGIN\n"));
+        assert!(!insert_sql.contains("SQL%ROWCOUNT"));
         assert!(
             insert_sql.contains("INSERT INTO \"APP\".\"FILES\" (\"ID\", \"A\") VALUES (3, dbx_blob_blk.dbx_lob_0);")
         );
@@ -11432,6 +11458,7 @@ mod tests {
             [json!("0x123"), json!("0x00zz"), json!("0x89504e47..."), json!("[BLOB 4 bytes]"), json!("plain")]
         {
             let mut update_opts = base_options.clone();
+            update_opts.rows[0][1] = json!("0x00ff");
             update_opts.dirty_rows = vec![(0, vec![(1, bad_value.clone())])];
             let res = prepare_data_grid_save(update_opts);
             assert!(
@@ -11461,24 +11488,25 @@ mod tests {
         not_null_empty.dirty_rows = vec![(0, vec![(2, json!(""))])];
         assert!(prepare_data_grid_save(not_null_empty).validation_error.is_some());
 
-        // Replacing an unhydrated truncated preview with valid hex succeeds, and omits broken rollback SQL.
+        // 截断预览不能用新值覆盖，即使新值是完整十六进制也不能生成保存和回滚 SQL。
         let mut replace_truncated = base_options.clone();
         replace_truncated.dirty_rows = vec![(0, vec![(1, json!("0xaabb"))])];
-        let prepared = prepare_data_grid_save(replace_truncated);
-        assert_eq!(prepared.validation_error, None);
-        assert_eq!(
-            prepared.statements,
-            vec!["UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('aabb')) WHERE \"ID\" = 1;"]
-        );
-        assert!(prepared.rollback_statements.is_empty());
+        assert_oracle_blob_reload_required(replace_truncated);
 
-        // Deleting a row whose BLOB preview was not hydrated still works via PK and omits broken rollback SQL.
-        let mut delete_truncated = base_options;
+        // 删除整行时主键无法代替未加载的 BLOB 原值，其他列已加载也不能放行。
+        let mut delete_truncated = base_options.clone();
         delete_truncated.deleted_rows = vec![0];
-        let prepared = prepare_data_grid_save(delete_truncated);
-        assert_eq!(prepared.validation_error, None);
-        assert_eq!(prepared.statements, vec!["DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 1;"]);
-        assert!(prepared.rollback_statements.is_empty());
+        assert_oracle_blob_reload_required(delete_truncated);
+
+        let mut missing = base_options;
+        missing.rows[0].truncate(1);
+        missing.dirty_rows = vec![(0, vec![(1, Value::Null)])];
+        assert_oracle_blob_reload_required(missing.clone());
+        missing.dirty_rows.clear();
+        missing.deleted_rows = vec![0];
+        assert_oracle_blob_reload_required(missing.clone());
+        missing.columns.truncate(1);
+        assert_oracle_blob_reload_required(missing);
     }
 
     #[test]
@@ -11622,7 +11650,7 @@ mod tests {
         assert_eq!(res.validation_error, None);
         assert_eq!(
             res.statements,
-            vec!["UPDATE \"APP\".\"FILES\" SET \"LABEL\" = 'after' WHERE (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'));"]
+            vec![expected_oracle_guarded_dml("UPDATE \"APP\".\"FILES\" SET \"LABEL\" = 'after' WHERE (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'))")]
         );
 
         let mut blob_key_loaded_delete = blob_key_base;
@@ -11632,10 +11660,10 @@ mod tests {
         assert_eq!(res.validation_error, None);
         assert_eq!(
             res.statements,
-            vec!["DELETE FROM \"APP\".\"FILES\" WHERE (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'));"]
+            vec![expected_oracle_guarded_dml("DELETE FROM \"APP\".\"FILES\" WHERE (DBMS_LOB.GETLENGTH(\"CONTENT\") = 2 AND DBMS_LOB.SUBSTR(\"CONTENT\", 2, 1) = HEXTORAW('00ff'))")]
         );
 
-        // PK-backed and ROWID-backed tables still update and delete cleanly even when an old BLOB is a preview.
+        // 主键和 ROWID 支持单独更新其他列，替换 BLOB 或删除行仍需完整原值。
         let mut pk_base = keyless_base.clone();
         pk_base.table_meta.primary_keys = vec!["ID".into()];
         let mut pk_update_other = pk_base.clone();
@@ -11646,18 +11674,11 @@ mod tests {
 
         let mut pk_update_blob = pk_base.clone();
         pk_update_blob.dirty_rows = vec![(0, vec![(2, json!("0xaabb"))])];
-        let res = prepare_data_grid_save(pk_update_blob);
-        assert_eq!(res.validation_error, None);
-        assert_eq!(
-            res.statements,
-            vec!["UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('aabb')) WHERE \"ID\" = 1;"]
-        );
+        assert_oracle_blob_reload_required(pk_update_blob);
 
         let mut pk_delete = pk_base;
         pk_delete.deleted_rows = vec![0];
-        let res = prepare_data_grid_save(pk_delete);
-        assert_eq!(res.validation_error, None);
-        assert_eq!(res.statements, vec!["DELETE FROM \"APP\".\"FILES\" WHERE \"ID\" = 1;"]);
+        assert_oracle_blob_reload_required(pk_delete);
 
         let rowid_base = DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Oracle),
@@ -11687,13 +11708,7 @@ mod tests {
         };
         let mut rowid_update_blob = rowid_base.clone();
         rowid_update_blob.dirty_rows = vec![(0, vec![(3, json!("0xaabb"))])];
-        let res = prepare_data_grid_save(rowid_update_blob);
-        assert_eq!(res.validation_error, None);
-        assert_eq!(
-            res.statements,
-            vec!["UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = TO_BLOB(HEXTORAW('aabb')) WHERE ROWIDTOCHAR(ROWID) = 'AAAFd1AAFAAAABSAA/';"]
-        );
-        assert!(res.rollback_statements.is_empty());
+        assert_oracle_blob_reload_required(rowid_update_blob);
 
         let mut rowid_update_other = rowid_base.clone();
         rowid_update_other.dirty_rows = vec![(0, vec![(2, json!("after"))])];
@@ -11706,13 +11721,57 @@ mod tests {
 
         let mut rowid_delete = rowid_base;
         rowid_delete.deleted_rows = vec![0];
-        let res = prepare_data_grid_save(rowid_delete);
-        assert_eq!(res.validation_error, None);
-        assert_eq!(
-            res.statements,
-            vec!["DELETE FROM \"APP\".\"FILES\" WHERE ROWIDTOCHAR(ROWID) = 'AAAFd1AAFAAAABSAA/';"]
-        );
-        assert!(res.rollback_statements.is_empty());
+        assert_oracle_blob_reload_required(rowid_delete);
+    }
+
+    #[test]
+    fn oracle_blob_update_and_delete_guard_the_full_snapshot_before_cleanup() {
+        let prefix = "00ff".repeat(18_000);
+        let original = format!("0x{prefix}81");
+        let replacement = format!("0x{prefix}82");
+        let mut options: DataGridSaveStatementOptions = serde_json::from_value(json!({
+            "databaseType": "oracle",
+            "tableMeta": {
+                "tableName": "FILES",
+                "primaryKeys": ["ID"],
+                "columns": [{"name": "ID", "data_type": "NUMBER"}, {"name": "B", "data_type": "BLOB"}]
+            },
+            "columns": ["ID", "CONTENT"],
+            "sourceColumns": ["ID", "B"],
+            "rows": [[1, original]],
+            "dirtyRows": [[0, [[1, replacement]]]]
+        }))
+        .unwrap();
+        let update = prepare_data_grid_save(options.clone());
+        options.dirty_rows.clear();
+        options.deleted_rows = vec![0];
+        let delete = prepare_data_grid_save(options);
+
+        for (prepared, dml, original_slot) in
+            [(update, "UPDATE \"FILES\" SET \"B\" = dbx_blob_blk.dbx_lob_0", 1), (delete, "DELETE FROM \"FILES\"", 0)]
+        {
+            assert_eq!(prepared.validation_error, None);
+            assert!(prepared.bound_statements.is_empty());
+            assert_eq!(prepared.statements.len(), 1);
+            let sql = &prepared.statements[0];
+            assert!(!sql.contains("EXECUTE IMMEDIATE"));
+            assert_eq!(sql.matches("SQL%ROWCOUNT").count(), 1);
+            assert_eq!(sql.matches("DBMS_LOB.COMPARE").count(), 1);
+            // 新旧值长度相同，仅最后一个字节不同，谓词必须使用原值的临时变量。
+            if original_slot == 1 {
+                assert!(sql.contains("WRITEAPPEND(dbx_lob_0, 1, HEXTORAW('82'))"));
+            }
+            assert!(sql.contains(&format!("WRITEAPPEND(dbx_lob_{original_slot}, 1, HEXTORAW('81'))")));
+            assert!(sql.contains(&format!(
+                "{dml} WHERE \"ID\" = 1 AND (DBMS_LOB.GETLENGTH(\"B\") = 36001 \
+                 AND DBMS_LOB.COMPARE(\"B\", dbx_blob_blk.dbx_lob_{original_slot}) = 0);\n\
+                 IF SQL%ROWCOUNT <> 1 THEN\n\
+                 RAISE_APPLICATION_ERROR(-20001, 'LOB target changed or missing; reload before saving');\n\
+                 END IF;\nIF DBMS_LOB.ISTEMPORARY("
+            )));
+            assert_eq!(sql.matches(&format!("FREETEMPORARY(dbx_lob_{original_slot})")).count(), 2);
+            assert!(sql.ends_with("RAISE;\nEND;\nEND;"));
+        }
     }
 
     #[test]
@@ -11746,6 +11805,13 @@ mod tests {
         assert_eq!(prepared.validation_error, None);
         assert_eq!(prepared.statements.len(), 2);
 
+        assert!(prepared.statements[0].contains(
+            "UPDATE \"APP\".\"FILES\" SET \"CONTENT\" = dbx_blob_blk.dbx_lob_0 WHERE \"ID\" = 1 \
+             AND (DBMS_LOB.GETLENGTH(\"CONTENT\") = 1 AND DBMS_LOB.SUBSTR(\"CONTENT\", 1, 1) = HEXTORAW('00'));\n\
+             IF SQL%ROWCOUNT <> 1 THEN"
+        ));
+        assert!(prepared.statements[1].contains("VALUES (2, dbx_blob_blk.dbx_lob_0);"));
+        assert!(!prepared.statements[1].contains("SQL%ROWCOUNT"));
         for statement in &prepared.statements {
             assert!(statement.starts_with("BEGIN\n<<dbx_blob_blk>>\nDECLARE\ndbx_lob_0 BLOB;\nBEGIN\n"));
             assert!(statement.ends_with("RAISE;\nEND;\nEND;"));

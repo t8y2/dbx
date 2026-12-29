@@ -28,7 +28,7 @@ use crate::database_export::{
 use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
-    execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
+    execute_in_manual_transaction_with_cancel, execute_sql_statement_with_options, operation_budget_for_pool_key,
     query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionMode,
     QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
 };
@@ -663,12 +663,45 @@ struct SqlInsertWriter {
 /// written, so cancellation or an execution error cannot replace an existing
 /// destination with invalid JSON.
 struct JsonStreamWriter {
+    // Only duplicate labels need remapping. The first occurrence sets the order, the last present value wins.
+    duplicate_projection: Option<Vec<Vec<usize>>>,
     file: Option<BufWriter<File>>,
     target: Option<StagedExportTarget>,
     wrote_row: bool,
 }
 
+struct JsonExportRow<'a> {
+    columns: &'a [String],
+    row: &'a [Value],
+    projection: Option<&'a [Vec<usize>]>,
+}
+
+impl Serialize for JsonExportRow<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(groups) = self.projection {
+            return serializer.collect_map(groups.iter().filter_map(|indexes| {
+                let &index = indexes.iter().rev().find(|&&i| i < self.row.len())?;
+                Some((&self.columns[index], &self.row[index]))
+            }));
+        }
+        serializer.collect_map(self.columns.iter().zip(self.row))
+    }
+}
+
 impl JsonStreamWriter {
+    fn set_columns(&mut self, columns: &[String]) {
+        let mut positions = std::collections::HashMap::with_capacity(columns.len());
+        let mut groups: Vec<Vec<usize>> = Vec::new();
+        for (index, name) in columns.iter().enumerate() {
+            let pos = *positions.entry(name).or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+            groups[pos].push(index);
+        }
+        self.duplicate_projection = (groups.len() < columns.len()).then_some(groups);
+    }
+
     #[cfg(test)]
     fn create(request: &QueryResultExportRequest) -> Result<Self, String> {
         Self::create_for_export(request, false)
@@ -680,7 +713,7 @@ impl JsonStreamWriter {
         let mut file =
             BufWriter::new(File::create(path).map_err(|e| format!("Failed to create JSON export temp file: {e}"))?);
         file.write_all(b"[\n").map_err(|e| format!("Failed to start JSON export: {e}"))?;
-        Ok(Self { file: Some(file), target, wrote_row: false })
+        Ok(Self { file: Some(file), target, wrote_row: false, duplicate_projection: None })
     }
 
     fn write_row(&mut self, columns: &[String], row: &[Value]) -> Result<(), String> {
@@ -688,14 +721,8 @@ impl JsonStreamWriter {
         if self.wrote_row {
             file.write_all(b",\n").map_err(|e| format!("Failed to write JSON separator: {e}"))?;
         }
-        let mut object = serde_json::Map::new();
-        for (index, column) in columns.iter().enumerate() {
-            if let Some(value) = row.get(index) {
-                object.insert(column.clone(), value.clone());
-            }
-        }
-        serde_json::to_writer_pretty(&mut *file, &Value::Object(object))
-            .map_err(|e| format!("Failed to write JSON row: {e}"))?;
+        let object = JsonExportRow { columns, row, projection: self.duplicate_projection.as_deref() };
+        serde_json::to_writer_pretty(&mut *file, &object).map_err(|e| format!("Failed to write JSON row: {e}"))?;
         self.wrote_row = true;
         Ok(())
     }
@@ -1017,8 +1044,10 @@ fn build_export_query_pagination_plan(
         pagination: QueryPagination { limit: limit.max(1), offset, session_id },
         use_agent_cursor,
         first_page_uses_actual_sql: true,
-        force_agent_cursor: matches!(request.database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
-            && use_agent_cursor,
+        force_agent_cursor: matches!(
+            request.database_type,
+            DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Xugu
+        ) && use_agent_cursor,
         execution_hint: None,
         server_version: None,
         server_comment: None,
@@ -1713,7 +1742,7 @@ async fn export_query_result_core_inner(
         let page_result = if let Some(snapshot) = duckdb_snapshot.as_ref() {
             snapshot.page(state, offset as u64, this_page, cancel_token.clone()).await
         } else if let Some(txn_session_id) = txn_session_id {
-            execute_in_manual_transaction_with_options(
+            execute_in_manual_transaction_with_cancel(
                 state,
                 txn_session_id,
                 &sql_to_execute,
@@ -1726,6 +1755,7 @@ async fn export_query_result_core_inner(
                     agent_max_rows,
                     session_id.as_deref(),
                 ),
+                cancel_token.clone(),
             )
             .await
             .and_then(|results| {
@@ -2004,7 +2034,7 @@ async fn try_export_mysql_query_result_stream(
                     return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
                 }
                 let identity = state
-                    .mysql_client_session_identity(&key, &pool, database)
+                    .mysql_client_session_identity(&key, &pool)
                     .await
                     .filter(|(_, token)| Some(*token) == source.token)
                     .ok_or(MYSQL_EXPORT_SOURCE_SESSION_LOST)?;
@@ -2082,7 +2112,7 @@ async fn try_export_mysql_query_result_stream(
     };
     if let Some((physical_id, token)) = borrowed_identity {
         if conn.id() != physical_id
-            || state.mysql_client_session_identity(&pool_key, &pool, database).await != Some((physical_id, token))
+            || state.mysql_client_session_identity(&pool_key, &pool).await != Some((physical_id, token))
         {
             return Err(MYSQL_EXPORT_SOURCE_SESSION_LOST.into());
         }
@@ -2090,6 +2120,9 @@ async fn try_export_mysql_query_result_stream(
         if state.has_preserved_explicit_transaction(&pool_key).await {
             return Err(MYSQL_EXPORT_SOURCE_TRANSACTION_ACTIVE.into());
         }
+        // The script may have switched databases after this result was produced.
+        crate::query::apply_mysql_client_session_context(state, &pool_key, &pool, &mut conn, Some(database), false)
+            .await?;
     } else {
         if let Some(catalog) = catalog {
             // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
@@ -3865,6 +3898,21 @@ mod tests {
     }
 
     #[test]
+    fn json_stream_writer_preserves_duplicate_labels_and_short_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request("json", None, None);
+        req.file_path = dir.path().join("rows.json").to_string_lossy().into_owned();
+        let mut writer = QueryResultExportWriter::new(&req, false).unwrap();
+        writer.set_columns(&["a".into(), "b".into(), "a".into()], &[], &[]).unwrap();
+        writer.write_row(&[json!(1), json!({"x": [2]}), json!(3)], None, None).unwrap();
+        writer.write_row(&[json!(4)], None, None).unwrap();
+        writer.finish(None).unwrap();
+        let first = serde_json::to_string_pretty(&json!({"a":3, "b":{"x":[2]}})).unwrap();
+        let last = serde_json::to_string_pretty(&json!({"a":4})).unwrap();
+        assert_eq!(std::fs::read_to_string(req.file_path).unwrap(), format!("[\n{first},\n{last}\n]\n"));
+    }
+
+    #[test]
     fn json_stream_writer_emits_a_valid_array_without_retaining_rows() {
         let dir = tempfile::tempdir().expect("temp dir");
         let destination = dir.path().join("result.json");
@@ -4163,6 +4211,47 @@ mod tests {
                 assert!(next.use_agent_result_session);
                 assert!(!next.sql_to_execute.to_ascii_uppercase().contains("ROWNUM"));
             }
+        }
+    }
+
+    #[test]
+    fn forced_xugu_export_cursor_preserves_one_result_session() {
+        for sql in ["SELECT id, grp FROM export71 ORDER BY grp", "SELECT id, grp FROM export71"] {
+            let request = query_request(DatabaseType::Xugu, sql);
+            let first = build_export_query_pagination_plan(&request, 500, 0, None, true);
+            assert_eq!(first.sql_to_execute, sql);
+            assert!(first.page_sql.is_none());
+            assert_eq!(first.page_limit, Some(500));
+            assert_eq!(first.page_offset, Some(0));
+            assert!(first.use_agent_result_session);
+            assert!(!first.sql_to_execute.to_ascii_uppercase().contains("LIMIT"));
+            assert!(!first.sql_to_execute.to_ascii_uppercase().contains("OFFSET"));
+
+            let next =
+                build_export_query_pagination_plan(&request, 500, 500, Some("xugu-export-session".to_string()), true);
+            assert_eq!(next.sql_to_execute, sql);
+            assert!(next.page_sql.is_none());
+            assert_eq!(next.page_limit, Some(500));
+            assert_eq!(next.page_offset, Some(500));
+            assert!(next.use_agent_result_session);
+            assert!(!next.sql_to_execute.to_ascii_uppercase().contains("LIMIT"));
+            assert!(!next.sql_to_execute.to_ascii_uppercase().contains("OFFSET"));
+
+            // Interactive grid pagination (force_agent_cursor: false) keeps server-side LIMIT/OFFSET.
+            let grid_plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                sql: sql.to_string(),
+                query_base_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Xugu),
+                pagination: QueryPagination { limit: 500, offset: 0, session_id: None },
+                use_agent_cursor: true,
+                first_page_uses_actual_sql: true,
+                force_agent_cursor: false,
+                execution_hint: None,
+                server_version: None,
+                server_comment: None,
+            });
+            assert!(!grid_plan.use_agent_result_session);
+            assert!(grid_plan.page_sql.is_some());
         }
     }
 

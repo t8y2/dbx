@@ -7,7 +7,7 @@ import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePrev
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
 import { structurePreviewDdlPreferences, structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
 import { computed, toRefs, watch } from "vue";
-import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
+import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload, X } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -590,17 +590,20 @@ watch(
       <DialogHeader>
         <DialogTitle>{{ structurePreviewTitle || t("contextMenu.exportStructure") }}</DialogTitle>
       </DialogHeader>
-      <div class="grid gap-3">
-        <div v-if="isLoadingStructurePreview" class="flex items-center gap-2 text-sm text-muted-foreground">
+      <div class="h-[56vh] min-h-64">
+        <div v-if="isLoadingStructurePreview" class="flex h-full items-center justify-center gap-2 rounded bg-muted/40 p-3 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           <span>{{ t("contextMenu.exportStructureLoading") }}</span>
         </div>
-        <p v-else-if="structurePreviewError" class="text-sm text-destructive">{{ structurePreviewError }}</p>
-        <pre v-else class="max-h-[56vh] min-h-64 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
+        <div v-else-if="structurePreviewError" class="h-full overflow-auto rounded bg-muted/40 p-3 text-sm text-destructive">{{ structurePreviewError }}</div>
+        <pre v-else class="h-full overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
       </div>
       <DialogFooter>
         <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" :preferences="previewDdlPreferences" @update:preferences="updatePreviewDdlPreferences" class="mr-auto" />
-        <Button variant="outline" @click="showStructurePreviewDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <Button variant="outline" @click="showStructurePreviewDialog = false">
+          <X class="h-4 w-4" />
+          {{ t("dangerDialog.cancel") }}
+        </Button>
         <Button variant="outline" :disabled="isLoadingStructurePreview || !structurePreviewSql" @click="copyStructurePreview">
           <Clipboard class="h-4 w-4" />
           {{ t("contextMenu.copyStructure") }}

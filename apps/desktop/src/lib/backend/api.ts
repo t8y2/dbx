@@ -54,6 +54,13 @@ function forward<K extends keyof Backend>(name: K, logErrorDetails = true): Back
 // ---------------------------------------------------------------------------
 
 // PL/SQL debugger
+export const plRoutineSupports = forward("plRoutineSupports", false);
+export const plRoutineInspect = forward("plRoutineInspect", false);
+export const plRoutineExecute = forward("plRoutineExecute", false);
+export const plRoutineStatus = forward("plRoutineStatus", false);
+export const plRoutineCancel = forward("plRoutineCancel", false);
+export const plRoutineGetResultPage = forward("plRoutineGetResultPage", false);
+export const plRoutineReleaseResults = forward("plRoutineReleaseResults", false);
 export const plDebugBootstrap = forward("plDebugBootstrap", false);
 export const plDebugInspect = forward("plDebugInspect", false);
 export const plDebugCompile = forward("plDebugCompile", false);
@@ -65,6 +72,7 @@ export const plDebugHeartbeat = forward("plDebugHeartbeat", false);
 export const plDebugOperation = forward("plDebugOperation", false);
 export const plDebugOperate = forward("plDebugOperate", false);
 export const plDebugRead = forward("plDebugRead", false);
+export const plDebugDiscardResults = forward("plDebugDiscardResults", false);
 
 // Connection
 export const testConnection = forward("testConnection");
@@ -221,6 +229,8 @@ export const isSqliteDatabaseFile = forward("isSqliteDatabaseFile");
 export const backupSqliteDatabase = forward("backupSqliteDatabase");
 export const restoreSqliteDatabase = forward("restoreSqliteDatabase");
 export const syncSavedSqlDirectory = forward("syncSavedSqlDirectory");
+export const copySavedSqlFilesToClipboard = forward("copySavedSqlFilesToClipboard");
+export const copyFilePathsToClipboard = forward("copyFilePathsToClipboard");
 
 // Schema
 export const listDatabases = forward("listDatabases");
@@ -539,6 +549,7 @@ export const forgetSnippetSavedPassphrase = forward("forgetSnippetSavedPassphras
 export const snippetSyncSettings = forward("snippetSyncSettings");
 export const snippetSyncInspect = forward("snippetSyncInspect");
 export const saveSnippetSyncId = forward("saveSnippetSyncId");
+export const initializeSnippetSyncId = forward("initializeSnippetSyncId");
 export const retrySnippetLegacyCleanup = forward("retrySnippetLegacyCleanup");
 export const snippetSyncUpload = forward("snippetSyncUpload");
 export const snippetSyncDownload = forward("snippetSyncDownload");
@@ -659,6 +670,7 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
+export const previewTableImportWriteSql = forward("previewTableImportWriteSql");
 export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
@@ -1278,6 +1290,7 @@ export type {
   TransferStructureOperation,
   TransferStructureOperationKind,
   TransferOwnershipPreview,
+  TransferPreviewProgress,
   TableImportMode,
   TableImportConflictPolicy,
   TableImportStatus,
@@ -1288,6 +1301,7 @@ export type {
   TableImportParseOptions,
   TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
+  TableImportSqlPreviewRequest,
   TableImportPreview,
   TableImportPreparedSource,
   TableImportRequest,

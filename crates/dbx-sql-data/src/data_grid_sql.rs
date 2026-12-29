@@ -2411,15 +2411,24 @@ fn build_insert_rollback_guard_predicate(
         let Some(column) = column.as_deref() else {
             continue;
         };
-        if pk_set.contains(&normalize_column_name(column)) || is_synthetic_row_id(options.database_type, Some(column)) {
-            continue;
-        }
         let info = column_info_for(column_info, column);
         if is_grid_insert_omitted_column(options.database_type, info, Some(column), false) {
             continue;
         }
         let value = row.get(index).unwrap_or(&Value::Null);
-        if value.is_null() || empty_string_saves_as_null(value, info) {
+        // 普通等值条件用于主键索引，非字节精确的 MySQL 文本主键还需核对大小写和尾随空格。
+        if pk_set.contains(&normalize_column_name(column))
+            && !uses_mysql_binary_text_predicate(options.database_type, value, info)
+        {
+            continue;
+        }
+        // MySQL 省略未填列，但可空非文本列的空串会显式写入 NULL。
+        let omitted = if options.database_type == Some(DatabaseType::Mysql) {
+            info.is_some_and(is_auto_generated_column) && grid_value_is_empty(value)
+        } else {
+            empty_string_saves_as_null(value, info)
+        };
+        if value.is_null() || omitted {
             continue;
         }
         parts.push(build_save_column_predicate(
@@ -2620,7 +2629,11 @@ fn build_data_grid_rollback_plan(
                 options.literal_context(),
             );
             inserted_pk_predicates.insert(pk_where);
-            let guard_predicate = build_insert_rollback_guard_predicate(options, &save_columns, row, column_info);
+            let guard_predicate = if options.database_type == Some(DatabaseType::Mysql) {
+                where_clause
+            } else {
+                build_insert_rollback_guard_predicate(options, &save_columns, row, column_info)
+            };
             if !guard_predicate.is_empty() {
                 guards.push(DataGridSaveGuard {
                     sql: format!(
@@ -3135,6 +3148,10 @@ fn build_mysql_insert_rollback_where(
         }
     }
 
+    // 预检后其他会话仍可更新该行，DELETE 必须同时匹配主键和实际写入的值。
+    if options.database_type == Some(DatabaseType::Mysql) {
+        return Some(build_insert_rollback_guard_predicate(options, columns, row, column_info));
+    }
     Some(build_primary_key_where(
         options.database_type,
         &options.table_meta.primary_keys,
@@ -14093,7 +14110,7 @@ mod tests {
         assert_eq!(
             result.rollback_statements,
             vec![
-                "DELETE FROM `app`.`documents` WHERE `id` = 2;",
+                "DELETE FROM `app`.`documents` WHERE `id` = 2 AND `payload` = CAST('{\"nested\":[1,2]}' AS JSON);",
                 "UPDATE `app`.`documents` SET `payload` = '{\"before\":true}' WHERE `id` = 1 AND `payload` = CAST('[]' AS JSON);",
             ]
         );
@@ -16620,7 +16637,39 @@ mod tests {
 
         assert_eq!(result.validation_error, None);
         assert_eq!(result.statements, vec!["INSERT INTO `app`.`events` (`id`, `payload`) VALUES (7, 'created');"]);
-        assert_eq!(result.rollback_statements, vec!["DELETE FROM `app`.`events` WHERE `id` = 7;"]);
+        let predicate = "`id` = 7 AND BINARY `payload` = 'created'";
+        assert_eq!(result.rollback_statements, vec![format!("DELETE FROM `app`.`events` WHERE {predicate};")]);
+        assert!(result.rollback_guards[0].sql.ends_with(&format!("WHERE ({predicate})")));
+    }
+
+    #[test]
+    fn saved_revert_mysql_insert_checks_saved_values_in_each_delete() {
+        let mut options = mysql_people_save_options(0);
+        options.columns.push("amount".to_string());
+        options.table_meta.columns.as_mut().unwrap().push(column("amount", "int", true, None));
+        options.new_rows =
+            vec![vec![json!(1), json!("first"), Value::Null], vec![json!(2), json!("saved "), json!("")]];
+        let plan = prepare_data_grid_save(options);
+        assert_eq!(plan.validation_error, None);
+        assert_eq!(plan.rollback_expected_affected_rows, Some(2));
+        assert!(plan.statements[1].ends_with("VALUES (2, 'saved ', NULL);"));
+        let predicates =
+            ["`id` = 1 AND BINARY `status` = 'first'", "`id` = 2 AND BINARY `status` = 'saved ' AND `amount` IS NULL"];
+        for (index, predicate) in predicates.iter().enumerate() {
+            assert_eq!(plan.rollback_statements[index], format!("DELETE FROM `app`.`people` WHERE {predicate};"));
+            assert!(plan.rollback_guards[index].sql.ends_with(&format!("WHERE ({predicate})")));
+        }
+    }
+
+    #[test]
+    fn saved_revert_mysql_insert_checks_text_key_bytes_within_a_composite_key() {
+        let mut options = mysql_people_save_options(0);
+        options.table_meta.primary_keys.push("status".to_string());
+        options.new_rows = vec![vec![json!(1), json!("Active")]];
+        let plan = prepare_data_grid_save(options);
+        let predicate = "`id` = 1 AND `status` = 'Active' AND BINARY `status` = 'Active'";
+        assert_eq!(plan.rollback_statements, [format!("DELETE FROM `app`.`people` WHERE {predicate};")]);
+        assert!(plan.rollback_guards[0].sql.ends_with(&format!("WHERE ({predicate})")));
     }
 
     #[test]

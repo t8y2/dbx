@@ -9,6 +9,7 @@ import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
+import { aiConfigRequiresApiKey } from "@/lib/ai/aiApiKeyPolicy";
 import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/lib/editor/sqlEditorLineHeight";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP } from "@/lib/app/appFonts";
@@ -102,6 +103,7 @@ export type {
 
 export interface DesktopSettings {
   show_tray_icon: boolean;
+  minimize_to_tray_on_start: boolean;
   linux_floating_frame_enabled?: boolean;
   icon_theme: DesktopIconTheme;
   quit_on_close: boolean;
@@ -190,6 +192,7 @@ export const DUCKDB_WORKER_MAX_PROCESSES_DEFAULT = 4;
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
+  minimize_to_tray_on_start: false,
   linux_floating_frame_enabled: true,
   icon_theme: "default",
   quit_on_close: false,
@@ -305,6 +308,7 @@ export function normalizeDesktopSettings(settings: Partial<DesktopSettings> | nu
   return {
     linux_floating_frame_enabled: settings?.linux_floating_frame_enabled ?? true,
     show_tray_icon: settings?.show_tray_icon ?? DEFAULT_DESKTOP_SETTINGS.show_tray_icon,
+    minimize_to_tray_on_start: settings?.minimize_to_tray_on_start ?? false,
     icon_theme: iconTheme,
     quit_on_close: settings?.quit_on_close ?? DEFAULT_DESKTOP_SETTINGS.quit_on_close,
     close_action_prompted: settings?.close_action_prompted ?? DEFAULT_DESKTOP_SETTINGS.close_action_prompted,
@@ -762,6 +766,8 @@ export function getAiProviderPresetId(provider: AiProvider, endpoint = ""): stri
   return "id" in preset ? preset.id : provider;
 }
 
+export { aiConfigRequiresApiKey };
+
 export function isAiPartnerProviderPreset(preset: AiProviderPreset | AiPartnerProviderPreset): preset is AiPartnerProviderPreset {
   return preset.group === "partner";
 }
@@ -967,7 +973,7 @@ export type DisconnectTabHandlingMode = (typeof DISCONNECT_TAB_HANDLING_MODES)[n
 const DELETE_CONNECTION_TAB_HANDLING_MODES = ["close-tabs", "keep-sql-tabs", "keep-pinned-sql-tabs", "keep-all-tabs"] as const;
 export type DeleteConnectionTabHandlingMode = (typeof DELETE_CONNECTION_TAB_HANDLING_MODES)[number];
 
-const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "ddl", "sidebar"] as const;
+const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "structure", "ddl", "sidebar"] as const;
 export type ClickTableNavigationTarget = (typeof CLICK_TABLE_NAVIGATION_TARGETS)[number];
 
 /**
@@ -1087,7 +1093,7 @@ export const DEFAULT_CUSTOM_THEMES: CustomTheme[] = [
   },
 ];
 
-export type SidebarObjectInfoMode = "comment-inline" | "comment-aligned" | "comment-right" | "size" | "comment-and-size" | "hidden";
+export type SidebarObjectInfoMode = "comment-inline" | "comment-aligned" | "comment-right" | "comment-below" | "size" | "comment-and-size" | "hidden";
 
 /**
  * 删除连接时记住的「连接名 → 数据库」。带上 `dbType` 是为了只在新建同名**同类型**
@@ -1201,6 +1207,7 @@ export interface EditorSettings {
   tabWrapMaxRows: number;
   tabPlacement: TabPlacement;
   queryResultsOnRight: boolean;
+  colorizeConnectionSidebar: boolean;
   colorizeConnectionTabs: boolean;
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
@@ -1286,6 +1293,7 @@ export interface EditorSettings {
   showIndexIndicatorsInHeader: boolean;
   compactColumnHeaderActions: boolean;
   queryResultHeaderClickOpensFilter: boolean;
+  hideColumnHeaderActions: boolean;
   columnWidthDensity: ColumnWidthDensity;
   dataGridColumnWidthMode: DataGridColumnWidthMode;
   dataGridQuickEntry: boolean;
@@ -1402,6 +1410,7 @@ export interface EditorSettings {
   /** Legacy setting retained for compatibility. Mirrors autoUpdateApp after the centralized update controls are enabled. */
   autoDownloadUpdates: boolean;
   autoUpdateApp: boolean;
+  driverUpdateNotificationsEnabled: boolean;
   autoUpdateDrivers: boolean;
   autoUpdateJdbc: boolean;
   autoUpdateMcp: boolean;
@@ -1704,6 +1713,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabWrapMaxRows: 0,
   tabPlacement: "top",
   queryResultsOnRight: false,
+  colorizeConnectionSidebar: true,
   colorizeConnectionTabs: true,
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
@@ -1759,6 +1769,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showIndexIndicatorsInHeader: true,
   compactColumnHeaderActions: true,
   queryResultHeaderClickOpensFilter: false,
+  hideColumnHeaderActions: false,
   columnWidthDensity: "standard",
   dataGridColumnWidthMode: "content",
   dataGridQuickEntry: false,
@@ -1865,6 +1876,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   updateNotificationsEnabled: true,
   autoDownloadUpdates: true,
   autoUpdateApp: true,
+  driverUpdateNotificationsEnabled: true,
   autoUpdateDrivers: true,
   autoUpdateJdbc: true,
   autoUpdateMcp: true,
@@ -2248,7 +2260,7 @@ function normalizeRememberedConnectionDatabases(value: unknown): Record<string, 
 }
 
 function normalizeClickTableNavigationTarget(value: unknown): ClickTableNavigationTarget {
-  return value === "data" || value === "ddl" || value === "sidebar" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
+  return value === "data" || value === "structure" || value === "ddl" || value === "sidebar" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
 }
 
 function normalizeDefaultTransactionMode(value: unknown): DefaultTransactionMode {
@@ -2270,7 +2282,7 @@ function normalizeConnectionListSortMode(value: unknown): ConnectionListSortMode
 }
 
 function normalizeSidebarObjectInfoMode(value: unknown, legacyCommentLayout?: unknown, legacyHideTableComments?: unknown, legacyShowDatabaseSizes?: unknown): SidebarObjectInfoMode {
-  if (value === "comment-inline" || value === "comment-aligned" || value === "comment-right" || value === "size" || value === "comment-and-size" || value === "hidden") return value;
+  if (value === "comment-inline" || value === "comment-aligned" || value === "comment-right" || value === "comment-below" || value === "size" || value === "comment-and-size" || value === "hidden") return value;
   if (legacyCommentLayout === "hidden" || legacyHideTableComments === true) return "hidden";
   if (legacyShowDatabaseSizes === true) return "size";
   if (legacyCommentLayout === "aligned") return "comment-aligned";
@@ -2574,6 +2586,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabWrapMaxRows: normalizeTabWrapMaxRows(settings.tabWrapMaxRows),
     tabPlacement: normalizeTabPlacement(settings.tabPlacement),
     queryResultsOnRight: settings.queryResultsOnRight === true,
+    colorizeConnectionSidebar: typeof settings.colorizeConnectionSidebar === "boolean" ? settings.colorizeConnectionSidebar : DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar,
     colorizeConnectionTabs: typeof settings.colorizeConnectionTabs === "boolean" ? settings.colorizeConnectionTabs : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs,
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
@@ -2629,6 +2642,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showIndexIndicatorsInHeader: settings.showIndexIndicatorsInHeader ?? DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader,
     compactColumnHeaderActions: settings.compactColumnHeaderActions ?? DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions,
     queryResultHeaderClickOpensFilter: settings.queryResultHeaderClickOpensFilter === true,
+    hideColumnHeaderActions: settings.hideColumnHeaderActions === true,
     columnWidthDensity: normalizeColumnWidthDensity(settings.columnWidthDensity),
     dataGridColumnWidthMode: normalizeDataGridColumnWidthMode(settings.dataGridColumnWidthMode),
     dataGridQuickEntry: settings.dataGridQuickEntry ?? DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry,
@@ -2771,6 +2785,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     updateNotificationsEnabled: autoUpdateApp,
     autoDownloadUpdates,
     autoUpdateApp,
+    driverUpdateNotificationsEnabled: typeof settings.driverUpdateNotificationsEnabled === "boolean" ? settings.driverUpdateNotificationsEnabled : DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled,
     autoUpdateDrivers,
     autoUpdateJdbc,
     autoUpdateMcp,
@@ -3529,7 +3544,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (!activeModel.value) return false;
     const config = aiConfigs.value.find((c) => c.id === activeModel.value!.configId);
     if (!config) return false;
-    const preset = getAiProviderPreset(config.provider, config.endpoint);
+    const requiresApiKey = aiConfigRequiresApiKey(config.provider, config.endpoint);
     if (
       config.provider === "codex-cli" ||
       config.provider === "claude-code-cli" ||
@@ -3541,7 +3556,7 @@ export const useSettingsStore = defineStore("settings", () => {
       config.provider === "qoder-cli"
     )
       return true;
-    return !!config.endpoint && !!activeModel.value!.modelId && (!preset.requiresApiKey || !!config.apiKey);
+    return !!config.endpoint && !!activeModel.value!.modelId && (!requiresApiKey || !!config.apiKey);
   });
 
   function applyEditorSettingsPatch(partial: Partial<EditorSettings>) {
@@ -3673,6 +3688,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabWrapMaxRows !== undefined) editorSettings.value.tabWrapMaxRows = normalizeTabWrapMaxRows(partial.tabWrapMaxRows);
     if (partial.tabPlacement !== undefined) editorSettings.value.tabPlacement = normalizeTabPlacement(partial.tabPlacement);
     if (partial.queryResultsOnRight !== undefined) editorSettings.value.queryResultsOnRight = partial.queryResultsOnRight === true;
+    if (partial.colorizeConnectionSidebar !== undefined) editorSettings.value.colorizeConnectionSidebar = partial.colorizeConnectionSidebar === true;
     if (partial.colorizeConnectionTabs !== undefined) editorSettings.value.colorizeConnectionTabs = partial.colorizeConnectionTabs === true;
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
@@ -3735,6 +3751,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.showIndexIndicatorsInHeader !== undefined) editorSettings.value.showIndexIndicatorsInHeader = partial.showIndexIndicatorsInHeader;
     if (partial.compactColumnHeaderActions !== undefined) editorSettings.value.compactColumnHeaderActions = partial.compactColumnHeaderActions;
     if (partial.queryResultHeaderClickOpensFilter !== undefined) editorSettings.value.queryResultHeaderClickOpensFilter = partial.queryResultHeaderClickOpensFilter === true;
+    if (partial.hideColumnHeaderActions !== undefined) editorSettings.value.hideColumnHeaderActions = partial.hideColumnHeaderActions === true;
     if (partial.columnWidthDensity !== undefined) editorSettings.value.columnWidthDensity = normalizeColumnWidthDensity(partial.columnWidthDensity);
     if (partial.dataGridColumnWidthMode !== undefined) editorSettings.value.dataGridColumnWidthMode = normalizeDataGridColumnWidthMode(partial.dataGridColumnWidthMode);
     if (partial.dataGridQuickEntry !== undefined) editorSettings.value.dataGridQuickEntry = partial.dataGridQuickEntry;
@@ -3856,6 +3873,7 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.autoUpdateApp = partial.autoDownloadUpdates === true;
       editorSettings.value.updateNotificationsEnabled = partial.autoDownloadUpdates === true;
     }
+    if (partial.driverUpdateNotificationsEnabled !== undefined) editorSettings.value.driverUpdateNotificationsEnabled = partial.driverUpdateNotificationsEnabled === true;
     if (partial.autoUpdateDrivers !== undefined) editorSettings.value.autoUpdateDrivers = partial.autoUpdateDrivers;
     if (partial.autoUpdateJdbc !== undefined) editorSettings.value.autoUpdateJdbc = partial.autoUpdateJdbc;
     if (partial.autoUpdateMcp !== undefined) editorSettings.value.autoUpdateMcp = partial.autoUpdateMcp;

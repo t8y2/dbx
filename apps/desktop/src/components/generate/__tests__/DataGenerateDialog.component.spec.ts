@@ -173,3 +173,17 @@ it.each([
   const copy = await copyPreviewSql();
   expect(copy).toHaveBeenCalledWith(expect.stringContaining("INSERT " + kind + " IF NOT EXISTS `items` () VALUES"));
 });
+
+it("names a saved profile in local time", async () => {
+  // The suite runs in Asia/Shanghai, where this instant is already 02:47 on the next day.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T18:47:09Z") });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  onTestFinished(() => {
+    vi.useRealTimers();
+    click.mockRestore();
+  });
+  mountDialog();
+  await expandTable();
+  button(en.dataGenerate.saveProfile)!.click();
+  expect(click.mock.contexts.map((anchor) => (anchor as HTMLAnchorElement).download)).toEqual(["items-2026-12-28T02-47-09.json"]);
+});

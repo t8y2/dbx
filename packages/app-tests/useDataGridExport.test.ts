@@ -113,6 +113,7 @@ function buildExportHarness(
     tableMeta?: DataGridTableMeta;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
+    compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
     context?: "results" | "table-data";
     extractorOptions?: DataGridExtractorOptions;
     sql?: string;
@@ -141,6 +142,7 @@ function buildExportHarness(
     status: "",
     errorMessage: null as string | null,
     filePath: null as string | null,
+    webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   });
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
   const fullExportResult = vi.fn(async () => {
@@ -178,6 +180,7 @@ function buildExportHarness(
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
     databaseType: computed(() => options.databaseType ?? "postgres"),
+    compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
     database: computed(() => "db"),
     context: computed(() => options.context ?? "results"),
@@ -460,6 +463,32 @@ test("file export marks the request as file output without changing copy request
   }
 });
 
+test("Kingbase SQL copy reads the current connection mode without leaking it to non-SQL extractors", async () => {
+  const mode = ref<string | undefined>("sqlserver");
+  const { composable } = buildExportHarness({
+    databaseType: "kingbase",
+    compatibilityMode: computed(() => mode.value),
+    context: "table-data",
+    tableMeta: { tableName: "flags", primaryKeys: ["id"] },
+    columns: ["id", "flag"],
+    columnTypes: ["int", "bit"],
+    rows: [[7, false]],
+    selectedRowIds: new Set([1]),
+  });
+  apiMock.extractDataGridSelection.mockResolvedValue({ text: "copied", rowCount: 1, columnCount: 2, warnings: [] });
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "sqlserver");
+  mode.value = "pg";
+  await composable.copyWithExtractor("sql-updates");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, "pg");
+  await composable.copyWithExtractor("json");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  mode.value = undefined;
+  await composable.copyWithExtractor("sql-inserts");
+  assert.equal(apiMock.extractDataGridSelection.mock.lastCall?.[0].compatibilityMode, undefined);
+  assert.equal(apiMock.extractDataGridSelection.mock.calls.length, 4);
+});
+
 test("default data grid export file names use sanitized base names and compact local timestamps", () => {
   vi.useFakeTimers();
   try {
@@ -474,6 +503,12 @@ test("default data grid export file names use sanitized base names and compact l
 });
 
 test("full query result CSV export streams through the backend without loading all rows", async () => {
+  const generation = "e21bdd3a-12f6-4dc6-8555-76fedbe7e30b";
+  apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
+    const progress = { exportId: request.exportId, tableName: "", rowsExported: 2, totalRows: 2, status: "Done", webQueryResultDownloadGeneration: generation };
+    onProgress(progress);
+    return progress;
+  });
   useSettingsStore().updateEditorSettings({ globalDateTimeExportFormat: "YYYY/M/D HH:mm:ss", csvQuoteMode: "necessary" });
   const { composable, fullExportResult, queryResultExportRequest, exportProgressDialog, exportProgressState } = buildExportHarness();
 
@@ -488,6 +523,10 @@ test("full query result CSV export streams through the backend without loading a
   assert.equal(exportProgressDialog.value, true);
   assert.equal(exportProgressState.value.status, "Done");
   assert.equal(exportProgressState.value.filePath, apiMock.startQueryResultExport.mock.calls[0][0].filePath);
+  assert.deepEqual(exportProgressState.value.webQueryResultDownload, {
+    exportId: apiMock.startQueryResultExport.mock.calls[0][0].exportId,
+    generation,
+  });
 });
 
 test("MongoDB full query result CSV export uses the full-result fallback", async () => {

@@ -9,11 +9,15 @@ vi.mock("@/lib/backend/api", () => ({
   checkConnectionHealth: async () => undefined,
   deleteSchemaCachePrefix: async () => undefined,
   listInstalledAgents: async () => [],
-  listSchemaInfos: async () => [
-    { name: "information_schema", comment: null },
-    { name: "pg_catalog", comment: null },
-    { name: "public", comment: "共享数据" },
-  ],
+  listSchemaInfos: async (id: string) => {
+    if (id === "gbase-single" || id === "gbase-system") return [{ name: "gbasedbt" }];
+    if (id === "gbase-multi") return [{ name: "gbasedbt" }, { name: "app" }];
+    return [
+      { name: "information_schema", comment: null },
+      { name: "pg_catalog", comment: null },
+      { name: "public", comment: "共享数据" },
+    ];
+  },
   loadSchemaCache,
   saveSchemaCache: async () => undefined,
 }));
@@ -43,4 +47,26 @@ it.each([
   expect(loadSchemaCache.mock.calls.map(([key]) => key)).toEqual([`${id}:app:${version}:hide-system`, `${id}:app:${version}:show-system`]);
   expect(schemas().map((schema) => schema.label)).toEqual(["information_schema", "pg_catalog", "public"]);
   expect(schemas().map((schema) => sidebarTreeNodeComment(schema, false))).toEqual([null, null, "共享数据"]);
+});
+
+it.each([
+  ["gbase-single", []],
+  ["gbase-multi", ["app", "gbasedbt"]],
+  ["gbase-system", ["gbasedbt"]],
+] as const)("flattens only the single default GBase 8s owner in %s", async (id, expected) => {
+  setActivePinia(createPinia());
+  const store = useConnectionStore();
+  store.connections = [{ id, name: id, db_type: "gbase8s", database: "app", show_system_schemas: id === "gbase-system" } as ConnectionConfig];
+  store.connectedIds.add(id);
+  const database: TreeNode = { id: `${id}:app`, label: "app", type: "database", connectionId: id, database: "app", isExpanded: false, children: [] };
+  store.treeNodes = [{ id, label: id, type: "connection", connectionId: id, isExpanded: true, children: [database] }];
+  await store.loadSchemas(id, "app");
+  const children = store.treeNodes[0]!.children![0]!.children!;
+  expect(children.length).toBeGreaterThan(0);
+  expect(
+    children
+      .filter((child) => child.type === "schema")
+      .map((child) => child.label)
+      .sort(),
+  ).toEqual(expected);
 });

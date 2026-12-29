@@ -617,6 +617,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1253,6 +1255,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -3431,6 +3434,26 @@ fn migrate_legacy_app_settings_secrets_sync(conn: &mut Connection, codec: &Secre
 fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Failed to open db read-only: {e}"))
+}
+
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
 }
 
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
@@ -5647,6 +5670,8 @@ impl Storage {
                 .optional()
                 .map_err(|e| e.to_string())?;
             let dedicated_keys = [
+                SNIPPET_SYNC_IDS_KEY,
+                SNIPPET_PENDING_CLEANUPS_KEY,
                 APP_APPEARANCE_SETTINGS_KEY,
                 MCP_GLOBAL_POLICY_KEY,
                 MCP_ACCESS_POLICY_KEY,
@@ -6180,6 +6205,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6276,11 +6305,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -6765,20 +6794,63 @@ impl Storage {
         self.save_app_settings_json(&settings).await
     }
 
+    // Read and write the two per-provider maps in one transaction. A late
+    // cleanup must not restore an ID changed by another settings window.
+    async fn update_snippet_settings<T, F>(&self, provider: &str, update: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut SnippetSyncState) -> Result<T, String> + Send + 'static,
+    {
+        let provider = provider.to_string();
+        self.with_conn(move |conn| {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let mut settings = app_settings_map_from_conn(&tx)?;
+            let mut state = Self::snippet_state_from_settings(&settings, &provider)?;
+            let result = update(&mut state)?;
+            let cleanup = state.pending_cleanup.map(serde_json::to_value).transpose().map_err(|e| e.to_string())?;
+            for (key, value) in [
+                (SNIPPET_SYNC_IDS_KEY, state.snippet_id.map(serde_json::Value::String)),
+                (SNIPPET_PENDING_CLEANUPS_KEY, cleanup),
+            ] {
+                let entries = settings
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()))
+                    .as_object_mut()
+                    .ok_or_else(|| format!("invalid snippet settings: {key}"))?;
+                if let Some(value) = value {
+                    entries.insert(provider.clone(), value);
+                } else {
+                    entries.remove(&provider);
+                }
+            }
+            write_app_settings_map(&tx, &settings)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            Ok(result)
+        })
+        .await
+    }
+
     pub async fn save_snippet_sync_id(&self, provider: &str, snippet_id: Option<&str>) -> Result<(), String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        match snippet_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => {
-                ids.insert(provider.to_string(), serde_json::Value::String(id.to_string()));
+        let id = snippet_id.map(str::trim).filter(|id| !id.is_empty()).map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            state.snippet_id = id;
+            Ok(())
+        })
+        .await
+    }
+
+    /// A first upload can finish after another window has selected a target.
+    /// Check for an empty slot inside the same transaction that fills it.
+    pub async fn initialize_snippet_sync_id(&self, provider: &str, snippet_id: &str) -> Result<bool, String> {
+        let id = required_snippet_state_value(snippet_id, "snippet id")?.to_owned();
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id.is_some() {
+                return Ok(false);
             }
-            None => {
-                ids.remove(provider);
-            }
-        }
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-        self.save_app_settings_json(&settings).await
+            state.snippet_id = Some(id);
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_id(&self, provider: &str) -> Result<Option<String>, String> {
@@ -6791,34 +6863,36 @@ impl Storage {
         replacement_snippet_id: &str,
         legacy_snippet_id: &str,
         expected_content_hash: &str,
+        expected_saved_id: Option<&str>,
     ) -> Result<(), String> {
-        let replacement_snippet_id = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?;
-        let legacy_snippet_id = required_snippet_state_value(legacy_snippet_id, "legacy snippet id")?;
-        let expected_content_hash = required_snippet_state_value(expected_content_hash, "legacy content hash")?;
-        let mut settings = self.load_app_settings_json().await?;
-        let mut ids =
-            settings.remove(SNIPPET_SYNC_IDS_KEY).and_then(|value| value.as_object().cloned()).unwrap_or_default();
-        ids.insert(provider.to_string(), serde_json::Value::String(replacement_snippet_id.to_string()));
-        settings.insert(SNIPPET_SYNC_IDS_KEY.to_string(), serde_json::Value::Object(ids));
-
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        pending_cleanups.insert(
-            provider.to_string(),
-            serde_json::to_value(SnippetPendingCleanup {
-                snippet_id: legacy_snippet_id.to_string(),
-                expected_content_hash: expected_content_hash.to_string(),
-            })
-            .map_err(|e| e.to_string())?,
-        );
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await
+        let replacement = required_snippet_state_value(replacement_snippet_id, "replacement snippet id")?.to_string();
+        let pending = validate_snippet_pending_cleanup(SnippetPendingCleanup {
+            snippet_id: legacy_snippet_id.to_string(),
+            expected_content_hash: expected_content_hash.to_string(),
+        })?;
+        let expected = expected_saved_id.map(str::to_owned);
+        self.update_snippet_settings(provider, move |state| {
+            if state.snippet_id != expected {
+                return Err(format!(
+                    "The saved snippet changed during migration. Encrypted snippet {replacement} was created, but the saved ID was not replaced and legacy snippet {} was not deleted.",
+                    pending.snippet_id
+                ));
+            }
+            state.snippet_id = Some(replacement);
+            state.pending_cleanup = Some(pending);
+            Ok(())
+        })
+        .await
     }
 
     pub async fn load_snippet_sync_state(&self, provider: &str) -> Result<SnippetSyncState, String> {
-        let settings = self.load_app_settings_json().await?;
+        Self::snippet_state_from_settings(&self.load_app_settings_json().await?, provider)
+    }
+
+    fn snippet_state_from_settings(
+        settings: &serde_json::Map<String, serde_json::Value>,
+        provider: &str,
+    ) -> Result<SnippetSyncState, String> {
         let snippet_id = settings
             .get(SNIPPET_SYNC_IDS_KEY)
             .and_then(serde_json::Value::as_object)
@@ -6845,31 +6919,15 @@ impl Storage {
         provider: &str,
         expected: &SnippetPendingCleanup,
     ) -> Result<bool, String> {
-        let mut settings = self.load_app_settings_json().await?;
-        let mut pending_cleanups = settings
-            .remove(SNIPPET_PENDING_CLEANUPS_KEY)
-            .and_then(|value| value.as_object().cloned())
-            .unwrap_or_default();
-        let Some(current) = pending_cleanups
-            .get(provider)
-            .cloned()
-            .map(serde_json::from_value::<SnippetPendingCleanup>)
-            .transpose()
-            .map_err(|e| format!("invalid pending snippet cleanup state: {e}"))?
-            .map(validate_snippet_pending_cleanup)
-            .transpose()?
-        else {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        };
-        if current != *expected {
-            settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-            return Ok(false);
-        }
-        pending_cleanups.remove(provider);
-        settings.insert(SNIPPET_PENDING_CLEANUPS_KEY.to_string(), serde_json::Value::Object(pending_cleanups));
-        self.save_app_settings_json(&settings).await?;
-        Ok(true)
+        let expected = expected.clone();
+        self.update_snippet_settings(provider, move |state| {
+            if state.pending_cleanup.as_ref() != Some(&expected) {
+                return Ok(false);
+            }
+            state.pending_cleanup = None;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn save_max_agent_turns(&self, max_agent_turns: u32) -> Result<(), String> {
@@ -11136,6 +11194,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -16453,6 +16512,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -16479,6 +16539,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -18474,10 +18535,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stale_app_settings_and_cleanup_cannot_undo_a_snippet_selection() {
+        let db = temp_db_path("snippet-target-race");
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_migration_state("github", "replacement", "legacy", "hash", None).await.unwrap();
+        storage.save_app_settings_json(&stale).await.unwrap();
+        let migrated = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(migrated.snippet_id.as_deref(), Some("replacement"));
+        let pending = migrated.pending_cleanup.unwrap();
+        let stale = storage.load_app_settings_json().await.unwrap();
+        storage.save_snippet_sync_id("github", Some("other")).await.unwrap();
+        assert!(storage.clear_snippet_pending_cleanup_if_matches("github", &pending).await.unwrap());
+        storage.save_app_settings_json(&stale).await.unwrap();
+        drop(storage);
+        let storage = crate::persistence::test_storage::open(&db).await.unwrap();
+        let current = storage.load_snippet_sync_state("github").await.unwrap();
+        assert_eq!(current.snippet_id.as_deref(), Some("other"));
+        assert!(current.pending_cleanup.is_none());
+        std::fs::remove_file(&db).ok();
+    }
+
+    #[tokio::test]
     async fn pending_snippet_cleanup_survives_restart_and_clears_only_when_matched() {
         let db = temp_db_path("snippet-cleanup-restart");
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = crate::persistence::test_storage::open(&db).await.unwrap();

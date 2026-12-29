@@ -534,7 +534,7 @@ type oracleColumnMeta struct {
 	GeometryPlaceholder bool
 }
 
-type oracleColumnMetaLoader func(schema, table string) ([]oracleColumnMeta, error)
+type oracleColumnMetaLoader func(schema, table, link string) ([]oracleColumnMeta, error)
 
 type databaseInfo struct {
 	Name string `json:"name"`
@@ -767,6 +767,7 @@ type runtimeServer struct {
 	plNativeEntries  map[string]*plDebugNativeEntry
 	plMetadataBusy   bool
 	plCompileEntries map[string]*plDebugNativeCompileEntry
+	routineCalls     ordinaryRoutineCalls
 }
 
 func main() {
@@ -806,9 +807,25 @@ func runOracleAgent(input io.Reader, output, diagnostics io.Writer, runtime *run
 			}
 			return
 		}
+		finishRoutine := func() {}
+		if requestEnvelope.Method == "pl_routine_execute" && !runtime.plDebugRuntime {
+			var registrationErr error
+			finishRoutine, registrationErr = runtime.routineCalls.accept(requestEnvelope.Params)
+			if registrationErr != nil {
+				encoderMu.Lock()
+				err := encoder.Encode(errorResponse(requestEnvelope.ID, registrationErr, requestEnvelope.Method, stringParam(requestEnvelope.Params, "agentSessionId")))
+				encoderMu.Unlock()
+				if err != nil {
+					fmt.Fprintf(diagnostics, "failed to write response: %v\n", err)
+					return
+				}
+				continue
+			}
+		}
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
+			defer finishRoutine()
 			resp, shouldShutdown := runtime.handleLine(line)
 			encoderMu.Lock()
 			err := encoder.Encode(resp)
@@ -892,6 +909,9 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		value, err := r.dispatchNativeDebug(method, params)
 		return value, false, err
 	}
+	if r.plDebugRuntime && (method == "pl_routine_inspect" || method == "pl_routine_execute" || method == "pl_routine_cancel") {
+		return nil, false, errors.New("ordinary routine inspection requires a workload session")
+	}
 	switch method {
 	case "handshake":
 		if r.plDebugRuntime {
@@ -905,7 +925,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -939,6 +959,14 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		return map[string]bool{"ok": true}, false, nil
+	case "pl_routine_execute":
+		return r.runOrdinaryRoutine(params)
+	case "pl_routine_cancel":
+		key, err := parseOrdinaryRoutineKey(params)
+		if err != nil {
+			return nil, false, err
+		}
+		return map[string]any{"routineExecutionId": key.operation, "requested": r.routineCalls.cancel(key)}, false, nil
 	case "cancel_session":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("use the original PL/SQL operation cancellation")
@@ -952,6 +980,11 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 	case "test_connection":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("dedicated PL/SQL runtime cannot open test connections")
+		}
+		return newServer().dispatch(method, params)
+	case "change_expired_password":
+		if r.plDebugRuntime {
+			return nil, false, errors.New("dedicated PL/SQL runtime cannot reset expired passwords")
 		}
 		return newServer().dispatch(method, params)
 	case "shutdown":
@@ -1185,7 +1218,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1204,6 +1237,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		}
 		defer db.Close()
 		return map[string]bool{"ok": true}, false, nil
+	case "change_expired_password":
+		var cp connectParams
+		if err := decodeParams(params, &cp); err != nil {
+			return nil, false, err
+		}
+		newPassword := stringParam(params, "new_password")
+		if newPassword == "" {
+			newPassword = stringParam(params, "newPassword")
+		}
+		if newPassword == "" {
+			return nil, false, errors.New("new password cannot be empty")
+		}
+		return map[string]bool{"ok": true}, false, changeExpiredPassword(cp, newPassword, 15*time.Second)
 	case "validate_connection":
 		if s.db == nil {
 			return nil, false, errors.New("not connected")
@@ -1282,6 +1328,9 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return result, false, err
 	case "pl_debug_resolve_target":
 		preview, err := s.previewNativeTarget(params)
+		return preview, false, err
+	case "pl_routine_inspect":
+		preview, err := s.plRoutineInspect(params)
 		return preview, false, err
 	case "execute_query":
 		var opts queryOptions
@@ -3372,25 +3421,42 @@ func (s *server) getTableCommentByName(schema, table string) (*string, bool, err
 	return &comment.String, true, nil
 }
 
-func (s *server) loadOracleColumnMeta(schema, table string) ([]oracleColumnMeta, error) {
+func (s *server) loadOracleColumnMeta(schema, table, link string) ([]oracleColumnMeta, error) {
+	// The remote user can differ from both the local user and current schema.
+	// Never expand a remote star from the columns of a local namesake.
+	if link != "" {
+		return s.loadOracleColumnMetaByName(schema, table, link)
+	}
 	schema, err := s.normalizeSchema(schema)
 	if err != nil {
 		return nil, err
 	}
 	exact, uppercase, hasUppercaseFallback := oracleObjectNameCandidates(table)
-	result, err := s.loadOracleColumnMetaByName(schema, exact)
+	result, err := s.loadOracleColumnMetaByName(schema, exact, "")
 	if err != nil || len(result) > 0 || !hasUppercaseFallback {
 		return result, err
 	}
-	return s.loadOracleColumnMetaByName(schema, uppercase)
+	return s.loadOracleColumnMetaByName(schema, uppercase, "")
 }
 
-func (s *server) loadOracleColumnMetaByName(schema, table string) ([]oracleColumnMeta, error) {
-	rows, err := s.queryRows(`
+func (s *server) loadOracleColumnMetaByName(schema, table, link string) ([]oracleColumnMeta, error) {
+	// Only the identifier tokens returned by parseOracleDatabaseLinkSuffix
+	// may enter the dictionary view name. Table and owner remain bind values.
+	query := `
 SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER
-FROM ALL_TAB_COLUMNS
+FROM ALL_TAB_COLUMNS` + link + `
 WHERE OWNER = :1 AND TABLE_NAME = :2
-ORDER BY COLUMN_ID`, []any{schema, table})
+ORDER BY COLUMN_ID`
+	args := []any{schema, table}
+	if link != "" && schema == "" {
+		query = `
+SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER
+FROM USER_TAB_COLUMNS` + link + `
+WHERE TABLE_NAME = :1
+ORDER BY COLUMN_ID`
+		args = []any{table}
+	}
+	rows, err := s.queryRows(query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -3405,6 +3471,9 @@ ORDER BY COLUMN_ID`, []any{schema, table})
 		if dataTypeOwner.Valid {
 			item.DataTypeOwner = dataTypeOwner.String
 		}
+		// A remote SDE object cannot be passed to a local ST_AsText
+		// function over a database link. Keep scalar columns readable.
+		item.GeometryPlaceholder = link != "" && isOracleSTGeometry(item)
 		result = append(result, item)
 	}
 	return result, rows.Err()
@@ -5737,8 +5806,8 @@ func oracleGeometryFunctionFallbackSQL(sqlText string, loadColumns oracleColumnM
 }
 
 func oracleGeometryPlaceholderLoader(loadColumns oracleColumnMetaLoader) oracleColumnMetaLoader {
-	return func(schema, table string) ([]oracleColumnMeta, error) {
-		columns, err := loadColumns(schema, table)
+	return func(schema, table, link string) ([]oracleColumnMeta, error) {
+		columns, err := loadColumns(schema, table, link)
 		if err != nil {
 			return nil, err
 		}
@@ -5782,7 +5851,7 @@ func rewriteOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader, 
 }
 
 func rewriteOracleSelectSQLDepth(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool, depth int) (string, bool, error) {
-	if depth > 8 {
+	if depth > 8 || (depth == 0 && oracleUnsafeLinkedProjection(sqlText)) {
 		return sqlText, false, nil
 	}
 	if rewritten, changed, handled, err := rewriteDirectOracleSelectSQL(sqlText, loadColumns, deferLOBs); handled || err != nil {
@@ -5918,7 +5987,7 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	if len(items) == 0 || !oracleSelectListMayReferenceTableColumns(items) {
 		return sqlText, false, true, nil
 	}
-	columns, err := loadColumns(tableRef.Schema, tableRef.Table)
+	columns, err := loadColumns(tableRef.Schema, tableRef.Table, tableRef.Link)
 	if err != nil {
 		return "", false, true, err
 	}
@@ -5934,7 +6003,11 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	}
 	var builder strings.Builder
 	builder.WriteString(sqlText[:selectStart])
+	// SELECT* has no separator; after expansion the first token can be CASE.
 	builder.WriteString(selectListPrefix)
+	if selectListPrefix == "" || !isSQLWhitespace(selectListPrefix[len(selectListPrefix)-1]) {
+		builder.WriteByte(' ')
+	}
 	builder.WriteString(strings.Join(rewrittenItems, ", "))
 	builder.WriteByte(' ')
 	builder.WriteString(sqlText[fromIdx:])
@@ -5942,6 +6015,7 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 }
 
 type oracleTableRef struct {
+	Link      string
 	Schema    string
 	Table     string
 	Alias     string
@@ -5974,7 +6048,15 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 		ref.Table = second.Name
 		pos = skipSQLWhitespace(fromSQL, afterSecond)
 	}
-	pos = parseOracleDatabaseLinkSuffix(fromSQL, pos)
+	if pos < len(fromSQL) && fromSQL[pos] == '@' {
+		end := parseOracleDatabaseLinkSuffix(fromSQL, pos)
+		if end == pos {
+			return oracleTableRef{}, false
+		}
+		ref.Link = fromSQL[pos:end]
+		fromSQL = trimLeadingSQLComments(fromSQL[end:])
+		pos = 0
+	}
 	if pos < len(fromSQL) {
 		if strings.HasPrefix(strings.TrimLeft(fromSQL[pos:], " \t\r\n"), ",") {
 			return oracleTableRef{}, false
@@ -6009,6 +6091,37 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 	return ref, true
 }
 
+// A remote object placeholder keeps NULLs distinct, but not two different
+// non-NULL values. Check the entire query before descending into wrappers:
+// DISTINCT, grouping or set operators outside the linked SELECT could
+// otherwise merge rows. A retry must not advance a sequence either.
+func oracleUnsafeLinkedProjection(sqlText string) bool {
+	if !strings.Contains(sqlText, "@") {
+		return false
+	}
+	source := plDebugNativeSource{}
+	for i, line := range strings.Split(sqlText, "\n") {
+		source.Lines = append(source.Lines, plDebugNativeSourceLine{Number: int64(i + 1), Text: line})
+	}
+	tokens, err := plDebugNativeSourceTokens(source)
+	if err != nil {
+		return true
+	}
+	linked, unsafe := false, false
+	for _, token := range tokens {
+		if token.Quoted || token.Literal {
+			continue
+		}
+		switch token.Text {
+		case "@":
+			linked = true
+		case "DISTINCT", "UNIQUE", "GROUP", "UNION", "INTERSECT", "MINUS", "EXCEPT", "NEXTVAL", "CURRVAL":
+			unsafe = true
+		}
+	}
+	return linked && unsafe
+}
+
 // parseOracleDatabaseLinkSuffix consumes the `@link` (or `@!link`) suffix of a
 // remote table reference so that the alias written after the link is still
 // recognized (issues #9171 / #9344). Without it `schema.table@link t` parsed as
@@ -6016,8 +6129,8 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 // the table and go-ora panicked on the user-defined type columns the value
 // rewrite is meant to substitute.
 //
-// A suffix that cannot be read as a link name is left in place, which keeps the
-// previous shape for connect-string links and other unparsable spellings.
+// Only accept complete identifier paths here. The suffix is also used after
+// the dictionary view name, so never include aliases, clauses or comments.
 func parseOracleDatabaseLinkSuffix(fromSQL string, pos int) int {
 	if pos >= len(fromSQL) || fromSQL[pos] != '@' {
 		return pos
@@ -6028,10 +6141,30 @@ func parseOracleDatabaseLinkSuffix(fromSQL string, pos int) int {
 		// the link itself is resolved.
 		linkStart++
 	}
-	if _, afterLink, ok := readOracleIdentifierToken(fromSQL, linkStart); ok {
-		return skipSQLWhitespace(fromSQL, afterLink)
+	qualified := false
+	for {
+		token, end, ok := readOracleIdentifierToken(fromSQL, linkStart)
+		if !ok || token.Name == "" {
+			return pos
+		}
+		// Oracle permits one @connection_qualifier after the database domain.
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '@' {
+			qualified = true
+			linkStart = end + 1
+			continue
+		}
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '.' {
+			linkStart = end + 1
+			continue
+		}
+		if strings.HasPrefix(fromSQL[end:], "/*") || strings.HasPrefix(fromSQL[end:], "--") {
+			return end
+		}
+		if end < len(fromSQL) && !isSQLWhitespace(fromSQL[end]) && !strings.ContainsRune(";,)", rune(fromSQL[end])) {
+			return pos
+		}
+		return end
 	}
-	return pos
 }
 
 func splitOracleSelectListModifier(selectList string) (string, string) {

@@ -218,6 +218,15 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     lastClickedRowIndex.value = null;
   }
 
+  function clearAllSelections() {
+    if (!selectionAnchor.value && !selectedCellKeys.value.size && !selectedColumnIndexes.value.size && !selectedRowIds.value.size) return false;
+    if (isSelectingCells.value || isSelectingRows.value) finishSelection();
+    clearCellSelection();
+    clearRowSelection();
+    lastClickedColumnIndex.value = null;
+    return true;
+  }
+
   function selectSingleCell(rowIndex: number, colIndex: number) {
     const cell = { rowIndex, colIndex };
     selectedCellKeys.value = new Set();
@@ -752,6 +761,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     isSelectingAll,
     selectedCellKeys,
     clearCellSelection,
+    clearAllSelections,
     selectSingleCell,
     selectRow,
     selectColumn,

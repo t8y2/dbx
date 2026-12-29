@@ -10342,11 +10342,32 @@ function tryCycleBooleanCheckboxOnCanvasMouseDown(item: RowItem, hit: { rowIndex
   return true;
 }
 
+function clearGridSelection() {
+  if (!selection.clearAllSelections()) return false;
+  invalidateContextMenuTarget();
+  scheduleCanvasDraw();
+  return true;
+}
+
+function clearSelectionOnBlankClick() {
+  // The editor blurs after mousedown. Its bulk write still needs the original range.
+  if (inlineBulkEditActive.value) commitInlineBulkEdit(currentIoTDBTimestampEditValue());
+  else commitHiddenCanvasEditBeforeCellInteraction();
+  clearGridSelection();
+}
+
+function onGridBackgroundMouseDown(event: MouseEvent) {
+  if (event.button !== 0) return;
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || (target !== event.currentTarget && !target.matches(".vue-recycle-scroller__item-wrapper, .vue-recycle-scroller__item-view, .vue-recycle-scroller__item-spacer, .data-grid-row"))) return;
+  clearSelectionOnBlankClick();
+}
+
 function onCanvasMouseDown(event: MouseEvent) {
   if (event.button !== 0) return;
   const hit = canvasHitTest(event);
   if (!hit) {
-    commitHiddenCanvasEditBeforeCellInteraction();
+    clearSelectionOnBlankClick();
     return;
   }
   const item = displayItemAt(hit.rowIndex);
@@ -13551,15 +13572,22 @@ function onGridKeydown(event: KeyboardEvent) {
 async function handleGridActionKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented) return;
 
+  const isEscape = event.key === "Escape" && !event.isComposing;
   if (pendingPasteAsNewRows.value) {
-    if (event.key === "Escape" || (!event.ctrlKey && !event.metaKey && !["Shift", "Alt"].includes(event.key))) {
+    if (isEscape) {
       pendingPasteAsNewRows.value = null;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
     }
+    if (!event.ctrlKey && !event.metaKey && !["Shift", "Alt"].includes(event.key)) pendingPasteAsNewRows.value = null;
   }
 
   const target = event.target;
-  if (event.key === "Escape" && !event.isComposing && cellDetailPanelActive.value && target instanceof Element && (target === gridRef.value || target.closest("[data-cell-detail-panel]"))) {
-    if (escapeCellDetails(target === gridRef.value)) {
+  // Cancelling an inline edit returns focus to the scroller instead of the grid root.
+  const escapeFromGrid = isEscape && (target === gridRef.value || target === dataGridSelectionScroller());
+  if (isEscape && cellDetailPanelActive.value && target instanceof Element && (escapeFromGrid || target.closest("[data-cell-detail-panel]"))) {
+    if (escapeCellDetails(escapeFromGrid)) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -13695,10 +13723,12 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     return;
   }
-  if (event.key === "Escape" && cancelPendingRowOrRestoreCell()) {
-    event.preventDefault();
-    event.stopPropagation();
-    return;
+  if (event.key === "Escape") {
+    if (cancelPendingRowOrRestoreCell() || (escapeFromGrid && !editingCell.value && clearGridSelection())) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
   }
   if (event.key === "ArrowUp" && moveSelectedCell(-1, 0, event.shiftKey)) {
     event.preventDefault();
@@ -17667,7 +17697,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         <div class="data-grid-bulk-save-bar h-full w-2/5 rounded-full bg-primary" />
       </div>
     </div>
-    <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
+    <CustomContextMenu consume-escape :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
       <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @mousedown="gridScrollbarsRuntime.startRightDrag($event, isTransposeMode ? transposeScrollElement() : undefined)" @contextmenu="openGridSurfaceContextMenu($event, onContextMenu)">
         <!-- Search bar -->
         <!-- Leave real vertical space around the 28px controls instead of fitting them against the border. -->
@@ -19018,7 +19048,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 <ConnectionWatermark v-if="watermark" v-bind="watermark" />
                 <div v-if="!hasVisibleRows" class="relative min-h-0 flex-1">
                   <div class="data-grid-scroller h-full overflow-x-auto overflow-y-hidden overscroll-none" :class="{ 'is-scrolling': isScrolling }" @scroll="onScrollerScroll" @wheel="onDomGridWheel">
-                    <div class="h-full min-h-[220px]" :style="{ width: 'max(100%, var(--total-w))' }" />
+                    <div class="h-full min-h-[220px]" @mousedown.self="onGridBackgroundMouseDown" :style="{ width: 'max(100%, var(--total-w))' }" />
                   </div>
                   <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 px-6 text-center text-muted-foreground">
                     <component :is="hasActiveFilter ? SearchX : Inbox" class="h-8 w-8 text-muted-foreground/50" aria-hidden="true" />
@@ -19039,6 +19069,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     'is-scrolling': isScrolling,
                     'has-horizontal-scrollbar': hasGridHorizontalOverflow,
                   }"
+                  @mousedown.self="onGridBackgroundMouseDown"
                   @scroll="onCanvasScroll"
                   @wheel="onCanvasWheel"
                 >
@@ -19048,6 +19079,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       width: `${totalWidth}px`,
                       height: `${canvasContentHeight}px`,
                     }"
+                    @mousedown.self="onGridBackgroundMouseDown"
                     @dblclick="onCanvasDblClick"
                   >
                     <canvas
@@ -19220,6 +19252,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :item-size="gridRowHeight"
                     :buffer="600"
                     :skip-hover="true"
+                    @mousedown="onGridBackgroundMouseDown"
                     @scroll="onScrollerScroll"
                     @wheel="onDomGridWheel"
                   >

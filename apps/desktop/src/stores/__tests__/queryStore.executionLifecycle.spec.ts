@@ -895,13 +895,23 @@ describe("query execution ownership", () => {
     else expect(JSON.stringify(tab.result)).toContain("MySQL statement failed while cancelling");
   });
 
-  function mysqlRollbackResult() {
+  function mysqlRollbackResult(transactionOutcome: "rolled_back" | "unknown" = "rolled_back") {
+    const error: BackendError = {
+      version: 1,
+      code: "DBX-TXN-1010",
+      messageKey: "backendErrors.transaction.executionFailed",
+      messageParams: {},
+      source: "legacy_backend",
+      operationOutcome: "unknown",
+      transactionOutcome,
+    };
     return {
       ...emptyResult(),
       columns: ["Error"],
-      rows: [["Statement 1 failed: Query execution was interrupted. The manual transaction was rolled back."]],
-      execution_error: true,
-      manual_transaction_session_ended: true,
+      rows: [["Statement 1 failed: Query execution was interrupted."]],
+      error,
+      execution_error: true as const,
+      manual_transaction_session_ended: true as const,
     };
   }
 
@@ -933,6 +943,8 @@ describe("query execution ownership", () => {
     expect(tab.result?.rows).toEqual([[1], [2]]);
     expect(tab.txnSessionId).toBe(ended ? undefined : "mysql-transaction");
     expect(!!tab.txnPossiblyDirty).toBe(!ended);
+    if (ended) expect(tab.txnNotice).toContain(i18n.global.t("toolbar.txnRollbackConfirmed"));
+    else expect(tab.txnNotice).toBeUndefined();
   });
 
   it.each([true, false])("clears only the timed-out MySQL session after a late rollback (replaced: %s)", async (replaced) => {
@@ -952,11 +964,12 @@ describe("query execution ownership", () => {
     expect(tab.txnSessionId).toBe("mysql-transaction");
     const displayed = tab.result;
     if (replaced) tab.txnSessionId = "replacement";
-    pending.resolve([mysqlRollbackResult()]);
+    pending.resolve([{ ...emptyResult(), affected_rows: 1, manual_transaction_session_ended: true }, mysqlRollbackResult("unknown")]);
     await vi.advanceTimersByTimeAsync(0);
     expect(tab.result).toBe(displayed);
     expect(tab.txnSessionId).toBe(replaced ? "replacement" : undefined);
     expect(!!tab.txnPossiblyDirty).toBe(replaced);
+    expect(tab.txnNotice).toBe(replaced ? undefined : i18n.global.t("backendErrors.transaction.rollbackFailed"));
   });
 
   it("ignores an old cancellation failure after a connection switch", async () => {

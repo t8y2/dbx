@@ -9652,7 +9652,14 @@ export const useQueryStore = defineStore("query", () => {
           for (const result of results) {
             if (!result.manual_transaction_session_ended) continue;
             if (result.large_value_context?.txnSessionId) result.large_value_context = undefined;
-            if (tab.txnSessionId && result.manual_transaction_session_id === tab.txnSessionId && findExecutionTab(id) === tab) clearManualTransactionSession(tab);
+          }
+          // Every preserved statement is marked ended, but only the failing
+          // statement carries the rollback outcome. Keep it visible even when
+          // the page itself must remain unchanged.
+          const failure = results.find((result) => result.manual_transaction_session_ended && result.execution_error && result.manual_transaction_session_id === tab.txnSessionId);
+          if (failure && tab.txnSessionId && findExecutionTab(id) === tab) {
+            clearManualTransactionSession(tab);
+            tab.txnNotice = failure.error?.transactionOutcome === "rolled_back" ? i18n.global.t("backendErrors.transaction.executionFailed") + " " + i18n.global.t("toolbar.txnRollbackConfirmed") : i18n.global.t("backendErrors.transaction.rollbackFailed");
           }
         }
         void releaseResultLargeValues(...results);

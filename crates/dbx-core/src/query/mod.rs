@@ -8314,9 +8314,11 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
     let mysql_token = cancel_token
         .filter(|_| db_type == Some(DatabaseType::Mysql))
         .or_else(|| mysql_registration.as_ref().map(|query| query.token()));
-    let mysql_cancel = if let Some(token) = mysql_token {
-        let timeout = configured_operation_budget_for_pool_key(state, &pool_key).await.checkout_timeout;
-        Some((token, timeout))
+    // An export borrows the user's transaction. Interrupting its in-flight
+    // SELECT would enter the statement-error path and roll back unrelated
+    // edits. Only an independently registered statement owns a KILL request.
+    let mysql_kill_timeout = if mysql_registration.is_some() {
+        Some(configured_operation_budget_for_pool_key(state, &pool_key).await.checkout_timeout)
     } else {
         None
     };
@@ -8480,13 +8482,13 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
             }
             TxnConnection::Mysql(conn) => {
                 let conn = conn.as_mut().ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
-                if let Some((token, timeout)) = mysql_cancel.as_ref() {
-                    let id = conn.id();
-                    let opts = conn.opts().clone();
+                if let Some(token) = mysql_token.as_ref() {
+                    let kill = mysql_kill_timeout
+                        .map(|timeout| db::mysql::kill_query_with_opts(conn.opts().clone(), conn.id(), timeout));
                     let dispatched = await_mysql_manual_statement(
                         execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset),
                         token,
-                        db::mysql::kill_query_with_opts(opts, id, *timeout),
+                        kill,
                     )
                     .await;
                     let Some(result) = dispatched else {
@@ -9248,11 +9250,14 @@ async fn execute_manual_txn_postgres_statement(
 async fn await_mysql_manual_statement<T>(
     statement: impl std::future::Future<Output = Result<T, String>>,
     token: &CancellationToken,
-    kill: impl std::future::Future<Output = Result<(), String>>,
+    kill: Option<impl std::future::Future<Output = Result<(), String>>>,
 ) -> Option<Result<T, String>> {
     if token.is_cancelled() {
         return None;
     }
+    let Some(kill) = kill else {
+        return Some(statement.await);
+    };
     tokio::pin!(statement);
     Some(tokio::select! {
         biased;
@@ -9572,6 +9577,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_mysql_export_cancel_drains_the_current_page_and_skips_the_next() {
+        let token = CancellationToken::new();
+        let page = async {
+            token.cancel();
+            tokio::task::yield_now().await;
+            Ok(42)
+        };
+        let no_kill = None::<std::future::Ready<Result<(), String>>>;
+        assert_eq!(await_mysql_manual_statement(page, &token, no_kill.clone()).await, Some(Ok(42)));
+        let next = async { panic!("sent another export query after cancellation") };
+        assert_eq!(await_mysql_manual_statement::<()>(next, &token, no_kill).await, None);
+    }
+
+    #[tokio::test]
     async fn manual_mysql_cancel_waits_for_server_and_prevents_following_statements() {
         let token = CancellationToken::new();
         let (interrupted, response) = tokio::sync::oneshot::channel();
@@ -9584,13 +9603,16 @@ mod tests {
             interrupted.send(()).unwrap();
             Ok(())
         };
-        let result = tokio::time::timeout(Duration::from_secs(2), await_mysql_manual_statement(query, &token, kill))
-            .await
-            .unwrap();
+        let result =
+            tokio::time::timeout(Duration::from_secs(2), await_mysql_manual_statement(query, &token, Some(kill)))
+                .await
+                .unwrap();
         assert_eq!(result.unwrap().unwrap_err(), "Query execution was interrupted");
-        let next = await_mysql_manual_statement::<()>(async { panic!("ran next statement") }, &token, async {
-            panic!("late kill")
-        })
+        let next = await_mysql_manual_statement::<()>(
+            async { panic!("ran next statement") },
+            &token,
+            Some(async { panic!("late kill") }),
+        )
         .await;
         assert!(next.is_none(), "an unsent statement must not enter the rollback path");
     }
@@ -9606,17 +9628,19 @@ mod tests {
                 Ok(4)
             },
             &token,
-            async {
+            Some(async {
                 finished.send(()).unwrap();
                 Err("KILL QUERY denied".to_owned())
-            },
+            }),
         )
         .await;
         assert_eq!(result, Some(Ok(4)));
         assert_eq!(
-            await_mysql_manual_statement(async { Ok(1) }, &CancellationToken::new(), async {
-                panic!("unnecessary kill")
-            })
+            await_mysql_manual_statement(
+                async { Ok(1) },
+                &CancellationToken::new(),
+                Some(async { panic!("unnecessary kill") })
+            )
             .await,
             Some(Ok(1))
         );

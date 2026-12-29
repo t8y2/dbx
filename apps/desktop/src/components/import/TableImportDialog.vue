@@ -1312,8 +1312,16 @@ async function openMultiTableSqlFile(source: ImportSource, error: unknown, reque
 async function openSqlFileExecutor(source: ImportSource, requestId = previewRequestId) {
   const connectionId = props.prefillConnectionId;
   if (!connectionId) return;
-  const target = { connectionId, database: props.prefillDatabase || "", ...(props.prefillSchema ? { schema: props.prefillSchema } : {}) };
-  const targetIsCurrent = () => open.value && requestId === previewRequestId && props.prefillConnectionId === connectionId && (props.prefillDatabase || "") === target.database && (props.prefillSchema || "") === (target.schema || "");
+  const prefillSchema = props.prefillSchema;
+  // 库级导入可在更换文件前切换模式，转交 SQL 预览时应沿用用户选择的目标。
+  const useSelectedSchema = showSchemaSelector.value && !props.prefillTable && detectFormat(sourceName(source)) === "sql";
+  const schema = useSelectedSchema ? selectedSchema.value : prefillSchema;
+  const target = { connectionId, database: props.prefillDatabase || "", ...(schema ? { schema } : {}) };
+  const targetIsCurrent = () => {
+    if (!open.value || requestId !== previewRequestId) return false;
+    if (props.prefillConnectionId !== connectionId || (props.prefillDatabase || "") !== target.database || props.prefillSchema !== prefillSchema) return false;
+    return !useSelectedSchema || selectedSchema.value === schema;
+  };
   if (!targetIsCurrent()) return;
   if (typeof source === "string") {
     store.sqlFileSource = { ...target, filePath: source };

@@ -3902,8 +3902,8 @@ impl DbxMcpServer {
                 .or(refreshed.policy.query_timeout_secs)
                 .filter(|secs| *secs > 0)
                 .map(Duration::from_secs);
-            let snapshot_limit = self.cursors.max_buffer_rows().max(page_size);
-            let execution = lease.query_with_timeout(sql, Some(snapshot_limit), transaction_timeout).await;
+            let query = lease.query_with_timeout(sql, Some(page_size), transaction_timeout);
+            let execution = self.cursors.read_budget().scope(query).await;
             self.notify_desktop_metadata_changed(&refreshed.connection, &session.database, &history_sql).await;
             return match execution {
                 Ok(mut execution) => {
@@ -3977,10 +3977,10 @@ impl DbxMcpServer {
             arguments["timeout_secs"] = json!(secs);
         }
         let started_at = Instant::now();
-        let execution = self
-            .backend
-            .execute_query_for_cursor(connection, &database, arguments, permissions, self.cursors.max_buffer_rows())
-            .await;
+        let budget = self.cursors.read_budget();
+        let query =
+            self.backend.execute_query_for_cursor(connection, &database, arguments, permissions, budget.max_rows);
+        let execution = budget.scope(query).await;
         self.notify_desktop_metadata_changed(connection, &database, &history_sql).await;
         let success = !execution.tool_result.is_error;
         let error = execution

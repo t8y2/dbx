@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dbx_core::db::QueryResult;
+use dbx_core::db::{QueryResult, QuerySnapshotBudget};
 use dbx_core::types::{QueryMessage, SpatialColumn};
 use serde_json::Value;
 use tokio::sync::Mutex;
@@ -23,7 +23,7 @@ pub const MAX_ACTIVE_CURSORS: usize = 32;
 pub const CURSOR_MAX_BUFFER_ROWS: usize = dbx_core::query::MAX_ROWS;
 
 /// Maximum estimated memory retained for remaining rows of one cursor (16 MiB).
-pub const CURSOR_MAX_BUFFER_BYTES: usize = 16 * 1024 * 1024;
+pub const CURSOR_MAX_BUFFER_BYTES: usize = QuerySnapshotBudget::MAX_BYTES;
 
 /// Maximum estimated memory retained across all active cursors combined (64 MiB).
 pub const CURSOR_STORE_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -194,6 +194,10 @@ impl QueryCursorStore {
         self.max_buffer_rows
     }
 
+    pub(crate) fn read_budget(&self) -> QuerySnapshotBudget {
+        QuerySnapshotBudget::new(self.max_buffer_rows, self.max_buffer_bytes.min(self.max_store_bytes))
+    }
+
     /// Slice the initial page out of a single-execution query snapshot and store
     /// any remaining rows under a fresh opaque cursor token.
     pub async fn paginate_initial(
@@ -237,18 +241,26 @@ impl QueryCursorStore {
             Vec::new()
         };
 
-        let byte_cap = self.max_buffer_bytes.min(self.max_store_bytes);
+        // Row-indexed preview metadata is only valid for the full un-sliced result.
+        snapshot.deferred_large_value_cells.clear();
+        snapshot.raw_key_cells.clear();
+
+        let budget = self.read_budget();
+        let byte_cap = budget.remaining_bytes;
         let mut remaining_rows = VecDeque::new();
         let mut remaining_spatial_values = VecDeque::new();
-        let mut buffered_bytes = 0usize;
-        let mut byte_cap_hit = false;
+        let mut buffered_bytes = cursor_metadata_bytes(&snapshot, &owner);
+        let mut snapshot_cap_hit = false;
 
         let mut spatial_iter = remaining_raw_spatial.into_iter();
         for row in remaining_raw_rows {
             let spatial = spatial_iter.next();
-            let estimated_bytes = estimate_row_bytes(&row);
-            if buffered_bytes.saturating_add(estimated_bytes) > byte_cap {
-                byte_cap_hit = true;
+            let estimated_bytes = QuerySnapshotBudget::row_bytes(&row, spatial.as_deref().unwrap_or_default())
+                .saturating_add(size_of::<usize>());
+            if page_size.saturating_add(remaining_rows.len()) >= budget.max_rows
+                || buffered_bytes.saturating_add(estimated_bytes) > byte_cap
+            {
+                snapshot_cap_hit = true;
                 break;
             }
             buffered_bytes = buffered_bytes.saturating_add(estimated_bytes);
@@ -300,7 +312,7 @@ impl QueryCursorStore {
                     remaining_spatial_values,
                     messages: snapshot.messages.clone(),
                     rows_scanned_from_source: rows_scanned,
-                    source_truncated: source_truncated || byte_cap_hit,
+                    source_truncated: source_truncated || snapshot_cap_hit,
                     buffered_bytes,
                     last_used: Instant::now(),
                     last_used_seq: seq,
@@ -310,9 +322,6 @@ impl QueryCursorStore {
 
         snapshot.has_more = true;
         snapshot.truncated = true;
-        // Row-indexed preview metadata is only valid for the full un-sliced result.
-        snapshot.deferred_large_value_cells.clear();
-        snapshot.raw_key_cells.clear();
         Ok(CursorPageResult { result: snapshot, next_cursor: Some(cursor_id), rows_scanned, cursor_unsupported: false })
     }
 
@@ -451,21 +460,24 @@ fn new_cursor_id() -> String {
     format!("mcp-cursor-{}", Uuid::new_v4())
 }
 
-fn estimate_row_bytes(row: &[Value]) -> usize {
-    row.iter().fold(24usize, |total, cell| total.saturating_add(estimate_value_bytes(cell)))
-}
-
-fn estimate_value_bytes(value: &Value) -> usize {
-    match value {
-        Value::Null => 4,
-        Value::Bool(_) => 5,
-        Value::Number(_) => 16,
-        Value::String(s) => s.len().saturating_add(24),
-        Value::Array(items) => items.iter().fold(24usize, |acc, item| acc.saturating_add(estimate_value_bytes(item))),
-        Value::Object(map) => map.iter().fold(48usize, |acc, (k, v)| {
-            acc.saturating_add(k.len()).saturating_add(24).saturating_add(estimate_value_bytes(v))
-        }),
+fn cursor_metadata_bytes(snapshot: &QueryResult, owner: &CursorOwnerContext) -> usize {
+    let mut bytes = QuerySnapshotBudget::column_bytes(&snapshot.columns, &snapshot.column_types)
+        .saturating_add(snapshot.column_sortables.len())
+        .saturating_add(std::mem::size_of_val(snapshot.spatial_columns.as_slice()))
+        .saturating_add(std::mem::size_of_val(snapshot.messages.as_slice()))
+        .saturating_add(owner.connection_id.len())
+        .saturating_add(owner.database.len())
+        .saturating_add(owner.tool_name.len())
+        .saturating_add(owner.sql.len())
+        .saturating_add(owner.schema.as_ref().map_or(0, String::len))
+        .saturating_add(owner.session_id.as_ref().map_or(0, String::len));
+    for message in &snapshot.messages {
+        bytes = bytes.saturating_add(message.message.len()).saturating_add(message.severity.len());
+        for field in [&message.code, &message.detail, &message.hint] {
+            bytes = bytes.saturating_add(field.as_ref().map_or(0, String::len));
+        }
     }
+    bytes
 }
 
 #[cfg(test)]
@@ -593,17 +605,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cursor_rotation_after_owner_lookup_cannot_advance_the_page() {
+        let auth = HttpAuth::new("first".into(), Vec::<String>::new(), true).unwrap();
+        let store = QueryCursorStore::new();
+        let mut context = owner("conn-1");
+        context.auth_generation = Some(auth.token_generation());
+        let first =
+            store.paginate_initial_checked(context, snapshot_with_rows(3, false), 1, Some(&auth)).await.unwrap();
+        let cursor = first.next_cursor.unwrap();
+        let inspected = store.inspect_owner(&cursor).await.unwrap();
+        auth.reconfigure(Some("second".into()), Vec::<String>::new(), Vec::<String>::new()).unwrap();
+        let page = store.take_next_page_checked(&cursor, &inspected, 1, Some(&auth)).await;
+        assert_eq!(page.unwrap_err(), CursorLookupError::Expired);
+        assert_eq!(store.inspect_owner(&cursor).await.unwrap(), inspected);
+    }
+
+    #[tokio::test]
+    async fn cursor_budget_accounts_for_spatial_values_and_releases_metadata_on_drain() {
+        let owner = owner("conn-1");
+        let mut snapshot = snapshot_with_rows(3, false);
+        snapshot.spatial_columns = vec![SpatialColumn { column_index: 0, srid: Some(4326) }];
+        snapshot.spatial_values = vec![vec![Some(4326)], vec![Some(3857)], vec![None]];
+        let bytes = cursor_metadata_bytes(&snapshot, &owner)
+            + QuerySnapshotBudget::row_bytes(&snapshot.rows[1], &snapshot.spatial_values[1])
+            + size_of::<usize>();
+
+        let small = QueryCursorStore::with_limits(Duration::from_secs(60), 2, 100, bytes - 1, 4096);
+        let first = small.paginate_initial(owner.clone(), snapshot.clone(), 1).await;
+        assert!(first.cursor_unsupported);
+        assert!(first.next_cursor.is_none());
+        assert_eq!(small.state.lock().await.total_buffered_bytes, 0);
+
+        let store = QueryCursorStore::with_limits(Duration::from_secs(60), 2, 100, 4096, bytes);
+        let first = store.paginate_initial(owner.clone(), snapshot, 1).await;
+        assert_eq!(first.result.spatial_values, vec![vec![Some(4326)]]);
+        assert_eq!(store.state.lock().await.total_buffered_bytes, bytes);
+        let next = store.take_next_page(&first.next_cursor.unwrap(), &owner, 1).await.unwrap();
+        assert_eq!(next.result.spatial_values, vec![vec![Some(3857)]]);
+        assert!(next.cursor_unsupported);
+        assert_eq!(store.state.lock().await.total_buffered_bytes, 0);
+    }
+
+    #[test]
+    fn cursor_read_budget_includes_spatial_keys_and_preview_references() {
+        use dbx_core::db::{LargeValueCell, OriginalKeyCell};
+
+        let row = vec![json!({"nested": ["value"]})];
+        let bytes = QuerySnapshotBudget::row_bytes(&row, &[]);
+        let mut budget = QuerySnapshotBudget::new(10_000, bytes);
+        let keys = [OriginalKeyCell { row_index: 0, column_index: 0, value: json!("original") }];
+        let previews = [LargeValueCell {
+            row_index: 0,
+            column_index: 0,
+            original_bytes: 65536,
+            value_ref: Some("reference".into()),
+            pending_decode: None,
+        }];
+        assert!(!budget.accept_row(&row, &[Some(4326)], &[], &[]));
+        assert!(!budget.accept_row(&row, &[], &keys, &[]));
+        assert!(!budget.accept_row(&row, &[], &[], &previews));
+        assert!(budget.accept_row(&row, &[], &[], &[]));
+        assert_eq!(budget.remaining_bytes, 0);
+    }
+
+    #[tokio::test]
     async fn byte_budget_trims_excess_rows_and_marks_final_buffered_page_unsupported() {
         // Each row is ~40 bytes; allow ~90 bytes so only 2 of 4 remaining rows fit.
-        let store = QueryCursorStore::with_limits(Duration::from_secs(300), 4, 100, 90, 1024);
         let owner = owner("conn-1");
+        let snapshot = snapshot_with_rows(6, false);
+        // 元数据与行对象共享上限，按当前平台的实际布局精确容纳两行。
+        let bytes = cursor_metadata_bytes(&snapshot, &owner)
+            + 2 * (QuerySnapshotBudget::row_bytes(&snapshot.rows[0], &[]) + size_of::<usize>());
+        let store = QueryCursorStore::with_limits(Duration::from_secs(300), 4, 100, bytes, 1024);
 
-        let page1 = store.paginate_initial(owner.clone(), snapshot_with_rows(6, false), 2).await;
+        let page1 = store.paginate_initial(owner.clone(), snapshot, 2).await;
         assert_eq!(page1.rows_scanned, 6);
         let cursor = page1.next_cursor.expect("some rows should still fit within byte cap");
 
         let page2 = store.take_next_page(&cursor, &owner, 10).await.unwrap();
-        assert!(!page2.result.rows.is_empty() && page2.result.rows.len() < 4);
+        assert_eq!(page2.result.rows, vec![vec![json!(3)], vec![json!(4)]]);
         assert!(page2.result.has_more);
         assert!(page2.cursor_unsupported);
         assert!(page2.next_cursor.is_none());

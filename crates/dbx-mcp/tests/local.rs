@@ -1406,6 +1406,52 @@ async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
 }
 
 #[tokio::test]
+async fn execute_query_server_cursor_stops_wide_sqlite_rows_when_first_page_is_one() {
+    let directory = tempdir().unwrap();
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_path = directory.path().join("wide.sqlite");
+    tokio::fs::write(&sqlite_path, b"").await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-wide", "name": "sqlite-wide", "db_type": "sqlite",
+        "host": sqlite_path.to_string_lossy(), "database": "main",
+        "port": 0, "username": "", "password": "", "ssl": false
+    }))
+    .unwrap();
+    storage.save_connections(&[connection]).await.unwrap();
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.unwrap();
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.unwrap());
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.unwrap();
+
+    // 第257行故意触发整数溢出。读取64 KiB宽行时，预算应在第256行停止，不能先读完再裁剪。
+    let args = json!({
+        "connection_id": "sqlite-wide",
+        "sql": "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+                SELECT CASE WHEN n>256 THEN abs(-9223372036854775808) ELSE printf('%065536d',n) END AS payload FROM seq",
+        "max_rows": 1
+    });
+    let wide = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(args.as_object().unwrap().clone()))
+        .await
+        .unwrap();
+    assert_ne!(wide.is_error, Some(true), "{:?}", wide.content);
+    let body = wide.structured_content.unwrap();
+    assert_eq!(body["result"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(body["result"]["rows"][0][0].as_str().unwrap().len(), 65536);
+    assert_eq!(body["rows_scanned"], 255);
+    assert!(body["next_cursor"].is_string());
+
+    client.cancel().await.unwrap();
+    server_task.abort();
+}
+
+#[tokio::test]
 async fn execute_query_server_cursor_pagination_is_deterministic_under_concurrent_sqlite_writes() {
     let directory = tempdir().expect("temporary data directory");
     let db_path = directory.path().join("dbx.db");

@@ -1020,6 +1020,72 @@ $$ LANGUAGE plpgsql`;
     }
   });
 
+  it("keeps PostgreSQL BEGIN ATOMIC routine bodies together", () => {
+    // Each routine with the text to put the cursor on.
+    const routines = [
+      [
+        `CREATE FUNCTION public.next_two(x integer) RETURNS integer
+    LANGUAGE sql
+    BEGIN ATOMIC
+ SELECT (next_two.x + 1);
+
+ SELECT (next_two.x + 2);
+END`,
+        "next_two.x + 2",
+      ],
+      [
+        `CREATE OR REPLACE FUNCTION quoted(x text DEFAULT $$($$) RETURNS text /* AS /* nested */ IS */ LANGUAGE sql BEGIN ATOMIC
+  SELECT $$ BEGIN ATOMIC END $$; SELECT E'it\\'s;' || $q$ it's; $q$;
+END`,
+        "$q$ it's",
+      ],
+      [
+        `CREATE FUNCTION spans(begin date, x int DEFAULT CAST('1' AS int)) RETURNS TABLE(a int, b int) BEGIN ATOMIC
+  SELECT 2 AS case, 1 AS end; SELECT s.end, CASE WHEN x > 1 THEN 2 END end FROM shift s;
+END`,
+        "FROM shift",
+      ],
+      ["CREATE FUNCTION masked(gt int) RETURNS int BEGIN ATOMIC SELECT 3; SELECT 1&gt; END", "1&gt"],
+      ["CREATE PROCEDURE nothing() LANGUAGE sql BEGIN ATOMIC END", "nothing"],
+    ];
+    const script = `${routines.map(([routine]) => `${routine};`).join("\n\n")}   SELECT 1;`;
+
+    for (const { databaseType, options } of [
+      { databaseType: "postgres" as const, options: undefined },
+      { databaseType: "opengauss" as const, options: { compatibilityMode: "PG" } },
+    ]) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(script, databaseType, options))).toEqual([...routines.map(([routine]) => routine), "SELECT 1"]);
+      for (const [routine, marker] of routines) {
+        expect(statementRangeAtCursor(script, indexOf(script, marker), databaseType, options)?.sql.trim()).toBe(routine);
+      }
+      // Like after any other statement, blanks behind the `;` still belong to the routine.
+      expect(statementRangeAtCursor(script, indexOf(script, "  SELECT 1;"), databaseType, options)?.sql.trim()).toBe(routines[routines.length - 1][0]);
+    }
+  });
+
+  it("does not open a BEGIN ATOMIC body for other uses of the two words", () => {
+    for (const routine of [
+      "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+      "CREATE FUNCTION begin.atomic() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+      "CREATE FUNCTION f(begin int, atomic int) RETURNS int LANGUAGE sql RETURN begin + atomic",
+      "CREATE FUNCTION f() RETURNS text LANGUAGE sql RETURN $測$ BEGIN ATOMIC $測$",
+      "CREATE FUNCTION f() RETURNS int /* a /* b */ BEGIN ATOMIC */ LANGUAGE sql AS 'SELECT 1'",
+    ]) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(`${routine};\nSELECT 2;`, "postgres"))).toEqual([routine, "SELECT 2"]);
+    }
+
+    const procedure = `CREATE PROCEDURE p(atomic IN OUT NUMBER) AS BEGIN
+  atomic := 1;
+  BEGIN
+    NULL;
+  END;
+  atomic := 2;
+END;`;
+    for (const databaseType of ["oracle", "opengauss", "postgres"] as const) {
+      expect(rangeSqlTexts(splitSqlStatementRanges(`${procedure}\nSELECT 1 FROM dual;`, databaseType))).toEqual([procedure, "SELECT 1 FROM dual"]);
+    }
+  });
+
   it("still splits ordinary PostgreSQL statements around a bare slash line", () => {
     const script = `BEGIN;
 SELECT 1;

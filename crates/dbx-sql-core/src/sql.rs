@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::{Dialect, OracleDialect, SQLiteDialect};
+use sqlparser::dialect::{Dialect, OracleDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
@@ -217,6 +217,8 @@ struct SqlDialectProfile {
     supports_oracle_q_quotes: bool,
     supports_oracle_plsql_blocks: bool,
     supports_oracle_style_routine_bodies: bool,
+    /// The SQL-standard routine body of PostgreSQL 14+, `BEGIN ATOMIC stmt; stmt; END`.
+    supports_atomic_routine_bodies: bool,
     supports_slash_line_block_delimiter: bool,
     supports_custom_delimiter_commands: bool,
     supports_mysql_routine_blocks: bool,
@@ -260,6 +262,7 @@ impl Default for SqlDialectProfile {
             supports_postgres_escape_strings: false,
             supports_oracle_plsql_blocks: false,
             supports_oracle_style_routine_bodies: false,
+            supports_atomic_routine_bodies: false,
             supports_slash_line_block_delimiter: false,
             supports_custom_delimiter_commands: true,
             supports_mysql_routine_blocks: false,
@@ -473,6 +476,7 @@ impl SqlDialectProfile {
             supports_backslash_escaped_quotes: false,
             supports_nested_block_comments: true,
             supports_oracle_style_routine_bodies: true,
+            supports_atomic_routine_bodies: true,
             dollar_quotes: DollarQuotes::Postgres,
             supports_postgres_escape_strings: true,
             supports_slash_line_block_delimiter: true,
@@ -4779,13 +4783,15 @@ fn starts_with_oracle_plsql_block(sql: &str) -> bool {
 }
 
 /// Whether a statement must stay a single statement instead of being cut at its inner
-/// semicolons: Oracle PL/SQL blocks for Oracle-like dialects, and the Oracle-style routine bodies
-/// that PostgreSQL-family connections reach on a GaussDB/openGauss Oracle-compatibility server.
+/// semicolons: Oracle PL/SQL blocks for Oracle-like dialects, PostgreSQL `BEGIN ATOMIC` routine
+/// bodies, and the Oracle-style routine bodies that PostgreSQL-family connections reach on a
+/// GaussDB/openGauss Oracle-compatibility server.
 fn keeps_oracle_style_block_together(options: SqlParsingOptions, statement_head: &str) -> bool {
     if options.profile.supports_oracle_plsql_blocks {
         return starts_with_oracle_plsql_block(statement_head);
     }
-    options.profile.supports_oracle_style_routine_bodies && starts_with_oracle_style_routine_body(statement_head)
+    starts_with_atomic_routine_body(options, statement_head)
+        || options.profile.supports_oracle_style_routine_bodies && starts_with_oracle_style_routine_body(statement_head)
 }
 
 /// Whether this T-SQL batch declares a variable/table variable at batch
@@ -5016,6 +5022,52 @@ fn sqlserver_control_flow_batch_boundary(sql: &str) -> Option<usize> {
 
 fn starts_with_oracle_style_routine_body(sql: &str) -> bool {
     OraclePlSqlBlock::parse(sql).starts_oracle_style_routine_body()
+}
+
+fn postgres_routine_tokens(sql: &str) -> Vec<OraclePlSqlToken> {
+    plsql_tokens_for_dialect(&PostgreSqlDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens_fallback(sql))
+}
+
+/// Whether the statement is a routine with the SQL-standard body of PostgreSQL 14+:
+/// `CREATE FUNCTION|PROCEDURE ... BEGIN ATOMIC stmt; stmt; END`.
+///
+/// Only words outside parentheses count, because a parameter may itself be called `begin`.
+/// `AS`/`IS` and `RETURN` introduce the other kinds of body, where `atomic` is an ordinary name.
+fn starts_with_atomic_routine_body(options: SqlParsingOptions, sql: &str) -> bool {
+    if !options.profile.supports_atomic_routine_bodies
+        || !starts_with_keyword(leading_executable_sql_with_options(sql, options), "create")
+    {
+        return false;
+    }
+    let tokens = postgres_routine_tokens(sql);
+    let rest = OraclePlSqlBlock::skip_create_modifiers(tokens.get(1..).unwrap_or_default());
+    if !rest.first().is_some_and(|token| token.is_any_word(&["FUNCTION", "PROCEDURE"])) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (index, token) in rest.iter().enumerate() {
+        match token {
+            OraclePlSqlToken::OpenParen => depth += 1,
+            OraclePlSqlToken::CloseParen => depth = depth.saturating_sub(1),
+            _ if depth > 0 => {}
+            _ if token.is_any_word(&["AS", "IS", "RETURN"]) => return false,
+            _ if token.is_word("BEGIN") && next_adjacent_word(rest, index) == Some("ATOMIC") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a `BEGIN ATOMIC` routine ends with `part`, the text between two of its `;`. PostgreSQL
+/// requires a `;` after each statement of the body, so the body's END stands alone, or directly
+/// follows `BEGIN ATOMIC` when the body is empty. Any other END closes a CASE or is a name, as in
+/// `SELECT 1 AS end`. A `;` can still be inside `part`: the splitters read `1&gt;` as an XML entity.
+fn ends_atomic_routine_body(part: &str) -> bool {
+    match postgres_routine_tokens(part).as_slice() {
+        [end] | [.., OraclePlSqlToken::Semicolon, end] => end.is_word("END"),
+        [.., begin, atomic, end] => begin.is_word("BEGIN") && atomic.is_word("ATOMIC") && end.is_word("END"),
+        _ => false,
+    }
 }
 
 fn starts_with_postgres_dollar_quoted_routine_prefix(sql: &str) -> bool {
@@ -5545,6 +5597,11 @@ struct OraclePlSqlBlockTracker {
     block: OraclePlSqlBlock,
     scanned_len: usize,
     walk: Option<OraclePlSqlBlockWalk>,
+    /// Whether the statement is a `BEGIN ATOMIC` routine. Its whole header comes before the
+    /// first `;`, so the answer found there holds while the statement grows.
+    atomic_routine: Option<bool>,
+    /// Start of the current inner statement of a `BEGIN ATOMIC` routine.
+    atomic_part_start: usize,
 }
 
 impl OraclePlSqlBlockTracker {
@@ -5565,6 +5622,9 @@ impl OraclePlSqlBlockTracker {
         if !options.profile.supports_oracle_plsql_blocks && !options.profile.supports_oracle_style_routine_bodies {
             return false;
         }
+        if *self.atomic_routine.get_or_insert_with(|| starts_with_atomic_routine_body(options, statement_head)) {
+            return true;
+        }
         self.scan(statement_head);
         if options.profile.supports_oracle_plsql_blocks {
             return self.block.starts_block();
@@ -5574,6 +5634,11 @@ impl OraclePlSqlBlockTracker {
 
     /// [`oracle_plsql_block_is_complete`] for `statement`, which ends with the `;`.
     fn is_complete(&mut self, statement: &str) -> bool {
+        if self.atomic_routine == Some(true) {
+            let part = &statement[self.atomic_part_start..statement.len() - 1];
+            self.atomic_part_start = statement.len();
+            return ends_atomic_routine_body(part);
+        }
         self.scan(statement);
         if let Some(complete) = self.block.completion_without_block_walk() {
             return complete;
@@ -5601,7 +5666,9 @@ enum OraclePlSqlToken {
     /// the server rejected the truncated statement (#10434).
     QuotedIdentifier,
     Semicolon,
-    /// Punctuation / operators / numbers. Kept so `end ), (case` is not treated as the
+    OpenParen,
+    CloseParen,
+    /// Other punctuation / operators / numbers. Kept so `end ), (case` is not treated as the
     /// PL/SQL closer `END CASE` (adjacent-word checks must not skip across these).
     Other,
 }
@@ -5631,7 +5698,7 @@ impl OraclePlSqlBlock {
     ///
     /// This is deliberately narrower than [`Self::starts_block`]. A PostgreSQL connection only
     /// sees this shape when the server is a GaussDB/openGauss instance in Oracle (A) compatibility
-    /// mode, because PostgreSQL itself requires a dollar-quoted or string body
+    /// mode, because PostgreSQL itself requires a dollar-quoted or string body after `AS`
     /// (`AS $$ ... $$`, `AS 'body'`) and has no `PACKAGE`/`TYPE BODY`. Keeping the narrow test at
     /// the entry point lets [`Self::is_complete`] end such a body at its outer `END;` while
     /// ordinary PostgreSQL routines, `CREATE TRIGGER ... EXECUTE FUNCTION` statements and
@@ -5872,6 +5939,8 @@ impl OraclePlSqlToken {
             Token::Word(word) if word.quote_style.is_none() => Some(Self::Word(word.value.to_ascii_uppercase())),
             Token::Word(_) => Some(Self::QuotedIdentifier),
             Token::SemiColon => Some(Self::Semicolon),
+            Token::LParen => Some(Self::OpenParen),
+            Token::RParen => Some(Self::CloseParen),
             Token::Whitespace(_) | Token::Placeholder(_) => None,
             _ => Some(Self::Other),
         }
@@ -5884,7 +5953,7 @@ impl OraclePlSqlToken {
     fn as_word(&self) -> Option<&str> {
         match self {
             Self::Word(value) => Some(value),
-            Self::QuotedIdentifier | Self::Semicolon | Self::Other => None,
+            Self::QuotedIdentifier | Self::Semicolon | Self::OpenParen | Self::CloseParen | Self::Other => None,
         }
     }
 
@@ -5990,6 +6059,16 @@ fn oracle_plsql_tokens_fallback(sql: &str) -> Vec<OraclePlSqlToken> {
 
         if ch == ';' {
             tokens.push(OraclePlSqlToken::Semicolon);
+            continue;
+        }
+
+        if ch == '(' {
+            tokens.push(OraclePlSqlToken::OpenParen);
+            continue;
+        }
+
+        if ch == ')' {
+            tokens.push(OraclePlSqlToken::CloseParen);
             continue;
         }
 
@@ -9661,6 +9740,98 @@ SELECT f_pg();";
             let first = format!("SELECT 1 AS {alias};");
             let sql = format!("{first}\nGO\nSELECT 2;");
             assert_eq!(super::split_sql_batches(&sql), [first, "SELECT 2;".to_string()]);
+        }
+    }
+
+    #[test]
+    fn postgres_family_keeps_begin_atomic_routine_bodies_whole() {
+        // Each routine with the text to put the cursor on.
+        let routines = [
+            // As pg_dump writes it.
+            (
+                "CREATE FUNCTION public.next_two(x integer) RETURNS integer
+    LANGUAGE sql
+    BEGIN ATOMIC
+ SELECT (next_two.x + 1);
+ SELECT (next_two.x + 2);
+END;",
+                "+ 2",
+            ),
+            (
+                "CREATE OR REPLACE PROCEDURE log_twice() LANGUAGE sql BEGIN ATOMIC
+
+  INSERT INTO log VALUES (E'it\\'s; $$');
+
+  INSERT INTO log VALUES (2);
+END;",
+                "VALUES (2)",
+            ),
+            (
+                "CREATE FUNCTION quoted(x text DEFAULT $$($$) RETURNS text /* AS /* nested */ IS */ LANGUAGE sql BEGIN ATOMIC
+  SELECT $$ BEGIN ATOMIC END $$; SELECT E'it\\'s;' || $q$ it's; $q$;
+END;",
+                "$q$ it's",
+            ),
+            (
+                "CREATE FUNCTION size_of(x int DEFAULT CAST('1' AS int)) RETURNS text BEGIN ATOMIC
+  SELECT 1; SELECT CASE WHEN x > 1 THEN CASE x WHEN 2 THEN 'two' ELSE 'many' END ELSE 'one' END AS size;
+END;",
+                "ELSE 'one'",
+            ),
+            // Keywords as names, all accepted by PostgreSQL without quotes.
+            (
+                "CREATE FUNCTION spans(begin date) RETURNS TABLE(a int, b int) BEGIN ATOMIC
+  SELECT 2 AS case, 1 AS end; SELECT s.end, 2 end FROM shift s WHERE s.begin = spans.begin;
+END;",
+                "FROM shift",
+            ),
+            ("CREATE FUNCTION masked(gt int) RETURNS int BEGIN ATOMIC SELECT 3; SELECT 1&gt; END;", "1&gt"),
+            ("CREATE FUNCTION nothing() RETURNS void LANGUAGE sql BEGIN ATOMIC END;", "nothing"),
+        ];
+        let comment = "/* outer /* inner */ outer */\n";
+        let sql = format!("{comment}{}\nSELECT 1;", routines.map(|(routine, _)| routine).join("\n\n"));
+        let mut expected = routines.map(|(routine, _)| routine.to_string()).to_vec();
+        expected[0].insert_str(0, comment);
+        expected.push("SELECT 1".to_string());
+
+        for db_type in [DatabaseType::Postgres, DatabaseType::OpenGauss] {
+            assert_eq!(split_sql_statements_for_database(&sql, db_type), expected, "{db_type:?}");
+
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db_type));
+            let mut chunked = sql.split_inclusive(' ').flat_map(|chunk| splitter.push_chunk(chunk)).collect::<Vec<_>>();
+            chunked.extend(splitter.finish());
+            assert_eq!(chunked, expected, "{db_type:?} in chunks");
+
+            for (routine, at) in routines {
+                let cursor = sql[..sql.find(at).unwrap()].encode_utf16().count();
+                assert_eq!(find_statement_at_cursor_for_database(&sql, cursor, db_type), routine, "{db_type:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn names_begin_and_atomic_do_not_open_an_atomic_body() {
+        for routine in [
+            "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "CREATE FUNCTION begin.atomic() RETURNS int LANGUAGE sql AS 'SELECT 1'",
+            "CREATE FUNCTION f(begin int, atomic int) RETURNS int LANGUAGE sql RETURN begin + atomic",
+            "CREATE FUNCTION f() RETURNS text LANGUAGE sql RETURN $測$ BEGIN ATOMIC $測$",
+            "CREATE FUNCTION f() RETURNS int /* a /* b */ BEGIN ATOMIC */ LANGUAGE sql AS 'SELECT 1'",
+        ] {
+            let sql = format!("{routine};\nSELECT 2;");
+            assert_eq!(split_sql_statements_for_database(&sql, DatabaseType::Postgres), [routine, "SELECT 2"]);
+        }
+
+        let procedure = "CREATE PROCEDURE p(atomic IN OUT NUMBER) AS BEGIN
+  atomic := 1;
+  BEGIN
+    NULL;
+  END;
+  atomic := 2;
+END;";
+        for db_type in [DatabaseType::Oracle, DatabaseType::OpenGauss] {
+            let sql = format!("{procedure}\nSELECT 1;");
+            assert_eq!(split_sql_statements_for_database(&sql, db_type), [procedure, "SELECT 1"], "{db_type:?}");
         }
     }
 

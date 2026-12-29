@@ -78,5 +78,15 @@
     "name": "targetless_conflict_keeps_do",
     "sql": "INSERT INTO dst(id) VALUES (1) ON CONFLICT -- no target\n\n\nDO NOTHING;",
     "statements": 1
+  },
+  {
+    "name": "begin_atomic_body_keeps_inner_statements",
+    "sql": "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC\n  SELECT 1 AS end;\n\n\n  SELECT 2;\nEND;\n\n\nSELECT 3;",
+    "statements": 2
+  },
+  {
+    "name": "begin_atomic_parameter_does_not_keep_next_statement",
+    "sql": "CREATE FUNCTION f(begin atomic) RETURNS int LANGUAGE sql AS 'SELECT 1';\nSELECT 2;",
+    "statements": 2
   }
 ]

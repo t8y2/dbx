@@ -818,7 +818,7 @@ function printStatement(statement: StatementNode, ctx: SqlLayoutContext): string
     return ctx.options.newlineBeforeSemicolon ? `${collapsed}\n;` : `${collapsed};`;
   }
 
-  if (!ctx.options.rules && isCreateTable(statement)) return createTableLayout(statement, ctx);
+  if (!ctx.options.rules && isCreateTable(statement, ctx)) return createTableLayout(statement, ctx);
 
   // A statement without clauses is a bare expression — a fragment the user
   // selected in the editor — and has no clause layout to apply. Declining hands

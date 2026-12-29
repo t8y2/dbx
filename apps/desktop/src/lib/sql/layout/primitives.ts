@@ -64,6 +64,7 @@ export interface SqlLayoutOptions {
 }
 
 export interface SqlLayoutContext {
+  language?: string;
   renderers: SqlLayoutRenderers;
   options: SqlLayoutOptions;
   /** Dialect clauses (e.g. `UPDATE`, `DELETE FROM`, `CREATE TABLE`) whose target stays on the keyword line. */

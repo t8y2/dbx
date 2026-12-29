@@ -78,6 +78,7 @@ export async function formatSqlLayout(request: SqlLayoutRequest): Promise<string
   try {
     const statements = engine.parse(request.sql, dialect, (cfg.paramTypes as Record<string, unknown>) ?? {});
     return printSqlLayout(statements, {
+      language: request.language,
       renderers: createRenderers(engine, dialect, cfg, new engine.Params(cfg.params as SqlFormatterParamValues), options.indentWidth, options.caseWhenLayout),
       options,
       onelineClauses: dialect.formatOptions.onelineClauses,

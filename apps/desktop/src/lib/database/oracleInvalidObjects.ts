@@ -110,8 +110,12 @@ export async function readAllOracleInvalidObjects(query: OracleInvalidObjectsPag
   }
 }
 
-export function buildOracleObjectErrorsSql(owner: string, object: Pick<OracleInvalidObject, "name" | "type">): string {
-  return `SELECT SEQUENCE, LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = ${quoteOracleLiteral(owner)} AND NAME = ${quoteOracleLiteral(object.name)} AND TYPE = ${quoteOracleLiteral(object.type)} ORDER BY SEQUENCE`;
+export function buildOracleObjectErrorsSql(owner: string | undefined, object: Pick<OracleInvalidObject, "name" | "type">, mode: "sequence" | "diagnostics" = "sequence"): string {
+  const schema = owner === undefined ? "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')" : quoteOracleLiteral(owner);
+  const field = mode === "diagnostics" ? "ATTRIBUTE" : "SEQUENCE";
+  // A row limit must not let warnings crowd out errors in the editor.
+  const order = mode === "diagnostics" ? "CASE WHEN ATTRIBUTE = 'ERROR' THEN 0 ELSE 1 END, SEQUENCE" : "SEQUENCE";
+  return `SELECT ${field}, LINE, POSITION, TEXT FROM ALL_ERRORS WHERE OWNER = ${schema} AND NAME = ${quoteOracleLiteral(object.name)} AND TYPE = ${quoteOracleLiteral(object.type)} ORDER BY ${order}`;
 }
 
 export function buildOracleObjectIdentitySql(owner: string, object: OracleInvalidObject): string {

@@ -95,6 +95,7 @@ import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { TAB_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
+import { canSerializeOpenTab } from "@/lib/app/openTabsPersistence";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
 import { useToast } from "@/composables/useToast";
 import { useUiShell } from "@/composables/useUiShell";
@@ -1519,7 +1520,7 @@ function selectTabOrganizationItem(value: string) {
 
 function getTabGroupWindowMenuItems(tabIds: readonly string[]): ContextMenuItem[] {
   const tabs = [...new Set(tabIds)].map((id) => props.tabs.find((tab) => tab.id === id)).filter((tab): tab is QueryTab => !!tab);
-  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0;
+  const enabled = !!props.canDetachTabs && !!tabWindowTransfer && tabs.length > 0 && tabs.every(canSerializeOpenTab);
   return [
     { label: t("contextMenu.openTabGroupInNewWindow"), action: () => void tabWindowTransfer?.openTabsInNewWindow(tabs), icon: ExternalLink, visible: enabled },
     {
@@ -2279,12 +2280,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       label: t("tabs.openInNewWindow"),
       action: () => (tabWindowTransfer ? void tabWindowTransfer.openTabInNewWindow(tab) : emit("detach-tab", tab)),
       icon: ExternalLink,
-      visible: !!props.canDetachTabs && (!!tabWindowTransfer || isDetachableTab(tab)),
+      visible: !!props.canDetachTabs && (tabWindowTransfer ? canSerializeOpenTab(tab) : isDetachableTab(tab)),
     },
     {
       label: t("contextMenu.moveTabToAnotherWindow"),
       icon: ExternalLink,
-      visible: !!tabWindowTransfer?.otherTabWindows.value.length,
+      visible: !!tabWindowTransfer?.otherTabWindows.value.length && canSerializeOpenTab(tab),
       children: tabWindowTransfer?.otherTabWindows.value.map((window) => ({
         label: tabWindowTransfer.tabWindowTargetLabel(window),
         action: () => void tabWindowTransfer.moveTabToWindow(tab, window.label),

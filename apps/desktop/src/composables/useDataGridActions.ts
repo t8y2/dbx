@@ -1,3 +1,4 @@
+import { hasParallelReads } from "@/lib/sql/queryExecutionState";
 import { captureLocalResultSort, clearLegacySortBaseline } from "@/lib/query/results/resultOrder";
 import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCache";
 import { type ComputedRef } from "vue";
@@ -366,7 +367,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
 
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
     const tab = resolveActionTab(tabId);
-    if (!tab) return;
+    if (!tab || hasParallelReads(tab)) return;
     const traceId = uuid().slice(0, 8);
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
@@ -664,7 +665,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
 
   async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false, queryResultMaxRowsOverride?: number) {
     const tab = resolveActionTab(tabId);
-    if (!tab) return;
+    if (!tab || hasParallelReads(tab)) return;
     const visibleResult = tab.result;
     if (visibleResult && resultPaginationFailures.get(visibleResult)?.kind === "session-lost") return;
     const executionId = tab.executionId;
@@ -854,7 +855,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
 
   async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database", effectiveOrderBy?: string) {
     const tab = resolveActionTab(tabId);
-    if (!tab) return;
+    if (!tab || (mode !== "local" && hasParallelReads(tab))) return;
     if (mode !== "local" && tab.mode !== "data" && queryResultHasAmbiguousSource(tab)) {
       toast(t("grid.resultSourceAmbiguous"), 5000);
       return;

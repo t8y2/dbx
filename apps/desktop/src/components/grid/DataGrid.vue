@@ -126,6 +126,7 @@ import DataGridReadonlyTextSelection from "@/components/grid/DataGridReadonlyTex
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetailsSection } from "@/lib/database/objectDependencyDetails";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
+import { buildGridRowComparison, MAX_COMPARISON_ROWS, type GridRowComparison } from "@/lib/dataGrid/dataGridRowComparison";
 import GridSnapshotDialog from "@/components/grid/GridSnapshotDialog.vue";
 import type { QueryResult, ColumnInfo, ConstraintInfo, DatabaseType, DorisTableLayout, ForeignKeyInfo, IndexInfo, ObjectStatistics, PgTablePartitioning, TriggerInfo, TableInfoTab, QueryResultSourceColumnRef, QueryPageJumpProgress } from "@/types/database";
 import { isQueryExecutionErrorResult, queryResultFailure, resultPaginationFailures } from "@/lib/query/queryResultError";
@@ -559,6 +560,7 @@ const DataGridMongoJsonPreview = defineAsyncComponent(() => import("@/components
 const DataGridDetailDialogs = defineAsyncComponent(() => import("@/components/grid/DataGridDetailDialogs.vue"));
 const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/grid/DataGridBulkEditDialog.vue"));
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
+const DataGridRowComparisonDialog = defineAsyncComponent(() => import("@/components/grid/DataGridRowComparisonDialog.vue"));
 const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
 const DataGridJsonDocumentDialog = defineAsyncComponent(() => import("@/components/grid/DataGridJsonDocumentDialog.vue"));
@@ -9683,7 +9685,7 @@ const CELL_FORMAT_CACHE_PRUNE_COUNT = 5_000;
 const CELL_FORMAT_CACHE_STRING_KEY_MAX_LENGTH = 512;
 
 const resolvedColumnFormatters = computed(() => props.result.columns.map((_, columnIndex) => columnFormatter(columnIndex)));
-const statisticsColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
+const unmaskedVisibleColumnIndexes = computed(() => visibleColumnIndexes.value.filter((index) => resolvedColumnFormatters.value[index]?.kind !== "mask"));
 const displayColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
 const exportColumnFormatters = computed(() => resolvedColumnFormatters.value.map((formatter) => (formatter?.kind === "enum-mapping" ? undefined : formatter)));
 const exportDisplayColumnFormatters = computed(() => exportColumnFormatters.value.map((formatter, index) => displayColumnFormatter(index, formatter)));
@@ -17608,6 +17610,13 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
     [
       { label: "", separator: true, visible: gridSnapshotContext !== null },
       {
+        cellMenuActionId: "compareRows",
+        label: t("grid.compareRows"),
+        action: compareSelectedRows,
+        icon: Columns3,
+        visible: props.context === "results" && !!contextCell.value && !contextHeaderColumn.value && comparisonRowIndexes.value.length > 1,
+      },
+      {
         cellMenuActionId: "snapshot",
         label: t(gridSnapshotContext === "rows" ? "gridSnapshot.openRows" : gridSnapshotContext === "columns" ? "gridSnapshot.openColumns" : "gridSnapshot.open"),
         action: openGridSnapshot,
@@ -17735,6 +17744,56 @@ function gridSnapshotVisibleColumnIndexes(): number[] {
   if (hasColumnSelection.value) return [...selectedColumnIndexes.value].sort((a, b) => a - b);
   const range = selectedRange.value;
   return range ? Array.from({ length: range.endCol - range.startCol + 1 }, (_, index) => range.startCol + index) : [];
+}
+
+const rowComparison = shallowRef<GridRowComparison | null>(null);
+// A newly hidden or masked column must not remain visible in an open snapshot.
+watch(
+  () => (rowComparison.value ? [props.result, unmaskedVisibleColumnIndexes.value] : null),
+  (current, previous) => {
+    if (current && previous) rowComparison.value = null;
+  },
+);
+onDeactivated(() => {
+  rowComparison.value = null;
+});
+
+const comparisonRowIndexes = computed(() => {
+  if (!hasRowSelection.value && selectedCellKeys.value.size) {
+    // Sparse selections can include different columns per row. A bounding
+    // rectangle would also compare the unselected rows between them.
+    const indexes = new Set<number>();
+    for (const key of selectedCellKeys.value) {
+      const [row, column] = key.split(":").map(Number);
+      if (visibleColumnIndexes.value[column] === undefined || indexes.has(row)) continue;
+      const item = displayRowModel.value.at(row);
+      if (item && !("isDraft" in item && item.isDraft) && transposeIncludesRow(item.id)) indexes.add(row);
+    }
+    return [...indexes];
+  }
+  return selectedRowIdsAsDisplayIndexes(new Set(affectedRowIds().filter(transposeIncludesRow)));
+});
+
+function compareSelectedRows() {
+  if (props.context !== "results") return;
+  const indexes = comparisonRowIndexes.value;
+  if (indexes.length < 2) return;
+  if (indexes.length > MAX_COMPARISON_ROWS) {
+    toast(t("grid.compareRowsTooLarge", { count: MAX_COMPARISON_ROWS }));
+    return;
+  }
+  const records = indexes
+    .slice()
+    .sort((a, b) => a - b)
+    .flatMap((index) => {
+      const item = displayItemAt(index);
+      if (!item || item.isDraft) return [];
+      return [{ label: rowNumberText(item), data: item.data, isPartial: (column: number) => isLargeValuePreview(item, column) || isPendingDecode(item, column) }];
+    });
+  if (records.length < 2) return;
+  const comparison = buildGridRowComparison(records, unmaskedVisibleColumnIndexes.value, displayColumnNames.value);
+  if (!comparison) toast(t("grid.compareRowsTooLarge", { count: MAX_COMPARISON_ROWS }));
+  else rowComparison.value = comparison;
 }
 
 function openGridSnapshot() {
@@ -20220,7 +20279,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         </div>
       </template>
     </DataGridBulkEditDialog>
-    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
+    <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="unmaskedVisibleColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
     <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
@@ -20280,6 +20339,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :copy="copyAdvancedFormat"
     />
     <DataGridCopyColumnNamesDialog v-if="copyColumnNamesDialogMounted" v-model:open="copyColumnNamesDialogOpen" :column-names="copyColumnNamesDialogColumns" :database-type="resolvedDatabaseType" :column-comments="columnCommentMap" @copy="copyText" />
+    <DataGridRowComparisonDialog v-if="rowComparison" :comparison="rowComparison" @close="rowComparison = null" />
     <GridSnapshotDialog v-model:open="gridSnapshotOpen" :source="gridSnapshotSource" />
     <DataGridFilterModeOrderDialog v-model:open="filterModeOrderDialogOpen" :database-type="resolvedDatabaseType" :options="supportedFilterModeOptions" />
 

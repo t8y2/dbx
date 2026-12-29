@@ -30,6 +30,7 @@ const CELL_MENU_ACTIONS = {
   revertCell: ["grid.revertCell", "top"],
   transpose: ["grid.transpose", "top"],
   clearSelection: ["grid.clearSelection", "top"],
+  compareRows: ["grid.compareRows", "top"],
   snapshot: ["gridSnapshot.open", "top"],
   cloneRow: ["grid.cloneRow", "top"],
   revertRowChanges: ["grid.revertRowChanges", "top"],

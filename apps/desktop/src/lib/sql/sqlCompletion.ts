@@ -2406,9 +2406,9 @@ class SqlCompletionProvider {
     }
 
     if (!context.exclusiveTableSuggestions && context.suggestColumns) {
-      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables, this.input.foreignKeysByTable));
-      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode));
-      this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.databaseType, this.t, this.dialect, this.input.keywordCase, this.matchMode));
+      this.items.push(...buildColumnItems(context, this.columnsByTable, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.qualifyColumnCompletions, this.input.autoAliasTables, this.input.foreignKeysByTable, this.input.identifierCase, this.identifierDialect));
+      this.items.push(...buildSelectAllColumnItems(context, this.columnsByTable, this.t, this.dialect, this.databaseType, this.input.quoteIdentifiers, this.matchMode, this.input.identifierCase, this.identifierDialect));
+      this.items.push(...buildInsertAllColumnItems(context, this.columnsByTable, this.databaseType, this.t, this.dialect, this.input.keywordCase, this.matchMode, this.input.identifierCase, this.identifierDialect));
       if ((this.input.sequenceCompletionEnabled ?? true) && (isOracleLikeDatabase(this.databaseType) || isSequenceCompletionDatabase(this.databaseType)) && context.qualifier && !completionQualifierIsReferencedTable(context, this.databaseType)) {
         const profileObjects = driverProfileCompletionObjects(this.input.driverProfile, context);
         const allObjects = [...(this.input.objects ?? []), ...profileObjects];
@@ -7388,6 +7388,8 @@ function buildSelectAllColumnItems(
   databaseType?: DatabaseType,
   quoteIdentifiers?: boolean,
   matchMode: SqlCompletionMatchMode = "fuzzy",
+  identifierCase?: SqlKeywordCase,
+  identifierDialect?: SqlCompletionApplyDialect,
 ): SqlCompletionItem[] {
   if (!context.selectListColumnContext || context.statementKind !== "select" || context.onStar || context.referencedTables.length === 0) {
     return [];
@@ -7411,7 +7413,7 @@ function buildSelectAllColumnItems(
     if (!selectAllColumnItemMatchesPrefix(label, ref, columns, context.prefix, matchMode)) continue;
 
     const qualifier = context.qualifier ? (completionBatchSelectionQualifier(context, dialect) ?? context.qualifier) : ref.alias || shouldQualify ? referencedTableQualifierApplySql(ref, dialect) : undefined;
-    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType, quoteIdentifiers);
+    const expansion = buildSelectAllColumnExpansion(columns, qualifier, !!context.qualifier, dialect, databaseType, quoteIdentifiers, identifierCase, identifierDialect);
     const countText = (t?.starExpansionColumns ?? "{count} columns").replace("{count}", String(columns.length));
     items.push({
       label,
@@ -7434,6 +7436,8 @@ function buildInsertAllColumnItems(
   dialect?: SqlCompletionApplyDialect,
   keywordCase?: SqlKeywordCase,
   matchMode: SqlCompletionMatchMode = "fuzzy",
+  identifierCase?: SqlKeywordCase,
+  identifierDialect?: SqlCompletionApplyDialect,
 ): SqlCompletionItem[] {
   if (!context.insertTable) return [];
   // The INSERT column prefix controls the replacement/filter range, but the
@@ -7444,7 +7448,12 @@ function buildInsertAllColumnItems(
   const label = `${context.insertTable}.*`;
   if (!selectAllColumnItemMatchesPrefix(label, { name: context.insertTable, schema: context.insertSchema }, columns, context.prefix, matchMode)) return [];
 
-  const columnList = columns.map((column) => quoteCompletionApplyIdentifier(column.name, dialect)).join(", ");
+  const columnList = columns
+    .map((column) => {
+      const casedName = applySqlIdentifierCase(column.name, identifierCase, identifierDialect ?? dialect);
+      return quoteCasedIdentifier(column.name, casedName, dialect);
+    })
+    .join(", ");
   const valuesKeyword = applySqlKeywordCase("VALUES", keywordCase);
   const valueList = columns.map((_, index) => `\${${index + 1}:value}`).join(", ");
   const expansion = `${columnList}) ${valuesKeyword} (${valueList})`;
@@ -7474,10 +7483,20 @@ function referencedTablesForColumns(context: SqlCompletionContext, databaseType?
   return context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, qualifier, qualifierLower, qualifiedTarget, context.qualifierQuoted));
 }
 
-function buildSelectAllColumnExpansion(columns: SqlCompletionColumn[], qualifier: string | undefined, qualifierAlreadyTyped: boolean, dialect?: SqlCompletionApplyDialect, databaseType?: DatabaseType, quoteIdentifiers?: boolean): string {
+function buildSelectAllColumnExpansion(
+  columns: SqlCompletionColumn[],
+  qualifier: string | undefined,
+  qualifierAlreadyTyped: boolean,
+  dialect?: SqlCompletionApplyDialect,
+  databaseType?: DatabaseType,
+  quoteIdentifiers?: boolean,
+  identifierCase?: SqlKeywordCase,
+  identifierDialect?: SqlCompletionApplyDialect,
+): string {
   return columns
     .map((column, index) => {
-      const columnName = quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, quoteIdentifiers);
+      const casedName = applySqlIdentifierCase(column.name, identifierCase, identifierDialect ?? dialect);
+      const columnName = casedName !== column.name ? casedName : quoteSelectStarColumnIdentifier(column.name, dialect, databaseType, quoteIdentifiers);
       if (!qualifier || (qualifierAlreadyTyped && index === 0)) return columnName;
       return `${qualifier}.${columnName}`;
     })
@@ -7948,6 +7967,8 @@ function buildColumnItems(
   qualifyColumns = true,
   autoAliasTables = false,
   foreignKeysByTable?: Map<string, SqlCompletionForeignKey[]>,
+  identifierCase?: SqlKeywordCase,
+  identifierDialect?: SqlCompletionApplyDialect,
 ): SqlCompletionItem[] {
   // Build a bounded candidate pool before doing duplicate detection, ranking,
   // and completion object materialization. Canonical column arrays remain the
@@ -8049,6 +8070,9 @@ function buildColumnItems(
   const batchSelectionQualifier = batchSelectionMode === "select" ? completionBatchSelectionQualifier(context, dialect) : undefined;
 
   return rankedColumns.flatMap(({ column, boost }): SqlCompletionItem[] => {
+    const casedColumnName = applySqlIdentifierCase(column.name, identifierCase, identifierDialect ?? dialect);
+    const casedDisplayLabel = column.displayLabel === column.name ? casedColumnName : column.displayLabel.endsWith(`.${column.name}`) ? `${column.displayLabel.slice(0, -column.name.length)}${casedColumnName}` : column.displayLabel;
+    const applyColumnName = quoteCasedIdentifier(column.name, casedColumnName, dialect);
     const nameMatches = matchesIdentifierSearch(column.name, context.prefix, matchMode) || matchesIdentifierSearch(column.displayLabel, context.prefix, matchMode);
     const filterText = column.displayLabel !== column.name ? column.name : nameMatches ? undefined : column.comment?.trim() || context.prefix;
     const isForeignKey = foreignKeysByTable?.get(column.key)?.some((key) => key.column === (column.sourceColumnName ?? column.name)) ?? false;
@@ -8058,16 +8082,16 @@ function buildColumnItems(
     const qualifiedTable = [sourceDatabase, tableInfo].filter(Boolean).join(".");
     const popupSource = hasColumnSource && tableInfo && column.key ? { key: column.key, name: qualifier && qualifier !== qualifiedTable ? `${qualifier} → ${qualifiedTable}` : qualifiedTable, detail: columnDetail || undefined } : undefined;
     const item: SqlCompletionItem = {
-      label: column.displayLabel,
+      label: casedDisplayLabel,
       filterText,
       type: "column" as const,
       detail: [tableInfo, columnDetail].filter(Boolean).join("  "),
       ...(popupSource ? { popupSource } : {}),
       info: buildColumnInfo(column, isForeignKey),
-      apply: buildColumnApply(column, context, dialect),
+      apply: buildColumnApply(column, context, dialect, applyColumnName),
       boost,
       batchSelectionMode,
-      batchSelectionApply: quoteBatchColumns ? buildColumnApply(column, context, dialect, quoteTableIdentifier(databaseType, column.name)) : undefined,
+      batchSelectionApply: quoteBatchColumns ? buildColumnApply(column, context, dialect, quoteTableIdentifier(databaseType, casedColumnName)) : undefined,
       // The first selected column keeps the qualifier already present in the
       // document. Subsequent columns repeat that same user-typed qualifier,
       // not a referenced-table alias which may be different from it.
@@ -8075,7 +8099,7 @@ function buildColumnItems(
       comment: column.comment?.trim() || undefined,
     };
     if (!context.mysqlWherePredicateStart || !/^(?:var)?char\b/i.test(column.dataType?.trim() ?? "") || !item.apply) return [item];
-    return [item, { label: `${column.displayLabel} = ''`, filterText, type: "snippet", detail: item.detail, apply: `${item.apply} = '\${}'`, boost: boost - 100 }];
+    return [item, { label: `${casedDisplayLabel} = ''`, filterText, type: "snippet", detail: item.detail, apply: `${item.apply} = '\${}'`, boost: boost - 100 }];
   });
 }
 

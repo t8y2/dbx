@@ -8269,6 +8269,20 @@ pub async fn execute_in_manual_transaction_with_options(
     schema: Option<&str>,
     options: ManualTransactionExecutionOptions,
 ) -> Result<Vec<ExecuteMultiResult>, String> {
+    execute_in_manual_transaction_with_cancel(state, txn_session_id, sql, database, schema, options, None).await
+}
+
+// Exports already own the execution ID across pages. Borrow their cancellation
+// token instead of replacing (and cancelling) the outer registration.
+pub(crate) async fn execute_in_manual_transaction_with_cancel(
+    state: &AppState,
+    txn_session_id: &str,
+    sql: &str,
+    database: &str,
+    schema: Option<&str>,
+    options: ManualTransactionExecutionOptions,
+    cancel_token: Option<CancellationToken>,
+) -> Result<Vec<ExecuteMultiResult>, String> {
     if sqlserver_manual_transaction::is_session_id(txn_session_id) {
         if options.bound_statements.is_some() {
             return Err("Bound BLOB saves are only supported for OceanBase Oracle.".into());
@@ -8287,18 +8301,22 @@ pub async fn execute_in_manual_transaction_with_options(
     let db_type = connection_database_type(state, &connection_id).await;
     // Keep the registration alive across PREPARE, EXECUTE and the rest of
     // this batch. The transaction itself owns the connection until cleanup.
-    let mysql_registration =
-        options.execution_id.as_ref().filter(|id| !id.is_empty() && db_type == Some(DatabaseType::Mysql)).map(|id| {
-            let query = state.running_queries.register_task(
-                id.clone(),
-                crate::query_cancel::RunningTaskMetadata::query(connection_id.clone(), database, None),
-            );
-            state.running_queries.set_pool_key(id, pool_key.clone());
-            query
-        });
-    let mysql_cancel = if let Some(query) = mysql_registration.as_ref() {
+    let mysql_id = options.execution_id.as_ref().filter(|id| !id.is_empty() && db_type == Some(DatabaseType::Mysql));
+    let mysql_registration = mysql_id.filter(|_| cancel_token.is_none()).map(|id| {
+        state.running_queries.register_task(
+            id.clone(),
+            crate::query_cancel::RunningTaskMetadata::query(connection_id.clone(), database, None),
+        )
+    });
+    if let Some(id) = mysql_id {
+        state.running_queries.set_pool_key(id, pool_key.clone());
+    }
+    let mysql_token = cancel_token
+        .filter(|_| db_type == Some(DatabaseType::Mysql))
+        .or_else(|| mysql_registration.as_ref().map(|query| query.token()));
+    let mysql_cancel = if let Some(token) = mysql_token {
         let timeout = configured_operation_budget_for_pool_key(state, &pool_key).await.checkout_timeout;
-        Some((query.token(), timeout))
+        Some((token, timeout))
     } else {
         None
     };
@@ -9515,6 +9533,42 @@ mod tests {
             message,
             "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
         );
+    }
+
+    #[tokio::test]
+    async fn manual_mysql_export_keeps_the_callers_registration() {
+        let directory = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&directory.path().join("test.db")).await.unwrap());
+        let config = test_connection_config(DatabaseType::Mysql);
+        state.configs.write().await.insert(config.id.clone(), config);
+        // A no-op takes the real registration path without sending SQL.
+        state.transaction_sessions.write().await.insert(
+            "txn".into(),
+            TransactionSession {
+                connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
+                pool_key: "conn-1".into(),
+                connection_id: "conn-1".into(),
+                database: "test".into(),
+                last_activity: std::time::Instant::now(),
+                idle_timeout: Duration::from_secs(60),
+                mysql_data_charset: None,
+                workspace_client_session_id: None,
+                sqlserver: None,
+                keep_alive: Default::default(),
+                busy: false,
+                snapshot_rotation_safe: true,
+                schema: None,
+            },
+        );
+        let owner = state.running_queries.register("export".into());
+        let options = ManualTransactionExecutionOptions { execution_id: Some("export".into()), ..Default::default() };
+        execute_in_manual_transaction_with_cancel(&state, "txn", "", "test", None, options, Some(owner.token()))
+            .await
+            .unwrap();
+        assert!(!owner.token().is_cancelled());
+        assert!(state.running_queries.cancel("export"));
+        assert!(owner.token().is_cancelled());
     }
 
     #[tokio::test]

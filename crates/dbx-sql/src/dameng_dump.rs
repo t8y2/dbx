@@ -106,12 +106,55 @@ fn native_path_value(path: &str) -> String {
     }
 }
 
+/// Only accept non-sensitive options that can be represented as a single
+/// unquoted PARFILE token. Paths, credentials and object selection stay with DBX.
+#[derive(Debug, Default)]
+pub struct DamengExportOptions(std::collections::BTreeMap<String, String>);
+
+impl DamengExportOptions {
+    pub fn parse(kind: DamengDumpKind, text: &str) -> Result<Self, String> {
+        // Match the ECMAScript trim/whitespace set used in the export dialog.
+        fn is_space(c: char) -> bool {
+            c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+        }
+        let mut options = Self::default();
+        for (index, line) in text.split('\n').enumerate() {
+            let line = line.trim_matches(is_space);
+            if line.is_empty() {
+                continue;
+            }
+            let invalid = || format!("Invalid or duplicate dexp option at line {}", index + 1);
+            if kind != DamengDumpKind::Export {
+                return Err(invalid());
+            }
+            let (key, value) = line.split_once('=').ok_or_else(invalid)?;
+            let key = key.trim_matches(is_space).to_ascii_uppercase();
+            let value = value.trim_matches(is_space).to_ascii_uppercase();
+            let valid = match key.as_str() {
+                "ROWS" | "INDEXES" | "CONSTRAINTS" | "TRIGGERS" | "GRANTS" | "COMPRESS" | "TABLESPACE" | "DROP" => {
+                    matches!(value.as_str(), "Y" | "N")
+                }
+                "PARALLEL" | "TABLE_PARALLEL" => {
+                    !value.starts_with('0')
+                        && value.bytes().all(|b| b.is_ascii_digit())
+                        && value.parse::<u16>().is_ok_and(|v| (1..=128).contains(&v))
+                }
+                _ => false,
+            };
+            if !valid || options.0.insert(key, value).is_some() {
+                return Err(invalid());
+            }
+        }
+        Ok(options)
+    }
+}
+
 /// Contents of the PARFILE: the non-sensitive parameters, one `KEY=value` per line.
 ///
 /// FILE/LOG are deliberately not written here. They travel as command-line
 /// arguments (see [`build_command`]) so Windows paths keep their native
 /// separators and never pass through the PARFILE value parser (#13585).
-pub fn build_parfile_contents(req: &DamengDumpRequest) -> String {
+pub fn build_parfile_contents(req: &DamengDumpRequest, options: &DamengExportOptions) -> String {
     let mut lines: Vec<String> = Vec::new();
     if !req.schemas.is_empty() {
         lines.push(format!("SCHEMAS={}", req.schemas.join(",")));
@@ -122,8 +165,12 @@ pub fn build_parfile_contents(req: &DamengDumpRequest) -> String {
     match req.kind {
         DamengDumpKind::Export => {
             // Match SQLark's fast, non-interactive defaults.
-            lines.push("TABLESPACE=N".to_string());
-            lines.push("DROP=N".to_string());
+            for key in ["TABLESPACE", "DROP"] {
+                if !options.0.contains_key(key) {
+                    lines.push(format!("{key}=N"));
+                }
+            }
+            lines.extend(options.0.iter().map(|(key, value)| format!("{key}={value}")));
         }
         DamengDumpKind::Import => {
             if let Some((src, dst)) = &req.remap_schema {
@@ -284,8 +331,46 @@ mod tests {
     }
 
     #[test]
+    fn dexp_options_override_defaults_once_and_preserve_paths() {
+        let r = req(DamengDumpKind::Export);
+        let options = DamengExportOptions::parse(r.kind, "\u{feff}  rows = n\r\nparallel=4\n\nDROP=y\n").unwrap();
+        let text = build_parfile_contents(&r, &options);
+        assert!(text.ends_with("TABLESPACE=N\nDROP=Y\nPARALLEL=4\nROWS=N\n"));
+        assert_eq!(text.matches("DROP=").count(), 1);
+        assert!(!text.contains("FILE="));
+    }
+
+    #[test]
+    fn dexp_options_reject_reserved_duplicate_and_invalid_values_without_echoing_them() {
+        for line in [
+            "\u{85}PARALLEL=2",
+            "USERID=private",
+            "FILE=a",
+            "LOG=a",
+            "PARFILE=b",
+            "TABLES=X",
+            "SCHEMAS=A",
+            "ROWS",
+            "rows=Y",
+            "DROP=Y FILE=a",
+            "GRANTS=N\rLOG=b",
+            "INDEXES=N\0",
+            "COMPRESS=",
+            "PARALLEL=0",
+            "PARALLEL=129",
+            "PARALLEL=02",
+            "TABLE_PARALLEL=+1",
+        ] {
+            let error = DamengExportOptions::parse(DamengDumpKind::Export, &format!("ROWS=N\n\n{line}")).unwrap_err();
+            assert_eq!(error, "Invalid or duplicate dexp option at line 3");
+        }
+        assert!(DamengExportOptions::parse(DamengDumpKind::Import, "ROWS=N").is_err());
+        assert!(DamengExportOptions::parse(DamengDumpKind::Import, "  ").is_ok());
+    }
+
+    #[test]
     fn export_parfile_leaves_paths_to_the_command_line() {
-        let par = build_parfile_contents(&req(DamengDumpKind::Export));
+        let par = build_parfile_contents(&req(DamengDumpKind::Export), &DamengExportOptions::default());
         assert_eq!(par, "SCHEMAS=DCSS\nTABLESPACE=N\nDROP=N\n");
         assert!(!par.contains("FILE="), "FILE must not ride in the PARFILE: {par}");
         assert!(!par.contains("LOG="), "LOG must not ride in the PARFILE: {par}");
@@ -399,7 +484,7 @@ mod tests {
         let mut r = req(DamengDumpKind::Import);
         r.remap_schema = Some(("DCSS".to_string(), "DCSS_BAK".to_string()));
         r.table_exists_action = Some("SKIP".to_string());
-        let par = build_parfile_contents(&r);
+        let par = build_parfile_contents(&r, &DamengExportOptions::default());
         assert!(par.contains("REMAP_SCHEMA=DCSS:DCSS_BAK"));
         assert!(par.contains("TABLE_EXISTS_ACTION=SKIP"));
         assert!(!par.contains("TABLESPACE=N"));

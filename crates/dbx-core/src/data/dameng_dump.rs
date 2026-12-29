@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub use dbx_sql::dameng_dump::DamengDumpKind as DamengDumpKindReexport;
 use dbx_sql::dameng_dump::{
     build_command, build_parfile_contents, failure_message, parse_dump_log, userid_field_error, DamengDumpKind,
-    DamengDumpOutcome, DamengDumpRequest,
+    DamengDumpOutcome, DamengDumpRequest, DamengExportOptions,
 };
 
 use crate::connection::AppState;
@@ -66,6 +66,9 @@ pub struct DamengDumpTaskRequest {
     /// Explicit tables (export only); empty means the whole schema.
     #[serde(default)]
     pub tables: Vec<String>,
+    /// Export only: one validated dexp option per line.
+    #[serde(default)]
+    pub export_options: String,
     /// Import only: remap `REMAP_SCHEMA=SRC:DST`.
     #[serde(default)]
     pub remap_schema: Option<(String, String)>,
@@ -301,6 +304,9 @@ pub async fn run_dameng_dump_task(
     emit(DamengDumpStatus::Running, false, false, None, None);
 
     let kind: DamengDumpKind = request.kind.into();
+    let export_options = DamengExportOptions::parse(kind, &request.export_options).inspect_err(|error| {
+        emit(DamengDumpStatus::Error, false, false, None, Some(error.clone()));
+    })?;
 
     let mut config = {
         let configs = state.configs.read().await;
@@ -414,7 +420,7 @@ pub async fn run_dameng_dump_task(
         table_exists_action: request.table_exists_action.clone(),
     };
 
-    let parfile_contents = build_parfile_contents(&dump_request);
+    let parfile_contents = build_parfile_contents(&dump_request, &export_options);
     if let Err(error) = std::fs::write(&parfile_path, parfile_contents) {
         let error = format!("Failed to write PARFILE '{}': {error}", parfile_path.display());
         emit(DamengDumpStatus::Error, false, false, None, Some(error.clone()));

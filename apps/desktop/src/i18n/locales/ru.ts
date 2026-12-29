@@ -9576,6 +9576,8 @@ export default withEnglishFallback({
     tables: "Таблицы (необязательно)",
     tablesPlaceholder: "напр. EMP,DEPT",
     tablesHint: "Имена таблиц через запятую; пусто — вся схема.",
+    exportOptions: "Параметры dexp (по одному KEY=VALUE в строке)",
+    invalidOption: "Неверный или повторяющийся параметр в строке {line}",
     remapFrom: "Схема-источник REMAP",
     remapFromPlaceholder: "Схема-источник",
     remapTo: "Целевая схема REMAP",

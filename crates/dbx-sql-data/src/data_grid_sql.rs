@@ -3108,6 +3108,28 @@ fn is_json_document_column(column_info: Option<&DataGridColumnInfo>) -> bool {
     })
 }
 
+// The DM JDBC agent renders SYSGEO.ST_GEOMETRY as a constructor. Rebuild it from
+// typed fields so neither unrelated text columns nor arbitrary SQL are replayed.
+pub fn format_dameng_geometry_literal(value: &Value, column_type: Option<&str>) -> Option<String> {
+    let ty = column_type?.trim();
+    if !["ST_GEOMETRY", "SYSGEO.ST_GEOMETRY", r#""SYSGEO"."ST_GEOMETRY""#]
+        .iter()
+        .any(|name| ty.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    let args = value.as_str()?.strip_prefix("sysgeo.ST_GEOMETRY(")?.strip_suffix(')')?;
+    let (srid, rest) = args.split_once(',')?;
+    let (wkb, kind) = rest.split_once(',')?;
+    let srid = srid.parse::<i32>().ok()?;
+    let kind = kind.parse::<i32>().ok()?;
+    let hex = wkb.strip_prefix("0x")?;
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("sysgeo.ST_GEOMETRY({srid},0x{hex},{kind})"))
+}
+
 pub fn format_grid_sql_literal(
     value: &Value,
     database_type: Option<DatabaseType>,
@@ -3278,6 +3300,11 @@ pub(crate) fn format_grid_sql_literal_with_context(
     }
     if text.is_empty() {
         return if database_type == Some(DatabaseType::SqlServer) { "N''" } else { "''" }.to_string();
+    }
+    if database_type == Some(DatabaseType::Dameng) {
+        if let Some(literal) = format_dameng_geometry_literal(value, column_info.map(|c| c.data_type.as_str())) {
+            return literal;
+        }
     }
     // MySQL geometry columns: wrap WKT text with ST_GeomFromText()
     if is_mysql_geometry_literal_database(database_type)
@@ -7301,6 +7328,19 @@ mod tests {
             build_data_grid_copy_update_statements(options),
             vec!["UPDATE [dbx].[dbo].[player states] SET [state] = N'ready' WHERE [role id] = 42;"]
         );
+    }
+
+    #[test]
+    fn dameng_geometry_grid_copy_and_save_require_typed_wkb() {
+        let shape = "sysgeo.ST_GEOMETRY(4326,0x01020000,3)";
+        let db = Some(DatabaseType::Dameng);
+        let geometry = column("shape", "SYSGEO.ST_GEOMETRY", true, None);
+        let text = column("shape", "VARCHAR", true, None);
+        assert_eq!(super::format_grid_copy_insert_sql_literal(&json!(shape), db, Some(&geometry), None), shape);
+        assert_eq!(super::format_grid_sql_literal(&json!(shape), db, Some(&geometry)), shape);
+        assert_eq!(super::format_grid_sql_literal(&json!(shape), db, Some(&text)), format!("'{shape}'"));
+        let invalid = "sysgeo.ST_GEOMETRY(4326,0x01 + 1,3)";
+        assert_eq!(super::format_grid_sql_literal(&json!(invalid), db, Some(&geometry)), format!("'{invalid}'"));
     }
 
     #[test]

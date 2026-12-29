@@ -26,9 +26,14 @@ mod agent_pg_sequences;
 mod external_table_filter_tests;
 mod kingbase;
 mod postgres_view_comments;
+#[cfg(test)]
+mod postgres_virtual_database_tests;
 pub(crate) use postgres_view_comments::enrich_postgres_view_ddl_with_comments;
 mod mongodb_columns;
 mod oracle_ddl_indexes;
+mod oracle_metadata_sessions;
+pub(crate) use oracle_metadata_sessions::OracleMetadataSessions;
+use oracle_metadata_sessions::TableReadSession;
 pub mod oracle_routines;
 mod oracle_table_triggers;
 mod oracle_triggers;
@@ -73,26 +78,122 @@ async fn clone_metadata_pool(state: &AppState, pool_key: &str) -> Option<PoolKin
 struct EphemeralAgentMetadataSession {
     client_session_id: Option<String>,
     cleanup_guard: Option<crate::connection::ClientSessionPoolCleanupGuard>,
+    directory_reuse: Option<(crate::connection::ConnectionLifecycleSnapshot, Duration)>,
+    directory_scope: (bool, bool),
+}
+
+pub(crate) struct IdleDirectoryMetadataSession {
+    session: EphemeralAgentMetadataSession,
+    pub(crate) idle_token: uuid::Uuid,
 }
 
 impl EphemeralAgentMetadataSession {
     async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
         let db_config = connection_config(state, connection_id).await;
-        let client_session_id = ephemeral_agent_metadata_session_id(db_config.as_ref(), task_kind);
+        Self::for_config(state, connection_id, database, task_kind, db_config.as_ref()).await
+    }
+
+    async fn for_config(
+        state: &AppState,
+        connection_id: &str,
+        database: Option<&str>,
+        task_kind: &str,
+        config: Option<&ConnectionConfig>,
+    ) -> Self {
+        let directory_reuse = config
+            .filter(|config| {
+                crate::connection::uses_agent_metadata_sessions(config)
+                    && matches!(task_kind, "objects-directory" | "objects-directory-default")
+            })
+            .map(|config| {
+                let idle_seconds = if config.idle_timeout_secs == 0 { 30 } else { config.idle_timeout_secs.min(30) };
+                (state.connection_lifecycle_snapshot(connection_id), Duration::from_secs(idle_seconds))
+            });
+        let directory_scope =
+            (task_kind == "objects-directory-default", database.is_none_or(|database| database.trim().is_empty()));
+        if directory_reuse.is_some() {
+            let key = format!(
+                "{connection_id}\0{}",
+                crate::connection::metadata_pool_database(config, database, None).unwrap_or_default()
+            );
+            loop {
+                let idle = {
+                    let mut sessions =
+                        state.directory_metadata_sessions.lock().unwrap_or_else(|error| error.into_inner());
+                    let idle = sessions.get_mut(&key).and_then(|entries| {
+                        entries
+                            .iter()
+                            .position(|entry| entry.session.directory_scope == directory_scope)
+                            .map(|index| entries.remove(index))
+                    });
+                    if sessions.get(&key).is_some_and(Vec::is_empty) {
+                        sessions.remove(&key);
+                    }
+                    idle
+                };
+                let Some(idle) = idle else { break };
+                if idle
+                    .session
+                    .directory_reuse
+                    .as_ref()
+                    .is_some_and(|(lifecycle, _)| state.connection_lifecycle_is_current(connection_id, lifecycle))
+                {
+                    if let Some(guard) = idle.session.cleanup_guard.as_ref() {
+                        if guard.pool_exists().await {
+                            return idle.session;
+                        }
+                    }
+                }
+            }
+        }
+        let client_session_id = ephemeral_agent_metadata_session_id(config, task_kind);
         let cleanup_guard = match client_session_id.as_deref() {
             Some(client_session_id) => {
                 state.metadata_session_pool_cleanup_guard(connection_id, database, client_session_id).await
             }
             None => None,
         };
-        Self { client_session_id, cleanup_guard }
+        Self { client_session_id, cleanup_guard, directory_reuse, directory_scope }
     }
 
     fn client_session_id(&self) -> Option<&str> {
         self.client_session_id.as_deref()
     }
 
+    async fn finish_directory(mut self, state: &AppState, connection_id: &str, database: &str, success: bool) {
+        if !success {
+            self.directory_reuse = None;
+        }
+        self.finish(state, connection_id, Some(database)).await;
+    }
+
     async fn finish(mut self, state: &AppState, connection_id: &str, database: Option<&str>) {
+        if let Some((lifecycle, timeout)) = self.directory_reuse.as_ref() {
+            if state.connection_lifecycle_is_current(connection_id, lifecycle) {
+                if let Some(guard) = self.cleanup_guard.as_ref() {
+                    if guard.pool_exists().await {
+                        let config = connection_config(state, connection_id).await;
+                        let key = format!(
+                            "{connection_id}\0{}",
+                            crate::connection::metadata_pool_database(config.as_ref(), database, None)
+                                .unwrap_or_default()
+                        );
+                        let idle_token = uuid::Uuid::new_v4();
+                        let cancellation = lifecycle.cancellation().clone();
+                        let timeout = *timeout;
+                        let mut idle =
+                            state.directory_metadata_sessions.lock().unwrap_or_else(|error| error.into_inner());
+                        let entries = idle.entry(key.clone()).or_default();
+                        if entries.len() < 2 {
+                            entries.push(IdleDirectoryMetadataSession { session: self, idle_token });
+                            state.schedule_directory_metadata_idle_cleanup(key, idle_token, cancellation, timeout);
+                            drop(idle);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         if close_ephemeral_agent_metadata_session(state, connection_id, database, self.client_session_id()).await {
             if let Some(cleanup_guard) = self.cleanup_guard.as_mut() {
                 cleanup_guard.disarm();
@@ -159,6 +260,23 @@ fn mysql_database_list_timeout(config: Option<&ConnectionConfig>) -> Duration {
 
 pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Result<Vec<db::DatabaseInfo>, String> {
     retry_metadata_connection(state, connection_id, None, || list_databases_once(state, connection_id)).await
+}
+
+/// Only the sidebar requests unavailable databases and their status, so the
+/// ordinary database list still supplies the online names to query callers.
+pub async fn list_sqlserver_sidebar_databases_core(
+    state: &AppState,
+    connection_id: &str,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    retry_metadata_connection(state, connection_id, None, || async {
+        let pool_handle = state.pool_handle(connection_id).await;
+        let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) else {
+            return Ok(None);
+        };
+        let mut client = lock_sqlserver_metadata_client(&client).await?;
+        db::sqlserver::list_sidebar_databases(&mut client).await.map(Some)
+    })
+    .await
 }
 
 /// Lists XuguDB tablespaces and their physical data files for the selected
@@ -266,7 +384,13 @@ async fn list_database_storage_once(
         return Ok(Vec::new());
     }
 
-    match tokio::time::timeout(DATABASE_STORAGE_TIMEOUT, db::postgres::list_database_storage(&pool, &requested)).await {
+    let alias_mode = postgres_database_alias_mode(config.as_ref());
+    match tokio::time::timeout(
+        DATABASE_STORAGE_TIMEOUT,
+        db::postgres::list_database_storage_with_alias_mode(&pool, &requested, alias_mode),
+    )
+    .await
+    {
         Ok(result) => result,
         Err(_) => {
             log::warn!(
@@ -767,7 +891,9 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss) => {
             db::postgres::list_opengauss_databases(p).await
         }
-        PoolKind::Postgres(p) => db::postgres::list_databases(p).await,
+        PoolKind::Postgres(p) => {
+            db::postgres::list_databases_with_alias_mode(p, postgres_database_alias_mode(db_config.as_ref())).await
+        }
         PoolKind::Sqlite(p) => db::sqlite::list_databases(p).await,
         PoolKind::Rqlite(client) => db::rqlite_driver::list_databases(client).await,
         PoolKind::Turso(client) => db::turso_driver::list_databases(client).await,
@@ -782,10 +908,24 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
 fn uses_shared_database_comments(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Postgres => {
-            matches!(config.driver_profile.as_deref(), None | Some("postgres" | "greenplum" | "opengauss" | "gaussdb"))
+            is_native_postgres_config(config)
+                || matches!(config.driver_profile.as_deref(), Some("greenplum" | "opengauss" | "gaussdb"))
         }
         DatabaseType::OpenGauss | DatabaseType::Gaussdb => true,
         _ => false,
+    }
+}
+
+fn postgres_database_alias_mode(config: Option<&ConnectionConfig>) -> db::postgres::PostgresDatabaseAliasMode {
+    let Some(config) = config else {
+        return db::postgres::PostgresDatabaseAliasMode::Exact;
+    };
+    if is_questdb_config(config) {
+        db::postgres::PostgresDatabaseAliasMode::Disabled
+    } else if config.db_type == DatabaseType::Redshift || config.driver_profile.as_deref() == Some("redshift") {
+        db::postgres::PostgresDatabaseAliasMode::AsciiCaseInsensitive
+    } else {
+        db::postgres::PostgresDatabaseAliasMode::Exact
     }
 }
 
@@ -814,7 +954,8 @@ async fn list_database_metadata_once(state: &AppState, connection_id: &str) -> R
     }
     if let Some(pool) = extract_pool!(pool_handle.as_ref(), Postgres) {
         let shared_comments = config.as_ref().is_some_and(uses_shared_database_comments);
-        return db::postgres::list_database_metadata(&pool, shared_comments).await;
+        let alias_mode = postgres_database_alias_mode(config.as_ref());
+        return db::postgres::list_database_metadata_with_alias_mode(&pool, shared_comments, alias_mode).await;
     }
     list_databases_once(state, connection_id).await
 }
@@ -829,8 +970,18 @@ pub async fn list_schemas_core_with_visible_filter(
     database: &str,
     apply_visible_filter: bool,
 ) -> Result<Vec<String>, String> {
+    list_schemas_core_with_options(state, connection_id, database, apply_visible_filter, None).await
+}
+
+pub async fn list_schemas_core_with_options(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    apply_visible_filter: bool,
+    system_schemas_override: Option<bool>,
+) -> Result<Vec<String>, String> {
     retry_metadata_connection(state, connection_id, Some(database), || {
-        list_schemas_once(state, connection_id, database, apply_visible_filter)
+        list_schemas_once(state, connection_id, database, apply_visible_filter, system_schemas_override)
     })
     .await
 }
@@ -840,8 +991,17 @@ pub async fn list_schema_infos_core(
     connection_id: &str,
     database: &str,
 ) -> Result<Vec<db::SchemaInfo>, String> {
+    list_schema_infos_core_with_system_schemas(state, connection_id, database, None).await
+}
+
+pub async fn list_schema_infos_core_with_system_schemas(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    system_schemas_override: Option<bool>,
+) -> Result<Vec<db::SchemaInfo>, String> {
     retry_metadata_connection(state, connection_id, Some(database), || {
-        list_schema_infos_once(state, connection_id, database)
+        list_schema_infos_once(state, connection_id, database, system_schemas_override)
     })
     .await
 }
@@ -850,15 +1010,24 @@ async fn list_schema_infos_once(
     state: &AppState,
     connection_id: &str,
     database: &str,
+    system_schemas_override: Option<bool>,
 ) -> Result<Vec<db::SchemaInfo>, String> {
     let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
     let db_config = connection_config(state, connection_id).await;
-    let show_system_schemas = db_config.as_ref().is_some_and(|config| config.show_system_schemas);
-    if let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await {
-        return db::postgres::list_schema_infos_with_system(&pool, show_system_schemas).await;
+    let show_system_schemas =
+        system_schemas_override.unwrap_or_else(|| db_config.as_ref().is_some_and(|config| config.show_system_schemas));
+    match clone_metadata_pool(state, &pool_key).await {
+        Some(PoolKind::Postgres(pool)) => {
+            return db::postgres::list_schema_infos_with_system(&pool, show_system_schemas).await;
+        }
+        Some(PoolKind::Agent(client)) if db_config.as_ref().is_some_and(|c| c.db_type == DatabaseType::Kingbase) => {
+            let timeout = agent_metadata_timeout(db_config.as_ref());
+            return kingbase::list_schema_infos(client, database, show_system_schemas, timeout).await;
+        }
+        _ => {}
     }
 
-    let schemas = list_schemas_once(state, connection_id, database, false).await?;
+    let schemas = list_schemas_once(state, connection_id, database, false, system_schemas_override).await?;
     Ok(schemas.into_iter().map(|name| db::SchemaInfo { name, comment: None }).collect())
 }
 
@@ -947,10 +1116,12 @@ async fn list_schemas_once(
     connection_id: &str,
     database: &str,
     apply_visible_filter: bool,
+    system_schemas_override: Option<bool>,
 ) -> Result<Vec<String>, String> {
     let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
     let db_config = connection_config(state, connection_id).await;
-    let show_system_schemas = db_config.as_ref().is_some_and(|config| config.show_system_schemas);
+    let show_system_schemas =
+        system_schemas_override.unwrap_or_else(|| db_config.as_ref().is_some_and(|config| config.show_system_schemas));
     let visible_schema_filter = visible_schema_filter(db_config.as_ref(), database, apply_visible_filter);
 
     {
@@ -966,7 +1137,8 @@ async fn list_schemas_once(
                 )
                 .await;
         }
-        try_sqlserver!(pool_handle, list_schemas);
+        // SQL Server's default enumeration has always excluded system schemas.
+        try_sqlserver!(pool_handle, list_schemas_with_system, system_schemas_override.unwrap_or(false));
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let fallback_config = db_config.clone();
             let mut client = client.lock().await;
@@ -1181,7 +1353,16 @@ async fn list_tables_core_impl(
             return Ok(vec![]);
         }
     }
-    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "tables").await;
+    let task_kind = if limit.is_some() && filter.is_none_or(|filter| filter.trim().is_empty()) {
+        if schema.trim().is_empty() {
+            "objects-directory-default"
+        } else {
+            "objects-directory"
+        }
+    } else {
+        "tables"
+    };
+    let metadata_session = TableReadSession::open(state, connection_id, database, task_kind).await?;
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
@@ -1205,7 +1386,7 @@ async fn list_tables_core_impl(
         },
     )
     .await;
-    metadata_session.finish(state, connection_id, Some(database)).await;
+    metadata_session.finish(state, connection_id, database, result.is_ok()).await;
     result
 }
 
@@ -2348,6 +2529,20 @@ fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAtte
     ]
 }
 
+fn vastbase_object_statistics_sql(schema: &str) -> String {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    format!(
+        "SELECT c.relname, n.nspname, \
+                CASE WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT) END AS estimated_rows, \
+                CASE WHEN c.relkind <> 'f' THEN pg_catalog.pg_total_relation_size(c.oid) END AS total_bytes \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = E{} AND c.relkind IN ('r','m','f','p') \
+         ORDER BY c.relname",
+        sql_string(&schema.replace('\\', "\\\\")),
+    )
+}
+
 fn gbase8a_object_statistics_sql(database: &str) -> String {
     format!(
         "SELECT TABLE_NAME, TABLE_SCHEMA, TABLE_ROWS, \
@@ -2401,10 +2596,6 @@ fn comment_is_blank(comment: &Option<String>) -> bool {
     comment.as_deref().map(str::trim).unwrap_or("").is_empty()
 }
 
-fn oracle_table_info_can_have_comment(table: &db::TableInfo) -> bool {
-    oracle_type_is_table_or_view(&table.table_type)
-}
-
 fn oracle_object_info_can_have_table_comment(object: &db::ObjectInfo) -> bool {
     oracle_type_is_table_or_view(&object.object_type)
 }
@@ -2414,63 +2605,49 @@ fn oracle_type_is_table_or_view(value: &str) -> bool {
     matches!(normalized.as_str(), "TABLE" | "BASE_TABLE" | "VIEW")
 }
 
-fn oracle_missing_table_comment_names(tables: &[db::TableInfo]) -> Vec<String> {
-    unique_oracle_comment_names(
-        tables
-            .iter()
-            .filter(|table| oracle_table_info_can_have_comment(table) && comment_is_blank(&table.comment))
-            .map(|table| table.name.as_str()),
-    )
-}
-
-fn oracle_missing_object_table_comment_names(objects: &[db::ObjectInfo]) -> Vec<String> {
-    unique_oracle_comment_names(
-        objects
-            .iter()
-            .filter(|object| oracle_object_info_can_have_table_comment(object) && comment_is_blank(&object.comment))
-            .map(|object| object.name.as_str()),
-    )
-}
-
-fn unique_oracle_comment_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    let mut unique = Vec::new();
-    for name in names {
-        let name = name.trim();
-        if name.is_empty() || !seen.insert(name.to_string()) {
-            continue;
-        }
-        unique.push(name.to_string());
-    }
-    unique
-}
-
 fn apply_table_comments(tables: &mut [db::TableInfo], comments: &HashMap<String, String>) {
+    let mut lookup = table_comment_lookup(comments);
     for table in tables {
         if !comment_is_blank(&table.comment) {
             continue;
         }
-        if let Some(comment) = oracle_comment_for_name(comments, &table.name) {
+        if let Some(comment) = lookup(&table.name) {
             table.comment = Some(comment.clone());
         }
     }
 }
 
 fn apply_oracle_object_table_comments(objects: &mut [db::ObjectInfo], comments: &HashMap<String, String>) {
+    let mut lookup = table_comment_lookup(comments);
     for object in objects {
         if !comment_is_blank(&object.comment) {
             continue;
         }
-        if let Some(comment) = oracle_comment_for_name(comments, &object.name) {
+        if let Some(comment) = lookup(&object.name) {
             object.comment = Some(comment.clone());
         }
     }
 }
 
-fn oracle_comment_for_name<'a>(comments: &'a HashMap<String, String>, name: &str) -> Option<&'a String> {
-    comments
-        .get(name)
-        .or_else(|| comments.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value))
+fn table_comment_lookup<'a>(comments: &'a HashMap<String, String>) -> impl FnMut(&str) -> Option<&'a String> {
+    let mut folded = None;
+    move |name| {
+        if comments.is_empty() {
+            return None;
+        }
+        comments.get(name).or_else(|| {
+            // Missing comments are common. Build the ASCII fallback once per
+            // result, retaining the first match in the original iteration order.
+            let index = folded.get_or_insert_with(|| {
+                let mut index = HashMap::with_capacity(comments.len());
+                for (key, value) in comments {
+                    index.entry(key.to_ascii_lowercase()).or_insert(value);
+                }
+                index
+            });
+            index.get(&name.to_ascii_lowercase()).copied()
+        })
+    }
 }
 
 async fn oracle_table_comments_for_names(
@@ -2505,6 +2682,11 @@ async fn oracle_table_comments_for_names(
     Ok(comments)
 }
 
+fn unique_oracle_comment_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    names.map(str::trim).filter(|name| !name.is_empty() && seen.insert(name.to_string())).map(str::to_string).collect()
+}
+
 async fn load_oracle_table_comments_for_tables(
     client: &mut db::agent_driver::AgentDriverClient,
     database: &str,
@@ -2512,12 +2694,38 @@ async fn load_oracle_table_comments_for_tables(
     tables: &mut [db::TableInfo],
     timeout_duration: Option<Duration>,
 ) -> Result<(), String> {
-    let table_names = oracle_missing_table_comment_names(tables);
-    if table_names.is_empty() {
+    let names = unique_oracle_comment_names(
+        tables
+            .iter()
+            .filter(|table| oracle_type_is_table_or_view(&table.table_type) && comment_is_blank(&table.comment))
+            .map(|table| table.name.as_str()),
+    );
+    if names.is_empty() {
         return Ok(());
     }
-    let comments = oracle_table_comments_for_names(client, database, schema, &table_names, timeout_duration).await?;
+    let comments = oracle_table_comments_for_names(client, database, schema, &names, timeout_duration).await?;
     apply_table_comments(tables, &comments);
+    Ok(())
+}
+
+pub(super) async fn load_oracle_table_comments_for_objects(
+    client: &mut db::agent_driver::AgentDriverClient,
+    database: &str,
+    schema: &str,
+    objects: &mut [db::ObjectInfo],
+    timeout_duration: Option<Duration>,
+) -> Result<(), String> {
+    let names = unique_oracle_comment_names(
+        objects
+            .iter()
+            .filter(|object| oracle_object_info_can_have_table_comment(object) && comment_is_blank(&object.comment))
+            .map(|object| object.name.as_str()),
+    );
+    if names.is_empty() {
+        return Ok(());
+    }
+    let comments = oracle_table_comments_for_names(client, database, schema, &names, timeout_duration).await?;
+    apply_oracle_object_table_comments(objects, &comments);
     Ok(())
 }
 
@@ -2546,22 +2754,6 @@ async fn load_tdengine_table_comments_for_filter(
         .await?;
     let comments = table_comments_from_query_result(result);
     apply_table_comments(tables, &comments);
-    Ok(())
-}
-
-pub(super) async fn load_oracle_table_comments_for_objects(
-    client: &mut db::agent_driver::AgentDriverClient,
-    database: &str,
-    schema: &str,
-    objects: &mut [db::ObjectInfo],
-    timeout_duration: Option<Duration>,
-) -> Result<(), String> {
-    let table_names = oracle_missing_object_table_comment_names(objects);
-    if table_names.is_empty() {
-        return Ok(());
-    }
-    let comments = oracle_table_comments_for_names(client, database, schema, &table_names, timeout_duration).await?;
-    apply_oracle_object_table_comments(objects, &comments);
     Ok(())
 }
 
@@ -3065,7 +3257,8 @@ async fn list_tables_once(
                 .await
             {
                 Ok(mut tables) if !tables.is_empty() => {
-                    if is_oracle {
+                    if is_oracle && !client.supports_capability(db::agent_driver::AgentCapability::TableListCommentsV1)
+                    {
                         load_oracle_table_comments_for_tables(
                             &mut client,
                             database,
@@ -4021,10 +4214,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -4035,6 +4230,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
@@ -5478,6 +5674,19 @@ done
     }
 
     #[test]
+    fn mysql_object_statistics_budget_follows_the_native_browser_timeout() {
+        let mut config = test_connection_config(DatabaseType::Mysql);
+        for (timeout, expected) in [(300, 305), (1, 15), (0, 60)] {
+            config.query_timeout_secs = timeout;
+            assert_eq!(super::mysql_object_statistics_budget(Some(&config)), Some(Duration::from_secs(expected)));
+        }
+
+        config.driver_profile = Some("tidb".to_string());
+        assert_eq!(super::mysql_object_statistics_budget(Some(&config)), None);
+        assert_eq!(super::mysql_object_statistics_budget(None), None);
+    }
+
+    #[test]
     fn metadata_retry_excludes_pool_saturation_from_reconnects() {
         assert!(!is_retryable_metadata_error("Pool not found"));
         assert!(!is_retryable_metadata_error(crate::query::METADATA_POOL_BUSY_ERROR));
@@ -5649,6 +5858,301 @@ done
         assert_eq!(metadata_error_action(db_type, replace_runtime, false), MetadataErrorAction::ReplaceRuntime);
         assert_eq!(metadata_error_action(db_type, replace_runtime, true), MetadataErrorAction::ReplaceRuntime);
         assert_eq!(metadata_error_action(db_type, sql, false), MetadataErrorAction::Return);
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_capabilities_and_read_scopes_preserve_compatibility() {
+        for (inline_comments, inline_table_comments) in [(false, false), (true, false), (true, true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let calls_path = dir.path().join("calls.jsonl");
+            let script_path = dir.path().join("comments-agent.py");
+            let calls = serde_json::to_string(&calls_path.to_string_lossy()).unwrap();
+            let capabilities = if inline_table_comments {
+                "['multi_session','metadata','query','object_list_comments_v1','table_list_comments_v1']"
+            } else if inline_comments {
+                "['multi_session','metadata','query','object_list_comments_v1']"
+            } else {
+                "['multi_session','metadata','query']"
+            };
+            let comment = if inline_comments { "'note'" } else { "None" };
+            let table_comment = if inline_table_comments { "'note'" } else { "None" };
+            std::fs::write(&script_path, format!(r#"import json, pathlib, sys
+calls = pathlib.Path({calls})
+print(json.dumps({{'ready': True}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['method']
+    with calls.open('a') as output: output.write(json.dumps(method) + '\n')
+    if method == 'handshake':
+        result = {{'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': {capabilities}}}
+    elif method == 'list_objects':
+        result = [{{'name':'T','schema':'APP','object_type':'TABLE','comment':{comment}}}, {{'name':'V','schema':'APP','object_type':'VIEW','comment':None}}]
+    elif method == 'list_tables':
+        result = [{{'name':'T','table_type':'TABLE','comment':{table_comment}}}]
+    elif method == 'list_schemas':
+        result = ['APP','SYS'] if req.get('params',{{}}).get('show_system_schemas',False) else ['APP']
+    elif method == 'execute_query':
+        result = {{'columns':['TABLE_NAME','COMMENTS'],'column_types':['VARCHAR','VARCHAR'],'rows':[['T','note']],'affected_rows':0,'execution_time_ms':0}}
+    else: result = {{}}
+    print(json.dumps({{'jsonrpc':'2.0','id':req['id'],'result':result}}), flush=True)
+"#)).unwrap();
+            let runtime = crate::db::agent_driver::AgentRuntimeClient::spawn(
+                crate::db::agent_driver::AgentLaunchSpec::new(if cfg!(windows) { "python" } else { "python3" })
+                    .with_args([script_path.to_string_lossy().to_string()]),
+                "test",
+            )
+            .await
+            .unwrap();
+            runtime.increment_session_count();
+            let client = crate::db::agent_driver::AgentDriverClient::shared_session(runtime.clone(), "metadata".into());
+            let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+            let state = AppState::new(storage);
+            let mut config = test_connection_config(DatabaseType::Oracle);
+            config.id = "conn".into();
+            state.configs.write().await.insert("conn".into(), config);
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert("conn:role:metadata".into(), super::PoolKind::agent(client));
+                })
+                .await;
+            let objects = super::list_objects_once(
+                &state,
+                "conn",
+                "configured",
+                "APP",
+                None,
+                Some(1000),
+                Some(0),
+                Some(&["TABLE".into(), "VIEW".into()]),
+                None,
+                None,
+                &Default::default(),
+            )
+            .await
+            .unwrap()
+            .objects;
+            assert_eq!(objects.len(), 2);
+            assert_eq!(objects[0].comment.as_deref(), Some("note"));
+            assert!(objects[1].comment.is_none());
+            let tables = super::list_tables_once(
+                &state,
+                "conn",
+                "configured",
+                "APP",
+                None,
+                Some(1000),
+                Some(0),
+                Some(&["TABLE".into()]),
+                None,
+                None,
+                false,
+                None,
+            )
+            .await
+            .unwrap();
+            assert_eq!(tables.len(), 1);
+            assert_eq!(tables[0].comment.as_deref(), Some("note"));
+            let calls = std::fs::read_to_string(calls_path).unwrap();
+            assert_eq!(
+                calls.lines().filter(|line| *line == "\"execute_query\"").count(),
+                usize::from(!inline_comments) + usize::from(!inline_table_comments)
+            );
+            state.configs.write().await.get_mut("conn").unwrap().show_system_schemas = true;
+            for visibility in [None, Some(false), Some(true)] {
+                let schemas = super::list_schemas_core_with_options(&state, "conn", "configured", false, visibility)
+                    .await
+                    .unwrap();
+                assert_eq!(schemas, if visibility == Some(false) { vec!["APP"] } else { vec!["APP", "SYS"] });
+                let infos = super::list_schema_infos_core_with_system_schemas(&state, "conn", "configured", visibility)
+                    .await
+                    .unwrap();
+                assert_eq!(infos.iter().map(|info| info.name.as_str()).collect::<Vec<_>>(), schemas);
+            }
+            assert!(state.configs.read().await.get("conn").unwrap().show_system_schemas);
+            state.shutdown(std::time::Duration::from_secs(2)).await;
+            runtime.kill();
+        }
+    }
+
+    async fn directory_metadata_test_state() -> (tempfile::TempDir, AppState) {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let mut config = test_connection_config(DatabaseType::Oracle);
+        config.id = "conn".into();
+        config.idle_timeout_secs = 1;
+        state.configs.write().await.insert("conn".into(), config);
+        (dir, state)
+    }
+
+    async fn directory_metadata_test_session(state: &AppState) -> (super::EphemeralAgentMetadataSession, String) {
+        directory_metadata_test_session_for_scope(state, "objects-directory", Some("configured")).await
+    }
+
+    async fn directory_metadata_test_session_for_scope(
+        state: &AppState,
+        task: &str,
+        database: Option<&str>,
+    ) -> (super::EphemeralAgentMetadataSession, String) {
+        let session = super::EphemeralAgentMetadataSession::open(state, "conn", database, task).await;
+        let id = session.client_session_id().unwrap().to_string();
+        let pool_key = format!("conn:session:{}:role:metadata", id.replace(':', "_"));
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(
+                    pool_key.clone(),
+                    super::PoolKind::agent(crate::db::agent_driver::AgentDriverClient::test_stub()),
+                );
+            })
+            .await;
+        (session, pool_key)
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_separates_default_schema_and_catalog() {
+        for legacy in [false, true] {
+            let (_dir, state) = directory_metadata_test_state().await;
+            if legacy {
+                let mut configs = state.configs.write().await;
+                let config = configs.get_mut("conn").unwrap();
+                config.db_type = DatabaseType::SqlServer;
+                config.driver_profile = Some(crate::db::sqlserver::SQLSERVER_LEGACY_DRIVER_PROFILE.into());
+            }
+            let (explicit, _) = directory_metadata_test_session(&state).await;
+            let explicit_id = explicit.client_session_id().unwrap().to_string();
+            explicit.finish(&state, "conn", Some("configured")).await;
+            let database = if legacy { None } else { Some("configured") };
+            let task = if legacy { "objects-directory" } else { "objects-directory-default" };
+            let (default, _) = directory_metadata_test_session_for_scope(&state, task, database).await;
+            let default_id = default.client_session_id().unwrap().to_string();
+            assert_ne!(explicit_id, default_id);
+            default.finish(&state, "conn", database).await;
+            let explicit =
+                super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory")
+                    .await;
+            let default = super::EphemeralAgentMetadataSession::open(&state, "conn", database, task).await;
+            assert_eq!(explicit.client_session_id(), Some(explicit_id.as_str()));
+            assert_eq!(default.client_session_id(), Some(default_id.as_str()));
+            drop(explicit);
+            drop(default);
+            state.shutdown(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_retains_two_independent_idle_sessions() {
+        let (_dir, state) = directory_metadata_test_state().await;
+        let (first, first_key) = directory_metadata_test_session(&state).await;
+        let (second, second_key) = directory_metadata_test_session(&state).await;
+        let first_id = first.client_session_id().unwrap().to_string();
+        let second_id = second.client_session_id().unwrap().to_string();
+        first.finish(&state, "conn", Some("configured")).await;
+        second.finish(&state, "conn", Some("configured")).await;
+        let first =
+            super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory").await;
+        let second =
+            super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory").await;
+        let ids = [first.client_session_id().unwrap(), second.client_session_id().unwrap()];
+        assert!(ids.contains(&first_id.as_str()) && ids.contains(&second_id.as_str()));
+        assert_ne!(ids[0], ids[1]);
+        first.finish(&state, "conn", Some("configured")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        second.finish(&state, "conn", Some("configured")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        // The older timer must release only its own idle entry.
+        let alive = [state.pool_handle(&first_key).await.is_some(), state.pool_handle(&second_key).await.is_some()];
+        assert_eq!(alive.iter().filter(|alive| **alive).count(), 1);
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(state.pool_handle(&first_key).await.is_none());
+        assert!(state.pool_handle(&second_key).await.is_none());
+        state.shutdown(std::time::Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_reuses_successful_idle_session() {
+        let (_dir, state) = directory_metadata_test_state().await;
+        let (session, _) = directory_metadata_test_session(&state).await;
+        let id = session.client_session_id().unwrap().to_string();
+        session.finish(&state, "conn", Some("configured")).await;
+        let next =
+            super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory").await;
+        assert_eq!(
+            next.client_session_id(),
+            Some(id.as_str()),
+            "successful directory reads should reuse their exclusive metadata session"
+        );
+        drop(next);
+        state.shutdown(std::time::Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_concurrent_and_dropped_reads_are_isolated() {
+        let (_dir, state) = directory_metadata_test_state().await;
+        let (first, first_key) = directory_metadata_test_session(&state).await;
+        let (second, _) = directory_metadata_test_session(&state).await;
+        assert_ne!(first.client_session_id(), second.client_session_id());
+        let first_id = first.client_session_id().unwrap().to_string();
+        let second_id = second.client_session_id().unwrap().to_string();
+        drop(first);
+        second.finish(&state, "conn", Some("configured")).await;
+        let next =
+            super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory").await;
+        assert_eq!(next.client_session_id(), Some(second_id.as_str()));
+        assert_ne!(next.client_session_id(), Some(first_id.as_str()));
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while state.pool_handle(&first_key).await.is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("cancelled request pool must be detached");
+        drop(next);
+        state.shutdown(std::time::Duration::from_secs(2)).await;
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_failed_and_stale_reads_are_not_reused() {
+        for mode in ["failed", "invalidated", "idle-invalidation"] {
+            let (_dir, state) = directory_metadata_test_state().await;
+            let (session, _) = directory_metadata_test_session(&state).await;
+            let id = session.client_session_id().unwrap().to_string();
+            if mode == "invalidated" {
+                state.invalidate_connection_lifecycle("conn");
+            }
+            session.finish_directory(&state, "conn", "configured", mode != "failed").await;
+            if mode == "idle-invalidation" {
+                state.invalidate_connection_lifecycle("conn");
+            }
+            let next =
+                super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory")
+                    .await;
+            assert_ne!(next.client_session_id(), Some(id.as_str()), "{mode}");
+            drop(next);
+            state.shutdown(std::time::Duration::from_secs(2)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn directory_metadata_session_idle_expiry_does_not_close_checked_out_session() {
+        let (_dir, state) = directory_metadata_test_state().await;
+        let (session, key) = directory_metadata_test_session(&state).await;
+        let id = session.client_session_id().unwrap().to_string();
+        session.finish(&state, "conn", Some("configured")).await;
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        let active =
+            super::EphemeralAgentMetadataSession::open(&state, "conn", Some("configured"), "objects-directory").await;
+        assert_eq!(active.client_session_id(), Some(id.as_str()));
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+        assert!(state.pool_handle(&key).await.is_some(), "old idle timer must not close a checked-out session");
+        active.finish(&state, "conn", Some("configured")).await;
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while state.pool_handle(&key).await.is_some() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("returned idle session must expire");
+        state.shutdown(std::time::Duration::from_secs(2)).await;
     }
 
     #[tokio::test]
@@ -5903,10 +6407,27 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn native_postgres_ddl_includes_polardb_but_not_other_protocol_variants() {
+        let mut config = test_connection_config(DatabaseType::Postgres);
+        for profile in [None, Some("postgres"), Some("polardb-postgres")] {
+            config.driver_profile = profile.map(str::to_string);
+            assert!(super::is_native_postgres_config(&config), "{profile:?}");
+        }
+        for profile in ["cloudberry", "cockroachdb", "greenplum", "redshift", "polardb", "unknown"] {
+            config.driver_profile = Some(profile.into());
+            assert!(!super::is_native_postgres_config(&config), "{profile}");
+        }
+        config.db_type = DatabaseType::Mysql;
+        config.driver_profile = Some("polardb-postgres".into());
+        assert!(!super::is_native_postgres_config(&config));
+    }
+
+    #[test]
     fn database_metadata_limits_shared_comments_to_verified_postgres_families() {
         for (db_type, profile, expected) in [
             (DatabaseType::Postgres, None, true),
             (DatabaseType::Postgres, Some("postgres"), true),
+            (DatabaseType::Postgres, Some("polardb-postgres"), true),
             (DatabaseType::Postgres, Some("opengauss"), true),
             (DatabaseType::Postgres, Some("gaussdb"), true),
             (DatabaseType::OpenGauss, None, true),
@@ -6397,7 +6918,7 @@ for line in sys.stdin:
         for dialect in [DatabaseType::Postgres, DatabaseType::OceanbaseOracle, DatabaseType::Jdbc] {
             assert!(!super::is_native_mysql_browser_config(&test_connection_config(dialect)));
         }
-        for profile in ["tidb", "dolt", "oceanbase-mysql", "starrocks", "doris"] {
+        for profile in ["mariadb", "tidb", "dolt", "oceanbase-mysql", "starrocks", "doris"] {
             let mut config = test_connection_config(DatabaseType::Mysql);
             config.driver_profile = Some(profile.to_string());
             assert!(!super::is_native_mysql_browser_config(&config));
@@ -8381,6 +8902,22 @@ done
     }
 
     #[test]
+    fn oracle_table_comment_lookup_preserves_exact_names_and_ascii_fallback() {
+        let comments = HashMap::from([
+            ("Mixed".to_string(), "quoted".to_string()),
+            ("MIXED".to_string(), "plain".to_string()),
+            ("Ä".to_string(), "non-ascii".to_string()),
+        ]);
+        let mut lookup = super::table_comment_lookup(&comments);
+        for name in ["missing", "mixed", "Mixed", "MIXED", "ä", "Ä", "missing"] {
+            let expected = comments.get(name).or_else(|| {
+                comments.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, comment)| comment)
+            });
+            assert_eq!(lookup(name), expected);
+        }
+    }
+
+    #[test]
     fn apply_table_comments_only_fills_missing_table_comments() {
         let mut tables = vec![
             super::db::TableInfo {
@@ -8409,65 +8946,6 @@ done
 
         assert_eq!(tables[0].comment.as_deref(), Some("Orders table"));
         assert_eq!(tables[1].comment.as_deref(), Some("Existing"));
-    }
-
-    #[test]
-    fn oracle_missing_object_table_comment_names_only_includes_tables_and_views() {
-        let objects = vec![
-            super::db::ObjectInfo {
-                name: "ORDERS".to_string(),
-                object_type: "TABLE".to_string(),
-                schema: Some("DBX_TEST".to_string()),
-                valid: None,
-                signature: None,
-                custom_type_kind: None,
-                has_members: None,
-                comment: None,
-                created_at: None,
-                updated_at: None,
-                parent_schema: None,
-                parent_name: None,
-                trigger: None,
-                xugu_type_members_expandable: None,
-            },
-            super::db::ObjectInfo {
-                name: "ORDERS_VIEW".to_string(),
-                object_type: "VIEW".to_string(),
-                schema: Some("DBX_TEST".to_string()),
-                valid: None,
-                signature: None,
-                custom_type_kind: None,
-                has_members: None,
-                comment: None,
-                created_at: None,
-                updated_at: None,
-                parent_schema: None,
-                parent_name: None,
-                trigger: None,
-                xugu_type_members_expandable: None,
-            },
-            super::db::ObjectInfo {
-                name: "REFRESH_ORDERS".to_string(),
-                object_type: "PROCEDURE".to_string(),
-                schema: Some("DBX_TEST".to_string()),
-                valid: None,
-                signature: None,
-                custom_type_kind: None,
-                has_members: None,
-                comment: None,
-                created_at: None,
-                updated_at: None,
-                parent_schema: None,
-                parent_name: None,
-                trigger: None,
-                xugu_type_members_expandable: None,
-            },
-        ];
-
-        assert_eq!(
-            super::oracle_missing_object_table_comment_names(&objects),
-            vec!["ORDERS".to_string(), "ORDERS_VIEW".to_string()]
-        );
     }
 
     #[test]
@@ -8572,7 +9050,11 @@ fn mysql_browser_interactive_budget(config: Option<&ConnectionConfig>) -> Durati
     mysql_browser_explicit_budget(config).max(Duration::from_secs(5))
 }
 
-fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
+fn mysql_object_statistics_budget(config: Option<&ConnectionConfig>) -> Option<Duration> {
+    config.filter(|config| is_native_mysql_browser_config(config)).map(mysql_browser_explicit_budget)
+}
+
+pub(crate) fn is_native_mysql_browser_config(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Mysql
         && config
             .driver_profile
@@ -8688,7 +9170,16 @@ pub async fn list_objects_core_with_options(
             return Ok(vec![]);
         }
     }
-    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "objects").await;
+    let task_kind = if options.directory_page == Some(true) && !options.is_exact() {
+        if schema.trim().is_empty() {
+            "objects-directory-default"
+        } else {
+            "objects-directory"
+        }
+    } else {
+        "objects"
+    };
+    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), task_kind).await;
     let result = retry_metadata_connection_for_session(
         state,
         connection_id,
@@ -8717,7 +9208,7 @@ pub async fn list_objects_core_with_options(
         },
     )
     .await;
-    metadata_session.finish(state, connection_id, Some(database)).await;
+    metadata_session.finish_directory(state, connection_id, database, result.is_ok()).await;
     result
 }
 
@@ -8782,7 +9273,11 @@ pub async fn list_completion_objects_core(
 
 fn ephemeral_agent_metadata_session_id(config: Option<&ConnectionConfig>, task_kind: &str) -> Option<String> {
     config
-        .filter(|config| crate::database_capabilities::is_agent_type(&config.db_type))
+        .filter(|config| {
+            crate::database_capabilities::is_agent_type(&config.db_type)
+                || (matches!(task_kind, "objects-directory" | "objects-directory-default")
+                    && crate::connection::uses_agent_metadata_sessions(config))
+        })
         .map(|_| task_client_session_id(task_kind, &uuid::Uuid::new_v4().to_string()))
 }
 
@@ -9305,6 +9800,16 @@ async fn list_object_statistics_once(
             )
             .await;
         }
+        if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Vastbase) {
+            return agent_list_object_statistics(
+                client,
+                database,
+                schema,
+                vastbase_object_statistics_sql(schema),
+                agent_metadata_timeout(db_config.as_ref()),
+            )
+            .await;
+        }
         if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Gbase) {
             let sql = gbase8a_object_statistics_sql(database);
             return agent_list_object_statistics(
@@ -9341,7 +9846,7 @@ async fn list_object_statistics_once(
                     p,
                     database,
                     include_mysql_details,
-                    db_config.as_ref().is_some_and(is_native_mysql_browser_config),
+                    mysql_object_statistics_budget(db_config.as_ref()),
                 )
                 .await
             }
@@ -9458,6 +9963,17 @@ async fn list_objects_once(
         }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
             let mut client = lock_sqlserver_metadata_client(&client).await?;
+            if options.directory_page == Some(true)
+                && !force_local_table_name_filter
+                && filter.is_none_or(str::is_empty)
+            {
+                if let (Some(limit), Some(types)) = (limit, object_types) {
+                    let objects =
+                        db::sqlserver::list_objects_page(&mut client, schema, types, limit, offset.unwrap_or(0))
+                            .await?;
+                    return Ok(ObjectListOutcome { objects, paging_applied: true });
+                }
+            }
             return db::sqlserver::list_objects(&mut client, schema).await.map(unpaged_object_list);
         }
         if let Some(agent_client) = extract_pool!(pool_handle.as_ref(), Agent) {
@@ -9534,7 +10050,8 @@ async fn list_objects_once(
                     return Ok(ObjectListOutcome { objects, paging_applied: !force_local_table_name_filter });
                 }
                 Ok(mut objects) if !objects.is_empty() => {
-                    if is_oracle {
+                    if is_oracle && !client.supports_capability(db::agent_driver::AgentCapability::ObjectListCommentsV1)
+                    {
                         load_oracle_table_comments_for_objects(
                             &mut client,
                             database,
@@ -9641,6 +10158,17 @@ async fn list_objects_once(
                     .await
                     .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
             } else {
+                if options.directory_page == Some(true)
+                    && db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Mysql)
+                    && !force_local_table_name_filter
+                    && filter.is_none_or(str::is_empty)
+                {
+                    if let (Some(limit), Some(types)) = (limit, object_types) {
+                        let objects =
+                            db::mysql::list_objects_page(p, database, types, limit, offset.unwrap_or(0)).await?;
+                        return Ok(ObjectListOutcome { objects, paging_applied: true });
+                    }
+                }
                 db::mysql::list_objects(p, database, object_types, mysql_limit, mysql_offset)
                     .await
                     .map(|result| ObjectListOutcome { objects: result.objects, paging_applied: result.paging_applied })
@@ -9688,6 +10216,26 @@ async fn list_objects_once(
                 )
                 .await?
             } else {
+                if options.directory_page == Some(true)
+                    && db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Postgres)
+                    && !force_local_table_name_filter
+                {
+                    if let Some(limit) = limit {
+                        let objects = db::postgres::list_objects_paged(
+                            p,
+                            schema,
+                            include_relations,
+                            include_routines,
+                            include_custom_types,
+                            object_types,
+                            filter,
+                            limit,
+                            offset.unwrap_or(0),
+                        )
+                        .await?;
+                        return Ok(ObjectListOutcome { objects, paging_applied: true });
+                    }
+                }
                 db::postgres::list_objects(p, schema, include_relations, include_routines, include_custom_types).await?
             };
             if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss) {
@@ -10167,8 +10715,7 @@ pub async fn get_columns_core_for_session_in_context(
         return Box::pin(mongodb_columns::get_columns(state, connection_id, database, table)).await;
     }
     if client_session_id.is_none() {
-        let metadata_session =
-            EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "columns").await;
+        let metadata_session = TableReadSession::open(state, connection_id, database, "columns").await?;
         if metadata_session.client_session_id().is_some() {
             let result = get_columns_core_for_session_inner_in_context(
                 state,
@@ -10181,7 +10728,7 @@ pub async fn get_columns_core_for_session_in_context(
                 current_schema,
             )
             .await;
-            metadata_session.finish(state, connection_id, Some(database)).await;
+            metadata_session.finish(state, connection_id, database, result.is_ok()).await;
             return result;
         }
     }
@@ -10734,7 +11281,7 @@ pub async fn list_indexes_core(
     if crate::sql_dialect::parse_sqlserver_linked_schema_ref(schema).is_some() {
         return Ok(vec![]);
     }
-    let metadata_session = EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "indexes").await;
+    let metadata_session = TableReadSession::open(state, connection_id, database, "indexes").await?;
     let result = list_indexes_core_for_session(
         state,
         connection_id,
@@ -10744,7 +11291,7 @@ pub async fn list_indexes_core(
         metadata_session.client_session_id(),
     )
     .await;
-    metadata_session.finish(state, connection_id, Some(database)).await;
+    metadata_session.finish(state, connection_id, database, result.is_ok()).await;
     result
 }
 
@@ -10940,6 +11487,61 @@ pub async fn list_foreign_keys_for_database_core(
             }
             _ => Err("Database-wide foreign-key metadata requires a native MySQL connection".to_string()),
         }
+    })
+    .await
+}
+
+/// One schema-compare side worth of metadata, keyed by the requested table name.
+///
+/// Tables without rows in a category simply keep an empty vector, so the
+/// frontend can merge the batch onto its per-table detail objects without
+/// special-casing missing keys.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaDiffTableMetadataBatch {
+    pub columns: HashMap<String, Vec<db::ColumnInfo>>,
+    pub indexes: HashMap<String, Vec<db::IndexInfo>>,
+    pub foreign_keys: HashMap<String, Vec<db::ForeignKeyInfo>>,
+    pub triggers: HashMap<String, Vec<db::TriggerInfo>>,
+}
+
+/// Reads the columns, indexes, foreign keys and triggers of a whole table list
+/// in a handful of schema-wide queries instead of four per table.
+///
+/// The schema-diff metadata gate admits one in-flight request per
+/// (connection, database), so the per-table readers serialize a large compare
+/// into thousands of round trips (#14405). All four categories share one pool
+/// client lock: the gate is capacity one anyway, and holding it across the four
+/// queries keeps a concurrent compare from interleaving its own queue between
+/// this compare's categories. Only native SQL Server pools are supported; the
+/// frontend routes other engines through the per-table readers.
+pub async fn get_schema_diff_metadata_batch_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<SchemaDiffTableMetadataBatch, String> {
+    if tables.is_empty() {
+        return Ok(SchemaDiffTableMetadataBatch::default());
+    }
+    if schema.trim().is_empty() || crate::sql_dialect::parse_sqlserver_linked_schema_ref(schema).is_some() {
+        return Err("Batched schema-diff metadata requires an explicit local SQL Server schema".to_string());
+    }
+    retry_metadata_connection_for_session(state, connection_id, Some(database), client_session_id, || async {
+        let pool_key =
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
+            let mut client = lock_sqlserver_metadata_client(&client).await?;
+            let columns = db::sqlserver::get_columns_for_tables(&mut client, schema, tables).await?;
+            let indexes = db::sqlserver::list_indexes_for_tables(&mut client, schema, tables).await?;
+            let foreign_keys = db::sqlserver::list_foreign_keys_for_tables(&mut client, schema, tables).await?;
+            let triggers = db::sqlserver::list_triggers_for_tables(&mut client, schema, tables).await?;
+            return Ok(SchemaDiffTableMetadataBatch { columns, indexes, foreign_keys, triggers });
+        }
+        Err("Batched schema-diff metadata requires a native SQL Server connection".to_string())
     })
     .await
 }
@@ -12669,7 +13271,8 @@ async fn get_table_ddl_once(
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
             match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
-                Err(_) => pg_ddl_for_options(p, schema, table, options.include_partitions).await,
+                Err(_) if options.include_partitions => pg_ddl_with_partitions(p, schema, table).await,
+                Err(_) => pg_ddl_compat_first(p, schema, table).await,
             }
         }
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_questdb_config) => {
@@ -12780,8 +13383,8 @@ fn is_opengauss_family_config(config: &ConnectionConfig) -> bool {
         || matches!(config.driver_profile.as_deref(), Some("opengauss" | "gaussdb"))
 }
 
-fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
-    config.db_type == DatabaseType::Postgres && matches!(config.driver_profile.as_deref(), None | Some("postgres"))
+pub(crate) fn is_native_postgres_config(config: &ConnectionConfig) -> bool {
+    config.db_type.is_native_postgres_profile(config.driver_profile.as_deref())
 }
 
 fn is_cloudberry_config(config: &ConnectionConfig) -> bool {
@@ -14055,7 +14658,7 @@ fn decode_opengauss_functiondef_record(source: &str) -> Option<String> {
     is_sql_routine_definition(&definition).then_some(definition)
 }
 
-fn normalize_routine_object_source(source: String) -> String {
+pub(crate) fn normalize_routine_object_source(source: String) -> String {
     decode_opengauss_functiondef_record(&source).unwrap_or(source)
 }
 
@@ -17523,8 +18126,7 @@ mod ddl_tests {
         }
     }
 
-    // Exercise the same tree renderer used by pg_ddl_with_partitions / View DDL,
-    // including its intentionally absent full constraint definitions.
+    // Exercise the batched tree renderer used by pg_ddl_with_partitions / View DDL.
     fn postgres_render_test_tree(
         nodes: &[db::postgres::PostgresPartitionTreeNode],
         columns: &HashMap<i64, Vec<db::ColumnInfo>>,
@@ -17551,6 +18153,26 @@ mod ddl_tests {
             &mut ddl,
         );
         ddl
+    }
+
+    #[test]
+    fn postgres_partition_tree_ddl_preserves_unique_constraint_without_duplicating_its_index() {
+        let mut index = postgres_primary_index(&["tenant", "login"]);
+        index.is_primary = false;
+        index.name = "uq_login".to_string();
+        let mut local = db::postgres::PostgresTablePartitionLocalObjects::default();
+        local.unique_constraints.insert(index.name.clone());
+        local
+            .unique_constraint_definitions
+            .insert(index.name.clone(), "UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED".to_string());
+        let ddl = postgres_render_test_tree(
+            &[postgres_ddl_tree_node(1, "accounts")],
+            &HashMap::from([(1, vec![column("tenant", "integer"), column("login", "text")])]),
+            &HashMap::from([(1, vec![index])]),
+            &HashMap::from([(1, local)]),
+        );
+        assert!(ddl.contains(r#"CONSTRAINT "uq_login" UNIQUE (tenant, login) DEFERRABLE INITIALLY DEFERRED"#), "{ddl}");
+        assert_eq!(ddl.matches("uq_login").count(), 1, "{ddl}");
     }
 
     #[test]
@@ -17885,6 +18507,22 @@ mod ddl_tests {
         );
 
         assert_eq!(ddl, "CREATE TABLE \"public\".\"events_default\" PARTITION OF \"public\".\"events\" DEFAULT;\n");
+    }
+
+    #[test]
+    fn postgres_table_ddl_renders_column_collations() {
+        let mut key = column("sort_key", "character varying(10)");
+        key.collation = Some("\"C\"".into());
+        key.is_nullable = false;
+        key.column_default = Some("'a'".into());
+        let mut generated = column("label", "text");
+        generated.collation = Some("\"sort.rules\".\"sort\"\"order\"".into());
+        generated.extra = Some("generated always as (sort_key) stored".into());
+
+        let ddl = render_postgres_table_ddl("public", "t", &[key, generated, column("plain", "text")], &[], &[], None);
+        assert!(ddl.contains("\"sort_key\" character varying(10) COLLATE \"C\" NOT NULL DEFAULT 'a'"), "{ddl}");
+        assert!(ddl.contains("\"label\" text COLLATE \"sort.rules\".\"sort\"\"order\" generated always as"), "{ddl}");
+        assert_eq!(ddl.matches(" COLLATE ").count(), 2);
     }
 
     #[test]
@@ -18433,6 +19071,96 @@ mod ddl_tests {
     }
 
     #[test]
+    fn sqlserver_table_ddl_preserves_index_key_sort_direction() {
+        let columns = vec![column("CustomerID", "int"), column("CreateDate", "datetime2")];
+        let index = db::IndexInfo {
+            owner: None,
+            name: "IX_xxx_CustomerID_CreateDate".to_string(),
+            columns: vec!["CustomerID".to_string(), "CreateDate".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: vec!["ASC".to_string(), "DESC".to_string()],
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
+
+        assert!(
+            ddl.contains("CREATE NONCLUSTERED INDEX [IX_xxx_CustomerID_CreateDate] ON [dbo].[xxx] ([CustomerID], [CreateDate] DESC);"),
+            "ddl: {ddl}"
+        );
+    }
+
+    #[test]
+    fn sqlserver_table_ddl_omits_direction_when_key_directions_are_absent() {
+        let columns = vec![column("CustomerID", "int"), column("CreateDate", "datetime2")];
+        let index = db::IndexInfo {
+            owner: None,
+            name: "IX_plain".to_string(),
+            columns: vec!["CustomerID".to_string(), "CreateDate".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        let ddl = render_sqlserver_table_ddl("dbo", "xxx", &columns, &[index], &[], None);
+
+        assert!(
+            ddl.contains("CREATE NONCLUSTERED INDEX [IX_plain] ON [dbo].[xxx] ([CustomerID], [CreateDate]);"),
+            "ddl: {ddl}"
+        );
+    }
+
+    #[test]
+    fn sqlserver_table_ddl_preserves_primary_key_sort_direction() {
+        let mut columns = vec![column("TenantID", "int"), column("OrderID", "int")];
+        columns[0].is_primary_key = true;
+        columns[1].is_primary_key = true;
+        let primary = db::IndexInfo {
+            owner: None,
+            name: "PK_orders".to_string(),
+            columns: vec!["TenantID".to_string(), "OrderID".to_string()],
+            is_unique: true,
+            is_primary: true,
+            filter: None,
+            index_type: Some("CLUSTERED".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: vec!["ASC".to_string(), "DESC".to_string()],
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        let ddl = render_sqlserver_table_ddl("dbo", "orders", &columns, &[primary], &[], None);
+
+        assert!(ddl.contains("PRIMARY KEY ([TenantID], [OrderID] DESC)"), "ddl: {ddl}");
+        assert_eq!(ddl.matches("CREATE ").count(), 1, "primary index stays in the constraint: {ddl}");
+    }
+
+    #[test]
     fn opengauss_table_ddl_uses_native_tabledef_function() {
         assert_eq!(
             opengauss_table_ddl_sql("tenant's schema", "active users"),
@@ -18486,6 +19214,153 @@ mod ddl_tests {
         );
 
         assert_eq!(normalize_opengauss_table_ddl_comments(ddl), ddl);
+    }
+
+    #[test]
+    fn opengauss_table_ddl_appends_missing_table_and_column_comments() {
+        let ddl = "SET search_path = public;\nCREATE TABLE \"public\".\"orders\" (\n  \"id\" integer NOT NULL,\n  \"title\" varchar(64)\n)\nWITH (orientation=row, compression=no);";
+        let mut id = column("id", "integer");
+        id.is_nullable = false;
+        id.is_primary_key = true;
+        id.comment = Some("owner's 主键".to_string());
+        let mut title = column("title", "varchar(64)");
+        title.comment = Some("   ".to_string());
+        let columns = vec![id, title];
+
+        let enriched =
+            append_opengauss_missing_comments_to_ddl(ddl, "public", "orders", Some("table's 订单表"), &columns);
+
+        assert_eq!(
+            enriched,
+            format!(
+                "{ddl}\nCOMMENT ON TABLE \"public\".\"orders\" IS 'table''s 订单表';\nCOMMENT ON COLUMN \"public\".\"orders\".\"id\" IS 'owner''s 主键';"
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_does_not_duplicate_existing_or_inline_comments() {
+        let with_comment_on = concat!(
+            "SET search_path = public;\n",
+            "CREATE TABLE \"public\".\"orders\" (\"id\" integer);\n",
+            "COMMENT ON TABLE \"public\".\"orders\" IS '已有表注释';\n",
+            "COMMENT ON COLUMN \"public\".\"orders\".\"id\" IS '已有列注释';"
+        );
+        let with_inline_comments = concat!(
+            "CREATE TABLE \"public\".\"orders\" (\n",
+            "  \"id\" integer COMMENT '内联列注释'\n",
+            ") COMMENT = '内联表注释';"
+        );
+        let mut id = column("id", "integer");
+        id.comment = Some("目录列注释".to_string());
+        let columns = vec![id];
+
+        assert_eq!(
+            append_opengauss_missing_comments_to_ddl(with_comment_on, "public", "orders", Some("目录表注释"), &columns),
+            with_comment_on
+        );
+        assert_eq!(
+            append_opengauss_missing_comments_to_ddl(
+                with_inline_comments,
+                "public",
+                "orders",
+                Some("目录表注释"),
+                &columns
+            ),
+            with_inline_comments
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_appends_only_the_missing_comment_kind_and_ignores_comment_literals() {
+        let table_comment_only = concat!(
+            "CREATE TABLE \"public\".\"notes\" (\n",
+            "  comment text DEFAULT 'COMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS ''fake'''\n",
+            ");\n",
+            "-- COMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS 'commented out';\n",
+            "COMMENT ON TABLE \"public\".\"notes\" IS '已有表注释';"
+        );
+        let mut col = column("comment", "text");
+        col.comment = Some("真实列注释".to_string());
+        let columns = vec![col];
+
+        let enriched = append_opengauss_missing_comments_to_ddl(
+            table_comment_only,
+            "public",
+            "notes",
+            Some("不应重复的表注释"),
+            &columns,
+        );
+
+        assert_eq!(enriched.matches("COMMENT ON TABLE").count(), 1, "{enriched}");
+        assert!(
+            enriched.ends_with("\nCOMMENT ON COLUMN \"public\".\"notes\".\"comment\" IS '真实列注释';"),
+            "{enriched}"
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_merges_partial_column_comments_by_qualified_name() {
+        let ddl = r#"SET search_path = "app.prod";
+CREATE TABLE "app.prod"."Order" ("Case" numeric(5,2), "case" text, "a.b" text, "it""s" text)
+WITH (orientation=row, compression=no);
+COMMENT ON COLUMN "app.prod"."Order"."Case" IS 'keep';
+COMMENT ON COLUMN "Order"."it""s" IS 'keep this too';
+COMMENT ON COLUMN other."Order"."case" IS 'other schema';
+COMMENT ON TABLE "app.prod".other IS 'other table';"#;
+        let columns = ["Case", "case", "a.b", "it\"s"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some(format!("catalog {name}"));
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app.prod", "Order", Some("orders"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON TABLE "app.prod"."Order" IS 'orders';
+COMMENT ON COLUMN "app.prod"."Order"."case" IS 'catalog case';
+COMMENT ON COLUMN "app.prod"."Order"."a.b" IS 'catalog a.b';"#
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_table_ddl_tracks_inline_comments_across_nested_defaults_and_quoted_identifiers() {
+        let ddl = r#"CREATE TABLE IF NOT EXISTS `app`.`orders` (
+  `my``key` numeric(8, 2) COMMENT 'first',
+  `a.b` text DEFAULT 'COMMENT text',
+  LABEL text COMMENT = 'third'
+) COMMENT='orders';"#;
+        let columns = ["my`key", "a.b", "label"].map(|name| {
+            let mut col = column(name, "text");
+            col.comment = Some("catalog".into());
+            col
+        });
+        let result = append_opengauss_missing_comments_to_ddl(ddl, "app", "orders", Some("other"), &columns);
+        assert_eq!(
+            result,
+            format!(
+                r#"{ddl}
+COMMENT ON COLUMN "app"."orders"."a.b" IS 'catalog';"#
+            )
+        );
+    }
+
+    #[test]
+    fn opengauss_foreign_table_ddl_uses_foreign_table_comment_syntax_and_unqualified_fallback() {
+        let foreign_ddl = "CREATE FOREIGN TABLE \"ext_orders\" (\n  \"id\" integer\n) SERVER fs_srv";
+        let mut id = column("id", "integer");
+        id.comment = Some("外表主键".to_string());
+        let columns = vec![id];
+
+        let enriched =
+            append_opengauss_missing_comments_to_ddl(foreign_ddl, "", "ext_orders", Some("外部表说明"), &columns);
+
+        assert_eq!(
+            enriched,
+            "CREATE FOREIGN TABLE \"ext_orders\" (\n  \"id\" integer\n) SERVER fs_srv;\nCOMMENT ON FOREIGN TABLE \"ext_orders\" IS '外部表说明';\nCOMMENT ON COLUMN \"ext_orders\".\"id\" IS '外表主键';"
+        );
     }
 
     #[test]
@@ -18543,11 +19418,21 @@ mod ddl_tests {
     }
 
     struct FakeMysqlDdlExecutor {
+        selected_database: Option<&'static str>,
         outcomes: std::collections::VecDeque<Result<String, MysqlDdlQueryError>>,
         executed: Vec<String>,
     }
 
     impl MysqlDdlQueryExecutor for FakeMysqlDdlExecutor {
+        fn targets_database(&self, database: &str) -> bool {
+            self.selected_database == Some(database)
+        }
+
+        async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError> {
+            self.executed.push(format!("isolated:{database}"));
+            self.execute(sql).await
+        }
+
         async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
             self.executed.push(sql.to_string());
             self.outcomes.pop_front().expect("test outcome for DDL query")
@@ -18565,6 +19450,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_uses_one_qualified_query_on_success() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Ok("CREATE TABLE `users` (`id` int)".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18578,6 +19464,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_retries_unqualified_after_no_such_table() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("retail`fas"),
             outcomes: [
                 Err(mysql_server_error(1146, "Table 'retail`fas.account`details' doesn't exist")),
                 Ok("CREATE TABLE `account``details` (`id` int)".to_string()),
@@ -18600,6 +19487,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_falls_back_to_materialized_view_after_a_doris_refusal() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(mysql_server_error(
                     1105,
@@ -18625,6 +19513,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_falls_back_to_materialized_view_without_a_database() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(mysql_server_error(
                     1105,
@@ -18652,6 +19541,7 @@ mod ddl_tests {
         );
         let expected = refusal.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(refusal), Err(mysql_server_error(1064, "You have an error in your SQL syntax"))].into(),
             executed: Vec::new(),
         };
@@ -18670,6 +19560,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_does_not_probe_materialized_views_for_unrelated_failures() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(mysql_server_error(1105, "errCode = 2, detailMessage = table is broken"))].into(),
             executed: Vec::new(),
         };
@@ -18685,6 +19576,7 @@ mod ddl_tests {
         let first_error = mysql_server_error(1146, "qualified table doesn't exist");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Err(mysql_server_error(1146, "unqualified table doesn't exist"))].into(),
             executed: Vec::new(),
         };
@@ -18696,10 +19588,49 @@ mod ddl_tests {
     }
 
     #[tokio::test]
+    async fn mysql_ddl_never_returns_a_same_named_table_from_a_different_database() {
+        for selected_database in [None, Some("other")] {
+            let error = mysql_server_error(1146, "app.users doesn't exist");
+            let expected = error.to_string();
+            let mut executor = FakeMysqlDdlExecutor {
+                selected_database,
+                outcomes: [Err(error), Ok("CREATE TABLE users (wrong_db int)".to_string())].into(),
+                executed: Vec::new(),
+            };
+            assert_eq!(mysql_ddl_with_executor(&mut executor, "app", "users").await.unwrap_err(), expected);
+            assert_eq!(executor.executed.len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_ddl_retries_unsupported_qualified_show_only_in_target_database() {
+        for code in [1046, 1064, 1235] {
+            let mut executor = FakeMysqlDdlExecutor {
+                selected_database: Some("other"),
+                outcomes: [
+                    Err(mysql_server_error(code, "qualified SHOW unsupported")),
+                    Ok("CREATE TABLE `users` (id int)".into()),
+                ]
+                .into(),
+                executed: Vec::new(),
+            };
+            assert_eq!(
+                mysql_ddl_with_executor(&mut executor, "app", "users").await.unwrap(),
+                "CREATE TABLE `users` (id int);"
+            );
+            assert_eq!(
+                executor.executed,
+                ["SHOW CREATE TABLE `app`.`users`", "isolated:app", "SHOW CREATE TABLE `users`"]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn mysql_ddl_does_not_retry_other_server_errors() {
         let first_error = mysql_server_error(1044, "access denied");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Ok("unexpected fallback".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18715,6 +19646,7 @@ mod ddl_tests {
         let first_error = mysql_server_error(1146, "table doesn't exist");
         let expected = first_error.to_string();
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [Err(first_error), Ok("unexpected fallback".to_string())].into(),
             executed: Vec::new(),
         };
@@ -18728,6 +19660,7 @@ mod ddl_tests {
     #[tokio::test]
     async fn mysql_ddl_does_not_retry_result_parsing_errors() {
         let mut executor = FakeMysqlDdlExecutor {
+            selected_database: Some("app"),
             outcomes: [
                 Err(MysqlDdlQueryError::Result("DDL not found".to_string())),
                 Ok("unexpected fallback".to_string()),
@@ -18780,6 +19713,8 @@ impl std::fmt::Display for MysqlDdlQueryError {
 }
 
 trait MysqlDdlQueryExecutor {
+    fn targets_database(&self, database: &str) -> bool;
+    async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError>;
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError>;
 }
 
@@ -18788,6 +19723,19 @@ struct MysqlDdlConnection<'a> {
 }
 
 impl MysqlDdlQueryExecutor for MysqlDdlConnection<'_> {
+    fn targets_database(&self, database: &str) -> bool {
+        db::mysql::metadata_connection_targets_database(self.conn, database)
+    }
+
+    async fn execute_isolated(&mut self, database: &str, sql: &str) -> Result<String, MysqlDdlQueryError> {
+        let mut isolated = db::mysql::open_show_fallback_connection(self.conn.opts(), database)
+            .await
+            .map_err(MysqlDdlQueryError::Result)?;
+        let result = MysqlDdlConnection { conn: &mut isolated }.execute(sql).await;
+        db::mysql::disconnect_conn_best_effort(isolated).await;
+        result
+    }
+
     async fn execute(&mut self, sql: &str) -> Result<String, MysqlDdlQueryError> {
         use mysql_async::prelude::*;
 
@@ -18819,14 +19767,26 @@ async fn mysql_ddl_with_executor(
         let name = mysql_qualified_name(database, table);
         return mysql_materialized_view_ddl(executor, &name, qualified_error).await;
     }
-    if database.trim().is_empty() || !qualified_error.is_no_such_table() {
+    if database.trim().is_empty() {
         return Err(qualified_error.to_string());
     }
 
-    // Mycat 1.x routes by the logical qualifier but forwards it unchanged to a
-    // physical schema; the metadata pool has already selected the logical database.
+    // Mycat may report 1146 for a logical qualifier. Only retry that response
+    // on an already selected target. A syntax refusal also permits an isolated
+    // retry for proxies that cannot address a database in SHOW at all.
+    let selected = executor.targets_database(database);
+    let unsupported =
+        matches!(&qualified_error, MysqlDdlQueryError::Query(err) if db::mysql::qualified_show_unsupported(err));
+    if !(unsupported || selected && qualified_error.is_no_such_table()) {
+        return Err(qualified_error.to_string());
+    }
     let fallback_sql = format!("SHOW CREATE TABLE {}", mysql_ident(table));
-    match executor.execute(&fallback_sql).await {
+    let retry = if selected {
+        executor.execute(&fallback_sql).await
+    } else {
+        executor.execute_isolated(database, &fallback_sql).await
+    };
+    match retry {
         Ok(ddl) => Ok(normalize_mysql_display_ddl(ddl)),
         Err(_) => Err(qualified_error.to_string()),
     }
@@ -19113,7 +20073,10 @@ macro_rules! postgres_metadata_batch {
     // reject one facet with an opaque message (`db error`), and an unlabeled batch
     // gives the user nothing to act on.
     ($pool:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
-        if postgres_pool_serves_one_request_at_a_time($pool) {
+        postgres_metadata_batch!(@limited $pool, false, $(($facet, $call)),+)
+    }};
+    (@limited $pool:expr, $serial:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
+        if $serial || postgres_pool_serves_one_request_at_a_time($pool) {
             Ok(($(
                 $call.await.map_err(|error| format!("{}: {error}", $facet))?,
             )+))
@@ -19132,16 +20095,41 @@ macro_rules! postgres_metadata_batch {
     }};
 }
 
+pub mod metadata_batch;
+
 /// DDL for a single relation. Callers that already iterate a relation set
 /// themselves (database export, table transfer) must use this rather than
 /// `pg_ddl_with_partitions` — recursing into partition children here would
 /// duplicate every partition's `CREATE TABLE` (once from the parent's DDL,
 /// once from the caller's own loop over that same child relation).
 pub async fn pg_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
+    pg_ddl_with_column_tier(pool, schema, table, false).await
+}
+
+pub(in crate::schema) async fn pg_ddl_compat_first(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+) -> Result<String, String> {
+    pg_ddl_with_column_tier(pool, schema, table, true).await
+}
+
+async fn pg_ddl_with_column_tier(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    compat_first: bool,
+) -> Result<String, String> {
     let (columns, indexes, fkeys, constraints, table_comment, partition_info, trigger_definitions, check_constraints) =
         postgres_metadata_batch!(
             pool,
-            ("columns", db::postgres::get_columns(pool, schema, table)),
+            ("columns", async {
+                if compat_first {
+                    db::postgres::get_columns_compat_first(pool, schema, table).await
+                } else {
+                    db::postgres::get_columns(pool, schema, table).await
+                }
+            }),
             ("indexes", db::postgres::list_indexes(pool, schema, table)),
             ("foreign keys", db::postgres::list_foreign_keys(pool, schema, table)),
             ("constraints", db::postgres::list_constraints(pool, schema, table)),
@@ -19592,7 +20580,8 @@ fn append_postgres_grant_statement(
 }
 
 pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    let (ddl, trigger_definitions) = tokio::try_join!(
+    let (ddl, trigger_definitions) = postgres_metadata_batch!(
+        pool,
         async { first_string_cell(db::postgres::execute_query(pool, &opengauss_table_ddl_sql(schema, table)).await?) },
         db::postgres::list_trigger_definitions(pool, schema, table),
     )?;
@@ -19601,7 +20590,228 @@ pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, t
     // this DDL: every consumer (transfer table creation, export, UI display)
     // must receive executable SQL, not the raw pg_get_tabledef output.
     let ddl = normalize_opengauss_table_ddl_comments(&ddl);
+    // Some openGauss-derived kernels (e.g. PanWeiDB or older openGauss builds)
+    // return CREATE TABLE from pg_get_tabledef without COMMENT ON statements.
+    // Query only the missing comment metadata and fall back cleanly if catalog
+    // access is restricted so DDL viewing never breaks.
+    let presence = opengauss_ddl_comment_presence(&ddl, schema, table);
+    let table_comment = if presence.has_table_comment {
+        None
+    } else {
+        db::postgres::get_table_comment(pool, schema, table).await.ok().flatten()
+    };
+    let columns = if !presence.declared.is_empty() && presence.declared.is_subset(&presence.commented) {
+        Vec::new()
+    } else {
+        db::postgres::get_columns_compat_first(pool, schema, table).await.unwrap_or_default()
+    };
+    let ddl = append_opengauss_missing_comments_with_presence(
+        &ddl,
+        presence,
+        schema,
+        table,
+        table_comment.as_deref(),
+        &columns,
+    );
     Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
+}
+
+#[derive(Default)]
+struct OpengaussDdlCommentPresence {
+    has_table_comment: bool,
+    declared: HashSet<String>,
+    commented: HashSet<String>,
+    is_foreign_table: bool,
+}
+
+fn opengauss_ddl_comment_presence(ddl: &str, schema: &str, table: &str) -> OpengaussDdlCommentPresence {
+    use sqlparser::dialect::GenericDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    fn keyword(token: Option<&Token>, expected: &str) -> bool {
+        matches!(token, Some(Token::Word(w)) if w.quote_style.is_none() && w.value.eq_ignore_ascii_case(expected))
+    }
+
+    fn identifier(token: Option<&Token>) -> Option<String> {
+        let Token::Word(word) = token? else { return None };
+        Some(if word.quote_style.is_some() { word.value.clone() } else { word.value.to_ascii_lowercase() })
+    }
+
+    fn qualified_name(tokens: &[Token], cursor: &mut usize) -> Vec<String> {
+        let mut names = Vec::new();
+        while let Some(name) = identifier(tokens.get(*cursor)) {
+            names.push(name);
+            *cursor += 1;
+            if tokens.get(*cursor) != Some(&Token::Period) {
+                break;
+            }
+            *cursor += 1;
+        }
+        names
+    }
+
+    fn inline_comment(tokens: &[Token], index: usize) -> bool {
+        if !keyword(tokens.get(index), "COMMENT") {
+            return false;
+        }
+        let literal = index + if tokens.get(index + 1) == Some(&Token::Eq) { 2 } else { 1 };
+        matches!(
+            tokens.get(literal),
+            Some(
+                Token::SingleQuotedString(_)
+                    | Token::EscapedStringLiteral(_)
+                    | Token::NationalStringLiteral(_)
+                    | Token::DollarQuotedString(_)
+            )
+        )
+    }
+
+    let matches_table = |names: &[String]| match names {
+        [name] => name == table,
+        [owner, name] => name == table && (schema.is_empty() || owner == schema),
+        _ => false,
+    };
+    let mut presence = OpengaussDdlCommentPresence::default();
+    // Vendor CREATE TABLE tails are not portable ASTs. Retain quoted dots,
+    // case, and both identifier styles when matching the catalog names.
+    for statement in crate::sql::split_sql_statements_for_database(ddl, DatabaseType::OpenGauss) {
+        let Ok(mut tokens) = Tokenizer::new(&GenericDialect {}, &statement).tokenize() else { continue };
+        tokens.retain(|token| !matches!(token, Token::Whitespace(_)));
+        if keyword(tokens.first(), "COMMENT") && keyword(tokens.get(1), "ON") {
+            let mut cursor = 2;
+            if keyword(tokens.get(cursor), "FOREIGN") {
+                cursor += 1;
+            }
+            let column = keyword(tokens.get(cursor), "COLUMN");
+            if !column && !keyword(tokens.get(cursor), "TABLE") {
+                continue;
+            }
+            cursor += 1;
+            let mut names = qualified_name(&tokens, &mut cursor);
+            if !keyword(tokens.get(cursor), "IS") {
+                continue;
+            }
+            if column {
+                if let Some(name) = names.pop().filter(|_| matches_table(&names)) {
+                    presence.commented.insert(name);
+                }
+            } else if matches_table(&names) {
+                presence.has_table_comment = true;
+            }
+            continue;
+        }
+        if !keyword(tokens.first(), "CREATE") {
+            continue;
+        }
+        let mut cursor = 1;
+        let mut foreign = false;
+        while ["OR", "REPLACE", "TEMP", "TEMPORARY", "UNLOGGED", "GLOBAL", "LOCAL", "PARTITIONED", "FOREIGN"]
+            .iter()
+            .any(|modifier| keyword(tokens.get(cursor), modifier))
+        {
+            foreign |= keyword(tokens.get(cursor), "FOREIGN");
+            cursor += 1;
+        }
+        if !keyword(tokens.get(cursor), "TABLE") {
+            continue;
+        }
+        cursor += 1;
+        if keyword(tokens.get(cursor), "IF")
+            && keyword(tokens.get(cursor + 1), "NOT")
+            && keyword(tokens.get(cursor + 2), "EXISTS")
+        {
+            cursor += 3;
+        }
+        if !matches_table(&qualified_name(&tokens, &mut cursor)) {
+            continue;
+        }
+        presence.is_foreign_table = foreign;
+        if tokens.get(cursor) != Some(&Token::LParen) {
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut field_start = cursor + 1;
+        for (index, token) in tokens.iter().enumerate().skip(field_start) {
+            match token {
+                Token::LParen | Token::LBracket => depth += 1,
+                Token::RParen | Token::RBracket => depth = depth.saturating_sub(1),
+                Token::Comma if depth == 1 => field_start = index + 1,
+                _ if depth == 1 && index == field_start => {
+                    if let Some(name) = identifier(Some(token)) {
+                        presence.declared.insert(name);
+                    }
+                }
+                _ if depth == 1 && inline_comment(&tokens, index) => {
+                    if let Some(name) = identifier(tokens.get(field_start)) {
+                        presence.commented.insert(name);
+                    }
+                }
+                _ if depth == 0 && inline_comment(&tokens, index) => presence.has_table_comment = true,
+                _ => {}
+            }
+        }
+    }
+    presence
+}
+
+#[cfg(test)]
+fn append_opengauss_missing_comments_to_ddl(
+    ddl: &str,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
+    let presence = opengauss_ddl_comment_presence(ddl, schema, table);
+    append_opengauss_missing_comments_with_presence(ddl, presence, schema, table, table_comment, columns)
+}
+
+fn append_opengauss_missing_comments_with_presence(
+    ddl: &str,
+    presence: OpengaussDdlCommentPresence,
+    schema: &str,
+    table: &str,
+    table_comment: Option<&str>,
+    columns: &[db::ColumnInfo],
+) -> String {
+    if ddl.trim().is_empty() {
+        return ddl.to_string();
+    }
+    let table_ref =
+        if schema.trim().is_empty() { pg_ident(table) } else { format!("{}.{}", pg_ident(schema), pg_ident(table)) };
+
+    let mut extra = Vec::new();
+    if !presence.has_table_comment {
+        if let Some(comment) = table_comment.filter(|comment| !comment.trim().is_empty()) {
+            let target_kind = if presence.is_foreign_table { "FOREIGN TABLE" } else { "TABLE" };
+            extra.push(format!("COMMENT ON {target_kind} {table_ref} IS {};", sql_string(comment)));
+        }
+    }
+    for column in columns {
+        if !presence.commented.contains(&column.name) {
+            if let Some(comment) = column.comment.as_deref().filter(|comment| !comment.trim().is_empty()) {
+                extra.push(format!(
+                    "COMMENT ON COLUMN {table_ref}.{} IS {};",
+                    pg_ident(&column.name),
+                    sql_string(comment)
+                ));
+            }
+        }
+    }
+
+    if extra.is_empty() {
+        return ddl.to_string();
+    }
+
+    let mut result = ddl.trim_end().to_string();
+    if !result.ends_with(';') {
+        result.push(';');
+    }
+    for statement in extra {
+        result.push('\n');
+        result.push_str(&statement);
+    }
+    result
 }
 
 pub fn opengauss_table_ddl_sql(schema: &str, table: &str) -> String {
@@ -20203,6 +21413,11 @@ fn render_postgres_table_ddl_with_constraints_and_partition_info(
                     _ => None,
                 };
                 let mut line = format!("  {} {}", pg_ident(&c.name), serial_type.unwrap_or(&c.data_type));
+                // Like format_type, the PostgreSQL catalog query already quotes the qualified name.
+                if let Some(collation) = &c.collation {
+                    line.push_str(" COLLATE ");
+                    line.push_str(collation);
+                }
                 let generated_clause = c
                     .extra
                     .as_deref()
@@ -20257,6 +21472,14 @@ fn render_postgres_table_ddl_with_constraints_and_partition_info(
                     constraint.definition.trim()
                 ));
             }
+        }
+    }
+    // View DDL reads local definitions in the partition-tree batch instead of
+    // fetching the full constraint list for each relation. This also covers
+    // ordinary tables, which are represented by a single tree node.
+    if unique_constraints.is_empty() {
+        for (name, definition) in &partition_local_objects.unique_constraint_definitions {
+            definition_lines.push(format!("  CONSTRAINT {} {}", pg_ident(name), definition.trim()));
         }
     }
     for constraint in unique_constraints {
@@ -20730,12 +21953,16 @@ fn render_sqlserver_table_ddl_details(
         .collect();
     ddl.push_str(&col_lines.join(",\n"));
 
-    let pks: Vec<&str> = columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.as_str()).collect();
-    if !pks.is_empty() {
-        ddl.push_str(&format!(
-            ",\n  PRIMARY KEY ({})",
-            pks.iter().map(|k| sqlserver_ident(k)).collect::<Vec<_>>().join(", ")
-        ));
+    // Prefer the primary index's own key list over the flattened column flags:
+    // it carries the key order and per-key sort direction that the column rows
+    // cannot represent.
+    let primary_index = indexes.iter().find(|idx| idx.is_primary && !idx.columns.is_empty());
+    let primary_keys: Vec<String> = match primary_index {
+        Some(idx) => crate::schema_diff::sqlserver_index_keys(idx),
+        None => columns.iter().filter(|c| c.is_primary_key).map(|c| sqlserver_ident(&c.name)).collect(),
+    };
+    if !primary_keys.is_empty() {
+        ddl.push_str(&format!(",\n  PRIMARY KEY ({})", primary_keys.join(", ")));
     }
     for fk_group in group_foreign_keys_by_name(fkeys) {
         let Some(first_fk) = fk_group.first() else {
@@ -20815,7 +22042,7 @@ fn render_sqlserver_table_ddl_details(
         }
         let unique = if idx.is_unique { "UNIQUE " } else { "" };
         let idx_type = idx.index_type.as_deref().map(|t| format!("{t} ")).unwrap_or_default();
-        let cols = idx.columns.iter().map(|c| sqlserver_ident(c)).collect::<Vec<_>>().join(", ");
+        let cols = crate::schema_diff::sqlserver_index_keys(idx).join(", ");
         let include = idx
             .included_columns
             .as_deref()

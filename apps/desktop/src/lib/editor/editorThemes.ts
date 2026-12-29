@@ -100,6 +100,9 @@ export function createRunStatementButtonDom(ariaLabel = "Execute statement"): HT
 export function sqlSemanticHighlightTheme(EditorView: typeof import("@codemirror/view").EditorView): Extension {
   return cachedEditorTheme(EditorView, "sql-semantic", () =>
     EditorView.theme({
+      ".cm-sql-unused-output, .cm-sql-unused-output *": {
+        color: "var(--muted-foreground, #808080) !important",
+      },
       ".cm-sql-table-name, .cm-sql-table-name *": {
         // Built-in CodeMirror themes do not define the editor-specific table color
         // variable. Keep semantic table names visible there as well, while custom
@@ -834,6 +837,44 @@ export function editorDiagnosticColors(appearance: AppThemeAppearance): { error:
 }
 
 /** Load a CodeMirror theme extension by theme name. */
+// Keep the cursor row and its line number distinct from the canvas, while
+// retaining the palette of each built-in theme. Custom colors are user-owned.
+const SQL_ACTIVE_LINE_COLORS: Record<Exclude<EditorTheme, "app" | "custom">, string> = {
+  "one-dark": "#383f4b",
+  "vscode-dark": "#343434",
+  "vscode-light": "#e8e8e8",
+  nord: "#404b5e",
+  okaidia: "#161712",
+  material: "#40474e",
+  "duotone-light": "#ede2d4",
+  "duotone-dark": "#3e394a",
+  xcode: "#deecff",
+  "xcode-dark": "#3e3f45",
+  "idea-light": "#f8f0d4",
+  "idea-dark": "#414141",
+  "jetbrains-light": "#e4edfc",
+  "jetbrains-dark": "#32353d",
+  "cursor-light": "#e5e5e5",
+  "cursor-dark": "#2e2e2e",
+  "claude-light": "#f0e2d4",
+  "claude-dark": "#36302b",
+};
+
+export async function loadSqlEditorTheme(...args: Parameters<typeof loadEditorTheme>): Promise<Extension> {
+  const [theme, appearance = "dark", , palette] = args;
+  const resolved = resolveEditorTheme(theme, appearance, palette);
+  const base = await loadEditorTheme(...args);
+  if (resolved === "custom") return base;
+
+  const { EditorView } = await import("@codemirror/view");
+  const activeLine = cachedEditorTheme(EditorView, `sql-active-line:${resolved}`, () =>
+    EditorView.theme({
+      ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: SQL_ACTIVE_LINE_COLORS[resolved] },
+    }),
+  );
+  return [activeLine, base];
+}
+
 export async function loadEditorTheme(theme: EditorTheme, appAppearance: AppThemeAppearance = "dark", customColors?: CustomThemeColors, appPalette: AppThemePalette = "pearl"): Promise<Extension> {
   const resolvedTheme = resolveEditorTheme(theme, appAppearance, appPalette);
   switch (resolvedTheme) {
@@ -1157,6 +1198,27 @@ export function buildSqlCompletionThemeRules(): CodeMirrorStyleSpec {
       padding: "0 10px !important",
       textOverflow: "clip",
       transition: "background-color 90ms ease, color 90ms ease",
+      whiteSpace: "nowrap",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete completion-section": {
+      borderBottom: "1px solid var(--border)",
+      color: "var(--muted-foreground)",
+      display: "block",
+      fontFamily: "var(--dbx-reading-font-family, inherit)",
+      fontSize: "var(--dbx-reading-font-size, 12px)",
+      lineHeight: "max(24px, 1.5em)",
+      opacity: "1",
+      overflow: "hidden",
+      padding: "0 12px",
+      textOverflow: "ellipsis",
+      whiteSpace: "nowrap",
+    },
+    ".dbx-completion-source-prefix": {
+      color: "var(--muted-foreground)",
+      flex: "0 1 auto",
+      maxWidth: "45%",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
       whiteSpace: "nowrap",
     },
     ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": {

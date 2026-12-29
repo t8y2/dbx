@@ -108,6 +108,53 @@ impl ConnectionTestResult {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleConnectVariant {
+    ServiceName,
+    Sid,
+    DescriptorServiceName,
+    DescriptorSid,
+    LegacyServiceName,
+}
+
+impl OracleConnectVariant {
+    pub fn from_config(config: &ConnectionConfig, database: &str) -> Option<Self> {
+        if config.db_type != DatabaseType::Oracle
+            || config.oracle_connection_type.as_deref().is_some_and(|mode| mode.eq_ignore_ascii_case("tns"))
+            || config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+            || database.trim().is_empty()
+        {
+            return None;
+        }
+        Some(match config.oracle_connection_type.as_deref() {
+            Some("sid") => Self::Sid,
+            Some("descriptor_service_name") => Self::DescriptorServiceName,
+            Some("descriptor_sid") => Self::DescriptorSid,
+            Some("legacy_service_name") => Self::LegacyServiceName,
+            _ => Self::ServiceName,
+        })
+    }
+
+    pub fn as_config_value(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::Sid => "sid",
+            Self::DescriptorServiceName => "descriptor_service_name",
+            Self::DescriptorSid => "descriptor_sid",
+            Self::LegacyServiceName => "legacy_service_name",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConnectResult {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DatabaseInfoEnvelope {
@@ -172,6 +219,12 @@ pub struct ConnectionWatermark {
     pub color: Option<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct SchemaVisibility {
+    pub migrate_legacy: bool,
+    pub databases: HashMap<String, HashMap<String, bool>>,
+}
+
 #[derive(Clone, Serialize, PartialEq)]
 pub struct ConnectionConfig {
     pub id: String,
@@ -200,18 +253,21 @@ pub struct ConnectionConfig {
     pub visible_database_patterns: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visible_schemas: Option<HashMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_visibility: Option<SchemaVisibility>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub show_system_schemas: bool,
     /// Frontend navigation preference: exhaust the paginated Tables group when opened.
     #[serde(default, skip_serializing_if = "is_false")]
     pub sidebar_auto_load_all_tables: bool,
-    /// Sidebar preference. Absent means shown; only an explicit opt-out is stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_database_links: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_native_jobs: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub show_user_admin: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_extensions: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     /// SQL statements executed right after the connection is established
@@ -237,6 +293,9 @@ pub struct ConnectionConfig {
     /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    /// Zero keeps independent sessions. A positive limit shares one pool across tabs.
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -730,12 +789,26 @@ pub enum ProxyType {
 
 include!(concat!(env!("OUT_DIR"), "/database_type.rs"));
 
+impl DatabaseType {
+    /// Profiles that share PostgreSQL's catalog and SQL semantics. Other
+    /// engines may use the same wire protocol with different dialects.
+    pub fn is_native_postgres_profile(self, driver_profile: Option<&str>) -> bool {
+        self == Self::Postgres
+            && driver_profile.is_none_or(|profile| {
+                profile.is_empty()
+                    || profile.eq_ignore_ascii_case("postgres")
+                    || profile.eq_ignore_ascii_case("polardb-postgres")
+            })
+    }
+}
+
 /// A dialect fact that is safe to retain on a connection response after its URL is redacted.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum JdbcDialectHint {
     OceanbaseOracle,
     Oracle,
+    Redshift,
 }
 
 /// Connection data returned to a client, with response-only metadata flattened into the JSON.
@@ -746,16 +819,18 @@ pub struct ConnectionResponse {
     pub config: ConnectionConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jdbc_dialect: Option<JdbcDialectHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postgres_schema_rename_proof: Option<String>,
 }
 
 impl ConnectionResponse {
     pub fn from_config(config: ConnectionConfig) -> Self {
         let jdbc_dialect = jdbc_dialect_hint(&config);
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, postgres_schema_rename_proof: None }
     }
 
     pub fn with_jdbc_dialect(config: ConnectionConfig, jdbc_dialect: Option<JdbcDialectHint>) -> Self {
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, postgres_schema_rename_proof: None }
     }
 }
 
@@ -773,6 +848,9 @@ pub fn jdbc_dialect_hint(config: &ConnectionConfig) -> Option<JdbcDialectHint> {
     }
     if url.get(.."jdbc:oracle:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:oracle:")) {
         return Some(JdbcDialectHint::Oracle);
+    }
+    if url.get(.."jdbc:redshift:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:redshift:")) {
+        return Some(JdbcDialectHint::Redshift);
     }
     None
 }
@@ -806,6 +884,8 @@ struct ConnectionConfigData {
     #[serde(default)]
     pub visible_schemas: Option<HashMap<String, Vec<String>>>,
     #[serde(default)]
+    pub schema_visibility: Option<SchemaVisibility>,
+    #[serde(default)]
     pub show_system_schemas: bool,
     #[serde(default)]
     pub sidebar_auto_load_all_tables: bool,
@@ -815,6 +895,8 @@ struct ConnectionConfigData {
     pub show_native_jobs: Option<bool>,
     #[serde(default)]
     pub show_user_admin: Option<bool>,
+    #[serde(default)]
+    pub show_extensions: Option<bool>,
     #[serde(default)]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     #[serde(default)]
@@ -831,6 +913,8 @@ struct ConnectionConfigData {
     pub query_timeout_secs: u64,
     #[serde(default = "default_write_timeout_secs")]
     pub write_timeout_secs: u64,
+    #[serde(default)]
+    pub mysql_connection_limit: u16,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -941,11 +1025,13 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             visible_databases: data.visible_databases,
             visible_database_patterns: data.visible_database_patterns,
             visible_schemas: data.visible_schemas,
+            schema_visibility: data.schema_visibility,
             show_system_schemas: data.show_system_schemas,
             sidebar_auto_load_all_tables: data.sidebar_auto_load_all_tables,
             show_database_links: data.show_database_links,
             show_native_jobs: data.show_native_jobs,
             show_user_admin: data.show_user_admin,
+            show_extensions: data.show_extensions,
             attached_databases: data.attached_databases,
             init_script: data.init_script,
             color: data.color,
@@ -956,6 +1042,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
+            mysql_connection_limit: data.mysql_connection_limit,
             idle_disconnect_secs: data.idle_disconnect_secs,
             keepalive_interval_secs: data.keepalive_interval_secs,
             ssl: data.ssl,
@@ -2128,6 +2215,10 @@ fn mysql_url_params_tls_disabled(params: Option<&str>) -> bool {
         || (!has_native_tls_param && mysql_jdbc_tls_mode(Some(params)) == Some(MysqlJdbcTlsMode::Disabled))
 }
 
+pub fn is_mysql_tls_server_name_param(param: &str) -> bool {
+    url_param_key_is(param, "tlsServerName")
+}
+
 fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     let params = params.unwrap_or("").trim().trim_start_matches('?');
     let has_native_tls_param = params.split('&').any(|part| {
@@ -2135,6 +2226,9 @@ fn mysql_url_params_require_tls(params: Option<&str>) -> bool {
     });
     let native_requires_tls = params.split('&').any(|part| {
         let part = part.trim();
+        if is_mysql_tls_server_name_param(part) {
+            return true;
+        }
         if part.is_empty() {
             return false;
         }
@@ -2303,11 +2397,18 @@ fn normalize_mysql_url_params(value: &str, force_tls: bool, accept_invalid_certs
                 && !url_param_key_is(part, "require_ssl")
         });
         parts.insert(0, "require_ssl=true".to_string());
-        if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
-            parts.push("verify_ca=false".to_string());
-        }
-        if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
-            parts.push("verify_identity=false".to_string());
+        if parts.iter().any(|part| is_mysql_tls_server_name_param(part)) {
+            // An explicit server identity for a TCP forward always requires verified TLS.
+            parts.retain(|part| !url_param_key_is(part, "verify_ca") && !url_param_key_is(part, "verify_identity"));
+            parts.push("verify_ca=true".to_string());
+            parts.push("verify_identity=true".to_string());
+        } else {
+            if accept_invalid_certs && !parts.iter().any(|part| url_param_key_is(part, "verify_ca")) {
+                parts.push("verify_ca=false".to_string());
+            }
+            if !parts.iter().any(|part| url_param_key_is(part, "verify_identity")) {
+                parts.push("verify_identity=false".to_string());
+            }
         }
     } else if !parts.iter().any(|part| {
         url_param_key_is(part, "ssl-mode") || url_param_key_is(part, "sslmode") || url_param_key_is(part, "require_ssl")
@@ -3412,6 +3513,11 @@ mod tests {
         assert_eq!(oracle_value["jdbc_dialect"], "oracle");
         assert_eq!(oracle_value["db_type"], "jdbc");
 
+        config.connection_string = Some(" JDBC:REDSHIFT:iam://example.invalid:5439/demo ".into());
+        let redshift = serde_json::to_value(ConnectionResponse::from_config(config.clone())).unwrap();
+        assert_eq!(redshift["jdbc_dialect"], "redshift");
+        assert_eq!(redshift["db_type"], "jdbc");
+
         config.connection_string = Some("jdbc:mysql://host:3306/service".into());
         assert!(serde_json::to_value(ConnectionResponse::from_config(config.clone()))
             .unwrap()
@@ -3617,7 +3723,7 @@ mod tests {
             "id": "sidebar", "name": "Sidebar", "db_type": "oracle", "host": "localhost",
             "port": 1521, "username": "test", "password": ""
         });
-        for field in ["show_database_links", "show_native_jobs", "show_user_admin"] {
+        for field in ["show_database_links", "show_native_jobs", "show_user_admin", "show_extensions"] {
             let legacy: ConnectionConfig = serde_json::from_value(base.clone()).unwrap();
             assert!(serde_json::to_value(legacy).unwrap().get(field).is_none());
             for visible in [true, false] {
@@ -3626,6 +3732,26 @@ mod tests {
                 let config: ConnectionConfig = serde_json::from_value(value).unwrap();
                 assert_eq!(serde_json::to_value(config).unwrap()[field], serde_json::json!(visible));
             }
+        }
+    }
+
+    #[test]
+    fn schema_visibility_round_trips_legacy_and_initialized_databases() {
+        let base = serde_json::json!({
+            "id": "schema", "name": "Schema", "db_type": "oracle", "host": "localhost",
+            "port": 1521, "username": "test", "password": ""
+        });
+        let legacy: ConnectionConfig = serde_json::from_value(base.clone()).unwrap();
+        assert!(legacy.schema_visibility.is_none());
+        assert!(serde_json::to_value(legacy).unwrap().get("schema_visibility").is_none());
+        for migrate_legacy in [true, false] {
+            let mut input = base.clone();
+            input["schema_visibility"] = serde_json::json!({
+                "migrate_legacy": migrate_legacy,
+                "databases": {"empty": {}, "ORCL": {"APP": true, "SYS": false}}
+            });
+            let config: ConnectionConfig = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(serde_json::to_value(config).unwrap()["schema_visibility"], input["schema_visibility"]);
         }
     }
 
@@ -3651,10 +3777,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -3665,6 +3793,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
             keepalive_interval_secs: super::default_keepalive_interval_secs(),
             ssl: false,
@@ -4067,11 +4196,14 @@ mod tests {
         }))
         .unwrap();
 
+        assert_eq!(config.mysql_connection_limit, 0);
         assert_eq!(config.idle_disconnect_secs, 0);
         // 显式配置后能正常往返，且不影响并存的 idle_timeout_secs。
         let mut value = serde_json::to_value(&config).unwrap();
+        value["mysql_connection_limit"] = serde_json::json!(1);
         value["idle_disconnect_secs"] = serde_json::json!(120);
         let configured: ConnectionConfig = serde_json::from_value(value).unwrap();
+        assert_eq!(configured.mysql_connection_limit, 1);
         assert_eq!(configured.idle_disconnect_secs, 120);
         assert_eq!(configured.idle_timeout_secs, super::default_idle_timeout_secs());
     }
@@ -4891,6 +5023,24 @@ mod tests {
             config.connection_url(),
             "mysql://root:secret@10.1.2.3:2883/test?require_ssl=true&verify_identity=false&charset=utf8mb4"
         );
+    }
+
+    #[test]
+    fn mysql_forwarded_tls_pins_the_server_identity_and_keeps_the_forward_address() {
+        let mut config = mysql_config("root", "secret", Some("test"));
+        config.host = "127.0.0.1".to_string();
+        config.port = 13306;
+        for params in [
+            "tlsServerName=gateway.example.com",
+            "ssl-mode=preferred&tlsServerName=gateway.example.com&verify_ca=false&verify_identity=false",
+        ] {
+            config.url_params = Some(params.to_string());
+            assert!(config.mysql_uses_tls());
+            assert_eq!(
+                config.connection_url(),
+                "mysql://root:secret@127.0.0.1:13306/test?require_ssl=true&tlsServerName=gateway.example.com&verify_ca=true&verify_identity=true&charset=utf8mb4"
+            );
+        }
     }
 
     #[test]

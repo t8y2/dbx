@@ -6,12 +6,14 @@ import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
 import { Lock, Loader2, ShieldCheck, ShieldQuestion } from "@lucide/vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
-import { apiUrl } from "@/lib/common/webPath";
+import { apiUrl, webPath } from "@/lib/common/webPath";
+import type { LoginBranding } from "@/lib/startup/startupAuthentication";
 import { translateBackendError } from "@/i18n/backend-errors";
 
 const props = withDefaults(
   defineProps<{
     setupMode?: boolean;
+    branding?: LoginBranding;
   }>(),
   { setupMode: false },
 );
@@ -19,6 +21,7 @@ const props = withDefaults(
 const emit = defineEmits<{ authenticated: [] }>();
 const { t } = useI18n();
 
+const logoFailed = ref(false);
 const password = ref("");
 const confirmPassword = ref("");
 const captchaCode = ref("");
@@ -126,9 +129,10 @@ onMounted(() => {
   <div class="flex items-center justify-center h-screen bg-gradient-to-br from-background via-background to-blue-950/20">
     <div class="w-[360px] space-y-8">
       <div class="flex flex-col items-center gap-4">
-        <AppLogo class="w-20 h-20 rounded-2xl shadow-lg shadow-blue-500/20" />
-        <div class="text-center">
-          <h1 class="text-2xl font-bold tracking-tight">DBX</h1>
+        <img v-if="branding?.logo && !logoFailed" :src="webPath('/' + encodeURIComponent(branding.logo))" alt="" class="size-20 object-contain" @error="logoFailed = true" />
+        <AppLogo v-else class="w-20 h-20 rounded-2xl shadow-lg shadow-blue-500/20" />
+        <div class="max-w-full text-center">
+          <h1 class="line-clamp-2 break-words text-2xl font-bold tracking-tight">{{ branding?.name || "DBX" }}</h1>
           <p class="text-sm text-muted-foreground mt-1">
             {{ setupMode ? t("auth.setupDescription") : t("auth.loginDescription") }}
           </p>

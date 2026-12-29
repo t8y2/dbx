@@ -11,8 +11,8 @@ use dbx_core::connection::{
     connection_configs_pool_equivalent, connection_configs_session_credentials_compatible, AppState, PoolKind,
 };
 use dbx_core::models::connection::{
-    ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult,
-    DatabaseConnectionInfo, DatabaseType,
+    ConnectionConfig, ConnectionConnectResult, ConnectionIdleClosedEvent, ConnectionLivenessMessage,
+    ConnectionResponse, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
 };
 use dbx_core::nacos::config::{
     take_transient_passwords, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -508,7 +508,7 @@ pub async fn change_expired_password(
     let config = state.resolve_connection_credentials(body.config).await?;
     state
         .app
-        .change_expired_mysql_password(&config, &body.new_password, Some(owner.as_str()))
+        .change_expired_password(&config, &body.new_password, Some(owner.as_str()))
         .await
         .map(Json)
         .map_err(AppError::from)
@@ -535,6 +535,14 @@ pub async fn connect_db(
     headers: HeaderMap,
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<String>, AppError> {
+    connect_db_with_info(State(state), headers, Json(body)).await.map(|Json(result)| Json(result.id))
+}
+
+pub async fn connect_db_with_info(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectRequest>,
+) -> Result<Json<ConnectionConnectResult>, AppError> {
     let config = state.resolve_connection_credentials(body.config).await?;
     // 演示模式：只允许连接已保存的连接，端点身份以存储为准，防止伪造 body
     // 配置把服务器拨向任意主机（见 demo 模块）。
@@ -623,7 +631,7 @@ pub async fn connect_db(
                     rollback_session_credential_writes(app, &session_credential_writes);
                     return Err(AppError::from(error));
                 }
-                return Ok(Json(connection_id));
+                return Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant: None }));
             }
 
             let receipt =
@@ -642,7 +650,18 @@ pub async fn connect_db(
                 return Err(error);
             }
 
-            Ok(Json(connection_id))
+            let oracle_connect_variant = if state.demo_mode {
+                None
+            } else {
+                match app.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+                    Ok(variant) => variant,
+                    Err(_) => {
+                        log::warn!("Could not remember the successful Oracle connection mode");
+                        None
+                    }
+                }
+            };
+            Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant }))
         })
         .await
 }
@@ -669,6 +688,43 @@ pub async fn save_connection_database_info(
         .await
         .map(|_| Json(()))
         .map_err(AppError::from)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapturePostgresSchemaRenameTargetRequest {
+    connection_id: String,
+    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
+    public_proof: Option<String>,
+}
+
+pub async fn capture_postgres_schema_rename_target(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<CapturePostgresSchemaRenameTargetRequest>,
+) -> Result<Json<Option<String>>, AppError> {
+    let owner = connection_credential_owner(&state, &headers);
+    state
+        .app
+        .capture_postgres_schema_rename_target(
+            &body.connection_id,
+            &body.endpoint,
+            &owner,
+            body.public_proof.as_deref(),
+            !state.password_viewer_enabled,
+        )
+        .await
+        .map(Json)
+        .map_err(AppError::from)
+}
+
+pub async fn save_postgres_schema_rename_preferences(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<dbx_core::storage::PostgresSchemaRenamePreferenceUpdate>,
+) -> Result<Json<Option<dbx_core::storage::PostgresSchemaRenamePreferences>>, AppError> {
+    let owner = connection_credential_owner(&state, &headers);
+    state.app.save_postgres_schema_rename_preferences(body, &owner).await.map(Json).map_err(AppError::from)
 }
 
 pub async fn unlock_connection_writes(
@@ -1303,7 +1359,24 @@ pub async fn load_connections(
             })
             .await?;
         if let ConnectionConfigSyncAttempt::Applied((_, configs)) = attempt {
-            return Ok(Json(configs.into_iter().map(|config| state.connection_response(config)).collect()));
+            let owner = connection_credential_owner(&state, &headers);
+            return Ok(Json(
+                configs
+                    .into_iter()
+                    .map(|config| {
+                        let proof = if !state.password_viewer_enabled
+                            && config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+                        {
+                            dbx_core::storage::postgres_schema_rename_client_proof(&config, &owner)
+                        } else {
+                            None
+                        };
+                        let mut response = state.connection_response(config);
+                        response.postgres_schema_rename_proof = proof;
+                        response
+                    })
+                    .collect(),
+            ));
         }
     }
     Err(AppError::conflict("Connection configuration changed while loading; reload before trying again"))
@@ -1604,10 +1677,12 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
+            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
+            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -1619,6 +1694,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: dbx_core::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_core::models::connection::default_manual_transaction_timeout_secs(),
+            mysql_connection_limit: 0,
             idle_disconnect_secs: dbx_core::models::connection::default_idle_disconnect_secs(),
             keepalive_interval_secs: dbx_core::models::connection::default_keepalive_interval_secs(),
             ssl: false,
@@ -2863,6 +2939,162 @@ done
         assert_eq!(state.app.storage.load_connections().await.unwrap()[0].database_info, Some(database_info));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn postgres_schema_rename_preferences_routes_reject_old_endpoint_and_stamp_after_replacement() {
+        use super::{
+            capture_postgres_schema_rename_target, save_postgres_schema_rename_preferences,
+            CapturePostgresSchemaRenameTargetRequest,
+        };
+        use dbx_core::storage::{PostgresSchemaRenameEndpoint, PostgresSchemaRenamePreferenceUpdate};
+
+        let (state, _dir) = test_web_state().await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "pg-rename", "name": "PostgreSQL", "db_type": "postgres", "host": "original.example",
+            "port": 5432, "username": "owner", "password": "", "database": "app", "default_schema": "old",
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        state.app.configs.write().await.insert(config.id.clone(), config.clone());
+        let target = || CapturePostgresSchemaRenameTargetRequest {
+            connection_id: config.id.clone(),
+            endpoint: PostgresSchemaRenameEndpoint::from(&config),
+            public_proof: None,
+        };
+        let stamp = capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
+            .await
+            .unwrap()
+            .0
+            .unwrap();
+
+        let mut replacement = config.clone();
+        replacement.host = "replacement.example".into();
+        state.app.storage.save_connections(std::slice::from_ref(&replacement)).await.unwrap();
+        state.app.configs.write().await.insert(config.id.clone(), replacement);
+        assert!(capture_postgres_schema_rename_target(State(state.clone()), HeaderMap::new(), Json(target()))
+            .await
+            .unwrap()
+            .0
+            .is_none());
+        let response = save_postgres_schema_rename_preferences(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(PostgresSchemaRenamePreferenceUpdate {
+                connection_id: config.id,
+                database: "app".into(),
+                old_name: "old".into(),
+                new_name: "wrong".into(),
+                expected: stamp,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(response.0.is_none());
+        let saved = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(saved.host, "replacement.example");
+        assert_eq!(saved.default_schema.as_deref(), Some("old"));
+    }
+
+    #[tokio::test]
+    async fn hidden_postgres_jdbc_url_uses_the_owner_bound_loaded_target_proof() {
+        use super::{
+            capture_postgres_schema_rename_target, load_connections, save_postgres_schema_rename_preferences,
+            CapturePostgresSchemaRenameTargetRequest, LoadConnectionsQuery,
+        };
+        use dbx_core::storage::{PostgresSchemaRenameEndpoint, PostgresSchemaRenamePreferenceUpdate};
+
+        let (mut state, _dir) = test_web_state().await;
+        Arc::get_mut(&mut state).unwrap().password_viewer_enabled = false;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redacted-pg", "name": "PostgreSQL", "db_type": "postgres", "host": "configured.example",
+            "port": 5432, "username": "owner", "password": "not-sent-for-target-proof", "database": "app", "default_schema": "old",
+            "connection_string": "jdbc:postgresql://jdbc-original.example:5432/app",
+        })).unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        let headers = |token: &'static str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(axum::http::header::COOKIE, token.parse().unwrap());
+            headers
+        };
+        let owner = headers("dbx_session=owner-a");
+        let Json(mut loaded) =
+            load_connections(State(state.clone()), owner.clone(), Query(LoadConnectionsQuery::default()))
+                .await
+                .unwrap();
+        let row = loaded.remove(0);
+        assert!(row.config.connection_string.as_deref().unwrap().starts_with("__DBX_SAVED_CREDENTIAL__:"));
+        let proof = row.postgres_schema_rename_proof.unwrap();
+        let target = |proof: Option<String>| CapturePostgresSchemaRenameTargetRequest {
+            connection_id: row.config.id.clone(),
+            endpoint: PostgresSchemaRenameEndpoint::from(&row.config),
+            public_proof: proof,
+        };
+        assert!(capture_postgres_schema_rename_target(State(state.clone()), owner.clone(), Json(target(None)))
+            .await
+            .unwrap()
+            .0
+            .is_none());
+        assert!(capture_postgres_schema_rename_target(
+            State(state.clone()),
+            headers("dbx_session=owner-b"),
+            Json(target(Some(proof.clone())))
+        )
+        .await
+        .unwrap()
+        .0
+        .is_none());
+        let stamp = capture_postgres_schema_rename_target(
+            State(state.clone()),
+            owner.clone(),
+            Json(target(Some(proof.clone()))),
+        )
+        .await
+        .unwrap()
+        .0
+        .unwrap();
+        let response = save_postgres_schema_rename_preferences(
+            State(state.clone()),
+            owner.clone(),
+            Json(PostgresSchemaRenamePreferenceUpdate {
+                connection_id: config.id.clone(),
+                database: "app".into(),
+                old_name: "old".into(),
+                new_name: "new".into(),
+                expected: stamp.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0.unwrap().default_schema.as_deref(), Some("new"));
+
+        let mut replacement = state.app.storage.load_connections().await.unwrap().remove(0);
+        replacement.connection_string = Some("jdbc:postgresql://jdbc-replacement.example:5432/app".into());
+        state.app.storage.save_connections(std::slice::from_ref(&replacement)).await.unwrap();
+        state.app.configs.write().await.insert(config.id.clone(), replacement);
+        assert!(capture_postgres_schema_rename_target(State(state.clone()), owner.clone(), Json(target(Some(proof))))
+            .await
+            .unwrap()
+            .0
+            .is_none());
+        let stale = save_postgres_schema_rename_preferences(
+            State(state.clone()),
+            owner,
+            Json(PostgresSchemaRenamePreferenceUpdate {
+                connection_id: config.id,
+                database: "app".into(),
+                old_name: "new".into(),
+                new_name: "wrong".into(),
+                expected: stamp,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(stale.0.is_none());
+        assert_eq!(
+            state.app.storage.load_connections().await.unwrap().remove(0).default_schema.as_deref(),
+            Some("new")
+        );
     }
 
     #[cfg(feature = "mq-admin")]

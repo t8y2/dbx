@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::db;
 use crate::db::duckdb_worker_protocol::{
     DuckDbWorkerColumnParams, DuckDbWorkerConnectParams, DuckDbWorkerError, DuckDbWorkerExecuteParams,
-    DuckDbWorkerMethod, DuckDbWorkerObjectSourceParams, DuckDbWorkerRequest, DuckDbWorkerResponse,
+    DuckDbWorkerMethod, DuckDbWorkerObjectSourceParams, DuckDbWorkerPath, DuckDbWorkerRequest, DuckDbWorkerResponse,
 };
 use crate::models::connection::AttachedDatabaseConfig;
 use crate::runtime_config::{normalize_duckdb_worker_max_processes, DUCKDB_WORKER_MAX_PROCESSES_DEFAULT};
@@ -95,16 +95,7 @@ impl DuckDbWorkerClient {
         attached_databases: Vec<AttachedDatabaseConfig>,
         init_script: Option<String>,
     ) -> Result<Self, String> {
-        let (executable, executable_args) = resolve_duckdb_driver_command()?;
-        Self::open_with_command_and_process_limit(
-            executable,
-            executable_args,
-            path,
-            attached_databases,
-            init_script,
-            DUCKDB_WORKER_MAX_PROCESSES_DEFAULT,
-        )
-        .await
+        Self::open_with_process_limit(path, attached_databases, init_script, DUCKDB_WORKER_MAX_PROCESSES_DEFAULT).await
     }
 
     pub async fn open_with_process_limit(
@@ -113,13 +104,9 @@ impl DuckDbWorkerClient {
         init_script: Option<String>,
         process_limit: usize,
     ) -> Result<Self, String> {
-        let (executable, executable_args) = resolve_duckdb_driver_command()?;
-        Self::open_with_command_and_process_limit(
-            executable,
-            executable_args,
-            path,
-            attached_databases,
-            init_script,
+        Self::open_with_params(
+            None,
+            DuckDbWorkerConnectParams { path: DuckDbWorkerPath::ReadWrite(path), attached_databases, init_script },
             process_limit,
         )
         .await
@@ -148,31 +135,27 @@ impl DuckDbWorkerClient {
         init_script: Option<String>,
         process_limit: usize,
     ) -> Result<Self, String> {
-        Self::open_with_command_and_process_limit(
-            executable,
-            Vec::new(),
-            path,
-            attached_databases,
-            init_script,
+        Self::open_with_params(
+            Some(executable),
+            DuckDbWorkerConnectParams { path: DuckDbWorkerPath::ReadWrite(path), attached_databases, init_script },
             process_limit,
         )
         .await
     }
 
-    async fn open_with_command_and_process_limit(
-        executable: PathBuf,
-        executable_args: Vec<OsString>,
-        path: String,
-        attached_databases: Vec<AttachedDatabaseConfig>,
-        init_script: Option<String>,
+    pub async fn open_with_params(
+        executable: Option<PathBuf>,
+        params: DuckDbWorkerConnectParams,
         process_limit: usize,
     ) -> Result<Self, String> {
+        let (executable, executable_args) = match executable {
+            Some(path) => (path, Vec::new()),
+            None => resolve_duckdb_driver_command()?,
+        };
         let client = Self::new_unconnected_with_timeouts(
             executable,
             executable_args,
-            path,
-            attached_databases,
-            init_script,
+            params,
             process_limit,
             DEFAULT_WORKER_REQUEST_TIMEOUT,
             DEFAULT_WORKER_START_WAIT,
@@ -185,9 +168,7 @@ impl DuckDbWorkerClient {
     pub fn new_unconnected_with_timeouts(
         executable: PathBuf,
         executable_args: Vec<OsString>,
-        path: String,
-        attached_databases: Vec<AttachedDatabaseConfig>,
-        init_script: Option<String>,
+        connect_params: DuckDbWorkerConnectParams,
         process_limit: usize,
         request_timeout: Duration,
         worker_start_timeout: Duration,
@@ -204,7 +185,7 @@ impl DuckDbWorkerClient {
                 process_limit,
                 executable,
                 executable_args,
-                connect_params: DuckDbWorkerConnectParams { path, attached_databases, init_script },
+                connect_params,
                 request_timeout,
                 worker_start_timeout,
                 next_id: AtomicU64::new(1),
@@ -722,6 +703,11 @@ impl DuckDbWorkerClient {
                     // child around, especially after OS file-lock errors where the user may retry
                     // once the competing process exits.
                     self.kill().await;
+                    if matches!(self.inner.connect_params.path, DuckDbWorkerPath::ReadOnly(_))
+                        && error.code == "invalid_params"
+                    {
+                        return Err("Update the DuckDB driver to open databases in read-only mode.".to_string());
+                    }
                     if let Some(delay) = retry_delay {
                         attempts += 1;
                         log::warn!(

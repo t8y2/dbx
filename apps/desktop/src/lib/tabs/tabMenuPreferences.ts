@@ -15,6 +15,7 @@ export const TAB_MENU_ACTIONS = {
   pin: ["contextMenu.pinTab", "top"],
   saveAll: ["contextMenu.saveAllTabs", "top"],
   reopen: ["contextMenu.reopenClosedTab", "top"],
+  recentTabs: ["tabs.recentTabsTitle", "top"],
   recentTables: ["tabs.recentTablesTitle", "top"],
   close: ["contextMenu.closeTab", "top"],
   closeOthers: ["contextMenu.closeOtherTabs", "group"],
@@ -73,7 +74,11 @@ export function applyTabMenuPreferences(items: TabMenuItem[], preferences: TabMe
         return placement === "group";
       }),
     );
-    return children.length ? { ...item, children } : null;
+    if (!children.length) return null;
+    if (item.executeFirstChild && children[0] !== item.children[0]) {
+      return { ...item, children, executeFirstChild: false };
+    }
+    return { ...item, children };
   });
 
   // Retain submenu anchors and separators while reordering the first-level commands.

@@ -1877,8 +1877,7 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 		if s.mode.postgresCatalog {
 			catalog, prefix, function = "pg_catalog", "pg", "pg_get_functiondef"
 		}
-		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s ORDER BY CASE WHEN p.prorettype=2278 THEN 0 ELSE 1 END LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(effective), quoteLiteral(name))
-		err = s.requireDBQueryRow(query, &source)
+		source, err = s.routineSource(function, catalog, prefix, effective, name, kind)
 	} else if kind == "PACKAGE" || kind == "PACKAGE_BODY" {
 		source, err = s.packageSource(effective, name, kind)
 	}
@@ -1887,6 +1886,33 @@ func (s *server) getObjectSource(schema, name, objectType string) (map[string]an
 	}
 	source = normalizeAgentObjectSource(source)
 	return map[string]any{"name": name, "object_type": objectType, "schema": effective, "source": source}, nil
+}
+
+// routineSource reads the definition of the routine matching the requested
+// object type. Selecting by prokind keeps a procedure and a same-named function
+// apart even when the procedure returns a row type instead of void; catalogs
+// without prokind fall back to the legacy prorettype ordering.
+func (s *server) routineSource(function, catalog, prefix, schema, name, kind string) (string, error) {
+	for {
+		useProkind := !s.routineKindUnsupported
+		kindFilter := ""
+		order := "ORDER BY CASE WHEN p.prorettype=2278 THEN 0 ELSE 1 END, p.oid"
+		if useProkind {
+			prokind := "f"
+			if kind == "PROCEDURE" {
+				prokind = "p"
+			}
+			kindFilter = " AND p.prokind = " + quoteLiteral(prokind)
+			order = "ORDER BY p.oid"
+		}
+		query := fmt.Sprintf("SELECT %s(p.oid) FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid=p.pronamespace WHERE n.nspname=%s AND p.proname=%s%s %s LIMIT 1", function, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(name), kindFilter+s.routinePackageFilter(), order)
+		var source string
+		err := s.requireDBQueryRow(query, &source)
+		if s.retryRoutineQuery(err) {
+			continue
+		}
+		return source, err
+	}
 }
 
 func (s *server) getTableDDL(schema, table string) (string, error) {
@@ -2369,44 +2395,72 @@ func constraintsAllowPackages(constraints metadataListConstraints) bool {
 	return false
 }
 
-// vastbaseRoutineListQuery builds the function/procedure listing. Oracle
-// compatibility stores package members in the same catalog, so those rows are
-// filtered out to keep them from showing up twice (once under their PACKAGE
-// node, once as a top-level routine); kernels without pg_proc.propackage fall
-// back to the unfiltered variant.
-func vastbaseRoutineListQuery(mode vastbaseMode, schema string, excludePackageMembers bool) string {
-	catalog := "sys_catalog"
-	function := "sys"
-	if mode.postgresCatalog {
-		catalog, function = "pg_catalog", "pg"
+// vastbaseRoutineKind returns the SELECT expression that labels a routine and
+// the optional WHERE predicate that keeps only procedures and functions.
+// openGauss kernels, including Vastbase G100, expose pg_proc.prokind ('p'
+// procedure, 'f' function); older catalogs without the column fall back to the
+// historical void-return check on prorettype.
+func vastbaseRoutineKind(useProkind bool) (string, string) {
+	if useProkind {
+		return "CASE p.prokind WHEN 'p' THEN 'PROCEDURE' WHEN 'f' THEN 'FUNCTION' END", "p.prokind IN ('p', 'f')"
 	}
-	packageFilter := ""
-	if excludePackageMembers {
-		packageFilter = " AND COALESCE(p.propackage, false) = false"
-	}
-	return fmt.Sprintf(`SELECT p.proname, CASE WHEN p.prorettype = 2278 THEN 'PROCEDURE' ELSE 'FUNCTION' END, d.description
-FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid = p.pronamespace
-LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0
-WHERE n.nspname = %s%s ORDER BY p.proname`, catalog, function, catalog, function, catalog, function, quoteLiteral(schema), packageFilter)
+	return "CASE WHEN p.prorettype = 2278 THEN 'PROCEDURE' ELSE 'FUNCTION' END", ""
 }
 
-// listRoutines reads the functions and procedures of a schema, excluding
-// package members when the kernel exposes pg_proc.propackage.
-func (s *server) listRoutines(schema string) ([]objectInfo, error) {
-	queries := make([]string, 0, 2)
-	if s.mode.compatibilityMode == "oracle" {
-		queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, true))
+// List and source lookups must use the same scope. Otherwise a package
+// member with a smaller oid can shadow the standalone routine in the tree.
+func (s *server) routinePackageFilter() string {
+	if s.mode.compatibilityMode == "oracle" && !s.routinePackageUnsupported {
+		return " AND COALESCE(p.propackage, false) = false"
 	}
-	queries = append(queries, vastbaseRoutineListQuery(s.mode, schema, false))
-	var firstErr error
-	for _, query := range queries {
-		rows, queryErr := s.metadataQuery(query)
-		if queryErr != nil {
-			if firstErr == nil {
-				firstErr = queryErr
-			}
+	return ""
+}
+
+// Each retry disables one missing column for this connection. Permission
+// and other catalog errors must not broaden the set of matching routines.
+func (s *server) retryRoutineQuery(err error) bool {
+	if err == nil {
+		return false
+	}
+	switch {
+	case !s.routineKindUnsupported && isUndefinedColumn(err, "prokind"):
+		s.routineKindUnsupported = true
+	case s.routinePackageFilter() != "" && isUndefinedColumn(err, "propackage"):
+		s.routinePackageUnsupported = true
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *server) routineListQuery(schema string) string {
+	catalog := "sys_catalog"
+	function := "sys"
+	if s.mode.postgresCatalog {
+		catalog, function = "pg_catalog", "pg"
+	}
+	kindExpression, kindFilter := vastbaseRoutineKind(!s.routineKindUnsupported)
+	filters := ""
+	if kindFilter != "" {
+		filters += " AND " + kindFilter
+	}
+	filters += s.routinePackageFilter()
+	return fmt.Sprintf(`SELECT p.proname, %s, d.description
+FROM %s.%s_proc p JOIN %s.%s_namespace n ON n.oid = p.pronamespace
+LEFT JOIN %s.%s_description d ON d.objoid = p.oid AND d.objsubid = 0
+WHERE n.nspname = %s%s ORDER BY p.proname`, kindExpression, catalog, function, catalog, function, catalog, function, quoteLiteral(schema), filters)
+}
+
+func (s *server) listRoutines(schema string) ([]objectInfo, error) {
+	for {
+		rows, err := s.metadataQuery(s.routineListQuery(schema))
+		if s.retryRoutineQuery(err) {
 			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
 		routines := []objectInfo{}
 		for rows.Next() {
 			var name, kind string
@@ -2415,16 +2469,11 @@ func (s *server) listRoutines(schema string) ([]objectInfo, error) {
 				routines = append(routines, objectInfo{Name: name, ObjectType: kind, Schema: schema, Comment: nullStringPtr(comment)})
 			}
 		}
-		readErr := rows.Err()
-		_ = rows.Close()
-		if readErr == nil {
-			return routines, nil
+		if err := rows.Err(); err != nil {
+			return nil, err
 		}
-		if firstErr == nil {
-			firstErr = readErr
-		}
+		return routines, nil
 	}
-	return nil, firstErr
 }
 
 // listPackages reads the A-mode packages of a schema. Package members are

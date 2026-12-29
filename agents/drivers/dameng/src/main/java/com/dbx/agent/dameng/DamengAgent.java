@@ -685,6 +685,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
     }
 
     private List<TableInfo> executeJdbcMetadataTables(String schema, MetadataListConstraints constraints) {
+        return executeJdbcMetadataTables(schema, constraints, false);
+    }
+
+    private List<TableInfo> executeJdbcMetadataTables(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         return unchecked(() -> {
             DatabaseMetaData metadata = requireConnected().getMetaData();
             String schemaPattern = escapeJdbcMetadataPattern(metadata, schema);
@@ -692,6 +696,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
             List<TableInfo> result = new ArrayList<>();
             try (ResultSet rs = metadata.getTables(null, schemaPattern, "%", null)) {
                 while (rs.next()) {
+                    // JDBC accepts a pattern, not an exact owner. Check before filtering and paging.
+                    if (exactOwner && !schema.equals(rs.getString("TABLE_SCHEM"))) continue;
                     String name = rs.getString("TABLE_NAME");
                     String tableType = normalizeObjectType(rs.getString("TABLE_TYPE"));
                     if (name == null || name.isBlank() || !supportedTypes.contains(tableType)) {
@@ -1882,13 +1888,13 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return queryConstrainedObjectsWithoutValidity(schema, constraints, false);
     }
 
-    private List<ObjectInfo> queryConstrainedObjectsWithoutValidity(String schema, MetadataListConstraints constraints, boolean requireDictionary) {
+    private List<ObjectInfo> queryConstrainedObjectsWithoutValidity(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         if (constraints.isExactIdentity()) {
             if (legacyJdbcMetadata) throw new UnsupportedOperationException("Legacy DM metadata does not support exact_metadata_identity_v1");
             return executeConstrainedObjects(schema, buildAccessibleConstrainedObjectsQuery(schema, constraints), constraints);
         }
         if (legacyJdbcMetadata) {
-            return executeJdbcMetadataObjects(schema, constraints);
+            return executeJdbcMetadataObjects(schema, constraints, false);
         }
         if (!includesSupportedObjectTypes(constraints)) {
             return List.of();
@@ -1938,23 +1944,28 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
             permissionError.addSuppressed(e);
         }
-        // Exact-identity reads promise an exact name match that JDBC getTables cannot honour, so
-        // they must not silently degrade to the JDBC tier.
-        if (requireDictionary) throw permissionError;
+        // Only missing or inaccessible dictionary views reach here. JDBC can still list tables
+        // for mixed trigger discovery, but cannot satisfy a dedicated exact read.
+        boolean mixedTriggerDiscovery = constraints.includesTableLikeTypes()
+            && constraints.objectTypeAllowed("TRIGGER")
+            && !constraints.objectTypeAllowed("INDEX");
+        if (exactOwner && !mixedTriggerDiscovery) {
+            throw permissionError;
+        }
         try {
-            return executeJdbcMetadataObjects(schema, constraints);
+            return executeJdbcMetadataObjects(schema, constraints, exactOwner);
         } catch (RuntimeException e) {
             e.addSuppressed(permissionError);
             throw e;
         }
     }
 
-    private List<ObjectInfo> executeJdbcMetadataObjects(String schema, MetadataListConstraints constraints) {
+    private List<ObjectInfo> executeJdbcMetadataObjects(String schema, MetadataListConstraints constraints, boolean exactOwner) {
         if (!constraints.includesTableLikeTypes()) {
             return List.of();
         }
         List<ObjectInfo> objects = new ArrayList<>();
-        for (TableInfo table : executeJdbcMetadataTables(schema, constraints)) {
+        for (TableInfo table : executeJdbcMetadataTables(schema, constraints, exactOwner)) {
             objects.add(new ObjectInfo(table.getName(), table.getTable_type(), schema, table.getComment(), table.getValid()));
         }
         return objects;
@@ -2845,10 +2856,76 @@ public final class DamengAgent extends AbstractJdbcAgent {
                         ));
                     }
                 }
+            } catch (SQLException error) {
+                // 部分 DM8 的 ALL_TAB_COLUMNS.DATA_TYPE 依赖无法解析的 SF_GET_TYPE_WITH_LENGTH。
+                // JDBC 驱动直接读取系统目录，不再经过同样依赖该函数的 USER/DBA_TAB_COLUMNS。
+                if (!isMissingColumnTypeFunction(error)) throw error;
+                try {
+                    result = columnsFromJdbcMetadata(schema, table, pkColumns, identityColumns);
+                } catch (Exception fallbackError) {
+                    if (fallbackError != error) fallbackError.addSuppressed(error);
+                    throw fallbackError;
+                }
+                // 不要把不可见或未匹配的表误报成没有列的表。
+                if (result.isEmpty()) throw error;
             }
             fillMissingColumnComments(schema, table, result);
             return result;
         });
+    }
+
+    private static boolean isMissingColumnTypeFunction(SQLException error) {
+        if (isDamengConnectionError(error) || isTimeoutError(error)) return false;
+        boolean missing = false;
+        for (Throwable cause : error) {
+            if (!(cause instanceof SQLException sql)) continue;
+            if (isConnectionError(sql)) return false;
+            if (sql.getErrorCode() == -2207
+                && coalesce(sql.getMessage()).toUpperCase(Locale.ROOT).contains("SF_GET_TYPE_WITH_LENGTH")) {
+                missing = true;
+            }
+        }
+        return missing;
+    }
+
+    private List<ColumnInfo> columnsFromJdbcMetadata(
+        String schema, String table, Set<String> pkColumns, Set<String> identityColumns
+    ) throws Exception {
+        DatabaseMetaData metadata = requireConnected().getMetaData();
+        List<ColumnInfo> result = new ArrayList<>();
+        String ownerPattern = escapeJdbcMetadataPattern(metadata, schema);
+        String tablePattern = escapeJdbcMetadataPattern(metadata, table);
+        try (ResultSet rs = metadata.getColumns(null, ownerPattern, tablePattern, "%")) {
+            while (rs.next()) {
+                // JDBC 接收的是模式串，不能把相似名称的表或其他模式的列混入结构编辑器。
+                if (!schema.equals(rs.getString("TABLE_SCHEM")) || !table.equals(rs.getString("TABLE_NAME"))) continue;
+                String name = rs.getString("COLUMN_NAME");
+                String base = rs.getString("TYPE_NAME");
+                Integer size = intObject(rs, "COLUMN_SIZE");
+                Integer scale = intObject(rs, "DECIMAL_DIGITS");
+                String type = base.toUpperCase(Locale.ROOT);
+                Integer precision = switch (type) {
+                    case "NUMBER", "NUMERIC", "DECIMAL" -> size;
+                    default -> null;
+                };
+                Integer charLen = switch (type) {
+                    case "VARCHAR", "VARCHAR2", "CHAR", "NVARCHAR2", "NCHAR" -> size;
+                    default -> null;
+                };
+                // 达梦 JDBC 的 DECIMAL_DIGITS 可能包含字符列的原始 SCALE，单位未知时不猜测。
+                String charUsed = charLen != null && Integer.valueOf(0).equals(scale) ? "B" : null;
+                String dataType = formatDataType(base, precision, scale, size, charLen, charUsed, null);
+                String comment = rs.getString("REMARKS");
+                String defaultValue = readLongColumn(rs, "COLUMN_DEF");
+                boolean nullable = "YES".equalsIgnoreCase(rs.getString("IS_NULLABLE"));
+                boolean identity = identityColumns.contains(name) || "YES".equalsIgnoreCase(rs.getString("IS_AUTOINCREMENT"));
+                result.add(new ColumnInfo(
+                    name, dataType, nullable, defaultValue, pkColumns.contains(name), identity ? "identity" : null,
+                    comment, precision, scale, charLen
+                ));
+            }
+        }
+        return result;
     }
 
     private Set<String> identityColumns(String schema, String table) {

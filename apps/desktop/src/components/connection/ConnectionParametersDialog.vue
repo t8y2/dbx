@@ -13,7 +13,7 @@ import { connectionParameterCatalog, connectionParameterSyntax, parameterDefinit
 import { parameterIsSecret, parseConnectionParameters, writeConnectionParameters, type ParameterEntry } from "@/lib/connection/connectionParameterDocument";
 
 const open = defineModel<boolean>("open", { default: false });
-const props = defineProps<{ modelValue?: string; context: ConnectionParameterContext; definitions?: ConnectionParameterDefinition[]; loading?: boolean; metadataError?: string }>();
+const props = defineProps<{ initialParameter?: string; modelValue?: string; context: ConnectionParameterContext; definitions?: ConnectionParameterDefinition[]; loading?: boolean; metadataError?: string }>();
 const emit = defineEmits<{ apply: [value: string] }>();
 const { t, locale } = useI18n();
 const tr = (key: string, params: Record<string, unknown> = {}) => t(`connection.parameterEditor.${key}`, params);
@@ -83,6 +83,7 @@ function reset() {
   filter.value = "all";
   search.value = "";
   loadRaw(sourceAtOpen.value);
+  if (props.initialParameter) selectedId.value = rows.value.find((row) => row.key.toLowerCase() === props.initialParameter)?.id ?? selectedId.value;
   rawVisible.value = !sensitive.value;
 }
 watch(

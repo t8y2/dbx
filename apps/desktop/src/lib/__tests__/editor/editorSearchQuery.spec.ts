@@ -1,6 +1,6 @@
 import { EditorState } from "@codemirror/state";
 import { describe, expect, it, vi } from "vitest";
-import { collectEditorSearchMatches, countEditorSearchMatches, createEditorSearchQuery, replaceEditorSearchMatches } from "@/lib/editor/editorSearchQuery";
+import { createEditorSearchMatchCounter, collectEditorSearchMatches, countEditorSearchMatches, createEditorSearchQuery, replaceEditorSearchMatches } from "@/lib/editor/editorSearchQuery";
 
 function matchedText(search: string, useRegex: boolean): string[] {
   const state = EditorState.create({
@@ -154,4 +154,12 @@ describe("editorSearchQuery literal matching", () => {
       { from: 4, to: 5, insert: ";" },
     ]);
   });
+});
+
+it("resumes scoped regex counting without losing match context or the current index", () => {
+  const state = EditorState.create({ doc: "x123\n".repeat(5000) });
+  const query = createEditorSearchQuery({ search: "(?<=x)123", caseSensitive: true, useRegex: true });
+  const countNext = createEditorSearchMatchCounter(query, state, 6, state.doc.length - 2, { from: 501, to: 504 });
+  expect(countNext(0)).toBeNull();
+  expect(countNext(Infinity)).toEqual({ count: 4998, currentIndex: 100 });
 });

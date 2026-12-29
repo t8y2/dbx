@@ -26,6 +26,25 @@ class DdlBuilderDefaultTest {
     }
 
     @Test
+    void lvarcharKeepsItsLengthAndMoneyItsPrecisionOnlyWhereSupported() {
+        ColumnInfo note = new ColumnInfo("note", "LVARCHAR", true, null, false);
+        note.setCharacter_maximum_length(2048);
+        ColumnInfo price = new ColumnInfo("price", "MONEY", true, null, false);
+        price.setNumeric_precision(16);
+        price.setNumeric_scale(2);
+        List<ColumnInfo> columns = List.of(note, price);
+
+        String informix = DdlBuilder.buildTableDdl(
+            "root", "orders", columns, List.of(), List.of(), List.of(), false, false, null, false, false, true
+        );
+        Assertions.assertTrue(informix.contains("\"note\" LVARCHAR(2048)"), informix);
+        Assertions.assertTrue(informix.contains("\"price\" MONEY(16, 2)"), informix);
+
+        String others = DdlBuilder.buildTableDdl("root", "orders", columns, List.of(), List.of());
+        Assertions.assertFalse(others.contains("MONEY("), others);
+    }
+
+    @Test
     void keyDirectionsRenderIntoPrimaryKeyAndSecondaryIndexes() {
         IndexInfo primaryKey = new IndexInfo(
             "PRIMARY_KEY", List.of("a", "b"), true, true,
@@ -70,5 +89,35 @@ class DdlBuilderDefaultTest {
         Assertions.assertFalse(ddl.contains("UNIQUE SEARCH"), "Spanner has no CREATE UNIQUE SEARCH INDEX grammar: " + ddl);
         Assertions.assertFalse(ddl.contains("USING SEARCH"), "Spanner has no CREATE INDEX ... USING clause: " + ddl);
         Assertions.assertTrue(ddl.contains("CREATE UNIQUE INDEX \"idx_unique\""), ddl);
+    }
+
+    @Test
+    void inlineCommentsRenderMySqlStyleClausesWithoutCommentOnStatements() {
+        ColumnInfo id = new ColumnInfo("id", "INT", false, null, true, null, "order's 主键", null, null, null);
+        ColumnInfo note = new ColumnInfo("note", "VARCHAR", true, null, false, null, "   ", null, null, 64);
+
+        String ddl = DdlBuilder.buildTableDdl(
+            "app`db",
+            "orders`tab",
+            List.of(id, note),
+            List.of(),
+            List.of(),
+            List.of(),
+            true,
+            true,
+            "table's 注释",
+            false,
+            true
+        );
+
+        Assertions.assertEquals(
+            "CREATE TABLE `app``db`.`orders``tab` (\n"
+                + "  `id` INT NOT NULL COMMENT 'order''s 主键',\n"
+                + "  `note` VARCHAR(64),\n"
+                + "  PRIMARY KEY (`id`)\n"
+                + ") COMMENT='table''s 注释';\n",
+            ddl
+        );
+        Assertions.assertFalse(ddl.contains("COMMENT ON"), ddl);
     }
 }

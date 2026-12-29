@@ -68,6 +68,19 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push("Column type cannot be empty.".to_string());
             return TableStructureSqlResult { statements, warnings };
         }
+        if dialect == StructureDialect::Sqlite && options.column.is_primary_key {
+            warnings.push(format!("SQLite cannot add primary key column \"{}\" with ADD COLUMN.", options.column.name));
+            return TableStructureSqlResult { statements, warnings };
+        }
+        if dialect == StructureDialect::Mysql
+            && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
+        {
+            warnings.push(format!(
+                "The ADD COLUMN preview for \"{}\" cannot include AUTO_INCREMENT without a key.",
+                options.column.name
+            ));
+            return TableStructureSqlResult { statements, warnings };
+        }
         if let Some(warning) = single_column_literal_default_error(&options) {
             warnings.push(warning);
             return TableStructureSqlResult { statements, warnings };

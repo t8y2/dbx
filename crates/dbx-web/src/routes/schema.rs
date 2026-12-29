@@ -27,6 +27,7 @@ pub struct SchemaQuery {
     pub object_types: Option<String>,
     pub table_name_filter: Option<String>,
     pub apply_visible_filter: Option<bool>,
+    pub show_system_schemas: Option<bool>,
     pub client_session_id: Option<String>,
     pub current_schema: Option<String>,
     pub include_postgres_access: Option<bool>,
@@ -36,6 +37,7 @@ pub struct SchemaQuery {
     pub exact_identity: Option<bool>,
     pub lightweight: Option<bool>,
     pub page_table_roots: Option<bool>,
+    pub directory_page: Option<bool>,
     pub separate_indexes: Option<bool>,
     pub explicit_owner: Option<String>,
 }
@@ -66,12 +68,30 @@ pub struct DatabaseStorageRequest {
     pub databases: Vec<String>,
 }
 
+#[derive(Deserialize)]
+pub struct SchemaDiffMetadataBatchRequest {
+    pub connection_id: String,
+    pub database: String,
+    pub schema: String,
+    pub tables: Vec<String>,
+}
+
 pub async fn list_databases(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let result = dbx_core::schema::list_databases_core(&state.app, &q.connection_id).await.map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+pub async fn list_sqlserver_sidebar_databases(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Option<Vec<dbx_core::db::sqlserver::SqlServerSidebarDatabase>>>, AppError> {
+    dbx_core::schema::list_sqlserver_sidebar_databases_core(&state.app, &q.connection_id)
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn list_database_metadata(
@@ -226,14 +246,30 @@ pub async fn list_schemas(
     Query(q): Query<SchemaQuery>,
 ) -> Result<Json<Vec<String>>, AppError> {
     let database = q.database.as_deref().unwrap_or("");
-    let result = dbx_core::schema::list_schemas_core_with_visible_filter(
+    let result = dbx_core::schema::list_schemas_core_with_options(
         &state.app,
         &q.connection_id,
         database,
         q.apply_visible_filter.unwrap_or(false),
+        q.show_system_schemas,
     )
     .await
     .map_err(AppError::from)?;
+    Ok(Json(result))
+}
+
+pub async fn list_schema_infos(
+    State(state): State<Arc<WebState>>,
+    Query(q): Query<SchemaQuery>,
+) -> Result<Json<Vec<dbx_core::db::SchemaInfo>>, AppError> {
+    let database = q.database.as_deref().unwrap_or("");
+    let result = dbx_core::schema::list_schema_infos_core_with_system_schemas(
+        &state.app,
+        &q.connection_id,
+        database,
+        q.show_system_schemas,
+    )
+    .await?;
     Ok(Json(result))
 }
 
@@ -410,7 +446,11 @@ pub async fn list_objects(
                 q.offset,
                 object_types.as_deref(),
                 table_name_filter.as_ref(),
-                &dbx_core::schema::MetadataReadOptions { identity_mode: q.identity_mode, catalog },
+                &dbx_core::schema::MetadataReadOptions {
+                    identity_mode: q.identity_mode,
+                    catalog,
+                    directory_page: q.directory_page,
+                },
                 q.lightweight,
             )
             .await
@@ -476,7 +516,11 @@ pub async fn get_object_source(
         object_type,
         q.signature.as_deref(),
         q.relation_name.as_deref(),
-        &dbx_core::schema::MetadataReadOptions { identity_mode: q.identity_mode, catalog: q.catalog },
+        &dbx_core::schema::MetadataReadOptions {
+            identity_mode: q.identity_mode,
+            catalog: q.catalog,
+            ..Default::default()
+        },
     )
     .await
     .map_err(AppError::from)?;
@@ -629,6 +673,13 @@ pub async fn get_plugin_table_metadata(
     Ok(Json(result))
 }
 
+pub async fn get_table_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<dbx_core::schema::metadata_batch::Request>,
+) -> Result<Json<Vec<dbx_core::schema::metadata_batch::Metadata>>, AppError> {
+    dbx_core::schema::metadata_batch::load(&state.app, request).await.map(Json).map_err(AppError::from)
+}
+
 pub async fn list_columns(
     State(state): State<Arc<WebState>>,
     Query(q): Query<SchemaQuery>,
@@ -699,6 +750,23 @@ pub async fn get_all_columns(
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::to_value(result).map_err(|e| AppError::from(e.to_string()))?))
+}
+
+pub async fn get_schema_diff_metadata_batch(
+    State(state): State<Arc<WebState>>,
+    Json(request): Json<SchemaDiffMetadataBatchRequest>,
+) -> Result<Json<dbx_core::schema::SchemaDiffTableMetadataBatch>, AppError> {
+    let result = dbx_core::schema::get_schema_diff_metadata_batch_core(
+        &state.app,
+        &request.connection_id,
+        &request.database,
+        &request.schema,
+        &request.tables,
+        None,
+    )
+    .await
+    .map_err(AppError::from)?;
+    Ok(Json(result))
 }
 
 pub async fn list_data_types(
@@ -896,7 +964,11 @@ pub async fn list_triggers(
             database,
             schema,
             table,
-            &dbx_core::schema::MetadataReadOptions { identity_mode: q.identity_mode, catalog: q.catalog },
+            &dbx_core::schema::MetadataReadOptions {
+                identity_mode: q.identity_mode,
+                catalog: q.catalog,
+                ..Default::default()
+            },
         )
         .await
         .map_err(AppError::from)?

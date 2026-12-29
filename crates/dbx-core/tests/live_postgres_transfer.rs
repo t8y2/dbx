@@ -34,6 +34,7 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         visible_databases: None,
         visible_database_patterns: None,
         visible_schemas: None,
+        schema_visibility: None,
         attached_databases: Vec::new(),
         init_script: None,
         color: None,
@@ -44,6 +45,7 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         write_timeout_secs: 0,
         idle_timeout_secs: 60,
         manual_transaction_timeout_secs: 300,
+        mysql_connection_limit: 0,
         idle_disconnect_secs: 0,
         keepalive_interval_secs: 0,
         ssl: false,
@@ -87,6 +89,7 @@ fn postgres_test_config(id: &str, database: &str) -> ConnectionConfig {
         sidebar_auto_load_all_tables: false,
         show_database_links: None,
         show_native_jobs: None,
+        show_extensions: None,
         show_user_admin: None,
         database_info: None,
     }
@@ -278,6 +281,7 @@ async fn live_postgres_transfer_upserts_generated_always_identity_values() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -460,6 +464,7 @@ async fn live_postgres_structure_only_preserves_table_indexes() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -749,6 +754,7 @@ async fn live_postgres_transfer_preserves_data_and_schema_objects() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -1056,6 +1062,7 @@ async fn live_postgres_transfer_skips_create_ddl_for_existing_target_table() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -1191,6 +1198,7 @@ async fn live_postgres_transfer_creates_selected_sequence_before_referencing_tab
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 100,
     };
@@ -1381,6 +1389,7 @@ async fn live_postgres_transfer_drop_target_rebuilds_structure_and_indexes() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1000,
     };
@@ -1587,6 +1596,7 @@ impl PostgresRebuildFixture {
                 target_column_name_case: TransferColumnNameCase::Preserve,
                 quote_target_column_names: true,
                 strip_not_null: false,
+                transaction_per_table: false,
                 ownership_policy: TransferOwnershipPolicy::Preserve,
                 batch_size: 100,
             },
@@ -2167,6 +2177,7 @@ async fn live_postgres_keyset_pagination_copies_every_row() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 3,
     };
@@ -2284,6 +2295,7 @@ async fn live_postgres_progress_read_survives_total_duration_beyond_timeout() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 10000,
     };
@@ -2395,6 +2407,7 @@ async fn live_postgres_keyset_large_batch_copies_every_row() {
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 50000,
     };
@@ -2516,6 +2529,7 @@ async fn live_postgres_structure_only_preview_renders_ddl_without_touching_the_t
         target_column_name_case: TransferColumnNameCase::Preserve,
         quote_target_column_names: true,
         strip_not_null: false,
+        transaction_per_table: false,
         ownership_policy: TransferOwnershipPolicy::Preserve,
         batch_size: 1000,
     };

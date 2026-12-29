@@ -1,0 +1,148 @@
+// @vitest-environment happy-dom
+
+import { createApp, nextTick, type App } from "vue";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "@/i18n";
+import MqttAdminConsole from "@/components/mqtt/MqttAdminConsole.vue";
+import type { MqttBrokerInfo, MqttMessage } from "@/types/mqtt";
+
+const { copyToClipboardMock, mqttClearMessagesMock, mqttGetMessagesMock, mqttMessageRetentionMinutesMock } = vi.hoisted(() => ({
+  copyToClipboardMock: vi.fn(),
+  mqttClearMessagesMock: vi.fn(),
+  mqttGetMessagesMock: vi.fn(),
+  mqttMessageRetentionMinutesMock: vi.fn(),
+}));
+
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: vi.fn() }));
+vi.mock("@/lib/common/clipboard", () => ({ copyToClipboard: copyToClipboardMock }));
+
+vi.mock("@/lib/backend/api", () => ({
+  mqttGetBrokerInfo: vi.fn(async (): Promise<MqttBrokerInfo> => ({
+    brokerUrl: "mqtt://localhost:1883",
+    clientId: "dbx-test",
+    connected: true,
+    protocolVersion: "5.0",
+    subscriptionCount: 1,
+  })),
+  mqttListTopics: vi.fn(async () => [["device/status", "atmostonce"]]),
+  mqttListSavedTopicConfigs: vi.fn(async () => [{ topic: "device/status", qos: "atmostonce", enabled: true, noLocal: false }]),
+  mqttGetMessages: mqttGetMessagesMock,
+  mqttMessageRetentionMinutes: mqttMessageRetentionMinutesMock,
+  mqttSubscribe: vi.fn(),
+  mqttUnsubscribe: vi.fn(),
+  mqttSaveTopicConfig: vi.fn(),
+  mqttDeleteTopicConfig: vi.fn(),
+  mqttClearMessages: mqttClearMessagesMock,
+}));
+
+const mountedApps: App[] = [];
+
+function messageAt(payload: string, receivedAtMs: number): MqttMessage {
+  return {
+    topic: `device/${payload}`,
+    payloadBase64: btoa(payload),
+    payloadText: payload,
+    qos: 0,
+    retain: false,
+    receivedAtMs,
+    direction: "received",
+  };
+}
+
+async function mountConsole() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const app = createApp(MqttAdminConsole, {
+    connectionId: "mqtt-connection-1",
+    initialTopic: "device/status",
+  });
+  mountedApps.push(app);
+  app.use(i18n);
+  app.mount(container);
+  await settleConsole();
+  return container;
+}
+
+async function settleConsole() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  await nextTick();
+}
+
+function payloadToggles(container: HTMLElement): HTMLButtonElement[] {
+  return Array.from(container.querySelectorAll<HTMLButtonElement>('[data-testid="mqtt-message-payload-toggle"]'));
+}
+
+function payloads(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>('[data-testid="mqtt-message-payload"]'));
+}
+
+async function click(element: Element) {
+  element.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  await nextTick();
+}
+
+beforeEach(() => {
+  mqttGetMessagesMock.mockReset().mockResolvedValue([]);
+  copyToClipboardMock.mockReset().mockResolvedValue(undefined);
+  mqttMessageRetentionMinutesMock.mockReset().mockResolvedValue(0);
+  mqttClearMessagesMock.mockReset().mockResolvedValue(undefined);
+  i18n.global.locale.value = "en";
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  for (const app of mountedApps.splice(0)) app.unmount();
+  document.body.innerHTML = "";
+});
+
+describe("MQTT message retention and copying", () => {
+  it("loads and saves a connection's retention, rejects invalid durations, and refreshes the visible history", async () => {
+    const storedMessage = messageAt("expired-payload", 1_700_000_000_001);
+    mqttGetMessagesMock.mockResolvedValueOnce([storedMessage]);
+    mqttMessageRetentionMinutesMock.mockResolvedValueOnce(120).mockResolvedValueOnce(30);
+    const container = await mountConsole();
+    expect(payloads(container)[0]?.textContent).toBe("expired-payload");
+
+    await click(container.querySelector('[data-testid="mqtt-message-retention"]')!);
+    await settleConsole();
+    const input = document.querySelector<HTMLInputElement>('[data-testid="mqtt-message-retention-minutes"]')!;
+    expect(input).not.toBeNull();
+    expect(input.value).toBe("120");
+    expect(mqttMessageRetentionMinutesMock).toHaveBeenNthCalledWith(1, "mqtt-connection-1");
+
+    const form = input.closest("form")!;
+    const save = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    for (const value of ["", "-1", "0.5", "10081"]) {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+      expect(save.disabled).toBe(true);
+    }
+    input.value = "30";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(save.disabled).toBe(false);
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settleConsole();
+
+    expect(mqttMessageRetentionMinutesMock).toHaveBeenNthCalledWith(2, "mqtt-connection-1", 30);
+    expect(mqttGetMessagesMock).toHaveBeenLastCalledWith("mqtt-connection-1", "device/status", 1000);
+    expect(payloads(container)).toHaveLength(0);
+  });
+
+  it("lets users click the payload or copy a collapsed payload without switching topics", async () => {
+    mqttGetMessagesMock.mockResolvedValueOnce([messageAt("copy-me", 1_700_000_000_001)]);
+    const container = await mountConsole();
+    await click(payloads(container)[0]);
+    const pause = Array.from(container.querySelectorAll("button")).find((button) => button.textContent?.trim() === "Pause");
+    await click(pause!);
+    await click(payloadToggles(container)[0]);
+    await click(container.querySelector('[data-testid="mqtt-message-copy-payload"]')!);
+
+    expect(copyToClipboardMock).toHaveBeenCalledWith("copy-me");
+    expect(mqttGetMessagesMock).toHaveBeenCalledTimes(1);
+  });
+});

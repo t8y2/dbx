@@ -1053,6 +1053,111 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void restrictedSchemaBrowserFallsBackToTablesForExactTriggerDiscovery() {
+        assertSchemaBrowserFallback(new SQLException("没有[SYS.ALL_OBJECTS]对象的查询权限", "28000", -5504));
+    }
+
+    @Test
+    void schemaBrowserFallsBackToTablesWhenAllObjectsViewIsMissing() {
+        assertSchemaBrowserFallback(missingCatalogViewError("ALL_OBJECTS"));
+    }
+
+    private static void assertSchemaBrowserFallback(SQLException catalogError) {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "APPXDATA", "other owner"),
+                List.of("B", "TABLE", "APP_DATA", "visible"),
+                List.of("C", "TRIGGER", "APP_DATA", "not a JDBC table")
+            ),
+            null, catalogError
+        ));
+        String request = """
+            {"id":1,"method":"list_objects","params":{"schema":"APP_DATA","identity_mode":"exact",
+             "object_types":["TABLE","VIEW","MATERIALIZED_VIEW","PROCEDURE","FUNCTION","TRIGGER",
+                             "SEQUENCE","PACKAGE","PACKAGE_BODY","TYPE","TYPE_BODY"]}}
+            """;
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request)).getAsJsonObject();
+        Assertions.assertFalse(response.has("error"), response.toString());
+        ObjectInfo[] objects = new Gson().fromJson(response.get("result"), ObjectInfo[].class);
+        Assertions.assertEquals(1, objects.length);
+        Assertions.assertEquals("B", objects[0].getName());
+        Assertions.assertEquals("APP_DATA", objects[0].getSchema());
+        Assertions.assertEquals("TABLE", objects[0].getObject_type());
+        Assertions.assertEquals("visible", objects[0].getComment());
+        Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA,table=%,types=null"), calls);
+    }
+
+    @Test
+    void restrictedExactDiscoveryFiltersOwnerBeforePaging() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "app", "keep"),
+                List.of("B", "TABLE", "APP", "skip"),
+                List.of("C", "TABLE", "APP", "keep"),
+                List.of("D", "TABLE", "APP", "keep")
+            ),
+            null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        List<ObjectInfo> page = agent.listObjects("APP",
+            new MetadataListConstraints("keep", 1, 1, List.of("TABLE", "TRIGGER")), MetadataReadOptions.EXACT);
+        Assertions.assertEquals(List.of("D"), page.stream().map(ObjectInfo::getName).toList());
+    }
+
+    @Test
+    void restrictedExactReadsOutsideMixedTriggerDiscoveryStillRequireDictionary() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        for (List<String> types : List.of(List.of("TRIGGER"), List.of("TABLE"), List.of("TRIGGER", "PROCEDURE"),
+                List.of("TABLE", "TRIGGER", "INDEX"))) {
+            Assertions.assertThrows(RuntimeException.class, () -> agent.listObjects("APP",
+                new MetadataListConstraints(null, null, null, types), MetadataReadOptions.EXACT));
+        }
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotFallbackForMissingUserTable() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException missingTable = missingCatalogViewError("APP.ORDERS");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, missingTable));
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        Assertions.assertSame(missingTable, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotHideTimeoutOrJdbcFailure() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        SQLException timeout = new SQLException("ALL_OBJECTS timed out", "HYT00");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, timeout));
+        Assertions.assertSame(timeout, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+
+        SQLException failure = new SQLException("getTables failed");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), failure, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT));
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals(1, error.getSuppressed().length);
+    }
+
+    @Test
     void appliesConstraintsToRestrictedSchemaObjectFallback() {
         DamengAgent agent = new DamengAgent();
         TestSupport.setPrivateConnection(agent, restrictedTableConnection(
@@ -2229,6 +2334,107 @@ class DamengAgentMetadataTest {
             }
             if ("close".equals(name) || "isClosed".equals(name)) {
                 return "isClosed".equals(name) ? Boolean.FALSE : null;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
+    void fallsBackToExactJdbcColumnsWhenDm8CannotResolveTypeWithLength() {
+        SQLException failure = new SQLException("第17 行附近出现错误:\n无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            Assertions.assertArrayEquals(new Object[]{null, "APP!_1", "T!%A", "%"}, args);
+            List<String> labels = List.of("TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "TYPE_NAME", "COLUMN_SIZE",
+                "DECIMAL_DIGITS", "IS_NULLABLE", "COLUMN_DEF", "IS_AUTOINCREMENT", "REMARKS");
+            Object[][] rows = {
+                {"APPX1", "T%A", "OTHER_OWNER"}, {"APP_1", "TBA", "OTHER_TABLE"},
+                {"APP_1", "T%A", "ID", "INT", 10, 0, "NO", null, "NO", "编号"},
+                {"APP_1", "T%A", "LABEL", "VARCHAR2", 32, 7, "YES", "'默认'", "NO", "标签"},
+                {"APP_1", "T%A", "AMOUNT", "DECIMAL", 12, 2, "NO", "0", "NO", "金额"},
+                {"APP_1", "T%A", "CODE", "VARCHAR", 16, 0, "YES", null, "NO", "编码"}
+            };
+            int[] index = {-1};
+            return proxy(ResultSet.class, (read, key) -> switch (read.getName()) {
+                case "next" -> ++index[0] < rows.length;
+                case "getString", "getObject" -> rows[index[0]][labels.indexOf(key[0])];
+                default -> defaultValue(read.getReturnType());
+            });
+        }));
+
+        List<ColumnInfo> columns = agent.getColumns("APP_1", "T%A");
+        Assertions.assertEquals(List.of("ID", "LABEL", "AMOUNT", "CODE"), columns.stream().map(ColumnInfo::getName).toList());
+        Assertions.assertTrue(columns.get(0).getIs_primary_key());
+        Assertions.assertEquals("identity", columns.get(0).getExtra());
+        Assertions.assertFalse(columns.get(0).getIs_nullable());
+        Assertions.assertTrue(columns.get(1).getIs_nullable());
+        Assertions.assertEquals("VARCHAR2(32 CHAR)", columns.get(1).getData_type());
+        Assertions.assertEquals(32, columns.get(1).getCharacter_maximum_length());
+        Assertions.assertEquals("'默认'", columns.get(1).getColumn_default());
+        Assertions.assertEquals("标签", columns.get(1).getComment());
+        Assertions.assertEquals("DECIMAL(12,2)", columns.get(2).getData_type());
+        Assertions.assertEquals(12, columns.get(2).getNumeric_precision());
+        Assertions.assertEquals(2, columns.get(2).getNumeric_scale());
+        Assertions.assertEquals("VARCHAR(16 BYTE)", columns.get(3).getData_type());
+    }
+
+    @Test
+    void doesNotRetryUnrelatedColumnErrors() {
+        for (SQLException failure : List.of(
+            new SQLException("无法解析的成员访问表达式[OTHER_FUNCTION]", "22000", -2207),
+            new SQLException("SF_GET_TYPE_WITH_LENGTH", "42000", -2106),
+            new SQLNonTransientConnectionException("SF_GET_TYPE_WITH_LENGTH", "08006", -2207)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+                throw new AssertionError("不应重试 JDBC 列查询");
+            }));
+            RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+            Assertions.assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test
+    void keepsOriginalColumnErrorWhenJdbcCannotSeeTheTable() {
+        SQLException failure = new SQLException("无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            calls.add(method.getName());
+            return metadataResultSet(List.of());
+        }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertEquals(List.of("getColumns"), calls);
+        Assertions.assertSame(failure, error.getCause());
+    }
+
+    @Test
+    void preservesBothErrorsWhenJdbcColumnFallbackFails() {
+        SQLException failure = new SQLException("字典查询失败");
+        failure.setNextException(new SQLException("Cannot resolve [sf_get_type_with_length]", "22000", -2207));
+        SQLException jdbcFailure = new SQLException("JDBC 列查询失败");
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> { throw jdbcFailure; }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertSame(jdbcFailure, error.getCause());
+        Assertions.assertArrayEquals(new Throwable[]{failure}, jdbcFailure.getSuppressed());
+    }
+
+    private static Connection columnFailureConnection(SQLException failure, MethodHandler getColumns) {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getSearchStringEscape" -> "!";
+            case "getColumns" -> getColumns.handle(method, args);
+            default -> defaultValue(method.getReturnType());
+        });
+        return proxy(Connection.class, (method, args) -> {
+            if ("getMetaData".equals(method.getName())) return metadata;
+            if ("prepareStatement".equals(method.getName())) {
+                String sql = (String) args[0];
+                if (sql.contains("ALL_TAB_COLUMNS")) return failingMetadataStatement(failure);
+                if (sql.contains("ALL_CONS_COLUMNS") || sql.contains("SYS.SYSCOLUMNS")) {
+                    return metadataStatement(List.of(List.of("ID")));
+                }
+                return metadataStatement(List.of());
             }
             return defaultValue(method.getReturnType());
         });
@@ -3833,7 +4039,8 @@ class DamengAgentMetadataTest {
                     return value == null ? null : value.toString();
                 }
                 return switch (((String) args[0]).toUpperCase()) {
-                    case "TABLE_NAME", "TABLE_SCHEM", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_NAME", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_SCHEM" -> string(rows, index[0], rows.get(index[0]).size() == 4 ? 2 : 0);
                     case "TABLE_TYPE", "OBJECT_TYPE" -> string(rows, index[0], 1);
                     case "COLUMN_NAME" -> string(rows, index[0], 0);
                     case "DATA_TYPE" -> string(rows, index[0], 1);

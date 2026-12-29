@@ -1,6 +1,41 @@
 import { describe, expect, it } from "vitest";
 
-import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosJsonObjectMatches, nacosServiceDetailMatches, nacosServiceInstanceHealthSummary } from "../nacosServiceManagement";
+import { nacosInstanceMatchesPatch, nacosInstanceRefIdentity, nacosIpAddressIsValid, nacosJsonObjectMatches, nacosServiceDetailMatches, nacosServiceInstanceHealthSummary, visibleNacosInstances } from "../nacosServiceManagement";
+
+describe("visible Nacos instances", () => {
+  it("keeps numeric address and port order after an online toggle returns a shuffled list", () => {
+    const offline = { ip: "10.0.0.2", port: 8080, enabled: false };
+    const online = { ...offline, enabled: true };
+    const otherPort = { ...online, port: 900 };
+    const otherHost = { ...online, ip: "10.0.0.10" };
+    expect(visibleNacosInstances([offline, otherPort, otherHost], "")).toEqual([otherPort, offline, otherHost]);
+
+    const refreshed = [otherHost, online, otherPort];
+    expect(visibleNacosInstances(refreshed, "")).toEqual([otherPort, online, otherHost]);
+    expect(refreshed).toEqual([otherHost, online, otherPort]);
+  });
+
+  it("keeps cluster filtering and orders matching instances including the default cluster", () => {
+    const first = { ip: "node2", port: 8080 };
+    const last = { ip: "node10", port: 8080, clusterName: "blue" };
+    const excluded = { ...first, clusterName: "red" };
+    expect(visibleNacosInstances([last, excluded, first], " blue, DEFAULT, ")).toEqual([first, last]);
+  });
+
+  it("breaks ties at the same endpoint by cluster and registration type", () => {
+    const base = { ip: "2001:db8::1", port: 8080, clusterName: "blue" };
+    const persistent = { ...base, ephemeral: false };
+    const ephemeral = { ...base, ephemeral: true };
+    const red = { ...base, clusterName: "red" };
+    expect(visibleNacosInstances([red, base, ephemeral, persistent], "")).toEqual([persistent, ephemeral, base, red]);
+  });
+
+  it("keeps distinct host names with numerically equal suffixes in a consistent order", () => {
+    const padded = { ip: "node02", port: 8080 };
+    const plain = { ip: "node2", port: 8080 };
+    expect(visibleNacosInstances([plain, padded], "")).toEqual([padded, plain]);
+  });
+});
 
 describe("Nacos service management state reconciliation", () => {
   it.each([

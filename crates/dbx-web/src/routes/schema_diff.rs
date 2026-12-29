@@ -195,6 +195,8 @@ mod tests {
             }],
             "databaseType": "mysql",
             "sourceDialect": "mysql",
+            "targetSchema": "dbx_tgt",
+            "includeDatabaseName": true,
             "targetServerVersion": "5.7.44-log"
         });
         let request = serde_json::from_value(value.clone()).unwrap();
@@ -204,6 +206,7 @@ mod tests {
         assert_eq!(plan.forward_completeness, dbx_core::schema_diff::RollbackCompleteness::Complete);
         let executable_sql: String =
             sql.lines().filter(|line| !line.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+        assert!(executable_sql.contains("CREATE TABLE `dbx_tgt`.`orders`"), "{executable_sql}");
         assert!(!executable_sql.contains("utf8mb4_0900_ai_ci"), "{executable_sql}");
         assert!(!executable_sql.contains("DEFAULT (uuid())"), "{executable_sql}");
         assert!(executable_sql.contains("utf8mb4_unicode_ci"), "{executable_sql}");

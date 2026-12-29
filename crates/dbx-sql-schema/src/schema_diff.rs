@@ -12623,6 +12623,123 @@ mod tests {
     }
 
     #[test]
+    fn mysql_target_version_applies_to_prepared_table_and_full_script() {
+        let mut options = mysql_charset_options(true).with_target_server_version(Some("5.7.44".into()));
+        options.target_schema = Some("dbx_tgt".into());
+        let prepared = prepare_schema_diff(options);
+        assert_eq!(prepared.diffs.len(), 1);
+        for sql in [prepared.sync_sql.as_str(), prepared.diffs[0].sync_sql.as_deref().unwrap()] {
+            assert!(sql.contains("ALTER TABLE `dbx_tgt`.`users`"), "{sql}");
+            assert!(sql.contains("COLLATE `utf8mb4_unicode_ci`"), "{sql}");
+            assert!(sql.contains("-- Compatibility (MySQL 5.7.44)"), "{sql}");
+        }
+        assert!(prepared.version_compatibility_warnings.iter().any(|w| w.table == "users" && w.column == "name"));
+    }
+
+    #[test]
+    fn mysql_target_version_and_database_name_apply_together_without_downgrading_rollback() {
+        let mut diffs = mysql_include_database_name_diffs();
+        diffs[0].ddl =
+            Some("CREATE TABLE `t_only_src` (`code` char(36) COLLATE utf8mb4_0900_ai_ci DEFAULT (uuid()))".into());
+        diffs.push(TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("view".into()),
+            name: "v_codes".into(),
+            ddl: Some("CREATE VIEW `v_codes` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `t_only_src`".into()),
+            ..Default::default()
+        });
+        diffs.push(TableDiff {
+            diff_type: "removed".into(),
+            object_type: Some("table".into()),
+            name: "archive".into(),
+            target_ddl: Some("CREATE TABLE `archive` (`code` char(36) DEFAULT (uuid()))".into()),
+            ..Default::default()
+        });
+        for (preference, create_prefix, alter_prefix) in
+            [(Some(true), "`dbx_tgt`.", "`dbx_tgt`."), (Some(false), "", ""), (None, "", "`dbx_tgt`.")]
+        {
+            let plan = generate_schema_sync_sql_plan_with_target_options(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                Some("dbx_tgt"),
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                true,
+                false,
+                None,
+                true,
+                preference,
+                Some("5.7.44-log"),
+            );
+            let sql = plan.sync_sql;
+            assert!(
+                sql.contains(&format!(
+                    "CREATE TABLE {create_prefix}`t_only_src` (`code` char(36) COLLATE utf8mb4_unicode_ci)"
+                )),
+                "{sql}"
+            );
+            assert!(
+                sql.contains(&format!(
+                    "CREATE VIEW {create_prefix}`v_codes` AS SELECT `code` COLLATE utf8mb4_unicode_ci"
+                )),
+                "{sql}"
+            );
+            assert!(sql.contains(&format!("ALTER TABLE {alter_prefix}`t_changed`")), "{sql}");
+            assert!(plan.version_compatibility_warnings.iter().any(|w| w.table == "v_codes"));
+            assert!(plan.version_compatibility_warnings.iter().any(|w| w.source_type == "DEFAULT (uuid())"));
+            let rollback = plan.rollback_sync_sql.unwrap();
+            assert!(
+                rollback.contains(&format!("CREATE TABLE {create_prefix}`archive` (`code` char(36) DEFAULT (uuid()))")),
+                "{rollback}"
+            );
+            assert!(rollback.contains(&format!("ALTER TABLE {alter_prefix}`t_changed`")), "{rollback}");
+            assert!(!rollback.contains("-- Compatibility"), "{rollback}");
+        }
+    }
+
+    #[test]
+    fn mysql_target_version_rewrites_native_view_header_and_collation_together() {
+        let diffs = [TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("view".into()),
+            name: "v_orders".into(),
+            ddl: Some(
+                "CREATE ALGORITHM=UNDEFINED /* VIEW src.fake */ DEFINER=`view`@`%` SQL SECURITY DEFINER VIEW `src`.`v_orders` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `shared`.`orders`".into(),
+            ),
+            ..Default::default()
+        }];
+        for (include, prefix) in [(true, "`dest`."), (false, "")] {
+            let plan = generate_schema_sync_sql_plan_with_target_options(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                Some("dest"),
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                Some(include),
+                Some("10.6.17-MariaDB"),
+            );
+            let sql = plan.sync_sql;
+            assert!(sql.contains("CREATE ALGORITHM=UNDEFINED /* VIEW src.fake */"), "{sql}");
+            assert!(sql.contains(&format!("DEFINER=`view`@`%` SQL SECURITY DEFINER VIEW {prefix}`v_orders` AS SELECT `code` COLLATE utf8mb4_unicode_ci FROM `shared`.`orders`")), "{sql}");
+            assert_eq!(plan.version_compatibility_warnings.len(), 1);
+        }
+    }
+
+    #[test]
     fn postgres_schema_sync_sql_keeps_schema_when_database_name_preference_is_off() {
         let diffs = vec![TableDiff {
             diff_type: "modified".to_string(),

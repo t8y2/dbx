@@ -3111,13 +3111,11 @@ const STATEMENT_START_KEYWORDS = ["select", "with", "insert", "update", "delete"
 const STATEMENT_START_LINE_PATTERN = new RegExp(`^(?:${STATEMENT_START_KEYWORDS.join("|")})\\b`, "i");
 
 function isPartialStatementStartLine(line: string): boolean {
-  const token = line.trim();
-  return token.length > 0 && !/\s/.test(token) && STATEMENT_START_KEYWORDS.some((keyword) => keyword === "drop" && keyword.startsWith(token) && keyword !== token);
+  const token = line.trim().toLowerCase();
+  return token.length > 0 && !/\s/.test(token) && STATEMENT_START_KEYWORDS.some((keyword) => keyword.startsWith(token) && keyword !== token);
 }
 
-function previousLineContinuesStatement(sql: string, lineStart: number): boolean {
-  const lines = sql.slice(0, lineStart).trimEnd().split(/\r?\n/);
-  const previousLine = lines[lines.length - 1]?.trimEnd() ?? "";
+function previousLineContinuesStatement(previousLine: string): boolean {
   const maskedPreviousLine = maskSqlForStructureScan(previousLine).trimEnd();
   const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(maskedPreviousLine)?.[1]?.toLowerCase();
   return /(?:[,+*/%=<>|&-])$/.test(maskedPreviousLine) || (!!lastKeyword && INCOMPLETE_SQL_TAIL_KEYWORDS.has(lastKeyword));
@@ -3133,6 +3131,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
   let depth = 0;
   let inWithStatement = false;
   let seenWithMainQuery = false;
+  let previousLine = "";
 
   for (const line of lines) {
     const trimmed = line.trimStart();
@@ -3157,7 +3156,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
         }
       } else if (STATEMENT_START_LINE_PATTERN.test(trimmed)) {
         const isCursorLine = localOffset + line.length === beforeCursor.length;
-        const continuesPreviousLine = isCursorLine && previousLineContinuesStatement(beforeCursor, localOffset);
+        const continuesPreviousLine = isCursorLine && previousLineContinuesStatement(previousLine);
         if (inWithStatement && !seenWithMainQuery && /^(?:insert|update|delete)\b/i.test(trimmed)) {
           seenWithMainQuery = true;
         } else if (!continuesPreviousLine) {
@@ -3165,7 +3164,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
           inWithStatement = false;
           seenWithMainQuery = false;
         }
-      } else if (localOffset + line.length === beforeCursor.length && offset > activeStatementSpan.start && isPartialStatementStartLine(trimmed) && !previousLineContinuesStatement(beforeCursor, localOffset)) {
+      } else if (localOffset + line.length === beforeCursor.length && offset > activeStatementSpan.start && isPartialStatementStartLine(trimmed) && !/[;]\s*$/.test(previousLine) && !previousLineContinuesStatement(previousLine)) {
         start = offset + indentation;
         inWithStatement = false;
         seenWithMainQuery = false;
@@ -3176,6 +3175,7 @@ function currentSqlLikeLineBlockSpan(sql: string, cursor: number, activeStatemen
       if (ch === "(") depth += 1;
       else if (ch === ")") depth = Math.max(0, depth - 1);
     }
+    previousLine = line;
     localOffset += line.length;
     if (localOffset < beforeCursor.length) {
       const isCrLf = beforeCursor[localOffset] === "\r" && beforeCursor[localOffset + 1] === "\n";
@@ -3217,6 +3217,7 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
   }
 
   let atCursorLine = true;
+  let previousLine = "";
   while (lineStart < sql.length) {
     const lineEnd = sql.indexOf("\n", lineStart);
     const boundedLineEnd = lineEnd >= 0 ? lineEnd : sql.length;
@@ -3239,7 +3240,7 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
     }
     // The cursor's own line always belongs to the block; only a following
     // top-level statement line ends it.
-    const continuesPreviousLine = previousLineContinuesStatement(sql, lineStart) && !/^select\b/i.test(trimmed);
+    const continuesPreviousLine = previousLineContinuesStatement(previousLine) && !/^select\b/i.test(trimmed);
     if (!atCursorLine && lineStart > start && depth === 0 && STATEMENT_START_LINE_PATTERN.test(trimmed) && !continuesPreviousLine) {
       if (isWith && !seenWithMainQuery && /^(?:select|insert|update|delete)\b/i.test(trimmed)) {
         seenWithMainQuery = true;
@@ -3256,6 +3257,7 @@ function currentLineBlockEnd(sql: string, cursor: number, start: number): number
     if (depth === 0 && isWith && !seenWithMainQuery && /^(?:select|insert|update|delete)\b/i.test(trimmed)) {
       seenWithMainQuery = true;
     }
+    previousLine = sql.slice(lineStart, boundedLineEnd);
     lineStart = lineEnd + 1;
     atCursorLine = false;
   }

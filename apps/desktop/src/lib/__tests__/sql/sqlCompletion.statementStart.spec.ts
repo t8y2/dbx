@@ -17,7 +17,7 @@ describe("SQL completion after a semicolon-free statement line (#18063)", () => 
     expect(buildSqlCompletionItems(sql, sql.length, { ...options(), tables: [], columnsByTable: new Map() }).map((item) => item.label)).toContain("DROP");
   });
 
-  it.each(["d", "dr", "dro", "drop", "drop ", "drop t", "create ", "alter "])("starts a new statement for the evolving keyword input %s after SHOW CREATE TABLE", (input) => {
+  it.each(["d", "dr", "DR", "dro", "drop", "drop ", "drop t", "sel", "SEL", "upd", "UPD", "create ", "alter "])("starts a new statement for the evolving keyword input %s after SHOW CREATE TABLE", (input) => {
     const sql = `show create table t\n${input}`;
     const context = getSqlCompletionContext(sql, sql.length, options());
 
@@ -38,6 +38,8 @@ describe("SQL completion after a semicolon-free statement line (#18063)", () => 
 
     const longerColumnSql = "select a,\ndriver_id";
     expect(getSqlCompletionContext(longerColumnSql, longerColumnSql.length, options()).selectListColumnContext).toBe(true);
+    const selectedColumnSql = "select a,\nselected_at";
+    expect(getSqlCompletionContext(selectedColumnSql, selectedColumnSql.length, options()).selectListColumnContext).toBe(true);
 
     const updateSql = "update t\nset a = 1";
     expect(getSqlCompletionContext(updateSql, updateSql.length, options()).prefix).toBe("");

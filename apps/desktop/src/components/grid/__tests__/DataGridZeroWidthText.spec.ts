@@ -5,7 +5,9 @@ import { createPinia } from "pinia";
 import { EditorView } from "@codemirror/view";
 import { compileStyle, parse } from "vue/compiler-sfc";
 import i18n from "@/i18n";
+import { useSettingsStore } from "@/stores/settingsStore";
 import DataGridDetailDialogs from "../DataGridDetailDialogs.vue";
+import DataGridMongoJsonPreview from "../DataGridMongoJsonPreview.vue";
 import DataGridRowJsonPreview from "../DataGridRowJsonPreview.vue";
 import DataGridZeroWidthText from "../DataGridZeroWidthText.vue";
 import source from "../DataGridZeroWidthText.vue?raw";
@@ -49,6 +51,37 @@ it("复用单元格时只标记真实控制字符，选区文本保留原值", a
     expect(codes()).toEqual(["U+2060"]);
   } finally {
     app.unmount();
+  }
+});
+
+it("MongoDB 侧栏切换代码和截断预览时跟随零宽开关", async () => {
+  const text = '{"name":"左\u200B右"}';
+  const code = ref(true);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp(() => h(DataGridMongoJsonPreview, { text, usesCodeEditor: code.value, resizing: false, scope: "selected" }));
+  const pinia = createPinia();
+  app.use(pinia);
+  app.use(i18n);
+  const settings = useSettingsStore(pinia);
+  app.mount(host);
+  try {
+    for (const useCode of [true, false]) {
+      code.value = useCode;
+      for (const enabled of [false, true, false]) {
+        settings.editorSettings.dataGridShowZeroWidthChars = enabled;
+        await nextTick();
+        await vi.waitFor(() => {
+          const content = host.querySelector<HTMLElement>(useCode ? ".cm-content" : "pre")!;
+          expect(content).toBeTruthy();
+          expect(content.querySelectorAll('[data-zero-width-code="U+200B"]')).toHaveLength(enabled ? 1 : 0);
+          expect(useCode ? EditorView.findFromDOM(content)?.state.doc.toString() : content.textContent).toBe(text);
+        });
+      }
+    }
+  } finally {
+    app.unmount();
+    host.remove();
   }
 });
 

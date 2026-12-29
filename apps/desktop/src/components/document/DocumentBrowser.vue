@@ -21,6 +21,7 @@ import MongoFilterHistoryMenu from "./MongoFilterHistoryMenu.vue";
 import DataGridColumnLayoutPopover from "@/components/grid/DataGridColumnLayoutPopover.vue";
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
 import DataGridZeroWidthCharsControl from "@/components/grid/DataGridZeroWidthCharsControl.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import DataGridCopyFormatControl from "@/components/grid/DataGridCopyFormatControl.vue";
 import DataGridEmptyColumnsControl from "@/components/grid/DataGridEmptyColumnsControl.vue";
 import DataGridFontFamilyControl from "@/components/grid/DataGridFontFamilyControl.vue";
@@ -241,6 +242,7 @@ const editFields = ref<EditNode[]>([]);
 const showDeleteConfirm = ref(false);
 const columnWidthDensity = computed(() => settingsStore.editorSettings.columnWidthDensity);
 const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
+const showZeroWidthChars = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const tableFontSize = computed(() => settingsStore.editorSettings.tableFontSize);
 const numericColumnRightAlign = computed(() => settingsStore.editorSettings.numericColumnRightAlign ?? true);
 const colorizeDataGridCellTypes = computed(() => settingsStore.editorSettings.colorizeDataGridCellTypes);
@@ -4028,10 +4030,12 @@ defineExpose({ focusSearch });
     <div v-else-if="showPageJson" class="flex min-h-0 flex-1 flex-col select-text" data-mongo-page-json>
       <div v-if="pageJsonPreview === '[]'" class="m-auto text-sm text-muted-foreground">{{ t("mongo.emptyCollection") }}</div>
       <template v-else-if="pageJsonTruncated">
-        <pre class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-xs">{{ pageJsonPreview.slice(0, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH) }}</pre>
+        <pre
+          class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words p-3 text-xs"
+        ><DataGridZeroWidthText v-if="showZeroWidthChars" :text="pageJsonPreview.slice(0, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH)" /><template v-else>{{ pageJsonPreview.slice(0, MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH) }}</template></pre>
         <p class="border-t px-3 py-1 text-xs text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: MONGO_PAGE_JSON_PREVIEW_MAX_LENGTH }) }}</p>
       </template>
-      <RedisJsonEditor v-else-if="pageJsonPreview" :model-value="pageJsonPreview" read-only presentation="viewer" class="flex-1" />
+      <RedisJsonEditor v-else-if="pageJsonPreview" :key="String(showZeroWidthChars)" :model-value="pageJsonPreview" :show-zero-width-chars="showZeroWidthChars" read-only presentation="viewer" class="flex-1" />
     </div>
 
     <!-- Document view (split pane) -->
@@ -4099,7 +4103,7 @@ defineExpose({ focusSearch });
             </div>
 
             <div v-else data-document-json-viewer class="flex-1 min-h-0 select-text bg-muted/10 outline-none" @dblclick="handleDocumentViewerDoubleClick">
-              <RedisJsonEditor ref="documentJsonEditorRef" :model-value="documentViewerText" read-only :line-numbers="false" presentation="viewer" class="h-full" />
+              <RedisJsonEditor :key="String(showZeroWidthChars)" ref="documentJsonEditorRef" :model-value="documentViewerText" :show-zero-width-chars="showZeroWidthChars" read-only :line-numbers="false" presentation="viewer" class="h-full" />
             </div>
           </template>
           <div v-else class="h-full flex items-center justify-center text-muted-foreground text-sm">

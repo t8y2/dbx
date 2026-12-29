@@ -438,17 +438,31 @@ public final class InformixAgent extends AbstractJdbcAgent {
         return locale != null && SAFE_DATABASE_LOCALE.matcher(locale).matches();
     }
 
+    // 自定义地址的属性属于 URL 本身，探测和重试必须改写驱动实际读取的属性段。
+    private static String connectionOptions(ConnectParams params) {
+        String url = params.getConnection_string();
+        if (url == null || url.isBlank()) {
+            return normalizeUrlParams(params.getUrl_params());
+        }
+        String routed = replaceDatabaseInConnectionString(url.trim(), effectiveDatabase(params));
+        int slash = routed.indexOf('/', routed.indexOf("://") + 3);
+        if (slash < 0) {
+            return "";
+        }
+        return normalizeUrlParams(routed.substring(slash + 1 + effectiveDatabase(params).length()));
+    }
+
     private static boolean hasExplicitLocaleParams(ConnectParams params) {
-        String extraParams = normalizeUrlParams(params.getUrl_params());
+        String extraParams = connectionOptions(params);
         return hasUrlParameter(extraParams, "DB_LOCALE") || hasUrlParameter(extraParams, "CLIENT_LOCALE");
     }
 
     private static ConnectParams withLocaleOverride(ConnectParams params, String locale) {
-        return copyConnectParams(params, params.getDatabase(), overrideLocaleParams(params.getUrl_params(), locale));
+        return copyConnectParams(params, params.getDatabase(), overrideLocaleParams(connectionOptions(params), locale));
     }
 
     private static ConnectParams probeParamsForSysmaster(ConnectParams params) {
-        String stripped = stripLocaleParams(params.getUrl_params());
+        String stripped = stripLocaleParams(connectionOptions(params));
         String urlParams = stripped;
         if (!hasUrlParameter(stripped, "LOGINTIMEOUT") && !hasUrlParameter(stripped, "INFORMIXCONTIME")) {
             urlParams = stripped.isEmpty()
@@ -459,6 +473,15 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     private static ConnectParams copyConnectParams(ConnectParams params, String database, String urlParams) {
+        String custom = params.getConnection_string();
+        if (custom != null && !custom.isBlank()) {
+            String target = database == null || database.isBlank() ? effectiveDatabase(params) : database.trim();
+            String routed = replaceDatabaseInConnectionString(custom.trim(), target);
+            int slash = routed.indexOf('/', routed.indexOf("://") + 3);
+            if (slash >= 0) {
+                custom = routed.substring(0, slash + 1 + target.length()) + ":" + urlParams;
+            }
+        }
         ConnectParams copy = new ConnectParams(
             params.getHost(),
             params.getPort(),
@@ -466,7 +489,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
             params.getUsername(),
             params.getPassword(),
             urlParams,
-            params.getConnection_string(),
+            custom,
             params.isMysql_compat_mode(),
             params.getJdbc_driver_class(),
             params.getJdbc_driver_paths()
@@ -485,7 +508,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     private static String localeCacheKey(ConnectParams params) {
-        String extraParams = normalizeUrlParams(params.getUrl_params());
+        String extraParams = connectionOptions(params);
         String server = normalizeOwner(params.getInformix_server());
         if (server.isEmpty()) {
             server = hasUrlParameter(extraParams, "INFORMIXSERVER") ? "" : defaultInformixServer(params.getHost());
@@ -497,7 +520,20 @@ public final class InformixAgent extends AbstractJdbcAgent {
 
     private static String effectiveDatabase(ConnectParams params) {
         String rawDatabase = params.getDatabase();
-        return rawDatabase == null || rawDatabase.trim().isEmpty() ? "sysmaster" : rawDatabase.trim();
+        if (rawDatabase != null && !rawDatabase.isBlank()) {
+            return rawDatabase.trim();
+        }
+        String custom = params.getConnection_string();
+        if (custom != null && custom.contains("://")) {
+            int slash = custom.indexOf('/', custom.indexOf("://") + 3);
+            if (slash >= 0) {
+                String name = custom.substring(slash + 1).split("[:;?#]", 2)[0].trim();
+                if (!name.isEmpty()) {
+                    return name;
+                }
+            }
+        }
+        return "sysmaster";
     }
 
     private static String normalizeUrlParams(String rawUrlParams) {

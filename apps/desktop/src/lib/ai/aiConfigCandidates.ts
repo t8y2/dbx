@@ -1,5 +1,5 @@
 import type { AiConfig } from "@/types/ai";
-import { aiConfigRequiresApiKey } from "@/stores/settingsStore";
+import { aiConfigRequiresApiKey } from "@/lib/ai/aiApiKeyPolicy";
 
 const CLI_PROVIDERS = new Set<AiConfig["provider"]>(["codex-cli", "claude-code-cli", "opencode-cli", "pi-agent-cli", "cursor-cli", "grok-cli", "codebuddy-cli", "qoder-cli"]);
 

@@ -9,6 +9,7 @@ import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
+import { aiConfigRequiresApiKey } from "@/lib/ai/aiApiKeyPolicy";
 import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/lib/editor/sqlEditorLineHeight";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, LEGACY_PRESET_FONT_MAP, LEGACY_PROPORTIONAL_FONT_MAP } from "@/lib/app/appFonts";
@@ -765,39 +766,7 @@ export function getAiProviderPresetId(provider: AiProvider, endpoint = ""): stri
   return "id" in preset ? preset.id : provider;
 }
 
-const OFFICIAL_AI_PROVIDER_HOSTS: Partial<Record<AiProvider, readonly string[]>> = {
-  claude: ["api.anthropic.com"],
-  openai: ["api.openai.com"],
-  gemini: ["generativelanguage.googleapis.com"],
-  deepseek: ["api.deepseek.com"],
-  kimi: ["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
-  qwen: ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
-  zhipu: ["open.bigmodel.cn", "api.z.ai"],
-  minimax: ["api.minimax.io", "api.minimaxi.com"],
-};
-
-/**
- * Mirrors `config_requires_api_key` in `crates/dbx-ai-provider/src/ai.rs`.
- * Built-in cloud providers require an API key only when pointing at their
- * official hosts; custom / self-hosted endpoints can be tested and selected
- * without an API key (#17136).
- */
-export function aiConfigRequiresApiKey(provider: AiProvider, endpoint = ""): boolean {
-  const preset = getAiProviderPreset(provider, endpoint);
-  if (!preset.requiresApiKey) return false;
-  if (isAiPartnerProviderPreset(preset)) return true;
-  const trimmed = endpoint.trim();
-  if (!trimmed) return true;
-  try {
-    const host = new URL(trimmed).hostname.toLowerCase();
-    if (!host) return true;
-    const officialHosts = OFFICIAL_AI_PROVIDER_HOSTS[provider];
-    if (!officialHosts?.length) return true;
-    return officialHosts.includes(host);
-  } catch {
-    return true;
-  }
-}
+export { aiConfigRequiresApiKey };
 
 export function isAiPartnerProviderPreset(preset: AiProviderPreset | AiPartnerProviderPreset): preset is AiPartnerProviderPreset {
   return preset.group === "partner";

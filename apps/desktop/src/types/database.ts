@@ -1998,6 +1998,12 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * Leading T-SQL batch variable declarations/assignments (`DECLARE`/`SET`/`SELECT @... = ...`)
+   * from the same `GO` batch that must stay outside the query when re-executing `sourceStatement`
+   * independently (post-edit reload, database sort, pagination, export).
+   */
+  sourcePreamble?: string;
   /** Execution target of this statement, independent of the editor's current database. */
   sourceExecutionTarget?: MultiDbExecutionTarget;
   /** Original execution target of the whole batch, stored on its first result. */

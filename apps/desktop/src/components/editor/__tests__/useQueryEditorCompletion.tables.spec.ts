@@ -8,9 +8,9 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
+function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" ? ("mysql" as const) : databaseType };
+  const props = { connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
     getConfig: () => ({ db_type: databaseType }),
@@ -78,6 +78,13 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
 }
 
 describe("table name completion with partial metadata (#17168)", () => {
+  it("keeps StarRocks table suggestions after typing a qualified prefix", async () => {
+    const { list, suggest } = editor("starrocks", [{ name: "ads_orders", type: "table" }]);
+    list.mockResolvedValue([{ name: "ads_users", type: "table" }]);
+    expect(await suggest("SELECT * FROM db.a")).toContain("ads_orders");
+    expect(await suggest("SELECT * FROM db.ads")).toContain("ads_users");
+  });
+
   it("combines a partial local page with matches returned for the typed prefix", async () => {
     const { list, suggest } = editor("mysql", [{ name: "orders_2024", type: "table" }]);
     list.mockResolvedValue([{ name: "orders_2025", type: "table" }]);

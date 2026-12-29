@@ -1,0 +1,39 @@
+{
+  "defaultUnknownProviderRequiresApiKey": true,
+  "cliProviders": [
+    "claude-code-cli",
+    "codex-cli",
+    "opencode-cli",
+    "pi-agent-cli",
+    "cursor-cli",
+    "grok-cli",
+    "codebuddy-cli",
+    "qoder-cli"
+  ],
+  "customEndpointProviders": [
+    "ollama",
+    "anthropic-compatible",
+    "openai-compatible",
+    "custom"
+  ],
+  "officialProviderHosts": {
+    "claude": ["api.anthropic.com"],
+    "openai": ["api.openai.com"],
+    "gemini": ["generativelanguage.googleapis.com"],
+    "deepseek": ["api.deepseek.com"],
+    "kimi": ["api.moonshot.cn", "api.moonshot.ai", "api.kimi.com"],
+    "qwen": ["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"],
+    "zhipu": ["open.bigmodel.cn", "api.z.ai"],
+    "minimax": ["api.minimax.io", "api.minimaxi.com"]
+  },
+  "partnerPresetHosts": [
+    "apinebula.ai",
+    "modelflare.dev",
+    "api.modelgo.ai",
+    "api.hualong.online",
+    "api.x6.ai",
+    "api.modelverse.cn",
+    "www.packyapi.ai",
+    "router.shengsuanyun.com"
+  ]
+}

@@ -343,7 +343,7 @@ func TestExecuteOracleSelectRetriesXMLTypeDecodeFailures(t *testing.T) {
 			}
 			return queryResult{Columns: []string{"ID", "XML_CONTENT"}, Rows: [][]any{{"1", "<root/>"}}}, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			if sqlText != originalSQL {
 				t.Fatalf("rewrite input = %q, want original SQL", sqlText)
 			}
@@ -373,7 +373,7 @@ func TestExecuteOracleSelectDoesNotRewriteSuccessfulQueries(t *testing.T) {
 			calls++
 			return want, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -401,7 +401,7 @@ func TestExecuteOracleSelectDoesNotRetryOrdinaryErrors(t *testing.T) {
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -426,7 +426,7 @@ func TestExecuteOracleSelectKeepsDecodeErrorWhenNoXMLTypeRewriteApplies(t *testi
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(input string) (string, error) {
+		func(input string, _ error) (string, error) {
 			return input, nil
 		},
 		nil,
@@ -4871,10 +4871,10 @@ func TestOracleQueryRowsFallsBackToPlaceholderOnExtprocFailure(t *testing.T) {
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4913,10 +4913,10 @@ func TestOracleQueryRowsKeepsSTAsTextErrorWhenPlaceholderAlsoFails(t *testing.T)
 	metadataStep := oracleViewSourceQueryStep{
 		queryContains: "ALL_TAB_COLUMNS",
 		args:          []driver.Value{"SDE", "TEST_GEOM"},
-		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+		columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 		rows: [][]driver.Value{
-			{"ID", "NUMBER", nil},
-			{"GEOM", "ST_GEOMETRY", "SDE"},
+			{"ID", "NUMBER", nil, int64(1)},
+			{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 		},
 	}
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
@@ -4974,8 +4974,8 @@ func udtPanicFallbackSteps(rows [][]driver.Value) []oracleViewSourceQueryStep {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: rows},
 	}
@@ -5039,8 +5039,8 @@ func TestManualTransactionRewritesObjectColumnsBeforeTheFirstAttempt(t *testing.
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_UDT"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "GEOM_T", "DBXT"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "GEOM_T", "DBXT", int64(2)}},
 		},
 		{queryContains: "'<GEOM_T>'", args: []driver.Value{}, columns: []string{"ID", "G"}, rows: [][]driver.Value{{int64(1), "<GEOM_T>"}}},
 		{queryContains: "SELECT 1 FROM DUAL", args: []driver.Value{}, columns: []string{"1"}, rows: [][]driver.Value{{int64(1)}}},
@@ -5084,8 +5084,8 @@ func sdoGeometryDecodeErrorFallbackSteps(decodeErr error, rows [][]driver.Value)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"DBXT", "T_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}, {"GEOM", "SDO_GEOMETRY", "MDSYS"}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"GEOM", "SDO_GEOMETRY", "MDSYS", int64(2)}},
 		},
 		{queryContains: "SDO_UTIL.TO_WKTGEOMETRY", args: []driver.Value{}, columns: []string{"ID", "GEOM"}, rows: rows},
 	}
@@ -5163,10 +5163,10 @@ func TestExecuteQueryPageRetriesWithPlaceholderOnRowIterationPanic(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "ST_GEOMETRY", "SDE"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "ST_GEOMETRY", "SDE", int64(2)},
 			},
 		},
 		{
@@ -5209,8 +5209,8 @@ func TestExecuteQueryPageSurfacesPanicWhenPlaceholderNotApplicable(t *testing.T)
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()
@@ -5244,10 +5244,10 @@ func TestExecuteQueryPageRetriesWithWKTRewriteOnTTCError(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
 			rows: [][]driver.Value{
-				{"ID", "NUMBER", nil},
-				{"GEOM", "SDO_GEOMETRY", "PUBLIC"},
+				{"ID", "NUMBER", nil, int64(1)},
+				{"GEOM", "SDO_GEOMETRY", "PUBLIC", int64(2)},
 			},
 		},
 		{
@@ -5290,8 +5290,8 @@ func TestExecuteQueryPageKeepsTTCErrorWhenNoRewriteApplies(t *testing.T) {
 		{
 			queryContains: "ALL_TAB_COLUMNS",
 			args:          []driver.Value{"SDE", "TEST_GEOM"},
-			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"},
-			rows:          [][]driver.Value{{"ID", "NUMBER", nil}},
+			columns:       []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"},
+			rows:          [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}},
 		},
 	})
 	s := newServer()

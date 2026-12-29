@@ -1,3 +1,4 @@
+import { connectionIsDorisFamilyCatalogCapable, isDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -24,7 +25,6 @@ import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } fr
 import * as api from "@/lib/backend/api";
 import { invalidateSchemaOptionsCache } from "@/lib/database/schemaOptionsCache";
 import { connectionDatabaseMetadataSchema, connectionUsesConnectionRootSchemaMode, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, objectListSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterDatabaseNamesForConnection } from "@/lib/database/visibleDatabases";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
@@ -1935,7 +1935,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       indexCompletionTables(connectionId, database, schema, matches, catalog);
       return matches;
     }
-    if (connectionIsDorisFamilyCatalogCapable(config)) {
+    if (config && isDorisFamilyCatalogCapable(config.db_type, config.driver_profile?.toLowerCase())) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();

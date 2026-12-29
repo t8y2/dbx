@@ -346,6 +346,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   let typedCompletionActivationUntil = 0;
+  let typedCompletionSession = false;
 
   let suppressNextSqlCompletionAutoStartUntil = 0;
 
@@ -355,10 +356,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
+    typedCompletionSession = true;
   }
 
   function isTypedCompletionActivation(explicit: boolean) {
-    return explicit && typedCompletionActivationUntil >= Date.now();
+    return explicit && (typedCompletionActivationUntil >= Date.now() || (typedCompletionSession && activeCompletionOrigin === "typing"));
   }
 
   function markCompletionAccepted(item: QueryCompletionItem | BatchColumnSelectionActionItem) {
@@ -389,6 +391,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const quotedBypassPrefix = prefix && queryText ? quotedCompletionFilterPrefix(queryText, prefix) : undefined;
     const bypassFilter = matcherBypass || !!quotedBypassPrefix;
     const resultItems = matcherBypass && prefix ? completionItemsForBypassedFilter(prefix, items) : items;
+    if (resultItems.length === 0) return null;
     return {
       from,
       // Keep CodeMirror's live filtering enabled so an already-open menu follows the typed prefix.
@@ -1260,19 +1263,21 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
 
       const tableNameCompletion = isTableNameCompletionContext(completionContext);
-      const shouldResolveColumnCompletion = shouldResolveSqlColumnCompletion({
-        suggestColumns: completionContext.suggestColumns,
-        hasReferencedTables: completionContext.referencedTables.length > 0,
-        prefix: completionContext.prefix,
-        typedActivation,
-        selectListColumnContext: completionContext.selectListColumnContext,
-        // The cursor sits right after `alias.` with nothing typed yet: columns for the
-        // referenced table are exactly what the user is asking for, so cold metadata
-        // must still be fetched instead of silently yielding no candidates (#12227).
-        // Table-name dots (`FROM myschema.`) share this shape but must keep their
-        // instant local path, hence the tableNameCompletion exclusion.
-        qualifierDot: !tableNameCompletion && !!completionContext.qualifier && !completionContext.prefix,
-      });
+      const shouldResolveColumnCompletion =
+        !tableNameCompletion &&
+        shouldResolveSqlColumnCompletion({
+          suggestColumns: completionContext.suggestColumns,
+          hasReferencedTables: completionContext.referencedTables.length > 0,
+          prefix: completionContext.prefix,
+          typedActivation,
+          selectListColumnContext: completionContext.selectListColumnContext,
+          // The cursor sits right after `alias.` with nothing typed yet: columns for the
+          // referenced table are exactly what the user is asking for, so cold metadata
+          // must still be fetched instead of silently yielding no candidates (#12227).
+          // Table-name dots (`FROM myschema.`) share this shape but must keep their
+          // instant local path, hence the tableNameCompletion exclusion.
+          qualifierDot: !!completionContext.qualifier && !completionContext.prefix,
+        });
       const onDemandJoin = !!completionContext.joinContinuation && usesOnDemandOnlyCompletionColumns();
       const shouldResolveAsyncCompletion = tableNameCompletion || shouldResolveColumnCompletion || onDemandJoin;
       // 后台刷新同一文档的候选菜单时直接使用已完成的结果，避免重复查询
@@ -1345,6 +1350,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!runtime.codeMirrorStartCompletion || isEditorComposing(currentView)) return false;
     clearDeferredCompletionTrigger();
     typedCompletionActivationUntil = 0;
+    typedCompletionSession = false;
     activeCompletionOrigin = "explicit";
     return runtime.codeMirrorStartCompletion(currentView);
   }
@@ -2527,6 +2533,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     },
     set activeOrigin(origin: SqlCompletionTriggerOrigin | null) {
       activeCompletionOrigin = origin;
+      if (origin !== "typing") typedCompletionSession = false;
     },
     get suppressAutoStartUntil() {
       return suppressNextSqlCompletionAutoStartUntil;

@@ -7703,6 +7703,8 @@ async fn execute_result_set_with_text_protocol_on_conn(
     }
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let mut spatial_columns = mysql_spatial_column_builder(result.columns_ref());
     let preview_bytes =
         max_result_bytes.map(|max_bytes| mysql_result_cell_preview_bytes(max_bytes, row_limit, result.columns_ref()));
@@ -7711,7 +7713,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
     let mut raw_key_cells = Vec::new();
     let mut used_result_bytes = 0usize;
 
-    if max_result_bytes.is_none() && should_collect_text_result_set(sql, row_limit, max_rows) {
+    if budget.is_none() && max_result_bytes.is_none() && should_collect_text_result_set(sql, row_limit, max_rows) {
         let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
         // collect_and_drop consumed the result; warnings/info now reflect the
         // trailing EOF/OK packet of the finished result set.
@@ -7808,6 +7810,10 @@ async fn execute_result_set_with_text_protocol_on_conn(
             max_result_bytes,
             &mut used_result_bytes,
         )? {
+            truncated = true;
+            break;
+        }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &row_raw_keys, &row_large_values)) {
             truncated = true;
             break;
         }
@@ -8157,6 +8163,8 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
     let dispatch_ms = dispatch_started_at.map_or(0, |started_at| started_at.elapsed().as_millis());
     let columns: Vec<String> = result.columns_ref().iter().map(|c| c.name_str().to_string()).collect();
     let column_types = effective_mysql_column_types(result.columns_ref(), opaque_types);
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let mut spatial_columns = mysql_spatial_column_builder(result.columns_ref());
     let preview_bytes =
         max_result_bytes.map(|max_bytes| mysql_result_cell_preview_bytes(max_bytes, row_limit, result.columns_ref()));
@@ -8218,6 +8226,10 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
             max_result_bytes,
             &mut used_result_bytes,
         )? {
+            truncated = true;
+            break;
+        }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &row_raw_keys, &row_large_values)) {
             truncated = true;
             break;
         }
@@ -8911,19 +8923,25 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let mut spatial_columns = mysql_spatial_column_builder(query.columns_ref());
         let key_indexes = mysql_result_key_column_indexes(query.columns_ref(), &[]);
         let mut raw_key_cells = Vec::new();
+        let mut budget = super::QuerySnapshotBudget::current();
+        let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
         let mut rows = Vec::with_capacity(row_limit.min(128));
         let mut spatial_values = Vec::new();
         let mut truncated = false;
         while let Some(row) = query.next().await.map_err(transaction_error_from_mysql_error)? {
-            if rows.len() < row_limit {
-                raw_key_cells.extend(mysql_original_key_cells(&row, rows.len(), &key_indexes, data_charset));
-                let (values, srids) =
-                    mysql_row_to_json_with_srids(&row, &mut spatial_columns, &column_types, data_charset);
-                spatial_values.push(srids);
-                rows.push(values);
-            } else {
+            if rows.len() >= row_limit {
                 truncated = true;
+                break;
             }
+            let keys = mysql_original_key_cells(&row, rows.len(), &key_indexes, data_charset);
+            let (values, srids) = mysql_row_to_json_with_srids(&row, &mut spatial_columns, &column_types, data_charset);
+            if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &srids, &keys, &[])) {
+                truncated = true;
+                break;
+            }
+            raw_key_cells.extend(keys);
+            spatial_values.push(srids);
+            rows.push(values);
         }
         // `next` stops at the first result-set boundary. Drain every remaining
         // result set before reading the final status or allowing another

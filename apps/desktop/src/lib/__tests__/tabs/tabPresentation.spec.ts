@@ -141,6 +141,19 @@ describe("query result SQL selection", () => {
     expect(queryResultExecutionSql(tab)).toBe(`${preamble}\n${statement}`);
   });
 
+  it("旧快照含序列初始化时禁止回退到排序 SQL 或整批 SQL", () => {
+    const sourcePreamble = "DECLARE @id bigint = NEXT VALUE FOR dbo.ids;";
+    const sourceStatement = "SELECT id FROM items WHERE id = @id";
+    const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourcePreamble, sourceStatement, truncated: true };
+    const tab = queryTab({ result, resultBaseSql: `${sourcePreamble} ${sourceStatement}`, resultSortedSql: `${sourcePreamble} ${sourceStatement} ORDER BY id` });
+
+    expect(queryResultSqlWithPreamble(result)).toBeUndefined();
+    expect(queryResultHasAmbiguousSource(tab)).toBe(true);
+    expect(queryResultBaseSql(tab)).toBe("");
+    expect(queryResultExecutionSql(tab)).toBe("");
+    expect(queryResultAmbiguousIncompleteForFullExport(result)).toBe(true);
+  });
+
   it("withholds replay SQL for an unattributed multi-statement batch result", () => {
     const fullScript = "SELECT id, n FROM dbo.items;\nUPDATE dbo.items SET n = n + 1;\nGO\nSELECT * FROM dbo.missing_object;";
     const tab = queryTab({

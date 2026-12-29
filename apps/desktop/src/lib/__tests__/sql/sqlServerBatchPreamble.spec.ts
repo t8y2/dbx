@@ -26,6 +26,31 @@ describe("sqlServerBatchPreamble", () => {
       expect(isSqlServerVariablePreambleStatement("SELECT TOP (1) @a = col1, @b += col2 FROM dbo.items ORDER BY id DESC")).toBe(true);
     });
 
+    it.each([
+      "DECLARE @id bigint = NEXT VALUE FOR dbo.ids",
+      "DECLARE @a int = 1, @id bigint = NEXT /* outer /* nested */ */ VALUE FOR dbo.ids",
+      "SET @id = (nExT/**/VaLuE -- sequence\n FoR [dbo].[ids])",
+      "SET @id += NEXT VALUE FOR dbo.ids",
+      "SELECT @id = NEXT VALUE FOR dbo.ids",
+      "SELECT @a = 1, @id = NEXT VALUE FOR dbo.ids",
+    ])("序列赋值不产生结果集，也不能作为前置语句重放（%s）", (initializer) => {
+      expect(isSqlServerVariablePreambleStatement(initializer)).toBe(false);
+      expect(isSqlServerSilentBatchStatement(initializer)).toBe(true);
+      expect(splitSqlServerBatchPreamble(`${initializer}; SELECT id FROM items WHERE id = @id`)).toBeUndefined();
+    });
+
+    it.each(["DECLARE @id int = 42", "SET @id = /* NEXT VALUE FOR dbo.ids */ 7", "DECLARE @id nvarchar(100) = N'it''s NEXT VALUE FOR dbo.ids; truly'", "SELECT @id = [NEXT VALUE FOR] FROM items", 'SELECT @id = "NEXT VALUE FOR" FROM items'])(
+      "保留常量并忽略注释、字符串和标识符中的序列关键字（%s）",
+      (initializer) => {
+        expect(isSqlServerVariablePreambleStatement(initializer)).toBe(true);
+        expect(splitSqlServerBatchPreamble(`${initializer}; SELECT id FROM items WHERE id = @id`)?.preamble).toBe(`${initializer};`);
+      },
+    );
+
+    it("末尾注释不参与变量重放", () => {
+      expect(splitSqlServerBatchPreamble("SET @id = 7 /* NEXT VALUE FOR dbo.ids */; SELECT @id AS id")).toMatchObject({ preamble: "SET @id = 7;", query: "SELECT @id AS id" });
+    });
+
     it("rejects result-returning SELECTs, cursors, table variables, session SETs, and DML", () => {
       expect(isSqlServerVariablePreambleStatement("SELECT * FROM esomaster WHERE SO_NUM = @so_num")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("SELECT @so_num")).toBe(false);
@@ -151,6 +176,13 @@ describe("sqlServerBatchPreamble", () => {
       expect(aligned[1]?.preamble).toBe("DECLARE @id INT = 1;\nSET @id = 2;\nDECLARE @code VARCHAR(20);\nSELECT @code = code FROM first_tbl WHERE id = @id;");
       expect(aligned[2]?.statement.sql).toBe("SELECT * FROM third_tbl WHERE id = @other");
       expect(aligned[2]?.preamble).toBe("DECLARE @other INT = 9;");
+    });
+
+    it("序列赋值后不沿用旧值，GO 分隔的下一批次可以独立重放", () => {
+      const sql = ["DECLARE @id int = 1;", "SELECT @id AS first_id;", "SELECT @id = NEXT VALUE FOR dbo.ids;", "SET @id += 1;", "SELECT @id AS second_id;", "GO", "DECLARE @id int = 3;", "SELECT @id AS third_id;"].join("\n");
+      const { aligned } = alignSqlServerBatchResultsToStatements([tabularResult(), tabularResult(), tabularResult()], sql);
+      expect(aligned.map((entry) => entry?.statement.sql)).toEqual(["SELECT @id AS first_id", "SELECT @id AS second_id", "SELECT @id AS third_id"]);
+      expect(aligned.map((entry) => entry?.preamble)).toEqual(["DECLARE @id int = 1;", undefined, "DECLARE @id int = 3;"]);
     });
 
     it("keeps single-statement GO batches (such as USE db; GO) aligned with their status results", () => {

@@ -304,6 +304,64 @@ describe("Batch result sources and execution targets", () => {
     return { id, tab, store, actions: useDataGridActions(computed(() => tab)) };
   }
 
+  it.each(["DECLARE @id bigint = NEXT VALUE FOR dbo.ids", "DECLARE @id bigint = 42; SET @id = (nExT/**/VaLuE -- sequence\n FoR dbo.ids)", "DECLARE @id bigint\nSELECT @id = NEXT VALUE FOR dbo.ids"])("序列初始化只执行用户提交的原始批次，刷新、排序、翻页和导出均不重放（%s）", async (initializer) => {
+    const sql = `${initializer}; SELECT id FROM items WHERE id = @id`;
+    const row = { ...okResult, columns: ["id"], rows: [[7]], has_more: true };
+    const submitted: string[] = [];
+    mocks.executeMulti.mockImplementationOnce(async (_id, _database, statement) => {
+      submitted.push(statement);
+      return [row];
+    });
+    const { id, tab, actions, store } = await grid(sql);
+    expect(submitted).toEqual([sql]);
+    expect(tab.result).toMatchObject({ sourceStatementAmbiguous: true, truncated: true, has_more: false });
+    expect(tab.result?.sourceStatement).toBeUndefined();
+    expect(tab.result?.sourcePreamble).toBeUndefined();
+    await actions.onReloadData(id, sql);
+    await actions.onReloadData(id, sql, undefined, undefined, undefined, undefined, undefined, "refresh");
+    await actions.onSort(id, "id", 0, "desc");
+    await actions.onPaginate(id, 200, 200);
+    expect(store.captureQueryResultExportRequest(id)).toBeUndefined();
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow();
+    expect(mocks.buildSortedQuerySql).not.toHaveBeenCalled();
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(mocks.executeQuery).not.toHaveBeenCalled();
+  });
+
+  it("多结果刷新不重放序列，其他批次仍按各自的执行库和常量导出", async () => {
+    const sql = "DECLARE @id bigint = NEXT VALUE FOR dbo.ids; SELECT @id AS id;\nGO\nUSE archive; DECLARE @id int = 42; SELECT id FROM items WHERE id = @id;";
+    const row = { ...okResult, columns: ["id"], rows: [[7]], truncated: true };
+    mocks.executeMulti.mockResolvedValueOnce([row, { ...okResult, server_message: true }, { ...row }]);
+    const { id, tab, actions, store } = await grid(sql);
+    expect(tab.results?.[0]?.sourceStatementAmbiguous).toBe(true);
+    expect(store.captureTabResultForExport(id, tab.results?.[0])).toBeUndefined();
+    store.setActiveResultIndex(id, 2);
+    const safeSql = "DECLARE @id int = 42;\nSELECT id FROM items WHERE id = @id";
+    expect(await store.buildQueryResultExportRequest(id, { exportId: "fixture", filePath: "test.csv", format: "csv" })).toMatchObject({ sql: safeSql, queryBaseSql: safeSql, database: "archive" });
+    for (const intent of ["refresh", "auto-refresh"] as const) {
+      await actions.onReloadData(id, safeSql, undefined, undefined, undefined, undefined, undefined, intent);
+    }
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it("排序后批量导出只接收当前结果已验证的常量前置语句", async () => {
+    const preamble = "DECLARE @id int = 42;";
+    const query = "SELECT id FROM items WHERE id = @id";
+    const row = { ...okResult, columns: ["id"], rows: [[42]], truncated: true };
+    mocks.executeMulti.mockResolvedValueOnce([row, { ...row }]);
+    const { id, tab, store } = await grid(`${preamble} ${query}; SELECT @id AS id`);
+    tab.resultSortedSql = `${preamble}\n${query} ORDER BY id DESC`;
+    const capture = store.captureTabResultForExport(id, tab.result);
+    expect(capture).toBeDefined();
+    mocks.preparePaginationPlan.mockResolvedValueOnce({ sqlToExecute: tab.resultSortedSql, pageLimit: 200, pageOffset: 0, useAgentResultSession: false });
+    mocks.executeMulti.mockResolvedValueOnce([{ ...row, truncated: false }]);
+    await capture!();
+    expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe(tab.resultSortedSql);
+    tab.resultSortedSql = `DECLARE @id int = NEXT VALUE FOR dbo.ids;\n${query} ORDER BY id DESC`;
+    expect(store.captureTabResultForExport(id, tab.result)).toBeUndefined();
+    expect(mocks.executeMulti).toHaveBeenCalledOnce();
+  });
+
   it("stops load-more without replaying an implicit SQL Server write batch", async () => {
     mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, columns: ["id"], rows: [[1]], has_more: true }]);
     const { id, tab, actions } = await grid("INSERT INTO logs(id) VALUES(1)\nSELECT id FROM logs");

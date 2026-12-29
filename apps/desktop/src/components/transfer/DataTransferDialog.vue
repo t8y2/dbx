@@ -304,6 +304,8 @@ const renameEditingTable = ref("");
 const renameDraft = ref("");
 const isSubmitting = ref(false);
 const isPreparingReview = ref(false);
+const reviewProgress = ref<api.TransferPreviewProgress | null>(null);
+let reviewController: AbortController | undefined;
 const pendingTransferId = ref<string | null>(null);
 const showStartConfirm = ref(false);
 const confirmationRequest = shallowRef<api.TransferRequest | null>(null);
@@ -359,9 +361,19 @@ const transferSubmission = createTransferSubmission({
   },
   async preview(request) {
     isPreparingReview.value = true;
+    reviewProgress.value = null;
+    const controller = new AbortController();
+    reviewController = controller;
     try {
-      return await api.previewTransferOwnership(request);
+      return await api.previewTransferOwnership(
+        request,
+        (progress) => {
+          if (reviewController === controller) reviewProgress.value = progress;
+        },
+        controller.signal,
+      );
     } finally {
+      if (reviewController === controller) reviewController = undefined;
       if (pendingTransferId.value === request.transferId) isPreparingReview.value = false;
     }
   },
@@ -1920,6 +1932,8 @@ function resolveStartDecision(confirmed: boolean) {
 
 function cancelPendingTransfer() {
   transferSubmission.cancel();
+  reviewController?.abort();
+  reviewController = undefined;
   rememberTransferPackageDrafts();
   if (packageDeployment.value) void disposeOracleRoutineDeployment(packageDeployment.value);
   const scopeId = pendingTransferId.value;
@@ -2324,9 +2338,13 @@ watch(
       </div>
 
       <div v-if="isPreparingReview" class="shrink-0 space-y-1.5">
-        <p role="status" class="text-xs text-muted-foreground">{{ t("transfer.preparingReview") }}</p>
-        <div role="progressbar" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <div class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
+        <p role="status" class="flex justify-between text-xs text-muted-foreground">
+          {{ t("transfer.preparingReview") }}
+          <span v-if="reviewProgress">{{ reviewProgress.foreignKeys ? t("objectRelations.foreignKeys") : t("transfer.tables") }} {{ reviewProgress.completed }} / {{ reviewProgress.total }}</span>
+        </p>
+        <div role="progressbar" :aria-valuenow="reviewProgress?.completed" :aria-valuemax="reviewProgress?.total" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div v-if="reviewProgress" class="h-full rounded-full bg-primary" :style="{ width: `${(reviewProgress.completed / reviewProgress.total) * 100}%` }" />
+          <div v-else class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
         </div>
       </div>
 

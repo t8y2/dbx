@@ -90,8 +90,6 @@ export const connectDb = forward("connectDb");
 export const connectDbWithInfo = forward("connectDbWithInfo");
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
-export const capturePostgresSchemaRenameTarget = forward("capturePostgresSchemaRenameTarget");
-export const savePostgresSchemaRenamePreferences = forward("savePostgresSchemaRenamePreferences");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");
 export const lockConnectionWrites = forward("lockConnectionWrites");
 export const connectionWriteUnlockState = forward("connectionWriteUnlockState");
@@ -1287,6 +1285,7 @@ export type {
   TransferStructureOperation,
   TransferStructureOperationKind,
   TransferOwnershipPreview,
+  TransferPreviewProgress,
   TableImportMode,
   TableImportConflictPolicy,
   TableImportStatus,

@@ -13,6 +13,8 @@ jobs:
       # Replacing latest.json uses the release asset write APIs.
       contents: write
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: auto
     steps:
       - uses: actions/checkout@v7
 

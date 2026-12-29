@@ -351,11 +351,10 @@ export function tabDisplayTitle(tab: QueryTab, t: Translate): string {
     return tab.database ? database : connectionDisplayName(tab.connectionId);
   }
   if (tab.mode === "data" && tab.tableMeta?.tableName) {
-    if (settingsStore.editorSettings.dataTabShowConnectionName && connection?.name) return `${tab.tableMeta.tableName}@${connection.name}`;
-    if (compact) return tab.tableMeta.tableName;
     const schema = tab.tableMeta.schema || tab.schema;
-    const suffix = schema && schema !== tab.database ? `@${database}.${schema}` : `@${database}`;
-    return `${tab.tableMeta.tableName}${suffix}`;
+    const scope = schema && schema !== tab.database ? `${database}.${schema}` : database;
+    const title = compact ? tab.tableMeta.tableName : `${tab.tableMeta.tableName}@${scope}`;
+    return settingsStore.editorSettings.dataTabShowConnectionName && connection?.name ? `${title} · ${connectionDisplayName(tab.connectionId)}` : title;
   }
   if (tab.mode === "query") {
     const title = queryTitle(tab);
@@ -773,12 +772,12 @@ function resultRunSourceLabel(run: QueryResultRun, options: ResultNamingOptions,
 }
 
 export function resultRunItems(
-  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun">,
+  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun" | "parallelResultRuns">,
   options: ResultNamingOptions & { database?: string; databaseType?: DatabaseType } = {},
 ): { id: string; title: string; sequence: number; active: boolean; pinned: boolean; sourceLabel?: string; pending?: boolean }[] {
   const fallback = { database: options.database, databaseType: options.databaseType };
   const seenBySource = new Map<string, number>();
-  const runs = tab.resultRuns ?? [];
+  const runs = (tab.parallelResultRuns ?? []).reduce(insertResultRun, tab.resultRuns ?? []);
   const pending = tab.pendingResultRun;
   return (pending ? insertResultRun(runs, pending) : runs).map((run) => {
     const source = resultRunSourceLabel(run, options, fallback);
@@ -795,7 +794,7 @@ export function resultRunItems(
       title: run.customTitle ? run.title : "",
       sequence: run.sequence,
       active: run.id === (tab.activeResultRunId ?? pending?.id),
-      ...(run === pending ? { pending: true } : {}),
+      ...(run === pending || tab.parallelResultRuns?.includes(run) ? { pending: true } : {}),
       pinned: run.pinned === true,
       sourceLabel,
     };

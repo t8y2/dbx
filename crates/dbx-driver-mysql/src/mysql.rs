@@ -7713,6 +7713,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         return Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -7768,6 +7769,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
         let (spatial_columns, spatial_values) = spatial_columns.finish_with_values(spatial_values);
         return Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -7890,6 +7892,7 @@ async fn execute_result_set_with_text_protocol_on_conn(
     Ok(MySqlQueryResult {
         result: QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -8058,6 +8061,7 @@ async fn execute_result_sets_with_text_protocol_on_conn(
         results.push(MySqlQueryResult {
             result: QueryResult {
                 raw_key_cells,
+                raw_blob_cells: None,
                 columns,
                 column_types,
                 deferred_large_value_cells: Vec::new(),
@@ -8088,6 +8092,7 @@ async fn execute_result_sets_with_text_protocol_on_conn(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         results.push(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -8306,6 +8311,7 @@ async fn execute_result_set_with_prepared_protocol_on_conn(
     Ok(MySqlQueryResult {
         result: QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -8932,6 +8938,7 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let messages = collect_mysql_server_messages(conn, warnings, &info).await;
         QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -8980,6 +8987,7 @@ pub async fn execute_transaction_statement_on_conn_with_data_charset(
         let (spatial_columns, spatial_values) = spatial_columns.finish_with_values(spatial_values);
         QueryResult {
             raw_key_cells,
+            raw_blob_cells: None,
             columns,
             column_types,
             deferred_large_value_cells: Vec::new(),
@@ -9189,6 +9197,7 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
                         Some(MySqlAddColumnFallback::AlreadyExists) => {
                             return Ok(MySqlQueryResult::exact(QueryResult {
                                 raw_key_cells: Vec::new(),
+                                raw_blob_cells: None,
                                 columns: vec![],
                                 column_types: Vec::new(),
                                 deferred_large_value_cells: Vec::new(),
@@ -9230,6 +9239,7 @@ async fn execute_query_on_conn_with_limits_progress_resolved(
 
         Ok(MySqlQueryResult::exact(QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),
@@ -9467,6 +9477,7 @@ pub async fn execute_non_result_batch_on_conn(
         let elapsed_ms = start.elapsed().as_millis();
         let current_result = QueryResult {
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             columns: vec![],
             column_types: Vec::new(),
             deferred_large_value_cells: Vec::new(),

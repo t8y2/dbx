@@ -3046,7 +3046,7 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
-export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine";
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
 
 export interface DataGridSavePreparation {
   validationError?: string;

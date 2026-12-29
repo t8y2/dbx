@@ -1,4 +1,5 @@
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
+use dbx_types::types::{SQLITE_BLOB_CELL_KEY, SQLITE_TEXT_CELL_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -1626,6 +1627,29 @@ fn allows_before_insert_trigger_populated_not_null(database_type: Option<Databas
 }
 
 fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<String> {
+    if is_sqlite_literal_database(options.database_type) {
+        let columns = effective_columns(options);
+        let identity_columns = if options.table_meta.primary_keys.is_empty() {
+            columns.iter().enumerate().filter_map(|(index, column)| column.as_ref().map(|_| index)).collect()
+        } else {
+            options
+                .table_meta
+                .primary_keys
+                .iter()
+                .filter_map(|key| find_column_index(options.database_type, &columns, key))
+                .collect::<Vec<_>>()
+        };
+        let unavailable_identity = |row_index: usize| {
+            options.rows.get(row_index).is_some_and(|row| {
+                identity_columns.iter().any(|&index| row.get(index).is_some_and(is_unavailable_sqlite_blob))
+            })
+        };
+        if options.deleted_rows.iter().copied().any(unavailable_identity)
+            || options.dirty_rows.iter().any(|&(row_index, _)| unavailable_identity(row_index))
+        {
+            return Some("Cannot save this row because its original SQLite BLOB value is unavailable.".to_string());
+        }
+    }
     if let Some(error) = validate_oracle_blob_save(options) {
         return Some(error);
     }
@@ -2345,6 +2369,7 @@ fn build_data_grid_save_statements(
     statements
 }
 
+#[derive(Default)]
 struct DataGridRollbackPlan {
     statements: Vec<String>,
     guards: Vec<DataGridSaveGuard>,
@@ -2695,6 +2720,14 @@ fn build_data_grid_rollback_plan(
                 !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
+        if is_sqlite_literal_database(options.database_type)
+            && insert_pairs.iter().any(|(_, value)| is_unavailable_sqlite_blob(value))
+        {
+            return DataGridRollbackPlan {
+                unavailable_reason: has_forward_statements.then(|| "unrestorable_deleted_row".to_string()),
+                ..Default::default()
+            };
+        }
         let overriding = if supports_overriding_system_value(options.database_type)
             && insert_pairs
                 .iter()
@@ -2773,6 +2806,14 @@ fn build_data_grid_rollback_plan(
                 Some((change, column))
             })
             .collect();
+        if is_sqlite_literal_database(options.database_type)
+            && writable_changes.iter().any(|((index, _), _)| row.get(*index).is_some_and(is_unavailable_sqlite_blob))
+        {
+            return DataGridRollbackPlan {
+                unavailable_reason: has_forward_statements.then(|| "no_rollback_sql".to_string()),
+                ..Default::default()
+            };
+        }
         let sets = writable_changes
             .iter()
             .map(|((column_index, _), column)| {
@@ -3415,6 +3456,15 @@ fn format_grid_assignment_sql_literal_with_spatial(
     context: GridLiteralContext<'_>,
     spatial_srid: Option<u32>,
 ) -> String {
+    if is_sqlite_literal_database(database_type) {
+        // A known TEXT original must bypass declared BLOB affinity and hex input parsing.
+        if let Some(text @ Value::String(_)) = value.get(SQLITE_TEXT_CELL_KEY) {
+            return format_grid_sql_literal_with_context(text, database_type, None, context, spatial_srid);
+        }
+        if let Some(hex) = value.get(SQLITE_BLOB_CELL_KEY).and_then(sqlite_blob_hex) {
+            return format!("X'{hex}'");
+        }
+    }
     if let (Some(DatabaseType::Jdbc), Some(text), Some(column)) = (database_type, value.as_str(), column_info) {
         if let Some(literal) = format_jdbc_temporal_literal(text, &column.data_type) {
             return literal;
@@ -3450,6 +3500,15 @@ fn format_grid_assignment_sql_literal_with_spatial(
         );
     }
     format_grid_sql_literal_with_context(value, database_type, column_info, context, spatial_srid)
+}
+
+fn sqlite_blob_hex(value: &Value) -> Option<&str> {
+    let hex = value.as_str()?;
+    (hex.len() % 2 == 0 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hex)
+}
+
+fn is_unavailable_sqlite_blob(value: &Value) -> bool {
+    value.get(SQLITE_BLOB_CELL_KEY).is_some_and(|hex| sqlite_blob_hex(hex).is_none())
 }
 
 fn format_oracle_lob_assignment_literal(text: &str, constructor: &str) -> String {
@@ -13351,6 +13410,108 @@ mod tests {
                 "predicate {predicate:?} is sent to the database without a guard"
             );
         }
+    }
+
+    #[test]
+    fn sqlite_blob_primary_keys_round_trip_in_grid_updates_and_deletes() {
+        for database_type in
+            [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1]
+        {
+            assert_sqlite_blob_primary_key_round_trip(database_type);
+        }
+    }
+
+    fn assert_sqlite_blob_primary_key_round_trip(database_type: DatabaseType) {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE threads (thread_id BLOB PRIMARY KEY, title TEXT) WITHOUT ROWID;
+                 INSERT INTO threads VALUES
+                    (X'00ABFF', 'old'), ('0x00abff', 'old'),
+                    (X'', 'delete me'), ('0x', 'delete me'), ('keep', 'keep me');",
+            )
+            .unwrap();
+
+        let options = DataGridSaveStatementOptions {
+            database_type: Some(database_type),
+            identifier_quote: None,
+            server_version: None,
+            compatibility_mode: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "threads".to_string(),
+                primary_keys: vec!["thread_id".to_string()],
+                columns: Some(vec![column("thread_id", "BLOB", false, None), column("title", "TEXT", true, None)]),
+            },
+            columns: vec!["thread_id".to_string(), "title".to_string()],
+            source_columns: None,
+            rows: vec![
+                vec![json!({"$dbxSqliteBlob": "00abff"}), json!("old")],
+                vec![json!({"$dbxSqliteText": "0x00abff"}), json!("old")],
+                vec![json!({"$dbxSqliteBlob": ""}), json!("delete me")],
+                vec![json!({"$dbxSqliteText": "0x"}), json!("delete me")],
+            ],
+            dirty_rows: vec![(0, vec![(1, json!("0x00abff"))]), (1, vec![(1, json!("text updated"))])],
+            deleted_rows: vec![2, 3],
+            new_rows: vec![],
+            include_database_name: false,
+        };
+        let mut incomplete = options.clone();
+        incomplete.rows[0][0] = json!({"$dbxSqliteBlob": null});
+        let refused = prepare_data_grid_save(incomplete);
+        assert!(refused.validation_error.is_some());
+        assert!(refused.statements.is_empty());
+        let mut incomplete_undo = options.clone();
+        incomplete_undo.rows[2][1] = json!({"$dbxSqliteBlob": null});
+        let saved = prepare_data_grid_save(incomplete_undo);
+        assert_eq!(saved.validation_error, None);
+        assert_eq!(saved.statements.len(), 4);
+        assert!(saved.rollback_statements.is_empty());
+        assert_eq!(saved.rollback_unavailable_reason.as_deref(), Some("unrestorable_deleted_row"));
+
+        let mut incomplete_update = options.clone();
+        incomplete_update.rows[0][1] = json!({"$dbxSqliteBlob": null});
+        let saved = prepare_data_grid_save(incomplete_update);
+        assert_eq!(saved.validation_error, None);
+        assert_eq!(saved.statements.len(), 4);
+        assert!(saved.rollback_statements.is_empty());
+        assert!(saved.rollback_guards.is_empty());
+        assert!(saved.rollback_bound_statements.is_empty());
+        assert_eq!(saved.rollback_unavailable_reason.as_deref(), Some("no_rollback_sql"));
+        let preparation = prepare_data_grid_save(options);
+
+        assert_eq!(preparation.validation_error, None);
+        assert_eq!(preparation.statements.len(), 4);
+        for sql in &preparation.statements {
+            assert_eq!(connection.execute(sql, []).unwrap(), 1, "{sql}");
+        }
+        let mut query = connection.prepare("SELECT typeof(thread_id), title FROM threads ORDER BY title").unwrap();
+        let rows = query
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                ("blob".to_string(), "0x00abff".to_string()),
+                ("text".to_string(), "keep me".to_string()),
+                ("text".to_string(), "text updated".to_string()),
+            ]
+        );
+        for sql in &preparation.rollback_statements {
+            assert_eq!(connection.execute(sql, []).unwrap(), 1, "{sql}");
+        }
+        let restored: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM threads WHERE thread_id IN (X'', '0x') AND title = 'delete me'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(restored, 2);
     }
 
     #[test]

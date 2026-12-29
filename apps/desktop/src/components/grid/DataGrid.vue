@@ -5456,6 +5456,7 @@ async function calculateTotalRowCount() {
 // --- Editing (composable) ---
 
 async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolean> {
+  if (props.result.raw_blob_cells?.some((cell) => request.dirtyRows.has(cell.row_index))) return false;
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
   if (!tableMeta || !connectionId) return false;
@@ -5529,7 +5530,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
     primaryKeys: tableMeta.primaryKeys,
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
-  if (!refreshed || !request.isCurrent()) return false;
+  if (!refreshed || refreshed.raw_blob_cells?.length || !request.isCurrent()) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 

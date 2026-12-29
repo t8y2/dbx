@@ -2,6 +2,7 @@
 import QueryTimingDetails from "./QueryTimingDetails.vue";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
@@ -155,6 +156,7 @@ import {
 } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
+import { useDuplicateColumnNotice } from "./useDuplicateColumnNotice";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -166,6 +168,7 @@ import {
   hasCompleteTdengineRowIdentity,
   hiveTablePropertiesIndicateTransactional,
   isClickHouseExistingRowReadonlyColumn,
+  isComputedOrGeneratedColumnInfo,
   isHiddenGridColumn,
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
@@ -446,7 +449,7 @@ import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
-import { useDataGridEditor, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
+import { useDataGridEditor, type DataGridRevertConfirmationRequest, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
 import { useDataGridSort } from "@/composables/useDataGridSort";
 import { buildDataGridStructuredOrderBy, combineDataGridOrderByInputs, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
 import { useDataGridSearch, type DataGridSearchMatch } from "@/composables/useDataGridSearch";
@@ -479,11 +482,13 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { TABLE_FONT_SIZE_DEFAULT, useSettingsStore } from "@/stores/settingsStore";
 import { databaseSortSupportedForDatabase, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, type DataGridSortDirection, type DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
+import { prependSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { resolveGridFocusRestoreTarget, shouldRestoreDataGridFocusAfterEditCommit } from "@/lib/dataGrid/dataGridFocusRestore";
 import { useDataGridRows } from "@/composables/useDataGridRows";
 import { sourceRowItem, type GridRowItem as RowItem } from "@/lib/dataGrid/gridRowChanges";
 import { createGridRowModel, filterGridRowOrder, sourceRowStatus, type DisplayRowRef } from "@/lib/dataGrid/gridDisplayRows";
 import type { GridInsertRowPosition, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
+import type { DataGridJsonDocumentEditor, DataGridJsonDocumentSession } from "@/lib/dataGrid/insertJsonDocument";
 import { formatQueryDuration } from "@/lib/format/duration";
 import {
   DATA_GRID_CONDITION_TOOLBAR_MIN_WIDTH,
@@ -556,6 +561,7 @@ const DataGridBulkEditDialog = defineAsyncComponent(() => import("@/components/g
 const DataGridCopyColumnNamesDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCopyColumnNamesDialog.vue"));
 const DataGridResultStatisticsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridResultStatisticsDialog.vue"));
 const DataGridInsertRowsDialog = defineAsyncComponent(() => import("@/components/grid/DataGridInsertRowsDialog.vue"));
+const DataGridJsonDocumentDialog = defineAsyncComponent(() => import("@/components/grid/DataGridJsonDocumentDialog.vue"));
 const ExportProgressDialog = defineAsyncComponent(() => import("@/components/export/ExportProgressDialog.vue"));
 const FORMATTED_JSON_EDIT_WARNING_COUNT_STORAGE_KEY = "dbx-cell-detail-formatted-json-edit-warning-count";
 const FORMATTED_JSON_EDIT_WARNING_MAX_COUNT = 3;
@@ -609,7 +615,9 @@ const largeValueResolutionVersion = ref(0);
 // let the user explicitly expand the current page (and then bypass the display
 // cache for this table) instead of guessing from a column width (#12289).
 const tableDataFullTextMode = ref(false);
-const tableDataFullTextLoading = ref(false);
+const tableDataFullTextRequest = shallowRef<{ result: QueryResult }>();
+const tableDataFullTextLoading = computed(() => tableDataFullTextRequest.value?.result === props.result);
+const autoLoadTablePageText = computed(() => props.context === "table-data" && !!props.tableMeta && settingsStore.editorSettings.dataGridAutoLoadTableText);
 const tableDataPreviewNoticeDismissed = ref(false);
 // Dismissing the banner only silences it for the current result, so every new
 // table or page brought it back. The "don't show again" action persists here
@@ -715,6 +723,8 @@ interface DataGridProps {
   sortDirection?: DataGridSortDirection;
   sortMode?: DataGridSortMode;
   databaseSortEnabled?: boolean;
+  /** A sibling result owns the query slot, but this grid is still interactive. */
+  databaseActionsDisabled?: boolean;
   tableMeta?: {
     catalog?: string;
     database?: string;
@@ -803,6 +813,8 @@ interface DataGridProps {
   queryEditabilityReason?: QueryEditabilityReason;
   allowInsertRows?: boolean;
   allowDeleteRows?: boolean;
+  /** MongoDB collection grids: Insert JSON Document and Edit Row (Document JSON Editor) dialogs. */
+  jsonDocumentEditor?: DataGridJsonDocumentEditor;
   /**
    * Offers a stop action in the busy overlay. Query and data tabs pass this
    * while an execution with an id is running, so the elapsed pill can also be
@@ -881,8 +893,9 @@ const emit = defineEmits<{
   openDependencyObject: [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
+const canReloadWithoutDiscardingEdits = computed(() => !props.databaseActionsDisabled && !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value);
 const autoRefresh = useDataGridAutoRefresh({
-  canRefresh: computed(() => !isSaving.value && !props.loading && !hasPendingChanges.value && !hasPendingDataEditorDraft.value),
+  canRefresh: canReloadWithoutDiscardingEdits,
   refresh: () => reloadTableData("auto-refresh"),
 });
 const autoRefreshIntervalSeconds = autoRefresh.intervalSeconds;
@@ -1007,9 +1020,27 @@ const columnTypeMap = computed(() => {
   return map;
 });
 const resolvedConnectionConfig = computed(() => connectionStore.getConfig(props.connectionId ?? ""));
+const PostgresTablePrivilegesDialog = defineAsyncComponent(() => import("@/components/admin/PostgresTablePrivilegesDialog.vue"));
+const tablePrivilegesOpen = ref(false);
+const tablePrivilegesTarget = computed(() => {
+  const connection = resolvedConnectionConfig.value;
+  const meta = props.tableMeta;
+  const database = meta?.database || props.database;
+  const schema = meta?.schema || props.schema;
+  const tableType = meta?.tableType?.toUpperCase() || "TABLE";
+  if (props.context !== "table-data" || connection?.db_type !== "postgres" || !database || !schema || !meta?.tableName || !["TABLE", "BASE TABLE", "PARTITIONED TABLE"].includes(tableType)) return undefined;
+  return { connection, database, schema, table: meta.tableName };
+});
+watch(
+  () => [tablePrivilegesTarget.value?.connection.id, tablePrivilegesTarget.value?.database, tablePrivilegesTarget.value?.schema, tablePrivilegesTarget.value?.table],
+  (next, previous) => {
+    if (next.some((value, index) => value !== previous[index])) tablePrivilegesOpen.value = false;
+  },
+);
 const compatibilityReadOnly = computed(() => mysqlDataCharsetEnabled(resolvedConnectionConfig.value));
 const effectiveEditable = computed(() => !!props.editable && !compatibilityReadOnly.value);
 const resolvedDatabaseType = computed(() => props.databaseType ?? effectiveDatabaseTypeForConnection(resolvedConnectionConfig.value));
+const gridCompatibilityMode = computed(() => (resolvedDatabaseType.value === "kingbase" ? resolvedConnectionConfig.value?.database_info?.compatibilityMode : undefined));
 const tableRelationsSection = ref<ObjectDetailsSection>("dependencies");
 const tableDependencyTarget = computed(() => {
   const metadata = props.tableMeta;
@@ -1079,7 +1110,8 @@ const primaryKeyColumnNames = computed(() => {
   return [...names];
 });
 const columnIndexMap = computed(() => buildColumnIndexMap(indexes.value, primaryKeyColumnNames.value));
-const compactColumnHeaderActions = computed(() => settingsStore.editorSettings.compactColumnHeaderActions);
+const hideColumnHeaderActions = computed(() => settingsStore.editorSettings.hideColumnHeaderActions);
+const compactColumnHeaderActions = computed(() => hideColumnHeaderActions.value || settingsStore.editorSettings.compactColumnHeaderActions);
 const dataGridRenderMode = computed(() => settingsStore.editorSettings.dataGridRenderMode);
 const dataGridSearchMode = computed(() => settingsStore.editorSettings.dataGridSearchMode);
 const dataGridRowNumberMode = computed(() => settingsStore.editorSettings.dataGridRowNumberMode);
@@ -1110,7 +1142,7 @@ watch(
 const configuredQueryResultMaxRows = computed(() => effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const queryResultMaxRows = computed(() => resolveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows, localQueryResultMaxRowsOverride.value));
 const paginationFailure = computed(() => resultPaginationFailures.get(props.result));
-const paginationBlocked = computed(() => paginationFailure.value?.kind === "session-lost");
+const paginationBlocked = computed(() => props.databaseActionsDisabled || paginationFailure.value?.kind === "session-lost");
 const paginationErrorMessage = computed(() => {
   const failure = paginationFailure.value;
   if (!failure) return "";
@@ -1212,6 +1244,8 @@ function currentColumnSortState(): DataGridColumnSortState {
   };
 }
 
+const canSortOnDatabase = computed(() => !props.databaseActionsDisabled && props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value));
+
 const sortMenuLabels = computed(() => ({
   databaseAscending: t("grid.sortDatabaseAscending"),
   databaseDescending: t("grid.sortDatabaseDescending"),
@@ -1225,7 +1259,7 @@ function sortMenuItems(column: string, columnIndex: number) {
     column,
     columnIndex,
     state: currentColumnSortState(),
-    databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+    databaseSortEnabled: canSortOnDatabase.value,
     labels: sortMenuLabels.value,
     icons: {
       database: Database,
@@ -1343,6 +1377,8 @@ const cellEditUsesSelectionStyle = ref(false);
 const copyColumnNamesDialogOpen = ref(false);
 const copyColumnNamesDialogColumns = ref<string[]>([]);
 const insertRowsDialogOpen = ref(false);
+const jsonDocumentDialogOpen = ref(false);
+const jsonDocumentDialog = shallowRef<DataGridJsonDocumentSession>();
 // Configured placement for newly inserted rows; the dropdown exposes it as a
 // mutually-exclusive radio group and the main "add row" button inserts here.
 const insertPosition = ref<GridInsertRowPosition>("below");
@@ -1376,6 +1412,7 @@ const imagePreviewTitle = ref("");
 const bulkEditDialogMounted = useDataGridAsyncSurface(bulkEditDialogOpen);
 const copyColumnNamesDialogMounted = useDataGridAsyncSurface(copyColumnNamesDialogOpen);
 const insertRowsDialogMounted = useDataGridAsyncSurface(insertRowsDialogOpen);
+const jsonDocumentDialogMounted = useDataGridAsyncSurface(jsonDocumentDialogOpen);
 const cellDetailDialogMounted = useDataGridAsyncSurface(cellDetailDialogOpen);
 const { codecs: sqlPluginCodecs } = useSqlPluginCodecs();
 const cellDetailPluginDecodeRequest = ref<PluginDecodeRequest | null>(null);
@@ -1643,6 +1680,7 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
     (await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: rule.columnName,
       columnInfo,
       mode: rule.mode,
@@ -1879,6 +1917,7 @@ const localColumnFilterRuntime = useDataGridColumnFilters({
   whereFilterInput,
   getConnectionConfig: () => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   getIdentifierQuote: () => connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  getCompatibilityMode: () => gridCompatibilityMode.value,
   getGlobalQueryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
   // Let the shared local-filter chip, funnel and clear path cover the
   // in-memory result-cell filters too (#13419).
@@ -2079,6 +2118,7 @@ async function buildStructuredWhereFromRules(rules: StructuredFilterRule[]): Pro
         const options = {
           databaseType: resolvedDatabaseType.value,
           identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+          compatibilityMode: gridCompatibilityMode.value,
           columnName: rule.columnName,
           columnInfo,
           mode: rule.mode,
@@ -3141,13 +3181,7 @@ const duplicateColumnMappings = computed(() => {
   });
   return mappings.join(" · ");
 });
-const duplicateWarningDismissed = ref(false);
-watch(
-  () => props.result,
-  () => {
-    duplicateWarningDismissed.value = false;
-  },
-);
+const { duplicateWarningDismissed, hideDuplicateWarningToday } = useDuplicateColumnNotice(() => props.result);
 const visibleColumnIndexIndicators = computed(() =>
   visibleColumns.value.map((column) => {
     if (!showIndexIndicatorsInHeader.value) return false;
@@ -3486,7 +3520,7 @@ const columnWidthCacheKey = computed(() => props.columnWidthCacheKey?.trim() || 
 const columnStructureSignature = computed(() => createDataGridColumnStructureSignature(props.result.columns, props.result.column_types));
 // The configured header font is re-measured once ready (grown-only, never clearing user
 // adjustments), without reacting to unrelated fonts loaded elsewhere in the application.
-const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value]);
+const columnHeaderMeasurementKey = computed(() => [tableFontSize.value, tableFontFamily.value, showColumnTypesInHeader.value, showColumnCommentsInHeader.value, hideColumnHeaderActions.value]);
 const headerMetadataFontSize = computed(() => Math.max(11, tableFontSize.value - 2));
 let columnHeaderMeasureContext: CanvasRenderingContext2D | null | undefined;
 let triggerGrowColumnWidths: (() => void) | undefined;
@@ -3561,6 +3595,7 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   density: columnWidthDensity,
   widthMode: columnWidthMode,
   compactColumnHeaderActions,
+  hideColumnHeaderActions,
   columnIndexIndicators: visibleColumnIndexIndicators,
   cacheKey: columnWidthCacheKey,
   resultKey: computed(() => props.columnWidthResultKey),
@@ -5121,7 +5156,7 @@ function loadAllRowsAndGoToLast() {
 }
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
-  if (reloadFromFirstRow && loadAllWouldDiscardEdits.value) return;
+  if (paginationBlocked.value || (reloadFromFirstRow && loadAllWouldDiscardEdits.value)) return;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -5206,7 +5241,7 @@ function checkInfiniteScroll(scroller: HTMLElement) {
   requestAnimationFrame(() => {
     infiniteScrollCheckScheduled = false;
     // Only trigger when near bottom AND page has changed since last trigger
-    if (isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
+    if (!paginationBlocked.value && isDataGridNearScrollBottom(scroller) && currentPage.value !== lastInfiniteScrollPage) {
       lastInfiniteScrollPage = currentPage.value;
       infiniteScrollNextPage();
     }
@@ -5421,6 +5456,7 @@ async function calculateTotalRowCount() {
 // --- Editing (composable) ---
 
 async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolean> {
+  if (props.result.raw_blob_cells?.some((cell) => request.dirtyRows.has(cell.row_index))) return false;
   const tableMeta = props.tableMeta;
   const connectionId = props.connectionId;
   if (!tableMeta || !connectionId) return false;
@@ -5450,6 +5486,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
       const condition = await buildDataGridContextFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId),
+        compatibilityMode: resolvedDatabaseType.value === "kingbase" ? connectionStore.getConfig(connectionId)?.database_info?.compatibilityMode : undefined,
         columnName,
         columnInfo: tableMeta.columns.find((column) => column.name.toLocaleLowerCase() === columnName.toLocaleLowerCase()),
         mode: value === null ? "is-null" : "equals",
@@ -5493,7 +5530,7 @@ async function refreshSavedRows(request: SavedRowRefreshRequest): Promise<boolea
     primaryKeys: tableMeta.primaryKeys,
     largeValuePreview: "largeValuePreviewSize" in largeValuePreviewOptions,
   });
-  if (!refreshed || !request.isCurrent()) return false;
+  if (!refreshed || refreshed.raw_blob_cells?.length || !request.isCurrent()) return false;
   const patches = dataGridSavedRowRefreshPatches(planResult.plan, request.columns, props.sourceColumns, refreshed.columns, refreshed.rows);
   if (!patches) return false;
 
@@ -5569,6 +5606,51 @@ watch(saveConfirmOpen, (isOpen) => {
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
 });
 
+const pendingRevertConfirmation = ref<DataGridRevertConfirmationRequest | null>(null);
+let resolveRevertConfirmation: ((confirmed: boolean) => void) | undefined;
+function settleRevertSavedConfirmation(confirmed: boolean) {
+  const resolve = resolveRevertConfirmation;
+  resolveRevertConfirmation = undefined;
+  pendingRevertConfirmation.value = null;
+  resolve?.(confirmed);
+}
+const revertSavedConfirmOpen = computed({
+  get: () => !!pendingRevertConfirmation.value,
+  set: (next: boolean) => {
+    if (!next) settleRevertSavedConfirmation(false);
+  },
+});
+function requestRevertSavedConfirmation(request: DataGridRevertConfirmationRequest): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (pendingRevertConfirmation.value) {
+      resolve(false);
+      return;
+    }
+    pendingRevertConfirmation.value = request;
+    resolveRevertConfirmation = resolve;
+  });
+}
+function confirmRevertSavedDialog() {
+  settleRevertSavedConfirmation(!props.databaseActionsDisabled);
+}
+onUnmounted(() => settleRevertSavedConfirmation(false));
+
+function formatSavedBatchSummary(batch: { updates: number; inserts: number; deletes: number }): string {
+  const parts: string[] = [];
+  if (batch.updates > 0) parts.push(t("grid.revertSavedUpdates", { count: batch.updates }));
+  if (batch.inserts > 0) parts.push(t("grid.revertSavedInserts", { count: batch.inserts }));
+  if (batch.deletes > 0) parts.push(t("grid.revertSavedDeletes", { count: batch.deletes }));
+  return parts.join(" · ");
+}
+
+const revertSavedConfirmSql = computed(() => pendingRevertConfirmation.value?.batch.rollbackStatements.join("\n") ?? "");
+const revertSavedConfirmDetails = computed(() => {
+  const batch = pendingRevertConfirmation.value?.batch;
+  if (!batch) return "";
+  const lines = [batch.tableLabel ? t("grid.revertSavedTarget", { target: batch.tableLabel }) : "", formatSavedBatchSummary(batch), t("grid.revertSavedTabScopeNotice")];
+  return lines.filter(Boolean).join("\n");
+});
+
 let resyncDetailEditOnDiscard: (() => void) | undefined;
 
 const editor = useDataGridEditor({
@@ -5600,7 +5682,9 @@ const editor = useDataGridEditor({
   dataGridQuickEntryEnabled: computed(() => settingsStore.editorSettings.dataGridQuickEntry),
   confirmDangerousRowDeletion: computed(() => settingsStore.editorSettings.confirmDangerousSqlExecution),
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
+  confirmRevertSavedChange: computed(() => requestRevertSavedConfirmation),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
+  quoteIdentifiersInSaveSql: computed(() => settingsStore.editorSettings.generateSqlQuoteIdentifiers),
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,
   normalizeEditorInput: (value) => (usesMongoDocumentGridValues.value ? mongoDocumentGridInputValue(value) : value),
@@ -5672,6 +5756,12 @@ const {
   requestDeleteRows,
   cloneRows: cloneEditorRows,
   saveChanges,
+  revertSavedChange,
+  isRevertingSavedChange,
+  savedRevertHistory,
+  latestSavedBatch,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
   executeConditionalUpdate,
   cancelConditionalUpdate,
   discardChanges,
@@ -5713,6 +5803,11 @@ const sqlPreviewPanelProps = computed(() => ({
   loading: isPreviewLoading.value,
   canUndo: canUndoPendingChange.value,
   canRedo: canRedoPendingChange.value,
+  canRevertSaved: canRevertSavedChange.value && !props.databaseActionsDisabled,
+  revertSavedDisabledReason: revertSavedDisabledReason.value,
+  revertingSaved: isRevertingSavedChange.value,
+  savedRollbackSql: latestSavedRollbackSql.value,
+  onRevertSaved: onToolbarRevertSaved,
   onUndo: undoGridChange,
   onRedo: redoGridChange,
   onClose: closeSqlPreview,
@@ -5789,7 +5884,7 @@ async function openSqlPreview() {
   const stmts = await previewChanges();
   if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return;
   previewSqlText.value = stmts.join("\n");
-  if (stmts.length > 0 || previewValidationMessage.value) {
+  if (stmts.length > 0 || previewValidationMessage.value || latestSavedBatch.value) {
     sqlPreviewMode.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault ? "dialog" : "panel";
   }
 }
@@ -6244,6 +6339,7 @@ function prepareFullReload() {
 }
 
 async function onToolbarRefresh() {
+  if (props.databaseActionsDisabled) return;
   if (typedWhereDraft.value) {
     beginStructuredFilterApply();
     commitTypedWhereDraft();
@@ -6252,6 +6348,7 @@ async function onToolbarRefresh() {
 }
 
 async function reloadTableData(intent: DataGridReloadIntent) {
+  if (props.databaseActionsDisabled) return;
   const currentResultTab = props.context === "results" && props.tabId ? queryStore.tabs.find((candidate) => candidate.id === props.tabId) : undefined;
   const groupPendingState = currentResultTab?.mode === "query" ? tabResultGroupPendingChangesState(currentResultTab) : undefined;
   if (intent === "auto-refresh" && (isSaving.value || props.loading || hasPendingChanges.value || hasPendingDataEditorDraft.value || groupPendingState !== undefined)) {
@@ -6291,9 +6388,20 @@ async function onToolbarCommit() {
 }
 
 function onToolbarRollback() {
+  if (props.databaseActionsDisabled) return;
   discardChanges();
   prepareFullReload();
   emit("reload", props.sql, searchText.value, currentWhereInput(), effectiveOrderBy(), pageSize.value, (currentPage.value - 1) * pageSize.value);
+}
+
+async function onToolbarRevertSaved() {
+  if (props.databaseActionsDisabled) return;
+  const outcome = await revertSavedChange();
+  if (outcome.status === "reverted") {
+    toast(t("grid.revertSavedChangeSuccess"), 3000);
+  } else if (outcome.status === "error" && outcome.message) {
+    toast(outcome.message, 5000);
+  }
 }
 
 function addRow() {
@@ -6304,7 +6412,7 @@ function addRow() {
 const refreshToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t("grid.refresh"),
   tooltip: `${t("grid.refresh")} (${shortcutMod}+R)`,
-  disabled: isSaving.value,
+  disabled: isSaving.value || !!props.databaseActionsDisabled,
   loading: props.loading,
   onTrigger: onToolbarRefresh,
 }));
@@ -6392,6 +6500,10 @@ async function handleAddRowMenuSelect(value: string) {
     insertRowsDialogOpen.value = true;
     return;
   }
+  if (value === "insert-json") {
+    if (canInsertRows.value) openJsonDocumentDialog();
+    return;
+  }
   if (value === "position-above") {
     insertPosition.value = "above";
     return;
@@ -6407,12 +6519,56 @@ async function handleAddRowMenuSelect(value: string) {
   insertRows(1, "end");
 }
 
+// Only MongoDB collection grids offer the Insert JSON Document / Edit Row dialogs.
+const supportsJsonDocuments = computed(() => !!props.mongoCollectionGrid && !!props.jsonDocumentEditor && !!effectiveEditable.value);
+const canWriteJsonDocuments = computed(() => supportsJsonDocuments.value && canReloadWithoutDiscardingEdits.value);
+
+// Edit Row needs exactly one selected, already-stored row; edits to it go
+// through the Document JSON Editor, so the row must not have pending changes.
+const editRowSourceIndex = computed(() => {
+  if (!canWriteJsonDocuments.value) return undefined;
+  const rowIds = selectedOrCurrentRowIds();
+  if (rowIds.length !== 1) return undefined;
+  const item = getRowItem(rowIds[0]!);
+  if (!item || item.isNew || item.isDraft || item.isDeleted || item.sourceIndex === undefined) return undefined;
+  if (item.isDirtyCol.some(Boolean)) return undefined;
+  return item.sourceIndex;
+});
+
+function openJsonDocumentDialog(sourceIndex?: number) {
+  if (!canWriteJsonDocuments.value) return;
+  const session = props.jsonDocumentEditor?.(sourceIndex);
+  if (!session) return;
+  jsonDocumentDialog.value = session;
+  jsonDocumentDialogOpen.value = true;
+}
+
+function openEditRowDialog() {
+  const sourceIndex = editRowSourceIndex.value;
+  if (sourceIndex !== undefined) openJsonDocumentDialog(sourceIndex);
+}
+
+async function submitJsonDocumentDialog(text: string) {
+  const session = jsonDocumentDialog.value;
+  if (!session || !canWriteJsonDocuments.value || (session.mode === "insert" && !canInsertRows.value)) throw new Error(t("grid.jsonDocumentReopen"));
+  await session.submit(text);
+}
+
+const editRowToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
+  label: t("grid.editRow"),
+  tooltip: editRowSourceIndex.value === undefined ? t("grid.editRowSelectHint") : t("grid.editRow"),
+  visible: supportsJsonDocuments.value,
+  disabled: editRowSourceIndex.value === undefined,
+  onTrigger: openEditRowDialog,
+}));
+
 const addRowToolbarCapability = computed<DataGridToolbarAddRowCapability>(() => ({
   label: t("grid.addRow"),
   tooltip: `${t("grid.addRow")} (${shortcutMod}+N)`,
   visible: canInsertRows.value,
   items: [
     { value: "insert-multiple", label: t("grid.insertMultipleRows") },
+    ...(supportsJsonDocuments.value ? [{ value: "insert-json", label: t("grid.insertJsonDocument"), disabled: !canWriteJsonDocuments.value }] : []),
     { value: "paste-new-rows", label: t("grid.pasteAsNewRows"), disabled: isSaving.value || isConditionalUpdateActive.value },
     {
       value: "position-above",
@@ -6800,7 +6956,7 @@ async function confirmDropColumns() {
 }
 const previewToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(previewLabelKey.value),
-  visible: saveToolbarState.value.showActions && pendingChangeCount.value > 0,
+  visible: saveToolbarState.value.showActions && (pendingChangeCount.value > 0 || !!latestSavedBatch.value),
   disabled: isPreviewLoading.value,
   loading: isPreviewLoading.value,
   onTrigger: openSqlPreview,
@@ -6853,9 +7009,36 @@ const bulkSaveStatus = computed(() => {
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
-  disabled: saveToolbarState.value.actionsDisabled,
+  disabled: saveToolbarState.value.actionsDisabled || (useTransaction.value && !!props.databaseActionsDisabled),
   onTrigger: useTransaction.value ? onToolbarRollback : discardChanges,
 }));
+const latestSavedRollbackSql = computed(() => latestSavedBatch.value?.rollbackStatements.join("\n") ?? "");
+const revertSavedToolbarTooltip = computed(() => {
+  if (revertSavedDisabledReason.value) return revertSavedDisabledReason.value;
+  const latest = latestSavedBatch.value;
+  if (!latest) return t("grid.revertSavedChange");
+  const summary = formatSavedBatchSummary(latest);
+  const parts = [summary ? t("grid.revertSavedTooltipWithSummary", { summary }) : t("grid.revertSavedChange")];
+  if (savedRevertHistory.value.length > 1) {
+    parts.push(t("grid.revertSavedHistoryCount", { count: savedRevertHistory.value.length }));
+  }
+  parts.push(t("grid.revertSavedTabScopeNotice"));
+  return parts.join(" · ");
+});
+const revertSavedToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
+  label: t("grid.revertSavedChange"),
+  tooltip: revertSavedToolbarTooltip.value,
+  visible: saveToolbarState.value.showActions && !!latestSavedBatch.value,
+  disabled: !canRevertSavedChange.value || !!props.databaseActionsDisabled,
+  loading: isRevertingSavedChange.value,
+  onTrigger: onToolbarRevertSaved,
+}));
+watch(
+  () => revertSavedToolbarCapability.value.visible,
+  (visible, previousVisible) => {
+    if (previousVisible && !visible) resetDataGridTopbarOverflowCompact();
+  },
+);
 
 // #13237: run the in-memory result-cell filters inside the existing client
 // filter pipeline, so empty states, the funnel, the local-filter chip and the
@@ -7338,34 +7521,44 @@ const largeValueRuntimeInstance = useDataGridLargeValues({
 largeValueRuntime = largeValueRuntimeInstance;
 const { isLargeValuePreview, isPendingDecode, formatGridItemCell, formatGridItemCellForConfirmation, resolveLargeValueCells, hydrateLargeValueCells, reportLargeValueLoadError, cloneRow, cloneRows } = largeValueRuntimeInstance;
 
-// Pagination/refresh replaces tab.result without remounting the grid, so the
-// page-scoped full-text state must follow the result it was loaded for; the
-// next page starts from the byte-budgeted preview again (#12289).
+// A replacement result is a new page, with its own preview and load request.
 watch(
-  () => props.result,
-  () => {
-    tableDataFullTextMode.value = false;
-    tableDataPreviewNoticeDismissed.value = false;
+  [() => props.result, autoLoadTablePageText],
+  ([result, automatic], [previousResult]) => {
+    if (result !== previousResult) {
+      tableDataFullTextMode.value = false;
+      tableDataPreviewNoticeDismissed.value = false;
+    }
+    if (automatic && tableDataPreviewTruncated.value && !tableDataFullTextMode.value) {
+      void loadCurrentPageFullText("automatic");
+    }
   },
+  { immediate: true, flush: "post" },
 );
 
-async function loadCurrentPageFullText() {
+async function loadCurrentPageFullText(source: "manual" | "automatic" = "manual") {
   if (tableDataFullTextLoading.value || !props.tableMeta) return;
   const sourceResult = props.result;
-  tableDataFullTextLoading.value = true;
+  const request = { result: sourceResult };
+  tableDataFullTextRequest.value = request;
+  const isCurrent = () => props.result === sourceResult && tableDataFullTextRequest.value === request;
+  logDataGridTiming("[DBX][DataGrid:full-text:start]", { source });
   try {
     const rowIds = displayRowRefs.value.filter((ref) => !("isDraft" in ref)).map((ref) => ref.id);
     const columnIndexes = sourceResult.columns.map((_, index) => index);
     const count = await hydrateLargeValueCells(rowIds, columnIndexes);
-    if (props.result !== sourceResult) return;
+    if (!isCurrent()) return;
     tableDataFullTextMode.value = true;
     tableDataPreviewNoticeDismissed.value = true;
     clearCellFormatCache();
-    toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
-  } catch (error: any) {
+    logDataGridTiming("[DBX][DataGrid:full-text:complete]", { source, count });
+    if (source === "manual") toast(t("grid.tableDataPreviewLoaded", { count }), 3000);
+  } catch (error: unknown) {
+    if (!isCurrent()) return;
+    appendDebugLog("warn", "[DBX][DataGrid:full-text:failed]", { source, errorName: error instanceof Error ? error.name : undefined });
     toast(t("grid.tableDataPreviewLoadFailed", { message: translateBackendError(t, error) }), 5000);
   } finally {
-    tableDataFullTextLoading.value = false;
+    if (tableDataFullTextRequest.value === request) tableDataFullTextRequest.value = undefined;
   }
 }
 
@@ -8660,6 +8853,21 @@ const mongoJsonPreviewText = computed(() => mongoJsonPreview.value.slice(0, mong
 const mongoJsonPreviewTruncated = computed(() => mongoJsonPreviewText.value.length < mongoJsonPreview.value.length);
 const mongoJsonPreviewUsesCodeEditor = computed(() => !!mongoJsonPreviewText.value && !mongoJsonPreviewTruncated.value);
 
+// The Row Details dialog's JSON tab shows the stored MongoDB document, not the
+// grid's flattened cells; new rows have no stored document yet.
+const rowDetailMongoJson = computed(() => {
+  if (!canShowMongoJsonPreview.value || rowDetailDialogRowId.value === null) return undefined;
+  const item = getRowItem(rowDetailDialogRowId.value);
+  if (item?.sourceIndex === undefined) return undefined;
+  const document = props.result.mongo_documents?.[item.sourceIndex];
+  if (document === undefined) return undefined;
+  try {
+    return JSON.stringify(mongoDocumentRelaxedExtendedJson(document), null, 2);
+  } catch {
+    return undefined;
+  }
+});
+
 watch(canShowMongoJsonPreview, (available) => {
   if (!available) showMongoJsonPreview.value = false;
 });
@@ -8845,6 +9053,7 @@ async function prefetchDetailSqlCondition() {
     const condition = await buildDataGridContextFilterCondition({
       databaseType: resolvedDatabaseType.value,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+      compatibilityMode: gridCompatibilityMode.value,
       columnName: detail.column,
       columnInfo: filterColumnInfoForGridColumn(detail.colIndex, detail.column),
       mode: "equals",
@@ -9106,7 +9315,7 @@ function toggleCellDetailMetadataCollapsed() {
 }
 
 function applyColumnSort(column: string, columnIndex: number, direction: "asc" | "desc" | null, mode: DataGridSortMode = "database") {
-  if (getIsResizing()) return;
+  if (getIsResizing() || (mode === "database" && props.databaseActionsDisabled)) return;
   if (mode === "local" && direction && props.result.large_value_cells?.some((cell) => cell.column_index === columnIndex)) {
     toast(t("grid.largeValueLocalSortUnavailable"), 5000);
     return;
@@ -9150,7 +9359,7 @@ function selectHeaderSort(value: string, column: string, columnIndex: number) {
 }
 
 function toggleHeaderSort(column: string, columnIndex: number): void {
-  const mode = props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value) ? localSortMode.value : "local";
+  const mode = canSortOnDatabase.value ? localSortMode.value : "local";
   const direction = columnIsSorted(column, columnIndex) && sortDir.value === "asc" ? "desc" : "asc";
   headerSortMenuOpenColumn.value = null;
   applyColumnSort(column, columnIndex, direction, mode);
@@ -9173,6 +9382,7 @@ async function contextFilterCondition(target: ContextFilterTarget, mode: FilterM
   const condition = await buildDataGridContextFilterCondition({
     databaseType: resolvedDatabaseType.value,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+    compatibilityMode: gridCompatibilityMode.value,
     columnName,
     columnInfo: target.columnInfo,
     mode,
@@ -9773,7 +9983,7 @@ const canvasSurfaceWidth = computed(() => {
 // active type palette has to take part or a recolor never repaints.
 const dataGridTypeColorKey = computed(() => {
   const settings = settingsStore.editorSettings;
-  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId);
+  const colors = resolveActiveDataGridTypeColors(settings.dataGridTypeColorSchemes, settings.activeDataGridTypeColorSchemeId, settings.dataGridThemeTypeColorSchemeIds[isDark.value ? "dark" : "light"]);
   return colors ? DATA_GRID_TYPE_COLOR_KEYS.map((key) => colors[key]).join(",") : "auto";
 });
 const canvasRenderStyleKey = computed(
@@ -10805,6 +11015,7 @@ const exportProgressState = ref({
   runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
+  webQueryResultDownload: undefined as { exportId: string; generation: string } | undefined,
   startedAt: undefined as number | undefined,
   finishedAt: undefined as number | undefined,
 });
@@ -10825,7 +11036,8 @@ const userFacingSql = ref("");
 let userFacingSqlGeneration = 0;
 // Legacy snapshots may retain a display page without the actual execution text.
 // Do not present the original, unpaginated statement as the executed SQL there.
-const actualExecutionSql = computed(() => props.result.sqlPage?.executedSql || props.result.executedStatement || (!props.pageSql ? props.result.sourceStatement || props.sql || "" : ""));
+const resultSourceSqlWithPreamble = computed(() => (props.result.sourceStatement ? prependSqlServerBatchPreamble(props.result.sourcePreamble, props.result.sourceStatement) : undefined));
+const actualExecutionSql = computed(() => props.result.sqlPage?.executedSql || props.result.executedStatement || (!props.pageSql ? resultSourceSqlWithPreamble.value || props.sql || "" : ""));
 // Both copy entries use the same reconstructed SQL for the displayed result.
 const canCopyQuickQuerySql = computed(() => !!userFacingSql.value && !props.loading && !isApplyingWhere.value && !isQueryExecutionErrorResult(props.result));
 
@@ -10857,7 +11069,7 @@ function visibleSelectColumns(): string[] | undefined {
 
 async function syncUserFacingSql() {
   const generation = ++userFacingSqlGeneration;
-  const executionSql = (props.result.sqlPage?.sql || props.pageSql || props.result.sourceStatement || props.sql)?.trim() ?? "";
+  const executionSql = (props.result.sqlPage?.sql || props.pageSql || resultSourceSqlWithPreamble.value || props.sql)?.trim() ?? "";
   const includeDatabaseName = settingsStore.editorSettings.generateSqlIncludeDatabaseName;
   const hasPreviewProjection = executionSql.includes("__DBX_LARGE_VALUE_BYTES_");
   const projectedColumns = visibleSelectColumns();
@@ -10917,6 +11129,7 @@ watch(
     props.result,
     props.result.sqlPage,
     props.result.sourceStatement,
+    props.result.sourcePreamble,
     props.context,
     props.tableMeta,
     props.pageLimit,
@@ -10997,8 +11210,9 @@ const {
   hasUniqueQueryInsertTarget: computed(() => props.hasUniqueQueryInsertTarget === true),
   copyInsertTargetLabel: computed(() => props.tableMeta?.tableName ?? props.customSaveHandler?.targetLabel),
   mongoUpdateTarget: computed(() => props.mongoUpdateTarget),
-  databaseType: computed(() => props.databaseType),
+  databaseType: resolvedDatabaseType,
   identifierQuote: computed(() => connectionStore.connectionIdentifierQuote(props.connectionId)),
+  compatibilityMode: gridCompatibilityMode,
   connectionId: computed(() => props.connectionId),
   database: computed(() => props.executionDatabase ?? props.database),
   context: computed(() => props.context),
@@ -12475,8 +12689,7 @@ const conditionalBulkEditTarget = computed<ConditionalBulkEditTarget | null>(() 
   const columnInfo = props.tableMeta.columns.find((column) => column.name.toLowerCase() === sourceColumn.toLowerCase());
   if (!columnInfo) return null;
   if (columnInfo.is_primary_key || props.tableMeta.primaryKeys.some((primaryKey) => primaryKey.toLowerCase() === columnInfo.name.toLowerCase())) return null;
-  const extra = columnInfo.extra?.toLowerCase() ?? "";
-  if (extra.includes("generated always as") && !extra.includes("identity")) return null;
+  if (isComputedOrGeneratedColumnInfo(columnInfo)) return null;
   if (!selectionHasEditableCells()) return null;
   const hasExistingTarget = editableSelectionCells().some(({ item }) => !item.isNew && !item.isDraft);
   if (!hasExistingTarget) return null;
@@ -14892,7 +15105,14 @@ async function copyAlterColumnSql(operation: "alter" | "add") {
   const database = tableMeta.database ?? props.database;
 
   const sqlPromise = (async () => {
-    const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
+    // Kingbase compatibility mode is database-specific. A connection-wide
+    // quote cannot authorize a MySQL AUTO_INCREMENT preview for another DB.
+    let identifierQuote: string | undefined;
+    if (connectionId && databaseType === "kingbase") {
+      if (database) identifierQuote = await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database);
+    } else if (connectionId) {
+      identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+    }
     return buildDataGridMultiColumnAlterSql({
       operation,
       columns: targetColumns,
@@ -15203,11 +15423,18 @@ const rawDdlContent = ref("");
 // #16698: the table-info DDL page owns its switches; the editor settings only seed them.
 // The grid is remounted when the user leaves the tab, so the choice rides along in
 // the drawer's own UI state instead of the shared editor settings.
-const ddlPreferences = ref<DdlTextPreferences>(tableInfoState.initialState.ddlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(tableInfoState.initialState.ddlPreferences ?? settingsStore.editorSettings));
 if (props.context === "table-data") {
   tableInfoState.track(() => ({ open: showTableInfo.value, tab: showTableInfo.value ? activeTableInfoTab.value : undefined, ddlPreferences: ddlPreferences.value }));
 }
-const ddlContent = computed(() => applyTableDdlPreviewPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value));
+const ddlContent = computed(() =>
+  applyTableDdlPreviewPreferences(rawDdlContent.value, resolvedDatabaseType.value, ddlPreferences.value, {
+    dialect: sqlFormatDialectForDbType(resolvedDatabaseType.value),
+    schema: props.tableMeta?.schema || props.schema || undefined,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierQuote: props.connectionId ? connectionStore.connectionIdentifierQuote?.(props.connectionId) : undefined,
+  }),
+);
 const tableInfoColumns = ref<ColumnInfo[]>(props.tableMeta?.columns ?? []);
 const tableInfoColumnsLoading = ref(false);
 const tableInfoColumnsRequestGeneration = ref(0);
@@ -15500,13 +15727,13 @@ async function probeTablePartitionStatus() {
   const schema = props.tableMeta?.schema || props.schema || (isSchemaAware(resolvedDatabaseType.value) ? "" : props.database) || "";
   const tableName = props.tableMeta?.tableName;
   const identity = currentIndexTableIdentity.value;
-  if (!tableMetadataCapabilities.value.partitions || !connectionId || !database || !tableName || !identity) {
+  if (!tableMetadataCapabilities.value.partitions || !connectionId || (!database && !schema) || !tableName || !identity) {
     isPartitionedTable.value = false;
     partitionStatusResolved.value = true;
     return;
   }
   try {
-    const status = await api.getTablePartitionStatus(connectionId, database, schema, tableName);
+    const status = await api.getTablePartitionStatus(connectionId, database || "", schema, tableName);
     if (identity !== currentIndexTableIdentity.value) return;
     isPartitionedTable.value = status.isPartitionedParent || status.isPartition;
   } catch {
@@ -15950,6 +16177,7 @@ async function loadForeignKeyDisplayLabels() {
           const whereInput = await buildColumnValuesFilterCondition({
             databaseType: resolvedDatabaseType.value,
             identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+            compatibilityMode: gridCompatibilityMode.value,
             columnName: config.refColumn,
             columnInfo: refColumnInfo,
             values: batch,
@@ -15962,6 +16190,7 @@ async function loadForeignKeyDisplayLabels() {
             const filterCondition = await buildDataGridContextFilterCondition({
               databaseType: resolvedDatabaseType.value,
               identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+              compatibilityMode: gridCompatibilityMode.value,
               columnName: filter.column,
               mode: filter.mode,
               value: !filterModeNeedsValue(filter.mode) || filterModeUsesList(filter.mode) ? null : parseFilterValue(filter.value ?? "", filterColumnInfo, resolvedDatabaseType.value),
@@ -16086,6 +16315,7 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number)
       buildColumnValueFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        compatibilityMode: gridCompatibilityMode.value,
         columnName: foreignKey.ref_column,
         columnInfo: props.tableMeta?.columns.find((column) => column.name.toLowerCase() === foreignKey.column.toLowerCase()),
         rawValue: String(value),
@@ -16378,6 +16608,7 @@ onActivated(() => {
 });
 onDeactivated(() => {
   resultStatisticsOpen.value = false;
+  tablePrivilegesOpen.value = false;
   if (sqlPreviewMode.value === "dialog") closeSqlPreview();
   gridClipboardActive = false;
   binaryTextPreviewDetail.value = null;
@@ -16615,6 +16846,10 @@ defineExpose({
   onToolbarRefresh,
   onToolbarCommit,
   onToolbarRollback,
+  onToolbarRevertSaved,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
+  savedRevertHistory,
   prepareFullReload,
   resetInfiniteScrollState,
   showDdl: showTableInfo,
@@ -17169,6 +17404,20 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         ]
       : [];
 
+  const headerColumn = contextHeaderColumn.value;
+  const headerTools: CellMenuItem[] = [];
+  if (hideColumnHeaderActions.value && headerColumnIndex !== null && headerColumn) {
+    if (headerColumnSortable(headerColumnIndex)) {
+      const sortItems = sortMenuItems(headerColumn, headerColumnIndex).flatMap(({ label, value, icon, checked, disabled, separatorBefore }) => [
+        ...(separatorBefore ? [{ label: "", separator: true }] : []),
+        { label, icon, checked, disabled, action: () => selectHeaderSort(value, headerColumn, headerColumnIndex) },
+      ]);
+      headerTools.push({ label: t("grid.sortOptions"), icon: ArrowUpDown, children: sortItems });
+    }
+    headerTools.push({ label: t("grid.localFilter"), icon: Filter, action: () => openCompactLocalFilter(headerColumnIndex, "local") });
+    if (canUseServerColumnFilter.value) headerTools.push({ label: t("grid.databaseValueFilter"), icon: Database, action: () => openCompactLocalFilter(headerColumnIndex, "server") });
+  }
+
   return createDataGridContextMenuItems(
     pasteFromHeader,
     createDataGridColumnContextMenuItems({
@@ -17181,7 +17430,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canFilter: canUseWhereSearch.value || canClientFilterResult.value,
       hasSort: !!sortCol.value,
       sortMode: localSortMode.value,
-      databaseSortEnabled: props.databaseSortEnabled !== false && databaseSortSupportedForDatabase(resolvedDatabaseType.value),
+      databaseSortEnabled: canSortOnDatabase.value,
       frozenColumnCount: frozenColumnCount.value,
       contextVisibleColIdx: contextHeaderVisibleColIdx.value ?? undefined,
       hasColumnSelection: hasColumnSelection.value,
@@ -17279,6 +17528,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
       canDeleteColumn: canShowContextDeleteColumn ? !deleteColumnToolbarCapability.value.disabled : undefined,
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
+      headerTools,
       formatterSubmenu: columnFormatterContextMenuItem(),
       highlightSubmenu: highlightSubmenu(),
     }),
@@ -17451,7 +17701,7 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
         shortcut: "Mod+R",
-        disabled: () => isSaving.value,
+        disabled: () => isSaving.value || !!props.databaseActionsDisabled,
       },
     ],
   );
@@ -17556,7 +17806,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           v-if="showDataGridTopbar"
           :data-grid-toolbar-layout="settingsStore.editorSettings.dataGridToolbarLayout"
           class="data-grid-topbar-shell min-w-0 shrink-0 border-b bg-muted/20"
-          :class="splitDataGridToolbar ? 'grid h-16 grid-cols-[auto_minmax(0,1fr)] grid-rows-2' : 'flex h-8 items-center'"
+          :class="[splitDataGridToolbar ? 'grid grid-cols-[auto_minmax(0,1fr)]' : 'flex items-center', splitDataGridToolbar ? (hasSearchBarSlot ? 'grid-rows-[2rem_auto] min-h-16' : 'h-16 grid-rows-2') : hasSearchBarSlot ? 'min-h-8' : 'h-8']"
         >
           <div v-if="hasResultToolbarLeadingSlot" data-grid-topbar-row="actions" class="flex shrink-0 items-center border-r" :class="splitDataGridToolbar ? 'col-start-1 row-start-1' : ''">
             <slot name="result-toolbar-leading" :compact="compactDataGridToolbarLeading" />
@@ -17696,12 +17946,14 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             :refresh="refreshToolbarCapability"
             :auto-refresh="autoRefreshToolbarCapability"
             :add-row="addRowToolbarCapability"
+            :edit-row="editRowToolbarCapability"
             :delete-row="deleteRowToolbarCapability"
             :transpose="transposeToolbarCapability"
             :layer-preview="layerPreviewToolbarCapability"
             :preview="previewToolbarCapability"
             :save="saveToolbarCapability"
             :rollback="rollbackToolbarCapability"
+            :revert-saved="revertSavedToolbarCapability"
             @wheel="onDataGridTopbarFixedActionWheel"
           >
             <template #leading>
@@ -17717,7 +17969,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :aria-label="t('grid.tableDataPreviewLoadPageShortTitle')"
                     class="data-grid-topbar-action-button h-5 shrink-0 text-xs px-1.5"
                     :class="{ 'data-grid-topbar-action-button--compact': compactDataGridToolbarActions }"
-                    @click="loadCurrentPageFullText"
+                    @click="loadCurrentPageFullText()"
                   >
                     <Info class="data-grid-topbar-action-icon w-3 h-3 text-amber-600 dark:text-amber-400" />
                     <span class="data-grid-topbar-action-label" :class="{ 'data-grid-topbar-action-label--compact': compactDataGridToolbarActions }">{{ t("grid.tableDataPreviewLoadPageShort") }}</span>
@@ -17917,7 +18169,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         <div v-if="showTableDataPreviewNotice" data-grid-preview-notice class="shrink-0 px-3 py-1.5 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-700 dark:text-amber-300 flex flex-wrap items-center gap-x-2 gap-y-1">
           <Info class="h-3.5 w-3.5 shrink-0" />
           <span>{{ t("grid.tableDataPreviewNotice") }}</span>
-          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText">
+          <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 disabled:opacity-50 dark:hover:text-amber-100" :disabled="tableDataFullTextLoading" @click="loadCurrentPageFullText()">
             {{ tableDataFullTextLoading ? t("grid.tableDataPreviewLoading") : t("grid.tableDataPreviewLoadPage") }}
           </button>
           <div class="ml-auto flex shrink-0 items-center gap-1.5">
@@ -17937,14 +18189,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
         </div>
 
-        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex shrink-0 items-center gap-2 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
-          <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
-          <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
-          <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
-          <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
-          <button type="button" class="ml-auto shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
-            <X class="size-3.5" />
-          </button>
+        <div v-if="duplicateColumnMappings && !duplicateWarningDismissed" role="status" class="flex flex-wrap shrink-0 items-center gap-x-2 gap-y-1 border-b border-amber-500/25 bg-amber-500/10 px-3 py-1 text-xs text-amber-800 dark:text-amber-300">
+          <div class="flex min-w-0 grow basis-64 items-center gap-2">
+            <AlertTriangle class="size-3.5 shrink-0" aria-hidden="true" />
+            <span class="shrink-0 font-medium">{{ t("grid.duplicateColumnTitle") }}</span>
+            <code class="truncate rounded bg-amber-500/10 px-1.5 py-0.5" :title="duplicateColumnMappings">{{ duplicateColumnMappings }}</code>
+            <span class="shrink-0 text-muted-foreground">{{ t("grid.duplicateColumnDisplay") }}</span>
+          </div>
+          <div class="ml-auto flex shrink-0 items-center gap-1.5">
+            <button type="button" class="font-medium underline underline-offset-2 decoration-dotted hover:text-amber-900 dark:hover:text-amber-100" @click="hideDuplicateWarningToday">
+              {{ t("grid.duplicateColumnHideToday") }}
+            </button>
+            <button type="button" class="shrink-0 rounded p-0.5 hover:bg-amber-500/15" :aria-label="t('grid.dismiss')" @click="duplicateWarningDismissed = true">
+              <X class="size-3.5" />
+            </button>
+          </div>
         </div>
         <!-- Truncation warning banner -->
         <div v-if="showTruncationWarning" class="shrink-0 px-3 py-1 bg-amber-500/10 border-b border-amber-500/20 text-xs text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
@@ -18398,7 +18657,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                         }"
                       >
                         <LightDropdownMenu
-                          v-if="headerColumnSortable(col.actualColIdx)"
+                          v-if="!hideColumnHeaderActions && headerColumnSortable(col.actualColIdx)"
                           :items="sortMenuItems(col.name, col.actualColIdx)"
                           :open="headerSortMenuOpenColumn === col.actualColIdx"
                           :selected-value="selectedSortMenuValue(col.name, col.actualColIdx)"
@@ -18432,7 +18691,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           </template>
                         </LightDropdownMenu>
                         <LightDropdownMenu
-                          v-if="compactColumnHeaderActions"
+                          v-if="compactColumnHeaderActions && !hideColumnHeaderActions"
                           :items="compactColumnActionMenuItems(col.actualColIdx)"
                           :open="headerActionMenuOpenColumn === col.actualColIdx"
                           check-position="none"
@@ -18457,6 +18716,10 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             </button>
                           </template>
                         </LightDropdownMenu>
+                        <span v-if="hideColumnHeaderActions && columnIsSorted(col.name, col.actualColIdx)" class="shrink-0 text-primary" :aria-label="`${t('grid.sort')}: ${sortDir.toUpperCase()}`">
+                          <ArrowUp v-if="sortDir === 'asc'" class="size-3" />
+                          <ArrowDown v-else class="size-3" />
+                        </span>
                         <Popover :open="formatterOpenColumn === col.actualColIdx" @update:open="(value: boolean) => handleColumnFormatterOpenChange(value, col.actualColIdx)">
                           <PopoverAnchor v-if="compactColumnHeaderActions" as-child>
                             <span class="pointer-events-none absolute right-3 top-1/2 h-px w-px -translate-y-1/2" />
@@ -19441,6 +19704,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   <span class="table-info-action-label">{{ t("contextMenu.dropAllIndexes") }}</span>
                 </Button>
               </div>
+              <Button v-if="tablePrivilegesTarget" variant="ghost" size="icon" class="h-5 w-5 shrink-0" :title="t('grid.postgresTablePrivileges')" :aria-label="t('grid.postgresTablePrivileges')" @click="tablePrivilegesOpen = true">
+                <ShieldCheck class="w-3 h-3" />
+              </Button>
               <Button v-if="canOpenTableStructureEditor" variant="ghost" size="sm" class="table-info-action-button h-6 px-2 text-xs" :title="t('contextMenu.editStructure')" :aria-label="t('contextMenu.editStructure')" @click="openTableStructureEditor(activeTableInfoTab)">
                 <PencilRuler class="w-3 h-3" />
                 <span class="table-info-action-label">{{ t("contextMenu.editStructure") }}</span>
@@ -19899,6 +20165,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :row-detail="rowDetail"
       :column-detail="columnDetail"
       :can-preview-row-json="context === 'table-data' && !usesMongoDocumentGridValues"
+      :row-document-json="rowDetailMongoJson"
       :database-type="resolvedDatabaseType"
       :type-color-class="typeColorClass"
       @navigate-row="navigateRowDetail"
@@ -19955,6 +20222,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     </DataGridBulkEditDialog>
     <DataGridResultStatisticsDialog v-if="resultStatisticsOpen && canShowResultStatistics" v-model:open="resultStatisticsOpen" :result="props.result" :column-indexes="statisticsColumnIndexes" :column-types="allColumnTypes" :column-kinds="allColumnTypeVisualKinds" />
     <DataGridInsertRowsDialog v-if="insertRowsDialogMounted" v-model:open="insertRowsDialogOpen" :can-place-at-selection="canPlaceInsertAtSelection" :initial-position="insertPosition" :max-rows="availableInsertRows" @insert="insertRows" />
+    <DataGridJsonDocumentDialog v-if="jsonDocumentDialogMounted && jsonDocumentDialog" v-model:open="jsonDocumentDialogOpen" :mode="jsonDocumentDialog.mode" :initial-text="jsonDocumentDialog.initialText" :breadcrumb="jsonDocumentDialog.breadcrumb" :submit="submitJsonDocumentDialog" />
     <Dialog :open="rowPreparationProgress !== null" @update:open="onRowPreparationOpenChange">
       <DialogContent data-grid-row-preparation class="sm:max-w-[420px]" :show-close-button="false" @interact-outside.prevent>
         <DialogHeader>
@@ -20201,6 +20469,18 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     <!-- Specialized non-transactional saves are reviewed here first. Cancel (or closing)
          denies the request and keeps the pending rows staged. -->
     <DangerConfirmDialog v-model:open="saveConfirmOpen" :title="saveConfirmTitle" :message="saveConfirmMessage" :details-text="saveConfirmDetails" :sql="saveConfirmSql" :confirm-label="saveConfirmLabel" :close-on-confirm="false" @confirm="confirmDataGridSave" />
+    <!-- Post-save revert executes inverse SQL against committed data; review first. -->
+    <DangerConfirmDialog
+      v-model:open="revertSavedConfirmOpen"
+      :title="t('grid.revertSavedChangeTitle')"
+      :message="t('grid.revertSavedChangeMessage')"
+      :details-text="revertSavedConfirmDetails"
+      :sql="revertSavedConfirmSql"
+      :confirm-label="t('grid.revertSavedChangeConfirm')"
+      :loading="isRevertingSavedChange"
+      :close-on-confirm="false"
+      @confirm="confirmRevertSavedDialog"
+    />
     <ImagePreviewDialog v-if="imagePreviewMounted" v-model:open="imagePreviewOpen" :src="imagePreviewSrc" :title="imagePreviewTitle" />
     <component v-if="previewDialogOpen && previewDialogConfig" :is="previewDialogConfig.component" v-model:open="previewDialogOpen" v-bind="previewDialogConfig.props" />
     <ExportProgressDialog
@@ -20225,6 +20505,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         {{ resultCellHoverPreview.text }}
       </div>
     </Teleport>
+    <PostgresTablePrivilegesDialog v-if="tablePrivilegesOpen && tablePrivilegesTarget" v-model:open="tablePrivilegesOpen" v-bind="tablePrivilegesTarget" />
   </div>
 </template>
 

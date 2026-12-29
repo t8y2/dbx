@@ -228,6 +228,13 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     expect(completeColumns("WITH c AS (SELECT * FROM orders) SELECT | FROM c", { columnsByTable }).labels).toEqual([]);
   });
 
+  it("keeps an aliased CTE separate from the current schema's same-named table", () => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set("sales.orders", [{ name: "sales_id", table: "orders", dataType: "bigint" }]);
+    const { labels } = completeColumns("WITH orders AS (SELECT * FROM users) SELECT o.| FROM orders o", { currentSchema: "sales", columnsByTable });
+    expect(labels).toEqual(["id", "username"]);
+  });
+
   it("keeps a schema-qualified physical source with the same name as the CTE", () => {
     const columnsByTable = new Map([["public.tree", [{ name: "node_id", table: "tree", schema: "public" }]]]);
     const { context, labels } = completeColumns("WITH tree AS (SELECT * FROM public.tree) SELECT | FROM tree", { columnsByTable });

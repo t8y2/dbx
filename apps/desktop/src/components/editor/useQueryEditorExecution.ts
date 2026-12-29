@@ -59,7 +59,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecute(options: RequestExecuteOptions = {}) {
-    if (props.isExecuting) return false;
+    if (props.isExecuting && !options.openInNewResultTab) return false;
     executionViewportOwnership.cancelPendingRequest();
     const currentView = view.value;
     if (!currentView) return false;
@@ -67,7 +67,6 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
   }
 
   function requestExecuteInNewResultTab() {
-    if (props.isExecuting) return false;
     return requestExecute({ bypassPicker: true, openInNewResultTab: true });
   }
 
@@ -143,7 +142,7 @@ export function useQueryEditorExecution(options: QueryEditorExecutionOptions) {
     // enabled: one statement can now mean several executable depths, and the
     // configured "current" target alone no longer describes them all.
     const hasNestedCandidates = candidates.some((item) => item.kind === "nested");
-    if (!usePicker || (!hasNestedCandidates && !(parsed ? parsed.length > 1 : hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions)))) {
+    if (!usePicker || (candidates.length === 1 && candidates[0].supportedKinds.includes("cursor")) || (!hasNestedCandidates && !(parsed ? parsed.length > 1 : hasMultipleExecutionTargets(doc, props.databaseType, parameterOptions)))) {
       emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, candidate), options.openInNewResultTab, options.noClientTimeout);
       return true;
     }

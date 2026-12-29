@@ -27,6 +27,8 @@ if mode == 'helper': contract['plDebug'] = {'contractVersion':1,'helperObjects':
 if mode == 'future': contract['plDebug'] = {'contractVersion':2,'helperObjects':False}
 reply(handshake, contract)
 if mode == 'blocked':
+    if sys.stdin.read(1) != ' ': sys.exit(1)
+    (root/'started').write_text('0')
     while not (root/'read-gate').exists(): time.sleep(0.01)
 for line in sys.stdin:
     req = json.loads(line); method = req['method']; params = req.get('params', {})
@@ -73,6 +75,25 @@ impl Fixture {
         let (directory, launch) = debug_agent_launch(mode);
         let runtime = AgentRuntimeClient::spawn(launch, "test").await.unwrap();
         Self::assemble(directory, runtime)
+    }
+
+    async fn spawn_blocked() -> Self {
+        let (directory, launch) = debug_agent_launch("blocked");
+        let runtime = AgentRuntimeClient::spawn(launch, "test").await.unwrap();
+        let mut runtime = Arc::into_inner(runtime).unwrap();
+        let stdin = Arc::into_inner(runtime.stdin).unwrap().into_inner();
+        // 在计时前缓冲合法的 JSON 前导空格，让请求在真实管道上阻塞，避免序列化耗尽发送期限。
+        let padding = vec![b' '; 2 * 1024 * 1024];
+        let mut writer = BufWriter::with_capacity(padding.len() + 1024, stdin.into_inner().unwrap());
+        writer.write_all(&padding).unwrap();
+        runtime.stdin = Arc::new(tokio::sync::Mutex::new(writer));
+        Self::assemble(directory, Arc::new(runtime))
+    }
+
+    async fn wait_for_blocked_write(&self) {
+        // 子进程只读了首字节，尚未解析任何请求，写任务仍须持有管道。
+        self.wait_for_started(0).await;
+        assert!(self.runtime.stdin.try_lock().is_err());
     }
 
     /// The plain `AgentRuntimeClient::spawn` path leaves `startup_exit` unset,
@@ -263,20 +284,16 @@ async fn pl_debug_in_flight_bound_refuses_new_work_without_affecting_runtime_rea
 
 #[tokio::test]
 async fn pl_debug_blocked_pipe_has_one_deadline_and_an_independent_kill_handle() {
-    let fixture = Fixture::spawn("blocked").await;
+    let fixture = Fixture::spawn_blocked().await;
     let began = Instant::now();
     let error = fixture
         .channel
-        .call::<Value>(
-            "pl_debug_resume",
-            serde_json::json!({"payload":" ".repeat(2 * 1024 * 1024)}),
-            Duration::from_millis(150),
-            None,
-        )
+        .call::<Value>("pl_debug_resume", serde_json::json!({}), Duration::from_millis(150), None)
         .await
         .unwrap_err();
     assert!(matches!(error, AgentCallError::Timeout { operation_outcome: AgentOperationOutcome::Unknown, .. }));
     assert!(began.elapsed() < Duration::from_secs(2));
+    fixture.wait_for_blocked_write().await;
     let error = fixture
         .channel
         .call::<Value>("pl_debug_status", serde_json::json!({}), Duration::from_millis(100), None)
@@ -293,18 +310,14 @@ async fn pl_debug_blocked_pipe_has_one_deadline_and_an_independent_kill_handle()
 
 #[tokio::test]
 async fn pl_debug_expired_queued_request_does_not_dispatch_when_the_pipe_later_drains() {
-    let fixture = Fixture::spawn("blocked").await;
+    let fixture = Fixture::spawn_blocked().await;
     let error = fixture
         .channel
-        .call::<Value>(
-            "pl_debug_resume",
-            serde_json::json!({"payload":" ".repeat(2 * 1024 * 1024)}),
-            Duration::from_millis(150),
-            None,
-        )
+        .call::<Value>("pl_debug_resume", serde_json::json!({}), Duration::from_millis(150), None)
         .await
         .unwrap_err();
     assert_eq!(error.operation_outcome(), AgentOperationOutcome::Unknown);
+    fixture.wait_for_blocked_write().await;
     let error = fixture
         .channel
         .call::<Value>(

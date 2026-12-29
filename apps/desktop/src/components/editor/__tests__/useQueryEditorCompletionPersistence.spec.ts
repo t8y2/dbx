@@ -27,6 +27,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   const store = {
     getConfig: vi.fn((): JdbcDialectConnection | undefined => undefined),
     completionCacheRevision: vi.fn(() => 0),
+    isConnectionClosedByUser: vi.fn(() => false),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
     listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),

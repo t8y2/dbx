@@ -157,7 +157,9 @@ const loadingDataTypeOptions = ref(false);
 const loadingExistingTables = ref(false);
 const loadingTarget = ref(false);
 const loadingPreview = ref(false);
-const importMode = ref<api.TableImportMode>("append");
+const importMode = ref<"append" | "truncate" | "updateOnly" | "appendOrUpdate">("append");
+const selectedMatchColumns = ref<string[] | null>(null);
+const matching = computed(() => importMode.value === "updateOnly" || importMode.value === "appendOrUpdate");
 const batchSizeOverride = ref<number | string>();
 const running = ref(false);
 const cancelling = ref(false);
@@ -306,6 +308,36 @@ const mappedCount = computed(() => mappedColumns.value.length);
 const mappingValidation = computed(() => validateImportMappings(mappedColumns.value));
 const isUniqueKeyModelDatabase = computed(() => structureDatabaseType.value === "doris" || structureDatabaseType.value === "starrocks");
 const primaryKeyColumns = computed(() => targetColumns.value.filter((column) => column.is_primary_key || (isUniqueKeyModelDatabase.value && column.is_unique)));
+const supportsMatching = computed(() => targetMode.value === "existing" && ["mysql", "postgres", "sqlite"].includes(selectedConnection.value?.db_type ?? ""));
+const matchCandidates = computed(() => mappedColumns.value.filter((m) => !m.generator && m.sourceColumn).map((m) => m.targetColumn));
+const matchColumns = computed({
+  get() {
+    if (selectedMatchColumns.value) return selectedMatchColumns.value;
+    const primary = primaryKeyColumns.value.map((column) => column.name);
+    return primary.every((name) => matchCandidates.value.includes(name)) ? primary : [];
+  },
+  set(value: string[]) {
+    selectedMatchColumns.value = value;
+  },
+});
+const requestMode = computed<api.TableImportMode>(() => {
+  if (importMode.value === "updateOnly") return { updateOnly: [...matchColumns.value] };
+  if (importMode.value === "appendOrUpdate") return { appendOrUpdate: [...matchColumns.value] };
+  return importMode.value;
+});
+const matchError = computed(() => {
+  if (!matching.value) return "";
+  if (!supportsMatching.value) return t("tableImport.updateExistingUnsupportedDialect");
+  if (!matchColumns.value.length || !matchColumns.value.every((name) => matchCandidates.value.includes(name)) || !mappedColumns.value.some((m) => !matchColumns.value.includes(m.targetColumn))) return t("tableImport.matchRequired");
+  return "";
+});
+// Do not silently weaken a composite predicate when a mapping is removed.
+watch(matchCandidates, (names) => {
+  if (selectedMatchColumns.value?.some((name) => !names.includes(name))) selectedMatchColumns.value = [];
+});
+watch(importMode, () => {
+  if (matching.value) conflictPolicy.value = "error";
+});
 const updateExistingDisabledReason = computed(() => {
   if (targetMode.value !== "existing") return t("tableImport.updateExistingRequiresExistingTable");
   if (!supportsImportConflictPolicy.value) return t("tableImport.updateExistingUnsupportedDialect");
@@ -322,12 +354,14 @@ const updateExistingMappingError = computed(() => {
   if (!mappedTargets.some((column) => !primaryKeyNames.includes(column))) return t("tableImport.updateExistingRequiresMappedValue");
   return "";
 });
-const conflictPolicyError = computed(() => (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
+const conflictPolicyError = computed(() => matchError.value || (conflictPolicy.value === "updateExisting" ? updateExistingDisabledReason.value || updateExistingMappingError.value : ""));
 const requiredUnmappedColumns = computed(() =>
-  requiredImportTargetColumns(
-    targetColumns.value,
-    mappedColumns.value.map((mapping) => mapping.targetColumn),
-  ),
+  importMode.value === "updateOnly"
+    ? []
+    : requiredImportTargetColumns(
+        targetColumns.value,
+        mappedColumns.value.map((mapping) => mapping.targetColumn),
+      ),
 );
 const isBatchImport = computed(() => targetMode.value === "create" && batchTasks.value.length > 1);
 /**
@@ -383,7 +417,7 @@ const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | un
     mappings: mappedColumns.value,
     targetColumnTypes: targetColumns.value.map((column) => [column.name, column.data_type]),
     primaryKeyColumns: primaryKeyColumns.value.map((column) => column.name),
-    mode: importMode.value,
+    mode: requestMode.value,
     conflictPolicy: conflictPolicy.value,
     batchSize: importBatchSize.value,
     dateTimeFormat: settingsStore.editorSettings.globalDateTimeImportFormat || undefined,
@@ -655,6 +689,7 @@ function resetState() {
   columnGenerators.value = {};
   generatedColumns.value = [];
   columnDataTypes.value = {};
+  selectedMatchColumns.value = null;
   importMode.value = "append";
   batchSizeOverride.value = undefined;
   loadingPreview.value = false;
@@ -1871,7 +1906,7 @@ async function startImport() {
         // Execution must parse the same worksheet that produced the preview and mappings.
         parseOptions: importParseOptions(sourceFormat.value, currentPreview, selectedSheet.value),
         mappings: mappedColumns.value,
-        mode: targetMode.value === "create" ? "append" : importMode.value,
+        mode: targetMode.value === "create" ? "append" : requestMode.value,
         createTable: targetMode.value === "create",
         batchSize: importBatchSize.value,
         conflictPolicy: conflictPolicy.value,
@@ -2212,6 +2247,7 @@ watch(wizardStep, (step) => {
   }
 });
 watch(targetMode, (mode) => {
+  selectedMatchColumns.value = null;
   if (mode === "existing") {
     columnDataTypes.value = {};
     dynamicDataTypeOptions.value = [];
@@ -2230,6 +2266,7 @@ watch(targetMode, (mode) => {
   }
 });
 watch(selectedExistingTable, () => {
+  selectedMatchColumns.value = null;
   if (targetMode.value === "existing") {
     conflictPolicy.value = "error";
     void loadTargetColumns();
@@ -2584,7 +2621,15 @@ watch(rawProgressPercent, (percent) => {
             </div>
           </div>
 
-          <div v-if="supportsImportConflictPolicy" class="space-y-1.5 rounded-md border p-3">
+          <div v-if="supportsMatching" class="space-y-1.5 rounded-md border p-3">
+            <Label for="table-import-mode" class="text-xs">{{ t("tableImport.mode") }}</Label>
+            <select id="table-import-mode" v-model="importMode" class="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs [color-scheme:light] dark:[color-scheme:dark]">
+              <option v-for="mode in ['append', 'updateOnly', 'appendOrUpdate', 'truncate'] as const" :key="mode" :value="mode">{{ t(`tableImport.${mode}`) }}</option>
+            </select>
+            <p v-if="matching" class="text-xs text-muted-foreground">{{ t("tableImport.matchHint") }}</p>
+          </div>
+
+          <div v-if="supportsImportConflictPolicy && !matching" class="space-y-1.5 rounded-md border p-3">
             <Label for="table-import-conflict-policy" class="text-xs">{{ t("tableImport.conflictPolicy") }}</Label>
             <select id="table-import-conflict-policy" v-model="conflictPolicy" data-testid="table-import-conflict-policy" class="flex h-8 w-full rounded-md border border-input bg-background text-foreground px-2 text-xs [color-scheme:light] dark:[color-scheme:dark]">
               <option value="error" class="bg-popover text-popover-foreground">{{ t("tableImport.conflictError") }}</option>
@@ -2634,6 +2679,16 @@ watch(rawProgressPercent, (percent) => {
             </div>
           </div>
 
+          <fieldset v-if="matching" class="space-y-1.5 rounded-md border px-3 pb-2 text-xs">
+            <legend class="px-1 font-medium">{{ t("tableImport.matchColumns") }}</legend>
+            <div class="flex max-h-24 flex-wrap gap-x-4 gap-y-2 overflow-auto">
+              <label v-for="name in matchCandidates" :key="name" class="flex min-w-0 items-center gap-1.5">
+                <input v-model="matchColumns" type="checkbox" :value="name" data-testid="table-import-match-column" class="size-3.5 shrink-0 accent-primary" />
+                <span class="break-all font-mono">{{ name }}</span>
+              </label>
+            </div>
+            <p class="text-muted-foreground">{{ t("tableImport.matchHint") }}</p>
+          </fieldset>
           <div v-if="preview" class="grid gap-3" :class="targetMode === 'create' ? 'grid-cols-[minmax(500px,660px)_minmax(180px,1fr)]' : 'grid-cols-[minmax(380px,480px)_1fr]'">
             <div class="rounded-md border">
               <div class="flex items-center justify-between border-b px-3 py-1.5 text-xs font-medium">
@@ -2942,6 +2997,8 @@ watch(rawProgressPercent, (percent) => {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="append">{{ t("tableImport.append") }}</SelectItem>
+                  <SelectItem v-if="supportsMatching" value="updateOnly">{{ t("tableImport.updateOnly") }}</SelectItem>
+                  <SelectItem v-if="supportsMatching" value="appendOrUpdate">{{ t("tableImport.appendOrUpdate") }}</SelectItem>
                   <SelectItem value="truncate">{{ t("tableImport.truncate") }}</SelectItem>
                 </SelectContent>
               </Select>
@@ -2990,6 +3047,13 @@ watch(rawProgressPercent, (percent) => {
             </div>
             <pre v-if="createTableSql" class="max-h-48 overflow-auto rounded-md bg-muted/40 p-2 text-xs" tabindex="0">{{ createTableSql }}</pre>
             <p v-if="createTableSqlError" role="alert" class="break-words text-xs text-destructive">{{ createTableSqlError }}</p>
+          </div>
+          <div v-if="matching" class="space-y-1 rounded-md border px-3 py-2 text-xs">
+            <div class="break-all">
+              {{ t("tableImport.matchColumns") }} · <span class="font-mono">{{ matchColumns.join(", ") }}</span>
+            </div>
+            <p v-if="matchError" role="alert" class="text-destructive">{{ matchError }}</p>
+            <p v-else class="text-muted-foreground">{{ t("tableImport.matchHint") }}</p>
           </div>
           <div v-if="importMode === 'truncate'" class="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/20 dark:text-amber-300">
             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" />

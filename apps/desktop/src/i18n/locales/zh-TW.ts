@@ -7821,6 +7821,11 @@ export default withEnglishFallback({
     tableRenameSave: "儲存",
   },
   tableImport: {
+    updateOnly: "僅更新",
+    appendOrUpdate: "附加或更新",
+    matchColumns: "比對欄位",
+    matchRequired: "請在對應頁選取至少一個比對欄位，並保留至少一個待更新欄位。",
+    matchHint: "所有比對欄位須同時相等。比對值為 NULL 或符合多筆資料時，該列會報錯。",
     previewImportWriteSql: "預覽匯入 SQL",
     copyImportWriteSql: "複製 SQL",
     openImportWriteSql: "在新查詢中開啟",

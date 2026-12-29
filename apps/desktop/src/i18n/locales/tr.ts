@@ -7331,6 +7331,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Otomatik",
   },
   tableImport: {
+    updateOnly: "Yalnızca güncelle",
+    appendOrUpdate: "Ekle veya güncelle",
+    matchColumns: "Eşleştirme sütunları",
+    matchRequired: "Eşleştirmede en az bir eşleştirme sütunu seçin ve güncellenecek bir sütun bırakın.",
+    matchHint: "Tüm sütunlar eşleşmelidir. NULL anahtar veya birden fazla eşleşme satır hatasına yol açar.",
     title: "Tablo Verisi İçe Aktar",
     titleDatabase: "Veri İçe Aktar",
     target: "Hedef tablo",

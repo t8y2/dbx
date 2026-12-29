@@ -25,7 +25,7 @@ The SQL editor entry appears only when the context menu targets a table on a wri
 
 | Target mode | Behavior | Typical use |
 | --- | --- | --- |
-| Existing table | Loads target columns and maps source fields; supports append or truncate-then-import | Backfills, test data restoration, and sample data replacement |
+| Existing table | Loads target columns and maps source fields; supports appending, matching by column, or truncating before import | Backfills, test data restoration, and sample data replacement |
 | Create new table | Infers column types from preview data and lets you edit the table name, column names, and types | Fast file-to-table workflows, spreadsheet migration, and multi-file imports |
 
 Create-table mode accepts multiple files at once. Excel workbooks are expanded into separate tasks per worksheet. DBX suggests a table name for each file or sheet and requires the final names to be unique. Tasks run sequentially and keep independent previews, mappings, and type settings.
@@ -125,7 +125,7 @@ For existing tables, DBX first matches exact names, then normalized names. Norma
 - Source columns can be skipped
 - A target column cannot be mapped more than once
 - At least one column must be mapped
-- Required unmapped columns need a default, auto-generated behavior, or nullable definition
+- When inserting rows, required unmapped columns need a default, auto-generated behavior, or nullable definition
 
 To reuse a mapping for files with the same layout, choose **Save as template** in the mapping toolbar once at least one column is mapped, then pick it later from **Apply template…**. Templates are available in existing-table mode only and are stored locally on this machine; saving under an existing name replaces that template. Applying a template replaces the current mapping: source columns match by exact name first, then ignoring case, spaces, underscores, and hyphens, and target columns that do not exist in the table are skipped. Two file columns are never mapped to the same target.
 
@@ -136,10 +136,20 @@ For new tables, source columns initially map to same-name targets and DBX sugges
 | Option | Behavior |
 | --- | --- |
 | Append | Keeps existing rows and inserts new ones |
+| Update only | Updates a single matching row and skips missing rows |
+| Append or update | Updates a single matching row and inserts missing rows |
 | Truncate then import | Clears the target table on supported paths before writing file data |
 | Batch size | Controls rows written per batch; the default is 500 |
 
 New-table and multi-file imports always use append because each target is created by the current task. Truncate-then-import is destructive, and transaction or `TRUNCATE` semantics differ by database. Do not assume every completed operation will be rolled back after a later failure.
+
+### Match by column
+
+For an existing MySQL, PostgreSQL, or SQLite table, choose **Update only** or **Append or update** in **Options**. In **Mapping**, select one or more match columns. DBX preselects the primary key if all its columns are mapped. You can choose ordinary columns without changing the table or its indexes.
+
+For example, match on `store_id` and `sku` and map `price` to change the price only when both fields match. DBX updates every mapped column outside the match, so skip fields you want to preserve. Leave at least one column to update. Match columns must come from the file. Review the selection and preview the SQL before starting the import.
+
+A NULL match value or multiple target matches fail that source row. Enable **Continue on error** to process the remaining rows. Both modes process rows in file order, so later entries can overwrite earlier ones. Use a unique constraint on the match columns to prevent duplicate inserts by concurrent writers.
 
 ## Database Coverage
 

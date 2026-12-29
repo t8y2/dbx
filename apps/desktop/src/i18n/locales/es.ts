@@ -8951,6 +8951,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automático",
   },
   tableImport: {
+    updateOnly: "Solo actualizar",
+    appendOrUpdate: "Añadir o actualizar",
+    matchColumns: "Columnas de coincidencia",
+    matchRequired: "En el mapeo, elige al menos una columna de coincidencia y deja una para actualizar.",
+    matchHint: "Todas las columnas deben coincidir. Una clave NULL o varias coincidencias generan un error en la fila.",
     title: "Importar datos a tabla",
     titleDatabase: "Importar datos",
     minimize: "Minimizar importación",

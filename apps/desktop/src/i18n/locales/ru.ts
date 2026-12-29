@@ -10206,6 +10206,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Авто",
   },
   tableImport: {
+    updateOnly: "Только обновить",
+    appendOrUpdate: "Добавить или обновить",
+    matchColumns: "Столбцы сопоставления",
+    matchRequired: "При сопоставлении выберите хотя бы один столбец для поиска и оставьте один для обновления.",
+    matchHint: "Должны совпасть все выбранные столбцы. Ключ NULL или несколько совпадений приводят к ошибке строки.",
     title: "Импорт данных таблицы",
     titleDatabase: "Импорт данных",
     minimize: "Свернуть окно импорта",

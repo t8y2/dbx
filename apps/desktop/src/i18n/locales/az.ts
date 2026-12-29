@@ -7445,6 +7445,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Avtomatik",
   },
   tableImport: {
+    updateOnly: "Yalnız yenilə",
+    appendOrUpdate: "Əlavə et və ya yenilə",
+    matchColumns: "Uyğunlaşdırma sütunları",
+    matchRequired: "Uyğunlaşdırmada ən azı bir uyğunluq və bir yeniləmə sütunu seçin.",
+    matchHint: "Bütün seçilmiş sütunlar uyğun gəlməlidir. NULL açar və ya bir neçə uyğunluq sətir xətası yaradır.",
     title: "Cədvəl məlumatlarını idxal et",
     titleDatabase: "Məlumatları idxal et",
     target: "Hədəf cədvəl",

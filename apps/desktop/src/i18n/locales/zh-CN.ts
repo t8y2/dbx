@@ -9979,6 +9979,11 @@ export default withEnglishFallback({
     },
   },
   tableImport: {
+    updateOnly: "仅更新",
+    appendOrUpdate: "追加或更新",
+    matchColumns: "匹配字段",
+    matchRequired: "请在映射页选择至少一个匹配字段，并保留至少一个待更新字段。",
+    matchHint: "所有匹配字段须同时相等。匹配值为 NULL 或匹配到多行时，该行报错。",
     previewImportWriteSql: "预览导入 SQL",
     copyImportWriteSql: "复制 SQL",
     openImportWriteSql: "在新查询中打开",

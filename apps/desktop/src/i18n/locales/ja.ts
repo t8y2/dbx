@@ -9096,6 +9096,11 @@ export default withEnglishFallback({
     batchSizeAuto: "自動",
   },
   tableImport: {
+    updateOnly: "更新のみ",
+    appendOrUpdate: "追加または更新",
+    matchColumns: "照合列",
+    matchRequired: "マッピングで照合列を 1 つ以上選び、更新する列を 1 つ以上残してください。",
+    matchHint: "照合列はすべて一致する必要があります。キーが NULL の場合や複数行に一致した場合、その行はエラーになります。",
     title: "テーブルデータをインポート",
     titleDatabase: "データをインポート",
     minimize: "インポート画面を最小化",

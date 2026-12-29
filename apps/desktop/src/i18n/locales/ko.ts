@@ -8761,6 +8761,11 @@ export default withEnglishFallback({
     batchSizeAuto: "자동",
   },
   tableImport: {
+    updateOnly: "업데이트만",
+    appendOrUpdate: "추가 또는 업데이트",
+    matchColumns: "일치 열",
+    matchRequired: "매핑에서 일치 열을 하나 이상 선택하고 업데이트할 열을 하나 이상 남겨 두세요.",
+    matchHint: "선택한 모든 열이 일치해야 합니다. 키가 NULL이거나 여러 행이 일치하면 해당 행에 오류가 발생합니다.",
     title: "테이블 데이터 가져오기",
     titleDatabase: "데이터 가져오기",
     minimize: "가져오기 창 최소화",

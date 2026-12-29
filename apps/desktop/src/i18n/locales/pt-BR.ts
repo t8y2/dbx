@@ -9039,6 +9039,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automático",
   },
   tableImport: {
+    updateOnly: "Apenas atualizar",
+    appendOrUpdate: "Adicionar ou atualizar",
+    matchColumns: "Colunas de correspondência",
+    matchRequired: "No mapeamento, selecione pelo menos uma coluna de correspondência e deixe uma para atualizar.",
+    matchHint: "Todas as colunas devem corresponder. Uma chave NULL ou várias correspondências causam erro na linha.",
     title: "Importar Dados da Tabela",
     titleDatabase: "Importar Dados",
     minimize: "Minimizar importação",

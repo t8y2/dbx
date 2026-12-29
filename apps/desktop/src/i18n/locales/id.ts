@@ -8117,6 +8117,11 @@ export default withEnglishFallback({
   },
 
   tableImport: {
+    updateOnly: "Hanya perbarui",
+    appendOrUpdate: "Tambahkan atau perbarui",
+    matchColumns: "Kolom pencocokan",
+    matchRequired: "Pada pemetaan, pilih setidaknya satu kolom pencocokan dan sisakan satu kolom untuk diperbarui.",
+    matchHint: "Semua kolom harus cocok. Kunci NULL atau beberapa kecocokan menyebabkan kesalahan pada baris sumber.",
     title: "Impor Data Tabel",
     titleDatabase: "Impor Data",
     minimize: "Perkecil impor",

@@ -8151,6 +8151,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatycznie",
   },
   tableImport: {
+    updateOnly: "Tylko aktualizuj",
+    appendOrUpdate: "Dodaj lub aktualizuj",
+    matchColumns: "Kolumny dopasowania",
+    matchRequired: "W mapowaniu wybierz co najmniej jedną kolumnę dopasowania i pozostaw jedną do aktualizacji.",
+    matchHint: "Wszystkie kolumny muszą pasować. Klucz NULL lub wiele dopasowań powoduje błąd wiersza.",
     title: "Aktualizacja zabezpieczeń danych",
     titleDatabase: "Importuj dane",
     minimize: "Minimalizuj import",

@@ -40,6 +40,7 @@ use crate::transfer::{
 };
 
 mod delimited_reader;
+mod matched;
 use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
@@ -252,6 +253,9 @@ pub struct TableImportColumnMapping {
 pub enum TableImportMode {
     Append,
     Truncate,
+    /// Explicit target columns to match. Old clients continue to send unit variants.
+    UpdateOnly(Vec<String>),
+    AppendOrUpdate(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -5602,7 +5606,8 @@ pub async fn preview_table_import_write_sql(
     if request.table.trim().is_empty() {
         return Err("Import SQL preview requires a target table.".into());
     }
-    validate_update_existing_target(request.conflict_policy, &db_type, false)?;
+    request.mode.validate_target(&db_type, false, request.conflict_policy, false)?;
+    request.mode.validate_mappings(&request.mappings, &request.target_column_types)?;
     let sample = parse_import_write_sample(request).await?;
     let plan = compile_import_plan(&sample.columns, &request.mappings, &request.target_column_types)?;
     let hard_sql_bytes = if db_type == DatabaseType::Mysql {
@@ -5623,21 +5628,40 @@ pub async fn preview_table_import_write_sql(
         let truncate = truncate_sql(&request.table, &request.schema, &db_type);
         statements.push(format!("-- {}", truncate.replace('\n', "\n-- ")));
     }
-    for (index, rows) in sample.rows.chunks(batch_size).enumerate() {
-        let batches = build_import_insert_batches_with_plan(
-            rows,
+    if request.mode.match_columns().is_some() {
+        let plan = plan.with_sql_hex_literals(sample.sql_hex_literals);
+        let matched = matched::MatchPlan::new(
+            &request.mode,
             &plan,
             &request.table,
             &request.schema,
             &db_type,
-            false,
-            request.conflict_policy,
-            &request.primary_key_columns,
+            None,
             request.date_time_format.as_deref(),
             hard_sql_bytes,
-            index * batch_size,
         )?;
-        statements.extend(batches.into_iter().map(|batch| batch.sql));
+        for (index, row) in sample.rows.iter().enumerate() {
+            let sql = matched.row(row, index + 1)?;
+            statements.push(sql.update);
+            statements.extend(sql.insert);
+        }
+    } else {
+        for (index, rows) in sample.rows.chunks(batch_size).enumerate() {
+            let batches = build_import_insert_batches_with_plan(
+                rows,
+                &plan,
+                &request.table,
+                &request.schema,
+                &db_type,
+                false,
+                request.conflict_policy,
+                &request.primary_key_columns,
+                request.date_time_format.as_deref(),
+                hard_sql_bytes,
+                index * batch_size,
+            )?;
+            statements.extend(batches.into_iter().map(|batch| batch.sql));
+        }
     }
     let sql = statements
         .into_iter()
@@ -5812,75 +5836,89 @@ fn import_value_rows_sql(
         let row_sequence = (start_row_offset + row_idx + 1) as u64;
         let mut values = String::with_capacity(plan.column_sources.len().saturating_mul(16).saturating_add(2));
         values.push('(');
-        for (target_index, source) in plan.column_sources.iter().enumerate() {
+        for target_index in 0..plan.column_sources.len() {
             if target_index > 0 {
                 values.push_str(", ");
             }
-            let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
-            match source {
-                ImportColumnSource::SourceIndex(source_index) => {
-                    let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
-                    if sql_import_is_current_timestamp_value(source_value) {
-                        values.push_str(sql_import_current_timestamp_sql(db_type));
-                        continue;
-                    }
-                    // 只有 SQL 解析器创建的标记可还原为字面量；JSON 对象保持原样。
-                    // 各目标通用的写法：StarRocks 不认识 `0x..`。
-                    if let Some(hex) = plan.sql_hex_literals.then_some(source_value).and_then(sql_import_hex_literal) {
-                        values.push_str("X'");
-                        values.push_str(hex);
-                        values.push('\'');
-                        continue;
-                    }
-                    let normalized = normalize_import_value_cow(
-                        source_value,
-                        data_type,
-                        db_type,
-                        kingbase_oracle_mode,
-                        date_time_format,
-                    );
-                    values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
-                }
-                ImportColumnSource::Generator(generator) => match generator {
-                    TableImportGenerator::Uuid => {
-                        let uuid_str = uuid::Uuid::new_v4().to_string();
-                        let owned = serde_json::Value::String(uuid_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::UuidSimple => {
-                        let uuid_str = uuid::Uuid::new_v4().simple().to_string();
-                        let owned = serde_json::Value::String(uuid_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::CurrentTimestamp => {
-                        values.push_str(sql_import_current_timestamp_sql(db_type));
-                    }
-                    TableImportGenerator::CurrentDate => {
-                        let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
-                        let owned = serde_json::Value::String(date_str);
-                        values.push_str(&escape_value_typed(&owned, db_type, data_type));
-                    }
-                    TableImportGenerator::Sequence => {
-                        values.push_str(&row_sequence.to_string());
-                    }
-                    TableImportGenerator::Fixed(value) => {
-                        let owned = serde_json::Value::String(value.clone());
-                        let normalized = normalize_import_value_cow(
-                            &owned,
-                            data_type,
-                            db_type,
-                            kingbase_oracle_mode,
-                            date_time_format,
-                        );
-                        values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
-                    }
-                },
-            }
+            push_import_literal(
+                &mut values,
+                row,
+                plan,
+                target_index,
+                db_type,
+                kingbase_oracle_mode,
+                date_time_format,
+                row_sequence,
+            );
         }
         values.push(')');
         value_rows.push(values);
     }
     value_rows
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_import_literal(
+    values: &mut String,
+    row: &[serde_json::Value],
+    plan: &CompiledImportPlan,
+    target_index: usize,
+    db_type: &DatabaseType,
+    kingbase_oracle_mode: bool,
+    date_time_format: Option<&str>,
+    row_sequence: u64,
+) {
+    let source = &plan.column_sources[target_index];
+    let data_type = plan.column_types.get(target_index).and_then(|data_type| data_type.as_deref());
+    match source {
+        ImportColumnSource::SourceIndex(source_index) => {
+            let source_value = row.get(*source_index).unwrap_or(&serde_json::Value::Null);
+            if sql_import_is_current_timestamp_value(source_value) {
+                values.push_str(sql_import_current_timestamp_sql(db_type));
+                return;
+            }
+            // 只有 SQL 解析器创建的标记可还原为字面量；JSON 对象保持原样。
+            // 各目标通用的写法：StarRocks 不认识 `0x..`。
+            if let Some(hex) = plan.sql_hex_literals.then_some(source_value).and_then(sql_import_hex_literal) {
+                values.push_str("X'");
+                values.push_str(hex);
+                values.push('\'');
+                return;
+            }
+            let normalized =
+                normalize_import_value_cow(source_value, data_type, db_type, kingbase_oracle_mode, date_time_format);
+            values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
+        }
+        ImportColumnSource::Generator(generator) => match generator {
+            TableImportGenerator::Uuid => {
+                let uuid_str = uuid::Uuid::new_v4().to_string();
+                let owned = serde_json::Value::String(uuid_str);
+                values.push_str(&escape_value_typed(&owned, db_type, data_type));
+            }
+            TableImportGenerator::UuidSimple => {
+                let uuid_str = uuid::Uuid::new_v4().simple().to_string();
+                let owned = serde_json::Value::String(uuid_str);
+                values.push_str(&escape_value_typed(&owned, db_type, data_type));
+            }
+            TableImportGenerator::CurrentTimestamp => {
+                values.push_str(sql_import_current_timestamp_sql(db_type));
+            }
+            TableImportGenerator::CurrentDate => {
+                let date_str = chrono::Local::now().format("%Y-%m-%d").to_string();
+                let owned = serde_json::Value::String(date_str);
+                values.push_str(&escape_value_typed(&owned, db_type, data_type));
+            }
+            TableImportGenerator::Sequence => {
+                values.push_str(&row_sequence.to_string());
+            }
+            TableImportGenerator::Fixed(value) => {
+                let owned = serde_json::Value::String(value.clone());
+                let normalized =
+                    normalize_import_value_cow(&owned, data_type, db_type, kingbase_oracle_mode, date_time_format);
+                values.push_str(&escape_value_typed(normalized.as_ref(), db_type, data_type));
+            }
+        },
+    }
 }
 
 fn map_import_row_with_plan(
@@ -7641,6 +7679,38 @@ async fn execute_import_rows_batch(
     db_write_ms: &mut u128,
     statement_count: &mut usize,
 ) -> Result<usize, ImportRowsBatchError> {
+    // Matched imports must never reach an INSERT-only fast path (including COPY).
+    if mode.match_columns().is_some() {
+        let plan = plan.ok_or_else(|| ImportRowsBatchError::before_write("Missing matched import plan"))?;
+        let matched = matched::MatchPlan::new(
+            mode,
+            plan,
+            table,
+            schema,
+            db_type,
+            identifier_quote,
+            date_time_format,
+            hard_sql_bytes,
+        )
+        .map_err(ImportRowsBatchError::before_write)?;
+        let mut imported = 0;
+        for (index, row) in rows.iter().enumerate() {
+            ensure_import_write_allowed(import_id, is_cancelled, imported).await?;
+            let sequence = start_row_offset + index + 1;
+            let result = match matched.row(row, sequence) {
+                Ok(sql) => sql.execute(state, pool_key, db_write_ms, statement_count).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(count) => imported += count,
+                Err(error) if continue_on_error => failures.record(sequence, error),
+                Err(error) => {
+                    return Err(ImportRowsBatchError::with_rows_imported(imported, format!("Row {sequence}: {error}")))
+                }
+            }
+        }
+        return Ok(imported);
+    }
     let execution_policy = import_batch_execution_policy(mode, pending_truncate, db_type);
     // Both fast paths write a whole chunk through one backend operation, so a
     // single bad row fails the batch with no way to tell which row it was.
@@ -9000,7 +9070,9 @@ where
     };
     let identifier_quote = opengauss_quote.as_deref().or(jdbc_quote);
     let conflict_policy = request.effective_conflict_policy();
-    if let Err(error) = validate_update_existing_target(conflict_policy, db_type, request.create_table) {
+    if let Err(error) =
+        request.mode.validate_target(db_type, request.create_table, conflict_policy, request.skip_duplicate_rows)
+    {
         return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
     }
     let source_format = match effective_source_format(&request.file_path, request.source_format) {
@@ -9171,6 +9243,9 @@ where
     .await
     {
         Ok(columns) => columns,
+        Err(error) if request.mode.match_columns().is_some() => {
+            return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
+        }
         Err(error) if conflict_policy == TableImportConflictPolicy::UpdateExisting => {
             return Err(emit_import_error(
                 &mut progress_callback,
@@ -9194,6 +9269,10 @@ where
         target_columns.iter().map(|column| (column.name.clone(), column.data_type.clone())).collect::<Vec<_>>();
     if target_column_types.is_empty() {
         target_column_types = created_column_types.clone().unwrap_or_default();
+    }
+
+    if let Err(error) = request.mode.validate_mappings(&request.mappings, &target_column_types) {
+        return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
     }
 
     if source_format.is_delimited() {
@@ -9317,7 +9396,8 @@ where
             &request.schema,
         )
         .await;
-        let allow_postgres_copy = *db_type == DatabaseType::Postgres
+        let allow_postgres_copy = request.mode.match_columns().is_none()
+            && *db_type == DatabaseType::Postgres
             && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
@@ -9575,13 +9655,14 @@ where
             rows_imported = rows_imported.min(known_total_rows);
         }
 
+        let processed = if request.mode.match_columns().is_some() { sequence_offset } else { rows_imported };
         progress_callback(with_import_failures(
             import_progress_with_details(
                 &request.import_id,
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                processed,
                 true,
                 total_bytes,
                 total_bytes,
@@ -9595,7 +9676,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            processed,
             started_at,
             &import_failures,
         ));
@@ -9818,7 +9899,8 @@ where
             &request.schema,
         )
         .await;
-        let allow_postgres_copy = *db_type == DatabaseType::Postgres
+        let allow_postgres_copy = request.mode.match_columns().is_none()
+            && *db_type == DatabaseType::Postgres
             && !target_is_opengauss
             && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
         let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
@@ -10110,13 +10192,14 @@ where
             }
         };
         rows_imported = rows_imported.saturating_add(flushed_rows);
+        let processed = if request.mode.match_columns().is_some() { sequence_offset } else { rows_imported };
         progress_callback(with_import_failures(
             import_progress_with_details(
                 &request.import_id,
                 TableImportStatus::Done,
                 TableImportPhase::Done,
                 rows_imported,
-                rows_imported,
+                processed,
                 true,
                 total_bytes,
                 total_bytes,
@@ -10129,7 +10212,7 @@ where
         return Ok(import_summary_with_failures(
             &request.import_id,
             rows_imported,
-            rows_imported,
+            processed,
             started_at,
             &import_failures,
         ));
@@ -10227,7 +10310,8 @@ where
         &request.schema,
     )
     .await;
-    let allow_postgres_copy = *db_type == DatabaseType::Postgres
+    let allow_postgres_copy = request.mode.match_columns().is_none()
+        && *db_type == DatabaseType::Postgres
         && !target_is_opengauss
         && postgres_copy_fast_path_eligible(state, pool_key, &request.table, &request.schema).await;
     let mut postgres_copy_accumulator = postgres_copy_accumulator_for_plan(
@@ -10437,7 +10521,13 @@ where
     rows_imported = rows_imported.saturating_add(flushed_rows).min(total_rows_cap);
 
     // 流式脚本到 EOF 才能确认总行数；写入全部成功时它就是已导入的行数。
-    let reported_total_rows = if total_rows_exact { total_rows } else { rows_imported };
+    let reported_total_rows = if total_rows_exact {
+        total_rows
+    } else if request.mode.match_columns().is_some() {
+        sequence_offset
+    } else {
+        rows_imported
+    };
     progress_callback(with_import_failures(
         import_progress(
             &request.import_id,

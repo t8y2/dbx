@@ -10535,6 +10535,11 @@ export default withEnglishFallback({
     batchSizeAuto: "อัตโนมัติ",
   },
   tableImport: {
+    updateOnly: "อัปเดตเท่านั้น",
+    appendOrUpdate: "เพิ่มหรืออัปเดต",
+    matchColumns: "คอลัมน์ที่ใช้จับคู่",
+    matchRequired: "ในหน้าการแมป ให้เลือกคอลัมน์จับคู่อย่างน้อยหนึ่งคอลัมน์และเหลือไว้อย่างน้อยหนึ่งคอลัมน์เพื่ออัปเดต",
+    matchHint: "ทุกคอลัมน์ที่เลือกต้องตรงกัน หากคีย์เป็น NULL หรือตรงกันหลายแถว แถวต้นทางจะเกิดข้อผิดพลาด",
     title: "นำเข้าข้อมูล Table",
     titleDatabase: "นำเข้าข้อมูล",
     minimize: "ย่อการนำเข้า",

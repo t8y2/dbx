@@ -9144,6 +9144,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatique",
   },
   tableImport: {
+    updateOnly: "Mettre à jour uniquement",
+    appendOrUpdate: "Ajouter ou mettre à jour",
+    matchColumns: "Colonnes de correspondance",
+    matchRequired: "Dans le mappage, choisissez au moins une colonne de correspondance et gardez une colonne à mettre à jour.",
+    matchHint: "Toutes les colonnes doivent correspondre. Une clé NULL ou plusieurs correspondances provoquent une erreur sur la ligne.",
     title: "Importer des données de table",
     minimize: "Réduire l'import",
     restoreImport: "Restaurer l'import",

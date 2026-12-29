@@ -10023,6 +10023,11 @@ export default {
     },
   },
   tableImport: {
+    updateOnly: "Update only",
+    appendOrUpdate: "Append or update",
+    matchColumns: "Match columns",
+    matchRequired: "Select at least one match column and leave one column to update in Mapping.",
+    matchHint: "All match columns must agree. NULL keys and multiple matches fail the source row.",
     previewImportWriteSql: "Preview import SQL",
     copyImportWriteSql: "Copy SQL",
     openImportWriteSql: "Open in a new query",

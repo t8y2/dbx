@@ -8737,6 +8737,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatico",
   },
   tableImport: {
+    updateOnly: "Solo aggiornamento",
+    appendOrUpdate: "Aggiungi o aggiorna",
+    matchColumns: "Colonne di confronto",
+    matchRequired: "Nella mappatura scegli almeno una colonna di confronto e lasciane una da aggiornare.",
+    matchHint: "Tutte le colonne devono corrispondere. Una chiave NULL o più corrispondenze causano un errore sulla riga.",
     title: "Importa Dati Tabella",
     titleDatabase: "Importa Dati",
     minimize: "Riduci a icona l'importazione",

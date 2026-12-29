@@ -6746,7 +6746,7 @@ export async function sortTablesByFkDependency(options: SortTablesByFkOptions): 
 }
 
 // --- Table File Import ---
-export type TableImportMode = "append" | "truncate";
+export type TableImportMode = "append" | "truncate" | { updateOnly: string[] } | { appendOrUpdate: string[] };
 export type TableImportConflictPolicy = "error" | "skip" | "updateExisting";
 export type TableImportStatus = "running" | "done" | "error" | "cancelled";
 export type TableImportPhase = "preparing" | "detectingEncoding" | "reading" | "writing" | "finalizing" | "done";

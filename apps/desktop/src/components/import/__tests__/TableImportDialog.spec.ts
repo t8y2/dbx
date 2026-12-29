@@ -11,6 +11,8 @@ const backend = vi.hoisted(() => ({
   getColumns: vi.fn(),
   importTableFile: vi.fn(),
   previewTableImportCreateSql: vi.fn(),
+  previewTableImportWriteSql: vi.fn(),
+  previewTableImportFile: vi.fn(),
   cancelTableImport: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", () => ({
@@ -18,16 +20,6 @@ vi.mock("@/lib/backend/api", () => ({
   listSchemas: async () => ["public"],
   listTables: async () => [{ name: "customers" }],
   listDataTypes: async () => [],
-  previewTableImportFile: async () => ({
-    fileName: "incoming.csv",
-    filePath: "/fixtures/incoming.csv",
-    fileType: "csv",
-    sizeBytes: 5,
-    columns: ["id"],
-    rows: [[1]],
-    totalRows: 1,
-    sourceFingerprint: "incoming",
-  }),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/stores/connectionStore", () => ({
@@ -63,7 +55,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string) {
+async function openWithCsv(prefillTable?: string, columnCount = 1) {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -73,11 +65,21 @@ async function openWithCsv(prefillTable?: string) {
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
   Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], "incoming.csv")] });
   input.dispatchEvent(new Event("change", { bubbles: true }));
-  await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain(`1 rows, ${columnCount} columns`));
 }
 
 beforeEach(() => {
   vi.resetAllMocks();
+  backend.previewTableImportFile.mockResolvedValue({
+    fileName: "incoming.csv",
+    filePath: "/fixtures/incoming.csv",
+    fileType: "csv",
+    sizeBytes: 5,
+    columns: ["id"],
+    rows: [[1]],
+    totalRows: 1,
+    sourceFingerprint: "incoming",
+  });
   backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "postgres" });
   backend.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, is_primary_key: true }]);
   backend.cancelTableImport.mockResolvedValue(undefined);
@@ -91,6 +93,41 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it.each(["updateOnly", "appendOrUpdate"] as const)("uses the same composite match in %s preview and execution without a database primary key", async (mode) => {
+    const columns = ["tenant", "code", "label"];
+    backend.getColumns.mockResolvedValue(columns.map((name) => ({ name, data_type: "text", is_primary_key: false })));
+    backend.previewTableImportFile.mockResolvedValue({ fileName: "incoming.csv", filePath: "/fixtures/incoming.csv", fileType: "csv", sizeBytes: 28, columns, rows: [["A", "01", "new"]], totalRows: 1 });
+    backend.previewTableImportWriteSql.mockResolvedValue({ sql: "UPDATE customers SET label='new'", sampleRows: 1 });
+    backend.importTableFile.mockResolvedValue({ importId: "test", rowsImported: 1, totalRows: 1, elapsedMs: 10 });
+    await openWithCsv("customers", 3);
+    const select = dialog()!.querySelector<HTMLSelectElement>("#table-import-mode")!;
+    select.value = mode;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await click("Next");
+    const checks = () => Array.from(dialog()!.querySelectorAll<HTMLInputElement>('[data-testid="table-import-match-column"]'));
+    await vi.waitFor(() => expect(checks()).toHaveLength(3));
+    expect(buttons("Next")[0]!.disabled).toBe(true);
+    for (const check of checks()) {
+      check.click();
+      await vi.waitFor(() => expect(check.checked).toBe(true));
+      await Promise.resolve();
+    }
+    expect(buttons("Next")[0]!.disabled).toBe(true);
+    checks()[2]!.click();
+    await click("Next");
+    await click("Preview import SQL");
+    const expected = { table: "customers", mode: { [mode]: ["tenant", "code"] }, conflictPolicy: "error" };
+    await vi.waitFor(() => expect(backend.previewTableImportWriteSql).toHaveBeenCalledWith(expect.objectContaining(expected)));
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile.mock.calls[0]?.[0]).toMatchObject(expected));
+  });
+
+  it("does not offer matched writes for unverified dialects", async () => {
+    backend.getConfig.mockReturnValue({ id: "db", name: "Local", db_type: "oracle" });
+    await openWithCsv("customers");
+    expect(dialog()?.querySelector("#table-import-mode")).toBeNull();
+  });
+
   it.each([
     ["mysql", undefined, 10_000],
     ["mysql", "mysql", 10_000],

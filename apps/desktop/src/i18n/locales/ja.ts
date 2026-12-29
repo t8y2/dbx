@@ -1,3 +1,4 @@
+import { batchStructureRefreshJa as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteJa as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuJa as sidebarMenu } from "./sidebarMenuMessages";
@@ -243,6 +244,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.ja },
   sundbSequence: {
     properties: "プロパティ",
@@ -5728,6 +5730,7 @@ export default withEnglishFallback({
     editColumn: "列を編集",
     editIndex: "インデックスを編集",
     refreshChildren: "更新",
+    forceRefreshTableStructures: "テーブル構造を強制更新",
     collapseAll: "すべて折りたたむ",
     expandAll: "すべて展開",
     tableNameFilters: "フィルター...",

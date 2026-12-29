@@ -1,3 +1,4 @@
+import { batchStructureRefreshAz as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteAz as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuAz as sidebarMenu } from "./sidebarMenuMessages";
@@ -63,6 +64,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   plDebug: {
     breakpoints: {
       actionFailed: "Dayanma nöqtəsini yeniləmək mümkün olmadı: {error}",
@@ -4453,6 +4455,7 @@ export default withEnglishFallback({
     editColumn: "Sütunu redaktə et",
     editIndex: "İndeksi redaktə et",
     refreshChildren: "Yenilə",
+    forceRefreshTableStructures: "Cədvəl strukturlarını məcburi yenilə",
     collapseAll: "Hamısını yığ",
     expandAll: "Hamısını genişləndir",
     tableNameFilters: "Süzgəclər...",

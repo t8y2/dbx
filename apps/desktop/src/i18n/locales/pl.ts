@@ -1,3 +1,4 @@
+import { batchStructureRefreshPl as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
@@ -64,6 +65,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   plDebug: {
     breakpoints: {
       actionFailed: "Nie udało się zaktualizować punktu przerwania: {error}",
@@ -4819,6 +4821,7 @@ export default withEnglishFallback({
     editColumn: "Edytuj kolumnę",
     editIndex: "Edytuj indeks",
     refreshChildren: "Odśwież",
+    forceRefreshTableStructures: "Wymuś odświeżenie struktur tabel",
     collapseAll: "Zwiń wszystko",
     expandAll: "Rozwiń wszystko",
     tableNameFilters: "Filtry...",

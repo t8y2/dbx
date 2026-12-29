@@ -1,3 +1,4 @@
+import { batchStructureRefreshEn as batchStructureRefresh } from "./batchStructureRefresh";
 import { redisTransferEn as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
@@ -70,6 +71,7 @@ const consul = {
 };
 
 export default {
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.en },
   sundbSequence: {
     properties: "Properties",
@@ -5858,6 +5860,7 @@ export default {
     editColumn: "Edit Column",
     editIndex: "Edit Index",
     refreshChildren: "Refresh",
+    forceRefreshTableStructures: "Force Refresh Table Structures",
     collapseAll: "Collapse All",
     expandAll: "Expand All",
     tableNameFilters: "Filters...",

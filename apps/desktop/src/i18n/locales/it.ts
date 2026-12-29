@@ -1,3 +1,4 @@
+import { batchStructureRefreshIt as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteIt as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuIt as sidebarMenu } from "./sidebarMenuMessages";
@@ -67,6 +68,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.it },
   sundbSequence: {
     properties: "Proprietà",
@@ -5392,6 +5394,7 @@ export default withEnglishFallback({
     editColumn: "Modifica Colonna",
     editIndex: "Modifica Indice",
     refreshChildren: "Aggiorna",
+    forceRefreshTableStructures: "Forza aggiornamento strutture tabelle",
     collapseAll: "Comprimi tutto",
     expandAll: "Espandi tutto",
     tableNameFilters: "Filtri...",

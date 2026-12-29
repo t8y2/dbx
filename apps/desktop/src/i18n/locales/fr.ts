@@ -1,3 +1,4 @@
+import { batchStructureRefreshFr as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
@@ -66,6 +67,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.fr },
   sundbSequence: {
     properties: "Propriétés",
@@ -5446,6 +5448,7 @@ export default withEnglishFallback({
     editColumn: "Modifier la colonne",
     editIndex: "Modifier l'index",
     refreshChildren: "Actualiser",
+    forceRefreshTableStructures: "Forcer l’actualisation des structures de tables",
     collapseAll: "Tout réduire",
     expandAll: "Tout développer",
     tableNameFilters: "Filtres...",

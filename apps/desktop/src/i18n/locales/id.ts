@@ -1,3 +1,4 @@
+import { batchStructureRefreshId as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteId as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuId as sidebarMenu } from "./sidebarMenuMessages";
@@ -9,6 +10,7 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   plDebug: {
     breakpoints: {
       actionFailed: "Gagal memperbarui titik henti: {error}",
@@ -4766,6 +4768,7 @@ export default withEnglishFallback({
     editColumn: "Edit Kolom",
     editIndex: "Edit Indeks",
     refreshChildren: "Segarkan",
+    forceRefreshTableStructures: "Paksa Segarkan Struktur Tabel",
     collapseAll: "Ciutkan Semua",
     expandAll: "Perluas Semua",
     tableNameFilters: "Filter...",

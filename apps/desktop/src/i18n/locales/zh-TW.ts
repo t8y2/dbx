@@ -1,3 +1,4 @@
+import { batchStructureRefreshZhTW as batchStructureRefresh } from "./batchStructureRefresh";
 import { redisTransferZhTW as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhTW as postgresSequence } from "./postgresSequence";
@@ -72,6 +73,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.zhTW },
   sundbSequence: {
     properties: "屬性",
@@ -5368,6 +5370,7 @@ export default withEnglishFallback({
     editColumn: "編輯欄位",
     editIndex: "編輯索引",
     refreshChildren: "重新整理",
+    forceRefreshTableStructures: "強制重新整理資料表結構",
     expandAll: "展開全部",
     tableNameFilters: "篩選器...",
     tableNameFiltersDescription: "先僅顯示符合 include 清單的物件名稱，再隱藏符合 exclude 清單的物件名稱。每行一個 SQL LIKE 模式。",

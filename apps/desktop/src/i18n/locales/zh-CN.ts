@@ -1,3 +1,4 @@
+import { batchStructureRefreshZhCN as batchStructureRefresh } from "./batchStructureRefresh";
 import { redisTransferZhCN as redisTransfer } from "./redisTransfer";
 import { routineExecutionMessages } from "./routineExecution";
 import { postgresSequenceZhCN as postgresSequence } from "./postgresSequence";
@@ -16,6 +17,7 @@ import { damengDumpZhCN as damengDump } from "./damengDump";
 import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.zhCN },
   sundbSequence: {
     properties: "属性",
@@ -5777,6 +5779,7 @@ export default withEnglishFallback({
     editColumn: "编辑字段",
     editIndex: "编辑索引",
     refreshChildren: "刷新",
+    forceRefreshTableStructures: "强制刷新表结构",
     collapseAll: "全部折叠",
     expandAll: "展开全部",
     tableNameFilters: "过滤器...",

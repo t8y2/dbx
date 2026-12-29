@@ -1,3 +1,4 @@
+import { batchStructureRefreshTr as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteTr as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuTr as sidebarMenu } from "./sidebarMenuMessages";
@@ -63,6 +64,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   plDebug: {
     breakpoints: {
       actionFailed: "Kesme noktası güncellenemedi: {error}",
@@ -4427,6 +4429,7 @@ export default withEnglishFallback({
     editColumn: "Sütunu Düzenle",
     editIndex: "Dizini Düzenle",
     refreshChildren: "Yenile",
+    forceRefreshTableStructures: "Tablo Yapılarını Zorla Yenile",
     collapseAll: "Tümünü daralt",
     expandAll: "Tümünü Genişlet",
     tableNameFilters: "Filtreler...",

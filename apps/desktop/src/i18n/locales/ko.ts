@@ -1,3 +1,4 @@
+import { batchStructureRefreshKo as batchStructureRefresh } from "./batchStructureRefresh";
 import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPasteKo as tableColumnPaste } from "./tableColumnPaste";
 import { sidebarMenuKo as sidebarMenu } from "./sidebarMenuMessages";
@@ -67,6 +68,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  batchStructureRefresh,
   routineExecution: { ...routineExecutionMessages.ko },
   sundbSequence: {
     properties: "속성",
@@ -5346,6 +5348,7 @@ export default withEnglishFallback({
     editColumn: "컬럼 편집",
     editIndex: "인덱스 편집",
     refreshChildren: "새로고침",
+    forceRefreshTableStructures: "테이블 구조 강제 새로고침",
     collapseAll: "모두 접기",
     expandAll: "모두 펼치기",
     tableNameFilters: "필터...",

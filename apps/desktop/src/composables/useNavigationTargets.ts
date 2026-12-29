@@ -252,7 +252,7 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
         const preview = sharedMysqlRead || canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
-        const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady });
+        const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady, batchMysqlMetadata: sharedMysqlRead && !config.mysql_connection_limit });
         const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
         if ("metadata" in ready) eagerMetadata = ready;
         else {

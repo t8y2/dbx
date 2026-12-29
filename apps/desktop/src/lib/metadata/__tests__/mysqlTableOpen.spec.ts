@@ -18,7 +18,7 @@ const openers = {
   navigation: () => useNavigationTargets({ showDatabaseSearchDialog: { value: false }, showDiagramDialog: { value: false }, showFieldLineageDialog: { value: false } }).openTableTarget(target),
 };
 
-function mockServer(declaredKey = false) {
+function mockServer(declaredKey = false, batch: boolean | "failed" | "mismatch" = false) {
   const selections: Array<{ columnTypes?: string[]; largeValuePreviewSize?: number; primaryKeys?: string[] }> = [];
   const requests: string[] = [];
   const executions: Array<{ clientSessionId?: string; maxResultBytes?: number; resultKeyColumns?: string[] }> = [];
@@ -30,6 +30,23 @@ function mockServer(declaredKey = false) {
   vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     requests.push(path);
+    if (path === "/api/schema/table-metadata-batch") {
+      if (batch === "failed") return Response.json("not supported", { status: 422 });
+      if (!batch) return Response.json([]);
+      const body = JSON.parse(String(init?.body));
+      if (!body.columnsAndIndexesOnly) return Response.json([]);
+      return Response.json([
+        {
+          table: batch === "mismatch" ? { ...body.tables[0], name: "other" } : body.tables[0],
+          columns: [
+            { name: "id", data_type: "int", is_primary_key: false, is_nullable: false },
+            { name: "payload", data_type: "longblob", is_primary_key: false, is_nullable: true },
+          ],
+          indexes: [{ name: "PRIMARY", columns: ["id"], is_primary: true, is_unique: true }],
+          foreignKeys: [],
+        },
+      ]);
+    }
     if (path === "/api/query/build-table-select-sql") {
       selections.push(JSON.parse(String(init?.body)).options);
       return Response.json("SELECT * FROM items LIMIT 1000");
@@ -68,6 +85,30 @@ afterEach(() => {
 });
 
 describe.each(Object.entries(openers))("MySQL %s", (_, open) => {
+  it("combines cold metadata on one request while preserving the large-value projection and warm cache", async () => {
+    const server = mockServer(false, true);
+    server.release();
+    await open();
+    await open();
+    expect(server.requests.filter((path) => path === "/api/schema/table-metadata-batch")).toHaveLength(1);
+    expect(server.requests).not.toContain("/api/schema/columns");
+    expect(server.requests).not.toContain("/api/schema/indexes");
+    expect(server.selections[0]).toMatchObject({ columnTypes: ["int", "longblob"], primaryKeys: ["id"] });
+    expect(server.selections[0].largeValuePreviewSize).toBeGreaterThan(0);
+    expect(useQueryStore().tabs[0].tableMetaPending).toBe(false);
+  });
+
+  it.each(["failed", "mismatch"] as const)("uses independent reads on a %s batch without losing the key", async (batch) => {
+    const server = mockServer(false, batch);
+    server.release();
+    await open();
+    expect(server.requests.filter((path) => path === "/api/schema/table-metadata-batch")).toHaveLength(1);
+    expect(server.requests.filter((path) => path === "/api/schema/columns")).toHaveLength(1);
+    expect(server.requests.filter((path) => path === "/api/schema/indexes")).toHaveLength(1);
+    expect(server.executions).toHaveLength(1);
+    expect(server.executions[0].resultKeyColumns).toEqual(["id"]);
+  });
+
   it("uses a declared key for SQL previews before indexes finish, then enables edits without a second SELECT", async () => {
     const server = mockServer(true);
     const store = useQueryStore();
@@ -138,6 +179,7 @@ describe.each(Object.entries(openers))("MySQL %s", (_, open) => {
     server.release();
     await open();
     expect(server.executions[0].clientSessionId).toBe(useQueryStore().tabs[0].id);
+    expect(server.requests).not.toContain("/api/schema/table-metadata-batch");
   });
 });
 

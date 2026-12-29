@@ -113,6 +113,7 @@ pub enum MySqlMultiStatementProbe {
 #[derive(Debug, Default)]
 struct MySqlMetadataCapabilities {
     omit_completion_escape: AtomicBool,
+    separate_table_metadata: AtomicBool,
     routine_use_dtd_identifier: AtomicBool,
     statistics_columns: AtomicU8,
     /// 0 = unknown, 1 = no, 2 = yes (MariaDB >= 10.2.7 quotes string literals in
@@ -3271,17 +3272,26 @@ fn mysql_setup_queries_for_database_with_mode(
     if let Some(time_zone) = mysql_connection_time_zone(url) {
         queries.push(format!("SET time_zone = {}", quote_value(&time_zone)));
     }
-    if let Some(session_variables) = mysql_connection_session_variables(url) {
+    let session_variables = mysql_connection_session_variables(url);
+    let floor = setup_mode.group_concat_max_len_query(url);
+    // mysql_async replays setup on every pool reset. Combine only the
+    // built-in defaults, never arbitrary setup SQL or a custom charset.
+    // The existing literal/compatibility retries retain separate statements.
+    if setup_mode == MySqlSetupMode::Standard
+        && charset == MYSQL_DEFAULT_CHARSET
+        && session_variables.is_none()
+        && matches!(extra_setup_queries, [autocommit] if autocommit == "SET autocommit = 1")
+    {
+        if let Some(assignment) = floor.as_deref().and_then(|sql| sql.strip_prefix("SET ")) {
+            queries.push(format!("SET NAMES utf8mb4, {assignment}, autocommit = 1"));
+            return queries;
+        }
+    }
+    if let Some(session_variables) = session_variables {
         queries.push(session_variables);
     }
     queries.push(format!("SET NAMES {charset}"));
-    // MySQL defaults group_concat_max_len to 1024, which silently truncates
-    // GROUP_CONCAT results. Only raise the session value to the built-in floor:
-    // a server whose global value is already higher keeps its own limit. Skip
-    // it for MySQL protocol-compatible databases such as old StarRocks versions
-    // that reject unknown MySQL variables, and for connections that configure
-    // the variable themselves.
-    if let Some(query) = setup_mode.group_concat_max_len_query(url) {
+    if let Some(query) = floor {
         queries.push(query);
     }
     queries.extend(extra_setup_queries.iter().cloned());
@@ -3806,6 +3816,9 @@ async fn verify_pool_connection_for_mode_with_display(
             return Err(MySqlVerifyError::ResetUnsupported(reason));
         }
     }
+    // This socket has already passed the verification query and optional
+    // reset probe. Only this connection id can use the short verification TTL.
+    pool.checkout_verifications.record(conn.id(), Instant::now());
     Ok(())
 }
 
@@ -6988,6 +7001,16 @@ where
         }
     };
 
+    decode_table_columns(pool, &mut conn, rows, database, table).await
+}
+
+async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
+    pool: &P,
+    conn: &mut mysql_async::Conn,
+    rows: Vec<mysql_async::Row>,
+    database: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
     let mut columns: Vec<ColumnInfo> = rows
         .iter()
         .filter_map(|row| {
@@ -7031,11 +7054,11 @@ where
         log::debug!(
             "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS returned no named columns"
         );
-        return get_columns_show_on_connection(&mut conn, database, table).await;
+        return get_columns_show_on_connection(conn, database, table).await;
     }
 
     if needs_mysql_column_type_enrichment(&columns) {
-        match fetch_columns_show(&mut conn, database, table).await {
+        match fetch_columns_show(conn, database, table).await {
             Ok(show_columns) => enrich_unknown_mysql_column_types(&mut columns, &show_columns),
             Err(error) => {
                 log::debug!(
@@ -7045,13 +7068,11 @@ where
         }
     }
 
-    if columns.iter().any(is_mariadb_expression_default_column)
-        && is_mariadb_quoted_defaults_server(pool, &mut conn).await
-    {
+    if columns.iter().any(is_mariadb_expression_default_column) && is_mariadb_quoted_defaults_server(pool, conn).await {
         mark_mariadb_generated_defaults(&mut columns);
     }
 
-    enrich_mysql_generated_column_expressions(&mut conn, database, table, &mut columns).await;
+    enrich_mysql_generated_column_expressions(conn, database, table, &mut columns).await;
     Ok(columns)
 }
 
@@ -9732,8 +9753,96 @@ fn append_mysql_index_row(
 }
 
 pub async fn list_indexes(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
-    let mut current = pool.metadata_capabilities.statistics_columns();
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    indexes_on_connection(pool, &mut conn, database, table).await
+}
+
+/// Read both facets on a single checkout. Missing or unsupported metadata
+/// falls back at the caller to the ordinary, independently recoverable paths.
+pub async fn table_open_metadata(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+) -> Result<(Vec<ColumnInfo>, Vec<IndexInfo>), String> {
+    // Metadata recovery owns stale-socket retries. The first bounded read
+    // validates this checkout without a separate PING.
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let capabilities = &pool.metadata_capabilities;
+    let stats = capabilities.statistics_columns();
+    let mut paired = None;
+    if !capabilities.separate_table_metadata.load(Ordering::Relaxed)
+        && pool.multi_statement_batch_support() != MySqlMultiStatementBatchSupport::Unsupported
+        && can_pair_table_metadata(conn.server_version(), database, table)
+    {
+        let (expression, comment) = stats.flags();
+        let sql = format!(
+            "{}; {}",
+            columns_sql(database, table),
+            mysql_list_indexes_sql(database, table, expression, comment)
+        );
+        match read_table_metadata_sets(&mut conn, sql).await {
+            Ok(Some(results)) => paired = Some(results),
+            Ok(None) | Err(mysql_async::Error::Server(_)) => {
+                // Gateways may reject a batch or silently return one result.
+                // Never interpret a missing result as an empty index list.
+                capabilities.separate_table_metadata.store(true, Ordering::Relaxed);
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let (rows, indexes) = if let Some((rows, index_rows)) = paired {
+        let (expression, comment) = stats.flags();
+        let mut indexes = Vec::new();
+        let mut positions = HashMap::new();
+        for row in index_rows {
+            append_mysql_index_row(&row, expression, comment, &mut indexes, &mut positions)?;
+        }
+        (rows, indexes)
+    } else {
+        let rows = conn.query(columns_sql(database, table)).await.map_err(|e| e.to_string())?;
+        (rows, indexes_on_connection(pool, &mut conn, database, table).await?)
+    };
+    let columns = decode_table_columns(pool, &mut conn, rows, database, table).await?;
+    Ok((columns, indexes))
+}
+
+// Only fixed catalog SELECTs with simple names may share a COM_QUERY.
+// Older servers need the existing STATISTICS column fallback ladder.
+fn can_pair_table_metadata(version: (u16, u16, u16), database: &str, table: &str) -> bool {
+    version >= (8, 0, 13)
+        && version.0 < 10
+        && [database, table]
+            .iter()
+            .all(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')))
+}
+
+async fn read_table_metadata_sets(
+    conn: &mut mysql_async::Conn,
+    sql: String,
+) -> Result<Option<(Vec<mysql_async::Row>, Vec<mysql_async::Row>)>, mysql_async::Error> {
+    let mut result = conn.query_iter(sql).await?;
+    if !result.columns_ref().first().is_some_and(|c| c.name_ref() == b"COLUMN_NAME") {
+        result.drop_result().await?;
+        return Ok(None);
+    }
+    let columns = result.collect::<mysql_async::Row>().await?;
+    if !result.columns_ref().first().is_some_and(|c| c.name_ref() == b"INDEX_NAME") {
+        result.drop_result().await?;
+        return Ok(None);
+    }
+    let indexes = result.collect::<mysql_async::Row>().await?;
+    let complete = result.columns().is_none();
+    result.drop_result().await?;
+    Ok(complete.then_some((columns, indexes)))
+}
+
+async fn indexes_on_connection(
+    pool: &MySqlPool,
+    conn: &mut mysql_async::Conn,
+    database: &str,
+    table: &str,
+) -> Result<Vec<IndexInfo>, String> {
+    let mut current = pool.metadata_capabilities.statistics_columns();
     // Column sets shrink in steps: MySQL 8+ carries both EXPRESSION and
     // INDEX_COMMENT, 5.5–5.7 / Doris / StarRocks v5 omit EXPRESSION, and
     // 5.0/5.1 also lack INDEX_COMMENT. Persist downgrades on the pool so later
@@ -14293,6 +14402,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn table_open_retries_missing_index_result_and_remembers_the_gateway() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // This server only answers the first SELECT of a combined command.
+        let rows = vec![[
+            Some("id"),
+            Some("int"),
+            Some("int"),
+            Some("NO"),
+            None,
+            None,
+            None,
+            Some("PRI"),
+            None,
+            None,
+            None,
+            None,
+            None,
+        ]];
+        let server = tokio::spawn(mysql_columns_metadata_test_server(listener, "8.0.36", "8.0.36", rows));
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for _ in 0..2 {
+            let (columns, _) = table_open_metadata(&pool, "app", "items").await.unwrap();
+            assert_eq!(columns[0].name, "id");
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let index_reads: Vec<_> = queries.iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(index_reads.len(), 3);
+        assert!(index_reads[0].contains("information_schema.COLUMNS"));
+        assert!(index_reads[1..].iter().all(|sql| !sql.contains("information_schema.COLUMNS")));
+    }
+
+    #[tokio::test]
     async fn mariadb_get_columns_marks_expression_defaults_and_caches_version_probe() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -15781,6 +15925,37 @@ mod tests {
     fn ssl_fallback_does_not_disable_required_tls() {
         assert_eq!(ssl_fallback_url("mysql://host:3306/db?require_ssl=true&charset=utf8mb4"), None);
         assert_eq!(ssl_fallback_url("mysql://host:3306/db?ssl-mode=verify_ca&charset=utf8mb4"), None);
+    }
+
+    #[test]
+    fn table_metadata_pair_only_uses_simple_identifiers_and_supported_servers() {
+        assert!(can_pair_table_metadata((8, 0, 13), "db_1", "orders$2"));
+        for version in [(5, 7, 42), (8, 0, 12), (10, 11, 2)] {
+            assert!(!can_pair_table_metadata(version, "app", "items"));
+        }
+        for name in ["", "db.name", "a'b", "x;y", "a b", "a\\b", "订单"] {
+            assert!(!can_pair_table_metadata((8, 4, 6), name, "items"));
+            assert!(!can_pair_table_metadata((8, 4, 6), "app", name));
+        }
+    }
+
+    #[test]
+    fn mysql_session_setup_combines_only_default_assignments() {
+        let defaults = ["SET autocommit = 1".to_string()];
+        let url = "mysql://host:3306/";
+        let combined = mysql_setup_queries(url, &defaults);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0], "SET NAMES utf8mb4, SESSION group_concat_max_len = cast(greatest(@@session.group_concat_max_len, 1048576) as unsigned), autocommit = 1");
+        for mode in [MySqlSetupMode::LiteralFloor, MySqlSetupMode::Compatible] {
+            assert_eq!(mysql_setup_queries_with_mode(url, &defaults, mode).last(), defaults.first());
+        }
+        let custom = mysql_setup_queries("mysql://host:3306/?sessionVariables=sql_mode%3DANSI", &defaults);
+        assert_eq!(custom.last(), defaults.first());
+        let legacy = mysql_setup_queries("mysql://host:3306/?charset=latin1", &defaults);
+        assert_eq!(legacy[0], "SET NAMES latin1");
+        assert_eq!(legacy.last(), defaults.first());
+        let more = ["SET autocommit = 1".to_string(), "USE `db`".to_string()];
+        assert!(mysql_setup_queries(url, &more).ends_with(&more));
     }
 
     #[test]

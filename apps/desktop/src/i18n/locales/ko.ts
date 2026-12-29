@@ -13940,6 +13940,8 @@ export default withEnglishFallback({
     deregister: "등록 해제",
     defaultConfigGroup: "기본 구성 그룹",
     defaultConfigGroupHint: "새 네임스페이스를 열 때 이 그룹의 구성만 표시합니다. 비워 두면 모든 그룹을 표시합니다.",
+    nacosManualNamespaceDiscoveryHint: "네임스페이스 ID를 입력하세요. 쉼표 또는 줄바꿈으로 구분할 수 있습니다. DBX는 네임스페이스 디렉터리 조회를 건너뛰고 연결 시 구성 읽기 권한을 검증합니다.",
+    nacosManualNamespaceIdsRequired: "네임스페이스 ID를 하나 이상 입력하세요.",
   },
   doltVersionControl: {
     title: "Dolt 버전 관리",

@@ -12680,6 +12680,8 @@ export default withEnglishFallback({
     nacosContextPathHint: "Se lasciato vuoto, viene utilizzato il valore predefinito della modalità di connessione corrente; se si utilizza esplicitamente il percorso radice del servizio, inserire /; in scenari di proxy inverso, è possibile inserire prefissi come /nacos.",
     defaultConfigGroup: "Gruppo di configurazione predefinito",
     defaultConfigGroupHint: "Quando si apre un nuovo namespace, mostra solo le configurazioni di questo gruppo. Lasciare vuoto per mostrare tutti i gruppi.",
+    nacosManualNamespaceDiscoveryHint: "Inserisci l'ID namespace, separando più valori con una virgola o un ritorno a capo. DBX salterà la query dell'elenco dei namespace e verificherà i permessi di lettura della configurazione al momento della connessione.",
+    nacosManualNamespaceIdsRequired: "Inserisci almeno un ID namespace.",
   },
   databaseBrowser: {
     search: "Cerca database...",

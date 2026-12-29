@@ -15988,6 +15988,8 @@ export default withEnglishFallback({
     deregister: "ยกเลิกการลงทะเบียน",
     defaultConfigGroup: "กลุ่มการกำหนดค่าเริ่มต้น",
     defaultConfigGroupHint: "เมื่อเปิดเนมสเปซใหม่ จะแสดงเฉพาะการกำหนดค่าของกลุ่มนี้เท่านั้น หากเว้นว่างไว้จะแสดงทุกกลุ่ม",
+    nacosManualNamespaceDiscoveryHint: "กรอก ID ของเนมสเปซ รองรับการคั่นด้วยเครื่องหมายจุลภาคหรือขึ้นบรรทัดใหม่ DBX จะข้ามการค้นหาไดเรกทอรีเนมสเปซ และตรวจสอบสิทธิ์การอ่านการกำหนดค่าเมื่อเชื่อมต่อ",
+    nacosManualNamespaceIdsRequired: "กรุณากรอก ID ของเนมสเปซอย่างน้อยหนึ่งรายการ",
   },
   doltVersionControl: {
     title: "Dolt Version Control",

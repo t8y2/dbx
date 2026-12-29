@@ -15633,6 +15633,8 @@ export default withEnglishFallback({
     deregister: "Дерегистрировать",
     defaultConfigGroup: "Группа конфигурации по умолчанию",
     defaultConfigGroupHint: "При открытии пространства имён отображаются только конфигурации этой группы. Оставьте поле пустым, чтобы отображать все группы.",
+    nacosManualNamespaceDiscoveryHint: "Укажите ID пространства имён, разделяя запятыми или переводами строк. DBX пропустит запрос каталога пространств имён и проверит разрешения на чтение конфигурации при подключении.",
+    nacosManualNamespaceIdsRequired: "Укажите хотя бы один ID пространства имён.",
   },
   doltVersionControl: {
     title: "Управление версиями Dolt",

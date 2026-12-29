@@ -7241,7 +7241,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Özel Oracle zaman parametreleri",
-    oracleRulesHelp: "DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ veya CAST ile otomatik tırnak içine alınacak değer için {slot} kullanın.",
+    oracleRulesHelp: "DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ ile otomatik tırnak içine alınacak değer için {slot} kullanın.",
     oracleRulesInvalid: "Benzersiz bir tür adı ve geçerli bir zaman dönüşümü kullanın.",
     title: "SQL Parametreleri",
     description: "SQL şablonu yer tutucuları için değerleri doldurun. DBX, SQL'i çalıştırmadan önce bunları değiştirir.",

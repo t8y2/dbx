@@ -9847,7 +9847,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Oracle 自定义时间参数",
-    oracleRulesHelp: "用 {slot} 表示自动加引号的值。支持 DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ 和 CAST。",
+    oracleRulesHelp: "用 {slot} 表示自动加引号的值。支持 DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ。",
     oracleRulesInvalid: "请使用唯一的类型名称和有效的时间转换规则。",
     preserveQuotedBracedParameters: "保留单引号字符串中的模板占位符",
     title: "SQL 参数",

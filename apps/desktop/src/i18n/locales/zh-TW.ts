@@ -7699,7 +7699,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Oracle 自訂時間參數",
-    oracleRulesHelp: "用 {slot} 表示自動加引號的值。支援 DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ 和 CAST。",
+    oracleRulesHelp: "用 {slot} 表示自動加引號的值。支援 DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ。",
     oracleRulesInvalid: "請使用唯一的類型名稱和有效的時間轉換規則。",
     preserveQuotedBracedParameters: "保留單引號字串中的範本預留位置",
     title: "SQL 參數",

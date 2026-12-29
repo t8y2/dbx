@@ -13,9 +13,16 @@ describe("Oracle temporal SQL parameters", () => {
     );
   });
   it("uses explicit input formats for OceanBase Oracle literals", () => {
-    const ob = { databaseType: "oceanbase-oracle" as const, oracleParameterRules: [{ name: "DOB", template: "DATE {value}" }] };
+    const ob = {
+      databaseType: "oceanbase-oracle" as const,
+      oracleParameterRules: [
+        { name: "DOB", template: "DATE {value}" },
+        { name: "Local", template: "timestamp {value}" },
+      ],
+    };
     for (const kind of ["date", "oracle:DOB"] as const) expect(sqlParameterLiteral({ kind, value: "2025-01-02" }, ob)).toBe("TO_DATE('2025-01-02', 'YYYY-MM-DD')");
     expect(sqlParameterLiteral({ kind: "timestamp", value: "2025-01-02 12:34:56.789" }, ob)).toBe("TO_TIMESTAMP('2025-01-02 12:34:56.789', 'YYYY-MM-DD HH24:MI:SS.FF')");
+    expect(sqlParameterLiteral({ kind: "oracle:Local", value: "2025-01-02 12:34:56" }, ob)).toBe("TO_TIMESTAMP('2025-01-02 12:34:56', 'YYYY-MM-DD HH24:MI:SS')");
     expect(sqlParameterLiteral({ kind: "date", value: " " }, ob)).toBe("NULL");
   });
   it("inserts one quoted value with literal replacement markers", () => {
@@ -29,9 +36,9 @@ describe("Oracle temporal SQL parameters", () => {
     expect(sqlParameterLiteral({ kind: "oracle:Birth date", value: "x" }, { ...options, databaseType: "postgres" })).toBe("'x'");
   });
   it("validates transfers and rejects arbitrary SQL, ambiguous names and multiple slots", () => {
-    expect(validOracleParameterRules([rule, { name: "Local", template: "CAST({value} AS TIMESTAMP(3))" }])).toBe(true);
+    expect(validOracleParameterRules([rule, { name: "Local", template: "TO_TIMESTAMP({value}, 'YYYY-MM-DD HH24:MI:SS.FF3')" }])).toBe(true);
     expect(validOracleParameterRules([rule, { ...rule, name: "birth DATE" }])).toBe(false);
-    for (const template of ["TIMESTAMP '{value}'", "TIMESTAMP {value}; SELECT 1", "TO_DATE({value}, {value})", "TO_DATE({VALUE}, 'YYYY')", "other({value})"]) {
+    for (const template of ["CAST({value} AS DATE)", "CAST({value} AS TIMESTAMP(3))", "TIMESTAMP '{value}'", "TIMESTAMP {value}; SELECT 1", "TO_DATE({value}, {value})", "TO_DATE({VALUE}, 'YYYY')", "other({value})"]) {
       const bad = { ...rule, template };
       expect(validOracleParameterRules([bad])).toBe(false);
       expect(sqlParameterLiteral({ kind: "oracle:Birth date", value: "x" }, { ...options, oracleParameterRules: [bad] })).toBe("'x'");

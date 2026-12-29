@@ -8036,7 +8036,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Własne parametry czasu Oracle",
-    oracleRulesHelp: "Użyj {slot} dla automatycznie cytowanej wartości w DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ lub CAST.",
+    oracleRulesHelp: "Użyj {slot} dla automatycznie cytowanej wartości w DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ.",
     oracleRulesInvalid: "Podaj unikalną nazwę typu i prawidłową konwersję czasu.",
     title: "Aktualizacja zabezpieczeń danych",
     description: "Wypełnij wartości dla symboli zastępczych w szablonie SQL. DBX zastąpi je przed wykonaniem instrukcji.",

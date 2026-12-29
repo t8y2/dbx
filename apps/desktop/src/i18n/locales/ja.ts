@@ -8965,7 +8965,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Oracle カスタム日時パラメーター",
-    oracleRulesHelp: "DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ、CAST で自動的に引用符が付く値には {slot} を使用します。",
+    oracleRulesHelp: "DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ で自動的に引用符が付く値には {slot} を使用します。",
     oracleRulesInvalid: "一意の型名と有効な日時変換を指定してください。",
     title: "SQLパラメーター",
     description: "SQLテンプレートのプレースホルダーに値を入力します。DBXは実行前にSQLリテラルへ置換します。",

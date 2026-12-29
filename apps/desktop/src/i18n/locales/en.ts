@@ -9888,7 +9888,7 @@ export default {
   },
   sqlParameters: {
     oracleRulesTitle: "Custom Oracle temporal parameters",
-    oracleRulesHelp: "Use {slot} for the automatically quoted value with DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ or CAST.",
+    oracleRulesHelp: "Use {slot} for the automatically quoted value with DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ.",
     oracleRulesInvalid: "Use a unique type name and a valid temporal conversion.",
     title: "SQL Parameters",
     description: "Fill values for SQL template placeholders. DBX replaces them before executing the SQL.",

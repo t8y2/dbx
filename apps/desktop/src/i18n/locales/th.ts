@@ -10404,7 +10404,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "พารามิเตอร์เวลา Oracle แบบกำหนดเอง",
-    oracleRulesHelp: "ใช้ {slot} สำหรับค่าที่ใส่อัญประกาศอัตโนมัติกับ DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ หรือ CAST",
+    oracleRulesHelp: "ใช้ {slot} สำหรับค่าที่ใส่อัญประกาศอัตโนมัติกับ DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ",
     oracleRulesInvalid: "ใช้ชื่อประเภทที่ไม่ซ้ำและการแปลงเวลาที่ถูกต้อง",
     title: "Parameters ของ SQL",
     description: "กรอกค่าสำหรับ Placeholder ของ SQL Template DBX จะแทนที่ค่าก่อนเรียกใช้ SQL",

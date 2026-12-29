@@ -8907,7 +8907,7 @@ export default withEnglishFallback({
   },
   sqlParameters: {
     oracleRulesTitle: "Parâmetros de tempo personalizados do Oracle",
-    oracleRulesHelp: "Use {slot} para o valor entre aspas automáticas com DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ ou CAST.",
+    oracleRulesHelp: "Use {slot} para o valor entre aspas automáticas com DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ.",
     oracleRulesInvalid: "Use um nome de tipo exclusivo e uma conversão de tempo válida.",
     title: "Parâmetros SQL",
     description: "Preencha valores para marcadores de template SQL. O DBX substitui antes de executar o SQL.",

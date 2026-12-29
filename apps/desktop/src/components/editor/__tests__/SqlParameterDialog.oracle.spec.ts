@@ -17,7 +17,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function show(databaseType: "mysql" | "oracle" | "opengauss", compatibilityMode?: string) {
+async function show(databaseType: "mysql" | "oracle" | "opengauss" | "gaussdb", compatibilityMode?: string) {
   const sql = "SELECT :year";
   const parameters = extractSqlParameterDescriptors(sql, { databaseType });
   app = createApp({ render: () => h(SqlParameterDialog, { sql, parameters, databaseType, compatibilityMode, open: true }) });
@@ -35,9 +35,9 @@ it("preserves numeric history matching outside Oracle", async () => {
   await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toBe("SELECT 7"));
 });
 
-it("keeps the captured Oracle compatibility mode in the preview", async () => {
+it.each(["opengauss", "gaussdb"] as const)("keeps the captured Oracle compatibility mode in the %s preview", async (databaseType) => {
   rememberSqlParameterValue("year", { kind: "date", value: "2025-03-01" });
-  await show("opengauss", "A");
+  await show(databaseType, "A");
   await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toBe("SELECT DATE '2025-03-01'"));
 });
 

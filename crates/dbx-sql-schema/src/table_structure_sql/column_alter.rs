@@ -59,6 +59,7 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             return TableStructureSqlResult { statements, warnings: vec![warning] };
         }
         if kingbase_mysql
+            && kingbase_auto_increment_changed(&options.column)
             && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
             && !options.column.original.as_ref().is_some_and(|c| c.is_primary_key)
         {

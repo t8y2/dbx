@@ -14925,6 +14925,10 @@ fn kingbase_mysql_single_column_preview_toggles_only_an_existing_key() {
     );
     id.original.as_mut().unwrap().is_primary_key = false;
     assert!(preview(id.clone()).statements.is_empty());
+    id.is_primary_key = false;
+    id.original.as_mut().unwrap().extra = Some("auto_increment".into());
+    id.name = "new_id".into();
+    assert!(preview(id.clone()).statements.iter().any(|sql| sql.contains("new_id")));
     id.id = "ddl-preview:id".into();
     assert!(preview(id).statements.is_empty());
 }

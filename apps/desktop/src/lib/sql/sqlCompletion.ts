@@ -3803,7 +3803,7 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
     referencedTables = normalizeUpdateReferencedTables(referencedTables, resolveSqlDialectId(options) === "sqlserver");
   }
   const tableAliasAfterCursor = hasTableAliasAfterCursor(sql, cursor);
-  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || lastWord === "straight_join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor;
+  const autoAliasTableCompletions = (lastWord === "from" || lastWord === "join" || lastWord === "straight_join" || (JOIN_MODIFIERS.has(lastWord) && isFollowedByJoin(beforeToken)) || inTableListContext) && !tableAliasAfterCursor && !isShowStatementTarget(beforeCursor, options);
   const sqlServerExecName = options.databaseType === "sqlserver" && /(?:^|[\s;)]|\*\/)exec(?:ute)?(?:\s+@[\p{ID_Start}_#][\p{ID_Continue}#$@]*\s*=)?$/iu.test(beforeToken);
   const exclusiveColumnSuggestions = !!qualifier && !exclusiveTableSuggestions && !insertInfo && !sqlServerExecName;
   const activePrefixIsCte = cteDefs.some((cte) => normalizeIdentifierPart(cte.name) === normalizeIdentifierPart(prefix));
@@ -4799,6 +4799,14 @@ function showCreateTableTarget(sql: string, nameStart: number, options: SqlSeman
   if (/^\s*show\s+create\s+table(?:\s|$)/i.test(beforeName)) return "complete";
   return undefined;
 }
+
+/** `SHOW COLUMNS | INDEX | ... FROM t` has no place for a table alias, unlike a SELECT nested in it (#18128). */
+function isShowStatementTarget(beforeCursor: string, options: SqlSemanticBuildOptions): boolean {
+  if (!/\bshow\b/i.test(beforeCursor)) return false;
+  if (!/^\s*show\s/i.test(maskSqlLiteralsAndComments(beforeCursor, options.databaseType, options.parameterOptions))) return false;
+  return !isInSelectQueryContext(beforeCursor, options.databaseType, options.parameterOptions);
+}
+
 const DROP_TABLE_IF_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table$/i;
 const DROP_TABLE_EXISTS_SLOT_PATTERN = /^\s*drop\s+(?:temporary\s+)?table\s+if$/i;
 

@@ -13,10 +13,65 @@ use crate::{
 
 const WORKER_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
+enum Worker {
+    Background { next_heartbeat: Instant },
+    Desktop,
+}
+
 impl BackupService {
+    fn try_worker_lock(&self) -> std::io::Result<Option<std::fs::File>> {
+        std::fs::create_dir_all(&self.store.directory)?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.store.directory.join("worker.lock"))?;
+        match fs2::FileExt::try_lock_exclusive(&file) {
+            Ok(()) => Ok(Some(file)),
+            Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Use the same scheduler as the headless worker when it cannot start.
+    /// A slow export still holds the lock even if its heartbeat is stale.
+    pub async fn serve_desktop_standby(&self, stop: CancellationToken) {
+        loop {
+            tokio::select! {
+                _ = stop.cancelled() => break,
+                _ = tokio::time::sleep(Duration::from_secs(10)) => {}
+            }
+            if let Err(error) = self.try_desktop_standby(&stop).await {
+                log::error!("[database-backup] desktop standby failed: {error}");
+            }
+        }
+    }
+
+    pub(super) async fn try_desktop_standby(&self, stop: &CancellationToken) -> Result<(), String> {
+        while !stop.is_cancelled() {
+            let Some(leader) = self.try_worker_lock().map_err(|error| error.to_string())? else {
+                break;
+            };
+            if !self.store.has_pending_work().await? || !self.state.storage.inspect_data_migration().await?.is_ready() {
+                break;
+            }
+            if stop.is_cancelled() {
+                break;
+            }
+            // History deletions can still be in progress in the UI, outside the worker lock.
+            self.store.recover_interrupted(false).await?;
+            self.tick(stop, &mut Worker::Desktop).await?;
+            // 队列有任务时继续处理，每次重新竞争锁，让恢复的后台进程也能接手
+            drop(leader);
+            tokio::task::yield_now().await;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn serve(&self, stop: CancellationToken, drain: CancellationToken) {
         let mut leader = None;
-        let mut next_heartbeat = Instant::now();
+        let mut worker = Worker::Background { next_heartbeat: Instant::now() };
         let mut migration_ready = false;
         while !stop.is_cancelled() && !drain.is_cancelled() {
             if !migration_ready {
@@ -29,26 +84,17 @@ impl BackupService {
                 };
             }
             if migration_ready && leader.is_none() {
-                let acquired = std::fs::create_dir_all(&self.store.directory)
-                    .and_then(|_| {
-                        OpenOptions::new()
-                            .create(true)
-                            .truncate(false)
-                            .read(true)
-                            .write(true)
-                            .open(self.store.directory.join("worker.lock"))
-                    })
-                    .ok()
-                    .filter(|file| fs2::FileExt::try_lock_exclusive(file).is_ok());
-                if let Some(file) = acquired {
-                    match self.store.recover().await {
+                match self.try_worker_lock() {
+                    Ok(Some(file)) => match self.store.recover().await {
                         Ok(()) => leader = Some(file),
                         Err(error) => log::error!("[database-backup] recovery failed: {error}"),
-                    }
+                    },
+                    Ok(None) => {}
+                    Err(error) => log::error!("[database-backup] worker lock failed: {error}"),
                 }
             }
             if migration_ready && leader.is_some() && !drain.is_cancelled() {
-                if let Err(error) = self.tick(&stop, &mut next_heartbeat).await {
+                if let Err(error) = self.tick(&stop, &mut worker).await {
                     log::error!("[database-backup] scheduler failed: {error}");
                 }
             }
@@ -58,7 +104,10 @@ impl BackupService {
         drop(leader);
     }
 
-    async fn update_heartbeat_if_due(&self, next_heartbeat: &mut Instant) -> Result<(), String> {
+    async fn update_heartbeat_if_due(&self, worker: &mut Worker) -> Result<(), String> {
+        let Worker::Background { next_heartbeat } = worker else {
+            return Ok(());
+        };
         if Instant::now() >= *next_heartbeat {
             self.store.heartbeat().await?;
             *next_heartbeat = Instant::now() + WORKER_HEARTBEAT_INTERVAL;
@@ -66,10 +115,16 @@ impl BackupService {
         Ok(())
     }
 
-    async fn tick(&self, stop: &CancellationToken, next_heartbeat: &mut Instant) -> Result<(), String> {
-        self.update_heartbeat_if_due(next_heartbeat).await?;
+    async fn tick(&self, stop: &CancellationToken, worker: &mut Worker) -> Result<(), String> {
+        self.update_heartbeat_if_due(worker).await?;
+        if stop.is_cancelled() {
+            return Ok(());
+        }
         self.store.enqueue_due().await?;
-        let Some(job) = self.store.claim().await? else {
+        if stop.is_cancelled() {
+            return Ok(());
+        }
+        let Some(job) = self.store.claim(matches!(worker, Worker::Desktop)).await? else {
             return Ok(());
         };
         let state = Arc::new(AppState::new_with_plugin_dir(
@@ -88,12 +143,12 @@ impl BackupService {
         let fallback = job.run.clone();
         let runtime = tokio::runtime::Handle::current();
         // SQL formatting and compression perform synchronous writes; keep them off async worker threads.
-        let mut worker = tokio::task::spawn_blocking(move || {
+        let mut export = tokio::task::spawn_blocking(move || {
             runtime.block_on(service.execute(job, worker_state, worker_cancel, progress))
         });
         let mut run = loop {
             tokio::select! {
-                result = &mut worker => break match result {
+                result = &mut export => break match result {
                     Ok(run) => run,
                     Err(error) => { let mut run = receiver.borrow().clone(); run.status = "failed".into(); run.error = Some(format!("Backup worker failed: {error}")); break run; }
                 },
@@ -102,7 +157,7 @@ impl BackupService {
                         cancellation.cancel();
                         database_export::set_export_cancelled(&run_id).await;
                     }
-                    if let Err(error) = self.update_heartbeat_if_due(next_heartbeat).await { log::error!("[database-backup] heartbeat failed: {error}"); cancellation.cancel(); }
+                    if let Err(error) = self.update_heartbeat_if_due(worker).await { log::error!("[database-backup] heartbeat failed: {error}"); cancellation.cancel(); }
                     let latest = receiver.borrow().clone();
                     if let Err(error) = self.store.progress(latest).await { log::error!("[database-backup] progress persistence failed: {error}"); cancellation.cancel(); }
                 }
@@ -323,6 +378,9 @@ impl BackupService {
                 Some(&job.run.id),
             )
             .await?;
+            // Hold the snapshot across schema boundaries and final rollback,
+            // including time spent persisting progress and closing metadata pools.
+            let _keep_alive = query::keep_manual_transaction_alive(state, &snapshot.session_id).await?;
             let result = async {
                 for (schema_index, (schema_name, selected_tables, excluded_tables)) in targets.iter().enumerate() {
                     check_cancel(stop)?;

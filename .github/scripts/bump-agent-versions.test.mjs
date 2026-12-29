@@ -261,6 +261,25 @@ test("rebuilds JREs only for the first migration or release recipe changes", () 
   assert.equal(shouldBuildAgentJre(["agents/drivers/access/src/main/java/Agent.java"]), false);
   assert.equal(shouldBuildAgentJre([".github/workflows/agents-release.yml"]), true);
   assert.equal(shouldBuildAgentJre([], true), true);
+  assert.equal(shouldBuildAgentJre([], false, true), true);
+});
+
+test("rebuilds every module at its current version when the previous release is missing", () => {
+  const existing = new Set(["agents/drivers/access", "agents/drivers/access/build.gradle", "agents/drivers/duckdb", "agents/drivers/duckdb/Cargo.toml"]);
+  const result = evaluateAgentVersionBump({
+    versions: { access: "0.1.37", duckdb: "0.1.47" },
+    prevVersions: { access: "0.1.37", duckdb: "0.1.47" },
+    changedFiles: [".github/workflows/agents-release.yml"],
+    previousReleaseMissing: true,
+    moduleExists: (path) => existing.has(path),
+    readModuleFile: () => "implementation project(':common')",
+  });
+
+  assert.equal(result.changed, false);
+  assert.deepEqual(result.versions, { access: "0.1.37", duckdb: "0.1.47" });
+  assert.deepEqual(result.javaModules, ["access"]);
+  assert.deepEqual(result.nativeModules, ["duckdb"]);
+  assert.deepEqual(result.reusedModules, []);
 });
 
 test("uses the first post-tag version sync as the effective release baseline", () => {
@@ -316,6 +335,7 @@ test("keeps versions.json publish-relevant when it changes after the sync commit
 function createRepository(versions) {
   const repository = mkdtempSync(join(tmpdir(), "dbx-agent-release-"));
   git(repository, ["init", "--initial-branch=main"]);
+  git(repository, ["config", "commit.gpgsign", "false"]);
   git(repository, ["config", "user.name", "DBX Test"]);
   git(repository, ["config", "user.email", "dbx-test@example.com"]);
   mkdirSync(join(repository, "agents/drivers/kingbase-go"), { recursive: true });
@@ -334,7 +354,7 @@ function writeVersions(repository, versions) {
 
 function commitAll(repository, message) {
   git(repository, ["add", "."]);
-  git(repository, ["commit", "-m", message]);
+  git(repository, ["commit", "--no-gpg-sign", "-m", message]);
 }
 
 function git(repository, args) {

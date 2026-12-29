@@ -1,6 +1,8 @@
 import type { ColumnInfo, DocTable, TableKind } from "@/docs/types";
 import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
+import { effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
@@ -9,8 +11,10 @@ export type DictionaryTemplateId = "standard" | "detailed" | "compact" | "catalo
 
 export const DICTIONARY_EXPORT_FORMATS = {
   pdf: { label: "PDF", mimeType: "application/pdf" },
+  docx: { label: "Word (.docx)", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
   md: { label: "Markdown", mimeType: "text/markdown;charset=utf-8" },
   xlsx: { label: "Excel (.xlsx)", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" },
+  html: { label: "HTML (.html)", mimeType: "text/html;charset=utf-8" },
 } as const;
 export type DictionaryExportFormat = keyof typeof DICTIONARY_EXPORT_FORMATS;
 
@@ -108,6 +112,17 @@ export function isInternalDictionaryName(databaseType: DatabaseType | undefined,
   return isSystemDatabaseName(databaseType, name) || isSystemSchemaName(databaseType, name);
 }
 
+/** Native engines retain their catalog traits even when they share another engine's SQL dialect. */
+export function dictionaryCatalogDatabaseType(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  return connection?.db_type === "jdbc" ? effectiveDatabaseTypeForConnection(connection) : connection?.db_type;
+}
+
+export function dictionaryCatalogScopes(databaseType: DatabaseType | undefined, databases: readonly string[], schemas: ReadonlyArray<{ database: string; name: string }>) {
+  // An empty schema can mean "all schemas" to a driver. Only flat catalogs need that fallback.
+  if (!isSchemaAware(databaseType)) return databases.map((database) => ({ database, schema: "" }));
+  return schemas.filter(({ database }) => databases.includes(database)).map(({ database, name }) => ({ database, schema: name }));
+}
+
 export function dictionaryCatalogNames(names: string[], databaseType: DatabaseType | undefined, pinned?: string): string[] {
   return names.filter((name) => name === pinned || !isInternalDictionaryName(databaseType, name));
 }
@@ -169,9 +184,10 @@ export function appendTimestampToFileName(path: string, now = new Date()): strin
   const slash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   const dir = slash >= 0 ? path.slice(0, slash + 1) : "";
   const base = slash >= 0 ? path.slice(slash + 1) : path;
-  const extension = /\.(?:pdf|md|xlsx)$/i.exec(base);
-  const stem = extension ? base.slice(0, extension.index) : base;
-  const ext = extension?.[0] ?? ".pdf";
+  const extensionStart = base.lastIndexOf(".");
+  const extension = extensionStart >= 0 && Object.prototype.hasOwnProperty.call(DICTIONARY_EXPORT_FORMATS, base.slice(extensionStart + 1).toLowerCase()) ? base.slice(extensionStart) : "";
+  const stem = extension ? base.slice(0, extensionStart) : base;
+  const ext = extension || ".pdf";
   if (/_\d{14}$/.test(stem)) return `${dir}${stem}${ext}`;
   return `${dir}${stem}_${stamp}${ext}`;
 }
@@ -261,13 +277,29 @@ export function qualifiedObjectName(table: Pick<DictionaryTable, "database" | "s
 }
 
 /**
- * Display-only copy of the selected tables with PostgreSQL type spellings
+ * Display-only metadata for the dictionary. PostgreSQL type spellings are
  * normalized to `pg_type.typname` (`int8`, `varchar`, ...) so the dictionary
  * agrees with query-result column headers (#15861). Never feed the result back
  * into editing or SQL generation — the driver's canonical `data_type` stays the
  * source of truth there.
  */
 export function displayDictionaryTables(tables: DictionaryTable[], databaseType: DatabaseType | string | null | undefined): DictionaryTable[] {
+  if (databaseType === "mysql") {
+    // Ignore storage precision and text/blob capacity. typeLabel preserves explicit parameters in COLUMN_TYPE.
+    return tables.map((table) => {
+      const columns = table.columns.map((column) => {
+        const type = column.data_type.trim();
+        if (/^(tinyint|smallint|mediumint|int|integer|bigint|float|double)\b/i.test(type) && column.numeric_precision != null) {
+          return { ...column, numeric_precision: null, numeric_scale: null };
+        }
+        if (/^(tiny|medium|long)?(text|blob)\b/i.test(type) && column.character_maximum_length != null) {
+          return { ...column, character_maximum_length: null };
+        }
+        return column;
+      });
+      return columns.every((column, index) => column === table.columns[index]) ? table : { ...table, columns };
+    });
+  }
   if (!isPostgresDisplayTypeDatabase(databaseType)) return tables;
   return tables.map((table) => ({
     ...table,

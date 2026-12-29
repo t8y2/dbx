@@ -6,6 +6,7 @@ pub mod connection;
 pub mod consul;
 pub mod data_compare;
 pub mod database_export;
+pub mod desktop_transactions;
 pub mod dialect;
 pub mod docs;
 pub mod document_store;

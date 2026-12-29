@@ -120,6 +120,10 @@ function resolveAiGenerationConfirm(allowed: boolean): void {
 const aiCompletion = createPluginAiCompletion({
   load: () => import("@/lib/backend/tauri").then((api) => api.loadAiConfigs()),
   discover: (config) => import("@/lib/backend/tauri").then((api) => api.aiListModels(config)),
+  // resolveEffort feeds both the per-call validation and
+  // ai.getEffortCapability; runtimeEffort is stripped so a stored selection can
+  // never affect capability resolution.
+  resolveEffort: (config, modelId) => import("@/lib/backend/tauri").then((api) => api.aiResolveModelEffort({ ...config, model: modelId, runtimeEffort: null }, modelId)),
   complete: (request) => import("@/lib/backend/tauri").then((api) => api.aiComplete(request)),
   // E1: ride the desktop streaming pipeline (ai_stream + per-session cancel
   // registry). Only wired here, so the bridge advertises aiCompletionStream
@@ -132,12 +136,17 @@ const aiCompletion = createPluginAiCompletion({
     const { aiCancelStream } = await tauriFileApi();
     return await aiCancelStream(sessionId);
   },
-  confirm: async (pluginName, model, preview) => {
+  confirm: async (pluginName, model, preview, signal) => {
     const zh = appLocale.value.startsWith("zh");
     const message = zh ? `插件「${pluginName}」将把准备的文本发送给「${model.name} / ${model.model}」，并读取生成结果。` : `Plugin "${pluginName}" will send its prepared text to "${model.name} / ${model.model}" and receive the generated result.`;
     const contextLabel = formatPluginAiContextLabel();
+    const dismiss = () => resolveAiGenerationConfirm(false);
     return await new Promise<PluginAiConfirmDecision>((resolve) => {
-      aiConfirmResolve = resolve;
+      signal?.addEventListener("abort", dismiss, { once: true });
+      aiConfirmResolve = (decision) => {
+        signal?.removeEventListener("abort", dismiss);
+        resolve(decision);
+      };
       aiConfirmRemember.value = false;
       aiConfirmDialog.value = {
         title: zh ? "插件 AI 生成" : "Plugin AI generation",

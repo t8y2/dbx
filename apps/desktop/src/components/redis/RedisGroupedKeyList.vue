@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, markRaw, nextTick, onActivated, onDeactivated, onUnmounted, ref, shallowRef, watch } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
-import { KeyRound, Trash2, Copy } from "@lucide/vue";
+import { KeyRound, Trash2, Copy, SquareArrowOutUpRight } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
-import CustomContextMenu from "@/components/ui/CustomContextMenu.vue";
+import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import type { RedisKeyInfo } from "@/lib/backend/api";
 import type { RedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
 import { RedisKeyGroupIndex, type RedisGroupedRow, type RedisOuterGroupBoundary, type RedisHeaderBoundary } from "@/lib/redis/redisKeyGroupIndex";
@@ -12,8 +12,20 @@ import { redisStickyHeaders, redisStickyHeight, REDIS_GROUP_ROW_HEIGHT } from "@
 import RedisGroupHeader from "./RedisGroupHeader.vue";
 import { createRedisKeyViewYield } from "@/lib/redis/redisKeyViewScheduler";
 
-const props = defineProps<{ keys: readonly RedisKeyInfo[]; config: RedisKeyGrouping; separator: string; scope: string; structureRevision: number; selected: string | null; checked: ReadonlySet<string>; busy: boolean; metadataEpoch: number; treeAllowed?: boolean }>();
-const emit = defineEmits<{ select: [RedisKeyInfo]; check: [RedisKeyInfo, MouseEvent]; pointerdown: [RedisKeyInfo, PointerEvent]; delete: [RedisKeyInfo, MouseEvent]; copy: [RedisKeyInfo]; scroll: [Event]; resize: []; requestList: [] }>();
+const props = defineProps<{
+  keys: readonly RedisKeyInfo[];
+  config: RedisKeyGrouping;
+  separator: string;
+  scope: string;
+  structureRevision: number;
+  selected: string | null;
+  checked: ReadonlySet<string>;
+  busy: boolean;
+  metadataEpoch: number;
+  treeAllowed?: boolean;
+  transferMenuItems?: (key: string) => ContextMenuItem[];
+}>();
+const emit = defineEmits<{ select: [RedisKeyInfo]; check: [RedisKeyInfo, MouseEvent]; pointerdown: [RedisKeyInfo, PointerEvent]; delete: [RedisKeyInfo, MouseEvent]; copy: [RedisKeyInfo]; openKeyDetailTab: [RedisKeyInfo]; scroll: [Event]; resize: []; requestList: [] }>();
 const { t } = useI18n();
 const expanded = shallowRef(new Set<string>());
 const working = ref(false);
@@ -212,7 +224,11 @@ onDeactivated(() => {
               :aria-hidden="stickyIds.has(item.id) ? true : undefined"
               @toggle="toggle(item.id)"
             />
-            <CustomContextMenu v-else :items="[{ label: t('redis.copyKeyName'), icon: Copy, action: () => emit('copy', item.key) }]" v-slot="{ onContextMenu }">
+            <CustomContextMenu
+              v-else
+              :items="[{ label: t('redis.openKeyDetailTab'), icon: SquareArrowOutUpRight, action: () => emit('openKeyDetailTab', item.key) }, { label: t('redis.copyKeyName'), icon: Copy, action: () => emit('copy', item.key) }, ...(transferMenuItems?.(item.key.key_raw) ?? [])]"
+              v-slot="{ onContextMenu }"
+            >
               <div
                 :data-redis-key-raw="item.key.key_raw"
                 class="group flex h-[30px] cursor-pointer items-center gap-1 border-b px-2 text-[13px] hover:bg-accent/40 select-none"

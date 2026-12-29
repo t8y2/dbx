@@ -243,6 +243,7 @@ struct SqlDialectProfile {
     preserves_tdsql_leading_directives: bool,
     requires_whitespace_after_line_comment_dashes: bool,
     supports_psql_control_commands: bool,
+    supports_postgres_rules: bool,
     supports_oracle_prompt_directive: bool,
 }
 
@@ -275,6 +276,7 @@ impl Default for SqlDialectProfile {
             preserves_tdsql_leading_directives: false,
             requires_whitespace_after_line_comment_dashes: false,
             supports_psql_control_commands: false,
+            supports_postgres_rules: false,
             supports_oracle_prompt_directive: false,
         }
     }
@@ -477,6 +479,7 @@ impl SqlDialectProfile {
             supports_postgres_escape_strings: true,
             supports_slash_line_block_delimiter: true,
             supports_psql_control_commands: true,
+            supports_postgres_rules: true,
             ..Self::default()
         }
     }
@@ -1003,6 +1006,7 @@ pub struct SqlStatementSplitter {
     pending_dollar_tag_start: Option<usize>,
     dollar_quote_tag: Option<std::ops::Range<usize>>,
     postgres_dollar_quoted_routine: bool,
+    postgres_paren_depth: usize,
     previous: Option<char>,
     pending_mysql_line_comment_dashes: bool,
     dash_comment_start: Option<usize>,
@@ -1326,6 +1330,15 @@ impl SqlStatementSplitter {
             }
 
             match ch {
+                '(' | ')'
+                    if self.options.profile.supports_postgres_rules
+                        && !self.in_single_quote
+                        && !self.in_double_quote
+                        && !self.in_backtick =>
+                {
+                    update_postgres_paren_depth(&mut self.postgres_paren_depth, ch);
+                    self.buffer.push(ch);
+                }
                 '\'' if !(self.in_double_quote
                     || self.in_backtick
                     || self.single_quote_backslash_escapes() && has_odd_trailing_backslashes(&self.buffer)) =>
@@ -1357,7 +1370,8 @@ impl SqlStatementSplitter {
                         // The `;` closes an XML/MyBatis entity (`&gt;`, `&lt;`,
                         // `&#39;`, ...), not the statement (#11699).
                         self.buffer.push(ch);
-                    } else if (self.options.profile.supports_custom_delimiter_commands && self.on_delimiter_line())
+                    } else if (self.postgres_paren_depth > 0 && starts_with_postgres_rule(&self.buffer, self.options))
+                        || (self.options.profile.supports_custom_delimiter_commands && self.on_delimiter_line())
                         || self.custom_delimiter.is_some()
                     {
                         self.buffer.push(ch);
@@ -1733,6 +1747,7 @@ impl SqlStatementSplitter {
         self.oracle_block.reset();
         self.db2_block.reset();
         self.postgres_dollar_quoted_routine = false;
+        self.postgres_paren_depth = 0;
         self.previous = None;
         self.pending_mysql_line_comment_dashes = false;
         self.sqlserver_declare_batch = false;
@@ -2051,6 +2066,9 @@ fn split_statement_range_at_blank_lines(
     statement: &SqlStatementRange,
     options: SqlParsingOptions,
 ) -> Vec<SqlStatementRange> {
+    if options.profile.supports_postgres_rules && starts_with_postgres_rule(&statement.text, options) {
+        return vec![statement.clone()];
+    }
     if keeps_oracle_style_block_together(options, &statement.text) {
         return vec![statement.clone()];
     }
@@ -2335,6 +2353,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut custom_delimiter: Option<String> = None;
     let mut single_quote_escape_string = false;
     let mut postgres_dollar_quoted_routine = false;
+    let mut postgres_paren_depth = 0;
     let mut oracle_block = OraclePlSqlBlockTracker::default();
     let mut oracle_block_start = 0;
     let mut db2_block = Db2RoutineBlockTracker::default();
@@ -2533,9 +2552,16 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 in_backtick = !in_backtick;
                 i += ch.len_utf8();
             }
+            '(' | ')'
+                if options.profile.supports_postgres_rules && !in_single_quote && !in_double_quote && !in_backtick =>
+            {
+                update_postgres_paren_depth(&mut postgres_paren_depth, ch);
+                i += ch.len_utf8();
+            }
             ';' if !(in_single_quote
                 || in_double_quote
                 || in_backtick
+                || postgres_paren_depth > 0 && starts_with_postgres_rule(&sql[start..i], options)
                 || custom_delimiter.is_some()
                 || (options.profile.supports_custom_delimiter_commands
                     && is_on_delimiter_line(sql, start, i, options))) =>
@@ -2669,6 +2695,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 start = i;
                 sqlserver_declare_batch = false;
                 postgres_dollar_quoted_routine = false;
+                postgres_paren_depth = 0;
             }
             _ => {
                 i += ch.len_utf8();
@@ -5016,6 +5043,31 @@ fn sqlserver_control_flow_batch_boundary(sql: &str) -> Option<usize> {
 
 fn starts_with_oracle_style_routine_body(sql: &str) -> bool {
     OraclePlSqlBlock::parse(sql).starts_oracle_style_routine_body()
+}
+
+// PostgreSQL 规则可在 DO (...) 中包含多条操作，括号内的分号属于同一条建规则语句。
+fn update_postgres_paren_depth(depth: &mut usize, ch: char) {
+    if ch == ')' {
+        *depth = depth.saturating_sub(1);
+    } else {
+        *depth += 1;
+    }
+}
+
+fn starts_with_postgres_rule(sql: &str, options: SqlParsingOptions) -> bool {
+    let sql = leading_executable_sql_with_options(sql, options);
+    if !starts_with_keyword(sql, "CREATE") {
+        return false;
+    }
+    let mut rest = leading_executable_sql_with_options(&sql["CREATE".len()..], options);
+    if starts_with_keyword(rest, "OR") {
+        rest = leading_executable_sql_with_options(&rest["OR".len()..], options);
+        if !starts_with_keyword(rest, "REPLACE") {
+            return false;
+        }
+        rest = leading_executable_sql_with_options(&rest["REPLACE".len()..], options);
+    }
+    starts_with_keyword(rest, "RULE")
 }
 
 fn starts_with_postgres_dollar_quoted_routine_prefix(sql: &str) -> bool {

@@ -5511,6 +5511,16 @@ fn postgres_export_schema_names(schemas: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+fn write_postgres_table_rules(file: &mut impl Write, rules: Vec<String>, export_id: &str) -> Result<(), String> {
+    for rule in rules {
+        if is_export_cancelled_now(export_id) {
+            return Err(EXPORT_CANCELLED_ERROR.to_string());
+        }
+        writeln!(file, "{rule}\n").map_err(|error| format!("Failed to write PostgreSQL table rule: {error}"))?;
+    }
+    Ok(())
+}
+
 fn postgres_create_schema_sql(schema: &str, db_type: &DatabaseType, identifier_quote: Option<&str>) -> String {
     format!("CREATE SCHEMA IF NOT EXISTS {};", quote_identifier_with_explicit_quote(schema, db_type, identifier_quote))
 }
@@ -5575,6 +5585,7 @@ async fn export_postgres_schemas_sql_core(
         tempfile::tempdir().map_err(|error| format!("Failed to create temporary export directory: {error}"))?;
     let result = async {
         let mut schema_outputs = Vec::with_capacity(schemas.len());
+        let mut table_rules = Vec::new();
         let mut database_quote = None;
         let mut rows_exported = 0_u64;
         let mut error_count = 0_u64;
@@ -5618,6 +5629,7 @@ async fn export_postgres_schemas_sql_core(
                 phases.as_mut(),
                 true,
                 &mut database_quote,
+                Some(&mut table_rules),
             ))
             .await?;
             let terminal = terminal.lock().expect("export terminal mutex poisoned").clone();
@@ -5822,6 +5834,7 @@ async fn export_postgres_schemas_sql_core(
         if is_export_cancelled_now(&request.export_id) {
             return Err(EXPORT_CANCELLED_ERROR.to_string());
         }
+        write_postgres_table_rules(&mut file, table_rules, &request.export_id)?;
         file.finish(&export_source_file_name(&request.file_path))?;
         on_progress(ExportProgress {
             export_id: request.export_id.clone(),
@@ -5849,8 +5862,16 @@ async fn export_database_sql_core_inner(
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
     let mut database_quote = None;
-    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None, false, &mut database_quote))
-        .await
+    Box::pin(export_database_sql_core_inner_with_phases(
+        state,
+        request,
+        on_progress,
+        None,
+        false,
+        &mut database_quote,
+        None,
+    ))
+    .await
 }
 
 async fn database_export_identifier_quote(
@@ -5876,6 +5897,7 @@ async fn export_database_sql_core_inner_with_phases(
     mut phases: Option<&mut PostgresSchemaExportPhases>,
     preserve_table_boundaries: bool,
     database_quote: &mut Option<String>,
+    deferred_table_rules: Option<&mut Vec<String>>,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
         Some(crate::query::keep_manual_transaction_alive(state, snapshot_session_id).await?)
@@ -5888,12 +5910,12 @@ async fn export_database_sql_core_inner_with_phases(
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
 
     // 1. Get database type
-    let (db_type, tree_mode) = state
+    let (db_type, tree_mode, native_postgres) = state
         .configs
         .read()
         .await
         .get(&request.connection_id)
-        .map(|c| (c.db_type, iotdb_export::tree_mode(c)))
+        .map(|c| (c.db_type, iotdb_export::tree_mode(c), crate::schema::is_native_postgres_config(c)))
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
     let mut tree_request;
     let request = if tree_mode && request.schema.trim().is_empty() {
@@ -6315,6 +6337,7 @@ async fn export_database_sql_core_inner_with_phases(
     let mut total_rows_exported = 0_u64;
     let mut deferred_postgres_indexes = Vec::new();
     let mut deferred_postgres_triggers = Vec::new();
+    let mut rule_tables = Vec::new();
     // Inline foreign keys collected from table DDL while writing structure,
     // emitted at the end of the file (see `extract_deferred_foreign_keys`).
     let mut deferred_foreign_keys: Vec<String> = Vec::new();
@@ -6701,6 +6724,9 @@ async fn export_database_sql_core_inner_with_phases(
                         .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
                     let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
+                    if native_postgres && !ddl.trim().is_empty() {
+                        rule_tables.push(table_name.as_str());
+                    }
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
                             phases.table_structures.push(PostgresExportRelation {
@@ -7621,6 +7647,28 @@ async fn export_database_sql_core_inner_with_phases(
     for statement in deferred_foreign_keys {
         writeln!(file, "{}\n", crate::transfer::opengauss::quote_postgres_ddl(&statement, identifier_quote))
             .map_err(|e| format!("Failed to write file: {e}"))?;
+    }
+
+    // 只为成功写入结构的表按模式批量取规则，全部数据和依赖对象就绪后再恢复，避免重写备份中的 INSERT。
+    if !rule_tables.is_empty() {
+        let pool = match state.pool_handle(&pool_key).await {
+            Some(PoolKind::Postgres(pool)) => pool,
+            _ => return Err("PostgreSQL table rules require a native PostgreSQL connection".into()),
+        };
+        let rules = crate::schema::postgres_table_rules::table_rules(&pool, &request.schema, &rule_tables);
+        match await_export_operation(&request.export_id, Box::pin(rules)).await {
+            Ok(rules) => match deferred_table_rules {
+                Some(all_rules) => all_rules.extend(rules),
+                None => write_postgres_table_rules(&mut file, rules, &request.export_id)?,
+            },
+            Err(error) if error == EXPORT_CANCELLED_ERROR => return Err(error),
+            Err(error) => record_export_error(
+                &mut file,
+                request.fail_on_error,
+                format!("exporting PostgreSQL table rules: {error}"),
+                &mut lenient_errors,
+            )?,
+        }
     }
 
     // For MySQL: re-enable foreign key checks

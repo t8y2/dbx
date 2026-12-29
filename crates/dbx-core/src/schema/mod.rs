@@ -25,6 +25,7 @@ mod agent_pg_sequences;
 #[cfg(all(test, unix))]
 mod external_table_filter_tests;
 mod kingbase;
+pub(crate) mod postgres_table_rules;
 mod postgres_view_comments;
 #[cfg(test)]
 mod postgres_virtual_database_tests;
@@ -13459,8 +13460,12 @@ async fn get_table_ddl_once(
             if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
                     .await
-            } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
-                pg_display_ddl(p, schema, table).await
+            } else if options.include_partitions && db_config.as_ref().is_some_and(is_native_postgres_config) {
+                if options.include_postgres_access {
+                    pg_display_ddl(p, schema, table).await
+                } else {
+                    pg_ddl_with_rules(p, schema, table).await
+                }
             } else {
                 pg_ddl_for_options(p, schema, table, options.include_partitions).await
             }
@@ -20537,9 +20542,18 @@ fn render_postgres_partition_tree_node(
     }
 }
 
+async fn pg_ddl_with_rules(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
+    let mut ddl = pg_ddl_with_partitions(pool, schema, table).await?;
+    for rule in postgres_table_rules::table_rules(pool, schema, &[table]).await? {
+        ddl.push_str("\n\n");
+        ddl.push_str(&rule);
+    }
+    Ok(ddl)
+}
+
 async fn pg_display_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
     let (ddl, access) =
-        tokio::join!(pg_ddl_with_partitions(pool, schema, table), db::postgres::get_table_access(pool, schema, table));
+        tokio::join!(pg_ddl_with_rules(pool, schema, table), db::postgres::get_table_access(pool, schema, table));
     let ddl = ddl?;
     match access {
         Ok(access) => Ok(append_postgres_access_ddl(ddl, schema, table, &access)),

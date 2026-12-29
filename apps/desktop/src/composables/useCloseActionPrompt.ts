@@ -1,5 +1,6 @@
 import { reactive, ref, toRefs } from "vue";
 import { createAppClosePersistence, type AppCloseAction, type AppClosePersistenceOptions, type AppCloseState } from "@/lib/app/appClosePersistence";
+import type { DisconnectConnectionsBeforeQuitOptions } from "@/lib/app/appQuitCleanup";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
@@ -27,6 +28,7 @@ function parseCloseRequestPayload(payload: AppCloseRequestEventPayload | undefin
 }
 
 interface CloseActionPromptOptions extends Omit<AppClosePersistenceOptions, "close" | "cancelQuit"> {
+  quitConnections?: () => DisconnectConnectionsBeforeQuitOptions;
   requestClose: (action: AppCloseAction, requestOptions?: AppCloseRequestOptions) => void;
   onQuitCancelled: () => void;
 }
@@ -50,7 +52,11 @@ export function useCloseActionPrompt(options: CloseActionPromptOptions) {
       await api.completeWindowClose();
       return;
     }
-    await api.completeAppClose(action, action === "quit" ? quitRequestId : undefined);
+    if (action === "quit" && options.quitConnections) {
+      await api.completeAppClose(action, quitRequestId, options.quitConnections());
+    } else {
+      await api.completeAppClose(action, action === "quit" ? quitRequestId : undefined);
+    }
   }
 
   function cancelAppQuit() {

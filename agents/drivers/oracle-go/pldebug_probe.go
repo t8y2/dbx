@@ -101,7 +101,7 @@ func (s *server) plDebugInspect(params map[string]json.RawMessage) (interface{},
 	defer conn.Close()
 	result := map[string]interface{}{"capabilities": s.plDebugProbeOnConnection(ctx, conn)}
 	if target != nil {
-		preview, err := plDebugPreviewNativeTarget(ctx, conn, *target, usesOCIProfile(s.params))
+		preview, err := plDebugPreviewNativeTarget(ctx, conn, *target, usesOCIProfile(s.params), plDebugParameterDefaultsCutoff(params))
 		if err != nil {
 			return nil, err
 		}

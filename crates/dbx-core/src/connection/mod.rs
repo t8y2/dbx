@@ -617,6 +617,21 @@ struct ConnectionLifecycle {
     oracle_metadata: Option<Arc<crate::schema::OracleMetadataSessions>>,
     generation: u64,
     cancellation: CancellationToken,
+    /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
+    /// TLS-certificate errors (#14824). Stops on-demand/background pool creation
+    /// (`connection_attempt.is_none()`) from re-handshaking until an explicit
+    /// `connect_db` attempt or config update clears it.
+    auth_blocks: AutoConnectAuthBlocks,
+}
+
+const CONNECTION_CAPACITY_COOLDOWN: Duration = Duration::from_secs(15);
+
+#[derive(Default)]
+struct AutoConnectAuthBlocks {
+    connection: Option<String>,
+    capacity: Option<(tokio::time::Instant, String)>,
+    // 同库的不同页签复用拒绝记录，其他库成功建池也不能清除它。
+    databases: HashMap<String, String>,
 }
 
 struct SharedResourceBudget {
@@ -730,11 +745,6 @@ pub struct AppState {
     /// 在这里发布；两个 shell 各自转发给前端（desktop 用 Tauri 事件、web 用 SSE），
     /// DBX core 因此不需要任何 UI 句柄。
     connection_idle_closed: tokio::sync::broadcast::Sender<ConnectionIdleClosedEvent>,
-    /// Per-connection circuit-breaker for non-retryable auth/access/host-blocked/
-    /// TLS-certificate errors (#14824). Stops on-demand/background pool creation
-    /// (`connection_attempt.is_none()`) from re-handshaking until an explicit
-    /// `connect_db` attempt or config update clears it.
-    auto_connect_auth_blocks: std::sync::Mutex<HashMap<String, String>>,
     /// Single-flight deduplication for concurrent on-demand pool creations of the
     /// same `pool_key` so a dropped connection never fans out into N parallel
     /// handshakes (#14824).
@@ -2123,30 +2133,57 @@ impl AppState {
     }
 
     pub fn record_connection_auth_failure(&self, connection_id: &str, error: &str) {
+        self.record_pool_auth_failure(connection_id, connection_id, error);
+    }
+
+    fn record_pool_auth_failure(&self, connection_id: &str, base_pool_key: &str, error: &str) {
         if runtime_config::is_transient_runtime_config_id(connection_id) {
             return;
         }
-        if crate::query::is_non_retryable_auth_or_access_error(error) {
-            self.auto_connect_auth_blocks
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(connection_id.to_string(), error.to_string());
+        let database_denied = db::mysql::is_mysql_database_access_denied(error);
+        let capacity = db::mysql::is_mysql_connection_capacity_error(error)
+            || error.to_ascii_lowercase().contains("too many clients already");
+        if !database_denied && !capacity && !crate::query::is_non_retryable_auth_or_access_error(error) {
+            return;
+        }
+        let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        let blocks = &mut lifecycles.entry(connection_id.to_string()).or_default().auth_blocks;
+        if database_denied {
+            blocks.databases.insert(base_pool_key.to_string(), error.to_string());
+        } else if capacity {
+            blocks.capacity = Some((tokio::time::Instant::now() + CONNECTION_CAPACITY_COOLDOWN, error.to_string()));
+        } else {
+            blocks.connection = Some(error.to_string());
         }
     }
 
     pub fn clear_connection_auth_failure(&self, connection_id: &str) {
-        self.auto_connect_auth_blocks.lock().unwrap_or_else(|e| e.into_inner()).remove(connection_id);
+        let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(lifecycle) = lifecycles.get_mut(connection_id) {
+            lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
+        }
     }
 
     pub fn blocked_connection_auth_error(&self, connection_id: &str) -> Option<String> {
-        self.auto_connect_auth_blocks.lock().unwrap_or_else(|e| e.into_inner()).get(connection_id).cloned()
+        self.blocked_pool_auth_error(connection_id, None)
+    }
+
+    fn blocked_pool_auth_error(&self, connection_id: &str, base_pool_key: Option<&str>) -> Option<String> {
+        let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        let blocks = &mut lifecycles.get_mut(connection_id)?.auth_blocks;
+        if blocks.capacity.as_ref().is_some_and(|(until, _)| tokio::time::Instant::now() >= *until) {
+            blocks.capacity = None;
+        }
+        blocks.connection.clone()
+            .or_else(|| base_pool_key.and_then(|key| blocks.databases.get(key).cloned()))
+            .or_else(|| blocks.capacity.as_ref().map(|(_, error)| error.clone()))
     }
 
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
-        self.clear_connection_auth_failure(connection_id);
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
             let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
+            lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
             lifecycle.oracle_metadata = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
@@ -2161,6 +2198,7 @@ impl AppState {
             lifecycles
                 .values_mut()
                 .map(|lifecycle| {
+                    lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
                     lifecycle.oracle_metadata = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
@@ -2592,7 +2630,6 @@ impl AppState {
             // 同样有界；空闲断开事件量极小（每次只对应一个连接），64 足够覆盖两个 shell
             // 短时未排空的情况。
             connection_idle_closed: tokio::sync::broadcast::Sender::new(64),
-            auto_connect_auth_blocks: std::sync::Mutex::new(HashMap::new()),
             in_flight_pool_creations: std::sync::Mutex::new(HashMap::new()),
             next_pool_creation_id: AtomicU64::new(1),
             mongo_oidc_browser_opener: std::sync::RwLock::new(None),
@@ -3193,7 +3230,6 @@ impl AppState {
             }
         }
         if kept_existing {
-            self.clear_connection_auth_failure(&config.id);
             self.touch_pool_activity(&pool_key).await;
             return Ok(ConnectionPoolReceipt { pool_key, publication });
         }
@@ -3205,7 +3241,6 @@ impl AppState {
                 self.session_credentials.record_pool_owner(&pool_key, &owner);
             }
         }
-        self.clear_connection_auth_failure(&config.id);
         Ok(ConnectionPoolReceipt { pool_key, publication })
     }
 
@@ -4203,7 +4238,7 @@ impl AppState {
                 continue;
             }
             if connection_attempt.is_none() {
-                if let Some(blocked_error) = self.blocked_connection_auth_error(connection_id) {
+                if let Some(blocked_error) = self.blocked_pool_auth_error(connection_id, Some(&base_pool_key)) {
                     return Err(blocked_error);
                 }
                 if config.save_password {
@@ -4265,7 +4300,7 @@ impl AppState {
             )
             .await;
         if let Err(ref error) = result {
-            self.record_connection_auth_failure(connection_id, error);
+            self.record_pool_auth_failure(connection_id, &base_pool_key, error);
         }
         if let Some(guard) = single_flight_guard {
             guard.complete(&result);

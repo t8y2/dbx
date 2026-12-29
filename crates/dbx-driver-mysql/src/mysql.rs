@@ -3872,24 +3872,42 @@ fn has_mysql_error_code(lower: &str, code: u16) -> bool {
     false
 }
 
+#[doc(hidden)]
+pub fn is_mysql_database_access_denied(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    has_mysql_error_code(&lower, 1044) // ER_DBACCESS_DENIED_ERROR
+        || (lower.contains("access denied for user") && lower.contains(" to database "))
+}
+
+#[doc(hidden)]
+pub fn is_mysql_connection_capacity_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    has_mysql_error_code(&lower, 1040) // ER_CON_COUNT_ERROR (Too many connections)
+        || has_mysql_error_code(&lower, 1203) // ER_TOO_MANY_USER_CONNECTIONS
+        || has_mysql_error_code(&lower, 1226) // ER_USER_LIMIT_REACHED
+        || lower.contains("too many connections")
+        || lower.contains("more than 'max_user_connections' active connections")
+        || lower.contains("has exceeded the 'max_connections_per_hour'")
+        || lower.contains("has exceeded the 'max_user_connections'")
+}
+
 /// Returns `true` when `error` reports a MySQL authentication, account, access-denied,
 /// host-blocked, or connection-limit rejection that must fail fast without automatic
 /// fallback retries (to avoid IDS brute-force false positives and `max_connect_errors`
 /// host blocking, #14824).
 pub fn is_mysql_non_retryable_auth_or_access_error(error: &str) -> bool {
-    if is_mysql_password_expired_error(error) {
+    if is_mysql_password_expired_error(error)
+        || is_mysql_database_access_denied(error)
+        || is_mysql_connection_capacity_error(error)
+    {
         return true;
     }
     let lower = error.to_ascii_lowercase();
     const NON_RETRYABLE_CODES: &[u16] = &[
-        1040, // ER_CON_COUNT_ERROR (Too many connections)
         1043, // ER_HANDSHAKE_ERROR (Bad handshake)
-        1044, // ER_DBACCESS_DENIED_ERROR
         1045, // ER_ACCESS_DENIED_ERROR
         1129, // ER_HOST_IS_BLOCKED
         1130, // ER_HOST_NOT_PRIVILEGED
-        1203, // ER_TOO_MANY_USER_CONNECTIONS
-        1226, // ER_USER_LIMIT_REACHED
         1251, // ER_NOT_SUPPORTED_AUTH_MODE
         1524, // ER_PLUGIN_IS_NOT_LOADED
         1698, // ER_ACCESS_DENIED_NO_PASSWORD_ERROR
@@ -3902,10 +3920,6 @@ pub fn is_mysql_non_retryable_auth_or_access_error(error: &str) -> bool {
     lower.contains("access denied for user")
         || lower.contains("is blocked because of many connection errors")
         || lower.contains("is not allowed to connect to this mysql server")
-        || lower.contains("too many connections")
-        || lower.contains("more than 'max_user_connections' active connections")
-        || lower.contains("has exceeded the 'max_connections_per_hour'")
-        || lower.contains("has exceeded the 'max_user_connections'")
         || lower.contains("client does not support authentication protocol")
         || lower.contains("account is locked")
         || lower.contains("connections using insecure transport are prohibited")

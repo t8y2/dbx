@@ -2,6 +2,7 @@ import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { formatSqlForDisplay, sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
+import { ddlTextPreferencesFrom } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlDatabaseQualifier, applyTableDdlPreviewPreferences, ddlQuoteFoldingDialectFor, omitDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
@@ -138,7 +139,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
 
     const hoverTarget = completionMetadataTarget({
       name: lookup.tableName,
-      catalog: props.catalog,
+      catalog: lookup.catalogFromQualifier ? (lookup.catalog ?? null) : lookup.catalog,
       // Keep the hovered table's own database so metadata/DDL requests never fall back
       // to the tab's database (cross-database `b.orders` while tab database `a` is selected).
       database: lookup.database,
@@ -241,7 +242,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         const hoverSchema = table.schema ?? hoverScope.schema ?? "";
         const hoverQualifiedName = [hoverScope.catalog, hoverDatabase, hoverSchema, table.name].filter(Boolean).join(".");
         const databaseType = props.databaseType;
-        const preferences = { includeDdlStorage: settingsStore.editorSettings.includeDdlStorage, compactDdlSql: settingsStore.editorSettings.compactDdlSql, separateDdlIndexes: settingsStore.editorSettings.separateDdlIndexes };
+        const preferences = ddlTextPreferencesFrom(settingsStore.editorSettings);
         const separateIndexes = (databaseType === "oracle" || databaseType === "oceanbase-oracle") && preferences.separateDdlIndexes;
         const objectMetadataRequest = {
           connectionId: props.connectionId,
@@ -279,7 +280,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
             // the aligned column layout from reformatHoverDdl.
             const isViewObject = objectMetadataRequest.objectType === "VIEW" || objectMetadataRequest.objectType === "MATERIALIZED_VIEW";
             const formatted = isViewObject ? await formatSqlForDisplay(rawDdl, formatDialect, settingsStore.editorSettings.sqlFormatter) : reformatHoverDdl(rawDdl, quoteQualifiedName(hoverQualifiedName));
-            const unqualified = applyDdlDatabaseQualifier(formatted, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
+            const unqualified = applyDdlDatabaseQualifier(formatted, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, hoverScope.catalog);
             sqlContent = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect);
           }
         } catch (error) {
@@ -313,7 +314,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           }
           if (fullColumns.length > 0) {
             sqlContent = buildHoverTableSql(quoteQualifiedName(hoverQualifiedName), fullColumns, fullIndexes, tableComment);
-            sqlContent = applyDdlDatabaseQualifier(sqlContent, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, props.catalog);
+            sqlContent = applyDdlDatabaseQualifier(sqlContent, formatDialect, props.databaseType, settingsStore.editorSettings.generateSqlIncludeDatabaseName, hoverDatabase, hoverScope.catalog);
             if (!settingsStore.editorSettings.generateSqlQuoteIdentifiers) sqlContent = omitDdlIdentifierQuotes(sqlContent, quoteFoldingDialect);
             metadataLoadFailed = false;
           }

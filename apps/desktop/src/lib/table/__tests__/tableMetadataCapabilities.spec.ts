@@ -54,6 +54,7 @@ describe("tableMetadataCapabilities", () => {
     expect(getTableMetadataCapabilities("postgres").partitions).toBe(true);
     expect(getTableMetadataCapabilities("kingbase").partitions).toBe(true);
     expect(getTableMetadataCapabilities("goldendb").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("dameng").partitions).toBe(true);
     // GaussDB/openGauss are read from pg_partition by the driver.
     expect(getTableMetadataCapabilities("opengauss").partitions).toBe(true);
     expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(true);

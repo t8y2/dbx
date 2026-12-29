@@ -1691,7 +1691,18 @@ export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): 
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return post("/api/schema-diff/generate-sync-sql", {
     diffs,
     databaseType,
@@ -1702,6 +1713,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -2513,7 +2525,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {

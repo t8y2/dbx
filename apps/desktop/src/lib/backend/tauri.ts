@@ -2318,6 +2318,7 @@ export async function getColumns(connectionId: string, database: string, schema:
 }
 
 export interface TableMetadataBatchRequest {
+  columnsAndIndexesOnly?: boolean;
   connectionId: string;
   database: string;
   tables: { schema: string; name: string }[];
@@ -3045,6 +3046,8 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
+
 export interface DataGridSavePreparation {
   validationError?: string;
   statements: string[];
@@ -3052,10 +3055,15 @@ export interface DataGridSavePreparation {
   executionSchema?: string;
   keylessGuards?: DataGridSaveGuard[];
   boundStatements?: BlobBoundStatement[];
+  rollbackGuards?: DataGridSaveGuard[];
+  rollbackExpectedAffectedRows?: number;
+  rollbackUnavailableReason?: DataGridRollbackUnavailableReason;
+  rollbackBoundStatements?: BlobBoundStatement[];
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -3306,7 +3314,18 @@ export async function listDialectDataTypes(dialectName: string): Promise<string[
   return invoke("list_dialect_data_types", { dialectName });
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return invoke("generate_schema_sync_sql", {
     diffs,
     databaseType,
@@ -3317,6 +3336,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 

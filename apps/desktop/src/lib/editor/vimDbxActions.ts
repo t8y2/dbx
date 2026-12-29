@@ -28,6 +28,7 @@ export const DBX_VIM_ACTIONS = [
   "formatSql",
   "saveSql",
   "expandSelectStar",
+  "renameSqlAlias",
   "toggleLineComment",
   "toggleBlockComment",
   "selectCurrentStatement",

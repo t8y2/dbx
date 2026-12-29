@@ -8,7 +8,7 @@ use crate::query::QueryExecutionOptions;
 use std::collections::HashMap;
 use std::time::Duration;
 
-const MAX_PARTITION_METADATA_ROWS: usize = 10_000;
+const PARTITION_PAGE_SIZE: usize = 10_000;
 const CURRENT_SCHEMA_EXPR: &str = "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,12 +173,18 @@ fn owner_sql_expr(schema: &str) -> String {
     }
 }
 
-fn user_scope_schema_guard(schema: &str) -> String {
-    if schema.trim().is_empty() {
-        String::new()
-    } else {
-        format!(" AND {CURRENT_SCHEMA_EXPR} = {}", oracle_sql_string(schema))
+// USER_* views belong to the session user, even after ALTER SESSION SET
+// CURRENT_SCHEMA. Do not turn a denied cross-schema lookup into an empty tree.
+async fn verify_user_scope(
+    query: &OraclePartitionQuery<'_>,
+    schema: &str,
+    original_error: String,
+) -> Result<(), String> {
+    let sql = format!("SELECT 1 FROM DUAL WHERE USER = {}", owner_sql_expr(schema));
+    if query.run(&sql, 1).await?.rows.is_empty() {
+        return Err(original_error);
     }
+    Ok(())
 }
 
 fn is_dictionary_view_unavailable(error: &str) -> bool {
@@ -204,9 +210,9 @@ fn partition_status_sql(scope: DictionaryScope, schema: &str, table: &str) -> St
             table_lit,
         ),
         DictionaryScope::User => format!(
-            "SELECT 1 FROM USER_PART_TABLES WHERE TABLE_NAME = {}{} AND ROWNUM = 1",
+            "SELECT 1 FROM USER_PART_TABLES WHERE TABLE_NAME = {} AND USER = {} AND ROWNUM = 1",
             table_lit,
-            user_scope_schema_guard(schema),
+            owner_sql_expr(schema),
         ),
     }
 }
@@ -223,11 +229,11 @@ fn part_table_metadata_sql(scope: DictionaryScope, schema: &str, table: &str, in
             table_lit,
         ),
         DictionaryScope::User => format!(
-            "SELECT {CURRENT_SCHEMA_EXPR} AS OWNER, PARTITIONING_TYPE, SUBPARTITIONING_TYPE, DEF_TABLESPACE_NAME{interval_col} \
+            "SELECT USER AS OWNER, PARTITIONING_TYPE, SUBPARTITIONING_TYPE, DEF_TABLESPACE_NAME{interval_col} \
              FROM USER_PART_TABLES \
-             WHERE TABLE_NAME = {}{}",
+             WHERE TABLE_NAME = {} AND USER = {}",
             table_lit,
-            user_scope_schema_guard(schema),
+            owner_sql_expr(schema),
         ),
     }
 }
@@ -251,62 +257,123 @@ fn part_key_columns_sql(scope: DictionaryScope, owner: &str, table: &str, subpar
         ),
         (DictionaryScope::User, false) => format!(
             "SELECT COLUMN_NAME FROM USER_PART_KEY_COLUMNS \
-             WHERE NAME = {} AND OBJECT_TYPE = 'TABLE' \
+             WHERE USER = {} AND NAME = {} AND OBJECT_TYPE = 'TABLE' \
              ORDER BY COLUMN_POSITION",
+            owner_sql_expr(owner),
             table_lit,
         ),
         (DictionaryScope::User, true) => format!(
             "SELECT COLUMN_NAME FROM USER_SUBPART_KEY_COLUMNS \
-             WHERE NAME = {} AND OBJECT_TYPE = 'TABLE' \
+             WHERE USER = {} AND NAME = {} AND OBJECT_TYPE = 'TABLE' \
              ORDER BY COLUMN_POSITION",
+            owner_sql_expr(owner),
             table_lit,
         ),
     }
 }
 
-fn tab_partitions_sql(scope: DictionaryScope, owner: &str, table: &str, include_details: bool) -> String {
-    let table_lit = oracle_sql_string(table);
-    // Keep HIGH_VALUE (Oracle LONG) strictly in the SELECT projection; never reference it in WHERE/ORDER BY/expressions.
-    let detail_cols = if include_details { ", TABLESPACE_NAME, NUM_ROWS, SUBPARTITION_COUNT" } else { "" };
-    match scope {
-        DictionaryScope::All => format!(
-            "SELECT PARTITION_NAME, PARTITION_POSITION, HIGH_VALUE{detail_cols} \
-             FROM ALL_TAB_PARTITIONS \
-             WHERE TABLE_OWNER = {} AND TABLE_NAME = {} \
-             ORDER BY PARTITION_POSITION, PARTITION_NAME",
-            owner_sql_expr(owner),
-            table_lit,
-        ),
-        DictionaryScope::User => format!(
-            "SELECT PARTITION_NAME, PARTITION_POSITION, HIGH_VALUE{detail_cols} \
-             FROM USER_TAB_PARTITIONS \
-             WHERE TABLE_NAME = {} \
-             ORDER BY PARTITION_POSITION, PARTITION_NAME",
-            table_lit,
-        ),
+fn tab_partitions_sql(
+    scope: DictionaryScope,
+    owner: &str,
+    table: &str,
+    subpartition: bool,
+    include_details: bool,
+    after: Option<&[serde_json::Value]>,
+) -> Result<String, String> {
+    // HIGH_VALUE is a LONG. Seek by dictionary positions, without wrapping
+    // HIGH_VALUE in a row-number expression or inline view.
+    let (prefix, owner_column) = match scope {
+        DictionaryScope::All => ("ALL", "TABLE_OWNER"),
+        DictionaryScope::User => ("USER", "USER"),
+    };
+    let (view, columns, order, details) = if subpartition {
+        (
+            "TAB_SUBPARTITIONS",
+            "PARTITION_NAME, SUBPARTITION_NAME, SUBPARTITION_POSITION",
+            "PARTITION_NAME, SUBPARTITION_POSITION, SUBPARTITION_NAME",
+            ", TABLESPACE_NAME, NUM_ROWS",
+        )
+    } else {
+        (
+            "TAB_PARTITIONS",
+            "PARTITION_NAME, PARTITION_POSITION",
+            "PARTITION_POSITION, PARTITION_NAME",
+            ", TABLESPACE_NAME, NUM_ROWS, SUBPARTITION_COUNT",
+        )
+    };
+    let details = if include_details { details } else { "" };
+    let mut sql = format!(
+        "SELECT {columns}, HIGH_VALUE{details} FROM {prefix}_{view} \
+         WHERE {owner_column} = {} AND TABLE_NAME = {}",
+        owner_sql_expr(owner),
+        oracle_sql_string(table)
+    );
+    if let Some(row) = after {
+        let position = cell_as_i64(row, if subpartition { 2 } else { 1 })
+            .ok_or("Partition page is missing its last dictionary position")?;
+        if subpartition {
+            let parent = row.first().and_then(|cell| cell.as_str()).ok_or("Missing parent partition name")?;
+            let parent = oracle_sql_string(parent);
+            sql.push_str(&format!(
+                " AND (PARTITION_NAME > {parent} OR (PARTITION_NAME = {parent} AND SUBPARTITION_POSITION > {position}))"
+            ));
+        } else {
+            sql.push_str(&format!(" AND PARTITION_POSITION > {position}"));
+        }
     }
+    Ok(format!("{sql} ORDER BY {order}"))
 }
 
-fn tab_subpartitions_sql(scope: DictionaryScope, owner: &str, table: &str, include_details: bool) -> String {
-    let table_lit = oracle_sql_string(table);
-    let detail_cols = if include_details { ", TABLESPACE_NAME, NUM_ROWS" } else { "" };
-    match scope {
-        DictionaryScope::All => format!(
-            "SELECT PARTITION_NAME, SUBPARTITION_NAME, SUBPARTITION_POSITION, HIGH_VALUE{detail_cols} \
-             FROM ALL_TAB_SUBPARTITIONS \
-             WHERE TABLE_OWNER = {} AND TABLE_NAME = {} \
-             ORDER BY PARTITION_NAME, SUBPARTITION_POSITION, SUBPARTITION_NAME",
-            owner_sql_expr(owner),
-            table_lit,
-        ),
-        DictionaryScope::User => format!(
-            "SELECT PARTITION_NAME, SUBPARTITION_NAME, SUBPARTITION_POSITION, HIGH_VALUE{detail_cols} \
-             FROM USER_TAB_SUBPARTITIONS \
-             WHERE TABLE_NAME = {} \
-             ORDER BY PARTITION_NAME, SUBPARTITION_POSITION, SUBPARTITION_NAME",
-            table_lit,
-        ),
+async fn partition_rows(
+    query: &OraclePartitionQuery<'_>,
+    scope: DictionaryScope,
+    owner: &str,
+    table: &str,
+    subpartition: bool,
+) -> Result<db::QueryResult, String> {
+    let mut details = true;
+    let sql = tab_partitions_sql(scope, owner, table, subpartition, details, None)?;
+    let mut result = match query.run(&sql, PARTITION_PAGE_SIZE).await {
+        Ok(result) => result,
+        Err(err) if is_missing_column_error(&err) => {
+            details = false;
+            let basic = tab_partitions_sql(scope, owner, table, subpartition, details, None)?;
+            query.run(&basic, PARTITION_PAGE_SIZE).await?
+        }
+        Err(err) => return Err(err),
+    };
+    let mut page_size = result.rows.len();
+    while result.truncated || result.has_more || page_size == PARTITION_PAGE_SIZE {
+        let last = result.rows.last().ok_or("Truncated partition page did not return any rows")?;
+        let sql = tab_partitions_sql(scope, owner, table, subpartition, details, Some(last))?;
+        let page = query.run(&sql, PARTITION_PAGE_SIZE).await?;
+        page_size = page.rows.len();
+        let key_len = if subpartition { 3 } else { 2 };
+        if (page_size == 0 && (page.has_more || page.truncated))
+            || page.rows.last().is_some_and(|row| row.get(..key_len) == last.get(..key_len))
+        {
+            return Err("Partition metadata pagination did not advance".into());
+        }
+        result.truncated = page.truncated;
+        result.has_more = page.has_more;
+        result.rows.extend(page.rows);
     }
+    Ok(result)
+}
+
+async fn partition_keys(
+    query: &OraclePartitionQuery<'_>,
+    scope: DictionaryScope,
+    owner: &str,
+    table: &str,
+    subpartition: bool,
+) -> Result<Vec<String>, String> {
+    let sql = part_key_columns_sql(scope, owner, table, subpartition);
+    let result = query.run(&sql, PARTITION_PAGE_SIZE).await?;
+    if result.truncated || result.has_more {
+        return Err("Partition key column metadata was truncated".into());
+    }
+    Ok(extract_column_names(&result))
 }
 
 async fn get_status_with_query(
@@ -316,24 +383,15 @@ async fn get_status_with_query(
 ) -> Result<TablePartitionStatus, String> {
     let all_sql = partition_status_sql(DictionaryScope::All, schema, table);
     let res = match query.run(&all_sql, 1).await {
-        Ok(res) => Ok(res),
+        Ok(res) => res,
         Err(err) if is_dictionary_view_unavailable(&err) => {
+            verify_user_scope(query, schema, err).await?;
             let user_sql = partition_status_sql(DictionaryScope::User, schema, table);
-            query.run(&user_sql, 1).await
+            query.run(&user_sql, 1).await?
         }
-        Err(err) => Err(err),
+        Err(err) => return Err(err),
     };
-    match res {
-        Ok(res) => Ok(TablePartitionStatus {
-            is_partitioned_parent: !res.rows.is_empty(),
-            is_partition: false,
-            is_foreign: false,
-        }),
-        Err(err) => {
-            log::warn!("[schema][oracle:table_partition_status] schema={schema} table={table} error={err}");
-            Ok(TablePartitionStatus::default())
-        }
-    }
+    Ok(TablePartitionStatus { is_partitioned_parent: !res.rows.is_empty(), is_partition: false, is_foreign: false })
 }
 
 async fn run_part_table_meta(
@@ -361,6 +419,7 @@ async fn get_partitioning_with_query(
     let (scope, table_meta_res) = match run_part_table_meta(query, DictionaryScope::All, schema, table).await {
         Ok(res) => (DictionaryScope::All, res),
         Err(err) if is_dictionary_view_unavailable(&err) => {
+            verify_user_scope(query, schema, err).await?;
             let res = run_part_table_meta(query, DictionaryScope::User, schema, table).await?;
             (DictionaryScope::User, res)
         }
@@ -371,54 +430,25 @@ async fn get_partitioning_with_query(
         return Ok(db::PgTablePartitioning::default());
     };
 
-    let resolved_owner = cell_as_string(meta_row, 0).unwrap_or_else(|| schema.to_string());
+    let resolved_owner = meta_row.first().and_then(|cell| cell.as_str()).ok_or("Missing partition owner")?;
     let part_type = cell_as_string(meta_row, 1).unwrap_or_default();
     let sub_type = cell_as_string(meta_row, 2).filter(|value| !value.eq_ignore_ascii_case("NONE"));
     let interval = cell_as_string(meta_row, 4);
 
-    let key_columns_res =
-        query.run(&part_key_columns_sql(scope, &resolved_owner, table, false), MAX_PARTITION_METADATA_ROWS).await?;
-    let key_columns = extract_column_names(&key_columns_res);
-
-    let partitions_sql = tab_partitions_sql(scope, &resolved_owner, table, true);
-    let partitions_res = match query.run(&partitions_sql, MAX_PARTITION_METADATA_ROWS).await {
-        Ok(res) => res,
-        Err(err) if is_missing_column_error(&err) => {
-            query.run(&tab_partitions_sql(scope, &resolved_owner, table, false), MAX_PARTITION_METADATA_ROWS).await?
-        }
-        Err(err) => return Err(err),
-    };
-
+    let key_columns = partition_keys(query, scope, resolved_owner, table, false).await?;
+    let partitions_res = partition_rows(query, scope, resolved_owner, table, false).await?;
     let has_subpartition_count = partitions_res.rows.iter().any(|row| cell_as_i64(row, 5).unwrap_or(0) > 0);
-    let has_subpartitions = sub_type.is_some() || has_subpartition_count;
 
-    let (sub_key_columns, subpartitions_res) = if has_subpartitions {
-        let sub_keys = query
-            .run(&part_key_columns_sql(scope, &resolved_owner, table, true), MAX_PARTITION_METADATA_ROWS)
-            .await
-            .map(|res| extract_column_names(&res))
-            .unwrap_or_default();
-        let sub_sql = tab_subpartitions_sql(scope, &resolved_owner, table, true);
-        let sub_rows = match query.run(&sub_sql, MAX_PARTITION_METADATA_ROWS).await {
-            Ok(res) => Some(res),
-            Err(err) if is_missing_column_error(&err) => query
-                .run(&tab_subpartitions_sql(scope, &resolved_owner, table, false), MAX_PARTITION_METADATA_ROWS)
-                .await
-                .ok(),
-            Err(err) => {
-                log::warn!(
-                    "[schema][oracle:get_table_partitioning:subpartitions] schema={resolved_owner} table={table} error={err}"
-                );
-                None
-            }
-        };
-        (sub_keys, sub_rows)
+    let (sub_key_columns, subpartitions_res) = if sub_type.is_some() || has_subpartition_count {
+        let sub_keys = partition_keys(query, scope, resolved_owner, table, true).await?;
+        let sub_rows = partition_rows(query, scope, resolved_owner, table, true).await?;
+        (sub_keys, Some(sub_rows))
     } else {
         (Vec::new(), None)
     };
 
     Ok(build_oracle_table_partitioning(
-        &resolved_owner,
+        resolved_owner,
         &part_type,
         sub_type.as_deref(),
         interval.as_deref(),
@@ -623,6 +653,7 @@ mod tests {
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: vec![],
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows,
             affected_rows: 0,
@@ -650,12 +681,12 @@ mod tests {
 
         let status_user_scoped = partition_status_sql(DictionaryScope::User, "HR", "ORDERS");
         assert!(status_user_scoped.contains("USER_PART_TABLES"));
-        assert!(status_user_scoped.contains("SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = 'HR'"));
+        assert!(status_user_scoped.contains("USER = 'HR'"));
 
         let meta_no_interval = part_table_metadata_sql(DictionaryScope::All, "HR", "ORDERS", false);
         assert!(!meta_no_interval.contains("INTERVAL"));
 
-        let part_sql = tab_partitions_sql(DictionaryScope::All, "HR", "ORDERS", true);
+        let part_sql = tab_partitions_sql(DictionaryScope::All, "HR", "ORDERS", false, true, None).unwrap();
         assert!(part_sql.contains("HIGH_VALUE, TABLESPACE_NAME, NUM_ROWS, SUBPARTITION_COUNT"));
         assert!(part_sql.contains("ORDER BY PARTITION_POSITION, PARTITION_NAME"));
         // Oracle forbids LONG columns (HIGH_VALUE) outside the SELECT list.
@@ -788,6 +819,9 @@ mod tests {
         let seen = std::sync::Mutex::new(Vec::<String>::new());
         let handler = |sql: &str, _max_rows: usize| -> Result<db::QueryResult, String> {
             seen.lock().unwrap().push(sql.to_string());
+            if sql == "SELECT 1 FROM DUAL WHERE USER = 'APP'" {
+                return Ok(make_result(vec![vec![json!(1)]]));
+            }
             if sql.contains("ALL_PART_TABLES") {
                 return Err("ORA-00942: table or view does not exist".to_string());
             }
@@ -835,6 +869,119 @@ mod tests {
         assert!(queries.iter().any(|sql| sql.contains("USER_PART_TABLES")));
         assert!(queries.iter().any(|sql| sql.contains("USER_PART_KEY_COLUMNS")));
         assert!(queries.iter().any(|sql| sql.contains("USER_TAB_PARTITIONS")));
+        assert!(queries.iter().any(|sql| sql.starts_with("SELECT USER AS OWNER,")));
+        assert!(queries.iter().filter(|sql| sql.contains("FROM USER_")).all(|sql| sql.contains("USER = 'APP'")));
+    }
+
+    #[test]
+    fn partition_continuation_preserves_quoted_names_and_rejects_missing_positions() {
+        let last = [json!(" P'A "), json!("S1"), json!(4)];
+        let sql = tab_partitions_sql(DictionaryScope::User, "APP'S", "T", true, false, Some(&last)).unwrap();
+        assert!(sql.contains("FROM USER_TAB_SUBPARTITIONS WHERE USER = 'APP''S'"));
+        assert!(sql
+            .contains("AND (PARTITION_NAME > ' P''A ' OR (PARTITION_NAME = ' P''A ' AND SUBPARTITION_POSITION > 4))"));
+        assert!(sql.ends_with("ORDER BY PARTITION_NAME, SUBPARTITION_POSITION, SUBPARTITION_NAME"));
+        assert!(!sql.contains("TABLESPACE_NAME"));
+        for sub in [false, true] {
+            let missing = [json!("P1"), json!(null), json!(null)];
+            let error = tab_partitions_sql(DictionaryScope::All, "HR", "T", sub, true, Some(&missing)).unwrap_err();
+            assert!(error.contains("position"));
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_errors_never_trigger_user_view_fallback_or_look_like_an_empty_table() {
+        let handler = |sql: &str, _: usize| {
+            assert!(sql.contains("FROM ALL_PART_TABLES"));
+            Err("ORA-03113: end-of-file on communication channel".to_string())
+        };
+        let query = OraclePartitionQuery::Mock { handler: &handler };
+        let status = get_status_with_query(&query, "HR", "T").await.unwrap_err();
+        assert!(status.contains("ORA-03113"));
+        assert_eq!(get_partitioning_with_query(&query, "HR", "T").await.unwrap_err(), status);
+    }
+
+    #[tokio::test]
+    async fn truncated_pages_without_a_dictionary_position_do_not_repeat_the_first_query() {
+        let handler = |_: &str, _: usize| {
+            let mut first = make_result(vec![vec![json!("P1"), json!(null), json!(null)]]);
+            first.truncated = true;
+            Ok(first)
+        };
+        let query = OraclePartitionQuery::Mock { handler: &handler };
+        for sub in [false, true] {
+            let error = partition_rows(&query, DictionaryScope::All, "HR", "T", sub).await.unwrap_err();
+            assert!(error.contains("position"));
+        }
+    }
+
+    #[tokio::test]
+    async fn seeks_past_truncated_partition_and_subpartition_pages() {
+        let handler = |sql: &str, limit: usize| {
+            assert_eq!(limit, PARTITION_PAGE_SIZE);
+            if sql.contains("ALL_TAB_SUBPARTITIONS") {
+                if sql.contains("SUBPARTITION_POSITION > 1") {
+                    assert!(sql.contains("PARTITION_NAME > 'P''A'"));
+                    return Ok(make_result(vec![vec![json!("P'A"), json!("S2"), json!(2)]]));
+                }
+                let mut first = make_result(vec![vec![json!("P'A"), json!("S1"), json!(1)]]);
+                first.has_more = true;
+                return Ok(first);
+            }
+            if sql.contains("PARTITION_POSITION > 1") {
+                return Ok(make_result(vec![vec![json!("P2"), json!(2)]]));
+            }
+            let mut first = make_result(vec![vec![json!("P1"), json!(1)]]);
+            first.truncated = true;
+            Ok(first)
+        };
+        let query = OraclePartitionQuery::Mock { handler: &handler };
+        for sub in [false, true] {
+            let result = partition_rows(&query, DictionaryScope::All, "HR", "ORDERS", sub).await.unwrap();
+            assert_eq!(result.rows.len(), 2);
+            assert!(!result.has_more && !result.truncated);
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_stalled_partition_pages_and_failed_subpartition_reads() {
+        let handler = |sql: &str, _: usize| {
+            if sql.contains("ALL_PART_TABLES") {
+                return Ok(make_result(vec![vec![json!("HR"), json!("RANGE"), json!("HASH")]]));
+            }
+            if sql.contains("ALL_TAB_SUBPARTITIONS") {
+                return Err("connection lost".into());
+            }
+            Ok(make_result(vec![vec![json!("P1"), json!(1)]]))
+        };
+        let query = OraclePartitionQuery::Mock { handler: &handler };
+        assert_eq!(get_partitioning_with_query(&query, "HR", "T").await.unwrap_err(), "connection lost");
+        let stalled = |_: &str, _: usize| {
+            let mut first = make_result(vec![vec![json!("P1"), json!(1)]]);
+            first.truncated = true;
+            Ok(first)
+        };
+        let query = OraclePartitionQuery::Mock { handler: &stalled };
+        assert!(partition_rows(&query, DictionaryScope::User, "HR", "T", false).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn cross_schema_denial_never_reads_another_owners_user_views() {
+        let handler = |sql: &str, _: usize| {
+            if sql.contains("ALL_PART_TABLES") {
+                return Err("ORA-01031".into());
+            }
+            assert!(
+                sql == "SELECT 1 FROM DUAL WHERE USER = SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"
+                    || sql == "SELECT 1 FROM DUAL WHERE USER = 'OTHER'"
+            );
+            Ok(make_result(Vec::new()))
+        };
+        let query = OraclePartitionQuery::Mock { handler: &handler };
+        for schema in ["", "OTHER"] {
+            assert!(matches!(get_status_with_query(&query, schema, "T").await, Err(e) if e == "ORA-01031"));
+            assert_eq!(get_partitioning_with_query(&query, schema, "T").await.unwrap_err(), "ORA-01031");
+        }
     }
 
     #[tokio::test]

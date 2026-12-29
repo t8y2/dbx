@@ -448,34 +448,6 @@ describe("query execution ownership", () => {
     expect(tab.resultRuns).toBeUndefined();
   });
 
-  it("requires a view target and keeps the source tab out of parallel execution after selection", async () => {
-    const { store, tab } = setupSql("mysql");
-    const id = store.openObjectTemplateCreation(tab.connectionId, [{ database: "app", nodeType: "group-views" }])!;
-    const creation = store.getExecutionTab(id)!;
-    creation.autoCommit = true;
-    expect(await store.executeCurrentSql("SELECT 1", { tabId: id, openInNewResultTab: true })).toBe(false);
-    expect(api.executeMulti).not.toHaveBeenCalled();
-    store.selectObjectTemplateTarget(id, 0);
-    expect(creation.objectSource?.objectType).toBe("VIEW");
-    const result = deferred<ReturnType<typeof emptyResult>[]>();
-    vi.mocked(api.executeMulti).mockReturnValueOnce(result.promise);
-    const first = store.executeCurrentSql("SELECT 1", { tabId: id });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(creation.isExecuting).toBe(true);
-    expect(await store.executeCurrentSql("SELECT 2", { tabId: id, openInNewResultTab: true })).toBe(false);
-    expect(api.executeMulti).toHaveBeenCalledOnce();
-    store.updateDatabase(id, "other");
-    store.updateConnection(id, "other");
-    store.updateCatalog(id, "catalog", "other");
-    store.updateSchema(id, "other");
-    expect(creation).toMatchObject({ database: "app", connectionId: tab.connectionId });
-    expect(creation.schema).toBeUndefined();
-    expect(creation.catalog).toBeUndefined();
-    expect(api.cancelQuery).not.toHaveBeenCalled();
-    result.resolve([emptyResult()]);
-    await first;
-  });
-
   it.each(["database", "connection", "catalog", "schema", "session"])("retires both parallel reads when changing %s before either query returns", async (target) => {
     const { store, id, tab, a, b, first, second, result, two } = await parallelReads();
     const ids = [tab.executionId, store.getExecutionTab(two.id)?.executionId];

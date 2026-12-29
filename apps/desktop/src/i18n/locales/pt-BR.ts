@@ -12259,6 +12259,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Armazenado criptografado no servidor DBX atual",
     syncSnippetRememberPassphraseWeb: "Salvar a senha criptografada no servidor DBX atual",
     syncSnippetRememberPassphraseDescriptionWeb: "A senha será salva criptografada no servidor e não será gravada no snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Comentário (exibido abaixo do nome)",
     splitQueryResults: "Exibir resultados da consulta em cada painel",
     splitQueryResultsDescription: "Ao exibir vários editores SQL simultaneamente, mostrar os resultados de consulta correspondentes em seus respectivos painéis.",
     sidebarEmacsNavigation: "Navegação Emacs na barra lateral",

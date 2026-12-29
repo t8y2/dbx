@@ -11256,6 +11256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
+    sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
     splitQueryResults: "Wyświetlaj wyniki zapytań w każdym panelu",
     splitQueryResultsDescription: "Gdy jednocześnie wyświetlanych jest wiele edytorów SQL, wyświetlaj odpowiednie wyniki zapytań w ich osobnych panelach.",
     sidebarEmacsNavigation: "Nawigacja Emacs w pasku bocznym",

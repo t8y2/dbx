@@ -10362,6 +10362,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
+    sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
     splitQueryResults: "Sorğu nəticələrini hər paneldə göstər",
     splitQueryResultsDescription: "Eyni vaxtda bir neçə SQL redaktoru göstərildikdə, uyğun sorğu nəticələrini öz panellərində göstər.",
     sidebarEmacsNavigation: "Yan panel Emacs naviqasiyası",

@@ -10256,6 +10256,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Mevcut DBX sunucusunda şifrelenmiş olarak saklanır",
     syncSnippetRememberPassphraseWeb: "Şifrelenmiş parolayı mevcut DBX sunucusunda sakla",
     syncSnippetRememberPassphraseDescriptionWeb: "Parola sunucuda şifrelenerek saklanır ve anlık görüntüye yazılmaz.",
+    sidebarObjectInfoModeCommentBelow: "Yorum (isim altında gösterilir)",
     splitQueryResults: "Sorgu sonuçlarını her bölmede göster",
     splitQueryResultsDescription: "Birden fazla SQL düzenleyicisini aynı anda gösterirken, ilgili sorgu sonuçlarını kendi bölmelerinde göster.",
     sidebarEmacsNavigation: "Kenar çubuğu Emacs gezinme",

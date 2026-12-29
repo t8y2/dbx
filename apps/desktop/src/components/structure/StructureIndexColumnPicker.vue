@@ -22,6 +22,8 @@ const props = defineProps<{
   directions?: readonly string[];
   editableOrder?: boolean;
   editablePrefix?: boolean;
+  prefixCharset?: (name: string) => string;
+  prefixByteLimit?: number;
   prefixLengths?: readonly (number | null)[];
 }>();
 const emit = defineEmits<{ toggle: [name: string]; move: [name: string, direction: -1 | 1]; toggleOrder: [name: string]; prefix: [name: string, length: number | null] }>();
@@ -32,6 +34,9 @@ const search = ref("");
 const searchInput = ref<HTMLInputElement | null>(null);
 const optionInputs = ref<HTMLInputElement[]>([]);
 const selectedPositions = computed(() => new Map(props.selected.map((name, position) => [name, position + 1])));
+function prefixLimit(column: ColumnOption) {
+  return mysqlPrefixLimit(column.dataType, props.prefixCharset?.(column.name), props.prefixByteLimit);
+}
 function prefixLength(name: string) {
   return props.prefixLengths?.[(selectedPositions.value.get(name) ?? 0) - 1];
 }
@@ -148,17 +153,17 @@ function focusOption(event: KeyboardEvent, direction: 1 | -1) {
             </span>
           </label>
           <input
-            v-if="editablePrefix && selectedPositions.has(column.name) && (mysqlPrefixLimit(column.dataType) || prefixLength(column.name) != null)"
+            v-if="editablePrefix && selectedPositions.has(column.name) && (prefixLimit(column) || prefixLength(column.name) != null)"
             type="number"
             min="1"
             step="1"
-            :max="mysqlPrefixLimit(column.dataType)"
+            :max="prefixLimit(column)"
             class="mr-1 h-6 w-20 shrink-0 rounded border bg-background px-1 text-xs invalid:border-destructive"
             :value="prefixLength(column.name)"
             :disabled="column.disabled"
             :placeholder="t('structureEditor.length')"
             :aria-label="column.name + ' · ' + t('structureEditor.length')"
-            :title="t('structureEditor.length') + ' (1–' + mysqlPrefixLimit(column.dataType) + ')'"
+            :title="t('structureEditor.length') + ' (1–' + prefixLimit(column) + ')'"
             :data-index-key-prefix="column.name"
             @keydown.up.stop
             @keydown.down.stop

@@ -16,6 +16,8 @@ it("renders prefix lengths on selected text keys, emits edits without toggling t
       directions: ["ASC", "DESC"],
       prefixLengths: [null, 32],
       editablePrefix: true,
+      prefixCharset: () => "utf8mb4",
+      prefixByteLimit: 767,
       options: [
         { name: "id", dataType: "bigint" },
         { name: "body", dataType: "text" },
@@ -32,6 +34,7 @@ it("renders prefix lengths on selected text keys, emits edits without toggling t
     expect(root.querySelectorAll("[data-index-key-prefix]")).toHaveLength(1);
     const field = root.querySelector<HTMLInputElement>('[data-index-key-prefix="body"]')!;
     expect(field.value).toBe("32");
+    expect(field.max).toBe("191");
     field.value = "24";
     field.dispatchEvent(new Event("input"));
     expect(onPrefix).toHaveBeenCalledWith("body", 24);

@@ -983,6 +983,7 @@ fn index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
         key_directions: None,
         key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
@@ -1242,6 +1243,10 @@ fn mysql_index_order_direction_only_reorder_and_new_keys() {
 #[test]
 fn mysql_index_prefix_length_only_change_preserves_order_and_quotes_identifiers() {
     let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    options.columns = vec![
+        existing_pk_column("tenant_id", "INT", false, false),
+        existing_pk_column("score", "VARCHAR(50)", false, false),
+    ];
     let index = &mut options.indexes[0];
     index.original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(8)];
     index.key_prefix_lengths = Some(vec![None, Some(8)]);
@@ -1261,6 +1266,7 @@ fn mysql_index_prefix_length_only_change_preserves_order_and_quotes_identifiers(
     index.key_directions = None;
     index.key_prefix_lengths = Some(vec![None, Some(16)]);
     index.columns[1] = "tag`s(5)".into();
+    options.columns[1] = existing_pk_column("tag`s(5)", "TEXT", false, false);
     options.driver_profile = Some("polardb".into());
     assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("`tag``s(5)`(16)"));
     let mut create = mysql_auto_increment_create_options();
@@ -1270,8 +1276,38 @@ fn mysql_index_prefix_length_only_change_preserves_order_and_quotes_identifiers(
 }
 
 #[test]
+fn mysql_index_prefix_checks_column_types_and_byte_limits_before_ddl() {
+    for (kind, charset, engine, length, valid) in [
+        ("INT", "", "InnoDB", 1, false),
+        ("VARCHAR(12)", "utf8mb4", "InnoDB", 13, false),
+        ("TEXT", "utf8mb4", "InnoDB", 769, false),
+        ("TEXT", "utf8mb4", "InnoDB", 760, true),
+        ("TINYTEXT", "utf8mb4", "InnoDB", 64, false),
+        ("TINYBLOB", "utf8mb4", "InnoDB", 255, true),
+        ("VARBINARY(1024)", "", "MyISAM", 1001, false),
+    ] {
+        let mut opts = mysql_auto_increment_create_options();
+        opts.mysql_engine = Some(engine.into());
+        opts.columns[1].data_type = kind.into();
+        opts.columns[1].character_set = charset.into();
+        let mut key = index("ix_name", &["id", "name"]);
+        key.key_prefix_lengths = Some(vec![None, Some(length)]);
+        opts.indexes.push(key);
+        let plan = build_create_table_sql(opts);
+        assert_eq!(!plan.statements.is_empty(), valid, "{kind} {length}: {plan:?}");
+        if !valid {
+            assert!(!plan.warnings.is_empty());
+        }
+    }
+}
+
+#[test]
 fn mysql_index_prefix_rejects_invalid_or_missing_replacements_before_destructive_ddl() {
     let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    base.columns = vec![
+        existing_pk_column("tenant_id", "INT", false, false),
+        existing_pk_column("score", "VARCHAR(50)", false, false),
+    ];
     base.indexes[0].original.as_mut().unwrap().key_prefix_lengths = vec![None, Some(8)];
     base.indexes[0].comment = "edited".into();
     for prefix in [None, Some(vec![Some(4)]), Some(vec![None, Some(0)]), Some(vec![None, Some(3073)])] {
@@ -1281,6 +1317,13 @@ fn mysql_index_prefix_rejects_invalid_or_missing_replacements_before_destructive
         assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
     }
     base.indexes[0].key_prefix_lengths = Some(vec![None, Some(18)]);
+    let mut compact = base.clone();
+    compact.indexes[0].mysql_prefix_byte_limit = Some(767);
+    compact.columns[1] = existing_pk_column("score", "TEXT", false, false);
+    compact.table_collation = Some("utf8mb4_general_ci".into());
+    compact.indexes[0].key_prefix_lengths = Some(vec![None, Some(192)]);
+    let plan = build_table_structure_change_sql(compact);
+    assert!(plan.statements.is_empty() && !plan.warnings.is_empty());
     for mutate in [
         (|o: &mut TableStructureSqlOptions| o.indexes[0].index_type = "FULLTEXT".into())
             as fn(&mut TableStructureSqlOptions),
@@ -13432,6 +13475,7 @@ fn gaussdb_m_index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
         key_directions: None,
         key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
@@ -16598,6 +16642,7 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
         id: "existing:IX_COPTH_TOTAL".to_string(),
         key_directions: None,
         key_prefix_lengths: None,
+        mysql_prefix_byte_limit: None,
         mysql_order_context: None,
         name: "IX_COPTH_TOTAL".to_string(),
         columns: vec!["TOTAL_AMOUNT".to_string()],

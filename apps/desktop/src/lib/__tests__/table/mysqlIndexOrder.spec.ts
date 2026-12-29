@@ -1,7 +1,21 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig, IndexInfo } from "@/types/database";
 import { createIndexDrafts } from "@/lib/table/tableStructureEditorState";
-import { mysqlPrefixEditable, mysqlPrefixesValid, mysqlHasPrefixes, assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import {
+  mysqlPrefixLimit,
+  mysqlPrefixEditable,
+  mysqlPrefixesValid,
+  mysqlHasPrefixes,
+  assertMysqlOrderPreview,
+  formatIndexKeys,
+  mysqlDraftDirections,
+  mysqlIndexBaselineChanged,
+  mysqlIndexForSql,
+  mysqlOrderChanged,
+  mysqlOrderContext,
+  mysqlOrderEditable,
+  updateMysqlIndexKeys,
+} from "@/lib/table/mysqlIndexOrder";
 
 const mysql: ConnectionConfig = { id: "test", name: "mysql", db_type: "mysql", host: "localhost", port: 3306, username: "", password: "", database_info: { productVersion: "8.4.6", serverComment: "MySQL Community Server - GPL" } };
 const context = mysqlOrderContext(mysql, "InnoDB");
@@ -92,6 +106,18 @@ describe("MySQL index order", () => {
 });
 
 describe("MySQL prefix indexes", () => {
+  it("distinguishes character lengths from byte limits and keeps unknown index definitions read-only", () => {
+    expect(mysqlPrefixLimit("TEXT", "utf8mb4")).toBe(768);
+    expect(mysqlPrefixLimit("VARCHAR(2000)", "utf8mb4", 767)).toBe(191);
+    expect(mysqlPrefixLimit("TINYTEXT", "utf8mb4")).toBe(63);
+    expect(mysqlPrefixLimit("TINYBLOB", "utf8mb4")).toBe(255);
+    expect(mysqlPrefixLimit("VARBINARY(1200)", "utf8mb4", 1000)).toBe(1000);
+    expect(mysqlPrefixLimit("varchar(16)", "utf8")).toBe(16);
+    const incomplete = { ...mixed, visibility: undefined, key_metadata_complete: false, key_prefix_lengths: [null, 12] };
+    const draft = createIndexDrafts([incomplete])[0]!;
+    expect(mysqlPrefixEditable(draft, { ...mysql, driver_profile: "polardb" })).toBe(false);
+    expect(formatIndexKeys(draft.columns, undefined, draft.keyPrefixLengths)).toBe("tenant_id, score(12)");
+  });
   const original = { ...mixed, key_prefix_lengths: [null, 12] };
   it("preserves key identity after reordering and removing a key, without mutating metadata", () => {
     const draft = createIndexDrafts([original], true)[0]!;
@@ -127,6 +153,9 @@ describe("MySQL prefix indexes", () => {
     expect(mysqlPrefixesValid(draft, () => "int")).toBe(false);
     expect(mysqlPrefixesValid({ ...draft, keyPrefixLengths: [12] }, () => "text")).toBe(false);
     expect(mysqlIndexForSql(draft, false).keyPrefixLengths).toEqual([null, 12]);
+    const compact = mysqlIndexForSql(draft, false, undefined, 767);
+    expect(compact.mysqlPrefixByteLimit).toBe(767);
+    expect(mysqlIndexForSql(compact, false)).not.toHaveProperty("mysqlPrefixByteLimit");
     const legacy = { statements: [], warnings: [], mysqlIndexOrderContract: 1 as const };
     expect(() => assertMysqlOrderPreview(legacy, "upgrade", true)).toThrow("upgrade");
     expect(() => assertMysqlOrderPreview({ ...legacy, mysqlIndexOrderContract: 2 }, "upgrade", true)).not.toThrow();

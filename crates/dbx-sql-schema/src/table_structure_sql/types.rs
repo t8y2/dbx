@@ -147,6 +147,9 @@ pub struct EditableStructureIndex {
     /// An explicit vector of nulls requests removal of all MySQL key prefixes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_prefix_lengths: Option<Vec<Option<u32>>>,
+    /// Optional stricter per-key limit derived from the table row format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_prefix_byte_limit: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mysql_order_context: Option<MysqlOrderContext>,
     /// Parallel to `columns`: operator class for each key column (PostgreSQL).

@@ -87,7 +87,7 @@ pub fn build_table_structure_change_sql_plan(
     if alter_dialect::is_starrocks(&options) {
         return alter_dialect::build(&options, starrocks).into();
     }
-    let mysql_index_order_contract = match mysql_index_order::prepare_mysql_index_order(&mut options, false) {
+    let mysql_index_order_contract = match mysql_index_order::prepare_mysql_index_order(&mut options, false, None) {
         Ok(contract) => contract,
         Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
     };

@@ -1,6 +1,8 @@
 use super::dialect::StructureDialect;
 use super::indexes::{has_existing_index_change_for_database, normalized_index_type};
-use super::types::{IndexInfo, MysqlIndexDirection, MysqlOrderContext, TableStructureSqlOptions};
+use super::types::{
+    EditableStructureColumn, IndexInfo, MysqlIndexDirection, MysqlOrderContext, TableStructureSqlOptions,
+};
 use super::util::quote_ident;
 use crate::models::connection::DatabaseType;
 use std::collections::HashSet;
@@ -58,12 +60,50 @@ fn plain_keys(columns: &[String]) -> bool {
     !columns.is_empty() && columns.iter().all(|key| !key.trim().is_empty() && seen.insert(key.to_ascii_lowercase()))
 }
 
+// The SQL syntax uses characters for text and bytes for binary columns.
+// Only tighten the limit with metadata that is actually available.
+fn prefix_width(charset: &str) -> u32 {
+    match charset.split('_').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "utf8mb4" | "utf16" | "utf16le" | "utf32" | "gb18030" => 4,
+        "utf8" | "utf8mb3" | "ujis" | "eucjpms" => 3,
+        "ucs2" | "gbk" | "gb2312" | "big5" | "sjis" | "cp932" | "euckr" => 2,
+        _ => 1,
+    }
+}
+
+fn prefix_limit(column: &EditableStructureColumn, inherited: &str, bytes: u32) -> u32 {
+    static PREFIX_TYPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^(n?(?:var)?char|(?:var)?binary|(?:tiny|medium|long)?(?:text|blob))\b(?:\s*\(\s*([0-9]+)\s*\))?(?:\s+.*)?$").unwrap()
+    });
+    let Some(parts) = PREFIX_TYPE.captures(column.data_type.trim()) else { return 0 };
+    let kind = parts[1].to_ascii_lowercase();
+    let charset = [column.character_set.trim(), column.collation.trim(), inherited]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+    let width = if kind.ends_with("binary") || kind.ends_with("blob") {
+        1
+    } else if kind.starts_with('n') {
+        3
+    } else {
+        prefix_width(charset)
+    };
+    let limit = if kind.starts_with("tiny") { bytes.min(255) } else { bytes };
+    let declared = parts.get(2).map(|n| n.as_str().parse::<u32>().unwrap_or(0));
+    let length = match kind.as_str() {
+        "char" | "nchar" | "binary" => declared.unwrap_or(1).min(255),
+        _ => declared.unwrap_or(limit),
+    };
+    length.min(limit / width)
+}
+
 /// Resolve the replacement before column DDL (including AUTO_INCREMENT coverage)
 /// or any destructive index DDL can be emitted. Legacy, unordered requests keep
 /// their old path; a known descending definition must never fall back to it.
 pub(super) fn prepare_mysql_index_order(
     options: &mut TableStructureSqlOptions,
     creating: bool,
+    create_charset: Option<&str>,
 ) -> Result<Option<u8>, String> {
     let native = options.database_type == Some(DatabaseType::Mysql)
         && !options.is_gaussdb_m_mode
@@ -75,6 +115,17 @@ pub(super) fn prepare_mysql_index_order(
         || (options.database_type == Some(DatabaseType::Mysql)
             && !options.is_gaussdb_m_mode
             && options.driver_profile.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("polardb")));
+    let inherited = create_charset.or(options.table_collation.as_deref()).unwrap_or_default();
+    let engine_limit = if options
+        .original_mysql_engine
+        .iter()
+        .chain(options.mysql_engine.iter())
+        .any(|e| e.eq_ignore_ascii_case("myisam"))
+    {
+        1000
+    } else {
+        3072
+    };
     let mut uses_prefixes = false;
     let mut context = None;
     for index in &mut options.indexes {
@@ -104,6 +155,23 @@ pub(super) fn prepare_mysql_index_order(
                 })
             {
                 return Err(format!("Cannot safely apply key prefix lengths for MySQL index \"{}\".", index.name));
+            }
+            let bytes = index.mysql_prefix_byte_limit.unwrap_or(engine_limit).min(engine_limit);
+            if let Some(prefixes) = &index.key_prefix_lengths {
+                for (key, prefix) in index.columns.iter().zip(prefixes) {
+                    let Some(length) = prefix else { continue };
+                    let limit = options
+                        .columns
+                        .iter()
+                        .find(|c| !c.marked_for_drop && c.name == *key)
+                        .map_or(0, |c| prefix_limit(c, inherited, bytes));
+                    if *length > limit {
+                        return Err(format!(
+                            "Invalid prefix length {length} for column {key:?} in index {:?} (maximum {limit}).",
+                            index.name
+                        ));
+                    }
+                }
             }
             uses_prefixes = true;
         }

@@ -1729,6 +1729,7 @@ mod tests {
             oracle_original_missing: false,
             key_directions: None,
             key_prefix_lengths: None,
+            mysql_prefix_byte_limit: None,
             mysql_order_context: None,
             marked_for_drop: false,
         });
@@ -2069,6 +2070,7 @@ mod tests {
             oracle_original_missing: false,
             key_directions: None,
             key_prefix_lengths: None,
+            mysql_prefix_byte_limit: None,
             mysql_order_context: None,
             marked_for_drop: true,
         });

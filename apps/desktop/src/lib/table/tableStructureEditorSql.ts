@@ -69,6 +69,7 @@ export interface EditableStructureIndex {
   /** MySQL key order follows the selected columns, not their display positions. */
   keyDirections?: MysqlIndexDirection[];
   keyPrefixLengths?: (number | null)[];
+  mysqlPrefixByteLimit?: number;
   /** Added at preview time, never used to request an ENGINE change. */
   mysqlOrderContext?: MysqlOrderContext;
   original?: IndexInfo;

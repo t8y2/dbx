@@ -6,13 +6,23 @@ export function formatIndexKeys(columns: string[], directions?: readonly string[
   return columns.map((column, i) => column + (prefixes?.[i] != null ? `(${prefixes[i]})` : "") + (directions?.[i]?.toUpperCase() === "DESC" ? " DESC" : "")).join(", ");
 }
 
-export function mysqlPrefixLimit(dataType: string): number {
-  const match = /^(n?(?:var)?char|(?:var)?binary|(?:tiny|medium|long)?(?:text|blob))\b(?:\s*\(\s*(\d+)\s*\))?/i.exec(dataType.trim());
+// Keep the character-to-byte conversion aligned with the Rust SQL provider.
+function prefixWidth(charset: string): number {
+  const name = charset.trim().toLowerCase().split("_", 1)[0]!;
+  if (["utf8mb4", "utf16", "utf16le", "utf32", "gb18030"].includes(name)) return 4;
+  if (["utf8", "utf8mb3", "ujis", "eucjpms"].includes(name)) return 3;
+  if (["ucs2", "gbk", "gb2312", "big5", "sjis", "cp932", "euckr"].includes(name)) return 2;
+  return 1;
+}
+
+export function mysqlPrefixLimit(dataType: string, charset = "", byteLimit = 3072): number {
+  const match = /^(n?(?:var)?char|(?:var)?binary|(?:tiny|medium|long)?(?:text|blob))\b(?:\s*\(\s*([0-9]+)\s*\))?(?:\s+.*)?$/i.exec(dataType.trim());
   if (!match) return 0;
   const type = match[1]!.toLowerCase();
-  if (type === "char" || type === "nchar" || type === "binary") return Math.min(255, Number(match[2] ?? 1));
-  if (type === "tinytext" || type === "tinyblob") return 255;
-  return Math.min(3072, Number(match[2] ?? 3072));
+  const width = /binary$|blob$/.test(type) ? 1 : type.startsWith("n") ? 3 : prefixWidth(charset);
+  const bytes = Math.min(byteLimit, type.startsWith("tiny") ? 255 : 3072);
+  const length = ["char", "nchar", "binary"].includes(type) ? Math.min(255, Number(match[2] ?? 1)) : Number(match[2] ?? bytes);
+  return Math.min(length, Math.floor(bytes / width));
 }
 
 export function mysqlPrefixEditable(index: EditableStructureIndex, connection?: ConnectionConfig): boolean {
@@ -28,9 +38,9 @@ export function mysqlHasPrefixes(index: EditableStructureIndex): boolean {
   return !!(index.keyPrefixLengths?.some((n) => n !== null) || index.original?.key_prefix_lengths?.some((n) => n !== null));
 }
 
-export function mysqlPrefixesValid(index: EditableStructureIndex, typeOf: (name: string) => string): boolean {
+export function mysqlPrefixesValid(index: EditableStructureIndex, typeOf: (name: string) => string, charsetOf: (name: string) => string = () => "", byteLimit = 3072): boolean {
   const lengths = index.keyPrefixLengths;
-  return !!lengths && lengths.length === index.columns.length && lengths.every((length, i) => length === null || (Number.isInteger(length) && length > 0 && length <= mysqlPrefixLimit(typeOf(index.columns[i]!))));
+  return !!lengths && lengths.length === index.columns.length && lengths.every((length, i) => length === null || (Number.isInteger(length) && length > 0 && length <= mysqlPrefixLimit(typeOf(index.columns[i]!), charsetOf(index.columns[i]!), byteLimit)));
 }
 
 export function mysqlOrderContext(connection: ConnectionConfig | undefined, engine: string): MysqlOrderContext | undefined {
@@ -61,7 +71,12 @@ export function mysqlDraftDirections(index: EditableStructureIndex): MysqlIndexD
   return originalMysqlDirections(original);
 }
 
-export function mysqlIndexForSql(index: EditableStructureIndex, needsOrder: boolean, context?: MysqlOrderContext): EditableStructureIndex {
+export function mysqlIndexForSql(index: EditableStructureIndex, needsOrder: boolean, context?: MysqlOrderContext, byteLimit = 3072): EditableStructureIndex {
+  if (index.mysqlPrefixByteLimit != null || (byteLimit < 3072 && mysqlHasPrefixes(index))) {
+    index = { ...index };
+    if (byteLimit < 3072 && mysqlHasPrefixes(index)) index.mysqlPrefixByteLimit = byteLimit;
+    else delete index.mysqlPrefixByteLimit;
+  }
   // All-null arrays matter only when explicitly clearing an existing prefix.
   if (index.keyPrefixLengths && !mysqlHasPrefixes(index)) {
     index = { ...index };

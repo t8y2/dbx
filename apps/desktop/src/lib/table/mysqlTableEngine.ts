@@ -2,8 +2,14 @@ import type { ConnectionConfig, QueryResult } from "@/types/database";
 
 export interface MysqlTableEngineMetadata {
   currentEngine?: string;
+  rowFormat?: string;
   defaultEngine?: string;
   engines: string[];
+}
+
+export function mysqlIndexByteLimit(engine: string, originalEngine: string, rowFormat: string) {
+  if (originalEngine.toLowerCase() === "innodb" && /^(compact|redundant)$/i.test(rowFormat)) return 767;
+  return [engine, originalEngine].some((name) => name.toLowerCase() === "myisam") ? 1000 : 3072;
 }
 
 export interface MysqlTableEngineDraft {
@@ -22,7 +28,7 @@ export function mysqlUtf8Literal(value: string): string {
 }
 
 export function mysqlTableEngineSql(database: string, table: string): string {
-  return ["SELECT ENGINE AS engine", "FROM information_schema.TABLES", `WHERE TABLE_SCHEMA = ${mysqlUtf8Literal(database)}`, `  AND TABLE_NAME = ${mysqlUtf8Literal(table)}`, "LIMIT 1"].join("\n");
+  return ["SELECT ENGINE AS engine, ROW_FORMAT AS row_format", "FROM information_schema.TABLES", `WHERE TABLE_SCHEMA = ${mysqlUtf8Literal(database)}`, `  AND TABLE_NAME = ${mysqlUtf8Literal(table)}`, "LIMIT 1"].join("\n");
 }
 
 /** Backtick-quotes a MySQL identifier so `ALTER TABLE` addresses the exact table. */
@@ -82,7 +88,8 @@ export function parseMysqlTableEngineMetadata(enginesResult: QueryResult, tableR
     if (currentEngine && !seen.has(currentEngine.toLowerCase())) engines.unshift(currentEngine);
   }
 
-  return { currentEngine, defaultEngine, engines };
+  const rowFormat = tableResult && cellText(tableResult, 0, columnIndex(tableResult, "row_format"));
+  return { currentEngine, defaultEngine, engines, ...(rowFormat ? { rowFormat } : {}) };
 }
 
 export function mysqlTableEngineDraft(metadata: MysqlTableEngineMetadata, isCreateMode: boolean): MysqlTableEngineDraft {

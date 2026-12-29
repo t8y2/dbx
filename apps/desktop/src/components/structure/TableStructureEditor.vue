@@ -172,7 +172,7 @@ import {
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
-import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { mysqlIndexByteLimit, MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import {
   assertMysqlOrderPreview,
   formatIndexKeys,
@@ -2829,6 +2829,12 @@ const mysqlAutoIncrementLoading = ref(false);
 const mysqlAutoIncrementLoadError = ref("");
 const mysqlTableEngine = ref("");
 const originalMysqlTableEngine = ref("");
+const mysqlRowFormat = ref("");
+const mysqlPrefixBytes = computed(() => mysqlIndexByteLimit(mysqlTableEngine.value, isCreateMode.value ? "" : originalMysqlTableEngine.value, mysqlRowFormat.value));
+function indexColumnCharset(name: string): string {
+  const column = activeColumnByName.value.get(name);
+  return column?.characterSet || column?.collation || (isCreateMode.value ? mysqlTableCharset.value : mysqlTableDefaultCollation.value);
+}
 const physicalOptions = ref(emptyTablePhysicalOptions());
 const starrocksPhysicalOptions = ref(emptyStarRocksPhysicalOptions());
 watch(
@@ -4146,7 +4152,7 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
     schema: props.schema,
     tableName: isCreateMode.value ? newTableName.value.trim() : props.tableName || "",
     columns: normalizedColumns,
-    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value).map((index) => mysqlIndexForSql(index, needsMysqlOrder(index), mysqlIndexContext.value)),
+    indexes: sanitizeStructureIndexesForCapabilities(indexes.value, structureCapabilities.value).map((index) => mysqlIndexForSql(index, needsMysqlOrder(index), mysqlIndexContext.value, mysqlPrefixBytes.value)),
     foreignKeys: foreignKeys.value,
     triggers: triggers.value.map((trigger) => {
       const metadata = exactOracleTriggerMetadata(trigger.original);
@@ -4691,6 +4697,7 @@ function resetState() {
   starrocksSortColumns.value = undefined;
   mysqlTableEngineOptions.value = [];
   mysqlTableEngineLoadRequestId += 1;
+  mysqlRowFormat.value = "";
   mysqlTableEngineLoading.value = false;
   mysqlTableEngineLoadError.value = "";
   mysqlTableDefaultCollation.value = "";
@@ -4885,6 +4892,7 @@ async function loadMysqlAutoIncrementCounter(preserveDraft = false) {
 
 async function loadMysqlTableEngine(preserveDraft = false) {
   const requestId = ++mysqlTableEngineLoadRequestId;
+  mysqlRowFormat.value = "";
   const connectionId = props.connectionId;
   const database = props.database;
   if (!supportsMysqlEngine.value || !connectionId || !database) {
@@ -4906,6 +4914,7 @@ async function loadMysqlTableEngine(preserveDraft = false) {
     ]);
     if (requestId !== mysqlTableEngineLoadRequestId) return;
     const metadata = parseMysqlTableEngineMetadata(enginesResult, tableResult);
+    mysqlRowFormat.value = metadata.rowFormat ?? "";
     const draft = refreshMysqlTableEngineDraft(metadata, { value: mysqlTableEngine.value, originalValue: originalMysqlTableEngine.value }, isCreateMode.value, preserveDraft);
     const options = [...metadata.engines];
     if (draft.value && !options.some((option) => option.toLowerCase() === draft.value.toLowerCase())) options.unshift(draft.value);
@@ -7227,6 +7236,8 @@ function canEditIndexDraft(index: EditableStructureIndex): boolean {
   if (schemaIndexDraftIsReadOnly(index)) return false;
   if (index.markedForDrop || index.isPrimary) return false;
   if (!index.original) return structureCapabilities.value.createIndex;
+  // A legacy server may report SUB_PART without the order or visibility needed for a rebuild.
+  if (databaseType.value === "mysql" && index.original.key_prefix_lengths?.some((n) => n != null) && !mysqlPrefixEditable(index, connection.value)) return false;
   return structureCapabilities.value.rebuildIndex && structureCapabilities.value.createIndex && structureCapabilities.value.dropIndex;
 }
 
@@ -7335,7 +7346,7 @@ function schemaIndexWriteWarning(): string | undefined {
   if (!isCreateMode.value && !ddlDirty.value && indexMetadataReadError.value && indexes.value.some(indexChanged)) return indexMetadataReadError.value;
   for (const index of indexes.value.filter(needsMysqlPrefixes)) {
     if (!mysqlPrefixEditable(index, connection.value)) return t("structureEditor.indexOrderUnavailable");
-    if (!mysqlPrefixesValid(index, (name) => activeColumnByName.value.get(name)?.dataType ?? "")) return `${index.name} · ${t("structureEditor.length")} (1–3072)`;
+    if (!mysqlPrefixesValid(index, (name) => activeColumnByName.value.get(name)?.dataType ?? "", indexColumnCharset, mysqlPrefixBytes.value)) return `${index.name} · ${t("structureEditor.length")}`;
   }
   if (indexes.value.some((index) => needsMysqlOrder(index) && !mysqlOrderEditable(index, mysqlIndexContext.value))) return t("structureEditor.indexOrderUnavailable");
   const blocked = indexes.value.find((index) => schemaIndexDraftIsReadOnly(index) && indexChanged(index));
@@ -11078,6 +11089,8 @@ watch(
                       :directions="displayedKeyDirections(index) ?? (mysqlOrderEditable(index, mysqlIndexContext) ? mysqlDraftDirections(index) : undefined)"
                       :editable-order="mysqlOrderEditable(index, mysqlIndexContext)"
                       :prefix-lengths="index.keyPrefixLengths"
+                      :prefix-charset="indexColumnCharset"
+                      :prefix-byte-limit="mysqlPrefixBytes"
                       :editable-prefix="databaseType === 'mysql' && mysqlPrefixEditable(index, connection)"
                       @prefix="(name, length) => setIndexPrefix(index, name, length)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"

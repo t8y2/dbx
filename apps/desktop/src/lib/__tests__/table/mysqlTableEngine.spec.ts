@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult } from "@/types/database";
 import { buildObjectBrowserRows } from "@/lib/table/objectBrowserRows";
-import { mysqlTableEngineDraft, mysqlTableEngineSqlOption, mysqlTableEngineSqlOptions, mysqlTableEngineSql, mysqlTableEngineChangeSql, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
+import { mysqlIndexByteLimit, mysqlTableEngineDraft, mysqlTableEngineSqlOption, mysqlTableEngineSqlOptions, mysqlTableEngineSql, mysqlTableEngineChangeSql, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
   return { columns, rows, affected_rows: 0, execution_time_ms: 1 };
@@ -13,6 +13,15 @@ describe("mysqlTableEngine", () => {
     expect(sql).toContain("TABLE_SCHEMA = CONVERT(X'64622778' USING utf8mb4)");
     expect(sql).toContain("TABLE_NAME = CONVERT(X'e8aea2e58d955c61726368697665' USING utf8mb4)");
     expect(sql).not.toContain("db'x");
+  });
+
+  it("uses the current row format and both engines for index limits", () => {
+    const table = result(["engine", "row_format"], [["InnoDB", "Compact"]]);
+    const metadata = parseMysqlTableEngineMetadata(result([], []), table);
+    expect(mysqlIndexByteLimit("InnoDB", metadata.currentEngine!, metadata.rowFormat!)).toBe(767);
+    expect(mysqlIndexByteLimit("MyISAM", "InnoDB", "Dynamic")).toBe(1000);
+    expect(mysqlIndexByteLimit("InnoDB", "MyISAM", "Dynamic")).toBe(1000);
+    expect(mysqlIndexByteLimit("InnoDB", "InnoDB", "Dynamic")).toBe(3072);
   });
 
   it("keeps supported engines, the server default, and the current table engine", () => {

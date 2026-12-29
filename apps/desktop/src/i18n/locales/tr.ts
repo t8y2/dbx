@@ -3875,8 +3875,9 @@ export default withEnglishFallback({
     providerCustom: "Özel",
     builtinProviders: "Yerleşik destek",
     partnerProviders: "Premium sponsorlar",
-    hualongSponsored: "2 $ ücretsiz kredi",
-    hualongDescription: "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉DBX&HUALONG promosyon koduyla kayıt olun, 2$ kredi kazanın!",
+    hualongSponsored: "2 $ kampanya kredisi",
+    hualongDescription:
+      "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉 Özel bağlantı üzerinden kaydolun, ardından 2 $ kredi almak için kampanya sayfasındaki talimatları izleyin!",
     modelflareSponsored: "Kayıtta $0,25 kredi",
     modelflareDescription:
       "Modelflare, ABD merkezli Havenbyte LLC tarafından işletilen tam kapasiteli bir model API platformudur: GPT, Claude, Gemini, Grok ve görüntü/video dahil 80+ küresel SOTA modele tek bir Key ile kararlı ve düşük maliyetli erişim sunar; kurumsal iş birliği ve faturalandırma desteklenir.\n🎁 Bazı OpenAI fiyat gruplarında günlük %65/%75/%85 önbellek isabet oranı garantisi verilir; hedefe ulaşılamazsa fark platform tarafından telafi edilir. Tek seferde US$20 yükleme 0,015x GPT avantaj grubunu, US$50 yükleme ise 0,03x Claude avantaj grubunu açar. Bu bağlantıdan kayıt olarak $0,25 bonus kazanın.",

@@ -4810,9 +4810,9 @@ export default withEnglishFallback({
     providerCustom: "Personnalisé",
     builtinProviders: "Pris en charge nativement",
     partnerProviders: "Sponsors premium",
-    hualongSponsored: "1 $ de crédit offert",
+    hualongSponsored: "Offre de 2 $",
     hualongDescription:
-      "🐉 Relais de modèles de source officielle pour les développeurs intensifs d'IA ! Séries Codex et Claude 100 % authentiques, avec facturation vérifiable au niveau du jeton, contrats entreprise et factures.\n🎉Inscrivez-vous avec le code promo DBX&HUALONG pour obtenir 1 $ de crédit offert !",
+      "🐉 Relais de modèles de source officielle pour les développeurs intensifs d'IA ! Séries Codex et Claude 100 % authentiques, avec facturation vérifiable au niveau du jeton, contrats entreprise et factures.\n🎉 Inscrivez-vous via le lien exclusif, puis suivez les instructions sur la page de l’offre pour recevoir 2 $ de crédit !",
     astraflowDescription: "AstraFlow par UCloud donne accès à plus de 200 modèles d'IA courants avec une seule clé d'API, compatible avec l'API OpenAI.\n🎁 25 ¥ de crédit offert — [obtenez-le maintenant](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx) !",
     astraflowSponsored: "25 ¥ de crédit offert",
     packyapiSponsored: "1 $ de crédit offert",

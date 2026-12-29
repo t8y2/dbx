@@ -4929,8 +4929,9 @@ export default withEnglishFallback({
     providerCustom: "Personalizado",
     builtinProviders: "Compatibilidad integrada",
     partnerProviders: "Patrocinadores destacados",
-    hualongSponsored: "2 USD de crédito gratis",
-    hualongDescription: "🐉 ¡Relay de modelos con fuente oficial para desarrolladores de IA intensivos! Serie Codex/Claude 100% oficial, facturación por token verificable, contratos y facturas. \n🎉¡Regístrate con el código promocional DBX&HUALONG y obtén 2 $ de crédito!",
+    hualongSponsored: "2 USD de promoción",
+    hualongDescription:
+      "🐉 ¡Relay de modelos con fuente oficial para desarrolladores de IA intensivos! Serie Codex/Claude 100% oficial, facturación por token verificable, contratos y facturas. \n🎉 ¡Regístrate con el enlace exclusivo y sigue las instrucciones de la página de la promoción para obtener 2 USD de crédito!",
     modelflareSponsored: "Crédito de $0.25 al registrarte",
     modelflareDescription:
       "Modelflare es una plataforma de API de modelos a plena capacidad operada por Havenbyte LLC (una empresa de EE. UU.): GPT, Claude, Gemini, Grok y más de 80 modelos, incluidos imagen y vídeo, a través de una pasarela única estable y de bajo costo, con alianzas corporativas y facturación disponibles.\n🎁 Algunos grupos de precios de OpenAI incluyen garantías diarias de tasa de acierto de caché del 65 %/75 %/85 %, con compensación de la diferencia si no se alcanza; una recarga única de US$20 desbloquea el grupo GPT de 0,015x y US$50 el grupo Claude de 0,03x. Regístrate a través de este enlace para recibir un bono de $0.25.",

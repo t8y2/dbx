@@ -4219,8 +4219,9 @@ export default withEnglishFallback({
     providerCustom: "Kustom",
     builtinProviders: "Dukungan bawaan",
     partnerProviders: "Sponsor premium",
-    hualongSponsored: "Kredit gratis $2",
-    hualongDescription: "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉Daftar dengan kode promo DBX&HUALONG untuk kredit gratis $2!",
+    hualongSponsored: "Kredit promo $2",
+    hualongDescription:
+      "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉 Daftar melalui tautan khusus, lalu ikuti petunjuk di halaman promo untuk mendapatkan kredit $2!",
     modelflareSponsored: "Kredit $0.25 saat mendaftar",
     modelflareDescription:
       "Modelflare adalah platform API model berkapasitas penuh yang dioperasikan oleh Havenbyte LLC (perusahaan AS): GPT, Claude, Gemini, Grok, dan 80+ model lainnya termasuk gambar dan video melalui satu gateway yang stabil dan murah, dengan kemitraan korporat dan faktur tersedia.\n🎁 Sebagian grup harga OpenAI menjamin tingkat hit cache harian 65%/75%/85% dengan kompensasi selisih bila target tidak tercapai; top up sekali US$20 membuka grup GPT 0,015x dan US$50 membuka grup Claude 0,03x. Daftar melalui tautan ini untuk mendapat bonus $0.25.",

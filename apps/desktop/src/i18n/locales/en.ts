@@ -5227,8 +5227,9 @@ export default {
     providerCustom: "Custom",
     builtinProviders: "Built-in support",
     partnerProviders: "Premium sponsors",
-    hualongSponsored: "$2 free credit",
-    hualongDescription: "🐉 Official-source model relay for heavy AI developers! 100% genuine Codex and Claude series with verifiable token-level billing, enterprise contracts, and invoicing.\n🎉Sign up with promo code DBX&HUALONG for $2 free credit!",
+    hualongSponsored: "$2 promo credit",
+    hualongDescription:
+      "🐉 Official-source model relay for heavy AI developers! 100% genuine Codex and Claude series with verifiable token-level billing, enterprise contracts, and invoicing.\n🎉 Sign up through the exclusive link, then follow the instructions on the promotion page to claim $2 in credit!",
     modelflareSponsored: "$0.25 signup credit",
     modelflareDescription:
       "Modelflare is a full-capacity model API platform operated by Havenbyte LLC (a US company), delivering GPT, Claude, Gemini, Grok and 80+ other models including image and video through one stable, low-cost gateway, with corporate partnerships and invoicing available.\n🎁 Eligible OpenAI-priced groups carry daily cache hit guarantees of 65%/75%/85% with credit for any shortfall; a single US$20 top-up unlocks the 0.015x GPT deal group and US$50 unlocks the 0.03x Claude deal group. Register through this link to claim a $0.25 bonus.",

@@ -4721,8 +4721,8 @@ export default withEnglishFallback({
     providerCustom: "사용자 지정",
     builtinProviders: "내장 지원",
     partnerProviders: "우수 스폰서",
-    hualongSponsored: "$2 무료 크레딧",
-    hualongDescription: "🐉 헤비 AI 개발자를 위한 공식 직결 릴레이! Codex/Claude 시리즈 100% 공식 소스, 토큰 단위 명세 검증, 기업 계약 및 인보이스 지원. \n🎉프로모 코드 DBX&HUALONG 로 가입하면 $2 크레딧 증정!",
+    hualongSponsored: "이벤트 크레딧 $2",
+    hualongDescription: "🐉 헤비 AI 개발자를 위한 공식 직결 릴레이! Codex/Claude 시리즈 100% 공식 소스, 토큰 단위 명세 검증, 기업 계약 및 인보이스 지원. \n🎉 전용 링크로 가입한 후 이벤트 페이지의 안내에 따라 $2 크레딧을 받으세요!",
     modelflareSponsored: "가입 시 $0.25 크레딧",
     modelflareDescription:
       "Modelflare는 미국 LLC 법인 Havenbyte LLC가 운영하는 풀 성능 모델 API 플랫폼입니다. GPT·Claude·Gemini·Grok 및 이미지·비디오 등 80+ 글로벌 SOTA 모델을 하나의 Key로 안정적이고 저렴하게 이용할 수 있으며, 기업 제휴와 인보이스 발행도 지원합니다.\n🎁 일부 OpenAI 가격 그룹은 65%/75%/85% 일일 캐시 적중률을 보장하며, 미달분은 플랫폼이 차액을 보전합니다. 1회 US$20 충전으로 0.015배 GPT 특별 그룹, US$50 충전으로 0.03배 Claude 특별 그룹이 열립니다. 전용 링크로 가입하면 $0.25를 받을 수 있습니다.",

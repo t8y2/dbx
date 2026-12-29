@@ -4748,8 +4748,8 @@ export default withEnglishFallback({
     providerCustom: "自訂",
     builtinProviders: "內建支援",
     partnerProviders: "優質贊助商",
-    hualongSponsored: "$2 免費額度",
-    hualongDescription: "🐉 面向重度 AI 開發者的官方直連中轉！Codex/Claude 系列 100% 官方源直供，Token 級帳單可逐筆核驗，支援企業合約與發票。\n🎉用優惠碼 DBX&HUALONG 註冊即得 $2 額度！",
+    hualongSponsored: "活動送 $2 額度",
+    hualongDescription: "🐉 面向重度 AI 開發者的官方直連中轉！Codex/Claude 系列 100% 官方源直供，Token 級帳單可逐筆核驗，支援企業合約與發票。\n🎉 透過專屬連結註冊，進入活動頁面並依照指示操作，即可領取 $2 額度！",
     modelflareSponsored: "註冊領 0.25 美金",
     modelflareDescription:
       "Modelflare 是由美國 LLC 主體 Havenbyte LLC 營運的滿血模型 API 平台，一個 Key 接入 GPT、Claude、Gemini、Grok 及圖像、影片等 80+ 全球 SOTA 模型，穩定不摻水、低成本，支援企業合作與開立發票。\n🎁 部分 OpenAI 價格分組享每日 65%/75%/85% 快取命中率保障，未達標平台補償差額；單筆儲值 US$20 解鎖 0.015 倍 GPT 特惠分組，US$50 解鎖 0.03 倍 Claude 特惠分組。透過專屬連結註冊領 0.25 美金。",

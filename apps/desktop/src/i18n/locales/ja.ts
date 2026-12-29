@@ -5096,8 +5096,8 @@ export default withEnglishFallback({
     providerCustom: "カスタム",
     builtinProviders: "組み込みサポート",
     partnerProviders: "優良スポンサー",
-    hualongSponsored: "$2相当の無料クレジット",
-    hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉プロモコード DBX&HUALONG で登録すると$2クレジット進呈！",
+    hualongSponsored: "キャンペーンで2ドル分",
+    hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉 専用リンクから登録し、キャンペーンページの案内に従うと、2ドル分のクレジットを受け取れます！",
     modelflareSponsored: "登録で $0.25 進呈",
     modelflareDescription:
       "Modelflare は米国 LLC 法人 Havenbyte LLC が運営するフル性能のモデル API プラットフォームです。GPT、Claude、Gemini、Grok、画像・動画など 80+ の世界的 SOTA モデルをひとつの Key で安定・低コストに利用でき、法人提携や請求書発行にも対応します。\n🎁 一部の OpenAI 価格グループでは 65%/75%/85% の日次キャッシュヒット率を保証し、未達分はプラットフォームが差額を補填します。1 回 US$20 のチャージで 0.015 倍の GPT 特典グループ、US$50 で 0.03 倍の Claude 特典グループが解放されます。専用リンクから登録すると $0.25 を進呈します。",

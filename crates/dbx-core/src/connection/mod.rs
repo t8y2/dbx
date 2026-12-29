@@ -648,8 +648,7 @@ impl AutoConnectAuthBlocks {
         if self.capacity.as_ref().is_some_and(|(until, _)| tokio::time::Instant::now() >= *until) {
             self.capacity = None;
         }
-        self
-            .connection
+        self.connection
             .clone()
             .or_else(|| base_pool_key.and_then(|key| self.databases.get(key).cloned()))
             .or_else(|| self.capacity.as_ref().map(|(_, error)| error.clone()))
@@ -4245,11 +4244,16 @@ impl AppState {
         } else {
             None
         };
+        // 限制连接数时多个库共用一个物理池，权限拒绝仍按请求的库和目录隔离。
+        let shared_database_key = shared.then(|| {
+            base_pool_key_for_with_catalog(Some(config.db_type), connection_id, database, catalog, false)
+        });
         let database = if shared { None } else { database };
         let validate_existing_pool = !shared && should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
         let base_pool_key = base_pool_key_for_config(Some(&config), connection_id, database, catalog, false);
+        let denial_key = shared_database_key.as_deref().unwrap_or(&base_pool_key);
         let pool_key = pool_key_for_session_role(Some(&config), base_pool_key.clone(), client_session_id, session_role);
 
         let single_flight_guard = loop {
@@ -4286,7 +4290,7 @@ impl AppState {
                 if current.generation != lifecycle.generation || lifecycle.cancellation.is_cancelled() {
                     return Err("Connection attempt was superseded by a newer attempt".into());
                 }
-                if let Some(error) = current.auth_blocks.blocked_error(Some(&base_pool_key)) {
+                if let Some(error) = current.auth_blocks.blocked_error(Some(denial_key)) {
                     return Err(error);
                 }
                 if !config.save_password {
@@ -4343,7 +4347,7 @@ impl AppState {
             )
             .await;
         if let Err(ref error) = result {
-            self.record_pool_auth_failure_if_current(connection_id, &base_pool_key, &lifecycle, connection_attempt, error)
+            self.record_pool_auth_failure_if_current(connection_id, denial_key, &lifecycle, connection_attempt, error)
                 .await;
         }
         if let Some(guard) = single_flight_guard {
@@ -19667,21 +19671,27 @@ for line in sys.stdin:
 
     #[tokio::test]
     async fn mysql_retry_1044_blocks_only_the_denied_database_across_tabs() {
-        let (state, dir, listener) = mysql_retry_fixture().await;
-        let (denied, ()) = tokio::join!(state.get_or_create_pool("conn", Some("a")), async {
-            let mut socket = accept_mysql_login(&listener).await;
-            let error = mock_mysql_err_packet(1044, "42000", "Access denied for user 'app'@'%' to database 'a'");
-            write_mock_mysql_packet(&mut socket, 2, &error).await;
-        });
-        let error = denied.unwrap_err();
-        assert!(error.contains("1044"), "{error}");
-        assert!(state.blocked_connection_auth_error("conn").is_none());
-        let (allowed, ()) = tokio::join!(state.get_or_create_pool("conn", Some("b")), accept_mysql_pool(&listener));
-        assert_eq!(allowed.unwrap(), "conn:b");
-        let again = state.get_or_create_pool_for_session("conn", Some("a"), Some("another-tab")).await;
-        assert_eq!(again.unwrap_err(), error);
-        state.remove_connection_pools("conn").await;
-        let _ = std::fs::remove_dir_all(dir);
+        for (limit, expected_key) in [(0, "conn:b"), (2, "conn")] {
+            let (state, dir, listener) = mysql_retry_fixture().await;
+            state.configs.write().await.get_mut("conn").unwrap().mysql_connection_limit = limit;
+            let (denied, ()) = tokio::join!(state.get_or_create_pool("conn", Some("a")), async {
+                let mut socket = accept_mysql_login(&listener).await;
+                let error = mock_mysql_err_packet(1044, "42000", "Access denied for user 'app'@'%' to database 'a'");
+                write_mock_mysql_packet(&mut socket, 2, &error).await;
+            });
+            let error = denied.unwrap_err();
+            assert!(error.contains("1044"), "{error}");
+            assert!(state.blocked_connection_auth_error("conn").is_none());
+            let again = state.get_or_create_pool_for_session("conn", Some("a"), Some("another-tab")).await;
+            assert_eq!(again.unwrap_err(), error);
+            let (allowed, ()) = tokio::join!(state.get_or_create_pool("conn", Some("b")), accept_mysql_pool(&listener));
+            assert_eq!(allowed.unwrap(), expected_key);
+            if limit == 0 {
+                assert_eq!(state.get_or_create_pool("conn", Some("a")).await.unwrap_err(), error);
+            }
+            state.remove_connection_pools("conn").await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 
     #[tokio::test]

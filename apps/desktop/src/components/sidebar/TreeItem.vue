@@ -78,6 +78,7 @@ import {
   createTableReferenceDragEndEvent,
   createTableReferenceDropEvent,
   createTableReferenceHoverEvent,
+  isDraggableSchemaName,
   createTableReferencePayload,
   setActiveTableReferencePayload,
   type QueryEditorTableReferencePayload,
@@ -1045,7 +1046,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 
@@ -1387,6 +1388,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1411,6 +1413,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
   if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
+  if (payload.referenceType === "schema") return payload.schema || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1436,6 +1439,18 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
       referenceType: "database",
+      databaseType: currentDatabaseType(),
+      driverProfile: currentDriverProfile(),
+    });
+  }
+  if (activeNode.value.type === "schema") {
+    const schemaName = activeNode.value.schema;
+    if (!isDraggableSchemaName(schemaName)) return null;
+    return createTableReferencePayload({
+      connectionId: activeNode.value.connectionId,
+      database: activeNode.value.database ?? schemaName,
+      schema: schemaName,
+      referenceType: "schema",
       databaseType: currentDatabaseType(),
       driverProfile: currentDriverProfile(),
     });

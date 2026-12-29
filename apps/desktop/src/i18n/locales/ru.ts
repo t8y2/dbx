@@ -11850,6 +11850,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Автоматически загружать следующую порцию при прокрутке до конца.",
     dataGridShowWhitespace: "Показывать пробельные символы",
     dataGridShowWhitespaceDescription: "Показывать пробелы как ·, а табуляции как → в ячейках данных. Копируемые и редактируемые значения не меняются.",
+    dataGridShowZeroWidthChars: "Показывать символы нулевой ширины",
+    dataGridShowZeroWidthCharsDescription: "Подсвечивает символы нулевой ширины и невидимые символы форматирования (например, U+200B, U+FEFF) в виде меток в ячейках данных. Копируемые и редактируемые значения не меняются.",
     dataGridRowPadding: "Отступы в строках таблицы",
     dataGridRowPaddingDescription: "Задайте отступ в пикселях над и под текстом. По умолчанию сохраняется исходная высота строк.",
     dataGridConnectionColors: "Использовать цвет подключения для заголовков и номеров строк",

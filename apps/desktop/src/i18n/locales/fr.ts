@@ -10760,6 +10760,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Charge automatiquement le lot suivant en atteignant le bas lors du défilement.",
     dataGridShowWhitespace: "Afficher les espaces",
     dataGridShowWhitespaceDescription: "Affiche les espaces sous la forme · et les tabulations sous la forme → dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
+    dataGridShowZeroWidthChars: "Afficher les caractères de largeur nulle",
+    dataGridShowZeroWidthCharsDescription: "Met en évidence les caractères de largeur nulle et de formatage invisibles (tels que U+200B, U+FEFF) sous forme de badges dans les cellules de données. Les valeurs copiées et modifiées restent inchangées.",
     dataGridRowPadding: "Marge intérieure des lignes",
     dataGridRowPaddingDescription: "Définissez l’espace en pixels au-dessus et au-dessous du texte. La valeur par défaut conserve la hauteur de ligne d’origine.",
     dataGridConnectionColors: "Utiliser la couleur de la connexion pour les en-têtes et les numéros de ligne",

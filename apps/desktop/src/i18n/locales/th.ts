@@ -12237,6 +12237,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "โหลดชุดถัดไปโดยอัตโนมัติเมื่อเลื่อนถึงด้านล่าง",
     dataGridShowWhitespace: "แสดงช่องว่าง",
     dataGridShowWhitespaceDescription: "แสดงช่องว่างเป็น · และแท็บเป็น → ในเซลล์ข้อมูล ค่าที่คัดลอกและแก้ไขยังคงเดิม",
+    dataGridShowZeroWidthChars: "แสดงอักขระความกว้างศูนย์",
+    dataGridShowZeroWidthCharsDescription: "เน้นอักขระความกว้างศูนย์และอักขระควบคุมรูปแบบที่มองไม่เห็น (เช่น U+200B, U+FEFF) เป็นป้ายในเซลล์ข้อมูล ค่าที่คัดลอกและแก้ไขยังคงเดิม",
     dataGridRowPadding: "ระยะห่างภายในแถวตาราง",
     dataGridRowPaddingDescription: "กำหนดระยะห่างเหนือและใต้ข้อความเป็นพิกเซล เลือกค่าเริ่มต้นเพื่อคงความสูงเดิมของแถว",
     dataGridConnectionColors: "ใช้สีการเชื่อมต่อกับส่วนหัวและหมายเลขแถว",

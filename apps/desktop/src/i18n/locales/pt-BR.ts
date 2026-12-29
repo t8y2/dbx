@@ -10625,6 +10625,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Carregar automaticamente o próximo lote ao rolar até o final.",
     dataGridShowWhitespace: "Mostrar espaços em branco",
     dataGridShowWhitespaceDescription: "Mostrar espaços como · e tabulações como → nas células. Os valores copiados e editados permanecem inalterados.",
+    dataGridShowZeroWidthChars: "Mostrar caracteres de largura zero",
+    dataGridShowZeroWidthCharsDescription: "Destaca caracteres de largura zero e de formatação invisíveis (como U+200B, U+FEFF) como selos nas células. Os valores copiados e editados permanecem inalterados.",
     dataGridRowPadding: "Espaçamento interno das linhas",
     dataGridRowPaddingDescription: "Defina o espaço em pixels acima e abaixo do texto. A opção padrão mantém a altura original das linhas.",
     dataGridConnectionColors: "Usar as cores da conexão nos cabeçalhos e números de linha",

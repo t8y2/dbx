@@ -10391,6 +10391,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "목록 하단으로 스크롤할 때 다음 데이터 묶음을 자동으로 불러옵니다.",
     dataGridShowWhitespace: "공백 문자 표시",
     dataGridShowWhitespaceDescription: "데이터 셀의 공백을 ·, 탭을 →로 표시합니다. 복사하거나 편집하는 값은 변경되지 않습니다.",
+    dataGridShowZeroWidthChars: "폭 없는 문자 표시",
+    dataGridShowZeroWidthCharsDescription: "데이터 셀에서 폭 없는 문자 및 보이지 않는 서식 제어 문자(U+200B, U+FEFF 등)를 배지로 강조 표시합니다. 복사하거나 편집하는 값은 변경되지 않습니다.",
     dataGridRowPadding: "표 행 안쪽 여백",
     dataGridRowPaddingDescription: "텍스트 위아래의 여백을 픽셀 단위로 설정합니다. 기본값을 선택하면 기존 행 높이가 유지됩니다.",
     dataGridConnectionColors: "연결 색상으로 헤더와 행 번호 구분",

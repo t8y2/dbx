@@ -9652,6 +9652,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Memuat batch berikutnya secara otomatis saat menggulir ke bawah.",
     dataGridShowWhitespace: "Tampilkan spasi putih",
     dataGridShowWhitespaceDescription: "Tampilkan spasi sebagai · dan tab sebagai → pada sel data. Nilai yang disalin dan diedit tetap tidak berubah.",
+    dataGridShowZeroWidthChars: "Tampilkan karakter lebar nol",
+    dataGridShowZeroWidthCharsDescription: "Sorot karakter lebar nol dan karakter kontrol format tak terlihat (seperti U+200B, U+FEFF) sebagai lencana pada sel data. Nilai yang disalin dan diedit tetap tidak berubah.",
     dataGridRowPadding: "Jarak dalam baris tabel",
     dataGridRowPaddingDescription: "Atur jarak di atas dan di bawah teks dalam piksel. Pilihan bawaan mempertahankan tinggi baris asli.",
     dataGridConnectionColors: "Gunakan warna koneksi untuk tajuk dan nomor baris",

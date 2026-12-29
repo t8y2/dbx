@@ -10512,6 +10512,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Carga automáticamente el siguiente lote al desplazarse hasta el final.",
     dataGridShowWhitespace: "Mostrar espacios en blanco",
     dataGridShowWhitespaceDescription: "Mostrar espacios como · y tabulaciones como → en las celdas. Los valores copiados y editados no cambian.",
+    dataGridShowZeroWidthChars: "Mostrar caracteres de ancho cero",
+    dataGridShowZeroWidthCharsDescription: "Resalta los caracteres de ancho cero e invisibles de formato (como U+200B, U+FEFF) como etiquetas en las celdas. Los valores copiados y editados no cambian.",
     dataGridRowPadding: "Espaciado vertical de las filas",
     dataGridRowPaddingDescription: "Ajusta el espacio en píxeles encima y debajo del texto. El valor predeterminado conserva la altura original de la fila.",
     dataGridConnectionColors: "Usar los colores de la conexión para las cabeceras y los números de fila",

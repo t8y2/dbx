@@ -3,7 +3,24 @@ import { test } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { DEFAULT_UI_FONT_FAMILY } from "../../apps/desktop/src/lib/app/appFonts.ts";
 import { editorSettingsDraftFromSettings, editorSettingsPatchFromDraft } from "../../apps/desktop/src/lib/settings/editorSettingsDraft.ts";
-import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
+import { DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
+
+test("零宽字符默认关闭，切换或恢复设置不覆盖空白字符偏好", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ dataGridShowWhitespace: true });
+  const base = editorSettingsDraftFromSettings(store.editorSettings);
+  assert.equal(base.dataGridShowZeroWidthChars, false);
+  assert.equal(normalizeEditorSettings({ dataGridShowWhitespace: true }).dataGridShowZeroWidthChars, false);
+
+  const patch = editorSettingsPatchFromDraft({ ...base, dataGridShowZeroWidthChars: true }, base);
+  assert.deepEqual(patch, { dataGridShowZeroWidthChars: true });
+  store.updateEditorSettings(patch);
+  assert.equal(normalizeEditorSettings(store.editorSettings).dataGridShowZeroWidthChars, true);
+  store.updateEditorSettings({ dataGridShowZeroWidthChars: false });
+  assert.equal(store.editorSettings.dataGridShowZeroWidthChars, false);
+  assert.equal(store.editorSettings.dataGridShowWhitespace, true);
+});
 
 test("keeps a loaded editor font when an old appearance draft only changes the UI font", () => {
   setActivePinia(createPinia());

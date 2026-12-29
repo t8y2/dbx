@@ -8780,6 +8780,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "En alta kaydırıldığında sonraki grubu otomatik yükle.",
     dataGridShowWhitespace: "Boşluk karakterlerini göster",
     dataGridShowWhitespaceDescription: "Veri hücrelerinde boşlukları ·, sekmeleri → olarak gösterir. Kopyalanan ve düzenlenen değerler değişmez.",
+    dataGridShowZeroWidthChars: "Sıfır genişlikli karakterleri göster",
+    dataGridShowZeroWidthCharsDescription: "Veri hücrelerinde sıfır genişlikli ve görünmez biçimlendirme karakterlerini (U+200B, U+FEFF gibi) etiket olarak vurgular. Kopyalanan ve düzenlenen değerler değişmez.",
     dataGridRowPadding: "Tablo satırı iç boşluğu",
     dataGridRowPaddingDescription: "Metnin üstündeki ve altındaki boşluğu piksel olarak ayarlayın. Varsayılan seçenek özgün satır yüksekliğini korur.",
     dataGridConnectionColors: "Başlıklarda ve satır numaralarında bağlantı rengini kullan",

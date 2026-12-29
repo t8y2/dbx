@@ -10253,6 +10253,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Carica automaticamente il blocco successivo quando scorri fino in fondo.",
     dataGridShowWhitespace: "Mostra spazi bianchi",
     dataGridShowWhitespaceDescription: "Mostra gli spazi come · e le tabulazioni come → nelle celle. I valori copiati e modificati restano invariati.",
+    dataGridShowZeroWidthChars: "Mostra caratteri a larghezza zero",
+    dataGridShowZeroWidthCharsDescription: "Evidenzia i caratteri a larghezza zero e di formattazione invisibili (come U+200B, U+FEFF) come badge nelle celle. I valori copiati e modificati restano invariati.",
     dataGridRowPadding: "Spaziatura verticale delle righe",
     dataGridRowPaddingDescription: "Imposta lo spazio in pixel sopra e sotto il testo. Il valore predefinito mantiene l’altezza originale delle righe.",
     dataGridConnectionColors: "Usa i colori della connessione per intestazioni e numeri di riga",

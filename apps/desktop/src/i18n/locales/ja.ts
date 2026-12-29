@@ -12006,6 +12006,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "末尾までスクロールしたときに、次のデータを自動的に読み込みます。",
     dataGridShowWhitespace: "空白文字を表示",
     dataGridShowWhitespaceDescription: "データセルのスペースを ·、タブを → で表示します。コピーや編集する値は変わりません。",
+    dataGridShowZeroWidthChars: "ゼロ幅文字を表示",
+    dataGridShowZeroWidthCharsDescription: "データセル内のゼロ幅文字や不可視の書式制御文字（U+200B、U+FEFF など）をバッジで強調表示します。コピーや編集する値は変わりません。",
     dataGridRowPadding: "グリッド行の上下の余白",
     dataGridRowPaddingDescription: "テキストの上下それぞれの余白をピクセル単位で指定します。既定値では元の行の高さを維持します。",
     dataGridConnectionColors: "接続色でヘッダーと行番号を色分けする",

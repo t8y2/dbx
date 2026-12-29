@@ -8893,6 +8893,8 @@ export default withEnglishFallback({
     infiniteScrollDescription: "Aşağıya sürüşdürdükdə növbəti toplunu avtomatik yüklə.",
     dataGridShowWhitespace: "Boşluq simvollarını göstər",
     dataGridShowWhitespaceDescription: "Verilənlər xanalarında boşluqları ·, tabulyasiyaları → kimi göstərir. Kopyalanan və redaktə edilən dəyərlər dəyişmir.",
+    dataGridShowZeroWidthChars: "Sıfır enli simvolları göstər",
+    dataGridShowZeroWidthCharsDescription: "Verilənlər xanalarında sıfır enli və görünməyən format idarəetmə simvollarını (məsələn, U+200B, U+FEFF) nişan kimi vurğulayır. Kopyalanan və redaktə edilən dəyərlər dəyişmir.",
     dataGridRowPadding: "Cədvəl sətrində boşluq",
     dataGridRowPaddingDescription: "Mətnin üstündə və altında boşluğu piksellə təyin edin. İlkin sətir hündürlüyünü saxlamaq üçün standart seçimi seçin.",
     dataGridConnectionColors: "Başlıqlar və sətir nömrələri üçün bağlantı rəngindən istifadə et",

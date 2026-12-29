@@ -11744,6 +11744,8 @@ export default {
     infiniteScrollDescription: "Automatically load the next batch when scrolling to the bottom.",
     dataGridShowWhitespace: "Show whitespace",
     dataGridShowWhitespaceDescription: "Show spaces as · and tabs as → in data cells. Copied and edited values remain unchanged.",
+    dataGridShowZeroWidthChars: "Show zero-width characters",
+    dataGridShowZeroWidthCharsDescription: "Highlight zero-width and invisible format characters (such as U+200B, U+FEFF) as inline badges in data cells. Copied and edited values remain unchanged.",
     dataGridRowPadding: "Grid row padding",
     dataGridRowPaddingDescription: "Set the space above and below the text in pixels. Choose Default to keep the original row height.",
     dataGridConnectionColors: "Use connection colors for headers and row numbers",

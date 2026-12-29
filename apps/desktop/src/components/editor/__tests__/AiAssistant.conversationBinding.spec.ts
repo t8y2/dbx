@@ -53,6 +53,20 @@ describe("AI conversation owns its connection binding (#9902)", () => {
     expect(contextMarkup).toContain('@update:model-value="(v) => changeConnection(v)"');
   });
 
+  it("lets shared pickers render their own icons and marks the target in the database list", () => {
+    const start = source.indexOf('v-if="connectionStore.connections.length"', source.lastIndexOf("data-ai-composer-context-row"));
+    const selectors = source.slice(start, source.indexOf("</template>", start));
+
+    expect(selectors).toContain("<ConnectionTreeSelect");
+    expect(selectors).not.toContain("<ConnectionIcon");
+    expect(selectors).toContain('object-kind="SCHEMA"');
+    expect(selectors).not.toContain("<Layers");
+    expect(selectors).toContain("<Database ");
+    expect(selectors).not.toContain("<Target ");
+    expect(selectors).toContain('v-if="isTargetNamespace(option.database)"');
+    expect(selectors).toContain("data-ai-database-target-action");
+  });
+
   it("does not expose Agent mode for a plugin conversation without a connection", () => {
     expect(source).toContain("function canUsePluginAgentMode");
     expect(source).toContain('if (mode === "agent" && !canUsePluginAgentMode()) return;');

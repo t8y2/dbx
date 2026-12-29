@@ -2,6 +2,7 @@ import type { SnippetProvider, SyncSelection } from "@/lib/backend/api";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 
 export const SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT = "dbx:snippet-auto-upload-config-changed";
+export const SNIPPET_VERSION_CHANGED_EVENT = "dbx:snippet-version-changed";
 export const SNIPPET_LAST_UPLOAD_CHANGED_EVENT = "dbx:snippet-last-upload-changed";
 export const SNIPPET_AUTO_UPLOAD_SELECTION_STORAGE_KEY_PREFIX = "dbx-snippet-auto-upload-selection-";
 const SNIPPET_LAST_UPLOAD_STORAGE_KEY_PREFIX = "dbx-snippet-last-upload-";
@@ -65,7 +66,9 @@ export function readSnippetAutoUploadConfig(): SnippetAutoUploadConfig {
 }
 
 export function writeSnippetAutoUploadFields(provider: SnippetProvider, instanceUrl: string | undefined, values: { enabled: boolean; intervalMinutes: unknown }) {
-  safeLocalStorageSet(preferenceKey("enabled", provider, instanceUrl), String(values.enabled));
+  const enabledKey = preferenceKey("enabled", provider, instanceUrl);
+  // At quota even changing "true" to "false" can fail. A missing key also disables uploads.
+  if (!safeLocalStorageSet(enabledKey, String(values.enabled)) && !values.enabled) safeLocalStorageRemove(enabledKey);
   safeLocalStorageSet(preferenceKey("interval", provider, instanceUrl), String(normalizedSnippetAutoUploadInterval(values.intervalMinutes)));
   if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
 }
@@ -98,10 +101,40 @@ export function readSnippetRemoteContentHash(provider: SnippetProvider, instance
   return safeLocalStorageGet(snippetRemoteContentHashKey(provider, instanceUrl, snippetId)) || undefined;
 }
 
+// Only a provider response can establish this. A local "include secrets"
+// preference says nothing about the contents of an existing remote snapshot.
+function protectedVersionKey(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string) {
+  return `dbx-snippet-auto-upload-protected-${snippetScope(provider, instanceUrl)}-${encodeURIComponent(snippetId.trim())}`;
+}
+
+// Keep the explanation available in this window if storage is full.
+const unsavedProtectedVersions = new Map<string, string>();
+
+export function isSnippetAutoUploadProtected(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string): boolean {
+  const hash = readSnippetRemoteContentHash(provider, instanceUrl, snippetId);
+  const key = protectedVersionKey(provider, instanceUrl, snippetId);
+  return !!hash && (unsavedProtectedVersions.get(key) === hash || safeLocalStorageGet(key) === hash);
+}
+
+export function markSnippetAutoUploadProtected(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string, hash: string) {
+  const key = protectedVersionKey(provider, instanceUrl, snippetId);
+  if (safeLocalStorageSet(key, hash)) unsavedProtectedVersions.delete(key);
+  else unsavedProtectedVersions.set(key, hash);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_VERSION_CHANGED_EVENT));
+}
+
 export function writeSnippetRemoteContentHash(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string, remoteContentHash: string | undefined) {
   const key = snippetRemoteContentHashKey(provider, instanceUrl, snippetId);
-  if (remoteContentHash) safeLocalStorageSet(key, remoteContentHash);
-  else safeLocalStorageRemove(key);
+  if (remoteContentHash) {
+    if (!safeLocalStorageSet(key, remoteContentHash)) return;
+  } else {
+    safeLocalStorageRemove(key);
+    if (safeLocalStorageGet(key)) return;
+  }
+  const protectedKey = protectedVersionKey(provider, instanceUrl, snippetId);
+  if (unsavedProtectedVersions.get(protectedKey) !== remoteContentHash) unsavedProtectedVersions.delete(protectedKey);
+  if (safeLocalStorageGet(protectedKey) !== remoteContentHash) safeLocalStorageRemove(protectedKey);
+  if (typeof window !== "undefined") window.dispatchEvent(new Event(SNIPPET_VERSION_CHANGED_EVENT));
 }
 
 function snippetLastUploadKey(provider: SnippetProvider, instanceUrl: string | undefined, snippetId: string): string {

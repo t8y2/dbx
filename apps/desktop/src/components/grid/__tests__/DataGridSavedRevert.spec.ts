@@ -94,7 +94,7 @@ async function flushUi() {
   }
 }
 
-function mountGrid(options: { primaryKeys?: string[]; tabId?: string } = {}) {
+function mountGrid(options: { primaryKeys?: string[]; tabId?: string; previewDialog?: boolean } = {}) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settingsStore = useSettingsStore();
@@ -102,6 +102,7 @@ function mountGrid(options: { primaryKeys?: string[]; tabId?: string } = {}) {
     dataGridRenderMode: "dom",
     dataGridQuickEntry: false,
     dataGridHideToolbarLabels: false,
+    dataGridSqlPreviewDialogDefault: options.previewDialog ?? false,
   });
   const connectionStore = useConnectionStore();
   connectionStore.connections = [
@@ -289,5 +290,35 @@ describe("DataGrid saved-change revert UI (#15818)", () => {
     expect(revertButton).not.toBeNull();
     expect(revertButton!.disabled).toBe(true);
     expect(revertButton!.parentElement?.getAttribute("title")).toBe(i18n.global.t("grid.revertSavedUnavailableMissingPrimaryKey"));
+    host.querySelector<HTMLButtonElement>('[data-toolbar-action="preview"]')!.click();
+    await flushUi();
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]')?.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain(i18n.global.t("grid.revertSavedUnavailableMissingPrimaryKey"));
+  });
+
+  it.each([false, true])("previews the saved inverse SQL and requests confirmation from the SQL preview (dialog=%s)", async (previewDialog) => {
+    const rollbackSql = "UPDATE `users` SET `name` = NULL WHERE `id` = 1 AND BINARY `name` = '';";
+    apiMocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE `users` SET `name` = '' WHERE `id` = 1;"],
+      rollbackStatements: [rollbackSql],
+      rollbackExpectedAffectedRows: 1,
+    });
+    const { host, gridRef } = mountGrid({ previewDialog });
+    await flushUi();
+    await openAndEditCell(host, 0, 1, "edited");
+    await gridRef.value!.onToolbarCommit();
+    await flushUi();
+    apiMocks.executeBatch.mockClear();
+    host.querySelector<HTMLButtonElement>('[data-toolbar-action="preview"]')!.click();
+    await flushUi();
+    const scope = previewDialog ? document.body : host;
+    expect(scope.querySelector('[data-testid="saved-rollback-preview"]')?.textContent).toContain(rollbackSql);
+    const button = scope.querySelector<HTMLButtonElement>('[data-testid="sql-preview-revert-saved"]');
+    expect(button?.disabled).toBe(false);
+    button!.click();
+    await flushUi();
+    expect(document.body.querySelectorAll('[data-testid="danger-code-preview"]')).toHaveLength(1);
+    expect(document.body.querySelector('[data-testid="danger-code-preview"]')?.textContent).toContain(rollbackSql);
+    expect(apiMocks.executeBatch).not.toHaveBeenCalled();
   });
 });

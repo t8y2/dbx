@@ -172,13 +172,30 @@ function getAriaChecked(item: SchemaDiffOptionItem): boolean | "mixed" {
             </HelpTooltip>
           </div>
           <div class="space-y-2.5">
+            <p id="schema-diff-table-rules" class="text-xs text-muted-foreground">{{ t("schemaDiff.tableFilterLines") }}</p>
             <div class="space-y-1">
               <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-table-include">{{ t("schemaDiff.tableIncludePattern") }}</label>
-              <input id="schema-diff-table-include" v-model="localOptions.tableIncludePattern" class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring" :placeholder="t('schemaDiff.tableIncludePatternPlaceholder')" />
+              <textarea
+                id="schema-diff-table-include"
+                v-model="localOptions.tableIncludePattern"
+                rows="2"
+                spellcheck="false"
+                aria-describedby="schema-diff-table-rules"
+                class="block min-h-12 w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 font-mono text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring"
+                :placeholder="t('schemaDiff.tableIncludePatternPlaceholder')"
+              />
             </div>
             <div class="space-y-1">
               <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-table-exclude">{{ t("schemaDiff.tableExcludePattern") }}</label>
-              <input id="schema-diff-table-exclude" v-model="localOptions.tableExcludePattern" class="h-8 w-full rounded-md border border-input bg-background px-2 text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring" :placeholder="t('schemaDiff.tableExcludePatternPlaceholder')" />
+              <textarea
+                id="schema-diff-table-exclude"
+                v-model="localOptions.tableExcludePattern"
+                rows="2"
+                spellcheck="false"
+                aria-describedby="schema-diff-table-rules"
+                class="block min-h-12 w-full resize-y rounded-md border border-input bg-background px-2 py-1.5 font-mono text-xs outline-none transition-shadow focus:ring-1 focus:ring-ring"
+                :placeholder="t('schemaDiff.tableExcludePatternPlaceholder')"
+              />
             </div>
             <div class="space-y-1">
               <label class="text-[11px] font-medium text-muted-foreground" for="schema-diff-table-priority">{{ t("schemaDiff.tableFilterPriority") }}</label>

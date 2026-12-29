@@ -39,6 +39,7 @@ import {
   executeSqlFiles,
   refreshSqlFilePreview,
   inspectSqlFileTables,
+  listSchemas,
   listenSqlFileProgress,
   previewSqlFile,
   type SqlFilePreview,
@@ -453,7 +454,6 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
 const hasConnectionDirectives = computed(() => previews.value.some((item) => hasConnectionScript(item.preview, selectedConnection.value, targetNamespace.value.trim(), store.databaseCompatibilityMode)));
 
 const canStart = computed(() => {
-  if (loadingSchemas.value) return false;
   const connection = selectedConnection.value;
   if (previewError.value || previews.value.length === 0 || !connection || hasConnectionDirectives.value || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
@@ -559,28 +559,20 @@ function normalizeTargetForConnection(target: ExternalSqlFileTarget): ExternalSq
 
 function applyTarget(target: ExternalSqlFileTarget) {
   const normalizedTarget = normalizeTargetForConnection(target);
-  const sameConnection = connectionId.value === normalizedTarget.connectionId;
   preferredTarget.value = normalizedTarget;
   connectionId.value = normalizedTarget.connectionId;
   targetNamespace.value = namespaceOptionsAreSchemas(store.getConfig(normalizedTarget.connectionId)) ? (normalizedTarget.schema ?? "") : normalizedTarget.database;
   // The schema list itself is loaded once the database is known; remember the
   // caller's schema (sidebar context, prefill) so that load can preselect it.
-  pendingSchemaTarget = schemaPickerApplies.value && normalizedTarget.schema ? normalizedTarget : undefined;
-  targetSchema.value = "";
-  // A remembered file can change just the schema. In that case the connection
-  // watcher will not run, but the remembered choice still needs validation.
-  if (sameConnection && connectionId.value) void loadDatabasesForConnection(connectionId.value);
+  pendingPreferredSchema = schemaPickerApplies.value ? (normalizedTarget.schema ?? "") : "";
+  targetSchema.value = pendingPreferredSchema;
 }
 
 function chooseNamespace(names: string[], id: string) {
   const connection = store.getConfig(id);
   const optionsAreSchemas = namespaceOptionsAreSchemas(connection);
   const preferred = preferredTarget.value?.connectionId === id ? preferredTarget.value : undefined;
-  const prefilledSchema = id === props.prefillConnectionId ? props.prefillSchema : undefined;
-  const preferredNamespace = optionsAreSchemas ? preferred?.schema || prefilledSchema : (preferred?.database ?? props.prefillDatabase);
-  // On a connection switch the current selection can still belong to the
-  // previous connection, even when both expose an owner with the same name.
-  if (optionsAreSchemas && preferredNamespace) return names.includes(preferredNamespace) ? preferredNamespace : "";
+  const preferredNamespace = preferred ? (optionsAreSchemas ? preferred.schema : preferred.database) : optionsAreSchemas ? (id === props.prefillConnectionId ? props.prefillSchema : undefined) : props.prefillDatabase;
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
   if (currentNamespace && connectionId.value === id && names.includes(currentNamespace)) return currentNamespace;
@@ -589,7 +581,7 @@ function chooseNamespace(names: string[], id: string) {
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
   }
-  return optionsAreSchemas ? "" : (preferredNamespace ?? configuredNamespace);
+  return preferredNamespace ?? configuredNamespace;
 }
 
 watch(targetNamespace, (namespace) => {
@@ -602,8 +594,10 @@ watch(targetNamespace, (namespace) => {
     ...(optionsAreSchemas ? { schema: namespace.trim() } : {}),
   };
   const database = namespace.trim();
-  if (loadingDatabases.value || !schemaPickerApplies.value || `${connectionId.value}\0${database}` === loadedSchemaKey) return;
-  void loadSchemasForDatabase(connectionId.value, database);
+  if (!schemaPickerApplies.value || `${connectionId.value}\0${database}` === loadedSchemaKey) return;
+  const preferred = pendingPreferredSchema;
+  pendingPreferredSchema = "";
+  void loadSchemasForDatabase(connectionId.value, database, preferred);
 });
 
 function sqlFileExecutionTarget(): SqlFileExecutionTarget {
@@ -641,7 +635,7 @@ let schemaLoadToken = 0;
 // "connection\0database" whose schema list is already on screen, so re-emitting the
 // same namespace does not clear a schema the user just picked.
 let loadedSchemaKey = "";
-let pendingSchemaTarget: ExternalSqlFileTarget | undefined;
+let pendingPreferredSchema = "";
 
 async function loadSchemasForDatabase(id: string, database: string, preferredSchema = "") {
   const token = ++schemaLoadToken;
@@ -649,10 +643,10 @@ async function loadSchemasForDatabase(id: string, database: string, preferredSch
   loadedSchemaKey = key;
   schemaOptions.value = [];
   targetSchema.value = "";
-  loadingSchemas.value = schemaPickerApplies.value && !!database;
-  if (!loadingSchemas.value) return;
+  if (!schemaPickerApplies.value || !database) return;
+  loadingSchemas.value = true;
   try {
-    const { visibleNames: names } = await store.readVisibleSchemaSelection(id, database);
+    const names = await listSchemas(id, database, true);
     if (token !== schemaLoadToken) return;
     schemaOptions.value = [...names].sort((a, b) => a.localeCompare(b));
     const wanted = preferredSchema.trim();
@@ -697,9 +691,10 @@ function resetState() {
   schemaOptions.value = [];
   loadingSchemas.value = false;
   loadedSchemaKey = "";
+  pendingPreferredSchema = "";
+  applyTarget(initialTarget);
   databaseOptions.value = [];
   loadingDatabases.value = false;
-  applyTarget(initialTarget);
   continueOnError.value = true;
   skipRelationalConstraints.value = false;
   manualTransaction.value = false;
@@ -805,22 +800,11 @@ async function createSqliteTarget() {
 }
 
 async function loadDatabasesForConnection(id: string) {
-  // Consume the prefill before awaiting. A second connection may expose the
-  // same database and schema names while this request is still pending.
-  const requestedTarget = pendingSchemaTarget;
-  pendingSchemaTarget = undefined;
   const token = databaseLoadToken + 1;
   databaseLoadToken = token;
   databaseOptions.value = [];
-  // Invalidate the previous connection's choices before waiting for the new one.
-  ++schemaLoadToken;
-  loadingSchemas.value = false;
-  loadedSchemaKey = "";
-  schemaOptions.value = [];
-  targetSchema.value = "";
 
   if (!sqlConnections.value.some((c) => c.id === id)) {
-    loadingDatabases.value = false;
     targetNamespace.value = "";
     return;
   }
@@ -837,8 +821,9 @@ async function loadDatabasesForConnection(id: string) {
     // The namespace watcher skips an unchanged value, so seed the schema list here
     // too: opening the dialog on a prefilled target would otherwise never load it.
     const database = targetNamespace.value.trim();
-    if (database) {
-      const preferred = requestedTarget?.connectionId === id && requestedTarget.database.trim() === database ? requestedTarget.schema : undefined;
+    if (database && `${id}\0${database}` !== loadedSchemaKey) {
+      const preferred = pendingPreferredSchema;
+      pendingPreferredSchema = "";
       void loadSchemasForDatabase(id, database, preferred);
     }
   } catch {
@@ -1270,6 +1255,9 @@ watch(
     }
     if (running.value || txnSessionId.value || resolvingTransaction.value) return;
     resetState();
+    if (connectionId.value) {
+      loadDatabasesForConnection(connectionId.value);
+    }
     // When opened from the SQL Files panel with a pre-selected file, load its
     // preview automatically so the user can review statements before running.
     if (props.prefillPreview) {

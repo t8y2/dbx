@@ -25,7 +25,6 @@ export function isCancelledConnectionAttempt(error: unknown): boolean {
 // Connection revisions invalidate tree reads. Error revisions are independent so
 // a successful read can clear the error it saw without erasing a newer failure.
 export function createConnectionStatus(getConfig: (id: string) => ConnectionConfig | undefined, invalidateTreeLoads: (id: string) => void) {
-  const connectionPasswordSaveErrors = new Set<string>();
   const agentDrivers = ref<AgentDriverInstallState[]>([]);
   let agentDriversRefreshPromise: Promise<void> | null = null;
   let localAgentDriversRefreshPromise: Promise<void> | null = null;
@@ -50,10 +49,8 @@ export function createConnectionStatus(getConfig: (id: string) => ConnectionConf
     return connectionStateRevision(connectionId) === revision;
   }
 
-  function setConnectionError(connectionId: string, message: string, passwordSaveError = false) {
+  function setConnectionError(connectionId: string, message: string) {
     connectionErrors.value[connectionId] = message;
-    if (passwordSaveError) connectionPasswordSaveErrors.add(connectionId);
-    else connectionPasswordSaveErrors.delete(connectionId);
     connectionErrorRevisions.set(connectionId, connectionErrorRevision(connectionId) + 1);
   }
 
@@ -72,7 +69,7 @@ export function createConnectionStatus(getConfig: (id: string) => ConnectionConf
   }
 
   function clearConnectionErrorIfUnchanged(connectionId: string | null | undefined, revision: number) {
-    if (!connectionId || connectionErrorRevision(connectionId) !== revision || connectionPasswordSaveErrors.has(connectionId)) return;
+    if (!connectionId || connectionErrorRevision(connectionId) !== revision) return;
     clearConnectionError(connectionId);
   }
 
@@ -137,7 +134,6 @@ export function createConnectionStatus(getConfig: (id: string) => ConnectionConf
   }
 
   function clearConnectionError(connectionId: string) {
-    connectionPasswordSaveErrors.delete(connectionId);
     if (!connectionErrors.value[connectionId]) return;
     delete connectionErrors.value[connectionId];
     connectionErrorRevisions.set(connectionId, connectionErrorRevision(connectionId) + 1);

@@ -6010,6 +6010,37 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn hologres_ddl_only_routes_identified_servers_and_display_requests() {
+        let mut config = test_connection_config(DatabaseType::Postgres);
+        let display = super::TableDdlOptions::DISPLAY;
+        assert!(!super::use_hologres_display_ddl(&config, &display));
+        for (name, version, expected) in [
+            ("PostgreSQL", "PostgreSQL 16.4", false),
+            ("Hologres", "11.3", true),
+            ("PostgreSQL", "PostgreSQL 11.3 (Hologres 2.1.18)", true),
+        ] {
+            config.database_info = Some(DatabaseConnectionInfo {
+                product_name: Some(name.to_string()),
+                product_version: Some(version.to_string()),
+                ..Default::default()
+            });
+            assert_eq!(super::use_hologres_display_ddl(&config, &display), expected);
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::EXPORT));
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::TRANSFER));
+            assert!(!super::use_hologres_display_ddl(&config, &super::TableDdlOptions::SINGLE_RELATION));
+        }
+        config.db_type = DatabaseType::Redshift;
+        assert!(!super::use_hologres_display_ddl(&config, &display));
+    }
+
+    #[test]
+    fn hologres_ddl_encodes_a_single_qualified_relation_argument() {
+        assert_eq!(super::hologres_ddl_target("sales", "Orders"), r#""sales"."Orders""#);
+        assert_eq!(super::hologres_ddl_target("a.b", "O'Brien"), r#""a.b"."O'Brien""#);
+        assert_eq!(super::hologres_ddl_target("", "a\"b"), r#""a""b""#);
+    }
+
+    #[test]
     fn native_postgres_ddl_includes_polardb_but_not_other_protocol_variants() {
         let mut config = test_connection_config(DatabaseType::Postgres);
         for profile in [None, Some("postgres"), Some("polardb-postgres")] {

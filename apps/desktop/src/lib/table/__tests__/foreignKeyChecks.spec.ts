@@ -62,6 +62,24 @@ describe("foreign key checks option", () => {
     expect(outcome.failed[0]!.error.message).toBe("locked");
   });
 
+  it.each(["enable", "disable"] as const)("honors the drop policy only for the batch body with checks set to %s", async (mode) => {
+    for (const continueOnError of [false, true, undefined]) {
+      const execute = vi.fn(async (sql: string, _progress: unknown, options: { continueOnError: boolean }) => {
+        if (!sql.startsWith("DROP")) return [result(0)];
+        const error = result(0, { execution_error: true, rows: [["locked"]] });
+        return options.continueOnError ? [error, result(1)] : [error];
+      });
+      const close = vi.fn();
+      const results = await runForeignKeyChecksBatch(["DROP TABLE a", "DROP TABLE b"], mode, { open: vi.fn(), execute, close }, undefined, continueOnError === undefined ? undefined : { continueOnError });
+      expect(execute.mock.calls.map(([, , options]) => options.continueOnError)).toEqual([false, false, continueOnError ?? true, false]);
+      expect(execute.mock.calls[3]?.[0]).toBe("SET FOREIGN_KEY_CHECKS = @dbx_saved_foreign_key_checks");
+      expect(close).toHaveBeenCalledOnce();
+      const outcome = foreignKeyChecksTargetResults([{ target: "a" }, { target: "b" }], results);
+      expect(outcome.succeeded).toEqual(continueOnError === false ? [] : ["b"]);
+      expect(outcome.failed[0]?.error.message).toBe("locked");
+    }
+  });
+
   it("does not run the body when setup fails and still closes the session", async () => {
     const calls: string[] = [];
     const executor = {

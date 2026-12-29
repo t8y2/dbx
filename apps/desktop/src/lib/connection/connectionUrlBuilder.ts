@@ -155,7 +155,7 @@ export function connectionSupportsUrlCopy(config: ConnectionUrlCopyConfig | unde
 }
 
 function effectiveDatabase(config: ConnectionUrlCopyConfig, options?: ConnectionUrlCopyOptions): string {
-  const database = options?.database?.trim() || config.database?.trim() || "";
+  const database = options?.database?.trim() || config.database?.trim() || (config.db_type === "oracle" ? "ORCL" : "");
   // A Redis database is a numeric index; dirty values resolve to the index the
   // backend actually connects with (see effectiveRedisDatabaseIndex).
   if (database && config.db_type === "redis") return effectiveRedisDatabaseIndex(database);
@@ -305,6 +305,7 @@ function buildStandardUrl(config: ConnectionUrlCopyConfig, options: ConnectionUr
   if (explicit && (!scheme || looksLikeConnectionString(explicit))) {
     return options.includePassword ? explicit : redactConnectionStringSecrets(explicit);
   }
+  if (config.db_type === "oracle" && (config.oracle_connection_type === "descriptor_service_name" || config.oracle_connection_type === "descriptor_sid" || config.oracle_connection_type === "legacy_service_name")) return null;
   if (!scheme) return null;
   const host = config.host?.trim() ?? "";
   if (!host) return null;
@@ -409,6 +410,12 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
         const explicit = explicitConnectionString(config);
         return explicit ? explicit : null;
       }
+      const prefix = normalizedDriverProfile(config) === "oci" ? "jdbc:oracle:oci8:@" : "jdbc:oracle:thin:@";
+      if (connectionType === "descriptor_service_name" || connectionType === "descriptor_sid") {
+        if (withCredentials) return null;
+        const key = connectionType === "descriptor_sid" ? "SID" : "SERVICE_NAME";
+        return `${prefix}(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=${host})(PORT=${config.port}))(CONNECT_DATA=(${key}=${database})))`;
+      }
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";
       // Oracle Easy Connect Plus does not URI-decode credentials. Offer the
       // with-credentials item only when the stored values can be embedded
@@ -422,10 +429,12 @@ function buildSpecialJdbcUrl(config: ConnectionUrlCopyConfig, database: string, 
         oracleCredentials = jdbcCredentialParams(config, true, (value) => value);
       }
       const query = joinNonEmpty("&", [...oracleCredentials, rawParams.replace(/^[?&]+/, "")]);
+      const endpoint = `${formatHostForUrl(host)}${portPart}`;
       if (connectionType === "sid") {
-        return `jdbc:oracle:thin:@${formatHostForUrl(host)}${portPart}:${database}${query ? `?${query}` : ""}`;
+        return `${prefix}${endpoint}:${database}${query ? `?${query}` : ""}`;
       }
-      return `jdbc:oracle:thin:@//${formatHostForUrl(host)}${portPart}/${database}${query ? `?${query}` : ""}`;
+      const slashes = connectionType === "legacy_service_name" ? "" : "//";
+      return `${prefix}${slashes}${endpoint}/${database}${query ? `?${query}` : ""}`;
     }
     case "saphana": {
       const portPart = shouldAppendPort(config) ? `:${config.port}` : "";

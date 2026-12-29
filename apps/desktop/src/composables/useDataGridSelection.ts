@@ -1,24 +1,14 @@
+import type { GridRowModel } from "@/lib/dataGrid/gridDisplayRows";
 import { ref, computed, getCurrentScope, onScopeDispose, type ComputedRef, type Ref } from "vue";
 import { allCellsSelectionRange, extractColumnsSelection, extractSelection, isCellInSelection, normalizeSelectionRange, normalizeSelectedColumnIndexes, type CellPosition, type CellSelectionMatrix, type CellSelectionRange, type SelectionData } from "@/lib/dataGrid/gridSelection";
 import type { DataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 
-type CellValue = string | number | boolean | null;
-
-interface RowItem {
-  id: number;
-  sourceIndex?: number;
-  newIndex?: number;
-  data: CellValue[];
-  isNew: boolean;
-  isDraft?: boolean;
-  isDeleted: boolean;
-  isDirtyCol: boolean[];
-  status: string;
-}
+import type { CellValue } from "@/lib/dataGrid/cellValue";
 
 export interface UseDataGridSelectionOptions {
   columns: ComputedRef<string[]>;
-  displayItems: ComputedRef<RowItem[]>;
+  rowModel: ComputedRef<GridRowModel>;
+  rowDataAt: (index: number) => CellValue[] | undefined;
   editingCell: Ref<{ rowId: number; col: number } | null>;
   showTranspose: Ref<boolean>;
   transposeRowIndex: Ref<number | null>;
@@ -50,7 +40,25 @@ const GRID_SELECTION_DRAG_THRESHOLD_PX = 12;
 type RowSelectionOperation = "replace" | "add" | "remove";
 
 export function useDataGridSelection(options: UseDataGridSelectionOptions) {
-  const { columns, displayItems, editingCell, showTranspose, transposeRowIndex, gridRef, getScrollElement, cellFromClientPoint, rowFromClientPoint } = options;
+  const { columns, rowModel, rowDataAt, editingCell, showTranspose, transposeRowIndex, gridRef, getScrollElement, cellFromClientPoint, rowFromClientPoint } = options;
+
+  // Position-only operations (drag, count, highlight) must never resolve cell data.
+  const rowCount = () => rowModel.value.length;
+  const rowIdAt = (index: number) => rowModel.value.idAt(index);
+  const isSelectable = (index: number) => index >= 0 && index < rowModel.value.dataLength;
+  function selectableCount(start: number, end: number) {
+    return Math.max(0, Math.min(end + 1, rowModel.value.dataLength) - Math.max(0, start));
+  }
+  function selectedRows(start: number, end: number) {
+    const rows: CellValue[][] = [];
+    const last = Math.min(rowCount() - 1, end);
+    for (let i = Math.max(0, start); i <= last; i++) {
+      if (!isSelectable(i)) continue;
+      const row = rowDataAt(i);
+      if (row) rows.push(row);
+    }
+    return rows;
+  }
 
   const selectionAnchor = ref<CellPosition | null>(null);
   const selectionFocus = ref<CellPosition | null>(null);
@@ -85,26 +93,19 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
 
   const selectedCells = computed<SelectionData>(() => {
     if (hasColumnSelection.value) {
-      const rows = displayItems.value.filter((item) => !item.isDraft).map((item) => item.data);
+      const rows = selectedRows(0, rowCount() - 1);
       return extractColumnsSelection(columns.value, rows, selectedColumnIndexes.value);
     }
     if (selectedCellKeys.value.size > 0) {
       const selectableKeys = [...selectedCellKeys.value].filter((key) => {
         const position = parseCellKey(key);
-        return !!position && !displayItems.value[position.rowIndex]?.isDraft;
+        return !!position && isSelectable(position.rowIndex);
       });
-      return extractSelectedCellKeys(
-        columns.value,
-        displayItems.value.map((item) => item.data),
-        selectableKeys,
-      );
+      return extractSelectedCellKeys(columns.value, rowCount(), rowDataAt, selectableKeys);
     }
     const range = selectedRange.value;
     if (!range) return { columns: [], rows: [] };
-    const rows = displayItems.value
-      .slice(range.startRow, range.endRow + 1)
-      .filter((item) => !item.isDraft)
-      .map((item) => item.data);
+    const rows = selectedRows(range.startRow, range.endRow);
     return extractSelection(columns.value, rows, {
       startRow: 0,
       endRow: rows.length - 1,
@@ -114,21 +115,24 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   });
 
   function buildCellSelectionMatrix(rowIndexes: number[], columnIndexes: number[]): CellSelectionMatrix | null {
-    const normalizedRows = normalizeSelectedColumnIndexes(rowIndexes).filter((index) => index < displayItems.value.length && !displayItems.value[index]?.isDraft);
+    const normalizedRows = normalizeSelectedColumnIndexes(rowIndexes).filter(isSelectable);
     const normalizedColumns = normalizeSelectedColumnIndexes(columnIndexes).filter((index) => index < columns.value.length);
     if (normalizedRows.length === 0 || normalizedColumns.length === 0) return null;
     return {
       rowIndexes: normalizedRows,
       columnIndexes: normalizedColumns,
       columns: normalizedColumns.map((index) => columns.value[index]),
-      rows: normalizedRows.map((rowIndex) => normalizedColumns.map((columnIndex) => displayItems.value[rowIndex]?.data[columnIndex] ?? null)),
+      rows: normalizedRows.map((rowIndex) => {
+        const row = rowDataAt(rowIndex);
+        return normalizedColumns.map((columnIndex) => row?.[columnIndex] ?? null);
+      }),
     };
   }
 
   const selectedCellMatrix = computed<CellSelectionMatrix | null>(() => {
     if (hasColumnSelection.value) {
       return buildCellSelectionMatrix(
-        displayItems.value.map((_, index) => index),
+        Array.from({ length: rowCount() }, (_, index) => index),
         [...selectedColumnIndexes.value],
       );
     }
@@ -137,7 +141,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
       const columnsByRow = new Map<number, number[]>();
       for (const key of selectedCellKeys.value) {
         const position = parseCellKey(key);
-        if (!position || position.rowIndex >= displayItems.value.length || position.colIndex >= columns.value.length || displayItems.value[position.rowIndex]?.isDraft) continue;
+        if (!position || position.colIndex >= columns.value.length || !isSelectable(position.rowIndex)) continue;
         const selectedColumns = columnsByRow.get(position.rowIndex) ?? [];
         selectedColumns.push(position.colIndex);
         columnsByRow.set(position.rowIndex, selectedColumns);
@@ -165,28 +169,20 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     if (hasColumnSelection.value) {
       const colCount = selectedColumnIndexes.value.size;
       if (colCount === 0) return 0;
-      let rows = 0;
-      for (const item of displayItems.value) {
-        if (!item.isDraft) rows += 1;
-      }
-      return rows * colCount;
+      return selectableCount(0, rowCount() - 1) * colCount;
     }
     if (selectedCellKeys.value.size > 0) {
       let count = 0;
       for (const key of selectedCellKeys.value) {
         const position = parseCellKey(key);
-        if (position && !displayItems.value[position.rowIndex]?.isDraft) count += 1;
+        if (position && isSelectable(position.rowIndex)) count += 1;
       }
       return count;
     }
     const range = selectedRange.value;
     if (!range) return 0;
     const colCount = range.endCol - range.startCol + 1;
-    let rows = 0;
-    for (let rowIndex = range.startRow; rowIndex <= range.endRow; rowIndex++) {
-      if (!displayItems.value[rowIndex]?.isDraft) rows += 1;
-    }
-    return rows * colCount;
+    return selectableCount(range.startRow, range.endRow) * colCount;
   });
 
   // hasCellSelection 跟随计数语义：仅选中草稿行/草稿单元格时视为无选区
@@ -201,7 +197,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     let first: CellPosition | null = null;
     for (const key of selectedCellKeys.value) {
       const cell = parseCellKey(key);
-      if (!cell || cell.rowIndex >= displayItems.value.length || cell.colIndex >= columns.value.length || displayItems.value[cell.rowIndex]?.isDraft) continue;
+      if (!cell || cell.colIndex >= columns.value.length || !isSelectable(cell.rowIndex)) continue;
       if (!first || cell.rowIndex < first.rowIndex || (cell.rowIndex === first.rowIndex && cell.colIndex < first.colIndex)) first = cell;
     }
     return first;
@@ -230,10 +226,10 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   }
 
   function selectRow(rowIndex: number) {
-    const item = displayItems.value[rowIndex];
-    if (!item) return;
+    const id = rowIdAt(rowIndex);
+    if (id === undefined) return;
     clearCellSelection();
-    selectedRowIds.value = new Set([item.id]);
+    selectedRowIds.value = new Set([id]);
     lastClickedRowIndex.value = rowIndex;
   }
 
@@ -335,8 +331,16 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     return Array.from({ length: range.endCol - range.startCol + 1 }, (_, index) => range.startCol + index);
   }
 
+  function singleSelectedColumnIndex(): number | undefined {
+    if (hasRowSelection.value) return;
+    if (hasColumnSelection.value) return selectedColumnIndexes.value.size === 1 ? selectedColumnIndexes.value.values().next().value : undefined;
+    if (!hasCellSelection.value) return;
+    const indexes = cellSelectionColumnIndexes();
+    return indexes.length === 1 ? indexes[0] : undefined;
+  }
+
   function selectAllCells() {
-    const range = allCellsSelectionRange(displayItems.value.length, columns.value.length);
+    const range = allCellsSelectionRange(rowCount(), columns.value.length);
     if (!range) return;
     clearRowSelection();
     selectedColumnIndexes.value = new Set();
@@ -406,10 +410,10 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
   function rowIdsInRange(startRow: number, endRow: number): Set<number> {
     const ids = new Set<number>();
     const start = Math.max(0, Math.min(startRow, endRow));
-    const end = Math.min(displayItems.value.length - 1, Math.max(startRow, endRow));
+    const end = Math.min(rowCount() - 1, Math.max(startRow, endRow));
     for (let index = start; index <= end; index++) {
-      const item = displayItems.value[index];
-      if (item) ids.add(item.id);
+      const id = rowIdAt(index);
+      if (id !== undefined) ids.add(id);
     }
     return ids;
   }
@@ -428,15 +432,15 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
       const wasInRange = index >= previousStart && index <= previousEnd;
       const isInRange = index >= nextStart && index <= nextEnd;
       if (wasInRange === isInRange) continue;
-      const item = displayItems.value[index];
-      if (!item) continue;
+      const id = rowIdAt(index);
+      if (id === undefined) continue;
       if (isInRange) {
-        if (rowSelectionOperation === "remove") selectedIds.delete(item.id);
-        else selectedIds.add(item.id);
-      } else if (rowSelectionOperation !== "replace" && rowSelectionBaseIds.has(item.id)) {
-        selectedIds.add(item.id);
+        if (rowSelectionOperation === "remove") selectedIds.delete(id);
+        else selectedIds.add(id);
+      } else if (rowSelectionOperation !== "replace" && rowSelectionBaseIds.has(id)) {
+        selectedIds.add(id);
       } else {
-        selectedIds.delete(item.id);
+        selectedIds.delete(id);
       }
     }
     rowSelectionFocusIndex = focusRowIndex;
@@ -702,7 +706,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
 
   function cellIsSelected(rowIndex: number, colIndex: number): boolean {
     if (selectedCellKeys.value.size > 0) return selectedCellKeys.value.has(cellKey(rowIndex, colIndex));
-    if (hasColumnSelection.value) return rowIndex >= 0 && rowIndex < displayItems.value.length && selectedColumnIndexes.value.has(colIndex);
+    if (hasColumnSelection.value) return rowIndex >= 0 && rowIndex < rowCount() && selectedColumnIndexes.value.has(colIndex);
     return isCellInSelection(rowIndex, colIndex, selectedRange.value);
   }
 
@@ -712,7 +716,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     if (isSelectingAll.value) return false;
     const range = selectedRange.value;
     if (!range) return false;
-    return range.startCol <= colIndex && range.endCol >= colIndex && range.startRow === 0 && range.endRow >= displayItems.value.length - 1;
+    return range.startCol <= colIndex && range.endCol >= colIndex && range.startRow === 0 && range.endRow >= rowCount() - 1;
   }
 
   // Unlike columnIsSelected (used for header highlighting, where any column touched by a
@@ -724,7 +728,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     if (hasColumnSelection.value) return selectedColumnIndexes.value.has(colIndex);
     const range = selectedRange.value;
     if (!range) return false;
-    return range.startCol === colIndex && range.endCol === colIndex && range.startRow === 0 && range.endRow >= displayItems.value.length - 1;
+    return range.startCol === colIndex && range.endCol === colIndex && range.startRow === 0 && range.endRow >= rowCount() - 1;
   }
 
   function selectedRangeStart(): CellPosition | null {
@@ -743,6 +747,7 @@ export function useDataGridSelection(options: UseDataGridSelectionOptions) {
     selectedCellMatrix,
     selectedCellCount,
     firstSelectedCellPosition,
+    singleSelectedColumnIndex,
     hasCellSelection,
     isSelectingAll,
     selectedCellKeys,
@@ -801,16 +806,21 @@ function selectedRangeToCellKeys(range: CellSelectionRange | null): Set<string> 
   return keys;
 }
 
-function extractSelectedCellKeys(columns: readonly string[], rows: readonly CellValue[][], keys: Iterable<string>): SelectionData {
+function extractSelectedCellKeys(columns: readonly string[], count: number, rowDataAt: (index: number) => CellValue[] | undefined, keys: Iterable<string>): SelectionData {
   const positions = [...keys]
     .map(parseCellKey)
-    .filter((position): position is CellPosition => !!position && position.rowIndex < rows.length && position.colIndex < columns.length)
+    .filter((position): position is CellPosition => !!position && position.rowIndex < count && position.colIndex < columns.length)
     .sort((a, b) => a.rowIndex - b.rowIndex || a.colIndex - b.colIndex);
   const selectedColumnIndexes = normalizeSelectedColumnIndexes(positions.map((position) => position.colIndex)).filter((index) => index < columns.length);
   const rowsByIndex = new Map<number, CellValue[]>();
 
+  let previousIndex = -1;
+  let row: CellValue[] | undefined;
   for (const position of positions) {
-    const row = rows[position.rowIndex];
+    if (position.rowIndex !== previousIndex) {
+      previousIndex = position.rowIndex;
+      row = rowDataAt(previousIndex);
+    }
     if (!row) continue;
     const values = rowsByIndex.get(position.rowIndex) ?? [];
     values.push(row[position.colIndex] ?? null);

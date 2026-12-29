@@ -66,10 +66,53 @@ describe("buildConnectionPickerRows", () => {
     expect(kinds(rows)).toEqual(["connection:c3@0"]);
   });
 
-  it("matches connections by group path and keeps the hierarchy", () => {
-    const rows = buildConnectionPickerRows(layout(), connections, new Set(), "华东");
+  it.each([
+    ["本地测试库", "bdk"],
+    ["订单中心", "DDZX"],
+    ["生产MySQL", "scmysql"],
+    ["system_order", "so"],
+    ["systemOrder", "so"],
+    ["财务总库", "总"],
+    ["db/a/main", "/a/"],
+  ])("finds %s by %s in the picker", (name, query) => {
+    const rows = buildConnectionPickerRows({ groups: [], order: [] }, [{ id: "c", name }], new Set(), query);
+    expect(kinds(rows)).toEqual(["connection:c@0"]);
+  });
+
+  it.each(["华东", "hd", "生产 / 华东"])("matches the group path by %s and keeps the hierarchy", (query) => {
+    const rows = buildConnectionPickerRows(layout(), connections, new Set(["g1", "g2"]), query);
     expect(kinds(rows)).toEqual(["group:g1@0", "group:g2@1", "connection:c1@2"]);
     expect(rows.every((row) => !row.collapsed)).toBe(true);
+  });
+
+  it("ranks sibling subtrees by their best result, including connections missing from the layout", () => {
+    const candidates = [
+      { id: "c1", name: "本地测试库" },
+      { id: "c2", name: "本地库" },
+      { id: "c3", name: "bdk_dev" },
+      { id: "c4", name: "BDK" },
+    ];
+    const rows = buildConnectionPickerRows(layout(), candidates, new Set(["g1"]), " bdk ");
+    expect(kinds(rows)).toEqual(["connection:c4@0", "connection:c3@0", "group:g1@0", "connection:c2@1", "group:g2@1", "connection:c1@2"]);
+  });
+
+  it("preserves layout order for ties and treats slash-delimited input literally", () => {
+    const candidates = [
+      { id: "c3", name: "data" },
+      { id: "c2", name: "server/a/test" },
+      { id: "c1", name: "server/a/dev" },
+    ];
+    const rows = buildConnectionPickerRows(layout(), candidates, new Set(), "/a/");
+    expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c1", "c2"]);
+  });
+
+  it("places an exact connection before unrelated children of an equally named group", () => {
+    const candidates = [
+      { id: "c1", name: "Analytics" },
+      { id: "c3", name: "生产" },
+    ];
+    const rows = buildConnectionPickerRows(layout(), candidates, new Set(), "生产");
+    expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c3", "c1"]);
   });
 
   it("matches fallback connections by name during search", () => {
@@ -99,6 +142,19 @@ describe("buildConnectionPickerRows", () => {
 });
 
 describe("connectionPickerSelectableRows", () => {
+  it("expands collapsed groups and puts the pinyin prefix before a subsequence for keyboard selection", () => {
+    const candidates = [
+      { id: "c1", name: "本地测试库" },
+      { id: "c4", name: "本地库" },
+    ];
+    const rows = buildConnectionPickerRows(layout(), candidates, new Set(["g1", "g2"]), "bdk");
+    expect(rows.filter((row) => row.kind === "group").map((row) => [row.id, row.collapsed])).toEqual([
+      ["g1", false],
+      ["g2", false],
+    ]);
+    expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c4", "c1"]);
+  });
+
   it("keeps only connection rows for keyboard navigation", () => {
     const rows = buildConnectionPickerRows(layout(), connections, new Set(), "");
     expect(connectionPickerSelectableRows(rows).map((row) => row.id)).toEqual(["c1", "c2", "c3", "c4"]);

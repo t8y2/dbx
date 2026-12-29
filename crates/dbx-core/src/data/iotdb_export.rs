@@ -42,13 +42,20 @@ pub(super) fn add_implicit_time(
     }
 }
 
-// The agent includes a DELETE preamble in device DDL for recreate operations.
+// The agent includes a DROP TABLE or DELETE TIMESERIES preamble for recreate operations.
 // Respect the dump's drop option instead of emitting it unconditionally.
 pub(super) fn structure_ddl(ddl: &str, drop_existing: bool) -> &str {
     if drop_existing {
         return ddl;
     }
     let mut remaining = ddl.trim_start();
+    if remaining.starts_with("DROP TABLE IF EXISTS ") {
+        // Both identifiers are double-quoted by the table agent and can contain semicolons and newlines.
+        static DROP_TABLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::Regex::new(r#"^DROP TABLE IF EXISTS "(?:""|[^"])*"\."(?:""|[^"])*";\s*"#).unwrap()
+        });
+        return DROP_TABLE.find(remaining).map_or(remaining, |prefix| &remaining[prefix.end()..]);
+    }
     while remaining.starts_with("DELETE TIMESERIES ") {
         let Some((_, rest)) = remaining.split_once('\n') else { return "" };
         remaining = rest.trim_start();
@@ -166,6 +173,16 @@ mod tests {
         let ddl = "DELETE TIMESERIES root.db.d.s;\nDELETE TIMESERIES root.db.d.t;\n\nCREATE ALIGNED TIMESERIES root.db.d(s INT32, t FLOAT);";
         assert_eq!(structure_ddl(ddl, false), "CREATE ALIGNED TIMESERIES root.db.d(s INT32, t FLOAT);");
         assert_eq!(structure_ddl(ddl, true), ddl);
+    }
+
+    #[test]
+    fn table_dump_respects_drop_option_and_preserves_the_create_statement() {
+        let name = r#""selected"."meter"";1""#;
+        let create = format!("CREATE TABLE {name} (t TIMESTAMP TIME, v INT32 FIELD) COMMENT 'DROP TABLE IF EXISTS';");
+        let ddl = format!("DROP TABLE IF EXISTS {name};\n\n{create}");
+        assert_eq!(structure_ddl(&ddl, false), create);
+        assert_eq!(structure_ddl(&ddl, true), ddl);
+        assert_eq!(structure_ddl(&create, false), create);
     }
 
     #[test]

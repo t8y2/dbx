@@ -6609,7 +6609,8 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export structure
         if request.include_structure {
-            if request.drop_table_if_exists && db_type != DatabaseType::Postgres && !tree_mode {
+            // IoTDB supplies its own dialect-specific delete preamble with the DDL.
+            if request.drop_table_if_exists && !matches!(db_type, DatabaseType::Postgres | DatabaseType::Iotdb) {
                 writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
@@ -6676,8 +6677,11 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         ddl
                     };
-                    let ddl =
-                        if tree_mode { iotdb_export::structure_ddl(&ddl, request.drop_table_if_exists) } else { &ddl };
+                    let ddl = if db_type == DatabaseType::Iotdb {
+                        iotdb_export::structure_ddl(&ddl, request.drop_table_if_exists)
+                    } else {
+                        &ddl
+                    };
                     let ddl = format_export_table_ddl(
                         ddl,
                         Some(db_type),

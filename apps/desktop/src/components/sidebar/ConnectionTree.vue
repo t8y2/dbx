@@ -3,7 +3,7 @@ import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmou
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight, Trash2 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -122,6 +122,8 @@ import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { readTableNameFilterPresets, writeTableNameFilterPreset, type TableNameFilterPreset } from "@/lib/sidebar/tableNameFilterPresets";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { codeMirrorSqlDialect } from "@/lib/database/jdbcDialect";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -252,6 +254,8 @@ const sidebarVisibleNacosNamespacesTarget = ref<TreeNode | null>(null);
 const sidebarVisibleNacosNamespacesOpen = ref(false);
 const sidebarTableNameFilterTarget = ref<TreeNode | null>(null);
 const sidebarTableNameFilterOpen = ref(false);
+const tableNameFilterPresets = ref<TableNameFilterPreset[]>([]);
+const tableNameFilterPresetName = ref("");
 const tableNameFilterIncludeDraft = ref("");
 const tableNameFilterExcludeDraft = ref("");
 let sidebarActionGeneration = 0;
@@ -3153,6 +3157,41 @@ function patternsFromDraft(value: string): string[] {
     .filter(Boolean);
 }
 
+function sidebarTableNameFilterDraft(): TableNameFilter {
+  return {
+    includePatterns: patternsFromDraft(tableNameFilterIncludeDraft.value),
+    excludePatterns: patternsFromDraft(tableNameFilterExcludeDraft.value),
+  };
+}
+
+const tableNameFilterPresetExists = computed(() => tableNameFilterPresets.value.some((preset) => preset.name === tableNameFilterPresetName.value.trim()));
+const tableNameFilterCanSavePreset = computed(() => {
+  const filter = sidebarTableNameFilterDraft();
+  return !!tableNameFilterPresetName.value.trim() && (filter.includePatterns.length > 0 || filter.excludePatterns.length > 0);
+});
+
+function loadSidebarTableNameFilterPreset(event: Event) {
+  const select = event.currentTarget as HTMLSelectElement;
+  const preset = tableNameFilterPresets.value.find((item) => item.name === select.value);
+  select.value = "";
+  if (!preset) return;
+  tableNameFilterPresetName.value = preset.name;
+  tableNameFilterIncludeDraft.value = preset.includePatterns.join("\n");
+  tableNameFilterExcludeDraft.value = preset.excludePatterns.join("\n");
+}
+
+function changeSidebarTableNameFilterPreset(remove = false) {
+  if (remove ? !tableNameFilterPresetExists.value : !tableNameFilterCanSavePreset.value) return;
+  try {
+    tableNameFilterPresets.value = writeTableNameFilterPreset(tableNameFilterPresetName.value.trim(), remove ? undefined : sidebarTableNameFilterDraft());
+    if (remove) tableNameFilterPresetName.value = "";
+    console.info("[DBX][sidebar:table-filter-preset]", { action: remove ? "delete" : "save", presetCount: tableNameFilterPresets.value.length });
+  } catch (error) {
+    console.warn("[DBX][sidebar:table-filter-preset:save-failed]", error);
+    toast(t("common.failed"), 5000);
+  }
+}
+
 function openSidebarTableNameFilters(node: TreeNode) {
   const scopeKey = tableNameFilterScopeForNode(node);
   if (!scopeKey) return;
@@ -3161,6 +3200,8 @@ function openSidebarTableNameFilters(node: TreeNode) {
   const filter = store.sidebarTableNameFilters[scopeKey];
   tableNameFilterIncludeDraft.value = filter?.includePatterns.join("\n") ?? "";
   tableNameFilterExcludeDraft.value = filter?.excludePatterns.join("\n") ?? "";
+  tableNameFilterPresets.value = readTableNameFilterPresets();
+  tableNameFilterPresetName.value = "";
   sidebarTableNameFilterOpen.value = true;
 }
 
@@ -3169,11 +3210,7 @@ async function saveSidebarTableNameFilters() {
   if (!target) return;
   const scopeKey = tableNameFilterScopeForNode(target);
   if (!scopeKey) return;
-  const filter: TableNameFilter = {
-    includePatterns: patternsFromDraft(tableNameFilterIncludeDraft.value),
-    excludePatterns: patternsFromDraft(tableNameFilterExcludeDraft.value),
-  };
-  const revision = store.setSidebarTableNameFilter(scopeKey, filter);
+  const revision = store.setSidebarTableNameFilter(scopeKey, sidebarTableNameFilterDraft());
   sidebarTableNameFilterOpen.value = false;
   const currentTarget = findSidebarActionTarget(store.treeNodes, target);
   if (currentTarget) {
@@ -4283,14 +4320,29 @@ defineExpose({
 
     <SidebarVisibleNacosNamespacesDialog v-if="sidebarVisibleNacosNamespacesTarget?.connectionId" v-model:open="sidebarVisibleNacosNamespacesOpen" :connection-id="sidebarVisibleNacosNamespacesTarget.connectionId" :connection-name="sidebarVisibleNacosNamespacesTarget.label" />
     <Dialog v-model:open="sidebarTableNameFilterOpen">
-      <DialogContent class="max-w-xl">
-        <DialogHeader class="space-y-2">
+      <DialogContent class="flex max-w-xl flex-col">
+        <DialogHeader class="shrink-0 space-y-2">
           <DialogTitle>{{ t("contextMenu.tableNameFilters") }}</DialogTitle>
           <DialogDescription>
             {{ t("contextMenu.tableNameFiltersDescription") }}
           </DialogDescription>
         </DialogHeader>
-        <div class="space-y-5 py-1">
+        <div class="min-h-0 space-y-4 overflow-y-auto py-1">
+          <div class="space-y-2">
+            <select v-if="tableNameFilterPresets.length" class="h-9 w-full rounded-md border bg-background px-3 text-sm" :aria-label="t('contextMenu.tableNameFilterChoosePreset')" @change="loadSidebarTableNameFilterPreset">
+              <option value="" disabled selected>{{ t("contextMenu.tableNameFilterChoosePreset") }}</option>
+              <option v-for="preset in tableNameFilterPresets" :key="preset.name" :value="preset.name">{{ preset.name }}</option>
+            </select>
+            <div class="flex gap-2">
+              <Input v-model="tableNameFilterPresetName" class="min-w-0 flex-1" maxlength="80" :aria-label="t('contextMenu.tableNameFilterPresetName')" :placeholder="t('contextMenu.tableNameFilterPresetName')" @keydown.enter.prevent="changeSidebarTableNameFilterPreset()" />
+              <Button variant="outline" :disabled="!tableNameFilterCanSavePreset" @click="changeSidebarTableNameFilterPreset()">
+                {{ t(tableNameFilterPresetExists ? "contextMenu.tableNameFilterUpdatePreset" : "contextMenu.tableNameFilterSavePreset") }}
+              </Button>
+              <Button v-if="tableNameFilterPresetExists" variant="ghost" size="icon" :aria-label="t('contextMenu.tableNameFilterRemovePreset')" :title="t('contextMenu.tableNameFilterRemovePreset')" @click="changeSidebarTableNameFilterPreset(true)">
+                <Trash2 class="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
           <select v-if="tableNameFilterSources.length" class="h-9 w-full rounded-md border bg-background px-3 text-sm" :aria-label="t('contextMenu.tableNameFilterCopyFrom')" @change="copySidebarTableNameFilterDraft">
             <option value="" disabled selected>{{ t("contextMenu.tableNameFilterCopyFrom") }}</option>
             <option v-for="source in tableNameFilterSources" :key="source.key" :value="source.key">{{ source.label }}</option>
@@ -4299,7 +4351,7 @@ defineExpose({
             <label class="mb-2.5 block text-sm font-medium leading-none">{{ t("contextMenu.tableNameFilterInclude") }}</label>
             <textarea
               v-model="tableNameFilterIncludeDraft"
-              class="min-h-32 w-full resize-y rounded-md border bg-background px-3 py-2.5 font-mono text-xs leading-relaxed shadow-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+              class="min-h-24 w-full resize-y rounded-md border bg-background px-3 py-2.5 font-mono text-xs leading-relaxed shadow-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
               :placeholder="t('contextMenu.tableNameFilterIncludePlaceholder')"
             ></textarea>
           </div>
@@ -4307,13 +4359,13 @@ defineExpose({
             <label class="mb-2.5 block text-sm font-medium leading-none">{{ t("contextMenu.tableNameFilterExclude") }}</label>
             <textarea
               v-model="tableNameFilterExcludeDraft"
-              class="min-h-32 w-full resize-y rounded-md border bg-background px-3 py-2.5 font-mono text-xs leading-relaxed shadow-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
+              class="min-h-24 w-full resize-y rounded-md border bg-background px-3 py-2.5 font-mono text-xs leading-relaxed shadow-sm focus:outline-none focus:ring-2 focus:ring-ring/40"
               :placeholder="t('contextMenu.tableNameFilterExcludePlaceholder')"
             ></textarea>
           </div>
           <p class="rounded-md bg-muted/50 px-3 py-2 text-xs leading-relaxed text-muted-foreground">{{ t("contextMenu.tableNameFilterLikeHint") }}</p>
         </div>
-        <DialogFooter class="gap-2 sm:justify-between">
+        <DialogFooter class="shrink-0 gap-2 sm:justify-between">
           <Button variant="ghost" @click="clearSidebarTableNameFilters">{{ t("common.clear") }}</Button>
           <div class="flex gap-2">
             <Button variant="outline" @click="sidebarTableNameFilterOpen = false">{{ t("dangerDialog.cancel") }}</Button>

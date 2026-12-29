@@ -5856,6 +5856,11 @@ export default withEnglishFallback({
     dropDatabaseCloseConnections: "強制關閉現有連線後刪除",
     dropDatabaseCloseConnectionsHint: "SQL Server 不允許刪除仍被其他工作階段佔用的資料庫。刪除前會強制中斷這些工作階段（SET SINGLE_USER WITH ROLLBACK IMMEDIATE），它們正在執行的查詢和未提交的交易將會復原。",
     tableNameFilterCopyFrom: "複製現有的篩選規則",
+    tableNameFilterChoosePreset: "選擇篩選預設",
+    tableNameFilterPresetName: "預設名稱",
+    tableNameFilterSavePreset: "儲存預設",
+    tableNameFilterUpdatePreset: "更新預設",
+    tableNameFilterRemovePreset: "刪除預設",
   },
   visibleDatabases: {
     transfer: {

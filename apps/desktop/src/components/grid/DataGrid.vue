@@ -5625,7 +5625,7 @@ function requestRevertSavedConfirmation(request: DataGridRevertConfirmationReque
   });
 }
 function confirmRevertSavedDialog() {
-  settleRevertSavedConfirmation(true);
+  settleRevertSavedConfirmation(!props.databaseActionsDisabled);
 }
 onUnmounted(() => settleRevertSavedConfirmation(false));
 

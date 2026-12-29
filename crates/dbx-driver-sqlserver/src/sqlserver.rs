@@ -5286,8 +5286,8 @@ fn uses_legacy_transaction_status(server_major: Option<u32>) -> bool {
     server_major == Some(8)
 }
 
-/// Consume the full response, including transaction descriptor ENVCHANGE tokens.
-pub async fn manual_transaction_status(client: &mut SqlServerClient) -> Result<ManualTransactionStatus, String> {
+/// Cache the product major on the physical connection for SQL feature checks.
+pub async fn server_major_version(client: &mut SqlServerClient) -> Result<u32, String> {
     if client.server_major_version.is_none() {
         let version = execute_simple_batch_with_max_rows_metadata(
             client,
@@ -5302,11 +5302,15 @@ pub async fn manual_transaction_status(client: &mut SqlServerClient) -> Result<M
             .and_then(serde_json::Value::as_str)
             .and_then(|version| version.split('.').next())
             .and_then(|major| major.parse().ok());
-        if client.server_major_version.is_none() {
-            return Err("SQL Server did not return its product version for transaction capability detection".to_owned());
-        }
     }
-    let legacy = uses_legacy_transaction_status(client.server_major_version);
+    client
+        .server_major_version
+        .ok_or_else(|| "SQL Server did not return its product version for transaction capability detection".to_owned())
+}
+
+/// Consume the full response, including transaction descriptor ENVCHANGE tokens.
+pub async fn manual_transaction_status(client: &mut SqlServerClient) -> Result<ManualTransactionStatus, String> {
+    let legacy = uses_legacy_transaction_status(Some(server_major_version(client).await?));
     let results = execute_simple_batch_with_max_rows_metadata(
         client,
         if legacy {

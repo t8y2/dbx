@@ -8485,6 +8485,7 @@ struct SqlServerBulkImportPlan {
     target_columns: Vec<String>,
     target_types: Vec<String>,
     requires_identity_insert: bool,
+    server_major: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -8511,7 +8512,7 @@ impl SqlServerBulkImportPlan {
             .target_types
             .iter()
             .enumerate()
-            .map(|(index, data_type)| sqlserver_bulk_conversion_expression(index, data_type))
+            .map(|(index, data_type)| sqlserver_bulk_conversion_expression(index, data_type, self.server_major))
             .collect::<Vec<_>>()
             .join(", ");
         let insert = format!(
@@ -8535,7 +8536,17 @@ impl SqlServerBulkImportPlan {
             if self.requires_identity_insert {
                 statements.push_str(&format!("SET IDENTITY_INSERT {} OFF;\n", self.target_table));
             }
-            statements.push_str("THROW;\nEND CATCH");
+            // SQL Server 2005/2008 parse even an unreachable THROW before running
+            // the batch. Keep the original error on 2012+, and use a fixed format
+            // string on older servers so percent signs in server messages are data.
+            if self.server_major.is_some_and(|major| major >= 11) {
+                statements.push_str("THROW;\n");
+            } else {
+                statements.push_str(
+                    "DECLARE @dbx_error NVARCHAR(4000);\nSET @dbx_error = ERROR_MESSAGE();\nRAISERROR(N'%s', 16, 1, @dbx_error);\n",
+                );
+            }
+            statements.push_str("END CATCH");
             statements
         } else {
             insert
@@ -8554,6 +8565,7 @@ fn compile_sqlserver_bulk_import_plan(
     metadata: &[crate::db::sqlserver::SqlServerColumnMetadata],
     table: &str,
     schema: &str,
+    server_major: Option<u32>,
 ) -> Result<SqlServerBulkImportPlan, String> {
     let mut target_types = Vec::with_capacity(import_plan.target_columns.len());
     let mut requires_identity_insert = false;
@@ -8578,6 +8590,7 @@ fn compile_sqlserver_bulk_import_plan(
         target_columns: import_plan.target_columns.clone(),
         target_types,
         requires_identity_insert,
+        server_major,
     })
 }
 
@@ -8600,17 +8613,17 @@ async fn sqlserver_bulk_import_plan_for_pool(
             _ => return None,
         }
     };
-    let metadata = {
+    let (metadata, server_major) = {
         let mut client = client.lock().await;
         match crate::db::sqlserver::get_column_metadata(&mut client, schema, table).await {
-            Ok(metadata) => metadata,
+            Ok(metadata) => (metadata, crate::db::sqlserver::server_major_version(&mut client).await.ok()),
             Err(error) => {
                 log::debug!("SQL Server bulk metadata lookup failed; using SQL fallback: {error}");
                 return None;
             }
         }
     };
-    match compile_sqlserver_bulk_import_plan(import_plan, &metadata, table, schema) {
+    match compile_sqlserver_bulk_import_plan(import_plan, &metadata, table, schema, server_major) {
         Ok(plan) => Some(plan),
         Err(error) => {
             log::debug!("SQL Server bulk import is not eligible; using SQL fallback: {error}");
@@ -8713,8 +8726,14 @@ fn sqlserver_bulk_type_kind(data_type: &str) -> Option<SqlServerBulkTypeKind> {
     .then_some(SqlServerBulkTypeKind::Scalar)
 }
 
-fn sqlserver_bulk_conversion_expression(index: usize, data_type: &str) -> String {
+fn sqlserver_bulk_conversion_expression(index: usize, data_type: &str, server_major: Option<u32>) -> String {
     match sqlserver_bulk_type_kind(data_type) {
+        // Hex style 1 was added in SQL Server 2008. Earlier servers may
+        // silently store the text bytes of "0x..." instead. The bulk route
+        // has already validated the prefix and an even number of hex digits.
+        Some(SqlServerBulkTypeKind::Binary) if server_major.is_none_or(|major| major < 10) => format!(
+            r#"CASE WHEN [c{index}] IS NULL THEN NULL ELSE CONVERT({data_type}, CAST(N'' AS XML).value('xs:hexBinary(substring(sql:column("c{index}"), 3))', 'varbinary(max)')) END"#
+        ),
         Some(SqlServerBulkTypeKind::Binary) => format!("CONVERT({data_type}, [c{index}], 1)"),
         Some(SqlServerBulkTypeKind::Scalar) => format!("CONVERT({data_type}, [c{index}])"),
         None => unreachable!("SQL Server bulk plan validates target types before building SQL"),
@@ -16898,7 +16917,7 @@ second</t></si>
             sqlserver_test_column("payload", "varbinary(max)", false, false, false),
         ];
 
-        let plan = compile_sqlserver_bulk_import_plan(&import_plan, &metadata, "events", "dbo").unwrap();
+        let plan = compile_sqlserver_bulk_import_plan(&import_plan, &metadata, "events", "dbo", Some(16)).unwrap();
         let sql = plan.batch_sql("#dbx_import_test", true);
 
         assert!(plan.requires_identity_insert);
@@ -16925,6 +16944,7 @@ second</t></si>
             target_columns: vec!["payload".to_string()],
             target_types: vec!["varbinary(max)".to_string()],
             requires_identity_insert: false,
+            server_major: Some(16),
         };
 
         for value in [
@@ -16983,6 +17003,7 @@ second</t></si>
             target_columns: vec!["payload".to_string()],
             target_types: vec!["varbinary(max)".to_string()],
             requires_identity_insert: false,
+            server_major: Some(16),
         };
 
         // Generator values are not hex-encoded, so the staging CONVERT(..., 1)
@@ -17005,6 +17026,7 @@ second</t></si>
             target_columns: vec!["name".to_string()],
             target_types: vec!["nvarchar(100)".to_string()],
             requires_identity_insert: false,
+            server_major: Some(16),
         };
 
         // Non-binary generator columns stay on the bulk route.
@@ -17028,12 +17050,60 @@ second</t></si>
     }
 
     #[test]
+    fn sqlserver_bulk_legacy_binary_decodes_hex_and_preserves_nulls() {
+        for version in [None, Some(9)] {
+            let binary = sqlserver_bulk_conversion_expression(1, "binary(8)", version);
+            assert!(binary.starts_with("CASE WHEN [c1] IS NULL THEN NULL ELSE CONVERT(binary(8),"));
+            assert!(binary.contains(r#"xs:hexBinary(substring(sql:column("c1"), 3))"#));
+            assert_eq!(sqlserver_bulk_conversion_expression(0, "int", version), "CONVERT(int, [c0])");
+        }
+        assert_eq!(sqlserver_bulk_conversion_expression(1, "binary(8)", Some(10)), "CONVERT(binary(8), [c1], 1)");
+    }
+
+    #[test]
+    fn sqlserver_bulk_catch_uses_version_compatible_rethrow_after_cleanup() {
+        for server_major in [None, Some(9), Some(10), Some(11), Some(16)] {
+            for (identity, truncate) in [(true, true), (true, false), (false, true), (false, false)] {
+                let plan = SqlServerBulkImportPlan {
+                    target_table: "[dbo].[events]".to_string(),
+                    target_columns: vec!["id".to_string()],
+                    target_types: vec!["int".to_string()],
+                    requires_identity_insert: identity,
+                    server_major,
+                };
+                let sql = plan.batch_sql("#dbx_import_test", truncate).write_target;
+                if !identity && !truncate {
+                    assert!(sql.starts_with("INSERT INTO"));
+                    assert!(!sql.contains("CATCH"));
+                    continue;
+                }
+                let (_, catch) = sql.split_once("BEGIN CATCH\n").unwrap();
+                let mut cleanup = String::from("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;\n");
+                if identity {
+                    cleanup.push_str("SET IDENTITY_INSERT [dbo].[events] OFF;\n");
+                }
+                let rethrow = catch.strip_prefix(&cleanup).unwrap();
+                if matches!(server_major, Some(11 | 16)) {
+                    assert_eq!(rethrow, "THROW;\nEND CATCH");
+                } else {
+                    assert!(!sql.contains("THROW"));
+                    assert!(
+                        rethrow.starts_with("DECLARE @dbx_error NVARCHAR(4000);\nSET @dbx_error = ERROR_MESSAGE();")
+                    );
+                    assert!(rethrow.ends_with("RAISERROR(N'%s', 16, 1, @dbx_error);\nEND CATCH"));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn sqlserver_bulk_identity_truncate_turns_identity_insert_off_before_commit() {
         let plan = SqlServerBulkImportPlan {
             target_table: "[dbo].[events]".to_string(),
             target_columns: vec!["id".to_string()],
             target_types: vec!["int".to_string()],
             requires_identity_insert: true,
+            server_major: Some(16),
         };
 
         let sql = plan.batch_sql("#dbx_import_test", true).write_target;
@@ -17054,6 +17124,7 @@ second</t></si>
             target_columns: vec!["id".to_string()],
             target_types: vec!["int".to_string()],
             requires_identity_insert: true,
+            server_major: Some(16),
         };
 
         let sql = plan.batch_sql("#dbx_import_test", false).write_target;
@@ -17076,7 +17147,7 @@ second</t></si>
             sqlserver_test_column("created_at", "datetime2(7)", false, false, false),
         ];
 
-        let plan = compile_sqlserver_bulk_import_plan(&import_plan, &metadata, "events", "dbo").unwrap();
+        let plan = compile_sqlserver_bulk_import_plan(&import_plan, &metadata, "events", "dbo", Some(16)).unwrap();
         let sql = plan.batch_sql("#dbx_import_test", false);
 
         assert!(!plan.requires_identity_insert);
@@ -17090,15 +17161,16 @@ second</t></si>
         let import_plan = CompiledImportPlan::from_source_indexes(vec![0], vec!["version".to_string()], vec![None]);
 
         let rowversion = vec![sqlserver_test_column("version", "rowversion", false, false, false)];
-        let error = compile_sqlserver_bulk_import_plan(&import_plan, &rowversion, "events", "dbo").unwrap_err();
+        let error =
+            compile_sqlserver_bulk_import_plan(&import_plan, &rowversion, "events", "dbo", Some(16)).unwrap_err();
         assert!(error.contains("rowversion"));
 
         let computed = vec![sqlserver_test_column("version", "int", false, true, false)];
-        let error = compile_sqlserver_bulk_import_plan(&import_plan, &computed, "events", "dbo").unwrap_err();
+        let error = compile_sqlserver_bulk_import_plan(&import_plan, &computed, "events", "dbo", Some(16)).unwrap_err();
         assert!(error.contains("computed"));
 
         let hidden = vec![sqlserver_test_column("version", "datetime2(7)", false, false, true)];
-        let error = compile_sqlserver_bulk_import_plan(&import_plan, &hidden, "events", "dbo").unwrap_err();
+        let error = compile_sqlserver_bulk_import_plan(&import_plan, &hidden, "events", "dbo", Some(16)).unwrap_err();
         assert!(error.contains("hidden/generated"));
     }
 
@@ -17191,6 +17263,7 @@ second</t></si>
             target_columns: vec!["name".to_string()],
             target_types: vec!["nvarchar(100)".to_string()],
             requires_identity_insert: false,
+            server_major: Some(16),
         };
         let scalar_rows = vec![vec![serde_json::json!("Tieng Viet")]];
         let structured_rows = vec![vec![serde_json::json!({"nested": true})]];

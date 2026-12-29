@@ -2701,6 +2701,12 @@ func TestListTablesSessionUserFallsBackToUserObjectsWhenDictionaryViewIsMissing(
 func TestListObjectsSessionUserTableQueryUsesUserObjectsInsteadOfMviews(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{
+			queryContains: "CURRENT_SCHEMA",
+			args:          []driver.Value{},
+			columns:       []string{"SCHEMA"},
+			rows:          [][]driver.Value{{"APP"}},
+		},
+		{
 			queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')",
 			args:          []driver.Value{},
 			columns:       []string{"USER"},
@@ -2715,12 +2721,12 @@ func TestListObjectsSessionUserTableQueryUsesUserObjectsInsteadOfMviews(t *testi
 	})
 	s := newServer()
 	s.db = db
-	objects, err := s.listObjects("APP", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
+	objects, err := s.listObjects("", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
 	if err != nil {
 		t.Fatalf("session-user table objects should not require USER_MVIEWS, got %v", err)
 	}
-	if scripted.next != 2 {
-		t.Fatalf("expected session-user lookup and USER_OBJECTS query; got %d queries", scripted.next)
+	if scripted.next != 3 || scripted.unexpectedQuery {
+		t.Fatalf("expected current schema, session-user lookup and USER_OBJECTS query; got %d queries (unexpected query: %t)", scripted.next, scripted.unexpectedQuery)
 	}
 	if len(objects) != 1 || objects[0].Name != "ORDERS" || objects[0].ObjectType != "TABLE" || objects[0].Schema != "APP" {
 		t.Fatalf("unexpected objects: %#v", objects)

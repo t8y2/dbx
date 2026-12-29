@@ -111,4 +111,7 @@ dbx-devtest-connections.json
 # Real database integration credentials (see docs/TEST_ENVIRONMENTS.md)
 /docs/TEST_ENVIRONMENTS.md
 .wrangler/
+
+# Kylin 兼容构建产物
+dist-kylin/
 spark-paimon-merge.bundle

@@ -32,16 +32,22 @@ const CASES: { name: string; value: unknown; normalized: number | undefined; sta
 ];
 
 describe("ssh local port helpers", () => {
-  it.each(CASES)("normalizes $name", ({ value, normalized }) => {
-    expect(normalizeSshLocalPort(value)).toBe(normalized);
+  it("normalizes $name", () => {
+    for (const { value, normalized } of CASES) {
+      expect(normalizeSshLocalPort(value)).toBe(normalized);
+    }
   });
 
-  it.each(CASES)("classifies $name", ({ value, state }) => {
-    expect(sshLocalPortState(value)).toBe(state);
+  it("classifies $name", () => {
+    for (const { value, state } of CASES) {
+      expect(sshLocalPortState(value)).toBe(state);
+    }
   });
 
-  it.each(CASES)("maps $name to the form value", ({ value, editable }) => {
-    expect(editableSshLocalPort(value)).toBe(editable);
+  it("maps $name to the form value", () => {
+    for (const { value, editable } of CASES) {
+      expect(editableSshLocalPort(value)).toBe(editable);
+    }
   });
 
   it("keeps out-of-range and fractional values invalid after the form round trip, and non-numbers unset", () => {
@@ -82,8 +88,10 @@ describe("sshLocalPortSupportedForConnection", () => {
     { name: "proxy_route ignored for message queues", config: { db_type: "mq", driver_profile: "kafka" }, mqSystemKind: "kafka", pluginProxyRoute: true, supported: true },
   ];
 
-  it.each(CASES)("reports $name as supported: $supported", ({ config, mqSystemKind, pluginProxyRoute, supported }) => {
-    expect(sshLocalPortSupportedForConnection(config, mqSystemKind, pluginProxyRoute)).toBe(supported);
+  it("reports $name as supported: $supported", () => {
+    for (const { config, mqSystemKind, pluginProxyRoute, supported } of CASES) {
+      expect(sshLocalPortSupportedForConnection(config, mqSystemKind, pluginProxyRoute)).toBe(supported);
+    }
   });
 });
 

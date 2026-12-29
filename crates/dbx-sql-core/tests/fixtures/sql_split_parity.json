@@ -1,0 +1,82 @@
+[
+  {
+    "name": "predicate_set_identifier_keeps_set_continuation",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = set\n\n\nSET a = 1;",
+    "statements": 1
+  },
+  {
+    "name": "trailing_do_identifier_keeps_do_action",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do\n\n\nDO NOTHING;",
+    "statements": 1
+  },
+  {
+    "name": "numeric_assignment_target_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET col1 = excluded.col1\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "dollar_assignment_target_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET total$ = excluded.total$\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "do_update_action_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) DO UPDATE SET a = excluded.a\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "do_nothing_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) DO NOTHING\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "predicate_set_identifier_with_is_keeps_continuation",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE set IS TRUE\n\n\nSET a = 2;",
+    "statements": 1
+  },
+  {
+    "name": "predicate_update_identifier_splits_next_update",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE update IS TRUE\n\n\nUPDATE SET a = 1;",
+    "statements": 2
+  },
+  {
+    "name": "quoted_assignment_target_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET \"a\" = 2\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "paren_assignment_target_splits_next_set",
+    "sql": "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET (a, b) = ROW(1, 2)\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "join_conflict_alias_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT conflict.id FROM src AS conflict JOIN x ON conflict.id = x.id\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "join_conflict_column_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT src.id FROM src JOIN x ON /* join */ conflict /* column */ = x.id\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "join_conflict_boolean_splits_next_set",
+    "sql": "INSERT INTO dst(id) SELECT src.id FROM src JOIN x ON conflict\n\n\nSET statement_timeout = 0;",
+    "statements": 2
+  },
+  {
+    "name": "commented_conflict_target_keeps_update",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON /* upsert */ CONFLICT /* index */ (id) DO\n\n\nUPDATE SET id = excluded.id;",
+    "statements": 1
+  },
+  {
+    "name": "named_conflict_target_keeps_set",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON CONFLICT ON /* name */ CONSTRAINT dst_pkey DO UPDATE\n\n\nSET id = excluded.id;",
+    "statements": 1
+  },
+  {
+    "name": "targetless_conflict_keeps_do",
+    "sql": "INSERT INTO dst(id) VALUES (1) ON CONFLICT -- no target\n\n\nDO NOTHING;",
+    "statements": 1
+  }
+]

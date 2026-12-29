@@ -160,10 +160,17 @@ fn histories_are_ordered_newest_first_and_do_not_use_a_different_dialects_error_
         [NativeJobCatalogDialect::Oracle, NativeJobCatalogDialect::OceanbaseOracle, NativeJobCatalogDialect::Dameng]
     {
         let queries = native_job_catalog_queries(dialect, &target, NativeJobCatalogPart::History).unwrap();
-        assert!(queries[0].sql.ends_with("ORDER BY J.LOG_DATE DESC, J.LOG_ID DESC"));
+        assert!(queries[0].sql.contains("ORDER BY J.LOG_DATE DESC, J.LOG_ID DESC"));
+        assert!(queries[0].sql.ends_with(") WHERE ROWNUM <= 201"));
         assert_eq!(queries[0].limit, 200);
         assert!(!queries[0].sql.contains("ERROR#"));
     }
+    let dm_native =
+        NativeJobRef::DamengNative { scope: target.scope().clone(), job_id: "41".into(), name: "Job".into() };
+    let dm_history =
+        native_job_catalog_queries(NativeJobCatalogDialect::Dameng, &dm_native, NativeJobCatalogPart::History).unwrap();
+    assert!(dm_history[0].sql.contains("ORDER BY J.EXEC_ID DESC"));
+    assert!(dm_history[0].sql.ends_with(") WHERE ROWNUM <= 201"));
 }
 
 #[test]

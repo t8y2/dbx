@@ -13,6 +13,12 @@ function functionNames(doc: string, databaseType: TestDatabaseType = "oracle"): 
 }
 
 describe("sqlFunctionNameRanges", () => {
+  it("handles deep indentation before punctuation and comments between names", () => {
+    const indent = " ".repeat(64);
+    expect(functionNames(`SELECT type\n${indent}, upper(col) FROM t`, "mysql")).toEqual(["upper"]);
+    expect(functionNames(`INSERT INTO /* target */ -- table\n${indent}t (a) VALUES (1)`, "mysql")).toEqual([]);
+  });
+
   it("recovers function calls that lang-sql tags as keywords or identifiers", () => {
     // #16791: `count`/`cast` are Keyword tokens (so they took the keyword colour) and
     // `nvl`/`upper` are Identifier tokens (so they took the field colour). The grammar
@@ -76,5 +82,17 @@ describe("sqlFunctionNameRanges", () => {
     // Dialect `Builtin` words are intentionally handled by the builtin token instead.
     expect(functionNames("SELECT my_udf(a) FROM t", "mysql")).toEqual(["my_udf"]);
     expect(functionNames("SELECT my_udf(a) FROM t", "postgres")).toEqual(["my_udf"]);
+  });
+
+  it("checks what separates two names in linear time", () => {
+    // A wrapped PL/SQL line (`                             || ' -> ' || x`) puts a run of
+    // spaces between two names. The separation test used to allow a run of spaces inside
+    // a repetition, so a slice ending in `||` backtracked exponentially: ~30 spaces froze
+    // the editor for seconds on every decoration rebuild (paste, typing, scrolling).
+    const doc = `SELECT aaa\n${" ".repeat(200)}|| ' -> ' || bbb(1)\nFROM t`;
+    const startedAt = performance.now();
+    expect(functionNames(doc)).toEqual(["bbb"]);
+    // Linear scanning needs well under a millisecond here; the old regex never returned.
+    expect(performance.now() - startedAt).toBeLessThan(1000);
   });
 });

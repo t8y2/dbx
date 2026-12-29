@@ -8849,7 +8849,7 @@ export const useQueryStore = defineStore("query", () => {
 
         const current = execution.current();
         if (current) {
-          if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+          if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
           if (allResults.length > 1) {
             const activeResultIndex = allResults.findIndex((result) => !isQueryExecutionErrorResult(result));
             const resultIndex = preservedResultIndex(allResults, current.activeResultIndex, options?.preserveActiveResultIndex) ?? (activeResultIndex >= 0 ? activeResultIndex : 0);
@@ -9321,7 +9321,7 @@ export const useQueryStore = defineStore("query", () => {
           const failedPage = paginationResult && allResults.find(isQueryExecutionErrorResult);
           if (failedPage) throw queryResultFailure(failedPage);
           reconcileBatchSqlResults(current, executionId, allResults);
-          if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+          if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
           const activeGroupIndex = current.activeResultIndex;
           const activeGroupResults = current.results;
           const previousDisplayedResults = [current.result, ...(current.results ?? [])];
@@ -9653,6 +9653,23 @@ export const useQueryStore = defineStore("query", () => {
         };
       }
       const releaseDiscardedResponse = (results: QueryResult[]) => {
+        // A cancelled offset fetch or a local timeout can discard the rows
+        // even though MySQL rolled back the transaction. A later transaction
+        // on the same tab must keep its own session and pending work.
+        if (execution.waitForMysqlResponse) {
+          for (const result of results) {
+            if (!result.manual_transaction_session_ended) continue;
+            if (result.large_value_context?.txnSessionId) result.large_value_context = undefined;
+          }
+          // Every preserved statement is marked ended, but only the failing
+          // statement carries the rollback outcome. Keep it visible even when
+          // the page itself must remain unchanged.
+          const failure = results.find((result) => result.manual_transaction_session_ended && result.execution_error && result.manual_transaction_session_id === tab.txnSessionId);
+          if (failure && tab.txnSessionId && findExecutionTab(id) === tab) {
+            clearManualTransactionSession(tab);
+            tab.txnNotice = failure.error?.transactionOutcome === "rolled_back" ? i18n.global.t("backendErrors.transaction.executionFailed") + " " + i18n.global.t("toolbar.txnRollbackConfirmed") : i18n.global.t("backendErrors.transaction.rollbackFailed");
+          }
+        }
         void releaseResultLargeValues(...results);
         if (paginationResult) closeDiscardedCursors(results, previousPaginationCursor);
         else if (editorRead?.parallel) closeDiscardedCursors(results);
@@ -9883,7 +9900,8 @@ export const useQueryStore = defineStore("query", () => {
                   resultSessionId ? undefined : classificationSql,
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
-                const results = await (effectiveDbType === "sqlserver"
+                execution.waitForMysqlResponse = effectiveDbType === "mysql" && conn?.db_type === "mysql";
+                const results = await (effectiveDbType === "sqlserver" || execution.waitForMysqlResponse
                   ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, undefined, undefined, true)
                   : deferLobs
                     ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, reportCompilationErrors ? true : undefined, true)
@@ -10240,7 +10258,7 @@ export const useQueryStore = defineStore("query", () => {
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
         }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
-        if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
+        if (captureResultRun && current.isCancelling && !execution.waitForMysqlResponse && restorePendingResultRun(current, executionId)) return false;
         if (successfulOracleSchemaChanges > 0) {
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulOracleSchemaChanges;
         }
@@ -10561,8 +10579,9 @@ export const useQueryStore = defineStore("query", () => {
       if (editorRead?.parallel && execution.cancelled()) return false;
       const current = publicationTarget();
       if (current) {
-        failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
-        const restoredRetainedResult = captureResultRun && (current.isCancelling || !executionDispatched) && restorePendingResultRun(current, executionId);
+        const localCancellation = current.isCancelling === true && !execution.waitForMysqlResponse;
+        failBatchSqlExecution(current, executionId, e, localCancellation);
+        const restoredRetainedResult = captureResultRun && (localCancellation || !executionDispatched) && restorePendingResultRun(current, executionId);
         if (restoredRetainedResult) {
           queryExecutionLog("info", "retained-result:restored-after-abort", { traceId, elapsed: elapsed() });
           return false;
@@ -10655,7 +10674,7 @@ export const useQueryStore = defineStore("query", () => {
         if (!current.liveQueryMessages?.length) current.liveQueryMessages = undefined;
         const liveBatch = liveBatchSqlExecutions.get(current);
         if (liveBatch?.executionId === executionId) current.batchSqlExecution = liveBatch;
-        finishBatchSqlExecution(current, executionId, current.isCancelling === true);
+        finishBatchSqlExecution(current, executionId, current.isCancelling === true && !execution.waitForMysqlResponse);
         if (editorRead?.parallel && owner?.pendingResultRun) {
           if (producedResult && editorRead.output?.result) captureParallelResult(owner, editorRead.output, owner.pendingResultRun, editorRead.analyze);
           else if (!owner.activeResultRunId) restorePendingResultRun(owner, executionId);

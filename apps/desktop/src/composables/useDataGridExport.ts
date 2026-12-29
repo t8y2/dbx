@@ -1276,12 +1276,19 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   async function runExclusiveExport(action: () => Promise<void>) {
     const finish = tryStartExclusiveActivation(exportGuard);
     if (!finish) return;
-    currentExportViewId = undefined;
+    // Keep the queued export attached until a new export actually takes
+    // over the progress dialog. The save dialog may still be cancelled.
     try {
       await action();
     } finally {
       finish();
     }
+  }
+
+  function claimLocalExportProgress() {
+    currentExportViewId = undefined;
+    if (exportCancelHandler) exportCancelHandler.value = null;
+    if (exportCanMinimize) exportCanMinimize.value = false;
   }
 
   async function readFullExtractorResult(): Promise<QueryResult> {
@@ -1714,14 +1721,32 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   async function exportCsv(target?: ExportTargetParam, columnIndexesParam?: number[]) {
     const { rowIds, columnIndexes } = normalizeExportTarget(target, columnIndexesParam);
     await runExclusiveExport(async () => {
+      let ownsLocalProgress = false;
       try {
         if (await exportLocalSnapshot("csv", rowIds, columnIndexes, true)) return;
         if (await exportQueryResultViaBackend("csv", rowIds, false, "name", true, undefined, false, columnIndexes)) return;
         if (await exportFullTableDataViaBackend("csv", rowIds, "name", true, undefined, false, columnIndexes)) return;
         if (await exportMemoryDataFile("csv", rowIds, columnIndexes, true)) return;
 
+        let outputPath = exportFileName("export", "csv");
+        if (isTauriRuntime()) {
+          const isSourceCurrent = captureExportConfirmationSource();
+          const path = await promptExportSavePath({
+            defaultFileName: outputPath,
+            filters: [{ name: "CSV", extensions: ["csv"] }],
+            preferredPath: useSettingsStore().editorSettings.preferredExportPath,
+          });
+          if (!path) return;
+          if (!isSourceCurrent()) {
+            toast(t("exportProgress.connectionChanged"), 5000);
+            return;
+          }
+          outputPath = path;
+        }
         const needsFullExport = rowIds === undefined && !!fullExportResult && !hasCompleteLocalResult?.value;
-        if (needsFullExport && exportProgressDialog && exportProgressState) {
+        if (needsFullExport && exportProgressState) {
+          claimLocalExportProgress();
+          ownsLocalProgress = true;
           exportProgressState.value = {
             title: exportProgressTitle(),
             tableName: tableMeta.value?.tableName || "",
@@ -1735,7 +1760,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             startedAt: Date.now(),
             finishedAt: undefined,
           };
-          exportProgressDialog.value = true;
+          if (exportProgressDialog) exportProgressDialog.value = true;
         }
         const result = await resultToExport({ rowIds, columnIndexes }, (info) => {
           if (needsFullExport && exportProgressState && exportProgressState.value.status === "Running") {
@@ -1759,19 +1784,6 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             totalRows: result.rows.length,
           };
         }
-        let outputPath = exportFileName("export", "csv");
-        if (isTauriRuntime()) {
-          const path = await promptExportSavePath({
-            defaultFileName: outputPath,
-            filters: [{ name: "CSV", extensions: ["csv"] }],
-            preferredPath: useSettingsStore().editorSettings.preferredExportPath,
-          });
-          if (!path) {
-            if (exportProgressDialog) exportProgressDialog.value = false;
-            return;
-          }
-          outputPath = path;
-        }
         await api.exportQueryResultCsv(outputPath, result.columns, result.rows, csvExportMode(useSettingsStore().editorSettings), csvNullLiteralForExportContext(context.value, useSettingsStore().editorSettings.csvNullMode), useSettingsStore().editorSettings.csvWithoutBom);
         if (needsFullExport && exportProgressState) {
           exportProgressState.value = {
@@ -1785,7 +1797,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         }
         notifyExportSuccess(outputPath);
       } catch (e: any) {
-        if (exportProgressState && exportProgressState.value.status !== "Unknown") {
+        if (ownsLocalProgress && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
             status: "Error",
@@ -2044,6 +2056,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const exportLoadedOnly = canRequeryQueryResult && exportOptions.exportScope === "loaded";
 
     await runExclusiveExport(async () => {
+      let ownsLocalProgress = false;
       try {
         if (isTauriRuntime() && !isSourceCurrent()) throw new Error("Export result context changed");
         if (!exportLoadedOnly) {
@@ -2066,9 +2079,15 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             if (!path) return;
             outputPath = path;
           }
+          if (!isSourceCurrent()) {
+            toast(t("exportProgress.connectionChanged"), 5000);
+            return;
+          }
         }
         const needsFullExport = fullScope && rowIds === undefined && !!fullExportResult && !hasCompleteLocalResult?.value;
-        if (needsFullExport && exportProgressDialog && exportProgressState) {
+        if (needsFullExport && exportProgressState) {
+          claimLocalExportProgress();
+          ownsLocalProgress = true;
           exportProgressState.value = {
             title: exportProgressTitle(),
             tableName: tableMeta.value?.tableName || "",
@@ -2082,7 +2101,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             startedAt: Date.now(),
             finishedAt: undefined,
           };
-          exportProgressDialog.value = true;
+          if (exportProgressDialog) exportProgressDialog.value = true;
         }
         const result = await resultToExport(
           { rowIds, columnIndexes },
@@ -2123,7 +2142,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
           await api.openQueryResultTempFile(outputPath);
         }
       } catch (e: any) {
-        if (exportProgressState) {
+        if (ownsLocalProgress && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
             status: "Error",

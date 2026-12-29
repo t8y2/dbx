@@ -13,6 +13,7 @@ const apiMock = vi.hoisted(() => ({
   startTableExport: vi.fn(),
   cancelTableExport: vi.fn(),
   saveEditorSettings: vi.fn(async () => {}),
+  createQueryResultTempFile: vi.fn(),
   exportQueryResultCsv: vi.fn(),
   exportQueryResultXlsx: vi.fn(),
   exportQueryResultJson: vi.fn(),
@@ -204,6 +205,7 @@ function buildExportHarness(
     resolveSourceValues: options.resolveSourceValues,
     fullExportResult,
     queryResultExportRequest,
+    captureQueryResultExportRequest: (queued) => (queued ? queryResultExportRequest : undefined),
     hasCompleteLocalResult: computed(() => !!options.completeLocalResult),
     completeLocalResult: computed(() => options.completeLocalResult),
     allExportResults: computed(() => options.allExportResults),
@@ -306,7 +308,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   apiMock.extractDataGridSelection.mockReset();
   runtimeMock.isTauri = false;
-  dialogMock.save.mockResolvedValue(null);
+  dialogMock.save.mockReset().mockResolvedValue(null);
   sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValue("batch");
   clipboardMock.copyToClipboard.mockResolvedValue(undefined);
   apiMock.startQueryResultExport.mockImplementation(async (_request, onProgress) => {
@@ -618,6 +620,97 @@ test("MySQL joined query SQL export keeps result aliases instead of source colum
   } finally {
     download.restore();
   }
+});
+
+test.each(["csv", "xlsx", "openXlsx"])("aborts a fallback %s export when the query changes while choosing its destination", async (format) => {
+  runtimeMock.isTauri = true;
+  const exportSql = ref("SELECT * FROM users");
+  const { composable, fullExportResult, exportProgressDialog } = buildExportHarness({
+    databaseType: "mongodb",
+    get exportSql() {
+      return exportSql.value;
+    },
+  });
+  const choosePath = format === "openXlsx" ? apiMock.createQueryResultTempFile : dialogMock.save;
+  choosePath.mockImplementationOnce(async () => {
+    exportSql.value = "SELECT * FROM orders";
+    return format === "csv" ? "/tmp/users.csv" : "/tmp/users.xlsx";
+  });
+  if (format === "openXlsx") await composable.openXlsx();
+  else if (format === "xlsx") await composable.exportXlsx();
+  else await composable.exportCsv();
+  assert.equal(choosePath.mock.calls.length, 1);
+  assert.equal(exportProgressDialog.value, false);
+  assert.equal(fullExportResult.mock.calls.length, 0);
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 0);
+  assert.equal(apiMock.exportQueryResultXlsx.mock.calls.length, 0);
+  assert.deepEqual(toastMock.mock.calls.at(-1), ["exportProgress.connectionChanged", 5000]);
+});
+
+test("cancelling a query CSV save leaves the full-result fallback idle and ready for retry", async () => {
+  runtimeMock.isTauri = true;
+  const { composable, fullExportResult, exportProgressDialog, exportProgressState, exportCancelHandler } = buildExportHarness({ databaseType: "mongodb" });
+  dialogMock.save.mockResolvedValueOnce(null).mockResolvedValueOnce("/tmp/retry.csv");
+  fullExportResult.mockResolvedValue({ columns: ["id", "name"], rows: [[1, "Ada"]], affected_rows: 1, execution_time_ms: 1 });
+
+  await composable.exportCsv();
+  assert.equal(exportProgressDialog.value, false);
+  assert.equal(exportProgressState.value.status, "");
+  assert.equal(exportCancelHandler.value, null);
+  assert.equal(fullExportResult.mock.calls.length, 0);
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 0);
+
+  await composable.exportCsv();
+  assert.equal(dialogMock.save.mock.calls.length, 2);
+  assert.equal(fullExportResult.mock.calls.length, 1);
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+  assert.equal(apiMock.exportQueryResultCsv.mock.calls[0][0], "/tmp/retry.csv");
+  assert.equal(exportProgressState.value.status, "Done");
+});
+
+test.each([
+  ["csv", "cancel"],
+  ["csv", "error"],
+  ["xlsx", "cancel"],
+  ["xlsx", "error"],
+])("a %s save dialog %s preserves an earlier queued query export and allows a retry", async (format, outcome) => {
+  runtimeMock.isTauri = true;
+  useSettingsStore().editorSettings.defaultExportMode = "queued";
+  dialogMock.save.mockResolvedValueOnce("/tmp/initial.csv");
+  if (outcome === "cancel") dialogMock.save.mockResolvedValueOnce(null);
+  else dialogMock.save.mockRejectedValueOnce(new Error("Cannot open picker"));
+  dialogMock.save.mockResolvedValueOnce("/tmp/retry.csv");
+  const { composable, exportProgressState, exportCancelHandler } = buildExportHarness();
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  apiMock.startQueryResultExport.mockImplementationOnce(async (request, onProgress) => {
+    await pending;
+    const done = { exportId: request.exportId, tableName: "", rowsExported: 2, totalRows: 2, status: "Done" };
+    onProgress(done);
+    return done;
+  });
+
+  try {
+    await composable.exportCsv();
+    await vi.waitFor(() => assert.equal(apiMock.startQueryResultExport.mock.calls.length, 1));
+    if (format === "xlsx") await composable.exportXlsx();
+    else await composable.exportCsv();
+    assert.equal(dialogMock.save.mock.calls.length, 2);
+    assert.equal(apiMock.startQueryResultExport.mock.calls.length, 1);
+    assert.equal(exportProgressState.value.filePath, "/tmp/initial.csv");
+    assert.equal(exportProgressState.value.status, "Running");
+  } finally {
+    finish();
+  }
+  await vi.waitFor(() => assert.equal(exportProgressState.value.status, "Done"));
+  assert.equal(exportCancelHandler.value, null);
+  await composable.exportCsv();
+  await vi.waitFor(() => assert.equal(exportProgressState.value.status, "Done"));
+  assert.equal(apiMock.startQueryResultExport.mock.calls.length, 2);
+  assert.equal(exportProgressState.value.filePath, "/tmp/retry.csv");
+  assert.equal(exportCancelHandler.value, null);
 });
 
 test("non-SQL query exports do not forward the INSERT mode", async () => {

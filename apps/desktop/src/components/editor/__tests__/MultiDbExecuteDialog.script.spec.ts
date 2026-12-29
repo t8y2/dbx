@@ -109,12 +109,12 @@ it("does not silently rebind a removed target to a different connection with the
 
 it("previews and validates the destination default schema before allowing execution", async () => {
   vi.spyOn(api, "listDatabases").mockResolvedValue([{ name: "app" }]);
-  const schemas = vi.spyOn(api, "listSchemaInfos").mockResolvedValue([{ name: "public" }]);
+  const schemas = vi.spyOn(api, "listSchemas").mockResolvedValue(["public"]);
   const run = vi.fn();
   const { execute, dispose } = mountScript(run, "postgres");
   try {
     await vi.waitFor(() => expect(document.body.textContent).toContain("multiDbExecute.targetSchemaMissing"));
-    expect(schemas).toHaveBeenCalledWith("second", "app", true);
+    expect(schemas).toHaveBeenCalledWith("second", "app");
     expect(document.body.textContent).toContain("second / app / reporting");
     expect(execute().disabled).toBe(true);
     execute().click();

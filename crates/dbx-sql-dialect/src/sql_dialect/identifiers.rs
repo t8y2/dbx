@@ -212,9 +212,13 @@ pub fn quote_table_identifier(database_type: Option<DatabaseType>, name: &str) -
         // storesUpperCaseIdentifiers=true / supportsMixedCaseIdentifiers=false), so
         // `select * from rs_salest_budget` resolves to RS_SALEST_BUDGET. Quoting the
         // name preserves its case instead, and the generated UPDATE then finds no such
-        // table (#11986). Emit simple names unquoted, as Informix does; a name that
-        // needs quoting keeps the generic double-quote form.
-        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) => name.to_string(),
+        // table (#11986). Emit simple non-reserved names unquoted, as Informix does; a
+        // name that needs quoting keeps the generic double-quote form. The reserved-word
+        // gate is shared with the structure editor's `quote_ident` so both Sundb arms
+        // never drift apart (#18160).
+        Some(DatabaseType::Sundb) if is_simple_informix_identifier(name) && !is_sundb_reserved_identifier(name) => {
+            name.to_string()
+        }
         Some(DatabaseType::SqlServer) => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
     }
@@ -260,6 +264,136 @@ fn is_explicitly_quoted_identifier(name: &str) -> bool {
         && ((name.starts_with('"') && name.ends_with('"'))
             || (name.starts_with('`') && name.ends_with('`'))
             || (name.starts_with('[') && name.ends_with(']')))
+}
+
+/// SUNDB keeps its reserved-word list server-side (the driver's `getSQLKeywords()` reads
+/// `DICTIONARY_SCHEMA.IMPLEMENTATION_INFO@LOCAL`), so it cannot be enumerated offline. This
+/// subset follows the Oracle reserved words SUNDB's DDL surface is patterned on (`DUAL`,
+/// `COMMENT ON`, `SET SCHEMA`, sequence DDL) and covers the words generated statements can
+/// actually emit as bare identifiers. Quoting a non-reserved name is always safe (a quoted
+/// name exact-matches its stored spelling), so the list errs toward inclusion; baring a
+/// missed word only risks the pre-#18156 quoted form, which was the previous behavior.
+/// Notably *excluded* are names the editor legitimately meets that sqlparser would flag:
+/// `STATUS` (#18156's own column), `YEAR` (#12002), `NAME`, `TYPE`, `DATA`, `COUNT`. The
+/// classic Oracle list also reserves `LEVEL` (`FOR UPDATE` / `LEVEL` in hierarchical
+/// queries), so it stays in the subset — quoting it costs nothing and baring it risks a
+/// syntax error.
+const SUNDB_RESERVED_IDENTIFIERS: &[&str] = &[
+    "ACCESS",
+    "ADD",
+    "ALL",
+    "ALTER",
+    "AND",
+    "ANY",
+    "AS",
+    "ASC",
+    "AUDIT",
+    "BETWEEN",
+    "BY",
+    "CHAR",
+    "CHECK",
+    "CLUSTER",
+    "COLUMN",
+    "COMMENT",
+    "COMPRESS",
+    "CONNECT",
+    "CREATE",
+    "CURRENT",
+    "DATE",
+    "DECIMAL",
+    "DEFAULT",
+    "DELETE",
+    "DESC",
+    "DISTINCT",
+    "DROP",
+    "ELSE",
+    "EXCLUSIVE",
+    "EXISTS",
+    "FILE",
+    "FLOAT",
+    "FOR",
+    "FROM",
+    "GRANT",
+    "GROUP",
+    "HAVING",
+    "IDENTIFIED",
+    "IMMEDIATE",
+    "IN",
+    "INCREMENT",
+    "INDEX",
+    "INITIAL",
+    "INSERT",
+    "INTEGER",
+    "INTERSECT",
+    "INTO",
+    "IS",
+    "LEVEL",
+    "LIKE",
+    "LOCK",
+    "LONG",
+    "MAXEXTENTS",
+    "MINUS",
+    "MLSLABEL",
+    "MODE",
+    "MODIFY",
+    "NOAUDIT",
+    "NOCOMPRESS",
+    "NOT",
+    "NOWAIT",
+    "NULL",
+    "NUMBER",
+    "OF",
+    "OFFLINE",
+    "ON",
+    "ONLINE",
+    "OPTION",
+    "OR",
+    "ORDER",
+    "PCTFREE",
+    "PRIOR",
+    "PUBLIC",
+    "RAW",
+    "RENAME",
+    "RESOURCE",
+    "REVOKE",
+    "ROW",
+    "ROWID",
+    "ROWNUM",
+    "ROWS",
+    "SELECT",
+    "SESSION",
+    "SET",
+    "SHARE",
+    "SIZE",
+    "SMALLINT",
+    "START",
+    "SUCCESSFUL",
+    "SYNONYM",
+    "SYSDATE",
+    "TABLE",
+    "THEN",
+    "TO",
+    "TRIGGER",
+    "UID",
+    "UNION",
+    "UNIQUE",
+    "UPDATE",
+    "USER",
+    "VALIDATE",
+    "VALUES",
+    "VARCHAR",
+    "VARCHAR2",
+    "VIEW",
+    "WHENEVER",
+    "WHERE",
+    "WITH",
+];
+
+/// Whether `name` spells a SUNDB reserved word in the conservative subset above. Shared by
+/// the data layer's `quote_table_identifier` and the structure editor's `quote_ident`
+/// (dbx-sql-schema) so the two Sundb arms cannot drift apart (#18160).
+pub fn is_sundb_reserved_identifier(name: &str) -> bool {
+    SUNDB_RESERVED_IDENTIFIERS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
 }
 
 pub fn is_simple_lower_identifier(name: &str) -> bool {

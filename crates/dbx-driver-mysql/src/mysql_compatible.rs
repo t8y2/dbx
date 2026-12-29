@@ -226,6 +226,7 @@ pub async fn get_columns_show_from(
                     .filter(|s| !s.is_empty()),
                 collation,
                 metadata_capabilities: None,
+                ..Default::default()
             })
         })
         .collect())

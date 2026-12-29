@@ -365,6 +365,12 @@ pub struct ColumnInfo {
     pub character_set: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_seed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_increment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity_current: Option<String>,
     #[serde(skip)]
     pub metadata_capabilities: Option<ColumnMetadataCapabilities>,
 }
@@ -966,11 +972,11 @@ pub struct IndexInfo {
     /// introspection source doesn't track this (provenance unknown for that dialect/path).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_is_expression: Vec<bool>,
-    /// Parallel to `columns`: Oracle-family key order (`ASC` or `DESC`). Empty when
+    /// Parallel to `columns`: MySQL or Oracle-family key order (`ASC` or `DESC`). Empty when
     /// the source does not expose direction metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_directions: Vec<String>,
-    /// Oracle-family index visibility (`VISIBLE` or `INVISIBLE`), when available.
+    /// MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,
     /// True only when the source returned aligned expression, direction and visibility metadata.

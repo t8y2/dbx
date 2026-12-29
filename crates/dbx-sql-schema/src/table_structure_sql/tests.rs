@@ -979,6 +979,8 @@ fn mysql_table_engine_rejects_non_mysql_and_unsafe_values() {
 
 fn index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|column| column.to_string()).collect(),
@@ -1171,6 +1173,88 @@ fn builds_mysql_column_and_index_changes() {
             "CREATE UNIQUE INDEX `uniq_users_email` ON `users` (`email`);",
         ]
     );
+}
+
+fn mixed_mysql_index() -> EditableStructureIndex {
+    serde_json::from_value(serde_json::json!({
+        "id": "existing:ix_mix", "name": "ix_mix", "columns": ["tenant_id", "score"], "indexType": "BTREE",
+        "keyDirections": ["ASC", "DESC"],
+        "mysqlOrderContext": {"version": "8.4.6", "engine": "InnoDB"},
+        "original": {"name": "ix_mix", "columns": ["tenant_id", "score"], "index_type": "BTREE",
+          "key_directions": ["ASC", "DESC"], "key_is_expression": [false, false],
+          "visibility": "VISIBLE", "key_metadata_complete": true}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn mysql_rebuild_index_preserves_mixed_order_and_ignores_default_opclass_padding() {
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    options.indexes[0].comment = "probe".into();
+    let plan = build_table_structure_change_sql(options.clone());
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(plan.statements, ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score` DESC) COMMENT 'probe';"]);
+    options.indexes[0].comment.clear();
+    options.indexes[0].column_opclasses = vec![None, None];
+    assert!(build_table_structure_change_sql(options).statements.is_empty());
+}
+
+#[test]
+fn mysql_index_order_direction_only_reorder_and_new_keys() {
+    use MysqlIndexDirection::{Asc, Desc};
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.indexes[0].key_directions = Some(vec![Asc, Asc]);
+    let plan = build_table_structure_change_sql_plan(options.clone(), None);
+    assert_eq!(plan.mysql_index_order_contract, Some(1));
+    assert_eq!(
+        plan.sql.statements,
+        ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score`);"]
+    );
+    options.indexes[0].key_directions = Some(vec![Desc, Asc]);
+    options.indexes[0].columns.swap(0, 1);
+    assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("(`score` DESC, `tenant_id`)"));
+    options.indexes[0].original = None;
+    options.indexes[0].is_unique = true;
+    options.indexes[0].columns = vec![" a`b".into(), "score DESC".into()];
+    assert_eq!(
+        build_table_structure_change_sql(options.clone()).statements,
+        ["CREATE UNIQUE INDEX `ix_mix` USING BTREE ON `USERS` (` a``b` DESC, `score DESC`);"]
+    );
+    let mut create = mysql_auto_increment_create_options();
+    create.indexes = options.indexes;
+    create.indexes[0].columns = vec!["id".into(), "name".into()];
+    create.indexes[0].key_directions = Some(vec![Asc, Desc]);
+    let result = build_create_table_sql(create);
+    assert_eq!(result.statements.len(), 1);
+    assert!(result.statements[0].contains("UNIQUE INDEX `ix_mix` USING BTREE (`id`, `name` DESC)"));
+}
+
+#[test]
+fn mysql_index_order_rejects_lossy_replacements_before_any_ddl() {
+    let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    base.indexes[0].comment = "probe".into();
+    base.indexes[0].key_directions = None;
+    assert!(build_table_structure_change_sql(base.clone()).statements[0].contains("`score` DESC"));
+    for mutate in [
+        (|o: &mut TableStructureSqlOptions| o.indexes[0].columns.swap(0, 1)) as fn(&mut TableStructureSqlOptions),
+        |o| o.indexes[0].key_directions = Some(vec![MysqlIndexDirection::Asc]),
+        |o| o.indexes[0].original.as_mut().unwrap().key_metadata_complete = false,
+        |o| o.indexes[0].original.as_mut().unwrap().visibility = Some("INVISIBLE".into()),
+        |o| o.indexes[0].original.as_mut().unwrap().key_is_expression[1] = true,
+        |o| o.indexes[0].mysql_order_context = None,
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().version = "5.7.42".into(),
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().engine = "MyISAM".into(),
+        |o| o.mysql_engine = Some("MyISAM".into()),
+        |o| o.indexes[0].index_type = "FULLTEXT".into(),
+        |o| o.is_gaussdb_m_mode = true,
+        |o| o.driver_profile = Some("tidb".into()),
+    ] {
+        let mut options = base.clone();
+        mutate(&mut options);
+        let result = build_table_structure_change_sql(options);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
 }
 
 #[test]
@@ -5327,7 +5411,7 @@ fn sqlserver_add_column_with_identity() {
     id.is_nullable = false;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5359,6 +5443,226 @@ fn sqlserver_add_column_with_identity() {
 
     assert_eq!(result.warnings, Vec::<String>::new());
     assert_eq!(result.statements, vec!["ALTER TABLE [dbo].[orders] ADD [id] int NOT NULL IDENTITY(10, 2);"]);
+}
+
+fn sqlserver_structure_options(
+    schema: Option<&str>,
+    table_name: &str,
+    columns: Vec<EditableStructureColumn>,
+) -> TableStructureSqlOptions {
+    TableStructureSqlOptions {
+        database_type: Some(DatabaseType::SqlServer),
+        driver_profile: None,
+        schema: schema.map(str::to_string),
+        table_name: table_name.to_string(),
+        columns,
+        indexes: Vec::new(),
+        foreign_keys: Vec::new(),
+        triggers: Vec::new(),
+        table_comment: None,
+        original_table_comment: None,
+        mysql_engine: None,
+        mysql_auto_increment_value: None,
+        transwarp_create: None,
+        partitioned: false,
+        foreign_table: false,
+        table_type: None,
+        is_gaussdb_m_mode: false,
+        identifier_quote: None,
+        table_collation: None,
+        primary_key_name: None,
+        primary_key_change: None,
+        oracle_constraint_changes: None,
+        oracle_foreign_key_changes: None,
+    }
+}
+
+fn existing_sqlserver_identity_column(
+    seed: i64,
+    increment: i64,
+    original_current: Option<&str>,
+    draft_current: Option<&str>,
+) -> EditableStructureColumn {
+    let mut id = column("id");
+    id.data_type = "bigint".to_string();
+    id.is_nullable = false;
+    id.is_primary_key = true;
+    id.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity {
+            generation: None,
+            seed: Some(seed),
+            increment: Some(increment),
+            current_value: draft_current.map(str::to_string),
+        }),
+        ..Default::default()
+    });
+    id.original = Some(ColumnInfo {
+        name: "id".to_string(),
+        data_type: "bigint".to_string(),
+        is_nullable: false,
+        is_primary_key: true,
+        extra: Some(format!("identity({seed},{increment})")),
+        identity_seed: Some(seed.to_string()),
+        identity_increment: Some(increment.to_string()),
+        identity_current: original_current.map(str::to_string),
+        ..Default::default()
+    });
+    id
+}
+
+#[test]
+fn sqlserver_reseed_existing_identity_column_emits_dbcc_checkident_without_alter_column() {
+    let id = existing_sqlserver_identity_column(1, 1, Some("42"), Some("100"));
+    let result = build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["DBCC CHECKIDENT (N'[dbo].[orders]', RESEED, 100);"]);
+}
+
+#[test]
+fn sqlserver_reseed_preserves_identity_parameters_omitted_by_the_editor() {
+    for legacy in [false, true] {
+        for current in ["42", "100"] {
+            let mut id =
+                existing_sqlserver_identity_column(9007199254740993, -9007199254740993, Some("42"), Some(current));
+            if legacy {
+                let original = id.original.as_mut().unwrap();
+                original.identity_seed = None;
+                original.identity_increment = None;
+            }
+            let identity = id.extra.as_mut().unwrap().identity.as_mut().unwrap();
+            identity.seed = None;
+            identity.increment = None;
+            let result =
+                build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id.clone()]));
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            if current == "42" {
+                assert!(result.statements.is_empty());
+            } else {
+                assert_eq!(result.statements, vec!["DBCC CHECKIDENT (N'[dbo].[orders]', RESEED, 100);"]);
+            }
+
+            id.extra.as_mut().unwrap().identity.as_mut().unwrap().increment = Some(1);
+            let changed =
+                build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+            assert!(changed.warnings.iter().any(|warning| warning.contains("Changing SQL Server IDENTITY")));
+        }
+    }
+}
+
+#[test]
+fn sqlserver_reseed_supports_zero_negative_and_previously_null_identity_values() {
+    for (orig, draft, expected) in [
+        (Some("42"), Some("0"), "0"),
+        (Some("42"), Some("-0"), "0"),
+        (Some("42"), Some("-10"), "-10"),
+        (Some("42"), Some("0075"), "75"),
+        (None, Some("500"), "500"),
+    ] {
+        let id = existing_sqlserver_identity_column(1, 1, orig, draft);
+        let result = build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+        assert_eq!(result.warnings, Vec::<String>::new(), "case {orig:?} -> {draft:?}");
+        assert_eq!(
+            result.statements,
+            vec![format!("DBCC CHECKIDENT (N'[dbo].[orders]', RESEED, {expected});")],
+            "case {orig:?} -> {draft:?}"
+        );
+    }
+}
+
+#[test]
+fn sqlserver_reseed_escapes_quotes_brackets_and_unicode_in_table_name() {
+    let id = existing_sqlserver_identity_column(1, 1, Some("10"), Some("99"));
+    let result = build_table_structure_change_sql(sqlserver_structure_options(Some("检验'室"), "样品]表'1", vec![id]));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["DBCC CHECKIDENT (N'[检验''室].[样品]]表''1]', RESEED, 99);"]);
+
+    let unscoped = build_table_structure_change_sql(sqlserver_structure_options(
+        None,
+        "orders",
+        vec![existing_sqlserver_identity_column(1, 1, Some("10"), Some("20"))],
+    ));
+    assert_eq!(unscoped.warnings, Vec::<String>::new());
+    assert_eq!(unscoped.statements, vec!["DBCC CHECKIDENT (N'[orders]', RESEED, 20);"]);
+}
+
+#[test]
+fn sqlserver_reseed_skips_when_unchanged_or_column_dropped() {
+    for (orig, draft) in [(Some("42"), Some("42")), (Some("42"), Some(" 0042 ")), (Some("42"), None), (None, Some(""))]
+    {
+        let id = existing_sqlserver_identity_column(1, 1, orig, draft);
+        let result = build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+        assert_eq!(result.warnings, Vec::<String>::new(), "case {orig:?} -> {draft:?}");
+        assert_eq!(result.statements, Vec::<String>::new(), "case {orig:?} -> {draft:?}");
+    }
+
+    let mut dropped = existing_sqlserver_identity_column(1, 1, Some("42"), Some("100"));
+    dropped.is_primary_key = false;
+    dropped.original.as_mut().unwrap().is_primary_key = false;
+    dropped.marked_for_drop = true;
+    let result = build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![dropped]));
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["ALTER TABLE [dbo].[orders] DROP COLUMN [id];"]);
+}
+
+#[test]
+fn sqlserver_reseed_rejects_invalid_values_and_keeps_seed_increment_readonly() {
+    for invalid in ["", "abc", "12.5", "+10", "1; DROP TABLE [dbo].[orders]", "123456789012345678901234567890123456789"]
+    {
+        let id = existing_sqlserver_identity_column(1, 1, Some("42"), Some(invalid));
+        let result = build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+        assert!(result.statements.is_empty(), "invalid value {invalid:?} must not emit SQL");
+        assert_eq!(
+            result.warnings,
+            vec!["SQL Server identity column \"id\" reseed value must be an integer."],
+            "invalid value {invalid:?}"
+        );
+    }
+
+    // Altering seed on an existing column still emits the read-only warning.
+    let mut changed_seed = existing_sqlserver_identity_column(1, 1, Some("42"), Some("42"));
+    changed_seed.extra.as_mut().unwrap().identity.as_mut().unwrap().seed = Some(10);
+    let seed_result =
+        build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![changed_seed]));
+    assert_eq!(
+        seed_result.warnings,
+        vec!["Changing SQL Server IDENTITY for existing column \"id\" is not supported from this editor."]
+    );
+    assert!(seed_result.statements.is_empty());
+}
+
+#[test]
+fn sqlserver_rejects_multiple_identity_columns_and_zero_increment() {
+    let mut id1 = column("id1");
+    id1.data_type = "int".to_string();
+    id1.is_nullable = false;
+    id1.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity { seed: Some(1), increment: Some(1), ..Default::default() }),
+        ..Default::default()
+    });
+    let mut id2 = column("id2");
+    id2.data_type = "bigint".to_string();
+    id2.is_nullable = false;
+    id2.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity { seed: Some(10), increment: Some(0), ..Default::default() }),
+        ..Default::default()
+    });
+
+    let create_res =
+        build_create_table_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id1.clone(), id2.clone()]));
+    assert!(create_res.statements.is_empty());
+    assert!(create_res.warnings.contains(&"SQL Server tables can have only one identity column.".to_string()));
+    assert!(create_res.warnings.contains(&"SQL Server identity column \"id2\" increment cannot be 0.".to_string()));
+
+    let alter_res =
+        build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id1, id2]));
+    assert!(alter_res.statements.is_empty());
+    assert!(alter_res.warnings.contains(&"SQL Server tables can have only one identity column.".to_string()));
+    assert!(alter_res.warnings.contains(&"SQL Server identity column \"id2\" increment cannot be 0.".to_string()));
 }
 
 #[test]
@@ -5414,7 +5718,7 @@ fn dameng_add_column_with_identity() {
     id.is_nullable = false;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5491,7 +5795,7 @@ fn dameng_rejects_identity_on_incompatible_type() {
     column.data_type = "VARCHAR(255)".to_string();
     column.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5535,7 +5839,7 @@ fn sqlserver_rejects_identity_on_incompatible_type() {
     column.is_nullable = false;
     column.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5632,7 +5936,7 @@ fn sqlserver_unchanged_identity_extra_does_not_mark_existing_column_changed() {
     id.is_primary_key = true;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     id.original = Some(ColumnInfo {
@@ -5684,7 +5988,7 @@ fn dameng_unchanged_identity_extra_does_not_mark_existing_column_changed() {
     id.is_primary_key = true;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     id.original = Some(ColumnInfo {
@@ -5733,7 +6037,7 @@ fn dameng_enables_identity_on_existing_not_null_column() {
     let mut id = existing_pk_column("ID", "INT", false, false);
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5755,7 +6059,7 @@ fn dameng_makes_existing_column_not_null_before_enabling_identity() {
     id.is_nullable = false;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     id.original = Some(ColumnInfo {
@@ -5808,7 +6112,7 @@ fn dameng_moves_identity_with_drop_before_add_regardless_of_column_order() {
     let mut target = existing_pk_column("TARGET_ID", "BIGINT", false, false);
     target.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5840,7 +6144,7 @@ fn dameng_rejects_identity_on_incompatible_existing_column() {
     code.is_nullable = false;
     code.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     code.original = Some(ColumnInfo {
@@ -5873,7 +6177,7 @@ fn dameng_rejects_zero_increment_when_enabling_existing_identity() {
     let mut id = existing_pk_column("ID", "INT", false, false);
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(0) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(0), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5893,7 +6197,7 @@ fn dameng_rejects_changing_existing_identity_parameters() {
     let mut id = existing_pk_column("ID", "INT", false, false);
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(3) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(3), ..Default::default() }),
         ..Default::default()
     });
     id.original.as_mut().unwrap().extra = Some("IDENTITY(10, 2)".to_string());
@@ -5919,7 +6223,7 @@ fn oracle_does_not_adopt_dameng_existing_identity_ddl() {
     let mut id = existing_pk_column("ID", "NUMBER(10)", false, false);
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
 
@@ -5942,7 +6246,7 @@ fn dameng_rejects_adding_second_identity_column() {
     existing.is_primary_key = true;
     existing.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     existing.original = Some(ColumnInfo {
@@ -5959,7 +6263,7 @@ fn dameng_rejects_adding_second_identity_column() {
     added.data_type = "BIGINT".to_string();
     added.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
 
@@ -6001,7 +6305,7 @@ fn sqlserver_existing_column_identity_change_warns_without_unchanged_foreign_key
     id.is_primary_key = true;
     id.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     id.original = Some(ColumnInfo {
@@ -6905,12 +7209,14 @@ fn sundb_create_table_preserves_table_and_column_comments() {
     options.table_comment = Some("客户订单".into());
     let result = build_create_table_sql(options);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    // The simple table name goes out bare (SUNDB folds it to ORDERS, matching how the
+    // statement itself creates it), while names that need delimiters stay quoted.
     assert_eq!(
         result.statements,
         [
-            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
-            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
-            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+            "CREATE TABLE \"Sales Team\".Orders (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".Orders IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".Orders.\"Order\"\"Code\" IS '客户的 ''代码''';",
         ]
     );
 }
@@ -6929,15 +7235,18 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
     options.table_comment = Some(String::new());
     let result = build_table_structure_change_sql(options);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
-    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    // Simple schema/table/column names go out bare: quoting them preserves their case
+    // while SUNDB folds unquoted names to uppercase, so `"APP"."ORDERS"` could miss the
+    // stored APP.ORDERS and report the object missing (#18156).
+    let rename = "ALTER TABLE APP.ORDERS RENAME COLUMN OLD_CODE TO NEW_CODE;";
+    let clear = "COMMENT ON COLUMN APP.ORDERS.NEW_CODE IS '';";
     assert_eq!(&result.statements[..2], [rename, clear]);
     assert_eq!(
         &result.statements[2..],
         [
-            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
-            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
-            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+            "ALTER TABLE APP.ORDERS ADD COLUMN Added INTEGER;",
+            "COMMENT ON COLUMN APP.ORDERS.Added IS '新增列';",
+            "COMMENT ON TABLE APP.ORDERS IS '';",
         ]
     );
 
@@ -6951,6 +7260,146 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
     });
     assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
     assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_quoted_metadata_names_keep_their_delimiters() {
+    // Delimited names (spaces, embedded quotes, or reserved-word spellings) must stay
+    // quoted so the statement still resolves to the exact stored name instead of erroring.
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    let batch = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("Sales Team"),
+        "Sales Data",
+        vec![dropped.clone()],
+    ));
+    let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        identifier_quote: None,
+        schema: Some("Sales Team".into()),
+        table_name: "Sales Data".into(),
+        column: dropped,
+    });
+    for result in [batch, single] {
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, ["ALTER TABLE \"Sales Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"]);
+    }
+}
+
+/// Reserved words keep their quotes in editor SQL (baring one is a syntax error), while
+/// the #18156 scenario (`t_demo`, `STATUS`) stays bare. The reserved set follows the
+/// Oracle words SUNDB's DDL surface is patterned on — the vendor driver keeps the real
+/// list server-side, so this errs toward quoting.
+#[test]
+fn sundb_reserved_word_names_keep_their_quotes() {
+    let mut order_col = existing_pk_column("ORDER", "VARCHAR(20)", false, false);
+    order_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    order_col.comment = "新注释".into();
+    let mut comment_col = existing_pk_column("COMMENT", "VARCHAR(20)", false, false);
+    comment_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    comment_col.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("USER"),
+        "SESSION",
+        vec![order_col, comment_col],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"ORDER\" IS '新注释';",
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"COMMENT\" IS '新注释';",
+        ]
+    );
+}
+
+/// A mixed-case name that was created quoted stays bare here too: the editor cannot
+/// distinguish a quoted-created `Orders` from an unquoted-created `t_demo` because both
+/// arrive spelled as the driver reports them (the stored case for quoted names, the
+/// creation spelling for folded names). This mirrors the accepted trade-off of the data
+/// layer's Sundb arm (#12002) — which prefers unquoted-created tables over quoted
+/// mixed-case ones — and #18156's own 非保留字 expectation; reserved spellings keep their
+/// quotes via `is_sundb_reserved_identifier`.
+#[test]
+fn sundb_mixed_case_simple_names_follow_the_data_layer_trade_off() {
+    let mut status = existing_pk_column("OrderCode", "VARCHAR(20)", false, false);
+    status.original.as_mut().unwrap().comment = Some("旧注释".into());
+    status.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("App"),
+        "Orders",
+        vec![status],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, ["COMMENT ON COLUMN App.Orders.OrderCode IS '新注释';"]);
+}
+
+/// Reproduces the report in #18156: editing a column comment in the structure
+/// editor of a table created without quotes generated
+/// `COMMENT ON COLUMN "t_demo"."STATUS" IS ...`, which SUNDB resolved as the
+/// lowercase delimited name `t_demo` and failed with "object does not exist".
+#[test]
+fn sundb_existing_column_comment_edits_leave_simple_identifiers_unquoted() {
+    let mut status = existing_pk_column("STATUS", "VARCHAR(20)", false, false);
+    status.original.as_mut().unwrap().comment = Some("审批状态 3通过".into());
+    status.comment = "审批状态 4拒绝".into();
+
+    let batch = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        None,
+        "t_demo",
+        vec![status.clone()],
+    ));
+    assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
+    assert_eq!(batch.statements, ["COMMENT ON COLUMN t_demo.STATUS IS '审批状态 4拒绝';"]);
+    assert!(
+        !batch.statements.iter().any(|sql| sql.contains("\"t_demo\"")),
+        "quoting the simple table name breaks SUNDB resolution: {:?}",
+        batch.statements
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        identifier_quote: None,
+        schema: None,
+        table_name: "t_demo".into(),
+        column: status,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, ["COMMENT ON COLUMN t_demo.STATUS IS '审批状态 4拒绝';"]);
+}
+
+/// The other Sundb statements of the structure editor (add column with comment,
+/// table comment, ALTER COLUMN type/default/nullability) share the same quoting
+/// path and must keep simple identifiers bare too.
+#[test]
+fn sundb_full_structure_edit_keeps_simple_identifiers_unquoted() {
+    let mut changed = existing_pk_column("STATUS", "VARCHAR(20)", false, false);
+    changed.data_type = "VARCHAR(40)".into();
+    changed.is_nullable = true;
+    changed.original.as_mut().unwrap().is_nullable = false;
+    let mut added = column("added_flag");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("app"), "t_demo", vec![changed, added]);
+    options.table_comment = Some("演示表".into());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "ALTER TABLE app.t_demo ALTER COLUMN STATUS SET DATA TYPE VARCHAR(40);",
+            "ALTER TABLE app.t_demo ALTER COLUMN STATUS DROP NOT NULL;",
+            "ALTER TABLE app.t_demo ADD COLUMN added_flag INTEGER;",
+            "COMMENT ON COLUMN app.t_demo.added_flag IS '新增列';",
+            "COMMENT ON TABLE app.t_demo IS '演示表';",
+        ]
+    );
 }
 
 #[test]
@@ -7973,7 +8422,12 @@ fn postgres_create_table_with_identity() {
     col.data_type = "integer".to_string();
     col.is_nullable = false;
     col.extra = Some(ColumnExtra {
-        identity: Some(ColumnIdentity { generation: Some("BY DEFAULT".to_string()), seed: None, increment: None }),
+        identity: Some(ColumnIdentity {
+            generation: Some("BY DEFAULT".to_string()),
+            seed: None,
+            increment: None,
+            ..Default::default()
+        }),
         ..Default::default()
     });
 
@@ -8011,7 +8465,12 @@ fn postgres_create_table_with_identity() {
 fn postgres_alter_column_identity_generation_always_to_by_default() {
     let mut id = existing_pk_column("id", "integer", true, true);
     id.extra = Some(ColumnExtra {
-        identity: Some(ColumnIdentity { generation: Some("BY DEFAULT".to_string()), seed: None, increment: None }),
+        identity: Some(ColumnIdentity {
+            generation: Some("BY DEFAULT".to_string()),
+            seed: None,
+            increment: None,
+            ..Default::default()
+        }),
         ..Default::default()
     });
     id.original.as_mut().unwrap().extra = Some(
@@ -8037,7 +8496,12 @@ fn postgres_alter_column_identity_generation_always_to_by_default() {
 fn postgres_alter_column_identity_generation_by_default_to_always() {
     let mut id = existing_pk_column("id", "integer", true, true);
     id.extra = Some(ColumnExtra {
-        identity: Some(ColumnIdentity { generation: Some("ALWAYS".to_string()), seed: None, increment: None }),
+        identity: Some(ColumnIdentity {
+            generation: Some("ALWAYS".to_string()),
+            seed: None,
+            increment: None,
+            ..Default::default()
+        }),
         ..Default::default()
     });
     id.original.as_mut().unwrap().extra = Some("generated by default as identity".to_string());
@@ -8061,6 +8525,7 @@ fn postgres_alter_column_identity_seed_and_increment() {
             generation: Some("BY DEFAULT".to_string()),
             seed: Some(100),
             increment: Some(5),
+            ..Default::default()
         }),
         ..Default::default()
     });
@@ -8091,6 +8556,7 @@ fn postgres_alter_column_identity_generation_and_sequence_options_together() {
             generation: Some("BY DEFAULT".to_string()),
             seed: Some(100),
             increment: Some(2),
+            ..Default::default()
         }),
         ..Default::default()
     });
@@ -8123,7 +8589,12 @@ fn postgres_enable_identity_on_existing_column() {
     id.data_type = "integer".to_string();
     id.is_nullable = true;
     id.extra = Some(ColumnExtra {
-        identity: Some(ColumnIdentity { generation: Some("ALWAYS".to_string()), seed: Some(10), increment: Some(2) }),
+        identity: Some(ColumnIdentity {
+            generation: Some("ALWAYS".to_string()),
+            seed: Some(10),
+            increment: Some(2),
+            ..Default::default()
+        }),
         ..Default::default()
     });
     id.original = Some(ColumnInfo {
@@ -8187,7 +8658,12 @@ fn postgres_disable_identity_on_existing_column() {
 fn postgres_unchanged_identity_emits_no_statements() {
     let mut id = existing_pk_column("id", "integer", true, true);
     id.extra = Some(ColumnExtra {
-        identity: Some(ColumnIdentity { generation: Some("ALWAYS".to_string()), seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity {
+            generation: Some("ALWAYS".to_string()),
+            seed: Some(1),
+            increment: Some(1),
+            ..Default::default()
+        }),
         ..Default::default()
     });
     id.original.as_mut().unwrap().extra = Some(
@@ -8214,7 +8690,7 @@ fn dameng_create_table_with_identity() {
     col.is_primary_key = true;
     col.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5), ..Default::default() }),
         ..Default::default()
     });
 
@@ -8387,14 +8863,14 @@ fn dameng_rejects_multiple_identity_columns() {
     first.data_type = "INT".to_string();
     first.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
     let mut second = column("SEQ");
     second.data_type = "BIGINT".to_string();
     second.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(1), ..Default::default() }),
         ..Default::default()
     });
 
@@ -8434,7 +8910,7 @@ fn dameng_rejects_zero_identity_increment() {
     col.data_type = "INT".to_string();
     col.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(0) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(1), increment: Some(0), ..Default::default() }),
         ..Default::default()
     });
 
@@ -8475,7 +8951,7 @@ fn sqlserver_create_table_with_identity() {
     col.is_nullable = false;
     col.extra = Some(ColumnExtra {
         auto_increment: Some(true),
-        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5) }),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(100), increment: Some(5), ..Default::default() }),
         ..Default::default()
     });
 
@@ -10061,6 +10537,7 @@ fn single_column_alter_builder_preserves_mysql_generated_expression_for_add_prev
         comment: None,
         character_set: None,
         collation: None,
+        ..Default::default()
     });
     col.original_position = None;
 
@@ -10268,6 +10745,7 @@ fn mysql_character_column_preserves_charset_collation_on_other_change() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_unicode_ci".to_string()),
+        ..Default::default()
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -10355,6 +10833,7 @@ fn mysql_inherited_column_charset_is_omitted_from_generated_ddl() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_0900_ai_ci".to_string()),
+        ..Default::default()
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -10410,6 +10889,7 @@ fn mysql_explicit_column_charset_survives_the_table_default_comparison() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_unicode_ci".to_string()),
+        ..Default::default()
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -10465,6 +10945,7 @@ fn mysql_inherited_column_charset_does_not_register_as_a_change() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_0900_ai_ci".to_string()),
+        ..Default::default()
     });
     col.original_position = Some(0);
 
@@ -10514,6 +10995,7 @@ fn mysql_collation_switched_away_from_the_table_default_is_emitted() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_0900_ai_ci".to_string()),
+        ..Default::default()
     });
     col.original_position = Some(0);
 
@@ -10568,6 +11050,7 @@ fn mysql_column_charset_switched_to_the_table_default_drops_the_clause() {
         comment: None,
         character_set: Some("latin1".to_string()),
         collation: Some("latin1_bin".to_string()),
+        ..Default::default()
     });
     col.original_position = Some(0);
 
@@ -10620,6 +11103,7 @@ fn mysql_column_charset_is_kept_when_the_table_default_is_unknown() {
         comment: None,
         character_set: Some("utf8mb4".to_string()),
         collation: Some("utf8mb4_0900_ai_ci".to_string()),
+        ..Default::default()
     });
 
     let result = build_table_structure_change_sql(TableStructureSqlOptions {
@@ -12173,6 +12657,8 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
 
 fn gaussdb_m_index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|c| c.to_string()).collect(),
@@ -14691,6 +15177,7 @@ fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations()
         comment: None,
         character_set: None,
         collation: None,
+        ..Default::default()
     });
 
     let mut renamed = column("title`new");
@@ -14710,6 +15197,7 @@ fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations()
         comment: Some("old title".to_string()),
         character_set: None,
         collation: None,
+        ..Default::default()
     });
 
     let mut added = column("remark");
@@ -14730,6 +15218,7 @@ fn kingbase_mysql_mode_alter_table_uses_backticks_for_all_structure_operations()
         comment: None,
         character_set: None,
         collation: None,
+        ..Default::default()
     });
 
     let mut rebuilt_index = index("idx_title_v2", &["title`new"]);
@@ -14847,6 +15336,7 @@ fn kingbase_mysql_mode_single_column_alter_and_partitions_use_backticks() {
         comment: None,
         character_set: None,
         collation: None,
+        ..Default::default()
     });
     let modify_result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
         database_type: Some(DatabaseType::Kingbase),
@@ -14951,4 +15441,582 @@ fn kingbase_default_and_double_quote_modes_preserve_double_quotes_and_opengauss_
         assert!(result.warnings.is_empty(), "{:?}", result.warnings);
         assert_eq!(result.statements, vec!["ALTER TABLE `public`.`tbXXX` ADD COLUMN `flag` varchar(100);"]);
     }
+}
+
+#[test]
+fn sqlserver_add_computed_column_persisted_and_non_persisted() {
+    let mut persisted = column("TOTAL_AMOUNT");
+    persisted.data_type = String::new();
+    persisted.is_nullable = true;
+    persisted.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let mut persisted_not_null = column("NET_AMOUNT");
+    persisted_not_null.data_type = "decimal(18,2)".to_string(); // must be ignored in SQL Server computed DDL
+    persisted_not_null.is_nullable = false;
+    persisted_not_null.default_value = "0".to_string(); // must be ignored
+    persisted_not_null.extra = Some(ColumnExtra {
+        auto_increment: Some(true), // must be ignored
+        generated: Some(ColumnGenerated {
+            expression: "([QTY] * [PRICE])".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let mut virtual_col = column("DISPLAY_NAME");
+    virtual_col.data_type = String::new();
+    virtual_col.is_nullable = true;
+    virtual_col.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "([FIRST_NAME] + N' ') + [LAST_NAME]".to_string(),
+            storage: Some("VIRTUAL".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![persisted, persisted_not_null, virtual_col],
+    ));
+
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED;",
+            "ALTER TABLE [dbo].[COPTH] ADD [NET_AMOUNT] AS ([QTY] * [PRICE]) PERSISTED NOT NULL;",
+            "ALTER TABLE [dbo].[COPTH] ADD [DISPLAY_NAME] AS (([FIRST_NAME] + N' ') + [LAST_NAME]);",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_create_table_with_computed_columns() {
+    let mut id = column("ID");
+    id.data_type = "int".to_string();
+    id.is_nullable = false;
+    id.is_primary_key = true;
+
+    let mut qty = column("QTY");
+    qty.data_type = "int".to_string();
+    qty.is_nullable = false;
+
+    let mut price = column("PRICE");
+    price.data_type = "decimal(18,2)".to_string();
+    price.is_nullable = false;
+
+    let mut total = column("TOTAL_AMOUNT");
+    total.data_type = String::new();
+    total.is_nullable = false;
+    total.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+
+    let result = build_create_table_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![id, qty, price, total],
+    ));
+
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "CREATE TABLE [dbo].[COPTH] (\n  [ID] int,\n  [QTY] int NOT NULL,\n  [PRICE] decimal(18,2) NOT NULL,\n  [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED NOT NULL,\n  PRIMARY KEY ([ID])\n);"
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_unchanged_computed_column_and_rename_or_comment_do_not_drop() {
+    let mut unchanged = column("TOTAL_AMOUNT");
+    unchanged.data_type = "decimal(28,2)".to_string();
+    unchanged.is_nullable = true;
+    unchanged.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "([QTY]*[PRICE])".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    unchanged.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    unchanged.original_position = Some(0);
+
+    let unchanged_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![unchanged.clone()],
+    ));
+    assert!(unchanged_res.warnings.is_empty(), "{:?}", unchanged_res.warnings);
+    assert!(unchanged_res.statements.is_empty(), "{:?}", unchanged_res.statements);
+
+    let mut renamed_and_commented = unchanged;
+    renamed_and_commented.name = "LINE_TOTAL".to_string();
+    renamed_and_commented.comment = "Line subtotal".to_string();
+    let res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![renamed_and_commented],
+    ));
+    assert!(res.warnings.is_empty(), "{:?}", res.warnings);
+    assert_eq!(res.statements.len(), 2);
+    assert_eq!(res.statements[0], "EXEC sp_rename '[dbo].[COPTH].[TOTAL_AMOUNT]', 'LINE_TOTAL', 'COLUMN';");
+    assert!(res.statements[1].contains("MS_Description") && res.statements[1].contains("Line subtotal"));
+    assert!(!res.statements.iter().any(|s| s.contains("DROP COLUMN")));
+}
+
+#[test]
+fn sqlserver_computed_rebuild_preserves_identifier_spelling_and_escaped_brackets() {
+    for (original, expression, rebuild) in [
+        ("[unit price]", "[unit  price]", true),
+        ("[Qty]", "[qty]", true),
+        ("Qty", "qty", true),
+        ("[a]]b c]", "[a]]b  c]", true),
+        ("[a]]b c] + 1", "([a]]b c]  +  1)", false),
+        ("'Yes'", "'yes'", true),
+    ] {
+        let mut total = column("total");
+        total.original = Some(ColumnInfo {
+            name: total.name.clone(),
+            data_type: total.data_type.clone(),
+            is_nullable: true,
+            extra: Some(format!("computed AS ({original})")),
+            ..Default::default()
+        });
+        total.original_position = Some(0);
+        total.extra = Some(ColumnExtra {
+            generated: Some(ColumnGenerated { expression: expression.into(), storage: Some("VIRTUAL".into()) }),
+            ..Default::default()
+        });
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::SqlServer,
+            Some("dbo"),
+            "orders",
+            vec![total],
+        ));
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        if rebuild {
+            assert_eq!(
+                result.statements,
+                [
+                    "ALTER TABLE [dbo].[orders] DROP COLUMN [total];".to_string(),
+                    format!("ALTER TABLE [dbo].[orders] ADD [total] AS ({expression});"),
+                ]
+            );
+        } else {
+            assert!(result.statements.is_empty(), "{:?}", result.statements);
+        }
+    }
+}
+
+#[test]
+fn sqlserver_modifying_computed_column_formula_or_persisted_rebuilds_with_drop_and_add() {
+    let mut total = column("TOTAL_AMOUNT");
+    total.data_type = "decimal(28,2)".to_string();
+    total.is_nullable = true;
+    total.comment = "Gross total".to_string();
+    total.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE * 1.1".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    total.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE])".to_string()),
+        comment: Some("Gross total".to_string()),
+        ..Default::default()
+    });
+    total.original_position = Some(0);
+
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![total],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements.len(), 3);
+    assert_eq!(result.statements[0], "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];");
+    assert_eq!(result.statements[1], "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE * 1.1) PERSISTED;");
+    assert!(result.statements[2].contains("sp_addextendedproperty") && result.statements[2].contains("Gross total"));
+}
+
+#[test]
+fn sqlserver_plain_to_computed_drops_default_and_rebuilds_and_computed_to_plain_rebuilds() {
+    let mut plain_to_computed = column("TOTAL_AMOUNT");
+    plain_to_computed.data_type = "decimal(18,2)".to_string();
+    plain_to_computed.is_nullable = true;
+    plain_to_computed.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    plain_to_computed.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(18,2)".to_string(),
+        is_nullable: true,
+        column_default: Some("((0))".to_string()),
+        is_primary_key: false,
+        extra: None,
+        comment: None,
+        ..Default::default()
+    });
+    plain_to_computed.original_position = Some(0);
+
+    let to_computed = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![plain_to_computed],
+    ));
+    assert!(to_computed.warnings.is_empty(), "{:?}", to_computed.warnings);
+    assert_eq!(to_computed.statements.len(), 3);
+    assert!(to_computed.statements[0].contains("DROP CONSTRAINT"));
+    assert_eq!(to_computed.statements[1], "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];");
+    assert_eq!(to_computed.statements[2], "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] AS (QTY * PRICE) PERSISTED;");
+
+    let mut computed_to_plain = column("TOTAL_AMOUNT");
+    computed_to_plain.data_type = "decimal(18,2)".to_string();
+    computed_to_plain.is_nullable = false;
+    computed_to_plain.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated { expression: String::new(), storage: None }),
+        ..Default::default()
+    });
+    computed_to_plain.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(18,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    computed_to_plain.original_position = Some(0);
+
+    let to_plain = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![computed_to_plain],
+    ));
+    assert!(to_plain.warnings.is_empty(), "{:?}", to_plain.warnings);
+    assert_eq!(
+        to_plain.statements,
+        vec![
+            "ALTER TABLE [dbo].[COPTH] DROP COLUMN [TOTAL_AMOUNT];",
+            "ALTER TABLE [dbo].[COPTH] ADD [TOTAL_AMOUNT] decimal(18,2) NOT NULL;",
+        ]
+    );
+}
+
+#[test]
+fn sqlserver_computed_column_validations_and_dependency_guards() {
+    // 1. Empty expression on active computed column warns and emits no DDL.
+    let mut empty_expr = column("TOTAL_AMOUNT");
+    empty_expr.data_type = String::new();
+    empty_expr.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated { expression: "   ".to_string(), storage: Some("PERSISTED".to_string()) }),
+        ..Default::default()
+    });
+    let empty_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![empty_expr],
+    ));
+    assert!(empty_res.statements.is_empty(), "{:?}", empty_res.statements);
+    assert!(empty_res.warnings.iter().any(|w| w.contains("requires a non-empty formula expression")));
+
+    // 2. Non-persisted NOT NULL computed column warns and emits no DDL.
+    let mut non_persisted_nn = column("TOTAL_AMOUNT");
+    non_persisted_nn.data_type = String::new();
+    non_persisted_nn.is_nullable = false;
+    non_persisted_nn.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE".to_string(),
+            storage: Some("VIRTUAL".to_string()),
+        }),
+        ..Default::default()
+    });
+    let nn_res = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SqlServer,
+        Some("dbo"),
+        "COPTH",
+        vec![non_persisted_nn],
+    ));
+    assert!(nn_res.statements.is_empty(), "{:?}", nn_res.statements);
+    assert!(nn_res.warnings.iter().any(|w| w.contains("must be PERSISTED to be NOT NULL")));
+
+    // 3. Rebuilding a computed column referenced by an existing index is blocked with index name.
+    let mut indexed_col = column("TOTAL_AMOUNT");
+    indexed_col.data_type = "decimal(28,2)".to_string();
+    indexed_col.extra = Some(ColumnExtra {
+        generated: Some(ColumnGenerated {
+            expression: "QTY * PRICE * 2".to_string(),
+            storage: Some("PERSISTED".to_string()),
+        }),
+        ..Default::default()
+    });
+    indexed_col.original = Some(ColumnInfo {
+        name: "TOTAL_AMOUNT".to_string(),
+        data_type: "decimal(28,2)".to_string(),
+        is_nullable: true,
+        column_default: None,
+        is_primary_key: false,
+        extra: Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+        comment: None,
+        ..Default::default()
+    });
+    indexed_col.original_position = Some(0);
+
+    let mut options = structure_change_options(DatabaseType::SqlServer, Some("dbo"), "COPTH", vec![indexed_col]);
+    options.indexes = vec![EditableStructureIndex {
+        id: "existing:IX_COPTH_TOTAL".to_string(),
+        key_directions: None,
+        mysql_order_context: None,
+        name: "IX_COPTH_TOTAL".to_string(),
+        columns: vec!["TOTAL_AMOUNT".to_string()],
+        is_unique: false,
+        is_primary: false,
+        filter: String::new(),
+        index_type: "NONCLUSTERED".to_string(),
+        included_columns: Vec::new(),
+        column_opclasses: Vec::new(),
+        comment: String::new(),
+        concurrently: false,
+        original: Some(IndexInfo {
+            name: "IX_COPTH_TOTAL".to_string(),
+            columns: vec!["TOTAL_AMOUNT".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            constraint_backed: false,
+        }),
+        oracle_original_missing: false,
+        marked_for_drop: false,
+    }];
+    let dep_res = build_table_structure_change_sql(options);
+    assert!(dep_res.statements.is_empty(), "{:?}", dep_res.statements);
+    assert!(dep_res.warnings.iter().any(|w| w.contains("IX_COPTH_TOTAL")));
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_create_and_add_use_the_server_quote() {
+    let mut id = existing_pk_column("order`id", "integer", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let create = build_create_table_sql(options.clone());
+    assert!(create.warnings.is_empty(), "{:?}", create.warnings);
+    assert!(create.statements[0].contains("`order``id` integer AUTO_INCREMENT"), "{create:?}");
+    let add = build_table_structure_change_sql(options.clone());
+    assert!(add.warnings.is_empty(), "{add:?}");
+    assert_eq!(add.statements, ["ALTER TABLE `app`.`orders` ADD COLUMN `order``id` integer NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`order``id`);"]);
+    options.identifier_quote = Some("\"".to_string());
+    assert!(build_create_table_sql(options).statements.iter().all(|sql| !sql.contains("AUTO_INCREMENT")));
+}
+
+#[test]
+fn kingbase_mysql_primary_key_and_auto_increment_move_together() {
+    let old = existing_pk_column("old_id", "integer", true, false);
+    let mut id = existing_pk_column("id", "bigint", false, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![old, id]);
+    options.identifier_quote = Some("`".to_string());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert_eq!(result.statements, ["ALTER TABLE `app`.`orders` DROP PRIMARY KEY, MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`id`);"]);
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_existing_pk_round_trip() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let enable = build_table_structure_change_sql(options.clone());
+    assert_eq!(enable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT;"]);
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let disable = build_table_structure_change_sql(options);
+    assert_eq!(disable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL;"]);
+}
+
+#[test]
+fn kingbase_mysql_single_column_preview_toggles_only_an_existing_key() {
+    let mut id = existing_pk_column("id", "integer", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let preview = |column| {
+        build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Kingbase),
+            driver_profile: None,
+            identifier_quote: Some("`".into()),
+            schema: Some("app".into()),
+            table_name: "orders".into(),
+            column,
+        })
+    };
+    assert_eq!(
+        preview(id.clone()).statements,
+        ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` integer NOT NULL AUTO_INCREMENT;"]
+    );
+    id.original.as_mut().unwrap().is_primary_key = false;
+    assert!(preview(id.clone()).statements.is_empty());
+    id.is_primary_key = false;
+    id.original.as_mut().unwrap().extra = Some("auto_increment".into());
+    id.name = "new_id".into();
+    assert!(preview(id.clone()).statements.iter().any(|sql| sql.contains("new_id")));
+    id.id = "ddl-preview:id".into();
+    assert!(preview(id).statements.is_empty());
+}
+
+#[test]
+fn kingbase_mysql_grid_alter_preview_keeps_existing_auto_increment() {
+    for primary in [false, true] {
+        let mut id = existing_pk_column("order_id", "bigint", primary, primary);
+        id.id = "ddl-alter-preview:existing:order_id".into();
+        id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+        id.original.as_mut().unwrap().extra = Some("AUTO_INCREMENT".into());
+        let mut options = SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Kingbase),
+            driver_profile: None,
+            identifier_quote: Some("`".into()),
+            schema: Some("app".into()),
+            table_name: "orders".into(),
+            column: id,
+        };
+        let preview = build_single_column_alter_sql(options.clone());
+        assert!(preview.warnings.is_empty(), "{preview:?}");
+        assert_eq!(
+            preview.statements,
+            ["ALTER TABLE `app`.`orders` MODIFY COLUMN `order_id` bigint NOT NULL AUTO_INCREMENT;"]
+        );
+        options.identifier_quote = None;
+        let unverified = build_single_column_alter_sql(options);
+        assert!(unverified.statements.is_empty());
+        assert!(unverified.warnings.iter().any(|warning| warning.contains("verified MySQL mode")));
+    }
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_requires_the_first_primary_key_column() {
+    let tenant = existing_pk_column("tenant", "integer", true, true);
+    let mut id = existing_pk_column("id", "integer", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![tenant, id]);
+    options.identifier_quote = Some("`".into());
+    let result = build_table_structure_change_sql(options.clone());
+    assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    options.indexes.push(existing_primary_index("orders_pkey", &["id", "tenant"]));
+    assert!(super::column_format::kingbase_auto_increment_error(&options).is_none());
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_rejects_conflicting_drafts() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    options.columns[0].default_value = "42".to_string();
+    let result = build_table_structure_change_sql(options.clone());
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+    options.columns[0].default_value.clear();
+    let mut duplicate = options.columns[0].clone();
+    duplicate.name = "other".to_string();
+    options.columns.push(duplicate);
+    let result = build_create_table_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+}
+
+#[test]
+fn kingbase_rejects_mysql_auto_increment_drafts_without_a_verified_mode() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    for quote in [None, Some("\"".to_string())] {
+        options.identifier_quote = quote;
+        let mut create = options.clone();
+        create.columns[0].original = None;
+        let result = build_create_table_sql(create);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+        let result = build_table_structure_change_sql(options.clone());
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_must_not_outlive_the_primary_key() {
+    let mut id = existing_pk_column("id", "bigint", true, false);
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let rejected = build_table_structure_change_sql(options.clone());
+    assert!(rejected.statements.is_empty() && !rejected.warnings.is_empty(), "{rejected:?}");
+    // Existing non-primary keys may be backed by a unique index.
+    options.columns[0].original.as_mut().unwrap().is_primary_key = false;
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_sql_server_identity_is_not_a_mysql_auto_increment_draft() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2), current_value: None }),
+        ..Default::default()
+    });
+    let options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert!(result.statements[0].contains("GENERATED BY DEFAULT AS IDENTITY (START WITH 10 INCREMENT BY 2)"));
 }

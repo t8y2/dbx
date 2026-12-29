@@ -113,6 +113,7 @@ import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { canUseSharedMysqlPool } from "@/lib/table/mysqlTableOpen";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
+import { matchOpenTableViewKind, type BatchStructureRefreshTableTarget, type OpenTableViewDescriptor, type OpenTableViewSyncSummary } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { csvNullLiteralForMode, queryResultCsvNullLiteral } from "@/lib/export/csvNullMode";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
@@ -121,7 +122,7 @@ import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType
 import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -130,6 +131,7 @@ import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { resolveInitialDdlDisplayMode, type DdlDisplayMode } from "@/lib/sql/ddlTextPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
@@ -1977,6 +1979,95 @@ export const useQueryStore = defineStore("query", () => {
     return tableStructureRefreshVersions.value[tableStructureKey(connectionId, database, schema, tableName, exactIdentity, catalog)] ?? 0;
   }
 
+  function findMatchingOpenTableViews(targets: readonly BatchStructureRefreshTableTarget[]): OpenTableViewDescriptor[] {
+    if (!targets.length) return [];
+    const connectionStore = useConnectionStore();
+    const matches: OpenTableViewDescriptor[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      matches.push({
+        tabId: tab.id,
+        title: tab.title,
+        kind,
+        tableName: kind === "structure" ? tab.structureTableName || "" : tab.ddlViewer?.tableName || "",
+        schema: kind === "structure" ? tab.schema : (tab.ddlViewer?.schema ?? tab.schema),
+        dirty: kind === "structure" ? isTabDirty(tab) : false,
+      });
+    }
+    return matches;
+  }
+
+  /**
+   * Sync already-open Table Structure and DDL viewer tabs belonging to refreshed
+   * tables. Dirty Table Structure tabs are never overwritten; they are skipped
+   * and returned in `skippedDirtyTabs` so unsaved drafts stay intact.
+   */
+  async function syncRefreshedTableViews(targets: readonly BatchStructureRefreshTableTarget[]): Promise<OpenTableViewSyncSummary> {
+    const summary: OpenTableViewSyncSummary = {
+      syncedStructureCount: 0,
+      syncedDdlCount: 0,
+      skippedDirtyTabs: [],
+      failedCount: 0,
+    };
+    if (!targets.length) return summary;
+
+    const connectionStore = useConnectionStore();
+    const activeIds = new Set(groups.value.map((group) => group.activeTabId).filter((id): id is string => !!id));
+    if (activeTabId.value) activeIds.add(activeTabId.value);
+
+    const completionScopes = new Set<string>();
+    for (const target of targets) {
+      completionScopes.add(`${target.connectionId}\u0000${target.database}`);
+    }
+    for (const tab of tabs.value) {
+      if (tab.mode === "query" && completionScopes.has(`${tab.connectionId}\u0000${tab.database}`)) {
+        tab.completionContextVersion = (tab.completionContextVersion ?? 0) + 1;
+      }
+    }
+
+    const ddlTabsToRefresh: QueryTab[] = [];
+    for (const tab of tabs.value) {
+      const connection = connectionStore.getConfig(tab.connectionId);
+      const kind = matchOpenTableViewKind(tab, targets, connection);
+      if (!kind) continue;
+      if (kind === "structure") {
+        if (isTabDirty(tab)) {
+          summary.skippedDirtyTabs.push({
+            tabId: tab.id,
+            title: tab.title,
+            tableName: tab.structureTableName || tab.title,
+          });
+          continue;
+        }
+        if (activeIds.has(tab.id)) {
+          tab.structureForceSyncVersion = (tab.structureForceSyncVersion ?? 0) + 1;
+        } else {
+          if (tab.structureDraft?.activeTab) tab.structureInitialTab = tab.structureDraft.activeTab;
+          tab.structureDraft = undefined;
+        }
+        summary.syncedStructureCount++;
+      } else {
+        ddlTabsToRefresh.push(tab);
+      }
+    }
+
+    for (const tab of ddlTabsToRefresh) {
+      const hadLoadedSql = !tab.ddlLoad && !!tab.sql;
+      tab.ddlLoad = { startedAt: Date.now() };
+      await loadDdlViewerTab(tab.id, false);
+      if (tab.ddlLoad?.error) {
+        summary.failedCount++;
+        if (hadLoadedSql) tab.ddlLoad = undefined;
+      } else {
+        summary.syncedDdlCount++;
+      }
+    }
+
+    return summary;
+  }
+
   // Two frame callbacks bracket a rendering opportunity. Keep only scalar
   // identifiers in the callback, never the rows or the execution closure.
   function traceResultFrame(id: string, generation: string | undefined, traceId: string, assignedAt: number) {
@@ -3420,7 +3511,7 @@ export const useQueryStore = defineStore("query", () => {
     return ddlFormattingTabs.value[tabId] === true;
   }
 
-  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>) {
+  function buildDdlViewerFormatOptions(tab: QueryTab, ddlViewer: NonNullable<QueryTab["ddlViewer"]>, databaseType: DatabaseType | undefined, settingsStore: ReturnType<typeof useSettingsStore>, identifierQuote?: string) {
     // Kingbase compatibility modes fold identifiers like their mode dialect;
     // removing optional quotes must follow that folding (#17260).
     const quoteFoldingDatabaseType = quoteFoldingDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)) ?? databaseType;
@@ -3429,7 +3520,9 @@ export const useQueryStore = defineStore("query", () => {
       databaseType,
       database: tab.database,
       catalog: tab.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      schema: ddlViewer.explicitOwner,
+      identifierQuote,
+      includeDatabaseName: supportsDdlSchemaPreference(databaseType) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       quoteFoldingDialect: sqlFormatDialectForDbType(quoteFoldingDatabaseType),
     };
@@ -3452,6 +3545,7 @@ export const useQueryStore = defineStore("query", () => {
     const schema = ddlViewer.schema;
     const explicitOwner = ddlViewer.explicitOwner;
     const tableName = ddlViewer.tableName;
+    const column = ddlViewer.column;
     const objectType = ddlViewer.objectType;
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
@@ -3466,6 +3560,7 @@ export const useQueryStore = defineStore("query", () => {
         ddlViewer.schema === schema &&
         ddlViewer.explicitOwner === explicitOwner &&
         ddlViewer.tableName === tableName &&
+        ddlViewer.column === column &&
         ddlViewer.objectType === objectType
       );
     };
@@ -3480,8 +3575,9 @@ export const useQueryStore = defineStore("query", () => {
       const separateIndexes = currentSeparateIndexes();
       try {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
-        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
-        const { ddl } = await loadObjectDdl(
+        const identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+        const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
+        const ddl = await loadDdlViewerSource(
           {
             connectionId,
             queryTimeoutSecs: connectionStore.getConfig(connectionId)?.query_timeout_secs,
@@ -3494,7 +3590,7 @@ export const useQueryStore = defineStore("query", () => {
             separateIndexes,
           },
           // 与弹框打开一致：默认优先使用缓存，开启「每次打开时刷新」才强制重查
-          { force: refresh },
+          { force: refresh, column },
         );
         if (!isCurrent()) return;
         if (separateIndexes !== currentSeparateIndexes()) {
@@ -3516,7 +3612,12 @@ export const useQueryStore = defineStore("query", () => {
         const current = tabs.value.find((candidate) => candidate.id === id);
         if (!isCurrent() || !current) return;
         const displaySource = finalMode === "formatted" ? (formattedSource ?? ddl) : ddl;
-        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+        const displayed = applyDdlTextPreferences(displaySource, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+          dialect: formatOptions.dialect,
+          schema: explicitOwner,
+          quoteIdentifiers: formatOptions.quoteIdentifiers,
+          identifierQuote,
+        });
         ddlViewer.displayMode = finalMode;
         ddlViewer.originalSource = ddl;
         ddlViewer.formattedSource = formattedSource;
@@ -3551,12 +3652,19 @@ export const useQueryStore = defineStore("query", () => {
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
     const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+    const identifierQuote = connectionStore.connectionIdentifierQuote?.(tab.connectionId);
+    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
     const token = bumpDdlFormatToken(id);
 
     const publish = (target: QueryTab, source: string, nextMode: DdlDisplayMode) => {
       ddlViewer.displayMode = nextMode;
       ddlViewer.displaySource = source;
-      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings);
+      const displayed = applyDdlTextPreferences(source, databaseType, ddlViewer.preferences ?? settingsStore.editorSettings, {
+        dialect: formatOptions.dialect,
+        schema: ddlViewer.explicitOwner,
+        quoteIdentifiers: formatOptions.quoteIdentifiers,
+        identifierQuote,
+      });
       updateSql(id, displayed);
       markTabClean(target);
     };
@@ -3589,7 +3697,6 @@ export const useQueryStore = defineStore("query", () => {
 
     const rawDdl = ddlViewer.originalSource;
     const separateIndexes = ddlViewer.separateIndexes;
-    const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore);
     ddlFormattingTabs.value = { ...ddlFormattingTabs.value, [id]: true };
     try {
       const formatted = await formatDdlForDisplay(rawDdl, formatOptions, settingsStore.editorSettings.sqlFormatter);
@@ -7209,7 +7316,7 @@ export const useQueryStore = defineStore("query", () => {
     loadedSources: LoadedEditableSource[],
     tableSources?: Array<{ source: EditableQuerySource; columns: readonly { name: string }[] }>,
   ): { comments: Array<string | undefined>; typeLabels: Array<string | undefined>; mapping: Array<QueryResultSourceColumnRef | undefined> } {
-    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns.length);
+    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns);
     const comments: Array<string | undefined> = [];
     const typeLabels: Array<string | undefined> = [];
     const mapping: Array<QueryResultSourceColumnRef | undefined> = [];
@@ -8355,6 +8462,7 @@ export const useQueryStore = defineStore("query", () => {
       syntaxDialect?: SqlParameterOptions["syntaxDialect"];
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
+      passiveReconnect?: boolean;
       /** Generated MySQL table open only. Never infer this from arbitrary SQL. */
       sharedMysqlRead?: boolean;
       tablePreviewMetadata?: Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
@@ -8700,8 +8808,11 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("info", "ensure-connected:skip", { traceId, elapsed: elapsed(), reason: "mongo-use-only" });
       } else {
         queryExecutionLog("info", "ensure-connected:start", { traceId, elapsed: elapsed() });
+        const reconnectOpts = options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined;
         if (conn?.db_type === "oracle" || conn?.db_type === "postgres") {
-          await connStore.ensureConnected(executionConnectionId, { verifyHealth: false });
+          await connStore.ensureConnected(executionConnectionId, { verifyHealth: false, ...reconnectOpts });
+        } else if (reconnectOpts) {
+          await connStore.ensureConnected(executionConnectionId, reconnectOpts);
         } else {
           await connStore.ensureConnected(executionConnectionId);
         }
@@ -8785,7 +8896,7 @@ export const useQueryStore = defineStore("query", () => {
 
       // Redis command execution — split multi-line input into individual commands
       if (conn?.db_type === "redis") {
-        await connStore.ensureConnected(executionConnectionId);
+        await connStore.ensureConnected(executionConnectionId, options?.passiveReconnect ? { skipIfClosedByUser: true, passive: true } : undefined);
         if (execution.cancelled()) return false;
         let currentDb = Number(executionDatabase) || Number(tab.database) || 0;
         // One command per line, skipping blank and comment lines — the same split that
@@ -12071,6 +12182,8 @@ export const useQueryStore = defineStore("query", () => {
     clearInvalidDataTabSort,
     invalidateTableStructure,
     tableStructureRefreshVersion,
+    findMatchingOpenTableViews,
+    syncRefreshedTableViews,
     setObjectSource,
     getObjectSourceIdentitySnapshot,
     oracleTriggerSourceState,

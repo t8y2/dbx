@@ -5,6 +5,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { computed, reactive, shallowRef } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useQueryEditorObjectNavigation } from "../useQueryEditorObjectNavigation";
 import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "../queryEditorTypes";
@@ -178,6 +179,36 @@ describe.each([false, true])("StarRocks external catalog federated completion (#
     });
     return { ...harness, cursor };
   }
+
+  it.each([
+    { sql: "SELECT * FROM hive_catalog.ods_db.us|ers", database: "ods_db", catalog: "hive_catalog", remote: false },
+    { sql: "SELECT * FROM hive_catalog.ods_db.us|ers", database: "ods_db", catalog: "hive_catalog", remote: true },
+    { sql: "SELECT * FROM default_catalog.app_db.us|ers", database: "app_db", catalog: undefined, remote: true },
+  ])("opens the qualified catalog for $sql (remote=$remote)", async ({ sql, database, catalog, remote }) => {
+    const { props, view, currentView, metadata, settings, runtime, store } = setupStarRocks(sql, { catalog: "iceberg-prod" });
+    metadata.cachedTables = [{ name: "users", type: "view", catalog: "iceberg-prod", database }];
+    if (remote) store.lookupLocalCompletionTables.mockReturnValue([]);
+    type NavigationOptions = Parameters<typeof useQueryEditorObjectNavigation>[0];
+    const emit = vi.fn();
+    const navigation = useQueryEditorObjectNavigation({
+      props,
+      view,
+      metadata,
+      emit,
+      semanticCompletionEnabled,
+      maxCompletionTables: 100,
+      settingsStore: settings as NavigationOptions["settingsStore"],
+      connectionStore: store as unknown as NavigationOptions["connectionStore"],
+      runtime: runtime as unknown as NavigationOptions["runtime"],
+      dismissHoverTooltip: vi.fn(),
+      startEditorSelectionDrag: vi.fn(),
+      endNativeSelectionDrag: vi.fn(),
+    });
+    expect(navigation.goToObjectDefinition(currentView)).toBe(true);
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith("viewTableDdl", expect.objectContaining({ name: "users", type: "table", database, catalog, catalogFromQualifier: true })));
+    expect(store.lookupLocalCompletionTables).toHaveBeenCalledWith("connection", database, "users", 100, undefined, catalog);
+    if (remote) expect(store.listCompletionTables).toHaveBeenCalledWith("connection", database, "users", 100, undefined, false, undefined, catalog);
+  });
 
   function applyOption(view: EditorView, result: Awaited<ReturnType<ReturnType<typeof createHarness>["provide"]>>, label: string, cursor: number) {
     const option = result?.options.find((candidate) => candidate.label === label);

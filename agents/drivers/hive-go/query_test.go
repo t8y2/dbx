@@ -295,7 +295,7 @@ func TestApplySchemaContextUsesEngineIdentifierQuote(t *testing.T) {
 			server.config.DatabaseType = test.databaseType
 			server.config.HiveConfiguration = test.configuration
 
-			if err := server.applySchemaContext(context.Background(), server.connection, `sales"daily`); err != nil {
+			if err := server.applySchemaContext(context.Background(), server.connection, "", `sales"daily`); err != nil {
 				t.Fatal(err)
 			}
 			_, executions, _, _ := behavior.snapshot()

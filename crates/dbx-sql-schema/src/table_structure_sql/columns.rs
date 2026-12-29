@@ -168,11 +168,13 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
         } else {
             HashSet::new()
         };
-    let mysql_primary_key_change = if options.database_type == Some(DatabaseType::Mysql) && !options.is_gaussdb_m_mode {
-        primary_key_change(options)
-    } else {
-        None
-    };
+    let kingbase_mysql = super::column_format::kingbase_mysql(options.database_type, identifier_quote);
+    let mysql_primary_key_change =
+        if (options.database_type == Some(DatabaseType::Mysql) && !options.is_gaussdb_m_mode) || kingbase_mysql {
+            primary_key_change(options)
+        } else {
+            None
+        };
     // MySQL validates AUTO_INCREMENT against the statement's final index layout. Keep the
     // dependent column and key clauses together so no implicit commit exposes an invalid middle state.
     let mysql_coalesced_primary_key_change = mysql_primary_key_change
@@ -343,6 +345,8 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             continue;
         }
 
+        let coalesce_with_key = mysql_coalesced_primary_key_change
+            .is_some_and(|change| mysql_auto_increment_touches_primary_key(column, change));
         match dialect {
             StructureDialect::Spark => {
                 statements.extend(super::column_alter::build_spark_column_sql(&table, column, warnings))
@@ -361,9 +365,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 } else {
                     build_mysql_existing_column_clause(effective_column, position)
                 };
-                if mysql_coalesced_primary_key_change
-                    .is_some_and(|change| mysql_auto_increment_touches_primary_key(column, change))
-                {
+                if coalesce_with_key {
                     mysql_primary_key_column_clauses.push(clause);
                 } else {
                     statements.push(format!("ALTER TABLE {table} {clause};"));
@@ -372,7 +374,14 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
             StructureDialect::Postgres => {
-                statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote))
+                if coalesce_with_key {
+                    mysql_primary_key_column_clauses.push(build_mysql_existing_column_clause(column, ""));
+                } else if kingbase_mysql && super::column_alter::kingbase_auto_increment_changed(column) {
+                    let clause = build_mysql_existing_column_clause(column, "");
+                    statements.push(format!("ALTER TABLE {table} {clause};"));
+                } else {
+                    statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote));
+                }
             }
             StructureDialect::Oracle => {
                 if options.database_type == Some(crate::models::connection::DatabaseType::Iris) {

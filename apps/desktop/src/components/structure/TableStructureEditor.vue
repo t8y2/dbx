@@ -270,6 +270,7 @@ import {
   sameStructureIndexType,
   sqlServerComputedColumnNeedsRebuild,
   supportsTableStructureExtendedProperties,
+  canEditKingbaseAutoIncrement,
   structureColumnSelectionRange,
   isSyntheticContextMenuClick,
   resolveColumnSelectionActiveId,
@@ -2112,6 +2113,8 @@ function columnDefaultValuePresets(column: EditableStructureColumn): DefaultValu
   }).map((preset) => ({ ...preset, dataType: column.dataType }));
 }
 
+// The Kingbase driver reports a per-database backtick quote only in MySQL mode.
+const isKingbaseMysql = computed(() => databaseType.value === "kingbase" && structureIdentifierQuote() === "`");
 const showExtendedProperties = computed(() => supportsTableStructureExtendedProperties(databaseType.value));
 const showCharacterSet = computed(() => structureDialect.value === "mysql" && databaseType.value !== "starrocks");
 
@@ -3995,7 +3998,9 @@ function scheduleSqlPreviewRefresh() {
 function structureIdentifierQuote(): string | undefined {
   if (!props.connectionId) return undefined;
   if (databaseType.value === "kingbase") {
-    return store.connectionIdentifierQuote?.(props.connectionId, props.database) ?? store.connectionIdentifierQuote?.(props.connectionId);
+    // A different database on the same connection may use another compatibility mode.
+    // A connection-wide backtick would incorrectly enable MySQL-only syntax here.
+    return props.database ? store.connectionIdentifierQuote?.(props.connectionId, props.database) : undefined;
   }
   return store.connectionIdentifierQuote?.(props.connectionId);
 }
@@ -10580,6 +10585,10 @@ watch(
                                   />
                                 </template>
                               </template>
+                              <label v-else-if="isKingbaseMysql && (column.isPrimaryKey || column.extra.autoIncrement) && !column.extra.identity" :class="structurePropertyLabelClass">
+                                <input v-model="column.extra.autoIncrement" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditKingbaseAutoIncrement(column, columns, indexes)" />
+                                <span>{{ t("structureEditor.autoIncrement") }}</span>
+                              </label>
                               <!-- PostgreSQL: IDENTITY -->
                               <template v-else-if="structureDialect === 'postgres'">
                                 <Select

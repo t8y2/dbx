@@ -215,6 +215,7 @@ fn build_create_table_sql_impl(
             }
         }
     }
+    warnings.extend(super::column_format::kingbase_auto_increment_error(&options));
     validate_columns(dialect, &active_columns, &mut warnings);
     validate_dameng_identity(&options, &active_columns, &mut warnings);
     validate_sqlserver_identity(&options, &active_columns, &mut warnings);
@@ -352,7 +353,7 @@ fn build_create_table_sql_impl(
             parts.push("NULL".to_string());
         }
         if generated_clause.is_none() {
-            if let Some(extra_clause) = column_extra_clause(dialect, column) {
+            if let Some(extra_clause) = column_extra_clause(dialect, column, options.database_type, identifier_quote) {
                 parts.push(extra_clause);
             }
         }

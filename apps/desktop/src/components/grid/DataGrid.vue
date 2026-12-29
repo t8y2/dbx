@@ -15103,7 +15103,14 @@ async function copyAlterColumnSql(operation: "alter" | "add") {
   const database = tableMeta.database ?? props.database;
 
   const sqlPromise = (async () => {
-    const identifierQuote = connectionId ? (databaseType === "kingbase" ? ((await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database)) ?? connectionStore.connectionIdentifierQuote?.(connectionId)) : connectionStore.connectionIdentifierQuote?.(connectionId)) : undefined;
+    // Kingbase compatibility mode is database-specific. A connection-wide
+    // quote cannot authorize a MySQL AUTO_INCREMENT preview for another DB.
+    let identifierQuote: string | undefined;
+    if (connectionId && databaseType === "kingbase") {
+      if (database) identifierQuote = await connectionStore.ensureConnectionIdentifierQuote?.(connectionId, database);
+    } else if (connectionId) {
+      identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
+    }
     return buildDataGridMultiColumnAlterSql({
       operation,
       columns: targetColumns,

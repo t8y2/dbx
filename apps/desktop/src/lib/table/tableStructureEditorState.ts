@@ -920,6 +920,22 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: EditableStructureColumn[], indexes: EditableStructureIndex[] = []): boolean {
+  if (column.extra.autoIncrement) return true;
+  if (!column.isPrimaryKey || column.markedForDrop) return false;
+  // A persisted composite key can be ordered differently from the table columns.
+  const keyChanged = columns.some((item) => (!item.markedForDrop && item.isPrimaryKey) !== !!item.original?.is_primary_key);
+  const first = !keyChanged && indexes.find((index) => index.original?.is_primary)?.original?.columns[0];
+  return (
+    (first ? first === column.original?.name : columns.find((item) => !item.markedForDrop && item.isPrimaryKey)?.id === column.id) &&
+    /^(?:tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)(?:\s*\(\d+\))?(?:\s+unsigned)?$/i.test(column.dataType.trim()) &&
+    !column.defaultValue.trim() &&
+    !column.extra.identity &&
+    (!column.original?.extra?.trim() || column.original.extra.trim().toLowerCase() === "auto_increment") &&
+    !columns.some((other) => !other.markedForDrop && other.extra.autoIncrement)
+  );
+}
+
 /** Whether a SQL Server `ColumnInfo.extra` marks a computed column (with or without its definition). */
 export function isSqlServerComputedColumnExtra(extra: string | null | undefined): boolean {
   const lower = (extra ?? "").trim().toLowerCase();
@@ -1119,6 +1135,7 @@ export function parseExtraToColumnExtra(extra: string | null | undefined, databa
         result.identity.increment = Number(sequenceMatch[2]);
       }
     } else if (databaseType === "kingbase") {
+      if (lower === "auto_increment") result.autoIncrement = true;
       // SQLServer compatibility reports IDENTITY(seed, increment) instead of PostgreSQL identity syntax.
       const sqlServerIdentityMatch = lower.match(/identity\s*\(\s*(-?\d+)\s*,\s*(-?\d+)\s*\)/i);
       if (sqlServerIdentityMatch) {

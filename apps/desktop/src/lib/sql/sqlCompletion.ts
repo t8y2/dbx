@@ -6758,6 +6758,11 @@ export function computeColumnBoost(column: SqlCompletionColumn, displayLabel: st
   return Math.max(nameScore, commentScore > 0 ? commentScore - 50 : -1);
 }
 
+function shouldRecomputeOracleCandidate(candidate: SqlCompletionTable | SqlCompletionObject, databaseType?: DatabaseType, currentSchema?: string, qualifier?: string): boolean {
+  if (!isOracleCompletionDatabase(databaseType) || !currentSchema || qualifier || !candidate.schema) return false;
+  return !candidate.applyName || candidate.applyName === candidate.name || candidate.applyName === `${candidate.schema}.${candidate.name}`;
+}
+
 function buildTableItems(
   context: Pick<SqlCompletionContext, "prefix" | "qualifier" | "qualifierParts">,
   tables: SqlCompletionTable[],
@@ -6781,9 +6786,9 @@ function buildTableItems(
       const { ambiguousTableName, multipleSchemas, defaultApplyName } = resolveTableSchemaQualification(table, dialect, databaseType, currentSchema, schemasByTableName, schemaQualificationMode, identifierCase, identifierDialect);
       const tableName = applySqlIdentifierCase(table.name, identifierCase, identifierDialect ?? dialect);
       const unqualifiedApplyName = quoteCasedIdentifier(table.name, tableName, dialect);
-      // Oracle 的共享索引可能来自另一个模式的标签页。同名表按当前模式重新确定目标，保留自定义的完整限定名。
-      const oracleCollision = databaseType === "oracle" && multipleSchemas && !qualifierSchema && !!table.schema;
-      const useCurrentScope = oracleCollision && currentSchema && (!table.applyName || table.applyName === table.name || table.applyName === `${table.schema}.${table.name}`);
+      // Oracle 的共享索引可能来自另一个模式的标签页。即使表名唯一也按当前模式重新确定目标，保留自定义的完整限定名。
+      const oracleCollision = isOracleCompletionDatabase(databaseType) && multipleSchemas && !qualifierSchema && !!table.schema;
+      const useCurrentScope = shouldRecomputeOracleCandidate(table, databaseType, currentSchema, qualifierSchema);
       const rawSuppliedApplyName = useCurrentScope ? undefined : table.applyName?.trim();
       const suppliedApplyName = (dialect === "sqlserver" || dialect === "clickhouse") && rawSuppliedApplyName ? quoteCompletionApplyName(rawSuppliedApplyName, dialect) : rawSuppliedApplyName;
       const casedSuppliedApplyName = suppliedApplyName ? applySqlIdentifierCaseToName(suppliedApplyName, identifierCase, dialect, identifierDialect) : undefined;
@@ -6964,7 +6969,9 @@ function buildObjectItems(
     .map((object) => {
       const qualifiedByContext = objectIsQualifiedByContext(object, context, databaseType, currentSchema);
       const objectInCurrentSchema = !!currentSchema && !!object.schema && normalizeIdentifierPart(object.schema) === normalizeIdentifierPart(currentSchema);
-      const suppliedApplyName = object.applyName ? quoteCompletionRoutineName(object.applyName, dialect) : undefined;
+      const standalone = !object.parentName && (object.type === "procedure" || object.type === "function" || object.type === "sequence");
+      const useCurrentScope = standalone && (object.applyName || object.boost != null) && shouldRecomputeOracleCandidate(object, databaseType, currentSchema, context.qualifier) && object.schema?.toUpperCase() !== "PUBLIC";
+      const suppliedApplyName = object.applyName && !useCurrentScope ? quoteCompletionRoutineName(object.applyName, dialect) : undefined;
       const oceanBaseApplyName = databaseType === "oceanbase-oracle" ? [...(object.schema && !objectInCurrentSchema ? [object.schema] : []), ...(object.parentName ? [object.parentName] : []), object.name].map((part) => quoteCompletionRoutineIdentifier(part, dialect)).join(".") : undefined;
       const applyName =
         execSchema || qualifiedByContext || (context.qualifier && (databaseType === "oceanbase-oracle" ? normalizeIdentifierPart(object.schema ?? "") === normalizeIdentifierPart(oceanBaseRoutineQualifierParts(context)[0] ?? "") : object.schema?.toLowerCase() === context.qualifier.toLowerCase()))
@@ -6973,7 +6980,8 @@ function buildObjectItems(
       const locationDetail = object.type === "trigger" && object.parentName ? `trigger on ${object.parentName}` : object.parentName ? `${object.type} in ${object.parentName}` : object.schema ? `${object.type} in ${object.schema}` : object.type;
       const signature = object.signature?.trim();
       const detail = [locationDetail, signature ? `(${signature})` : undefined, object.dataType ? `[${object.dataType}]` : undefined].filter(Boolean).join("  ");
-      const schemaBoost = onlyFunctions ? Math.min(object.boost ?? 0, 1000) : (object.boost ?? 0);
+      const boost = useCurrentScope ? completionCandidateSchemaBoost(object.schema, currentSchema) : (object.boost ?? 0);
+      const schemaBoost = onlyFunctions ? Math.min(boost, 1000) : boost;
       const typeBoost = routineTypeBoost(object.type, prioritizeOracleFunctions && !onlyFunctions, onlyFunctions);
       const baseDedupeKey = object.applyName || (isOracleCompletionDatabase(databaseType) && object.schema) ? applyName : undefined;
       return {

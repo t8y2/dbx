@@ -8,12 +8,13 @@ import { useQueryEditorCompletion } from "../useQueryEditorCompletion";
 import { useQueryEditorCompletionMetadata } from "../useQueryEditorCompletionMetadata";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 
-function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
+function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "starrocks" | "oracle" | "oceanbase-oracle", local: SqlCompletionTable[] = [], schemas: string[] = [], debounceDelayMs = 0) {
   const schema = databaseType === "postgres" ? "public" : databaseType === "sqlserver" ? "dbo" : undefined;
-  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
+  const oracle = databaseType === "oracle" || databaseType === "oceanbase-oracle";
+  const props = { modelValue: "", connectionId: "c", databaseType, database: "db", schema, dialect: oracle ? undefined : databaseType === "sqlite" || databaseType === "starrocks" ? ("mysql" as const) : databaseType };
   const list = vi.fn(async (_id: string, _db: string, _prefix: string, _limit: number, _schema?: string, _global?: boolean): Promise<SqlCompletionTable[]> => []);
   const store = {
-    getConfig: () => ({ db_type: databaseType }),
+    getConfig: () => ({ db_type: databaseType, username: oracle ? " app " : undefined }),
     acquireEditorCompletionCache: createEditorCompletionCachePool().acquire,
     completionCacheRevision: () => 0,
     lookupLocalCompletionTables: () => local,
@@ -65,10 +66,10 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "s
     const result = await completion.provideSqlCompletions(new CompletionContext(state, sql.length, false));
     return result?.options.filter((item) => item.type === "table").map((item) => item.label) ?? [];
   }
-  async function accept(sql: string) {
+  async function accept(sql: string, detail?: string) {
     const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
     const result = await completion.provideSqlCompletions(new CompletionContext(state, sql.length, false));
-    const item = result?.options.find((item) => item.type === "table");
+    const item = result?.options.find((item) => item.type === "table" && (!detail || item.detail === detail));
     if (!result || !item || typeof item.apply !== "function") throw new Error("Expected a table completion");
     const dispatch = vi.fn();
     item.apply({ state, dispatch } as unknown as EditorView, item, result.from, sql.length);
@@ -76,6 +77,37 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite" | "s
   }
   return { list, suggest, settings, accept, props, completion, view, runtime };
 }
+
+describe.each(["oracle", "oceanbase-oracle"] as const)("%s 未选模式时的表补全 (#17226)", (databaseType) => {
+  it("以登录用户为默认模式，手动选择其他模式时写入限定名", async () => {
+    const { accept, list, props } = editor(databaseType, [
+      { name: "ORDERS", schema: "HISTORY", detail: "HISTORY · table", applyName: "ORDERS", boost: 2400 },
+      { name: "ORDERS", schema: "APP", detail: "APP · table", applyName: "APP.ORDERS", boost: 0 },
+    ]);
+    expect(await accept("SELECT * FROM ord")).toBe("SELECT * FROM ORDERS");
+    expect(await accept("SELECT * FROM ord", "HISTORY · table")).toBe("SELECT * FROM HISTORY.ORDERS");
+    expect(await accept("SELECT * FROM HISTORY.ord")).toBe("SELECT * FROM HISTORY.ORDERS");
+    expect(list.mock.calls[0]?.[5]).toBe(true);
+    props.schema = "HISTORY";
+    expect(await accept("SELECT * FROM ord", "APP · table")).toBe("SELECT * FROM APP.ORDERS");
+    expect(await accept("SELECT * FROM ord")).toBe("SELECT * FROM ORDERS");
+  });
+
+  it("无前缀的本地候选也限定其他模式下的唯一表名", async () => {
+    const { accept } = editor(databaseType, [{ name: "ORDERS", schema: "HISTORY", applyName: "ORDERS", boost: 2400 }]);
+    expect(await accept("SELECT * FROM ")).toBe("SELECT * FROM HISTORY.ORDERS");
+  });
+
+  it("远端返回登录模式的表和PUBLIC同义词时均保留裸名", async () => {
+    const { accept, list } = editor(databaseType);
+    list.mockResolvedValue([
+      { name: "ORDERS", schema: "APP", applyName: "APP.ORDERS", boost: 0 },
+      { name: "ORDER_LINK", schema: "PUBLIC", applyName: "ORDER_LINK", boost: 1200 },
+    ]);
+    expect(await accept("SELECT * FROM ord")).toBe("SELECT * FROM ORDERS");
+    expect(await accept("SELECT * FROM order_l")).toBe("SELECT * FROM ORDER_LINK");
+  });
+});
 
 describe("table name completion with partial metadata (#17168)", () => {
   it("keeps StarRocks table suggestions after typing a qualified prefix", async () => {

@@ -14,6 +14,10 @@ export function usesOracleCurrentSchemaCompletion(databaseType?: DatabaseType, s
   return isOracleCompletionDatabase(databaseType) && !schema;
 }
 
+export function oracleCompletionPreferredSchema(schema?: string, username?: string): string | undefined {
+  return schema?.trim() || username?.trim() || undefined;
+}
+
 export function usesOracleSessionCompletionColumns(options: { databaseType?: DatabaseType; selectedSchema?: string; referenceSchema?: string | null; clientSessionId?: string }): boolean {
   const schema = options.databaseType === "oceanbase-oracle" ? options.referenceSchema : options.referenceSchema || options.selectedSchema;
   return usesOracleCurrentSchemaCompletion(options.databaseType, schema) && !!options.clientSessionId;

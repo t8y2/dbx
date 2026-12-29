@@ -8,9 +8,9 @@ function table(name: string, overrides: Partial<TreeNode> = {}): TreeNode {
   return { id: name, label: name, type: "table", connectionId: "c", database: "db", schema: "app", ...overrides };
 }
 
-function completion(nodes: TreeNode[]) {
+function completion(nodes: TreeNode[], databaseType: "oracle" | "oceanbase-oracle" = "oracle") {
   return createSqlCompletion({
-    getConfig: () => ({ id: "c", db_type: "oracle", host: "localhost", port: 1521, name: "db", username: "app", password: "" }),
+    getConfig: () => ({ id: "c", db_type: databaseType, host: "localhost", port: 1521, name: "db", username: "app", password: "" }),
     treeNodes: shallowRef(nodes),
     connectedIds: shallowRef(new Set<string>()),
     invalidateMetadataCaches: vi.fn(),
@@ -54,13 +54,13 @@ describe("local table completion ranking", () => {
   });
 });
 
-describe("Oracle 同名表补全 (#17226)", () => {
+describe.each(["oracle", "oceanbase-oracle"] as const)("%s 跨模式补全 (#17226)", (databaseType) => {
   const sql = "SELECT * FROM tabl";
 
   it("侧栏先加载其他模式时仍优先选中当前表，并保留其他模式及表注释", () => {
-    const { lookupLocalCompletionTables } = completion([table("TABLE_NAME", { schema: "HISTORY", comment: "归档" }), table("TABLE_NAME", { schema: "APP" })]);
+    const { lookupLocalCompletionTables } = completion([table("TABLE_NAME", { schema: "HISTORY", comment: "归档" }), table("TABLE_NAME", { schema: "APP" })], databaseType);
     const tables = lookupLocalCompletionTables("c", "db", "tabl");
-    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "oracle", currentSchema: "APP", tables, columnsByTable: new Map() }).filter((item) => item.type === "table");
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType, currentSchema: "APP", tables, columnsByTable: new Map() }).filter((item) => item.type === "table");
 
     expect(items.map(({ detail, apply }) => [detail, apply])).toEqual([
       ["APP.TABLE_NAME", "TABLE_NAME"],
@@ -69,14 +69,14 @@ describe("Oracle 同名表补全 (#17226)", () => {
   });
 
   it("切换模式后不复用旧模式的插入文本和排序，也不改写共享索引", () => {
-    const { indexCompletionTables, lookupLocalCompletionTables } = completion([]);
+    const { indexCompletionTables, lookupLocalCompletionTables } = completion([], databaseType);
     indexCompletionTables("c", "db", "HISTORY", [
       { name: "TABLE_NAME", schema: "HISTORY", type: "table", applyName: "TABLE_NAME", detail: "HISTORY · table", boost: 2400 },
       { name: "TABLE_NAME", schema: "APP", type: "table", applyName: "APP.TABLE_NAME", detail: "APP · table", boost: 0 },
     ]);
     const tables = lookupLocalCompletionTables("c", "db", "tabl");
     const suggestions = (currentSchema: string) =>
-      buildSqlCompletionItems(sql, sql.length, { databaseType: "oracle", currentSchema, tables, columnsByTable: new Map() })
+      buildSqlCompletionItems(sql, sql.length, { databaseType, currentSchema, tables, columnsByTable: new Map() })
         .filter((item) => item.type === "table")
         .map(({ detail, apply }) => [detail, apply]);
 
@@ -91,25 +91,50 @@ describe("Oracle 同名表补全 (#17226)", () => {
     expect(tables.map((table) => table.applyName)).toEqual(["TABLE_NAME", "APP.TABLE_NAME"]);
   });
 
+  it("切换模式后唯一表名也按当前模式排序和限定", () => {
+    const { indexCompletionTables, lookupLocalCompletionTables } = completion([], databaseType);
+    indexCompletionTables("c", "db", "HISTORY", [
+      { name: "TABLE_OLD", schema: "HISTORY", applyName: "TABLE_OLD", boost: 2400 },
+      { name: "TABLE_NEW", schema: "APP", applyName: "APP.TABLE_NEW", boost: 0 },
+    ]);
+    const tables = lookupLocalCompletionTables("c", "db", "tabl");
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType, currentSchema: "APP", tables, columnsByTable: new Map() }).filter((item) => item.type === "table");
+    expect(items.map((item) => item.apply)).toEqual(["TABLE_NEW", "HISTORY.TABLE_OLD"]);
+  });
+
+  it.each(["procedure", "function", "sequence"] as const)("切换模式后同名%s按当前模式排序，跨模式选择保留限定", (type) => {
+    const query = type === "procedure" ? "CALL ORD" : "SELECT ORD";
+    const objects = [
+      { name: "ORD_ID", schema: "HISTORY", type, signature: "", applyName: databaseType === "oracle" ? "ORD_ID" : undefined, boost: 2400 },
+      { name: "ORD_ID", schema: "APP", type, signature: "", applyName: databaseType === "oracle" ? "APP.ORD_ID" : undefined, boost: 0 },
+    ];
+    const items = buildSqlCompletionItems(query, query.length, { databaseType, currentSchema: "APP", tables: [], objects, columnsByTable: new Map() }).filter((item) => item.label === "ORD_ID");
+    const name = type === "sequence" ? "ORD_ID" : "ORD_ID()";
+    expect(items.map(({ detail, apply }) => [detail, apply])).toEqual([
+      [`${type} in APP`, name],
+      [`${type} in HISTORY`, `HISTORY.${name}`],
+    ]);
+  });
+
   it.each([
     ["collision", ["TABLE_NAME", "HISTORY.TABLE_NAME"]],
     ["never", ["TABLE_NAME", "TABLE_NAME"]],
     ["always", ["APP.TABLE_NAME", "HISTORY.TABLE_NAME"]],
   ] as const)("两个模式各自缓存了裸表名时仍保留两个目标，遵循 %s 设置", (tableCompletionSchemaQualification, expected) => {
-    const { indexCompletionTables, lookupLocalCompletionTables } = completion([]);
+    const { indexCompletionTables, lookupLocalCompletionTables } = completion([], databaseType);
     for (const schema of ["HISTORY", "APP"]) {
       indexCompletionTables("c", "db", schema, [{ name: "TABLE_NAME", schema, type: "table", applyName: "TABLE_NAME", boost: 2400 }]);
     }
     const tables = lookupLocalCompletionTables("c", "db", "tabl");
-    const items = buildSqlCompletionItems(sql, sql.length, { databaseType: "oracle", currentSchema: "APP", tables, columnsByTable: new Map(), tableCompletionSchemaQualification }).filter((item) => item.type === "table");
+    const items = buildSqlCompletionItems(sql, sql.length, { databaseType, currentSchema: "APP", tables, columnsByTable: new Map(), tableCompletionSchemaQualification }).filter((item) => item.type === "table");
 
     expect(items.map((item) => item.apply)).toEqual(expected);
   });
 
   it("保留显式数据库链接，已输入模式时不重复添加限定", () => {
-    const { indexCompletionTables, lookupLocalCompletionTables } = completion([table("TABLE_NAME", { schema: "APP" })]);
+    const { indexCompletionTables, lookupLocalCompletionTables } = completion([table("TABLE_NAME", { schema: "APP" })], databaseType);
     indexCompletionTables("c", "db", "HISTORY", [{ name: "TABLE_NAME", schema: "HISTORY", type: "table", applyName: "HISTORY.TABLE_NAME@ARCHIVE" }]);
-    const options = { databaseType: "oracle" as const, currentSchema: "APP", columnsByTable: new Map() };
+    const options = { databaseType, currentSchema: "APP", columnsByTable: new Map() };
     const tables = lookupLocalCompletionTables("c", "db", "tabl");
     const items = buildSqlCompletionItems(sql, sql.length, { ...options, tables }).filter((item) => item.type === "table");
     expect(items.map((item) => item.apply)).toEqual(["TABLE_NAME", "HISTORY.TABLE_NAME@ARCHIVE"]);

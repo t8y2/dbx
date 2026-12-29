@@ -57,6 +57,9 @@ let dryRun = false;
 let yes = false;
 let skipFetch = false;
 let force = false;
+// Comparison/tagging head: stays "HEAD" unless the checkout is behind
+// origin/main, in which case fetchReleaseTags() switches it to "origin/main".
+let releaseHeadRef = "HEAD";
 
 // NO_COLOR (https://no-color.org) wins, then FORCE_COLOR, then autodetect TTY.
 const USE_COLOR = !process.env.NO_COLOR && (process.stdout.isTTY || (process.env.FORCE_COLOR && process.env.FORCE_COLOR !== "0"));
@@ -189,7 +192,7 @@ async function releaseAgents(bump) {
   }
   console.log(kv("New agent tag", releaseTag, yellow));
   console.log(kv("Workflow", "Agents Release (.github/workflows/agents-release.yml)", magenta));
-  console.log(kv("Commands", `git tag ${releaseTag} && git push origin ${releaseTag}`, dim));
+  console.log(kv("Commands", `git tag ${releaseTag} ${releaseHeadRef} && git push origin ${releaseTag}`, dim));
 
   if (dryRun) {
     console.log(dim("Dry run only; tag was not created or pushed."));
@@ -198,7 +201,7 @@ async function releaseAgents(bump) {
 
   await confirmOrExit(`Confirm creating and pushing tag ${bold(releaseTag)}? [y/N] `);
 
-  run("git", ["tag", releaseTag], { stdio: "inherit" });
+  run("git", ["tag", releaseTag, releaseHeadRef], { stdio: "inherit" });
   run("git", ["push", "origin", releaseTag], { stdio: "inherit" });
   console.log(green(`Pushed ${releaseTag}; Agents Release will run from the tag push.`));
 }
@@ -465,7 +468,7 @@ function getAgentReleaseStatus(latest = getLatestAgentTag()) {
     };
   }
 
-  const effectiveBaseline = resolveAgentReleaseBaseline({ prevTag: latest.tag });
+  const effectiveBaseline = resolveAgentReleaseBaseline({ prevTag: latest.tag, headRef: releaseHeadRef });
   const changedFiles = effectiveBaseline.changedFiles.filter((file) => AGENT_RELEASE_PATHS.some((path) => file === path || file.startsWith(path))).filter(isAgentPublishRelevantFile);
   return {
     needed: changedFiles.length > 0,
@@ -485,7 +488,7 @@ function getLatestAppTag() {
 }
 
 function getChangedFilesSince(ref, paths) {
-  const output = run("git", ["diff", "--name-only", `${ref}..HEAD`, "--", ...paths]).stdout.trim();
+  const output = run("git", ["diff", "--name-only", `${ref}..${releaseHeadRef}`, "--", ...paths]).stdout.trim();
   if (!output) return [];
   return output.split(/\r?\n/).filter(Boolean);
 }
@@ -661,6 +664,16 @@ function ensureGhWorkflowsReady(workflows) {
 
 function fetchReleaseTags() {
   run("git", ["fetch", "--quiet", "origin", "+refs/tags/v*:refs/tags/v*", "+refs/tags/packages-v*:refs/tags/packages-v*", "+refs/tags/agents-v*:refs/tags/agents-v*"]);
+  run("git", ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"]);
+  // A stale checkout makes `tag..HEAD` diffs silently empty (false "no
+  // release needed") and would tag old code. When origin/main has commits
+  // the local HEAD lacks, compare and tag origin/main instead.
+  const behindCount = Number.parseInt(run("git", ["rev-list", "--count", "HEAD..origin/main"]).stdout.trim(), 10);
+  if (behindCount > 0) {
+    releaseHeadRef = "origin/main";
+    const remoteSha = run("git", ["rev-parse", "--short=9", "origin/main"]).stdout.trim();
+    console.log(yellow(`Local checkout is ${behindCount} commit(s) behind origin/main; comparing and tagging ${remoteSha} (origin/main).`));
+  }
 }
 
 function run(command, commandArgs, options = {}) {

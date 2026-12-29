@@ -1,0 +1,147 @@
+// @vitest-environment happy-dom
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ColumnInfo, IndexInfo, QueryTab } from "@/types/database";
+import { useNavigationTargets } from "@/composables/useNavigationTargets";
+import { useSidebarDataOpenRuntime } from "@/composables/useSidebarDataOpenRuntime";
+import { canPreviewOracleTable, clearTableMetadataCache, getCachedTableMetadata } from "@/lib/metadata/tableMetadataCache";
+
+const mocks = vi.hoisted(() => ({
+  generation: 1,
+  tabs: [] as QueryTab[],
+  getColumns: vi.fn(),
+  listIndexes: vi.fn(),
+  buildTableSelectSql: vi.fn(async (_options: unknown) => "SELECT ..."),
+  execute: vi.fn(),
+}));
+
+vi.mock("@/lib/backend/api", () => ({ getColumns: mocks.getColumns, listIndexes: mocks.listIndexes, buildTableSelectSql: mocks.buildTableSelectSql }));
+vi.mock("@/lib/backend/debugLog", () => ({ isDebugLoggingEnabled: () => false, appendDebugLog: vi.fn() }));
+vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: { dataTabReuseMode: "always-new", tableOpenSortMode: "none", tableOpenPageSize: 100 } }) }));
+vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => ({}) }));
+vi.mock("@/stores/connectionStore", () => ({
+  useConnectionStore: () => ({
+    getConfig: () => ({ id: "conn", db_type: "oracle", driver_profile: "oracle", username: "HR" }),
+    metadataGenerationFor: () => mocks.generation,
+    ensureConnected: async () => {},
+    warmConnection: vi.fn(),
+  }),
+}));
+vi.mock("@/stores/queryStore", () => ({
+  useQueryStore: () => ({
+    tabs: mocks.tabs,
+    activeTabId: "t",
+    createTab(connectionId: string, database: string, title: string, mode: string, schema: string) {
+      mocks.tabs.push({ id: "t", connectionId, database, title, mode, schema, sql: "" } as QueryTab);
+      return "t";
+    },
+    setTableMeta(_id: string, meta: NonNullable<QueryTab["tableMeta"]>) {
+      const tab = mocks.tabs[0]!;
+      tab.tableMeta = meta;
+      if (meta.columns.length) tab.tableMetaPending = false;
+    },
+    setExecutingWithId(_id: string, executionId: string) {
+      Object.assign(mocks.tabs[0]!, { executionId, isExecuting: true });
+    },
+    updateSql: vi.fn(),
+    executeTabSql: mocks.execute,
+  }),
+}));
+
+const target = { connectionId: "conn", database: "ORCL", schema: "HR", tableName: "EMP", tableType: "TABLE" };
+const request = { ...target, databaseType: "oracle", driverProfile: "oracle" };
+const id: ColumnInfo = { name: "ID", is_primary_key: true, is_nullable: false, data_type: "NUMBER", column_default: null, extra: null };
+const clob: ColumnInfo = { ...id, name: "TXT", data_type: "CLOB", is_primary_key: false };
+const primary: IndexInfo = { name: "PK", columns: ["ID"], is_primary: true, is_unique: true };
+const openers = {
+  sidebar: () => useSidebarDataOpenRuntime().openData({ ...target, id: "node", type: "table", label: "EMP" }),
+  navigation: () => useNavigationTargets({ showDatabaseSearchDialog: { value: false }, showDiagramDialog: { value: false }, showFieldLineageDialog: { value: false } }).openTableTarget(target),
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.tabs.length = 0;
+  clearTableMetadataCache();
+  mocks.getColumns.mockResolvedValue([id, clob]);
+  mocks.execute.mockImplementation(async () => {
+    Object.assign(mocks.tabs[0]!, { isExecuting: false, executionId: undefined, result: { rows: [], columns: [] } });
+    return true;
+  });
+});
+
+describe.each(Object.entries(openers))("Oracle %s", (_, open) => {
+  it("previews the complete projection before indexes without enabling edits", async () => {
+    let finish!: (indexes: IndexInfo[]) => void;
+    mocks.listIndexes.mockReturnValue(
+      new Promise<IndexInfo[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const opened = open();
+    await vi.waitFor(() => expect(mocks.execute).toHaveBeenCalledOnce());
+    expect(mocks.tabs[0]?.tableMetaPending).toBe(true);
+    expect(mocks.tabs[0]?.tableMeta?.columns).toEqual([]);
+    expect(getCachedTableMetadata(request)).toBeUndefined();
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ primaryKeys: ["ID"], includeRowId: false, columns: ["ID", "TXT"], columnTypes: ["NUMBER", "CLOB"] }));
+    expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toEqual({ columns: [id, clob], primaryKeys: ["ID"] });
+    finish([primary]);
+    await opened;
+    await vi.waitFor(() => expect(mocks.tabs[0]?.tableMetaPending).toBe(false));
+    expect(mocks.tabs[0]?.tableMeta?.primaryKeys).toEqual(["ID"]);
+    expect(mocks.listIndexes).toHaveBeenCalledOnce();
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it("waits for a non-null unique index before deciding whether to project ROWID", async () => {
+    mocks.getColumns.mockResolvedValue([{ ...id, is_primary_key: false }, clob]);
+    mocks.listIndexes.mockResolvedValue([{ ...primary, is_primary: false }]);
+    await open();
+    expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.objectContaining({ primaryKeys: ["ID"], includeRowId: false }));
+    expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toBeUndefined();
+    expect(mocks.tabs[0]?.tableMeta?.primaryKeys).toEqual(["ID"]);
+  });
+
+  it("uses the full load when a synonym resolves to another owner", async () => {
+    mocks.getColumns.mockResolvedValue([{ ...id, resolved_schema: "OTHER", resolved_table: "TARGET" }, clob]);
+    mocks.listIndexes.mockResolvedValue([primary]);
+    await open();
+    expect(mocks.execute.mock.calls[0]?.[2].tablePreviewMetadata).toBeUndefined();
+    expect(mocks.tabs[0]?.tableMeta?.primaryKeys).toEqual(["ID"]);
+  });
+
+  it("does not cache an incomplete identity when the index lookup fails", async () => {
+    mocks.listIndexes.mockRejectedValue(new Error("disconnected"));
+    await open();
+    await vi.waitFor(() => expect(mocks.tabs[0]?.tableMeta?.primaryKeys).toEqual(["ID"]));
+    expect(getCachedTableMetadata(request)).toBeUndefined();
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it("does not publish a late identity after reconnect", async () => {
+    let finish!: (indexes: IndexInfo[]) => void;
+    mocks.listIndexes.mockReturnValue(
+      new Promise<IndexInfo[]>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const opened = open();
+    await vi.waitFor(() => expect(mocks.execute).toHaveBeenCalledOnce());
+    mocks.generation++;
+    clearTableMetadataCache();
+    finish([primary]);
+    await opened;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(mocks.tabs[0]?.tableMetaPending).toBe(true);
+    expect(mocks.tabs[0]?.tableMeta?.columns).toEqual([]);
+  });
+});
+
+it("keeps compatibility profiles, views, defaults and proxy dialects on the full load", () => {
+  const oracle = { db_type: "oracle" };
+  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none")).toBe(true);
+  for (const driver_profile of ["oci", "oracle-legacy", "oracle-10g"]) expect(canPreviewOracleTable({ ...oracle, driver_profile }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewOracleTable({ db_type: "jdbc" }, "oracle", "TABLE", "none")).toBe(false);
+  expect(canPreviewOracleTable(oracle, "oracle", "VIEW", "none")).toBe(false);
+  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "database")).toBe(false);
+  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
+  expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
+});

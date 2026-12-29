@@ -55,7 +55,7 @@ watch(
       setPending(props.mode === "content");
       return;
     }
-    if (props.mode === "name" || !query.value) {
+    if (props.mode !== "content" || !query.value) {
       commit();
       return;
     }
@@ -82,9 +82,10 @@ defineExpose({ text, clear });
       <SelectContent>
         <SelectItem value="name">{{ t("sqlFileTree.searchByName") }}</SelectItem>
         <SelectItem value="content">{{ t("sqlFileTree.searchByContent") }}</SelectItem>
+        <SelectItem value="todo">TODO</SelectItem>
       </SelectContent>
     </Select>
-    <div class="relative min-w-0 flex-1">
+    <div v-show="mode !== 'todo'" class="relative min-w-0 flex-1">
       <Search class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
       <input
         v-bind="inputAttrs"

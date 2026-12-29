@@ -2314,15 +2314,14 @@ fn oracle_object_statistics_rows_only_sql(schema: &str, exact_identity: bool) ->
     )
 }
 
-fn dameng_object_statistics_sql(schema: &str, rows: &str, size: &str) -> String {
+fn dameng_object_statistics_sql(owner: &str, rows: &str, size: &str) -> String {
     // DM exposes a table-scoped size estimator. It avoids joining the global
     // segment and index dictionaries, which can exhaust memory on large catalogs.
     format!(
         "SELECT t.TABLE_NAME, t.OWNER, {rows} AS NUM_ROWS, {size} AS TOTAL_BYTES \
          FROM ALL_TABLES t \
-         WHERE t.OWNER = {} AND (t.NESTED IS NULL OR t.NESTED = 'NO') \
+         WHERE t.OWNER = {owner} AND (t.NESTED IS NULL OR t.NESTED = 'NO') \
          ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
     )
 }
 
@@ -2393,7 +2392,8 @@ fn oceanbase_oracle_object_statistics_query_plan(schema: &str, exact_identity: b
     ]
 }
 
-fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+fn dameng_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
     // NUM_ROWS can be NULL until optimizer statistics are collected. Prefer
     // DM's table counter, but keep size and row metadata independently usable
     // when either function is unavailable to the current user.
@@ -2401,10 +2401,10 @@ fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAtte
     let size = "NVL(TABLE_USED_PAGES(t.OWNER, t.TABLE_NAME) * PAGE, 0)";
     let no_size = "CAST(NULL AS NUMBER)";
     vec![
-        ("table-used-pages", dameng_object_statistics_sql(schema, rows, size), true),
-        ("rows-only", dameng_object_statistics_sql(schema, rows, no_size), true),
-        ("catalog-with-size", dameng_object_statistics_sql(schema, "t.NUM_ROWS", size), true),
-        ("catalog-only", dameng_object_statistics_sql(schema, "t.NUM_ROWS", no_size), true),
+        ("table-used-pages", dameng_object_statistics_sql(&owner, rows, size), true),
+        ("rows-only", dameng_object_statistics_sql(&owner, rows, no_size), true),
+        ("catalog-with-size", dameng_object_statistics_sql(&owner, "t.NUM_ROWS", size), true),
+        ("catalog-only", dameng_object_statistics_sql(&owner, "t.NUM_ROWS", no_size), true),
     ]
 }
 
@@ -2771,15 +2771,21 @@ async fn dameng_agent_list_object_statistics(
     client: Arc<db::agent_driver::PooledAgentClient>,
     database: &str,
     schema: &str,
+    exact_identity: bool,
     timeout_duration: Option<Duration>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
-    object_statistics_from_query_plan("Dameng", schema, dameng_object_statistics_query_plan(schema), |sql| {
-        let client = client.clone();
-        async move {
-            let mut client = client.lock().await;
-            agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
-        }
-    })
+    object_statistics_from_query_plan(
+        "Dameng",
+        schema,
+        dameng_object_statistics_query_plan(schema, exact_identity),
+        |sql| {
+            let client = client.clone();
+            async move {
+                let mut client = client.lock().await;
+                agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
+            }
+        },
+    )
     .await
 }
 
@@ -2851,7 +2857,7 @@ fn external_driver_statistics_query_plan(
         ExternalDriverStatisticsDialect::OceanbaseOracle => {
             oceanbase_oracle_object_statistics_query_plan(schema, exact_identity)
         }
-        ExternalDriverStatisticsDialect::Dameng => dameng_object_statistics_query_plan(schema),
+        ExternalDriverStatisticsDialect::Dameng => dameng_object_statistics_query_plan(schema, exact_identity),
         ExternalDriverStatisticsDialect::Kingbase => kingbase::object_statistics_query_plan(schema),
     }
 }
@@ -5063,8 +5069,11 @@ done
             dameng.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
             vec!["table-used-pages", "rows-only", "catalog-with-size", "catalog-only"]
         );
-        assert_eq!(dameng, dameng_object_statistics_query_plan("dbx_test"));
+        assert_eq!(dameng, dameng_object_statistics_query_plan("dbx_test", false));
         assert!(dameng.iter().all(|(_, _, accept_empty)| *accept_empty));
+        assert!(dameng.iter().all(|(_, sql, _)| sql.contains("t.OWNER = 'DBX_TEST'")));
+        let exact = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "Sales", true);
+        assert!(exact.iter().all(|(_, sql, _)| sql.contains("t.OWNER = 'Sales'")));
 
         let kingbase =
             external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public", false);
@@ -8192,7 +8201,7 @@ done
 
     #[test]
     fn dameng_object_statistics_sql_uses_bounded_table_size_function() {
-        let plan = dameng_object_statistics_query_plan("app's");
+        let plan = dameng_object_statistics_query_plan("app's", false);
         let sql = &plan[0].1;
         assert!(sql.contains("NVL(NULLIF(TABLE_ROWCOUNT(t.OWNER, t.TABLE_NAME), -1), t.NUM_ROWS)"));
         assert!(plan[1].1.contains("TABLE_ROWCOUNT"));
@@ -8359,7 +8368,7 @@ done
         let stats = super::object_statistics_from_query_plan(
             "Dameng",
             "APP",
-            super::dameng_object_statistics_query_plan("APP"),
+            super::dameng_object_statistics_query_plan("APP", false),
             move |sql| {
                 let recorded_sqls = recorded_sqls.clone();
                 async move {
@@ -8394,7 +8403,7 @@ done
         let stats = super::object_statistics_from_query_plan(
             "Dameng",
             "APP",
-            dameng_object_statistics_query_plan("APP"),
+            dameng_object_statistics_query_plan("APP", false),
             |sql| async move {
                 if sql.contains("TABLE_ROWCOUNT") {
                     return Err("insufficient privilege".to_string());
@@ -8423,7 +8432,7 @@ done
         let stats = super::object_statistics_from_query_plan(
             "Dameng",
             "EMPTY",
-            super::dameng_object_statistics_query_plan("EMPTY"),
+            super::dameng_object_statistics_query_plan("EMPTY", false),
             move |sql| {
                 let recorded_sqls = recorded_sqls.clone();
                 async move {
@@ -9500,6 +9509,7 @@ async fn list_object_statistics_once(
                 client,
                 database,
                 schema,
+                exact_identity,
                 agent_metadata_timeout(db_config.as_ref()),
             )
             .await;

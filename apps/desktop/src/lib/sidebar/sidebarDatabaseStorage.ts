@@ -63,10 +63,11 @@ export function indexSidebarTableStorage(scope: SidebarTableStorageScope, statis
 
 // Table names must retain their case. Duplicate keys can occur when the driver
 // lists several owners in a database-wide response. Never guess the owner.
-export function indexSidebarTableEstimates(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[]): Map<string, number | undefined> {
+export function indexSidebarTableEstimates(scope: SidebarTableStorageScope, statistics: readonly ObjectStatistics[], databaseType?: ConnectionConfig["db_type"]): Map<string, number | undefined> {
   const estimates = new Map<string, number | undefined>();
+  const schema = scope.schema || (databaseType === "postgres" || databaseType === "gaussdb" ? "public" : scope.database);
   for (const item of statistics) {
-    if (item.schema && item.schema !== (scope.schema || scope.database)) continue;
+    if (item.schema && item.schema !== schema) continue;
     const count = item.estimated_rows;
     estimates.set(item.name, !estimates.has(item.name) && typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined);
   }

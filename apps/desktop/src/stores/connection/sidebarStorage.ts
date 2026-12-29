@@ -119,6 +119,11 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     return sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true })?.value.sizes.get(node.label);
   }
 
+  function hasSidebarTableStorage(scope: SidebarTableStorageScope) {
+    void sidebarTableStorageRevision.value;
+    return !!sidebarTableStorageCache.get(sidebarTableStorageCacheScope(scope), { allowStale: true, touch: false });
+  }
+
   function sidebarTableEstimatedRows(node: TreeNode): number | undefined {
     const scope = sidebarTableStorageScopeForNode(node);
     if (!scope || !connectedIds.value.has(scope.connectionId)) return;
@@ -143,15 +148,15 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
 
     let request = options?.force ? undefined : sidebarTableStorageInFlight.get(requestKey);
     if (!request) {
-      // Sidebar owner names come from the catalog. Preserve quoted Oracle owners.
-      request = config?.db_type === "oracle" && scope.schema ? api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, true) : api.listObjectStatistics(scope.connectionId, scope.database, scope.schema);
+      // Sidebar owners come from the catalog and can be case-sensitive.
+      request = (config?.db_type === "oracle" || config?.db_type === "dameng") && scope.schema ? api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, true) : api.listObjectStatistics(scope.connectionId, scope.database, scope.schema);
       sidebarTableStorageInFlight.set(requestKey, request);
     }
     try {
       const statistics = await request;
       if (sidebarTableStorageInFlight.get(requestKey) !== request || !connectedIds.value.has(scope.connectionId)) return;
       const sizes = indexSidebarTableStorage(scope, statistics);
-      sidebarTableStorageCache.set(cacheScope, { sizes, estimates: indexSidebarTableEstimates(scope, statistics) });
+      sidebarTableStorageCache.set(cacheScope, { sizes, estimates: indexSidebarTableEstimates(scope, statistics, config?.db_type) });
       sidebarTableStorageRevision.value++;
       if (settingsStore.editorSettings.sidebarObjectInfoMode !== "estimated-rows") applySidebarTableStorage(treeNodes.value, scope, sizes);
     } catch (error) {
@@ -189,6 +194,7 @@ export function createSidebarStorage({ settingsStore, connectedIds, getConfig, f
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
     sidebarTableSizeBytes,
+    hasSidebarTableStorage,
     sidebarTableEstimatedRows,
     sidebarTableStorageRevision,
   };

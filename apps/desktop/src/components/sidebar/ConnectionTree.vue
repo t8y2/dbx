@@ -1425,10 +1425,14 @@ watch(
 );
 
 const sidebarScrollMetrics = ref({ scrollTop: 0, scrollLeft: 0, clientHeight: 0, clientWidth: 0, scrollHeight: 0, scrollWidth: 0 });
-// Estimates use single-height rows. Advance in small blocks instead of
+// Plain rows can grow with font size. Advance in small blocks instead of
 // rescheduling metadata work for every pixel of a wheel or trackpad event.
 const estimateRowBlock = 8;
-const estimateStart = computed(() => Math.max(0, Math.floor(sidebarScrollMetrics.value.scrollTop / sidebarTreeRowHeight.value / estimateRowBlock) - 1) * estimateRowBlock);
+const plainEstimateTop = ref<number>();
+const estimateStart = computed(() => {
+  const top = plainEstimateTop.value ?? sidebarScrollMetrics.value.scrollTop / sidebarTreeRowHeight.value;
+  return Math.max(0, Math.floor(top / estimateRowBlock) - 1) * estimateRowBlock;
+});
 const estimateWindow = computed(() => Math.max(SIDEBAR_TABLE_STORAGE_CACHE_MAX_ENTRIES, Math.ceil(sidebarScrollMetrics.value.clientHeight / sidebarTreeRowHeight.value) + 2 * estimateRowBlock));
 
 const visibleSidebarTableStorageScopes = computed(() => {
@@ -1450,13 +1454,24 @@ watch(
       return;
     }
     let cancelled = false;
-    onCleanup(() => {
-      cancelled = true;
-    });
-    for (const scope of scopes)
-      void runSidebarEstimate(async () => {
+    const load = (scope: (typeof scopes)[number]) =>
+      runSidebarEstimate(async () => {
         if (!cancelled) await store.loadSidebarTableStorage(scope);
       });
+    // Only reload a scope that lost a cached result. New responses and
+    // failed requests must not restart the whole viewport queue.
+    const stop = watch(
+      () => scopes.map((scope) => store.hasSidebarTableStorage(scope)),
+      (cached, previous) =>
+        cached.forEach((present, i) => {
+          if (!present && previous[i]) void load(scopes[i]!);
+        }),
+    );
+    onCleanup(() => {
+      cancelled = true;
+      stop();
+    });
+    for (const scope of scopes) void load(scope);
   },
   { flush: "post", immediate: true },
 );
@@ -1634,14 +1649,20 @@ function updateSidebarScrollMetrics() {
   }
 
   stickyScrollTop.value = scroller.scrollTop;
-  if (useVirtualTree.value || isTreeSearchFiltering.value) {
+  plainEstimateTop.value = undefined;
+  if (useVirtualTree.value || (isTreeSearchFiltering.value && settingsStore.editorSettings.sidebarObjectInfoMode !== "estimated-rows")) {
     plainStickyContainerIndex.value = -1;
     plainStickyConnectionIndex.value = -1;
   } else {
     const scrollerTop = scroller.getBoundingClientRect().top + scroller.clientTop;
     const rows = Array.from(scroller.querySelectorAll<HTMLElement>("[data-node-id]")).map((row) => ({ nodeId: row.dataset.nodeId ?? "", top: row.getBoundingClientRect().top }));
-    plainStickyContainerIndex.value = resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop);
-    plainStickyConnectionIndex.value = resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop, "connection");
+    if (settingsStore.editorSettings.sidebarObjectInfoMode === "estimated-rows" && scroller.scrollTop > 0) {
+      const next = rows.findIndex((row) => row.top > scrollerTop);
+      const first = rows[Math.max(0, next - 1)];
+      if (next >= 0 && first) plainEstimateTop.value = flatTreeIndex.value.flatNodeIndexById.get(first.nodeId);
+    }
+    plainStickyContainerIndex.value = isTreeSearchFiltering.value ? -1 : resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop);
+    plainStickyConnectionIndex.value = isTreeSearchFiltering.value ? -1 : resolvePlainStickyContainerIndex(flatNodes.value, flatTreeIndex.value, rows, scrollerTop, "connection");
   }
   sidebarScrollMetrics.value = {
     scrollTop: scroller.scrollTop,

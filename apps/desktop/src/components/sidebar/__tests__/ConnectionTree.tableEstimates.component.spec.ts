@@ -102,6 +102,18 @@ it("renders available counts on demand and removes them when the mode or connect
   viewport.scrollTop = 0;
   viewport.dispatchEvent(new Event("scroll"));
   await waitForRows(2, 3, 20, 40, 60);
+  vi.mocked(listObjectStatistics).mockClear();
+  for (let i = 0; i < 6; i++) await store.loadSidebarTableStorage({ ...info, schema: "offscreen" + i }, { force: true });
+  await waitForRows(2);
+  vi.mocked(listObjectStatistics).mockClear();
+  const top = root.querySelector<HTMLElement>('[data-node-id="t40"]')!;
+  vi.spyOn(top, "getBoundingClientRect").mockReturnValue(new DOMRect(0, -8, 100, 60));
+  vi.spyOn(root.querySelector<HTMLElement>('[data-node-id="t41"]')!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 52, 100, 60));
+  viewport.scrollTop = 40 * 60;
+  viewport.dispatchEvent(new Event("scroll"));
+  await waitForRows(70, 40);
+  viewport.scrollTop = 0;
+  viewport.dispatchEvent(new Event("scroll"));
   vi.mocked(listObjectStatistics).mockResolvedValue([{ name: "purchases", estimated_rows: 12500 }]);
   db.children = [{ ...info, type: "table", label: "purchases", id: "purchases" }];
   selectMode();

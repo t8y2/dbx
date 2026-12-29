@@ -41,6 +41,15 @@ describe("sidebar table estimates", () => {
     expect(s.sidebarTableSizeBytes(nodes[2]!)).toBe(4);
     expect(stats).toHaveBeenCalledTimes(1);
   });
+  it.each(["postgres", "gaussdb"] as const)("uses the %s driver default schema for a missing schema", async (type) => {
+    const s = create("estimated-rows", type);
+    stats.mockResolvedValue([
+      { name: "users", schema: "db", estimated_rows: 1 },
+      { name: "users", schema: "public", estimated_rows: 8 },
+    ]);
+    await s.loadSidebarTableStorage({ ...scope, schema: "" });
+    expect(s.sidebarTableEstimatedRows({ ...table, schema: undefined })).toBe(8);
+  });
   it("ignores unsupported connections and keeps other display modes opt-in", async () => {
     await create("hidden").loadSidebarTableStorage(scope);
     await create("estimated-rows", "jdbc").loadSidebarTableStorage(scope);
@@ -76,8 +85,8 @@ describe("sidebar table estimates", () => {
     await loading;
     expect(s.sidebarTableEstimatedRows(table)).toBeUndefined();
   });
-  it("queries Oracle owners exactly and drops old estimates when a refresh fails", async () => {
-    const s = create("estimated-rows", "oracle");
+  it.each(["oracle", "dameng"] as const)("queries %s owners exactly and drops old estimates when a refresh fails", async (type) => {
+    const s = create("estimated-rows", type);
     const owner = { ...scope, schema: "Sales" };
     const record = { ...table, ...owner };
     stats.mockResolvedValueOnce([{ name: "users", schema: "Sales", estimated_rows: 9 }]).mockRejectedValueOnce(new Error("metadata unavailable"));

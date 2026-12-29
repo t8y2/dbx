@@ -3410,6 +3410,21 @@ pub fn xlsx_cell_label(cell: &Data) -> String {
     xlsx_cell_label_with_temporal_kind(cell, None)
 }
 
+pub fn xlsx_cell_ref_label_cow<'a>(cell: &'a DataRef<'a>) -> Cow<'a, str> {
+    match cell {
+        DataRef::Empty => Cow::Borrowed(""),
+        DataRef::String(s) => Cow::Borrowed(s.as_str()),
+        DataRef::SharedString(s) => Cow::Borrowed(*s),
+        DataRef::Float(n) => Cow::Owned(n.to_string()),
+        DataRef::Int(n) => Cow::Owned(n.to_string()),
+        DataRef::Bool(v) => Cow::Borrowed(if *v { "true" } else { "false" }),
+        DataRef::DateTime(v) => Cow::Owned(xlsx_datetime_label(v, None)),
+        DataRef::DateTimeIso(v) => Cow::Borrowed(v.as_str()),
+        DataRef::DurationIso(v) => Cow::Borrowed(v.as_str()),
+        DataRef::Error(v) => Cow::Owned(v.to_string()),
+    }
+}
+
 fn xlsx_cell_is_empty(cell: &Data) -> bool {
     matches!(cell, Data::Empty)
 }

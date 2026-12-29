@@ -2625,12 +2625,13 @@ export async function previewPluginAiTools(pluginId: string): Promise<PluginTool
   return post("/api/ai/plugin-tools/preview", { pluginId });
 }
 
-export async function parseAiExcelAttachment(request: { name: string; path?: string; bytes?: number[]; file?: File; maxChars: number }): Promise<import("./tauri").AiExcelAttachmentParse> {
+export async function parseAiExcelAttachment(request: import("./tauri").AiExcelAttachmentParseRequest): Promise<import("./tauri").AiExcelAttachmentParse> {
   const formData = new FormData();
   if (request.file) {
     formData.append("file", request.file, request.name);
   } else if (request.bytes) {
-    formData.append("file", new Blob([Uint8Array.from(request.bytes)]), request.name);
+    const bytes = request.bytes instanceof Uint8Array ? request.bytes : new Uint8Array(request.bytes);
+    formData.append("file", new Blob([bytes]), request.name);
   } else {
     throw new Error("Excel attachment is missing file data");
   }

@@ -38,6 +38,17 @@ export const AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION: Record<string, string> = {
   webp: "image/webp",
 };
 
+export interface AiImageAttachment {
+  name: string;
+  mediaType: string;
+  data: string;
+  sizeBytes: number;
+  /** Session-local id of the Excel attachment that produced this image. */
+  sourceAttachmentId?: string;
+  sourceWorkbookName?: string;
+  sheetName?: string;
+}
+
 export interface AttachmentImageBudgetItem {
   sizeBytes: number;
 }
@@ -171,6 +182,56 @@ export function priorSelectionHistoryNote(hasOmittedSelection: boolean): string 
 /** Create an isolated edit draft so cancelling cannot mutate model history. */
 export function cloneTextAttachmentForEdit(attachment: AiCsvFileContext): AiCsvFileContext {
   return { ...attachment };
+}
+
+/**
+ * Remove a text/Excel attachment by index and drop only the images extracted
+ * from that specific workbook, keeping manual images and images extracted from
+ * other workbooks intact (even when filenames collide).
+ */
+export function removeTextAttachmentWithOwnedImages(
+  textAttachments: readonly AiCsvFileContext[],
+  imageAttachments: readonly AiImageAttachment[],
+  index: number,
+): {
+  textAttachments: AiCsvFileContext[];
+  imageAttachments: AiImageAttachment[];
+  removedAttachment?: AiCsvFileContext;
+  removedImages: AiImageAttachment[];
+} {
+  if (index < 0 || index >= textAttachments.length) {
+    return {
+      textAttachments: [...textAttachments],
+      imageAttachments: [...imageAttachments],
+      removedImages: [],
+    };
+  }
+  const removedAttachment = textAttachments[index];
+  const nextTextAttachments = textAttachments.filter((_, itemIndex) => itemIndex !== index);
+  const removedId = removedAttachment.attachmentId;
+  if (!removedId) {
+    return {
+      textAttachments: nextTextAttachments,
+      imageAttachments: [...imageAttachments],
+      removedAttachment,
+      removedImages: [],
+    };
+  }
+  const nextImageAttachments: AiImageAttachment[] = [];
+  const removedImages: AiImageAttachment[] = [];
+  for (const image of imageAttachments) {
+    if (image.sourceAttachmentId === removedId) {
+      removedImages.push(image);
+    } else {
+      nextImageAttachments.push(image);
+    }
+  }
+  return {
+    textAttachments: nextTextAttachments,
+    imageAttachments: nextImageAttachments,
+    removedAttachment,
+    removedImages,
+  };
 }
 
 interface AttachmentByteReader {

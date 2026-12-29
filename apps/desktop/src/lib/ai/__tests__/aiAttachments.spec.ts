@@ -27,10 +27,12 @@ import {
   priorSelectionHistoryNote,
   readTextAttachmentPrefix,
   remainingTextAttachmentChars,
+  removeTextAttachmentWithOwnedImages,
   resolveTextAttachmentEncoding,
   selectionContextBudgetError,
   textAttachmentBudgetError,
   truncateTextAttachmentContent,
+  type AiImageAttachment,
 } from "@/lib/ai/aiAttachments";
 
 describe("AI attachment policy", () => {
@@ -240,5 +242,56 @@ describe("prior-turn omission notes", () => {
     expect(priorAttachmentHistoryNote(true)).toBe("[Prior-turn attachment content is not repeated in this request.]");
     expect(priorSelectionHistoryNote(true)).not.toBe(priorAttachmentHistoryNote(true));
     expect(priorAttachmentHistoryNote(true)).not.toContain("selection");
+  });
+});
+
+describe("workbook-owned image removal", () => {
+  it("drops only images extracted from the removed workbook and keeps manual and other workbooks' images", () => {
+    const csv = { name: "notes.csv", content: "a,b\n1,2" };
+    const wb1 = { attachmentId: "wb-1", name: "q1.xlsx", content: "Sheet: Summary\n1", kind: "excel" as const };
+    const wb2 = { attachmentId: "wb-2", name: "q2.xlsx", content: "Sheet: Summary\n2", kind: "excel" as const };
+
+    const manualImg: AiImageAttachment = { name: "image1.png", mediaType: "image/png", data: "bWFudWFs", sizeBytes: 100 };
+    const wb1Img: AiImageAttachment = {
+      name: "image1.png",
+      mediaType: "image/png",
+      data: "d2Ix",
+      sizeBytes: 200,
+      sourceAttachmentId: "wb-1",
+      sourceWorkbookName: "q1.xlsx",
+      sheetName: "Summary",
+    };
+    const wb2Img: AiImageAttachment = {
+      name: "image1.png",
+      mediaType: "image/png",
+      data: "d2Iy",
+      sizeBytes: 300,
+      sourceAttachmentId: "wb-2",
+      sourceWorkbookName: "q2.xlsx",
+      sheetName: "Summary",
+    };
+
+    const result = removeTextAttachmentWithOwnedImages([csv, wb1, wb2], [manualImg, wb1Img, wb2Img], 1);
+    expect(result.removedAttachment).toBe(wb1);
+    expect(result.removedImages).toEqual([wb1Img]);
+    expect(result.textAttachments).toEqual([csv, wb2]);
+    // Preserve object references so WeakMap source lookups stay intact.
+    expect(result.textAttachments[0]).toBe(csv);
+    expect(result.imageAttachments).toEqual([manualImg, wb2Img]);
+  });
+
+  it("leaves all images intact when removing a plain text file or an out-of-range index", () => {
+    const csv = { name: "notes.csv", content: "a,b\n1,2" };
+    const img: AiImageAttachment = { name: "photo.png", mediaType: "image/png", data: "cGhvdG8=", sizeBytes: 50, sourceAttachmentId: "wb-1" };
+
+    const removedCsv = removeTextAttachmentWithOwnedImages([csv], [img], 0);
+    expect(removedCsv.textAttachments).toEqual([]);
+    expect(removedCsv.imageAttachments).toEqual([img]);
+    expect(removedCsv.removedImages).toEqual([]);
+
+    const outOfRange = removeTextAttachmentWithOwnedImages([csv], [img], 5);
+    expect(outOfRange.textAttachments).toEqual([csv]);
+    expect(outOfRange.imageAttachments).toEqual([img]);
+    expect(outOfRange.removedAttachment).toBeUndefined();
   });
 });

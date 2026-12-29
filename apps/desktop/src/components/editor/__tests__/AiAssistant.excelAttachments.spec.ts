@@ -10,7 +10,22 @@ const source = readFileSync(new URL("../AiAssistant.vue", import.meta.url), "utf
 function bodyOf(fnSignature: string): string {
   const start = source.indexOf(fnSignature);
   expect(start, `expected to find "${fnSignature}" in AiAssistant.vue`).toBeGreaterThanOrEqual(0);
-  const braceStart = source.indexOf("{", start);
+  const parenStart = source.indexOf("(", start);
+  let parenDepth = 0;
+  let searchFrom = start;
+  if (parenStart >= 0) {
+    for (let i = parenStart; i < source.length; i++) {
+      if (source[i] === "(") parenDepth++;
+      else if (source[i] === ")") {
+        parenDepth--;
+        if (parenDepth === 0) {
+          searchFrom = i + 1;
+          break;
+        }
+      }
+    }
+  }
+  const braceStart = source.indexOf("{", searchFrom);
   let depth = 0;
   for (let i = braceStart; i < source.length; i++) {
     if (source[i] === "{") depth++;
@@ -49,5 +64,33 @@ describe("AI Excel attachments", () => {
 
   it("still sends Excel attachments through csvFiles", () => {
     expect(bodyOf("async function send()")).toContain("csvFiles: csvAttachments");
+  });
+
+  it("passes File objects directly without expanding to a JS number[]", () => {
+    const fileFn = bodyOf("async function addExcelAttachmentFile");
+    expect(fileFn).toContain("parseAiExcelAttachment({ name: file.name, file,");
+    expect(fileFn).not.toContain("Array.from");
+    expect(fileFn).not.toContain("arrayBuffer");
+  });
+
+  it("links extracted images to their owning workbook and removes them together", () => {
+    const fromParse = bodyOf("async function addExcelAttachmentFromParse");
+    expect(fromParse).toContain("const attachmentId = uuid()");
+    expect(fromParse).toContain("attachExtractedExcelImages(parsed.images || [], { attachmentId, workbookName: parsed.name }");
+
+    const attachImages = bodyOf("async function attachExtractedExcelImages");
+    expect(attachImages).toContain("sourceAttachmentId: source.attachmentId");
+    expect(attachImages).toContain("sourceWorkbookName: source.workbookName");
+    expect(attachImages).toContain("sheetName: image.sheetName");
+
+    for (const fnName of ["function removeCsvAttachment", "function removeEditingCsvAttachment"]) {
+      const fnBody = bodyOf(fnName);
+      expect(fnBody).toContain("removeTextAttachmentWithOwnedImages");
+      expect(fnBody).toContain("previewImageAttachment.value = null");
+    }
+
+    const detailBody = bodyOf("function imageAttachmentDetail");
+    expect(detailBody).toContain("attachment.sourceWorkbookName");
+    expect(detailBody).toContain("attachment.sheetName");
   });
 });

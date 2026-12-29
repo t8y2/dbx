@@ -584,14 +584,84 @@ pub async fn load_ai_runs(state: State<'_, Arc<AppState>>) -> Result<Vec<AiRun>,
     state.storage.load_ai_runs().await
 }
 
+const AI_EXCEL_ATTACHMENT_HEADER: &str = "x-dbx-excel-attachment";
+const AI_EXCEL_ATTACHMENT_HEADER_MAX_BYTES: usize = 4_096;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExcelAttachmentHeaderMetadata {
+    name: String,
+    max_chars: usize,
+}
+
+#[derive(serde::Deserialize)]
+struct ExcelAttachmentJsonEnvelope {
+    request: dbx_core::excel_attachment::AiExcelAttachmentParseRequest,
+}
+
+fn decode_excel_attachment_header(header: &[u8]) -> Result<ExcelAttachmentHeaderMetadata, String> {
+    use base64::Engine as _;
+    if header.len() > AI_EXCEL_ATTACHMENT_HEADER_MAX_BYTES {
+        return Err("Excel attachment metadata header is too large".to_string());
+    }
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(header)
+        .map_err(|_| "Invalid Excel attachment metadata header".to_string())?;
+    serde_json::from_slice(&decoded).map_err(|_| "Invalid Excel attachment metadata".to_string())
+}
+
 #[tauri::command]
 pub async fn parse_ai_excel_attachment(
-    request: dbx_core::excel_attachment::AiExcelAttachmentParseRequest,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<dbx_core::excel_attachment::AiExcelAttachmentParse, String> {
-    tokio::task::spawn_blocking(move || dbx_core::excel_attachment::parse_ai_excel_attachment(&request))
-        .await
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => {
+            let header = request
+                .headers()
+                .get(AI_EXCEL_ATTACHMENT_HEADER)
+                .ok_or_else(|| "Missing Excel attachment metadata header".to_string())?;
+            let metadata = decode_excel_attachment_header(header.as_bytes())?;
+            if bytes.len() as u64 > dbx_core::excel_attachment::AI_EXCEL_ATTACHMENT_MAX_BYTES {
+                return Err(dbx_core::excel_attachment::AiExcelAttachmentError::TooLarge {
+                    size_bytes: bytes.len() as u64,
+                }
+                .to_string());
+            }
+            let payload = bytes.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                dbx_core::excel_attachment::parse_ai_excel_attachment_bytes(
+                    &metadata.name,
+                    &payload,
+                    metadata.max_chars,
+                )
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+        }
+        tauri::ipc::InvokeBody::Json(value) => {
+            let parsed_request = serde_json::from_value::<ExcelAttachmentJsonEnvelope>(value.clone())
+                .map(|envelope| envelope.request)
+                .or_else(|_| {
+                    serde_json::from_value::<dbx_core::excel_attachment::AiExcelAttachmentParseRequest>(value.clone())
+                })
+                .map_err(|_| "Invalid Excel attachment request".to_string())?;
+            if let Some(bytes) = parsed_request.bytes.as_deref() {
+                if bytes.len() as u64 > dbx_core::excel_attachment::AI_EXCEL_ATTACHMENT_MAX_BYTES {
+                    return Err(dbx_core::excel_attachment::AiExcelAttachmentError::TooLarge {
+                        size_bytes: bytes.len() as u64,
+                    }
+                    .to_string());
+                }
+            }
+            tauri::async_runtime::spawn_blocking(move || {
+                dbx_core::excel_attachment::parse_ai_excel_attachment(&parsed_request)
+            })
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -931,5 +1001,105 @@ mod tests {
 
         drop(app);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn excel_attachment_header_decodes_unicode_and_rejects_oversized() {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(r#"{"name":"销售报表.xlsx","maxChars":12000}"#);
+        let meta = super::decode_excel_attachment_header(encoded.as_bytes()).unwrap();
+        assert_eq!(meta.name, "销售报表.xlsx");
+        assert_eq!(meta.max_chars, 12_000);
+
+        let too_big = vec![b'A'; super::AI_EXCEL_ATTACHMENT_HEADER_MAX_BYTES + 1];
+        assert!(super::decode_excel_attachment_header(&too_big).is_err());
+        assert!(super::decode_excel_attachment_header(b"!!!").is_err());
+    }
+
+    #[test]
+    fn tauri_parse_ai_excel_attachment_handles_raw_binary_oversized_and_json_path() {
+        use base64::Engine as _;
+        let xlsx = dbx_core::xlsx_export::build_xlsx_workbook(&dbx_core::xlsx_export::XlsxWorksheetData {
+            sheet_name: Some("Sales".to_string()),
+            columns: vec!["id".to_string(), "name".to_string()],
+            column_types: vec![],
+            column_comments: vec![],
+            rows: vec![vec![serde_json::json!(1), serde_json::json!("alpha")]],
+            numeric_column_right_align: false,
+            auto_filter: None,
+            header_comment_rows: false,
+        })
+        .unwrap();
+
+        let app = tauri::test::mock_builder()
+            .invoke_handler(tauri::generate_handler![super::parse_ai_excel_attachment])
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let webview = tauri::WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let origin_url = if cfg!(windows) { "http://tauri.localhost" } else { "tauri://localhost" };
+
+        // 1. Raw binary IPC with non-ASCII filename encoded in base64 UTF-8 JSON header.
+        let mut headers = tauri::http::HeaderMap::new();
+        let encoded_meta =
+            base64::engine::general_purpose::STANDARD.encode(r#"{"name":"销售报表.xlsx","maxChars":12000}"#);
+        headers.insert(super::AI_EXCEL_ATTACHMENT_HEADER, tauri::http::HeaderValue::from_str(&encoded_meta).unwrap());
+        let raw_response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "parse_ai_excel_attachment".into(),
+                callback: tauri::ipc::CallbackFn(0),
+                error: tauri::ipc::CallbackFn(1),
+                url: origin_url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Raw(xlsx.clone()),
+                headers: headers.clone(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        );
+        let parsed: dbx_core::excel_attachment::AiExcelAttachmentParse = raw_response.unwrap().deserialize().unwrap();
+        assert_eq!(parsed.name, "销售报表.xlsx");
+        assert!(parsed.content.contains("alpha"));
+
+        // 2. Oversized raw payload rejected cleanly.
+        let oversized = vec![0u8; (dbx_core::excel_attachment::AI_EXCEL_ATTACHMENT_MAX_BYTES as usize) + 1];
+        let oversized_response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "parse_ai_excel_attachment".into(),
+                callback: tauri::ipc::CallbackFn(2),
+                error: tauri::ipc::CallbackFn(3),
+                url: origin_url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Raw(oversized),
+                headers,
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        );
+        assert!(oversized_response.is_err());
+
+        // 3. JSON path mode.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("from-disk.xlsx");
+        std::fs::write(&path, &xlsx).unwrap();
+        let json_response = tauri::test::get_ipc_response(
+            &webview,
+            tauri::webview::InvokeRequest {
+                cmd: "parse_ai_excel_attachment".into(),
+                callback: tauri::ipc::CallbackFn(4),
+                error: tauri::ipc::CallbackFn(5),
+                url: origin_url.parse().unwrap(),
+                body: tauri::ipc::InvokeBody::Json(serde_json::json!({
+                    "request": {
+                        "name": "from-disk.xlsx",
+                        "path": path.to_string_lossy(),
+                        "maxChars": 12000,
+                    }
+                })),
+                headers: Default::default(),
+                invoke_key: tauri::test::INVOKE_KEY.to_string(),
+            },
+        );
+        let disk_parsed: dbx_core::excel_attachment::AiExcelAttachmentParse =
+            json_response.unwrap().deserialize().unwrap();
+        assert_eq!(disk_parsed.name, "from-disk.xlsx");
+        assert!(disk_parsed.content.contains("alpha"));
     }
 }

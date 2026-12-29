@@ -110,6 +110,8 @@ export type AiTextAttachmentEncoding = "auto" | "utf8" | "gbk" | "utf16Le" | "ut
 export type AiTextAttachmentResolvedEncoding = Exclude<AiTextAttachmentEncoding, "auto">;
 
 export interface AiCsvFileContext {
+  /** Session-local identifier linking a workbook attachment to any images extracted from it. */
+  attachmentId?: string;
   name: string;
   content: string;
   truncated?: boolean;

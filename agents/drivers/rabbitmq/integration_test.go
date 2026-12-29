@@ -167,6 +167,43 @@ func TestRabbitMQIntegration(t *testing.T) {
 	if _, err := service.grantPermission(jsonObject{"user": user, "virtual_host": vhost}); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("separate management account", func(t *testing.T) {
+		// The business account can use AMQP but has no management tag.
+		business := "sender-" + suffix
+		if _, err := service.createUser(jsonObject{"name": business, "password": "sender-password", "tags": []any{}}); err != nil {
+			t.Fatal(err)
+		}
+		defer managementSend(connection, "DELETE", "/api/users/"+urlEncodePathSegment(business), nil)
+		if _, err := service.grantPermission(jsonObject{"user": business, "virtual_host": vhost}); err != nil {
+			t.Fatal(err)
+		}
+		config := deepCopyObject(connection)
+		config["virtual_host"] = vhost
+		config["username"], config["password"] = business, "sender-password"
+		config["management_auth"] = jsonObject{"username": user, "password": "temporary-password"}
+		client := newServer()
+		defer client.closeClients()
+		if _, err := client.testEndpoints(config); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := client.connect(config); err != nil {
+			t.Fatal(err)
+		}
+		topics, err := client.listTopics(jsonObject{})
+		if err != nil || !containsNamedItem(topics.(jsonObject)["topics"].([]jsonObject), queue) {
+			t.Fatalf("cannot list queues with management account: %v", err)
+		}
+		badAMQP := deepCopyObject(config)
+		badAMQP["password"] = "wrong"
+		if _, err := client.testEndpoints(badAMQP); err == nil || !strings.Contains(err.Error(), "Management API: OK") {
+			t.Fatalf("AMQP rejection hid valid management login: %v", err)
+		}
+		badManagement := deepCopyObject(config)
+		badManagement["management_auth"] = jsonObject{"username": business, "password": "sender-password"}
+		if _, err := client.testEndpoints(badManagement); err == nil || !strings.Contains(err.Error(), "AMQP: OK") {
+			t.Fatalf("management rejection hid valid AMQP login: %v", err)
+		}
+	})
 	permissions, err := service.listPermissions(jsonObject{"user": user, "virtual_host": vhost})
 	if err != nil || len(permissions.(jsonObject)["permissions"].([]jsonObject)) != 1 {
 		t.Fatalf("unexpected permissions %#v, %v", permissions, err)

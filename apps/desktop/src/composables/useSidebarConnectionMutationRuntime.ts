@@ -2,6 +2,7 @@ import { computed, ref, type ShallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { connectionErrorMessage, isCancelledConnectionAttempt } from "@/stores/connection/connectionStatus";
 import { useQueryStore } from "@/stores/queryStore";
 import type { TreeNode } from "@/types/database";
 import * as api from "@/lib/backend/api";
@@ -19,9 +20,10 @@ import { selectedConnectionDeleteTargets, selectedConnectionDisconnectTargets, s
 import { releaseConnectionFromMultiSelection } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionDeleteTargetSnapshot, connectionGroupDeleteTargetSnapshot, deleteConnectionsWithGroup, showDeleteConfirm, showDeleteGroupConfirm, sidebarFormTarget } from "@/components/sidebar/sidebarTreeDialogState";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
-import { disconnectSidebarConnections } from "@/lib/sidebar/sidebarConnectionDisconnect";
+import { disconnectSidebarConnections, sidebarDisconnectToast } from "@/lib/sidebar/sidebarConnectionDisconnect";
 import { connectSidebarConnections } from "@/lib/sidebar/sidebarConnectionConnect";
 import { connectionBearingGroupIdsUnder } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupDisconnectTargets as groupDisconnectTargetIds } from "@/lib/sidebar/connectionGroupCounts";
 
 interface SidebarConnectionMutationRuntimeOptions {
   activeNode: ShallowRef<TreeNode>;
@@ -221,16 +223,8 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
   async function disconnectConnectionIds(connectionIds: readonly string[]) {
     if (!connectionIds.length) return;
     const result = await disconnectSidebarConnections(connectionIds, (connectionId) => connectionStore.disconnect(connectionId));
-    if (!result.failed) {
-      toast(connectionIds.length > 1 ? t("connection.disconnectedSelected", { count: connectionIds.length }) : t("connection.disconnected"), 2000);
-      return;
-    }
-    if (result.succeeded > 0) {
-      toast(t("connection.disconnectSelectedPartial", { succeeded: result.succeeded, failed: result.failed }), 5000);
-      return;
-    }
-    const message = result.firstError instanceof Error ? result.firstError.message : String(result.firstError);
-    toast(t("connection.saveFailed", { message }), 5000);
+    const message = sidebarDisconnectToast(result, connectionIds.length, (connectionId) => connectionStore.getConfig(connectionId)?.name || connectionId);
+    toast(t(message.key, message.values), message.timeout);
   }
 
   async function connectConnectionIds(connectionIds: readonly string[]) {
@@ -277,6 +271,19 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     }
   }
 
+  async function reconnectConnection(connectionId: string) {
+    const config = connectionStore.getConfig(connectionId);
+    if (!config || !connectionStore.connectedIds.has(connectionId) || connectionStore.connectingIds.has(connectionId)) return;
+    if (!window.confirm(t("contextMenu.reconnectConnectionConfirm", { name: config.name }))) return;
+    try {
+      await connectionStore.reconnectConnection(connectionId);
+      toast(t("connection.connected"), 2000);
+    } catch (error) {
+      if (isCancelledConnectionAttempt(error)) return;
+      toast(t("connection.connectFailed", { message: connectionErrorMessage(error) }), 5000);
+    }
+  }
+
   async function disconnectConnection() {
     const connectionIds = selectedConnectionDisconnectTargets(activeNode.value, selectedTreeNodesInVisibleOrder())
       .filter((target) => connectionStore.connectedIds.has(target.connectionId))
@@ -301,7 +308,8 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
   function connectionGroupDisconnectTargets(): string[] {
     const node = activeNode.value;
     if (node.type !== "connection-group") return [];
-    return connectionStore.connectionIdsInGroups([node.id]).filter((connectionId) => connectionStore.connectedIds.has(connectionId));
+    // 未连接的成员不需要断开，由纯函数统一跳过并去重。
+    return groupDisconnectTargetIds(connectionStore.connectionIdsInGroups([node.id]), connectionStore.connectedIds);
   }
 
   function connectionGroupDisconnectMenuLabel(): string {
@@ -521,6 +529,7 @@ export function useSidebarConnectionMutationRuntime(options: SidebarConnectionMu
     canBackupSqliteDatabase,
     backupSqliteDatabase,
     restoreSqliteDatabase,
+    reconnectConnection,
     disconnectConnection,
     connectionDisconnectMenuLabel,
     canDisconnectConnection,

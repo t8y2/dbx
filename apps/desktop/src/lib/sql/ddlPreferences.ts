@@ -5,6 +5,11 @@ import { DEFAULT_DDL_TEXT_PREFERENCES } from "@/lib/sql/ddlTextPreferences";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { DatabaseType } from "@/types/database";
 
+// Oracle's portable transform removes segment attributes before the client can apply its preferences.
+export function shouldExportPortableDdl(databaseType: DatabaseType | undefined, isTable: boolean, includeDdlStorage: boolean): boolean {
+  return !(databaseType === "oracle" && isTable && includeDdlStorage);
+}
+
 export interface DdlSchemaQualifierContext {
   dialect: SqlFormatDialect;
   schema?: string;

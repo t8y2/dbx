@@ -12,25 +12,31 @@ export function gateFailures(needs, mode) {
   if (!plan || typeof plan !== "object" || Array.isArray(plan)) return ["incomplete CI plan"];
   const flags = ["rust", "agents", "fast", "agent_java", "agent_go_changed", "agent_rust_changed", "agent_integration_changed"];
   if (!flags.every((flag) => typeof plan[flag] === "boolean")) return ["incomplete CI plan"];
+  const windowsJobs = {
+    "windows-standard-check": "windows_standard",
+    "windows-win7-bundle": "windows_win7_bundle",
+    "duckdb-windows-driver": "duckdb_windows",
+  };
   const routedJobs = {
     frontend: "frontend",
     packages: "packages",
     "github-scripts": "github_scripts",
-    "windows-standard-check": "windows_standard",
-    "windows-win7-bundle": "windows_win7_bundle",
-    "duckdb-windows-driver": "duckdb_windows",
+    ...windowsJobs,
     jdbc: "jdbc",
     "offline-jdbc-release": "offline_jdbc",
     "nix-packaging": "nix",
   };
-  if (mode === "all" && !Object.values(routedJobs).every((output) => ["true", "false"].includes(needs.changes.outputs[output]))) {
+  const selection = mode === "github-native" ? windowsJobs : mode === "all" ? routedJobs : null;
+  if (selection && !Object.values(selection).every((output) => ["true", "false"].includes(needs.changes.outputs[output]))) {
     return ["missing or invalid job selection outputs"];
   }
   if (mode === "frontend" && !["true", "false"].includes(needs.changes.outputs.frontend)) {
     return ["missing or invalid frontend selection output"];
   }
   const expected =
-    mode === "rust"
+    mode === "github-native"
+      ? Object.fromEntries(Object.entries(windowsJobs).map(([job, output]) => [job, needs.changes.outputs[output] === "true"]))
+      : mode === "rust"
       ? {
           "fast-checks": plan.fast,
           "rust-fmt-clippy": plan.rust,

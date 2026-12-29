@@ -19,6 +19,12 @@ export function shouldParseQueryEditorSyntax(documentLength: number): boolean {
   return documentLength <= QUERY_EDITOR_SYNTAX_PARSE_MAX_DOCUMENT_LENGTH;
 }
 
+// Dense scripts and single-line lists can reach the synchronous analysis
+// budget well before either of the editor's large-document mode limits.
+export function shouldAnalyzeSqlInBackground(documentLength: number, lineCount: number): boolean {
+  return documentLength >= 128 * 1024 || lineCount >= QUERY_EDITOR_FULL_FEATURE_MAX_LINE_COUNT;
+}
+
 export function shouldUseQueryEditorLargeDocumentModeForSize(documentLength: number, lineCount: number): boolean {
   return documentLength > QUERY_EDITOR_FULL_FEATURE_MAX_DOCUMENT_LENGTH || lineCount > QUERY_EDITOR_FULL_FEATURE_MAX_LINE_COUNT;
 }

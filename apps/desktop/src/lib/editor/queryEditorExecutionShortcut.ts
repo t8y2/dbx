@@ -82,6 +82,9 @@ export function createQueryEditorExecutionShortcutHandler(options: { getShortcut
   return (event: KeyboardEvent) => {
     if (!event.repeat && !options.isExecuting?.()) return false;
     const shortcuts = options.getShortcuts();
+    // A deliberate new-result shortcut may start a separate query. Holding
+    // the key must never queue more requests.
+    if (!event.repeat && isExecuteSqlInNewResultTabShortcut(event, shortcuts)) return false;
     const isExecution = isExecuteSqlShortcut(event, shortcuts) || isExecuteAllSqlShortcut(event, shortcuts) || isExecuteSqlInNewResultTabShortcut(event, shortcuts) || (options.enableExplainShortcut?.() && isExplainSqlShortcut(event, shortcuts));
     if (!isExecution) return false;
     event.preventDefault();

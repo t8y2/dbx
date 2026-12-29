@@ -1,5 +1,6 @@
 import { DATABASE_SCHEMA_QUALIFIED_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { isSchemaAware, usesDatabaseObjectTreeMode } from "@/lib/database/databaseCapabilities";
+import { routineDefinitionPosition } from "@/lib/sql/routineBlockLayout";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { tokenIsIdentifier, tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
@@ -215,16 +216,19 @@ function collectUsingIndexTargets(tokens: readonly SqlSemanticToken[], start: nu
 }
 
 /** Every qualified name a DDL statement addresses, in source order. */
-export function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlNameTarget[], baseDepth = 0): void {
+export function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken[], from: number, to: number, out: DdlNameTarget[], baseDepth = 0, dialect?: SqlFormatDialect): void {
   let index = from;
+  const plsql = dialect === "oracle" || dialect === "dameng";
+  // SQL*Plus may put a standalone slash between END; and ALTER TRIGGER.
   // Oracle `DBMS_METADATA.GET_DDL('TRIGGER', ...)` places a SQL*Plus `/` block
   // terminator between `END;` and `ALTER TRIGGER ... ENABLE`.
-  while (index < to && (tokens[index]!.kind === "comment" || (tokens[index]!.kind === "operator" && tokens[index]!.text === "/"))) index += 1;
+  while (index < to && (tokens[index]!.kind === "comment" || (plsql && tokens[index]!.text === "/"))) index += 1;
   const head = tokens[index];
   if (!head || head.kind !== "word") return;
 
   if (head.normalized === "create") {
-    let cursor = index + 1;
+    const routine = plsql ? routineDefinitionPosition(tokens, index) : -1;
+    let cursor = tokens[routine]?.normalized === "trigger" ? routine : index + 1;
     while (cursor < to) {
       const token = tokens[cursor]!;
       if (token.kind !== "word") return;
@@ -262,6 +266,8 @@ export function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken
         const targetToken = tokens[scan + 1];
         if (!targetToken || (targetToken.kind === "word" && TRIGGER_NON_TABLE_ON_WORDS.has(targetToken.normalized))) break;
         const tableParts = readDdlQualifiedName(tokens, scan + 1, to);
+        // A trigger can belong to a different schema than its target table.
+        if (plsql && tableParts && tableParts.length > 1 && (nameParts.length !== 2 || tableParts.length !== 2 || tokens[tableParts[0]!]!.normalized !== tokens[nameParts[0]!]!.normalized)) break;
         if (tableParts) out.push({ parts: tableParts, keep: 1, qualifiable: false, kind: "table" });
         break;
       }
@@ -346,7 +352,7 @@ export function ddlStatementNameTargets(sql: string, dialect: SqlFormatDialect):
   for (let index = 0; index <= tokens.length; index += 1) {
     const token = tokens[index];
     if (token && !(token.kind === "punctuation" && token.text === ";" && token.depth === 0)) continue;
-    collectDdlStatementNameTargets(tokens, statementStart, index, targets);
+    collectDdlStatementNameTargets(tokens, statementStart, index, targets, 0, dialect);
     statementStart = index + 1;
   }
   return { targets, tokens };

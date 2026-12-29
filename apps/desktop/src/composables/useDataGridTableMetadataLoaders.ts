@@ -13,6 +13,7 @@ import { foreignKeyMetadataRequestCurrent, foreignKeyTableIdentity } from "@/lib
 import { refreshLoadedMongoIndexes } from "@/lib/mongo/mongoIndexMetadata";
 import type { ColumnInfo, ConstraintInfo, DatabaseType, ForeignKeyInfo, IndexInfo, PgTablePartitioning, TriggerInfo } from "@/types/database";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { quoteFoldingDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 
 type SettingsStore = ReturnType<typeof import("@/stores/settingsStore").useSettingsStore>;
 type ConnectionStore = ReturnType<typeof useConnectionStore>;
@@ -183,10 +184,13 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
       const { ddl } = await loadObjectDdl(request, { force });
       if (requestGeneration !== ddlRequestGeneration) return;
       const formatDialect = sqlFormatDialectForDbType(databaseType);
+      // Kingbase compatibility modes fold identifiers like their mode dialect;
+      // removing optional quotes must follow that folding, not the raw type (#17260).
+      const quoteFoldingDialect = quoteIdentifiers ? formatDialect : sqlFormatDialectForDbType(quoteFoldingDatabaseTypeForConnection(options.connectionStore.getConfig(props.connectionId ?? "")) ?? databaseType);
       const keepSchema = supportsDdlSchemaPreference(databaseType) ? true : includeDatabaseName;
       const explicitSchema = props.tableMeta?.schema || props.schema || undefined;
       const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, databaseType, keepSchema, sourceDatabase, request.catalog, explicitSchema, quoteIdentifiers, options.connectionStore.connectionIdentifierQuote?.(request.connectionId));
-      state.ddlContent.value = quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, formatDialect);
+      state.ddlContent.value = quoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, quoteFoldingDialect);
     } catch (error: any) {
       if (requestGeneration !== ddlRequestGeneration) return;
       ddlError.value = String(error?.message || error);

@@ -21,6 +21,9 @@ where
 pub struct BlobBoundStatement {
     pub preview_sql: String,
     pub sql: String,
+    #[serde(default)]
+    pub parameters: Vec<serde_json::Value>,
+    #[serde(default)]
     pub blob_parameters: Vec<String>,
 }
 
@@ -32,7 +35,9 @@ pub fn validate_blob_bound_statements(previews: &[String], bound: &[BlobBoundSta
     }
     if bound.iter().any(|statement| {
         statement.sql.trim().is_empty()
-            || statement.blob_parameters.is_empty() && statement.sql != statement.preview_sql
+            || statement.blob_parameters.is_empty()
+                && statement.parameters.is_empty()
+                && statement.sql != statement.preview_sql
             || statement
                 .blob_parameters
                 .iter()
@@ -1854,6 +1859,7 @@ mod tests {
             .map(|preview| super::BlobBoundStatement {
                 preview_sql: preview.clone(),
                 sql: "BEGIN UPDATE T SET B=?; END;".into(),
+                parameters: Vec::new(),
                 blob_parameters: vec!["00ff".into()],
             })
             .collect::<Vec<_>>();

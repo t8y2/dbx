@@ -244,6 +244,7 @@ import {
   buildDataGridCellDetail,
   buildDataGridColumnDetail,
   buildDataGridRowDetail,
+  selectedDetailRows,
   buildDeleteRowConfirmDetails,
   CELL_DETAIL_VALUE_PREVIEW_MAX_LENGTH,
   dataGridColumnDetailJson,
@@ -8891,9 +8892,11 @@ const cellDetailJsonFormatted = computed(() => settingsStore.editorSettings.cell
 const cellDetailMetadataCollapsed = computed(() => settingsStore.editorSettings.cellDetailMetadataCollapsed);
 const sideDetailJsonView = computed(() => cellDetailJsonFormatted.value && !!activeCellDetail.value?.formattedJson);
 
-const rowDetail = computed(() => {
-  if (rowDetailDialogRowId.value === null) return null;
-  const item = getRowItem(rowDetailDialogRowId.value);
+const rowDetail = computed(() => (rowDetailDialogRowId.value === null ? null : detailForRow(rowDetailDialogRowId.value)));
+const detailRowIds = computed(() => (rowDetailDialogRowId.value === null || !hasRowSelection.value ? [] : selectedDetailRows(rowDetailDialogRowId.value, selectedRowIds.value, displayRowIndexById)));
+
+function detailForRow(rowId: number) {
+  const item = getRowItem(rowId);
   if (!item) return null;
   return buildDataGridRowDetail({
     rowIndex: item.displayIndex,
@@ -8915,7 +8918,7 @@ const rowDetail = computed(() => {
     isValuePreviewTruncated: (columnIndex) => isLargeValuePreview(item, columnIndex),
     pendingDecodePlaceholder: (columnIndex) => (isPendingDecode(item, columnIndex) ? t("grid.largeValuePendingDecode") : undefined),
   });
-});
+}
 
 const columnDetail = computed(() => {
   if (columnDetailDialogColumnIndex.value === null) return null;
@@ -13635,9 +13638,10 @@ function handleGridDetailShortcut(event: KeyboardEvent): boolean {
   } else if (matchesShortcut(event, shortcuts.openRowDetails)) {
     let row: RowItem | undefined;
     if (hasRowSelection.value) {
-      if (selectedRowIds.value.size !== 1) return false;
-      const rowId = selectedRowIds.value.values().next().value;
-      if (rowId !== undefined) row = getRowItem(rowId);
+      for (const rowId of selectedRowIds.value) {
+        row = getRowItem(rowId);
+        if (row) break;
+      }
     } else if (position && selectedCellCount.value === 1) {
       row = displayItemAt(position.rowIndex);
     }
@@ -20163,6 +20167,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       v-model:row-open="rowDetailDialogOpen"
       v-model:column-open="columnDetailDialogOpen"
       :row-detail="rowDetail"
+      :detail-row-ids="detailRowIds"
+      :detail-for-row="detailForRow"
       :column-detail="columnDetail"
       :can-preview-row-json="context === 'table-data' && !usesMongoDocumentGridValues"
       :row-document-json="rowDetailMongoJson"

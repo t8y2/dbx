@@ -497,3 +497,11 @@ function previewText(text: string): string {
   if (text.length <= CELL_DETAIL_VALUE_PREVIEW_MAX_LENGTH) return text;
   return text.slice(0, CELL_DETAIL_VALUE_PREVIEW_MAX_LENGTH);
 }
+
+// A right click outside the selection must open just that record. Never turn a
+// hidden row or a position from a previous result into the comparison target.
+export function selectedDetailRows(target: number, selected: ReadonlySet<number>, indexOf: (id: number) => number): number[] {
+  if (selected.size < 2 || !selected.has(target) || indexOf(target) < 0) return [];
+  const rows = Array.from(selected, (id) => ({ id, index: indexOf(id) })).filter((row) => row.index >= 0);
+  return rows.length > 1 ? rows.sort((a, b) => a.index - b.index).map((row) => row.id) : [];
+}

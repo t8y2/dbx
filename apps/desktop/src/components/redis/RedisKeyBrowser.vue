@@ -2,7 +2,34 @@
 import { computed, getCurrentInstance, markRaw, nextTick, ref, shallowRef, onMounted, onUnmounted, onActivated, onDeactivated, watch } from "vue";
 import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
-import { ArrowRightLeft, CopyPlus, Download, FolderInput, Upload, Search, RefreshCw, Loader2, ChevronRight, ChevronDown, FolderClosed, FolderOpen, Trash2, Plus, KeyRound, TerminalSquare, Asterisk, Radio, Clock, Copy, X, Shield, Check, Minus, SquareArrowOutUpRight } from "@lucide/vue";
+import {
+  ArrowRightLeft,
+  CornerDownLeft,
+  CopyPlus,
+  Download,
+  FolderInput,
+  Upload,
+  Search,
+  RefreshCw,
+  Loader2,
+  ChevronRight,
+  ChevronDown,
+  FolderClosed,
+  FolderOpen,
+  Trash2,
+  Plus,
+  KeyRound,
+  TerminalSquare,
+  Asterisk,
+  Radio,
+  Clock,
+  Copy,
+  X,
+  Shield,
+  Check,
+  Minus,
+  SquareArrowOutUpRight,
+} from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { Splitpanes, Pane } from "splitpanes";
@@ -362,9 +389,14 @@ let commandDocumentationRequestId = 0;
 const valueQuery = computed(() => searchPattern.value.trim());
 const isValueSearchMode = computed(() => searchMode.value === "value" || searchMode.value === "all");
 const effectivePattern = computed(() => (searchMode.value === "key" ? redisKeySearchPattern(searchPattern.value, fuzzyKeySearch.value) : "*"));
-const isSearchMode = computed(() => (searchMode.value === "key" ? effectivePattern.value !== "*" : valueQuery.value !== ""));
+// Server searches run on submission. Until then the visible rows, expansion
+// state and subtree refreshes still belong to the last submitted MATCH.
+// A complete local snapshot, on the other hand, can filter as the user types.
+const displayedKeyPattern = computed(() => (fetchAllSnapshotComplete.value ? effectivePattern.value : submittedKeyPattern.value));
+const keySearchDraft = computed(() => searchMode.value === "key" && effectivePattern.value !== submittedKeyPattern.value);
+const isSearchMode = computed(() => (searchMode.value === "key" ? displayedKeyPattern.value !== "*" : valueQuery.value !== ""));
 const localKeySearchActive = computed(() => fetchAllSnapshotComplete.value && searchMode.value === "key" && isSearchMode.value);
-const localKeyPatternMatcher = computed(() => createRedisKeyPatternMatcher(effectivePattern.value));
+const localKeyPatternMatcher = computed(() => createRedisKeyPatternMatcher(displayedKeyPattern.value));
 const showResultKeyFilter = computed(() => searchMode.value === "key" && submittedKeyPattern.value !== "*");
 const matchesResultKey = computed(() => {
   if (!showResultKeyFilter.value || !resultKeyFilter.value.trim()) return undefined;
@@ -377,7 +409,7 @@ const matchesResultKey = computed(() => {
 const defaultScopePattern = computed(() => defaultKeyFilter.value || "*");
 const hasDefaultKeyScope = computed(() => defaultScopePattern.value !== "*");
 const defaultScopeMatcher = computed(() => createRedisKeyPatternMatcher(defaultScopePattern.value));
-const scanKeyPattern = computed(() => (effectivePattern.value !== "*" ? effectivePattern.value : defaultScopePattern.value));
+const scanKeyPattern = computed(() => (displayedKeyPattern.value !== "*" ? displayedKeyPattern.value : defaultScopePattern.value));
 const hasFilteredKeyRange = computed(() => hasDefaultKeyScope.value || isSearchMode.value);
 const isKeyHierarchySearch = computed(() => (searchMode.value === "key" && isSearchMode.value ? fuzzyKeySearch.value : hasDefaultKeyScope.value));
 const searchTreeLimitReached = computed(() => isKeyHierarchySearch.value && !canBuildRedisFuzzyTree(flatKeys.value.length));
@@ -397,7 +429,10 @@ function filterScanResultToScope(result: RedisScanResult): RedisScanResult {
 }
 /** True while a key-list mutation owns the visible result set. */
 const mutatingKeys = computed(() => deletingKeys.value || savingBatchExpiry.value || refreshingGroupId.value !== null);
-const selectionBusy = computed(() => mutatingKeys.value || loading.value || loadingMore.value || isFetchingAll.value || searchPending.value);
+// A pending draft pauses paging without discarding the submitted cursor.
+// Restoring the previous pattern must resume where that search left off.
+const scanPaused = computed(() => searchPending.value || (keySearchDraft.value && !fetchAllSnapshotComplete.value));
+const selectionBusy = computed(() => mutatingKeys.value || loading.value || loadingMore.value || isFetchingAll.value || scanPaused.value);
 const searchPlaceholder = computed(() => {
   if (searchMode.value === "key") return fuzzyKeySearch.value ? t("redis.fuzzyPattern") : t("redis.pattern");
   return searchMode.value === "all" ? t("redis.allSearchPlaceholder") : t("redis.valueSearchPlaceholder");
@@ -539,7 +574,7 @@ const selectionBarToggleTitle = computed(() => {
   return hasUnloadedKeys ? t("redis.selectAllLoadedMatchesTitle", { count: loadedCount }) : t("redis.selectAllLoadedTitle");
 });
 watch(
-  [effectivePattern, searchMode],
+  [displayedKeyPattern, searchMode],
   () => {
     // A new search starts collapsed. Refreshing the same search preserves manual
     // expansion through the existing refresh snapshot, including later pages.
@@ -1799,7 +1834,7 @@ async function loadMore(iterationBudget?: ScanIterationBudget) {
   // 与 loadKeys 对称：组件被 keep-alive 包裹且停用后，挂起的 rAF 仍可能触发本函数，
   // 守卫掉停用态避免对隐藏组件跑一次冗余 SCAN。
   if (!redisBrowserIsActive) return;
-  if (!hasMore.value || loadingMore.value) return;
+  if (!hasMore.value || loadingMore.value || scanPaused.value) return;
   valueSearchPaused.value = false;
   const requestId = searchRequestId;
   const operationId = ++loadMoreOperationId;
@@ -1858,7 +1893,7 @@ async function maybeAutoLoadMoreRedisKeys() {
   const shouldLoad = shouldLoadMoreRedisKeys({
     enabled: redisInfiniteScrollEnabled.value,
     hasMore: hasMore.value,
-    busy: loading.value || loadingMore.value || searchPending.value || mutatingKeys.value || isFetchingAll.value,
+    busy: selectionBusy.value,
     loadedKeys: flatKeys.value.length,
     maxKeys: redisInfiniteScrollMaxKeys.value,
     scrollTop: scroller.scrollTop,
@@ -1888,7 +1923,7 @@ function onRedisKeyScroll(event: Event) {
     const shouldLoad = shouldLoadMoreRedisKeys({
       enabled: redisInfiniteScrollEnabled.value && !valueSearchPaused.value,
       hasMore: hasMore.value,
-      busy: loading.value || loadingMore.value || searchPending.value || mutatingKeys.value || isFetchingAll.value,
+      busy: selectionBusy.value,
       loadedKeys: flatKeys.value.length,
       maxKeys: redisInfiniteScrollMaxKeys.value,
       scrollTop: scroller.scrollTop,
@@ -2028,7 +2063,7 @@ async function publishFetchAllVisibleRows(rows: readonly RedisKeyTreeRow[], requ
 type FetchAllMode = "resume" | "rescan";
 
 async function fetchAll(mode: FetchAllMode = "resume"): Promise<boolean> {
-  if (isFetchingAll.value || activeValueScan.value) return false;
+  if (keySearchDraft.value || isFetchingAll.value || activeValueScan.value) return false;
   const rescan = mode === "rescan";
   // A resume can only continue an unfinished sweep; a rescan may start at any
   // time, including when the previous sweep already reached the end.
@@ -2312,7 +2347,7 @@ async function refreshGroupSubtree(group: RedisKeyTreeGroupNode) {
 }
 
 function shouldFillGroupSubtree(): boolean {
-  return hasMore.value && !useFlatKeySearchRows.value && !hasFilteredKeyRange.value && !isFetchingAll.value && !refreshingGroupId.value;
+  return hasMore.value && !scanPaused.value && !useFlatKeySearchRows.value && !hasFilteredKeyRange.value && !isFetchingAll.value && !refreshingGroupId.value;
 }
 
 function mergeScannedKeys(newKeys: RedisKeyInfo[]) {
@@ -3552,6 +3587,7 @@ function selectSearchHistory(index: number) {
   }
   searchPending.value = false;
   searchPattern.value = entry;
+  if (searchMode.value === "key") invalidateKeySearchDraft();
   dismissSearchHistoryMenu();
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
@@ -3596,12 +3632,8 @@ function clampKeyTemplateSelection() {
 function selectKeyTemplate(index: number) {
   const template = keyTemplateSuggestions.value[index];
   if (!template) return;
-  if (searchTimer) {
-    clearTimeout(searchTimer);
-    searchTimer = null;
-  }
-  searchPending.value = false;
   searchPattern.value = template;
+  invalidateKeySearchDraft();
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
 }
@@ -3630,6 +3662,23 @@ function onSearchBlur() {
   }, 150);
 }
 
+function invalidateKeySearchDraft() {
+  if (searchTimer) {
+    clearTimeout(searchTimer);
+    searchTimer = null;
+  }
+  searchPending.value = false;
+  invalidateScanRequests();
+  loading.value = false;
+  isFetchingAll.value = false;
+  fetchAllStopRequested.value = true;
+  fetchAllLoadedCount.value = 0;
+  selectedKeyRaw.value = null;
+  resetCheckedKeys();
+  // A cancelled initial request has no cursor for the submitted result.
+  if (scanCursor.value === 0) hasMore.value = false;
+}
+
 function onSearchInput() {
   dismissSearchHistoryMenu();
   if (searchMode.value === "key" && redisKeyTemplates.value.length > 0) {
@@ -3639,26 +3688,8 @@ function onSearchInput() {
   } else {
     dismissKeyTemplateMenu();
   }
-  // Key search is Enter-only so users can finish editing templates / patterns
-  // (including {$placeholders}) without triggering SCAN on every keystroke.
-  if (searchMode.value === "key") {
-    if (searchTimer) {
-      clearTimeout(searchTimer);
-      searchTimer = null;
-    }
-    searchPending.value = false;
-    invalidateScanRequests();
-    loading.value = false;
-    isFetchingAll.value = false;
-    fetchAllStopRequested.value = true;
-    fetchAllLoadedCount.value = 0;
-    selectedKeyRaw.value = null;
-    resetCheckedKeys();
-    // The rendered rows may stay visible while editing, but their cursor
-    // belongs to the last submitted pattern and must not be continued.
-    hasMore.value = false;
-    return;
-  }
+  // A draft must not trigger SCAN on every keystroke.
+  if (searchMode.value === "key") return invalidateKeySearchDraft();
   if (searchTimer) clearTimeout(searchTimer);
   // Invalidate in-flight SCAN work as soon as the query changes instead of
   // waiting for the debounce timer to start the replacement search.
@@ -3674,6 +3705,8 @@ function onSearchInput() {
 }
 
 function submitSearch() {
+  dismissSearchHistoryMenu();
+  dismissKeyTemplateMenu();
   if (!fetchAllSnapshotComplete.value || searchMode.value !== "key") {
     void loadKeys();
     return;
@@ -4317,7 +4350,7 @@ watch(
   { flush: "sync" },
 );
 watch(
-  [flatKeys, groupingStructureRevision, redisKeySeparator, noExpiryOnly, keyTypeFilter, keyFilterProjectionEpoch, matchesResultKey, effectivePattern, () => props.connectionId, () => props.db],
+  [flatKeys, groupingStructureRevision, redisKeySeparator, noExpiryOnly, keyTypeFilter, keyFilterProjectionEpoch, matchesResultKey, displayedKeyPattern, () => props.connectionId, () => props.db],
   () => {
     if ((legacyGroupingPreparing.value || legacyGroupingPublishing) && !customGrouping.value.enabled) void prepareLegacyGroupingView();
   },
@@ -4398,6 +4431,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   role="combobox"
                   class="h-8 border-border/70 bg-background pl-8 pr-8 text-xs shadow-sm caret-primary placeholder:text-muted-foreground/80 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20"
                   :placeholder="searchPlaceholder"
+                  :class="keySearchDraft ? 'pr-14' : ''"
                   :aria-expanded="searchComboboxExpanded"
                   :aria-controls="searchComboboxControls"
                   :aria-activedescendant="searchComboboxActiveDescendant"
@@ -4407,6 +4441,9 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   @focus="onSearchFocus"
                   @blur="onSearchBlur"
                 />
+                <button v-if="keySearchDraft" type="button" data-redis-submit-key-search class="absolute right-7 top-1/2 -translate-y-1/2 rounded-sm p-1 text-primary hover:bg-accent" :title="t('redis.keySearchEnter')" :aria-label="t('redis.keySearchEnter')" @mousedown.prevent @click="submitSearch">
+                  <CornerDownLeft class="h-3 w-3" />
+                </button>
                 <button
                   type="button"
                   data-redis-search-history-toggle
@@ -4626,7 +4663,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
           <div v-else-if="flatKeys.length === 0 && !loading" class="flex-1 flex flex-col items-center justify-center text-muted-foreground text-xs p-4 text-center">
             <template v-if="hasMore">
               <span class="mb-3">{{ t("redis.noKeysInScanHint") }}</span>
-              <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="loadingMore || searchPending || mutatingKeys" @click="loadMore()">
+              <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="selectionBusy" @click="loadMore()">
                 <Loader2 v-if="loadingMore" class="w-3 h-3 mr-1.5 animate-spin" />
                 {{ t("redis.fetchMoreKeys") }}
               </Button>
@@ -4751,11 +4788,11 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               可以反复触发。
           -->
           <div v-if="!isFetchingAll && (flatKeys.length > 0 || hasMore)" class="shrink-0 border-t px-2 py-1.5 flex items-center gap-1.5">
-            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="loadingMore || loading || searchPending || mutatingKeys || !hasMore" :title="hasMore ? t('redis.fetchMoreKeysHint') : t('redis.fetchMoreAllLoadedHint')" data-redis-load-more @click="loadMore()">
+            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="selectionBusy || !hasMore" :title="keySearchDraft ? t('redis.keySearchEnter') : hasMore ? t('redis.fetchMoreKeysHint') : t('redis.fetchMoreAllLoadedHint')" data-redis-load-more @click="loadMore()">
               <Loader2 v-if="loadingMore" class="w-3 h-3 mr-1.5 animate-spin" />
               {{ hasMore ? t("redis.fetchMoreKeys") : t("redis.allKeysFetched") }}
             </Button>
-            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="loading || searchPending || mutatingKeys || !!activeValueScan" :title="fetchAllActionHint" data-redis-fetch-all @click="startFetchAll">
+            <Button variant="outline" size="sm" class="h-7 text-xs flex-1" :disabled="loading || searchPending || keySearchDraft || mutatingKeys || !!activeValueScan" :title="keySearchDraft ? t('redis.keySearchEnter') : fetchAllActionHint" data-redis-fetch-all @click="startFetchAll">
               {{ fetchAllActionLabel }}
             </Button>
           </div>

@@ -15,7 +15,9 @@ vi.mock("vue-virtual-scroller", async (importOriginal) => {
   const { defineComponent, h } = await import("vue");
   const RecycleScroller = defineComponent({
     props: { items: { type: Array, default: () => [] } },
-    setup(props, { slots }) {
+    setup(props, { slots, expose }) {
+      // Fetch All publishes the same snapshot after restoring the first visible row.
+      expose({ getScroll: () => ({ start: 0 }), findItemIndex: () => 0, scrollToItem: vi.fn() });
       return () =>
         h(
           "div",
@@ -287,4 +289,122 @@ it("keeps the database total when the final typed page contains only known keys"
   expect(cursors).toEqual([0, 73]);
   expect(updates).toHaveBeenLastCalledWith(connectionId, 0, { loaded: 1, total: undefined });
   expect(more.disabled).toBe(true);
+});
+
+const groupSelector = '[data-redis-group*="team"]';
+function mockPatternScan() {
+  const previous = fetch;
+  const patterns: string[] = [];
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (!input.endsWith("/redis/scan-keys-batch")) return previous(input, init);
+    const { pattern } = JSON.parse(String(init?.body));
+    patterns.push(pattern);
+    const names = pattern === "*" ? ["team:blue", "team:red", "order-other"] : pattern === "team" ? [] : ["team:blue", "team:red"];
+    return Response.json({ cursor: 0, total_keys: 3, keys: names.map((name) => ({ key_display: name, key_raw: btoa(name), key_type: "string", ttl: -1 })) });
+  });
+  return patterns;
+}
+it("does not flatten the old tree or collapse an expanded group while pasting an unsubmitted pattern", async () => {
+  const patterns = mockPatternScan();
+  await openBrowser();
+  const group = await waitElement(groupSelector);
+  group.parentElement!.parentElement!.click();
+  await waitElement(rowSelector("team:blue"));
+  const search = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  type(search, "team:*");
+  await nextTick();
+  expect(host.querySelector(groupSelector)).not.toBeNull();
+  expect(host.querySelector(rowSelector("team:blue"))).not.toBeNull();
+  expect(host.querySelector(rowSelector("order-other"))).not.toBeNull();
+  expect(patterns).toEqual(["*"]);
+  const submit = await waitElement<HTMLButtonElement>("[data-redis-submit-key-search]");
+  submit.click();
+  await waitElement(secondary);
+  await waitElement(rowSelector("team:blue"));
+  await vi.waitFor(() => expect(host.querySelector(groupSelector)).toBeNull());
+  expect(host.querySelector(rowSelector("order-other"))).toBeNull();
+  expect(host.querySelector(rowSelector("team:blue"))).not.toBeNull();
+  expect(patterns).toEqual(["*", "team:*"]);
+});
+
+it("keeps the submitted list until Enter, distinguishes exact and fuzzy MATCH, and restores the tree on clear", async () => {
+  const patterns = mockPatternScan();
+  await openBrowser();
+  const input = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  const enter = () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  type(input, "team:*");
+  await nextTick();
+  enter();
+  await waitElement(secondary);
+  await waitElement(rowSelector("team:blue"));
+  type(input, "");
+  await nextTick();
+  expect(host.querySelector(groupSelector)).toBeNull();
+  expect(host.querySelector(rowSelector("team:blue"))).not.toBeNull();
+  expect((await waitElement<HTMLButtonElement>("[data-redis-fetch-all]")).disabled).toBe(true);
+  enter();
+  await waitElement(groupSelector);
+  type(input, "team");
+  await nextTick();
+  enter();
+  await vi.waitFor(() => expect(patterns[patterns.length - 1]).toBe("team"));
+  (await waitElement<HTMLButtonElement>(".redis-fuzzy-icon")).parentElement!.click();
+  await waitElement(groupSelector);
+  expect(patterns).toEqual(["*", "team:*", "*", "team", "*team*"]);
+});
+
+it("still projects an already-complete local snapshot immediately without another SCAN", async () => {
+  const patterns = mockPatternScan();
+  await openBrowser();
+  const selector = "[data-redis-fetch-all]";
+  (await waitElement<HTMLButtonElement>(selector)).click();
+  await nextTick();
+  await vi.waitFor(() => expect(patterns).toEqual(["*", "*"]));
+  await waitElement(selector);
+  const search = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  type(search, "team:*");
+  await nextTick();
+  await waitElement(rowSelector("team:red"));
+  expect(host.querySelector(rowSelector("order-other"))).toBeNull();
+  expect(host.querySelector(groupSelector)).toBeNull();
+  type(search, "");
+  await waitElement(groupSelector);
+  expect(patterns).toEqual(["*", "*"]);
+});
+
+it("does not resume an old cursor with a draft from the history menu", async () => {
+  let initial = true;
+  const cursors = mockScanPages((cursor) => ({ cursor: !initial && cursor === 0 ? 91 : 0, keys: ["order-other", "team:red", "team:blue"] }));
+  await openBrowser();
+  const search = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  const enter = () => search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  type(search, "team:*");
+  await nextTick();
+  enter();
+  await waitElement(secondary);
+  await waitElement(rowSelector("team:red"));
+  initial = false;
+  type(search, "");
+  await nextTick();
+  enter();
+  await waitElement(groupSelector);
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  expect(more.disabled).toBe(false);
+  (await waitElement<HTMLButtonElement>("[data-redis-search-history-toggle]")).click();
+  (await waitElement("[data-redis-search-history-item]")).dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  await nextTick();
+  expect(search.value).toBe("team:*");
+  expect(more.disabled).toBe(true);
+  expect(more.textContent).toContain(zh.redis.fetchMoreKeys);
+  const selectAll = new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true });
+  (await waitElement(".redis-key-pane")).dispatchEvent(selectAll);
+  expect(selectAll.defaultPrevented).toBe(false);
+  expect(cursors).toEqual([0, 0, 0]);
+  expect(host.querySelector(groupSelector)).not.toBeNull();
+
+  type(search, "");
+  await nextTick();
+  expect(more.disabled).toBe(false);
+  more.click();
+  await vi.waitFor(() => expect(cursors).toEqual([0, 0, 0, 91]));
 });

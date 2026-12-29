@@ -13784,4 +13784,8 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Diagnozuj najnowszy SQL",
     sessionChanged: "Nie można już potwierdzić tożsamości wybranej sesji. Diagnostyka została zatrzymana zamiast ponownego użycia buforowanych kursorów; odśwież listę sesji i otwórz diagnostykę ponownie.",
   },
+  damengDump: {
+    exportOptions: "Niestandardowe parametry dexp (jeden KEY=VALUE na wiersz)",
+    invalidOption: "Parametr w wierszu {line} jest nieprawidłowy lub zduplikowany",
+  },
 });

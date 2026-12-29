@@ -13728,4 +13728,8 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Diagnosis SQL terbaru",
     sessionChanged: "Identitas sesi yang dipilih tidak dapat dikonfirmasi lagi. Diagnosis dihentikan alih-alih menggunakan ulang kursor yang di-cache; muat ulang daftar sesi dan buka kembali diagnosis.",
   },
+  damengDump: {
+    exportOptions: "Parameter dexp kustom (satu KEY=VALUE per baris)",
+    invalidOption: "Parameter pada baris {line} tidak valid atau duplikat",
+  },
 });

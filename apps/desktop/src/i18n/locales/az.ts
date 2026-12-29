@@ -12829,4 +12829,8 @@ export default withEnglishFallback({
     diagnoseLatestSql: "Ən son SQL-i diaqnostika et",
     sessionChanged: "Seçilmiş sessiyanın kimliyi artıq təsdiqlənə bilmir. Diaqnostika keşlənmiş kursorları təkrar istifadə etmədən dayandırıldı; sessiya siyahısını yeniləyin və diaqnostikanı yenidən açın.",
   },
+  damengDump: {
+    exportOptions: "Fərdi dexp parametrləri (hər sətirdə bir KEY=VALUE)",
+    invalidOption: "{line} sətirində parametr etibarsız və ya təkrardır",
+  },
 });

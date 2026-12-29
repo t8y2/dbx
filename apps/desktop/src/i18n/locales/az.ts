@@ -10362,6 +10362,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
+    sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
     sidebarEmacsNavigation: "Yan panel Emacs naviqasiyası",
     sidebarEmacsNavigationDescription: "Yan panel obyekt ağacı sətri fokusda olduqda, növbəti görünən elementi seçmək üçün Ctrl+N, əvvəlki elementi seçmək üçün Ctrl+P basın.",
     mcpWindowsNative: "Masaüstü tətbiqdən birbaşa quraşdırılır, PowerShell və ya CMD tələb olunmur.",

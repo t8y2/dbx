@@ -241,6 +241,7 @@ struct PoolCreationInFlight {
 
 struct PoolCreationSingleFlightGuard<'a> {
     state: &'a AppState,
+    connection_id: &'a str,
     pool_key: String,
     id: u64,
     sender: Option<watch::Sender<Option<PoolCreationOutcome>>>,
@@ -255,7 +256,11 @@ impl<'a> PoolCreationSingleFlightGuard<'a> {
     }
 
     fn remove_entry(&self) {
-        let mut in_flight = self.state.in_flight_pool_creations.lock().unwrap_or_else(|error| error.into_inner());
+        let mut lifecycles = self.state.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        let Some(lifecycle) = lifecycles.get_mut(self.connection_id) else {
+            return;
+        };
+        let in_flight = &mut lifecycle.in_flight_pool_creations;
         if in_flight.get(&self.pool_key).is_some_and(|entry| entry.id == self.id) {
             in_flight.remove(&self.pool_key);
         }
@@ -622,6 +627,10 @@ struct ConnectionLifecycle {
     /// (`connection_attempt.is_none()`) from re-handshaking until an explicit
     /// `connect_db` attempt or config update clears it.
     auth_blocks: AutoConnectAuthBlocks,
+    /// Single-flight deduplication for concurrent on-demand pool creations of the
+    /// same `pool_key` so a dropped connection never fans out into N parallel
+    /// handshakes (#14824).
+    in_flight_pool_creations: HashMap<String, PoolCreationInFlight>,
 }
 
 const CONNECTION_CAPACITY_COOLDOWN: Duration = Duration::from_secs(15);
@@ -632,6 +641,19 @@ struct AutoConnectAuthBlocks {
     capacity: Option<(tokio::time::Instant, String)>,
     // 同库的不同页签复用拒绝记录，其他库成功建池也不能清除它。
     databases: HashMap<String, String>,
+}
+
+impl AutoConnectAuthBlocks {
+    fn blocked_error(&mut self, base_pool_key: Option<&str>) -> Option<String> {
+        if self.capacity.as_ref().is_some_and(|(until, _)| tokio::time::Instant::now() >= *until) {
+            self.capacity = None;
+        }
+        self
+            .connection
+            .clone()
+            .or_else(|| base_pool_key.and_then(|key| self.databases.get(key).cloned()))
+            .or_else(|| self.capacity.as_ref().map(|(_, error)| error.clone()))
+    }
 }
 
 struct SharedResourceBudget {
@@ -745,10 +767,6 @@ pub struct AppState {
     /// 在这里发布；两个 shell 各自转发给前端（desktop 用 Tauri 事件、web 用 SSE），
     /// DBX core 因此不需要任何 UI 句柄。
     connection_idle_closed: tokio::sync::broadcast::Sender<ConnectionIdleClosedEvent>,
-    /// Single-flight deduplication for concurrent on-demand pool creations of the
-    /// same `pool_key` so a dropped connection never fans out into N parallel
-    /// handshakes (#14824).
-    in_flight_pool_creations: std::sync::Mutex<HashMap<String, PoolCreationInFlight>>,
     next_pool_creation_id: AtomicU64,
     mongo_oidc_browser_opener: std::sync::RwLock<Option<MongoOidcBrowserOpener>>,
     salesforce_browser_opener: std::sync::RwLock<Option<SfBrowserOpener>>,
@@ -2133,10 +2151,33 @@ impl AppState {
     }
 
     pub fn record_connection_auth_failure(&self, connection_id: &str, error: &str) {
-        self.record_pool_auth_failure(connection_id, connection_id, error);
+        let lifecycle = self.connection_lifecycle_snapshot(connection_id);
+        self.record_pool_auth_failure(connection_id, connection_id, &lifecycle, error);
     }
 
-    fn record_pool_auth_failure(&self, connection_id: &str, base_pool_key: &str, error: &str) {
+    #[doc(hidden)]
+    pub async fn record_pool_auth_failure_if_current(
+        &self,
+        connection_id: &str,
+        base_pool_key: &str,
+        lifecycle: &ConnectionLifecycleSnapshot,
+        attempt: Option<u64>,
+        error: &str,
+    ) {
+        let attempts = self.connection_attempts.read().await;
+        if attempt.is_some_and(|id| attempts.get(connection_id).map(|state| state.server_attempt) != Some(id)) {
+            return;
+        }
+        self.record_pool_auth_failure(connection_id, base_pool_key, lifecycle, error);
+    }
+
+    fn record_pool_auth_failure(
+        &self,
+        connection_id: &str,
+        base_pool_key: &str,
+        snapshot: &ConnectionLifecycleSnapshot,
+        error: &str,
+    ) {
         if runtime_config::is_transient_runtime_config_id(connection_id) {
             return;
         }
@@ -2147,7 +2188,14 @@ impl AppState {
             return;
         }
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        let blocks = &mut lifecycles.entry(connection_id.to_string()).or_default().auth_blocks;
+        // 校验代次和写入共用生命周期锁，避免保存配置刚清空熔断后旧握手再写回。
+        let Some(current) = lifecycles.get_mut(connection_id) else {
+            return;
+        };
+        if current.generation != snapshot.generation || snapshot.cancellation.is_cancelled() {
+            return;
+        }
+        let blocks = &mut current.auth_blocks;
         if database_denied {
             blocks.databases.insert(base_pool_key.to_string(), error.to_string());
         } else if capacity {
@@ -2165,18 +2213,8 @@ impl AppState {
     }
 
     pub fn blocked_connection_auth_error(&self, connection_id: &str) -> Option<String> {
-        self.blocked_pool_auth_error(connection_id, None)
-    }
-
-    fn blocked_pool_auth_error(&self, connection_id: &str, base_pool_key: Option<&str>) -> Option<String> {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        let blocks = &mut lifecycles.get_mut(connection_id)?.auth_blocks;
-        if blocks.capacity.as_ref().is_some_and(|(until, _)| tokio::time::Instant::now() >= *until) {
-            blocks.capacity = None;
-        }
-        blocks.connection.clone()
-            .or_else(|| base_pool_key.and_then(|key| blocks.databases.get(key).cloned()))
-            .or_else(|| blocks.capacity.as_ref().map(|(_, error)| error.clone()))
+        lifecycles.get_mut(connection_id)?.auth_blocks.blocked_error(None)
     }
 
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
@@ -2184,6 +2222,7 @@ impl AppState {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
             let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
+            lifecycle.in_flight_pool_creations.clear();
             lifecycle.oracle_metadata = None;
             let previous = std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new());
             lifecycle.generation = lifecycle.generation.wrapping_add(1);
@@ -2199,6 +2238,7 @@ impl AppState {
                 .values_mut()
                 .map(|lifecycle| {
                     lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
+                    lifecycle.in_flight_pool_creations.clear();
                     lifecycle.oracle_metadata = None;
                     lifecycle.generation = lifecycle.generation.wrapping_add(1);
                     std::mem::replace(&mut lifecycle.cancellation, CancellationToken::new())
@@ -2630,7 +2670,6 @@ impl AppState {
             // 同样有界；空闲断开事件量极小（每次只对应一个连接），64 足够覆盖两个 shell
             // 短时未排空的情况。
             connection_idle_closed: tokio::sync::broadcast::Sender::new(64),
-            in_flight_pool_creations: std::sync::Mutex::new(HashMap::new()),
             next_pool_creation_id: AtomicU64::new(1),
             mongo_oidc_browser_opener: std::sync::RwLock::new(None),
             salesforce_browser_opener: std::sync::RwLock::new(None),
@@ -3299,9 +3338,9 @@ impl AppState {
         connection_id: &str,
         client_attempt: Option<u64>,
     ) -> u64 {
+        let mut attempts = self.connection_attempts.write().await;
         // Explicit user-initiated connect attempt always resets any prior auth circuit-breaker.
         self.clear_connection_auth_failure(connection_id);
-        let mut attempts = self.connection_attempts.write().await;
         let next = attempts.get(connection_id).map(|state| state.server_attempt).unwrap_or(0).wrapping_add(1);
         attempts.insert(connection_id.to_string(), ConnectionAttemptState { server_attempt: next, client_attempt });
         next
@@ -4183,9 +4222,10 @@ impl AppState {
         session_role: AgentSessionRole,
         connection_attempt: Option<u64>,
     ) -> Result<ConnectionPoolReceipt, String> {
-        let config = {
+        let (config, lifecycle) = {
             let configs = self.configs.read().await;
-            configs.get(connection_id).ok_or("Connection config not found")?.clone()
+            let config = configs.get(connection_id).ok_or("Connection config not found")?.clone();
+            (config, self.connection_lifecycle_snapshot(connection_id))
         };
         let observation_started = Instant::now();
         self.validate_connection_runtime_options(&config)?;
@@ -4237,52 +4277,55 @@ impl AppState {
             if self.pool_handle(&pool_key).await.is_some() {
                 continue;
             }
-            if connection_attempt.is_none() {
-                if let Some(blocked_error) = self.blocked_pool_auth_error(connection_id, Some(&base_pool_key)) {
-                    return Err(blocked_error);
-                }
-                if config.save_password {
-                    let existing_receiver = {
-                        let mut in_flight =
-                            self.in_flight_pool_creations.lock().unwrap_or_else(|error| error.into_inner());
-                        if let Some(entry) = in_flight.get(&pool_key) {
-                            Ok(entry.receiver.clone())
-                        } else {
-                            let id = self.next_pool_creation_id.fetch_add(1, Ordering::Relaxed);
-                            let (sender, receiver) = watch::channel(None);
-                            in_flight.insert(pool_key.clone(), PoolCreationInFlight { id, receiver });
-                            Err(PoolCreationSingleFlightGuard {
-                                state: self,
-                                pool_key: pool_key.clone(),
-                                id,
-                                sender: Some(sender),
-                            })
-                        }
-                    };
-                    match existing_receiver {
-                        Ok(mut receiver) => {
-                            let outcome = loop {
-                                if let Some(outcome) = receiver.borrow_and_update().clone() {
-                                    break Some(outcome);
-                                }
-                                if receiver.changed().await.is_err() {
-                                    break receiver.borrow().clone();
-                                }
-                            };
-                            match outcome {
-                                Some(Ok(receipt)) => {
-                                    self.touch_pool_activity(&receipt.pool_key).await;
-                                    return Ok(receipt);
-                                }
-                                Some(Err(error)) => return Err(error),
-                                None => continue,
-                            }
-                        }
-                        Err(guard) => break Some(guard),
-                    }
-                }
+            if connection_attempt.is_some() {
+                break None;
             }
-            break None;
+            let mut receiver = {
+                let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+                let current = lifecycles.get_mut(connection_id).expect("connection lifecycle was captured");
+                if current.generation != lifecycle.generation || lifecycle.cancellation.is_cancelled() {
+                    return Err("Connection attempt was superseded by a newer attempt".into());
+                }
+                if let Some(error) = current.auth_blocks.blocked_error(Some(&base_pool_key)) {
+                    return Err(error);
+                }
+                if !config.save_password {
+                    break None;
+                }
+                let in_flight = &mut current.in_flight_pool_creations;
+                if let Some(entry) = in_flight.get(&pool_key) {
+                    entry.receiver.clone()
+                } else {
+                    let id = self.next_pool_creation_id.fetch_add(1, Ordering::Relaxed);
+                    let (sender, receiver) = watch::channel(None);
+                    in_flight.insert(pool_key.clone(), PoolCreationInFlight { id, receiver });
+                    break Some(PoolCreationSingleFlightGuard {
+                        state: self,
+                        connection_id,
+                        pool_key: pool_key.clone(),
+                        id,
+                        sender: Some(sender),
+                    });
+                }
+            };
+            let outcome = loop {
+                if let Some(outcome) = receiver.borrow_and_update().clone() {
+                    break Some(outcome);
+                }
+                if receiver.changed().await.is_err() {
+                    break receiver.borrow().clone();
+                }
+            };
+            match outcome {
+                Some(Ok(receipt)) => {
+                    self.touch_pool_activity(&receipt.pool_key).await;
+                    return Ok(receipt);
+                }
+                // 同一 MySQL 页签切库时共享会话键，权限错误需按各自的库重新判断。
+                Some(Err(error)) if db::mysql::is_mysql_database_access_denied(&error) => continue,
+                Some(Err(error)) => return Err(error),
+                None => continue,
+            }
         };
 
         let result = self
@@ -4300,7 +4343,8 @@ impl AppState {
             )
             .await;
         if let Err(ref error) = result {
-            self.record_pool_auth_failure(connection_id, &base_pool_key, error);
+            self.record_pool_auth_failure_if_current(connection_id, &base_pool_key, &lifecycle, connection_attempt, error)
+                .await;
         }
         if let Some(guard) = single_flight_guard {
             guard.complete(&result);

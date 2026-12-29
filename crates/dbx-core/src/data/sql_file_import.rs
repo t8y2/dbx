@@ -1195,7 +1195,7 @@ async fn execute_sql_file_paths_inner(
     // identifies view placeholders whose final CREATE VIEW appears later.
     let restore_filter = async {
         validate_table_restore_target(request, import_target.as_ref(), file_paths.len())?;
-        preflight_connection_directives(
+        let encodings = preflight_connection_directives(
             file_paths,
             request.encoding,
             import_target.as_ref(),
@@ -1205,14 +1205,14 @@ async fn execute_sql_file_paths_inner(
         )
         .await?;
         let Some(selected) = &request.selected_tables else {
-            return Ok(None);
+            return Ok((None, encodings));
         };
         let (tables, views) = scan_sql_file_tables(file_paths[0], &token, request.encoding).await?;
         validate_selected_tables(selected, &tables)?;
-        Ok::<_, String>(Some(TableRestoreFilter::with_views(views)))
+        Ok::<_, String>((Some(TableRestoreFilter::with_views(views)), encodings))
     }
     .await;
-    let mut restore_filter = match restore_filter {
+    let (mut restore_filter, execution_encodings) = match restore_filter {
         Ok(filter) => filter,
         Err(error) => {
             if token.is_cancelled() {
@@ -1295,7 +1295,7 @@ async fn execute_sql_file_paths_inner(
 
             let mut decoder = match SqlFileStreamDecoder::open_for_import(
                 file_path,
-                request.encoding.to_encoding(),
+                execution_encodings[file_index],
                 normalize_mysql_binary_literals,
                 Some(read_progress.bytes_read.clone()),
             )
@@ -2296,7 +2296,8 @@ async fn preflight_connection_directives(
     normalize_mysql_binary_literals: bool,
     zip_package: bool,
     token: &CancellationToken,
-) -> Result<(), String> {
+) -> Result<Vec<Option<&'static encoding_rs::Encoding>>, String> {
+    let mut encodings = Vec::with_capacity(paths.len());
     let mut check = SqlFileDirectiveCheck::new(target, zip_package);
     for (index, path) in paths.iter().enumerate() {
         if token.is_cancelled() {
@@ -2305,6 +2306,13 @@ async fn preflight_connection_directives(
         let mut decoder =
             SqlFileStreamDecoder::open_for_import(path, encoding.to_encoding(), normalize_mysql_binary_literals, None)
                 .await?;
+        // MySQL 在执行前已占用固定连接，避免这时再完整扫描大文件探测编码。
+        // 其他方言仍要自动识别二进制字面量，NB3 也保留原有的归档校验。
+        encodings.push(if normalize_mysql_binary_literals && !crate::navicat_nb3::is_nb3_path(path) {
+            Some(decoder.encoding())
+        } else {
+            encoding.to_encoding()
+        });
         while let Some(chunk) = decoder.next_chunk().await? {
             if token.is_cancelled() {
                 return Err("SQL file preparation cancelled".into());
@@ -2316,7 +2324,7 @@ async fn preflight_connection_directives(
             check = SqlFileDirectiveCheck::new(target, zip_package);
         }
     }
-    Ok(())
+    Ok(encodings)
 }
 
 pub(crate) struct StreamingSqlFileSplitter(StreamingSqlFileSplitterKind);
@@ -4122,9 +4130,8 @@ mod tests {
         let utf16 = temporary_sql_file(&bom).await;
         let paths = [utf8.as_path(), gbk.as_path(), utf16.as_path()];
         let token = CancellationToken::new();
-        let encodings = preflight_connection_directives(&paths, SqlFileEncoding::Auto, None, true, false, &token)
-            .await
-            .unwrap();
+        let encodings =
+            preflight_connection_directives(&paths, SqlFileEncoding::Auto, None, true, false, &token).await.unwrap();
         assert_eq!(encodings, [Some(encoding_rs::UTF_8), Some(encoding_rs::GBK), Some(encoding_rs::UTF_16LE)]);
         for (path, encoding) in paths.into_iter().zip(encodings) {
             let mut decoder = SqlFileStreamDecoder::open_for_import(path, encoding, true, None).await.unwrap();

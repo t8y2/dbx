@@ -3399,6 +3399,16 @@ fn find_mysql_header_keyword(ddl: &str, keyword: &str, limit: usize) -> Option<u
             b'\'' | b'"' | b'`' => {
                 index = mysql_quoted_token_end(ddl, index);
             }
+            b'#' | b'-'
+                if bytes[index] == b'#'
+                    || (bytes.get(index + 1) == Some(&b'-')
+                        && bytes.get(index + 2).is_some_and(|next| next.is_ascii_whitespace())) =>
+            {
+                index = ddl[index..].find('\n').map_or(limit, |offset| index + offset);
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = ddl[index + 2..].find("*/").map_or(limit, |offset| index + 2 + offset + 2);
+            }
             byte if byte.is_ascii_alphabetic() || byte == b'_' => {
                 let start = index;
                 index += 1;
@@ -7646,9 +7656,19 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if diff.diff_type == "added" && diff.object_type.as_deref() == Some("view") {
             if let Some(ddl) = &diff.ddl {
                 if is_same_dialect || source_dialect.is_none() {
+                    // MySQL 原生视图在 CREATE 与 VIEW 之间可能带有算法、定义者和安全选项。
+                    let body = ddl.trim_start();
+                    let mysql_header = if matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+                        && starts_with_ignore_ascii_case(body, "CREATE")
+                        && body.as_bytes().get("CREATE".len()).is_some_and(u8::is_ascii_whitespace)
+                    {
+                        find_mysql_header_keyword(body, "VIEW", body.len()).map(|view| [&body[..view + "VIEW".len()]])
+                    } else {
+                        None
+                    };
                     let ddl = rewrite_ddl_header_qualifier(
                         ddl,
-                        VIEW_DDL_HEADER_KEYWORDS,
+                        mysql_header.as_ref().map_or(VIEW_DDL_HEADER_KEYWORDS, |header| header.as_slice()),
                         schema,
                         &table,
                         qualify_unqualified,

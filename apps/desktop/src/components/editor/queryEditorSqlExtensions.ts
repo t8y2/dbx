@@ -570,7 +570,6 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     if (!supportsQueryEditorSqlLanguage(props.databaseType) || isGraphQueryDatabase(props.databaseType)) return [];
     return [
       createSqlAliasHighlights({ databaseType: props.databaseType, dialect: sqlBehaviorDialect(), enabled: queryEditorSelectionLanguage() === "sql" }),
-      createSqlAliasRenameHighlightExtension(),
       ViewPlugin.fromClass(
         class {
           decorations: import("@codemirror/view").DecorationSet;
@@ -760,6 +759,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         },
         { decorations: (value) => value.decorations },
       ),
+      createSqlAliasRenameHighlightExtension(),
       sqlSemanticHighlightTheme(EditorView),
       sqlFunctionHighlightPlugin,
       shellLineCommentTheme(EditorView),

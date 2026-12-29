@@ -1,4 +1,4 @@
-import { CompletionContext, snippetCompletion } from "@codemirror/autocomplete";
+import { CompletionContext, snippetCompletion, type CompletionResult } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
 import { EditorState } from "@codemirror/state";
 import { computed, shallowRef } from "vue";
@@ -193,12 +193,18 @@ describe("unscoped and interactive table completion (#17168)", () => {
       list.mockResolvedValue([{ name: "orders_remote", type: "table" }]);
       runtime.codeMirrorCompletionStatus = () => "active";
       runtime.codeMirrorStartCompletion = vi.fn(() => true);
+      const publish = vi.fn();
       for (const prefix of ["or", "ord", "orde"]) {
         const sql = "SELECT * FROM " + prefix;
         const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
-        view.value = { state } as EditorView;
         const local = vi.fn();
-        void completion.provideSqlCompletions(new CompletionContext(state, sql.length, false)).then(local);
+        const context = new CompletionContext(state, sql.length, false);
+        const dispatch = () => {
+          const result: CompletionResult = local.mock.calls[0]![0];
+          publish(result.update?.(result, result.from, sql.length, context));
+        };
+        view.value = { state, dispatch } as EditorView;
+        void completion.provideSqlCompletions(context).then(local);
         await vi.advanceTimersByTimeAsync(0);
         expect(local).toHaveBeenCalledWith(expect.objectContaining({ options: expect.arrayContaining([expect.objectContaining({ label: "orders" })]) }));
         await vi.advanceTimersByTimeAsync(60);
@@ -208,9 +214,9 @@ describe("unscoped and interactive table completion (#17168)", () => {
       expect(list).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2);
       expect(list.mock.calls.map((call) => call[2])).toEqual(["orde"]);
-      expect(runtime.codeMirrorStartCompletion).toHaveBeenCalledOnce();
-      const state = view.value!.state;
-      const updated = await completion.provideSqlCompletions(new CompletionContext(state, state.doc.length, true));
+      expect(runtime.codeMirrorStartCompletion).not.toHaveBeenCalled();
+      expect(publish).toHaveBeenCalledOnce();
+      const updated: CompletionResult = publish.mock.calls[0]![0];
       expect(
         updated?.options
           .filter((i) => i.type === "table")

@@ -94,6 +94,23 @@ describe("connectionStore completion persistence", () => {
     return { store, config, fingerprint: quickOpenMetadataConnectionFingerprint(config) };
   }
 
+  it.each(["full", "prefix"])("does not reconnect when a %s column snapshot finishes loading after disconnect", async (mode) => {
+    const { store, config } = await storeWithConnection();
+    const { connectDb } = await import("@/lib/backend/api");
+    let release!: (payload: unknown) => void;
+    loadSchemaCache.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+    const pending = mode === "prefix" ? store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em") : store.listCompletionColumns(config.id, "app", "users");
+    await vi.waitFor(() => expect(loadSchemaCache).toHaveBeenCalled());
+    store.connectedIds.delete(config.id);
+    store.invalidateCompletionCache(config.id, undefined, { preservePersisted: true });
+    release(null);
+
+    await expect(pending).resolves.toEqual([]);
+    expect(connectDb).not.toHaveBeenCalled();
+    expect(completionAssistantSearch).not.toHaveBeenCalled();
+    expect(getColumns).not.toHaveBeenCalled();
+  });
+
   it("serves persisted columns immediately and revalidates that table once", async () => {
     const { store, config, fingerprint } = await storeWithConnection();
     persisted.set(
@@ -335,7 +352,7 @@ describe("connectionStore completion persistence", () => {
     expect(snapshot).toEqual([{ name: "email", table: "users", dataType: "varchar" }]);
     await vi.waitFor(() => expect(getColumns).toHaveBeenCalledTimes(1));
     // Prefix slices derived from the full snapshot are refreshed in place too.
-    expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"]));
+    await vi.waitFor(() => expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"])));
     await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ name: "email" })]));
     expect(getColumns).toHaveBeenCalledTimes(1);
   });

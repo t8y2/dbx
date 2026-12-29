@@ -47,7 +47,8 @@ export function staleConnectionMessage(error: unknown): string {
   return String(error);
 }
 
-const NON_RETRYABLE_MYSQL_AUTH_ACCESS_CODES = [1040, 1043, 1044, 1045, 1129, 1130, 1203, 1226, 1251, 1524, 1698, 1820, 1862, 3118, 3159] as const;
+const NON_RETRYABLE_MYSQL_AUTH_ACCESS_CODES = [1043, 1045, 1129, 1130, 1251, 1524, 1698, 1820, 1862, 3118, 3159] as const;
+const CONNECTION_CAPACITY_PATTERNS = ["too many connections", "more than 'max_user_connections' active connections", "has exceeded the 'max_connections_per_hour'", "has exceeded the 'max_user_connections'", "too many clients already"];
 
 const NON_RETRYABLE_AUTH_ACCESS_PATTERNS = [
   "access denied for user",
@@ -55,10 +56,6 @@ const NON_RETRYABLE_AUTH_ACCESS_PATTERNS = [
   "is blocked because of many connection errors",
   "is not allowed to connect to this mysql server",
   "host is blocked",
-  "too many connections",
-  "more than 'max_user_connections' active connections",
-  "has exceeded the 'max_connections_per_hour'",
-  "has exceeded the 'max_user_connections'",
   "client does not support authentication protocol",
   "your password has expired",
   "you must reset your password using alter user",
@@ -69,7 +66,6 @@ const NON_RETRYABLE_AUTH_ACCESS_PATTERNS = [
   "password authentication failed",
   "28p01",
   "no pg_hba.conf entry",
-  "too many clients already",
   "ora-01017",
   "ora-28000",
   "ora-28001",
@@ -92,6 +88,18 @@ function hasMysqlErrorCode(message: string, code: number): boolean {
   return new RegExp(`(?:error\\s+|errno\\s+|\\()${code}(?!\\d)`, "i").test(message);
 }
 
+export function reconnectFailureKind(error: unknown): "database" | "capacity" | "auth" | "transient" {
+  const backendError = normalizeBackendError(error);
+  const message = (backendError?.detail ?? staleConnectionMessage(error)).toLowerCase();
+  const matches = (code: number) => backendError?.diagnostics?.vendorCode === code || hasMysqlErrorCode(message, code);
+  if (matches(1044) || (message.includes("access denied for user") && message.includes(" to database "))) return "database";
+  if ([1040, 1203, 1226].some(matches) || CONNECTION_CAPACITY_PATTERNS.some((pattern) => message.includes(pattern))) return "capacity";
+  if (NON_RETRYABLE_MYSQL_AUTH_ACCESS_CODES.some(matches)) return "auth";
+  if (message.includes("plugin") && message.includes("is not loaded")) return "auth";
+  if (message.includes("role ") && message.includes("is not permitted to log in")) return "auth";
+  return NON_RETRYABLE_AUTH_ACCESS_PATTERNS.some((pattern) => message.includes(pattern)) ? "auth" : "transient";
+}
+
 /**
  * Returns true when an error reports an authentication, account, access-denied,
  * host-blocked, connection-limit, or TLS certificate rejection that must trip
@@ -99,12 +107,7 @@ function hasMysqlErrorCode(message: string, code: number): boolean {
  * (to avoid IDS/IPS brute-force false positives and MySQL host blocking, #14824).
  */
 export function isNonRetryableAuthOrAccessError(error: unknown): boolean {
-  const message = staleConnectionMessage(error).toLowerCase();
-  if (!message) return false;
-  if (NON_RETRYABLE_MYSQL_AUTH_ACCESS_CODES.some((code) => hasMysqlErrorCode(message, code))) return true;
-  if (message.includes("plugin") && message.includes("is not loaded")) return true;
-  if (message.includes("role ") && message.includes("is not permitted to log in")) return true;
-  return NON_RETRYABLE_AUTH_ACCESS_PATTERNS.some((pattern) => message.includes(pattern));
+  return reconnectFailureKind(error) !== "transient";
 }
 
 export function shouldMarkDisconnected(error: unknown, { includeTimeoutSignals = true }: { includeTimeoutSignals?: boolean } = {}): boolean {

@@ -1,4 +1,4 @@
-import { isNonRetryableAuthOrAccessError } from "@/lib/connection/connectionHealth";
+import { reconnectFailureKind } from "@/lib/connection/connectionHealth";
 import { createPoolWarmup } from "./poolWarmup";
 import { type createConnectionStatus, CONNECTION_ATTEMPT_CANCELLED_MESSAGE, SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE, connectionErrorMessage, isSupersededConnectionAttempt, isCancelledConnectionAttempt } from "./connectionStatus";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
@@ -140,7 +140,7 @@ export function createConnectionLifecycle({
   // 自动重连冷却：连接 id -> 冷却截止时间（Unix 毫秒）与最近一次失败。
   // 只拦「自动/被动」重连；connect() 与 forceReconnect 会清掉它。
   const automaticReconnectBlockedUntil = new Map<string, number>();
-  const automaticReconnectBlockedError = new Map<string, unknown>();
+  const automaticReconnectBlockedError = new Map<string, { error: unknown; database?: string }>();
   const automaticReconnectFailureCount = new Map<string, number>();
   const disconnectInFlight = new Map<string, Promise<void>>();
   const credentialCloseInFlight = new Map<string, Promise<void>>();
@@ -431,8 +431,10 @@ export function createConnectionLifecycle({
   }
 
   /** 自动重连退避中？（只用于非用户显式触发的重连，见 ensureConnected） */
-  function automaticReconnectCooldownRemainingMs(connectionId: string): number {
-    return Math.max(0, (automaticReconnectBlockedUntil.get(connectionId) ?? 0) - Date.now());
+  function automaticReconnectCooldownRemainingMs(config: ConnectionConfig): number {
+    const database = automaticReconnectBlockedError.get(config.id)?.database;
+    if (database !== undefined && database !== (config.database ?? "")) return 0;
+    return Math.max(0, (automaticReconnectBlockedUntil.get(config.id) ?? 0) - Date.now());
   }
 
   function clearAutomaticReconnectCooldown(connectionId: string) {
@@ -441,12 +443,20 @@ export function createConnectionLifecycle({
     automaticReconnectFailureCount.delete(connectionId);
   }
 
-  function noteAutomaticReconnectFailure(connectionId: string, error: unknown) {
-    automaticReconnectBlockedError.set(connectionId, error);
-    if (isNonRetryableAuthOrAccessError(error)) {
-      // 鉴权/账号/主机封禁/连接上限/TLS 证书错误立即熔断，禁止后台自动重试
+  function noteAutomaticReconnectFailure(config: ConnectionConfig, error: unknown) {
+    const connectionId = config.id;
+    const kind = reconnectFailureKind(error);
+    automaticReconnectBlockedError.set(connectionId, { error, database: kind === "database" ? (config.database ?? "") : undefined });
+    if (kind === "capacity") {
+      // 连接上限会随其他会话释放而恢复，连续满载也只等待一个冷却窗口。
+      automaticReconnectFailureCount.delete(connectionId);
+      automaticReconnectBlockedUntil.set(connectionId, Date.now() + AUTOMATIC_RECONNECT_BACKOFF_MS[0]);
+      return;
+    }
+    if (kind === "auth" || kind === "database") {
+      // 鉴权/账号/主机封禁/TLS 证书错误立即熔断，库权限拒绝只拦同库的后台自动重试
       // （避免触发内网 IDS/IPS 爆破误报或 MySQL max_connect_errors 封禁，#14824）。
-      automaticReconnectFailureCount.set(connectionId, AUTOMATIC_RECONNECT_BACKOFF_MS.length + 1);
+      automaticReconnectFailureCount.delete(connectionId);
       automaticReconnectBlockedUntil.set(connectionId, Number.POSITIVE_INFINITY);
       return;
     }
@@ -461,7 +471,7 @@ export function createConnectionLifecycle({
   }
 
   function automaticReconnectCooldownError(connectionId: string): Error {
-    const lastError = automaticReconnectBlockedError.get(connectionId);
+    const lastError = automaticReconnectBlockedError.get(connectionId)?.error;
     return lastError instanceof Error ? lastError : new Error(connectionErrorMessage(lastError));
   }
 
@@ -763,7 +773,7 @@ export function createConnectionLifecycle({
         recordConnectionError(config.id, e);
         // 显式连接失败同样写入被动重连冷却/熔断，避免后台轮询或补全立刻补刀重试
         // （手动再次点击 connect/ensureConnected 永远不经过被动冷却门禁）。
-        noteAutomaticReconnectFailure(config.id, e);
+        noteAutomaticReconnectFailure(config, e);
       }
       throw e;
     } finally {
@@ -1178,7 +1188,7 @@ export function createConnectionLifecycle({
     // 第三方安全/零信任客户端会为每次新连接做一次授权检查并弹原生框，这一步把
     // “每个后台 tick 重连一次”收敛成少量失败，而不是一屏弹框。
     const effectivePassive = options.passive === true || isSidebarSearchLoad(connectionId);
-    if (effectivePassive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(connectionId) > 0) {
+    if (effectivePassive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(config) > 0) {
       throw automaticReconnectCooldownError(connectionId);
     }
     const localAttempt = beginLocalConnectionAttempt(connectionId);
@@ -1283,7 +1293,7 @@ export function createConnectionLifecycle({
       }
       // 任何非取消/非被取代的连接失败都记录被动重连退避/熔断，防止后台路径立刻补刀重试；
       // 用户主动点击入口不走被动冷却门禁，不会被拦。
-      if (!isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
+      if (!isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(config, e);
       clearConnectionNodeLoading(connectionId);
       throw e;
     } finally {

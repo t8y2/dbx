@@ -111,7 +111,11 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
     @Test
     void disconnectKeepsExternalDriverLoaderAliveForPooledConnections() throws Exception {
         DamengAgent agent = new DamengAgent();
-        URLClassLoader loader = new URLClassLoader(new URL[0], getClass().getClassLoader());
+        URL testClasses = DamengAgentTest.class.getProtectionDomain().getCodeSource().getLocation();
+        URLClassLoader loader = new URLClassLoader(
+            new URL[] {testClasses},
+            ClassLoader.getPlatformClassLoader()
+        );
         DamengDriverLoader.LoadedDriver loaded = new DamengDriverLoader.LoadedDriver("test", null, loader);
         Field externalDriver = DamengAgent.class.getDeclaredField("externalDriver");
         externalDriver.setAccessible(true);
@@ -120,10 +124,24 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
         try {
             agent.disconnect();
             assertSame(loaded, externalDriver.get(agent));
-            assertSame(String.class, loader.loadClass("java.lang.String"));
+            assertEquals(
+                LoaderOnlyFixture.class.getName(),
+                loader.loadClass(LoaderOnlyFixture.class.getName()).getName()
+            );
+            loader.close();
+            assertThrows(
+                ClassNotFoundException.class,
+                () -> loader.loadClass(SecondLoaderOnlyFixture.class.getName())
+            );
         } finally {
             loader.close();
         }
+    }
+
+    private static final class LoaderOnlyFixture {
+    }
+
+    private static final class SecondLoaderOnlyFixture {
     }
 
     @Test

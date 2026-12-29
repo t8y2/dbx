@@ -3,6 +3,7 @@ package com.dbx.agent;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -557,6 +558,16 @@ public final class StandardJdbcMetadata {
         result.sort(Comparator.comparing(CompletionAssistantCandidate::getName));
     }
 
+    // A null catalog widens JDBC metadata reads to all catalogs. Drivers without
+    // catalogs may still return a blank TABLE_CAT for the requested database.
+    private static boolean matchesCompletionCatalog(ResultSet row, String requestedCatalog, String lookupCatalog) throws SQLException {
+        if (requestedCatalog == null || requestedCatalog.equals(lookupCatalog)) {
+            return true;
+        }
+        String actualCatalog = blankToNull(row.getString("TABLE_CAT"));
+        return actualCatalog == null || requestedCatalog.equals(actualCatalog);
+    }
+
     private void appendCompletionTableMatches(
         List<CompletionAssistantCandidate> result,
         DatabaseMetaData meta,
@@ -570,8 +581,12 @@ public final class StandardJdbcMetadata {
         int limit,
         boolean fuzzySubsequence
     ) throws Exception {
+        String requestedCatalog = blankToNull(request.getDatabase());
         try (ResultSet rs = meta.getTables(catalog, schemaPattern, tableNamePattern, tableTypes)) {
             while (rs.next() && result.size() < limit) {
+                if (!matchesCompletionCatalog(rs, requestedCatalog, catalog)) {
+                    continue;
+                }
                 String name = rs.getString("TABLE_NAME");
                 String type = normalizeTableType(rs.getString("TABLE_TYPE"));
                 CompletionAssistantCandidateKind kind = completionTableKind(type);
@@ -609,6 +624,7 @@ public final class StandardJdbcMetadata {
         if (table == null || table.trim().isEmpty()) {
             return;
         }
+        String requestedCatalog = blankToNull(request.getDatabase());
         try (ResultSet rs = meta.getColumns(
             catalog,
             escapeSchemaPattern(meta, schema, profile.getEscapeSchemaWildcards()),
@@ -616,6 +632,9 @@ public final class StandardJdbcMetadata {
             completionPattern(meta, request)
         )) {
             while (rs.next() && result.size() < limit) {
+                if (!matchesCompletionCatalog(rs, requestedCatalog, catalog)) {
+                    continue;
+                }
                 String name = rs.getString("COLUMN_NAME");
                 if (!completionNameMatches(name, request)) {
                     continue;

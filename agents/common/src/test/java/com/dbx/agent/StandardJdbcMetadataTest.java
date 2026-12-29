@@ -956,6 +956,41 @@ class StandardJdbcMetadataTest {
     }
 
     @Test
+    void completionFiltersOtherCatalogsBeforeApplyingTableAndColumnLimits() {
+        DatabaseMetaData meta = proxy(DatabaseMetaData.class, (method, args) -> {
+            switch (method.getName()) {
+                case "getSearchStringEscape":
+                    return "\\";
+                case "getTableTypes":
+                    return rows(row("TABLE_TYPE", "TABLE"));
+                case "getTables":
+                    return args[0] != null ? rows() : rows(
+                        row("TABLE_CAT", "OTHER", "TABLE_NAME", "ORDERS_ARCHIVE", "TABLE_TYPE", "TABLE"),
+                        row("TABLE_CAT", "SALES", "TABLE_NAME", "ORDERS", "TABLE_TYPE", "TABLE")
+                    );
+                case "getColumns":
+                    return args[0] != null ? rows() : rows(
+                        row("TABLE_CAT", "OTHER", "COLUMN_NAME", "ORDER_NOTE", "TYPE_NAME", "VARCHAR"),
+                        row("TABLE_CAT", "SALES", "COLUMN_NAME", "ORDER_ID", "TYPE_NAME", "INT")
+                    );
+                default:
+                    return defaultValue(method.getReturnType());
+            }
+        });
+        Connection conn = proxy(Connection.class, (method, args) ->
+            "getMetaData".equals(method.getName()) ? meta : defaultValue(method.getReturnType()));
+
+        for (var kind : List.of(CompletionAssistantObjectKind.TABLE, CompletionAssistantObjectKind.COLUMN)) {
+            boolean table = kind == CompletionAssistantObjectKind.TABLE;
+            var query = request("SALES", "APP", "ORDER", List.of(kind), table ? null : "ORDERS");
+            setField(query, "max_results", 1);
+            var result = StandardJdbcMetadata.INSTANCE.completionAssistantSearch(conn, profile, "SALES", query);
+            assertEquals(List.of(table ? "ORDERS" : "ORDER_ID"),
+                result.getCandidates().stream().map(CompletionAssistantCandidate::getName).toList());
+        }
+    }
+
+    @Test
     void listsOracleTriggersInTheSchemaObjectGroup() throws Exception {
         try (Connection connection = oracleFixture()) {
             List<ObjectInfo> objects = StandardJdbcMetadata.INSTANCE.listObjects(

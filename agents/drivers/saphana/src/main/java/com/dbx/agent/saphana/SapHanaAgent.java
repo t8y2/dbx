@@ -91,27 +91,44 @@ public final class SapHanaAgent extends ConfiguredJdbcAgent {
             return Collections.emptyList();
         }
         try {
-            List<TableInfo> exact = executeCatalogTablesQuery(schema, false, includeTables, includeViews, constraints);
+            List<TableInfo> exact = executeCatalogTablesQuery(schema, includeTables, includeViews, constraints);
             if (exact == null || !exact.isEmpty() || constraints.isExactIdentity()) {
                 return exact;
             }
-            String upperSchema = schema.toUpperCase(Locale.ROOT);
-            if (!upperSchema.equals(schema)) {
-                List<TableInfo> upper = executeCatalogTablesQuery(upperSchema, false, includeTables, includeViews, constraints);
-                if (upper == null || !upper.isEmpty()) {
-                    return upper;
-                }
-            }
-            return executeCatalogTablesQuery(schema, true, includeTables, includeViews, constraints);
+            // An empty filtered page says nothing about whether the selected
+            // schema exists. Resolve one owner independently of the filter.
+            String fallback = resolveFallbackSchema(schema);
+            return fallback == null ? exact : executeCatalogTablesQuery(fallback, includeTables, includeViews, constraints);
         } catch (Exception ignored) {
             // Fall back to JDBC DatabaseMetaData when SYS.TABLES/SYS.VIEWS cannot be queried.
             return null;
         }
     }
 
+    private String resolveFallbackSchema(String schema) throws Exception {
+        String sql = "SELECT SCHEMA_NAME FROM SYS.SCHEMAS WHERE UPPER(SCHEMA_NAME) = UPPER(?)";
+        try (PreparedStatement stmt = requireConnection().prepareStatement(sql)) {
+            stmt.setString(1, schema);
+            try (ResultSet rs = stmt.executeQuery()) {
+                Set<String> matches = new LinkedHashSet<>();
+                while (rs.next()) {
+                    String name = rs.getString("SCHEMA_NAME");
+                    if (schema.equals(name)) {
+                        return null;
+                    }
+                    matches.add(name);
+                }
+                String upper = schema.toUpperCase(Locale.ROOT);
+                if (matches.contains(upper)) {
+                    return upper;
+                }
+                return matches.size() == 1 ? matches.iterator().next() : null;
+            }
+        }
+    }
+
     private List<TableInfo> executeCatalogTablesQuery(
         String schema,
-        boolean caseInsensitiveSchema,
         boolean includeTables,
         boolean includeViews,
         MetadataListConstraints constraints
@@ -120,8 +137,7 @@ public final class SapHanaAgent extends ConfiguredJdbcAgent {
         List<Object> args = new ArrayList<>();
         StringBuilder unionSql = new StringBuilder();
         if (includeTables) {
-            unionSql.append("SELECT TABLE_NAME AS OBJECT_NAME, 'TABLE' AS OBJECT_TYPE, COMMENTS FROM SYS.TABLES WHERE ")
-                .append(caseInsensitiveSchema ? "UPPER(SCHEMA_NAME) = UPPER(?)" : "SCHEMA_NAME = ?")
+            unionSql.append("SELECT TABLE_NAME AS OBJECT_NAME, 'TABLE' AS OBJECT_TYPE, COMMENTS FROM SYS.TABLES WHERE SCHEMA_NAME = ?")
                 .append(" AND (UPPER(TABLE_NAME) LIKE ? ESCAPE '\\' OR UPPER(COALESCE(COMMENTS, '')) LIKE ? ESCAPE '\\')");
             args.add(schema);
             args.add(pattern);
@@ -131,8 +147,7 @@ public final class SapHanaAgent extends ConfiguredJdbcAgent {
             if (unionSql.length() > 0) {
                 unionSql.append(" UNION ALL ");
             }
-            unionSql.append("SELECT VIEW_NAME AS OBJECT_NAME, 'VIEW' AS OBJECT_TYPE, COMMENTS FROM SYS.VIEWS WHERE ")
-                .append(caseInsensitiveSchema ? "UPPER(SCHEMA_NAME) = UPPER(?)" : "SCHEMA_NAME = ?")
+            unionSql.append("SELECT VIEW_NAME AS OBJECT_NAME, 'VIEW' AS OBJECT_TYPE, COMMENTS FROM SYS.VIEWS WHERE SCHEMA_NAME = ?")
                 .append(" AND (UPPER(VIEW_NAME) LIKE ? ESCAPE '\\' OR UPPER(COALESCE(COMMENTS, '')) LIKE ? ESCAPE '\\')");
             args.add(schema);
             args.add(pattern);

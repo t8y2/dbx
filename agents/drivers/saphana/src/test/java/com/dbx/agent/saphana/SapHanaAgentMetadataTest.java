@@ -98,6 +98,9 @@ class SapHanaAgentMetadataTest {
     void listTablesPushesDownFuzzyFilterAndCaseInsensitiveSchemaToSystemCatalog() {
         List<List<Object>> executedParams = new ArrayList<>();
         SapHanaAgent agent = catalogAgent(executedParams, params -> {
+            if (params.equals(List.of("saphanadb"))) {
+                return List.of(mapOf("SCHEMA_NAME", "SAPHANADB"));
+            }
             if (params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%")) {
                 return List.of(mapOf("OBJECT_NAME", "ZMEST_MESSAGE", "OBJECT_TYPE", "TABLE", "COMMENTS", "Message table"));
             }
@@ -110,6 +113,23 @@ class SapHanaAgentMetadataTest {
         assertEquals("ZMEST_MESSAGE", tables.get(0).getName());
         assertEquals("TABLE", tables.get(0).getTable_type());
         assertTrue(executedParams.stream().anyMatch(params -> params.contains("SAPHANADB") && params.contains("%Z%M%E%S%S%") && params.contains(50)));
+    }
+
+    @Test
+    void filteredTableMissDoesNotCrossIntoAnotherVisibleSchema() {
+        List<List<Object>> executedParams = new ArrayList<>();
+        SapHanaAgent agent = catalogAgent(executedParams, params -> {
+            if (params.equals(List.of("Sales"))) {
+                return List.of(mapOf("SCHEMA_NAME", "SALES"), mapOf("SCHEMA_NAME", "Sales"));
+            }
+            if (params.contains("SALES")) {
+                return List.of(mapOf("OBJECT_NAME", "ORDERS", "OBJECT_TYPE", "TABLE"));
+            }
+            return List.of();
+        });
+
+        assertTrue(agent.listTables("Sales", new MetadataListConstraints("orders", 50, null, null)).isEmpty());
+        assertTrue(executedParams.stream().noneMatch(params -> params.contains("SALES")));
     }
 
     private static CompletionAssistantRequest completionRequest(

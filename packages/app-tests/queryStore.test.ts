@@ -7157,7 +7157,10 @@ for (const [tableType, identity, orderBy] of [
       const id = store.createTab("nebula", "sports", "player", "data", "");
       const tab = store.tabs.find((item) => item.id === id)!;
       const columns = [...identity, "score"];
-      if (tableType === "TABLE") tab.orderByInput = "`score` DESC";
+      if (tableType === "TABLE") {
+        tab.resultSortColumn = "score";
+        tab.resultSortDirection = "desc";
+      }
       tab.tableMeta = { tableName: "player", tableType, columns: [{ name: "score", data_type: "int", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], primaryKeys: [] };
       tab.result = { columns, rows: [], affected_rows: 0, execution_time_ms: 1 };
       const pages: Array<[number, number]> = [];

@@ -1143,6 +1143,11 @@ fn format_export_sql_literal_typed(
     if matches!(database_type, Some(DatabaseType::Mysql)) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
+    if database_type == Some(DatabaseType::Dameng) {
+        if let Some(literal) = format_dameng_geometry_literal(value, column_type) {
+            return literal;
+        }
+    }
     if let Some(literal) = format_mysql_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
@@ -1182,6 +1187,28 @@ fn format_export_sql_literal_typed(
         }
     }
     format_export_sql_literal_for_database(value, database_type)
+}
+
+// The DM JDBC agent renders SYSGEO.ST_GEOMETRY as a constructor. Rebuild it from
+// typed fields so neither unrelated text columns nor arbitrary SQL are replayed.
+fn format_dameng_geometry_literal(value: &Value, column_type: Option<&str>) -> Option<String> {
+    let ty = column_type?.trim();
+    if !["ST_GEOMETRY", "SYSGEO.ST_GEOMETRY", r#""SYSGEO"."ST_GEOMETRY""#]
+        .iter()
+        .any(|name| ty.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    let args = value.as_str()?.strip_prefix("sysgeo.ST_GEOMETRY(")?.strip_suffix(')')?;
+    let (srid, rest) = args.split_once(',')?;
+    let (wkb, kind) = rest.split_once(',')?;
+    let srid = srid.parse::<i32>().ok()?;
+    let kind = kind.parse::<i32>().ok()?;
+    let hex = wkb.strip_prefix("0x")?;
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("sysgeo.ST_GEOMETRY({srid},0x{hex},{kind})"))
 }
 
 fn format_postgres_bytea_export_literal(value: &Value) -> String {
@@ -12071,6 +12098,27 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "INSERT INTO `flags` (`enabled`, `mask`, `label`) VALUES\n(b'1', b'1010', '1010'),\n(b'0', 3, 'off');"
             ]
         );
+    }
+
+    #[test]
+    fn dameng_geometry_export_only_replays_typed_wkb_constructors() {
+        let shape = "sysgeo.ST_GEOMETRY(4326,0x0101000000000000000000f03f0000000000000040,1)";
+        let render = |db, ty, text: &str| super::format_export_sql_literal_typed(&json!(text), Some(db), ty, false);
+        for ty in ["sysgeo.ST_GEOMETRY", "ST_GEOMETRY", r#""sysgeo"."ST_GEOMETRY""#] {
+            assert_eq!(render(DatabaseType::Dameng, Some(ty), shape), shape);
+        }
+        assert_eq!(render(DatabaseType::Dameng, Some("VARCHAR"), shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Dameng, None, shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Oracle, Some("ST_GEOMETRY"), shape), format!("'{shape}'"));
+        for invalid in [
+            "sysgeo.ST_GEOMETRY(4326,0x,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x001,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00 + 1,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00,1); SELECT (1)",
+            "sysgeo.ST_GEOMETRY(1+1,0x00,1)",
+        ] {
+            assert_eq!(render(DatabaseType::Dameng, Some("ST_GEOMETRY"), invalid), format!("'{invalid}'"));
+        }
     }
 
     #[test]

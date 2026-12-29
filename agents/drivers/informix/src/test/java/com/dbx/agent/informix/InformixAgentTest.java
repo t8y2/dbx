@@ -508,6 +508,30 @@ class InformixAgentTest {
     }
 
     @Test
+    void customUrlRewritesActualProbeAndRetryOptions() throws Exception {
+        List<String> attempts = new ArrayList<>();
+        Connection target = stubConnection(null);
+        InformixAgent agent = new InformixAgent((url, params) -> {
+            attempts.add(url);
+            if (url.contains("/sysmaster:")) {
+                return stubConnection("en_US.57372");
+            }
+            if (url.contains("DB_LOCALE=en_US.57372")) {
+                return target;
+            }
+            throw new SQLException("Database locale information mismatch.", "IX000", -23197);
+        });
+        String base = "jdbc:informix-sqli://[::1]:9088/";
+        String url = base + "db_a:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.819";
+        ConnectParams params = new ConnectParams("", 0, "", "", "", "", url, false);
+        Assertions.assertSame(target, agent.openConnection(params));
+        Assertions.assertSame(target, agent.openConnection(params));
+        String retry = base + "db_a:INFORMIXSERVER=ol_srv;CLIENT_LOCALE=en_US.57372;DB_LOCALE=en_US.57372";
+        Assertions.assertEquals(List.of(url, base + "sysmaster:INFORMIXSERVER=ol_srv;LOGINTIMEOUT=10", retry, retry), attempts);
+        Assertions.assertEquals(url, params.getConnection_string());
+    }
+
+    @Test
     void resolvesUtf8DatabaseLocaleFromSysmasterOnLocaleMismatchAndCachesResult() throws Exception {
         List<String> attemptedUrls = new ArrayList<>();
         Connection targetConn = stubConnection(null);

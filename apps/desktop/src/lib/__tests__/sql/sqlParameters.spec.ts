@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { sqlParameterDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { extractSqlParameterDescriptors, extractSqlParameters, readSqlBracedParameterAt, sqlParameterLiteral, substituteSqlParameters } from "@/lib/sql/sqlParameters";
 
 describe("extractSqlParameters", () => {
@@ -2104,6 +2105,13 @@ describe("sqlParameterLiteral", () => {
 });
 
 describe("Informix and GBase 8s cross-database colon syntax", () => {
+  it("uses the JDBC driver profile only for the GBase 8s parameter dialect", () => {
+    const sql = "SELECT * FROM DB_A:OWNER_A.TBL_X WHERE id = :user_id";
+    const databaseType = sqlParameterDatabaseTypeForConnection({ db_type: "jdbc", driver_profile: "gbase8s" });
+    expect(extractSqlParameters(sql, { databaseType, enabledSyntaxes: ["named"] })).toEqual(["user_id"]);
+    expect(sqlParameterDatabaseTypeForConnection({ db_type: "jdbc" })).toBe("jdbc");
+  });
+
   it.each(["informix", "gbase8s"] as const)("ignores %s db:owner.table and db:table colon separators while keeping named parameters", (databaseType) => {
     expect(extractSqlParameters("SELECT * FROM DB_A:OWNER_A.TBL_X WHERE id = :user_id", { databaseType })).toEqual(["user_id"]);
     expect(extractSqlParameters('SELECT * FROM db_a:"owner_a".tbl_x JOIN "db_b":tbl_y ON 1 = 1', { databaseType })).toEqual([]);

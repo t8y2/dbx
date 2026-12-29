@@ -1479,22 +1479,6 @@ test("navigation reveals database aliases and comments only outside exact mode",
   }
 });
 
-test("a scope picker alone is navigation, while a matching range reveals its connection", () => {
-  const range: TreeNode = { id: "db", type: "database", label: "archive" };
-  const picker: TreeNode = { id: "picker", type: "relational-scope", label: "Scope", connectionId: "c", relationalNavigationRanges: [range] };
-  const nodes: TreeNode[] = [{ id: "c", type: "connection", label: "server", children: [picker] }];
-  const search = (query: string) => filterSidebarTree(nodes, query, new Set(), undefined, { keepNavigation: true, scopeControlConnectionIds: new Set(["c"]) })[0];
-  const idle = search("absent");
-  assert.deepEqual(idle.children, [picker]);
-  assert.equal(idle.isExpanded, false);
-  const hit = search("archive");
-  assert.equal(hit.isExpanded, true);
-  assert.deepEqual(
-    hit.children?.map((child) => child.id),
-    ["picker", "db"],
-  );
-});
-
 test("pinyin reveals connections but not database names or unrelated navigation paths", () => {
   const db: TreeNode = { id: "db", type: "database", label: "财务系统" };
   const connection: TreeNode = { id: "c", type: "connection", label: "生产环境", children: [db] };

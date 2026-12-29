@@ -11858,6 +11858,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
     dataGridTypeColorSchemeLight: "Schema colori tema chiaro",
     dataGridTypeColorSchemeDark: "Schema colori tema scuro",
     dataGridTypeColorSchemeBuiltIn: "Schema colori integrato",

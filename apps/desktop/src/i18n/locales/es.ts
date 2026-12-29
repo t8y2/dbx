@@ -12143,6 +12143,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Se guarda cifrado en el servidor DBX actual",
     syncSnippetRememberPassphraseWeb: "Guardar la contraseña cifrada en el servidor DBX actual",
     syncSnippetRememberPassphraseDescriptionWeb: "La contraseña se guarda cifrada en el servidor y no se incluye en la instantánea.",
+    sidebarObjectInfoModeCommentBelow: "Comentario (se muestra debajo del nombre)",
     dataGridTypeColorSchemeLight: "Esquema de color del tema claro",
     dataGridTypeColorSchemeDark: "Esquema de color del tema oscuro",
     dataGridTypeColorSchemeBuiltIn: "Esquema de color integrado",

@@ -11193,6 +11193,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Disimpan terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseWeb: "Simpan kata sandi terenkripsi di server DBX saat ini",
     syncSnippetRememberPassphraseDescriptionWeb: "Kata sandi akan disimpan terenkripsi di server dan tidak akan ditulis ke snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Komentar (ditampilkan di bawah nama)",
     dataGridTypeColorSchemeLight: "Skema warna tema terang",
     dataGridTypeColorSchemeDark: "Skema warna tema gelap",
     dataGridTypeColorSchemeBuiltIn: "Skema warna bawaan",

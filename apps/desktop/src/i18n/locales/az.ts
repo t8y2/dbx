@@ -10362,6 +10362,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Cari DBX serverində şifrələnərək saxlanılır",
     syncSnippetRememberPassphraseWeb: "Cari DBX serverində şifrələnmiş parolu saxlayın",
     syncSnippetRememberPassphraseDescriptionWeb: "Parol serverdə şifrələnərək saxlanılacaq və snapshot-a yazılmayacaq.",
+    sidebarObjectInfoModeCommentBelow: "Şərh (adın altında göstərilir)",
     dataGridTypeColorSchemeLight: "Açıq tema rəng sxemi",
     dataGridTypeColorSchemeDark: "Tünd tema rəng sxemi",
     dataGridTypeColorSchemeBuiltIn: "Daxili rəng sxemi",

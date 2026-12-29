@@ -12281,6 +12281,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "現在の DBX サーバー側に暗号化して保存",
     syncSnippetRememberPassphraseWeb: "現在の DBX サーバー側に暗号化されたパスワードを保存",
     syncSnippetRememberPassphraseDescriptionWeb: "パスワードはサーバー側で暗号化して保存され、スナップショットには書き込まれません。",
+    sidebarObjectInfoModeCommentBelow: "コメント（名前の下に表示）",
     dataGridTypeColorSchemeLight: "ライトテーマ配色",
     dataGridTypeColorSchemeDark: "ダークテーマ配色",
     dataGridTypeColorSchemeBuiltIn: "内蔵配色",

@@ -13822,6 +13822,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "เข้ารหัสและบันทึกไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseWeb: "บันทึกรหัสผ่านที่เข้ารหัสไว้ในเซิร์ฟเวอร์ DBX ปัจจุบัน",
     syncSnippetRememberPassphraseDescriptionWeb: "รหัสผ่านจะถูกเข้ารหัสและบันทึกไว้ที่เซิร์ฟเวอร์ และจะไม่ถูกเขียนลงในสแนปช็อต",
+    sidebarObjectInfoModeCommentBelow: "คอมเมนต์ (แสดงใต้ชื่อ)",
     dataGridTypeColorSchemeLight: "ชุดสีธีมสว่าง",
     dataGridTypeColorSchemeDark: "ชุดสีธีมมืด",
     dataGridTypeColorSchemeBuiltIn: "ชุดสีในตัว",

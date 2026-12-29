@@ -2699,6 +2699,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     if (rowIds !== undefined || context.value !== "table-data" || !meta || meta.catalog || !connectionId.value || !database.value) {
       return false;
     }
+    // NebulaGraph 的点和边需要不同的 MATCH 投影，交给保留了表类型的数据页分页读取。
+    if (databaseType.value === "nebula") return false;
     // A grid column subset still streams from the backend: SQL INSERT exports
     // project through `selectedColumns` and every other format narrows the
     // SELECT column list. Bailing here would push the export onto the local

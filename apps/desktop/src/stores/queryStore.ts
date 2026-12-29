@@ -11334,12 +11334,19 @@ export const useQueryStore = defineStore("query", () => {
       // Use the already-computed total row count as a progress estimate so the
       // export dialog shows a moving bar instead of a stuck 0 while paginating.
       const totalRows = typeof tab.resultTotalRowCount === "number" ? tab.resultTotalRowCount : null;
-      const pageLimit = TABLE_DATA_EXPORT_PAGE_SIZE;
       const effectiveDbType = effectiveDatabaseTypeForConnection(conn);
+      const isNebula = effectiveDbType === "nebula";
+      const pageSize = isNebula ? Math.min(settings.exportBatchSize, TABLE_DATA_EXPORT_PAGE_SIZE) : TABLE_DATA_EXPORT_PAGE_SIZE;
+      const rowLimit = isNebula && settings.exportRowLimitEnabled ? settings.exportRowLimit : Number.POSITIVE_INFINITY;
       const identifierQuote = connStore.connectionIdentifierQuote?.(tab.connectionId);
       const primaryKeys = tab.tableMeta ? tab.tableMeta.primaryKeys : tableMeta.primaryKeys;
       const sortOrder = tab.resultSortColumn && tab.resultSortDirection ? `${quoteTableDataIdentifier(effectiveDbType, tab.resultSortColumn, identifierQuote)} ${tab.resultSortDirection.toUpperCase()}` : undefined;
-      const orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
+      let orderBy = combineDataGridOrderByInputs(tab.orderByInput, tab.structuredOrderByInput) || sortOrder;
+      if (isNebula) {
+        // 同值属性需要按图标识稳定翻页，同一对端点之间还可有不同 rank 的边。
+        const identity = tableMeta.tableType?.toUpperCase() === "VIEW" ? "`_src`, `_dst`, `_rank`" : "`_vid`";
+        orderBy = combineDataGridOrderByInputs(orderBy, identity);
+      }
       const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settings.globalQueryTimeoutSecs);
       const executionDatabase = tab.database;
       const rows: QueryResult["rows"] = [];
@@ -11353,8 +11360,9 @@ export const useQueryStore = defineStore("query", () => {
       let sessionId: string | undefined;
 
       try {
-        while (true) {
+        while (rows.length < rowLimit) {
           check();
+          const pageLimit = Math.min(pageSize, rowLimit - rows.length);
           const sql = await api.buildTableSelectSql({
             databaseType: effectiveDbType,
             driverProfile: conn?.driver_profile,
@@ -11402,13 +11410,14 @@ export const useQueryStore = defineStore("query", () => {
           );
           const result = results[0];
           if (!result) {
-            if (useAgentCursor || capture) throw new Error("Missing cursor result during table export");
+            if (useAgentCursor || capture || isNebula) throw new Error("Missing cursor result during table export");
             break;
           }
           const nextSessionId = result.session_id?.trim() || undefined;
-          if (capture) {
+          if (capture || isNebula) {
             sessionId = nextSessionId ?? sessionId;
-            results.forEach(validateResult);
+            if (capture) results.forEach(validateResult);
+            else if (isQueryExecutionErrorResult(result)) throw queryResultFailure(result);
             check();
             if (columns.length && (columns.length !== result.columns.length || columns.some((column, index) => column !== result.columns[index]))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
             if (result.truncated || (useAgentCursor && (typeof result.has_more !== "boolean" || (result.has_more && result.rows.length === 0)))) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
@@ -11418,6 +11427,10 @@ export const useQueryStore = defineStore("query", () => {
             sessionId = nextSessionId ?? sessionId;
             if (conn?.db_type === "cassandra" && (result.truncated || typeof result.has_more !== "boolean")) throw new Error("Incomplete cursor result during table export");
             if (result.has_more === true && !nextSessionId) throw new Error("Result session ended before table export completed");
+          }
+          if (isNebula) {
+            if (result.rows.some((row) => row.length !== result.columns.length)) throw new Error(i18n.global.t("grid.exportDatabaseIncomplete"));
+            markQueryResultRowsRaw(result);
           }
           if (columns.length === 0) columns = result.columns;
           rows.push(...result.rows);
@@ -11449,7 +11462,7 @@ export const useQueryStore = defineStore("query", () => {
 
       return {
         columns: columns.length ? columns : tab.result.columns,
-        ...(capture ? { column_types: columnTypes ?? tab.result.column_types } : {}),
+        ...(capture || isNebula ? { column_types: columnTypes ?? tab.result.column_types } : {}),
         rows,
         affected_rows: 0,
         execution_time_ms: executionTimeMs,

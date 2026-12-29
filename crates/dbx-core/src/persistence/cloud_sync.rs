@@ -2677,8 +2677,7 @@ fn connection_has_inline_secrets(config: &ConnectionConfig) -> bool {
     scrubbed != *config
 }
 
-fn is_sensitive_parameter_key(key: &str) -> bool {
-    let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
+fn is_sensitive_parameter_key(normalized: &str) -> bool {
     normalized.contains("password")
         || normalized.contains("passphrase")
         || normalized.contains("secret")
@@ -2691,8 +2690,13 @@ fn is_sensitive_parameter_key(key: &str) -> bool {
 /// Driver property names follow each vendor's own convention, so mirror the editor's
 /// secret mask (`parameterIsSecret`) rather than the narrower URL-parameter list.
 fn is_sensitive_driver_property_key(key: &str) -> bool {
-    let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
-    is_sensitive_parameter_key(key)
+    let normalized = percent_encoding::percent_decode_str(key)
+        .decode_utf8_lossy()
+        .trim()
+        .to_ascii_lowercase()
+        .replace(['_', '-', '.', ' '], "");
+    is_sensitive_parameter_key(&normalized)
+        || matches!(normalized.as_str(), "pass" | "passcode" | "key" | "logdata")
         || ["passwd", "pwd", "credential", "pvtkey", "accesskey"].iter().any(|needle| normalized.contains(*needle))
 }
 
@@ -2711,7 +2715,8 @@ fn scrub_url_params(value: &str) -> String {
             let Some((key, _value)) = part.split_once('=') else {
                 return part.to_string();
             };
-            if is_sensitive_parameter_key(key) {
+            let normalized = key.trim().to_ascii_lowercase().replace(['_', '-'], "");
+            if is_sensitive_parameter_key(&normalized) {
                 format!("{key}=")
             } else {
                 part.to_string()
@@ -5887,6 +5892,42 @@ mod tests {
         let mut removed_snippet = snippet.clone();
         resolve_snippet_token(&target, &mut removed_snippet).await.unwrap();
         assert_eq!(removed_snippet.token, None);
+    }
+
+    #[tokio::test]
+    async fn jdbc_driver_properties_hide_credential_aliases_and_restore_encrypted_values() {
+        let source_dir = tempfile::tempdir().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&source_dir.path().join("dbx.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&target_dir.path().join("dbx.db")).await.unwrap();
+        let mut config = postgres_connection("jdbc", "");
+        config.db_type = DatabaseType::Jdbc;
+        config.jdbc_driver_properties.insert("sm4Mode".into(), "CBC".into());
+        let aliases = ["keyStorePwd", "extraCredentials", "access.key", "pass", "passcode", "key", "logdata", "%70wd"];
+        for key in aliases {
+            config.jdbc_driver_properties.insert(key.into(), format!("private-{key}"));
+        }
+        source.save_connections(std::slice::from_ref(&config)).await.unwrap();
+
+        let snapshot = build_sync_snapshot(&source, "test", None, Some("sync-pass")).await.unwrap();
+        assert!(!serde_json::to_string(&snapshot).unwrap().contains("private-"));
+        let public = &snapshot.connections[0].jdbc_driver_properties;
+        assert_eq!(public["sm4Mode"], "CBC");
+        for key in aliases {
+            assert_eq!(public[key], "");
+        }
+        apply_sync_snapshot(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: Some("sync-pass"), restore_secrets: true },
+        )
+        .await
+        .unwrap();
+        let mut restored = target.load_connections().await.unwrap();
+        assert_eq!(restored[0].jdbc_driver_properties, config.jdbc_driver_properties);
+        restored[0].jdbc_driver_properties.clear();
+        target.save_connections(&restored).await.unwrap();
+        assert!(target.load_connections().await.unwrap()[0].jdbc_driver_properties.is_empty());
     }
 
     #[tokio::test]

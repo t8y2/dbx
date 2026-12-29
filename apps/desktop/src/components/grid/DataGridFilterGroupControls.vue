@@ -2,6 +2,9 @@
 import { useI18n } from "vue-i18n";
 import { Eye, EyeOff, Plus, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import DataGridFilterConfigurations from "@/components/grid/DataGridFilterConfigurations.vue";
+import type { DataGridFilterConfigurationScope } from "@/lib/dataGrid/dataGridFilterConfigurations";
+import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 defineProps<{
@@ -10,6 +13,7 @@ defineProps<{
   hasRules: boolean;
   allDisabled: boolean;
   disabled: boolean;
+  configurationScope?: DataGridFilterConfigurationScope;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +21,7 @@ const emit = defineEmits<{
   selectGroup: [groupNumber: number];
   deleteGroup: [];
   toggleAll: [];
+  loadConfiguration: [rules: DataGridStructuredFilterRule[]];
 }>();
 const { t } = useI18n();
 </script>
@@ -38,5 +43,6 @@ const { t } = useI18n();
       <EyeOff v-else class="h-3.5 w-3.5" />
       {{ t(allDisabled ? "grid.enableAllFilterRules" : "grid.disableAllFilterRules") }}
     </Button>
+    <DataGridFilterConfigurations v-if="configurationScope" :scope="configurationScope" :disabled="disabled" @load="emit('loadConfiguration', $event)" />
   </div>
 </template>

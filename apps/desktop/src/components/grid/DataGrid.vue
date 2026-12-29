@@ -1763,6 +1763,16 @@ const activeFilterGroupNumber = ref(1);
 const inactiveFilterGroupRules = shallowRef(new Map<number, StructuredFilterRule[]>());
 const filterGroupNumbers = computed(() => [activeFilterGroupNumber.value, ...inactiveFilterGroupRules.value.keys()].sort((a, b) => a - b));
 const allFilterRulesDisabled = computed(() => structuredFilterRules.value.every((rule) => rule.disabled));
+const filterConfigurationScope = computed(() => {
+  const { connectionId, database, schema, tableMeta } = props;
+  if (props.context !== "table-data" || !connectionId || !tableMeta?.tableName) return undefined;
+  return {
+    key: JSON.stringify([connectionId, tableMeta.catalog ?? "", tableMeta.database ?? database ?? "", tableMeta.schema ?? schema ?? "", tableMeta.tableName]),
+    rules: structuredFilterRules.value,
+    columns: filterBuilderColumnOptions.value,
+    modes: filterModeOptions.value.map((option) => option.value),
+  };
+});
 const filterGroupControlBindings = computed(() => ({
   groupNumbers: filterGroupNumbers.value,
   activeGroup: activeFilterGroupNumber.value,
@@ -1773,6 +1783,8 @@ const filterGroupControlBindings = computed(() => ({
   onSelectGroup: selectStructuredFilterGroup,
   onDeleteGroup: deleteStructuredFilterGroup,
   onToggleAll: toggleAllStructuredFilterRules,
+  configurationScope: filterConfigurationScope.value,
+  onLoadConfiguration: loadStructuredFilterConfiguration,
 }));
 const filterBuilderOpen = filterBuilder.open;
 const filterWorkbenchRef = ref<{ focusRuleValue: (ruleId: string) => void }>();
@@ -2313,6 +2325,13 @@ function switchStructuredFilterGroup(number: number, rules: StructuredFilterRule
 
 function addStructuredFilterGroup() {
   switchStructuredFilterGroup(Math.max(...filterGroupNumbers.value) + 1, []);
+}
+
+function loadStructuredFilterConfiguration(rules: StructuredFilterRule[]) {
+  switchStructuredFilterGroup(
+    Math.max(...filterGroupNumbers.value) + 1,
+    rules.map((rule) => ({ ...rule, id: uuid() })),
+  );
 }
 
 function selectStructuredFilterGroup(number: number) {

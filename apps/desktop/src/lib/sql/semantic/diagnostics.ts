@@ -1,7 +1,7 @@
 import type { SqlCompletionColumn, SqlCompletionTable } from "@/lib/sql/sqlCompletion";
-import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOceanBaseCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
+import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueName, matchesOracleFamilyCompletionCacheKey, oracleCompletionCacheKey, postgresCompletionCacheKey, postgresCompletionSchema, postgresCompletionTableName } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
-import { firstStatementStartingAfter, executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { executableStatementRanges, firstStatementStartingAfter, keepsOracleStyleBlockTogether, sqlServerDiagnosticBatchRanges, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
 import { scalarPositionToUtf16Offset } from "@/lib/sql/sqlDiagnostics";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
@@ -89,12 +89,9 @@ function sqlServerSemanticDiagnosticRanges(sql: string): SqlTextRange[] {
   const ranges: SqlTextRange[] = [];
   for (const batch of sqlServerBatchRanges(sql)) {
     if (isSqlServerRoutineDefinitionBatch(batch.sql)) continue;
-    const statements = executableStatementRanges(batch.sql, "sqlserver").map((statement) => ({
-      from: batch.from + statement.from,
-      to: batch.from + statement.to,
-      sql: statement.sql,
-    }));
-    pushSqlServerDiagnosticBatchRanges(ranges, sql, statements);
+    for (const statement of sqlServerDiagnosticBatchRanges(batch.sql)) {
+      ranges.push({ from: batch.from + statement.from, to: batch.from + statement.to, sql: statement.sql });
+    }
   }
   return ranges;
 }
@@ -269,20 +266,6 @@ function updateSqlServerBatchScanState(line: string, state: SqlServerBatchScanSt
       index += 1;
     }
   }
-}
-
-function pushSqlServerDiagnosticBatchRanges(ranges: SqlTextRange[], sql: string, batch: readonly SqlTextRange[]) {
-  if (batch.length > 1 && batch.some((statement) => sqlServerStatementNeedsBatchContext(statement.sql))) {
-    const from = batch[0].from;
-    const to = batch[batch.length - 1].to;
-    ranges.push({ from, to, sql: sql.slice(from, to) });
-  } else {
-    ranges.push(...batch);
-  }
-}
-
-function sqlServerStatementNeedsBatchContext(sql: string): boolean {
-  return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 
 function irisArrowPropertyOffsets(sql: string): Set<number> {
@@ -836,7 +819,7 @@ function columnsForTable(table: SqlTableReference & { nameQuoted?: boolean; sche
     // Standalone diagnostic callers can supply metadata under the original SQL spelling.
     return columnsByTable.get(table.schema ? `${table.schema}.${table.name}` : table.name) ?? null;
   }
-  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOceanBaseCompletionCacheKey(key, table, currentSchema));
+  const scopedColumns = [...columnsByTable].filter(([key]) => matchesOracleFamilyCompletionCacheKey(key, table, currentSchema));
   if (scopedColumns.length > 0) return scopedColumns.length === 1 ? scopedColumns[0]![1] : null;
   const keys = table.schema ? [table.database ? `${table.database}.${table.schema}.${table.name}` : undefined, `${table.schema}.${table.name}`, table.name].filter((key): key is string => !!key) : [table.name, ...keysWithTableName(columnsByTable, table.name)];
   for (const key of keys) {

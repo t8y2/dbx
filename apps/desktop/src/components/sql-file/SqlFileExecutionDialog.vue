@@ -23,6 +23,8 @@ import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly, ensureReadOnlyWriteAccess } from "@/lib/database/readOnlyWriteAccess";
 import { isSchemaAware, supportsDatabaseCreation, supportsSqlFileExecution, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
+import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
+import { hasConnectionScript } from "@/lib/sql/sqlConnectionDirectives";
 import { buildCreateDatabaseSql } from "@/lib/database/createDatabaseSql";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
@@ -38,7 +40,6 @@ import {
   executeSqlFiles,
   refreshSqlFilePreview,
   inspectSqlFileTables,
-  listSchemas,
   listenSqlFileProgress,
   previewSqlFile,
   type SqlFilePreview,
@@ -169,8 +170,16 @@ const loadingDatabases = ref(false);
 // Second-level namespace for engines that layer schemas under a database (PostgreSQL,
 // SQL Server, ...). Empty means "whatever the connection's search_path/default is", so
 // the dialog's behaviour is unchanged until a schema is picked (#14584).
-const DEFAULT_SCHEMA_OPTION = "__dbx_default_schema__";
 const schemaOptions = ref<string[]>([]);
+// Spanner lists its default schema as "". Validate that name, but render it
+// only through the default option since Select reserves the empty value.
+const namedSchemaOptions = computed(() => schemaOptions.value.filter(Boolean));
+// A real schema may be named exactly like the default option.
+const defaultSchemaOption = computed(() => {
+  let value = "__dbx_default_schema__";
+  while (schemaOptions.value.includes(value)) value += "_";
+  return value;
+});
 const loadingSchemas = ref(false);
 const targetSchema = ref("");
 const preferredTarget = ref<ExternalSqlFileTarget>();
@@ -310,7 +319,7 @@ const canDisableMysqlAutocommit = computed(() => {
 });
 const creatingSqliteTarget = ref(false);
 let pendingSqliteTarget: { id: string; path: string; file: FileInfo | undefined } | undefined;
-const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value);
+const executionLocked = computed(() => running.value || resolvingTransaction.value || !!txnSessionId.value || creatingSqliteTarget.value || creatingDatabase.value);
 // Background execution keeps this dialog mounted and owns its previews.
 watch(executionLocked, (busy) => (store.sqlFileExecutionBusy = busy), { flush: "sync" });
 
@@ -437,9 +446,14 @@ watch([restoreSelectedTables, canSelectTables, () => previews.value[0]?.filePath
   }
 });
 
+// A preview is only a prefix. The backend also checks every decoded file
+// (including included scripts and ZIP parts) before executing the first SQL.
+const hasConnectionDirectives = computed(() => previews.value.some((item) => hasConnectionScript(item.preview, selectedConnection.value, targetNamespace.value.trim(), store.databaseCompatibilityMode)));
+
 const canStart = computed(() => {
+  if (loadingSchemas.value || selectingFile.value) return false;
   const connection = selectedConnection.value;
-  if (previewError.value || previews.value.length === 0 || !connection || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
+  if (previewError.value || previews.value.length === 0 || !connection || hasConnectionDirectives.value || executionLocked.value || loadingPreview.value || loadingDatabases.value) return false;
   if (restoreSelectedTables.value && (loadingTables.value || tableScanError.value || selectedTables.value.length === 0)) return false;
   let hasDatabaseContext = false;
   const canExecuteWithoutSelectedDatabase = previews.value.every((item) => {
@@ -454,7 +468,7 @@ const canStart = computed(() => {
       // An explicit switch to the default is valid once the dropped schema
       // was found. A pending, failed or empty lookup must not imply consent.
       const schema = targetSchema.value || droppedSchema(connection.id, namespace);
-      if (schema && (schema !== schema.trim() || !schemaOptions.value.includes(schema))) return false;
+      if (schema !== undefined && (schema !== schema.trim() || !schemaOptions.value.includes(schema))) return false;
     }
   }
   return !!targetNamespace.value.trim() || !requiresSqlFileTargetDatabaseSelection(connection, canExecuteWithoutSelectedDatabase);
@@ -553,13 +567,17 @@ function normalizeTargetForConnection(target: ExternalSqlFileTarget): ExternalSq
 
 function applyTarget(target: ExternalSqlFileTarget) {
   const normalizedTarget = normalizeTargetForConnection(target);
+  const sameConnection = connectionId.value === normalizedTarget.connectionId;
   preferredTarget.value = normalizedTarget;
   connectionId.value = normalizedTarget.connectionId;
   targetNamespace.value = namespaceOptionsAreSchemas(store.getConfig(normalizedTarget.connectionId)) ? (normalizedTarget.schema ?? "") : normalizedTarget.database;
   // The schema list itself is loaded once the database is known; remember the
   // caller's schema (sidebar context, prefill) so that load can preselect it.
-  pendingPreferredSchema = schemaPickerApplies.value ? (normalizedTarget.schema ?? "") : "";
-  targetSchema.value = pendingPreferredSchema;
+  pendingSchemaTarget = schemaPickerApplies.value && normalizedTarget.schema ? normalizedTarget : undefined;
+  targetSchema.value = "";
+  // A remembered file can change just the schema. In that case the connection
+  // watcher will not run, but the remembered choice still needs validation.
+  if (sameConnection && connectionId.value) void loadDatabasesForConnection(connectionId.value);
 }
 
 function chooseNamespace(names: string[], id: string) {
@@ -568,7 +586,11 @@ function chooseNamespace(names: string[], id: string) {
   const preferred = preferredTarget.value?.connectionId === id ? preferredTarget.value : undefined;
   // A database name from the drop is not a selection on another connection.
   if (props.prefillDroppedPaths?.length && !preferred) return "";
-  const preferredNamespace = preferred ? (optionsAreSchemas ? preferred.schema : preferred.database) : optionsAreSchemas ? (id === props.prefillConnectionId ? props.prefillSchema : undefined) : props.prefillDatabase;
+  const prefilledSchema = id === props.prefillConnectionId ? props.prefillSchema : undefined;
+  const preferredNamespace = optionsAreSchemas ? preferred?.schema || prefilledSchema : (preferred?.database ?? props.prefillDatabase);
+  // On a connection switch the current selection can still belong to the
+  // previous connection, even when both expose an owner with the same name.
+  if (optionsAreSchemas && preferredNamespace) return names.includes(preferredNamespace) ? preferredNamespace : "";
   const configuredNamespace = optionsAreSchemas ? (connection?.default_schema ?? "") : (connection?.database ?? "");
   const currentNamespace = targetNamespace.value.trim();
   if (currentNamespace && connectionId.value === id && names.includes(currentNamespace)) return currentNamespace;
@@ -580,7 +602,7 @@ function chooseNamespace(names: string[], id: string) {
     if (configuredNamespace && names.includes(configuredNamespace)) return configuredNamespace;
     return names.length === 1 ? names[0] : "";
   }
-  return preferredNamespace ?? configuredNamespace;
+  return optionsAreSchemas ? "" : (preferredNamespace ?? configuredNamespace);
 }
 
 watch(targetNamespace, (namespace) => {
@@ -593,10 +615,8 @@ watch(targetNamespace, (namespace) => {
     ...(optionsAreSchemas ? { schema: namespace.trim() } : {}),
   };
   const database = namespace.trim();
-  if (!schemaPickerApplies.value || `${connectionId.value}\0${database}` === loadedSchemaKey) return;
-  const preferred = pendingPreferredSchema;
-  pendingPreferredSchema = "";
-  void loadSchemasForDatabase(connectionId.value, database, preferred);
+  if (loadingDatabases.value || !schemaPickerApplies.value || `${connectionId.value}\0${database}` === loadedSchemaKey) return;
+  void loadSchemasForDatabase(connectionId.value, database);
 });
 
 function sqlFileExecutionTarget(): SqlFileExecutionTarget {
@@ -634,7 +654,7 @@ let schemaLoadToken = 0;
 // "connection\0database" whose schema list is already on screen, so re-emitting the
 // same namespace does not clear a schema the user just picked.
 let loadedSchemaKey = "";
-let pendingPreferredSchema = "";
+let pendingSchemaTarget: ExternalSqlFileTarget | undefined;
 
 function droppedSchema(id: string, database: string) {
   return props.prefillDroppedPaths?.length && id === props.prefillConnectionId && database === props.prefillDatabase ? props.prefillSchema : undefined;
@@ -649,13 +669,13 @@ async function loadSchemasForDatabase(id: string, database: string, preferredSch
   loadingSchemas.value = schemaPickerApplies.value && !!database;
   if (!loadingSchemas.value) return;
   try {
-    const names = await listSchemas(id, database, true);
+    const { visibleNames } = await store.readVisibleSchemaSelection(id, database, !!props.prefillDroppedPaths?.length);
     if (token !== schemaLoadToken) return;
-    schemaOptions.value = [...names].sort((a, b) => a.localeCompare(b));
+    schemaOptions.value = visibleNames.filter((name) => !isXuguSyntheticScope(name)).sort((a, b) => a.localeCompare(b));
     const wanted = droppedSchema(id, database) ?? preferredSchema.trim();
     // Stay on the connection's default search_path when the preferred schema is not
     // available, rather than silently picking an unrelated one.
-    targetSchema.value = wanted && names.includes(wanted) ? wanted : "";
+    targetSchema.value = wanted && schemaOptions.value.includes(wanted) ? wanted : "";
   } catch {
     if (token !== schemaLoadToken) return;
     schemaOptions.value = [];
@@ -697,10 +717,9 @@ function resetState() {
   schemaOptions.value = [];
   loadingSchemas.value = false;
   loadedSchemaKey = "";
-  pendingPreferredSchema = "";
-  applyTarget(initialTarget);
   databaseOptions.value = [];
   loadingDatabases.value = false;
+  applyTarget(initialTarget);
   continueOnError.value = true;
   skipRelationalConstraints.value = false;
   manualTransaction.value = false;
@@ -729,7 +748,7 @@ async function createTargetDatabase() {
   const id = connectionId.value;
   const connection = selectedConnection.value;
   const name = newDatabaseName.value.trim();
-  if (!id || !connection || !name || creatingDatabase.value) return;
+  if (!id || !connection || !name || executionLocked.value || loadingDatabases.value) return;
   const isCurrent = () => session === dialogGeneration && open.value && connectionId.value === id;
   creatingDatabase.value = true;
   try {
@@ -809,11 +828,22 @@ async function createSqliteTarget() {
 }
 
 async function loadDatabasesForConnection(id: string) {
+  // Consume the prefill before awaiting. A second connection may expose the
+  // same database and schema names while this request is still pending.
+  const requestedTarget = pendingSchemaTarget;
+  pendingSchemaTarget = undefined;
   const token = databaseLoadToken + 1;
   databaseLoadToken = token;
   databaseOptions.value = [];
+  // Invalidate the previous connection's choices before waiting for the new one.
+  ++schemaLoadToken;
+  loadingSchemas.value = false;
+  loadedSchemaKey = "";
+  schemaOptions.value = [];
+  targetSchema.value = "";
 
   if (!sqlConnections.value.some((c) => c.id === id)) {
+    loadingDatabases.value = false;
     targetNamespace.value = "";
     return;
   }
@@ -821,18 +851,21 @@ async function loadDatabasesForConnection(id: string) {
   loadingDatabases.value = true;
   try {
     await store.ensureConnected(id);
+    if (token !== databaseLoadToken) return;
     const connection = store.getConfig(id);
-    if (!connection) return;
-    const names = await fetchSqlFileTargetOptions(id, connection);
+    if (!connection) {
+      targetNamespace.value = "";
+      return;
+    }
+    const names = await fetchSqlFileTargetOptions(id, connection, !!props.prefillDroppedPaths?.length);
     if (token !== databaseLoadToken) return;
     databaseOptions.value = names;
     targetNamespace.value = chooseNamespace(names, id);
     // The namespace watcher skips an unchanged value, so seed the schema list here
     // too: opening the dialog on a prefilled target would otherwise never load it.
     const database = targetNamespace.value.trim();
-    if (database && `${id}\0${database}` !== loadedSchemaKey) {
-      const preferred = pendingPreferredSchema;
-      pendingPreferredSchema = "";
+    if (database) {
+      const preferred = requestedTarget?.connectionId === id && requestedTarget.database.trim() === database ? requestedTarget.schema : undefined;
       void loadSchemasForDatabase(id, database, preferred);
     }
   } catch {
@@ -1254,16 +1287,23 @@ watch(connectionId, (id) => {
   loadDatabasesForConnection(id);
 });
 
-watch(sqlConnections, () => {
-  if (!open.value || executionLocked.value || selectedConnection.value) return;
-  applyTarget(resolveInitialTarget());
-});
+// A sidebar refresh and a drop can happen together. Let the open watcher
+// initialize the target before recovering a missing connection.
+watch(
+  sqlConnections,
+  () => {
+    if (!open.value || executionLocked.value || selectedConnection.value) return;
+    applyTarget(resolveInitialTarget());
+  },
+  { flush: "post" },
+);
 
 watch(
   open,
   (value) => {
     if (!value) {
       ++dialogGeneration;
+      creatingDatabase.value = false;
       ++previewGeneration;
       ++databaseLoadToken;
       ++schemaLoadToken;
@@ -1274,9 +1314,6 @@ watch(
     }
     if (running.value || txnSessionId.value || resolvingTransaction.value) return;
     resetState();
-    if (connectionId.value) {
-      loadDatabasesForConnection(connectionId.value);
-    }
     // Preselected files only load previews. Execution requires a separate click.
     if (props.prefillPreview) {
       previews.value = [props.prefillPreview];
@@ -1328,6 +1365,7 @@ watch(
             </Select>
             <p class="text-xs text-muted-foreground">{{ t("sqlFile.encodingHint") }}</p>
             <p v-if="previewError" class="break-words text-xs text-destructive" role="alert">{{ previewError }}</p>
+            <p v-else-if="hasConnectionDirectives" class="break-words text-xs text-destructive" role="alert">{{ t("multiDbExecute.scriptRequired") }}</p>
           </div>
 
           <div v-if="previews.length" class="flex min-w-0 gap-3">
@@ -1364,11 +1402,13 @@ watch(
                   <span v-if="activePreview.packagePartCount">{{ t("sqlFile.packageParts", { count: activePreview.packagePartCount }) }}</span>
                 </div>
               </div>
-              <div class="sql-file-preview-viewer flex max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'">
-                <div class="sticky left-0 z-10 select-none border-r bg-background/95 px-2 py-3 text-right font-mono leading-5 text-muted-foreground/70">
-                  <div v-for="n in previewLineCount(activePreview)" :key="n">{{ n }}</div>
+              <div class="sql-file-preview-viewer max-w-full overflow-auto bg-muted/15 text-xs rounded-b-md border border-t-0" :class="previews.length === 1 ? 'min-h-56 max-h-[min(46vh,420px)]' : 'min-h-0 max-h-[min(46vh,420px)]'">
+                <div class="flex min-h-full min-w-max items-stretch">
+                  <div class="sticky left-0 z-10 shrink-0 select-none border-r bg-background-solid px-2 py-3 text-right font-mono leading-5 text-muted-foreground/70">
+                    <div v-for="n in previewLineCount(activePreview)" :key="n">{{ n }}</div>
+                  </div>
+                  <pre class="min-w-0 flex-1 p-3 font-mono leading-5 whitespace-pre" v-html="activePreviewHtml"></pre>
                 </div>
-                <pre class="min-w-max flex-1 p-3 font-mono leading-5 whitespace-pre" v-html="activePreviewHtml"></pre>
               </div>
             </div>
           </div>
@@ -1433,24 +1473,24 @@ watch(
             </div>
 
             <div v-if="canCreateTargetDatabase && newDatabaseOpen" class="flex items-center gap-1.5" data-sql-file-new-database-form>
-              <Input v-model="newDatabaseName" class="h-8 min-w-0 flex-1 text-xs" :disabled="creatingDatabase" :placeholder="t('sqlFile.newDatabasePlaceholder')" @keydown.enter.prevent="createTargetDatabase" />
-              <Button size="sm" class="h-8 shrink-0 text-xs" :disabled="creatingDatabase || !newDatabaseName.trim()" @click="createTargetDatabase">
+              <Input v-model="newDatabaseName" class="h-8 min-w-0 flex-1 text-xs" :disabled="executionLocked" :placeholder="t('sqlFile.newDatabasePlaceholder')" @keydown.enter.prevent="createTargetDatabase" />
+              <Button size="sm" class="h-8 shrink-0 text-xs" :disabled="executionLocked || loadingDatabases || !newDatabaseName.trim()" @click="createTargetDatabase">
                 <Loader2 v-if="creatingDatabase" class="mr-1 h-3.5 w-3.5 animate-spin" />
                 {{ t("sqlFile.newDatabaseCreate") }}
               </Button>
-              <Button variant="outline" size="sm" class="h-8 shrink-0 text-xs" :disabled="creatingDatabase" @click="newDatabaseOpen = false">{{ t("common.cancel") }}</Button>
+              <Button variant="outline" size="sm" class="h-8 shrink-0 text-xs" :disabled="executionLocked" @click="newDatabaseOpen = false">{{ t("common.cancel") }}</Button>
             </div>
 
             <div v-if="schemaPickerApplies" class="space-y-1.5" data-sql-file-schema>
               <Label class="text-xs">{{ t("sqlFile.schema") }}</Label>
               <div class="relative">
-                <Select :model-value="targetSchema || DEFAULT_SCHEMA_OPTION" :disabled="executionLocked || loadingSchemas || !targetNamespace.trim()" @update:model-value="targetSchema = String($event) === DEFAULT_SCHEMA_OPTION ? '' : String($event)">
+                <Select :model-value="targetSchema || defaultSchemaOption" :disabled="executionLocked || loadingSchemas || !targetNamespace.trim()" @update:model-value="targetSchema = String($event) === defaultSchemaOption ? '' : String($event)">
                   <SelectTrigger class="h-8 text-xs">
                     <SelectValue :placeholder="t('sqlFile.schemaPlaceholder')" />
                   </SelectTrigger>
                   <SelectContent position="popper">
-                    <SelectItem :value="DEFAULT_SCHEMA_OPTION">{{ t("sqlFile.schemaDefault") }}</SelectItem>
-                    <SelectItem v-for="schema in schemaOptions" :key="schema" :value="schema">{{ schema }}</SelectItem>
+                    <SelectItem :value="defaultSchemaOption">{{ t("sqlFile.schemaDefault") }}</SelectItem>
+                    <SelectItem v-for="schema in namedSchemaOptions" :key="schema" :value="schema">{{ schema }}</SelectItem>
                   </SelectContent>
                 </Select>
                 <Loader2 v-if="loadingSchemas" class="pointer-events-none absolute right-7 top-2 w-3.5 h-3.5 animate-spin text-muted-foreground" />

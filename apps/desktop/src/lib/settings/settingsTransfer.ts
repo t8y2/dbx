@@ -1,4 +1,4 @@
-import { SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
+import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
 import {
@@ -48,6 +48,7 @@ export const MAX_SETTINGS_TRANSFER_FILE_BYTES = 5 * 1024 * 1024;
  */
 export const TRANSFERABLE_DESKTOP_SETTINGS_KEYS = [
   "show_tray_icon",
+  "minimize_to_tray_on_start",
   "icon_theme",
   "quit_on_close",
   "debug_logging_enabled",
@@ -181,6 +182,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "toolbarItemOrder",
     "welcomePageMode",
     "webLogoPosition",
+    "windowControlsStyle",
     "sidebarConnectionIconStyle",
     "disconnectConnectionsOnExit",
   ],
@@ -211,6 +213,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sequenceCompletionEnabled",
     "sortCompletionColumnsAlphabetically",
     "selectFirstCompletionOnOpen",
+    "compactSqlCompletionSources",
     "completionAutoActivationDelayMs",
     "completionTriggerMode",
     "completionMatchMode",
@@ -251,6 +254,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
+    "colorizeConnectionSidebar",
     "colorizeConnectionTabs",
     "colorizeConnectionTabsScope",
     "tabSortMode",
@@ -262,6 +266,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
     "sidebarSimpleHideIndexes",
+    "sidebarShowTreeTools",
     "routineSourceOpenMode",
     "sidebarTableSearchEnabled",
     "sidebarSearchOpenedDatabasesOnly",
@@ -292,6 +297,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarShowPinnedObjects",
     "sidebarHoverEnabled",
     "sidebarHoverDelay",
+    "hoverTooltipDelayMs",
     "sidebarShowTooltips",
     "sidebarIndent",
     "sidebarFontSize",
@@ -316,6 +322,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showIndexIndicatorsInHeader",
     "compactColumnHeaderActions",
     "queryResultHeaderClickOpensFilter",
+    "hideColumnHeaderActions",
     "dataGridQuickEntry",
     "dataGridFilterEditorView",
     "dataGridKeepFilterEditorExpanded",
@@ -387,7 +394,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
   ],
   shortcuts: ["shortcuts", "sqlShortcuts"],
   snippets: ["snippets", "snippetTriggerKey"],
-  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
+  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "driverUpdateNotificationsEnabled", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
 };
 
 const KEY_TO_CATEGORY = new Map<string, SettingsTransferCategoryId>();
@@ -487,6 +494,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridConnectionColors",
   "dataGridStripedRows",
@@ -514,6 +522,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
 
 const PASS_THROUGH_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
   sidebarHoverDelay: (value) => typeof value === "number" && Number.isInteger(value) && value >= SIDEBAR_HOVER_DELAY_MIN && value <= SIDEBAR_HOVER_DELAY_MAX,
+  hoverTooltipDelayMs: (value) => typeof value === "number" && Number.isInteger(value) && value >= HOVER_TOOLTIP_DELAY_MIN && value <= HOVER_TOOLTIP_DELAY_MAX,
   // The editor font slider and the Ctrl+wheel zoom both clamp to this range.
   fontSize: (value) => typeof value === "number" && Number.isFinite(value) && value >= EDITOR_MIN_FONT_SIZE && value <= EDITOR_MAX_FONT_SIZE,
   sqlLineHeight: (value) => typeof value === "number" && value >= MIN_SQL_EDITOR_LINE_HEIGHT && value <= MAX_SQL_EDITOR_LINE_HEIGHT,
@@ -521,6 +530,7 @@ const PASS_THROUGH_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (val
   aiSqlApplyTargetMode: (value) => value === "current" || value === "first" || value === "new",
   appLayout: (value) => value === "separated" || value === "classic",
   webLogoPosition: (value) => value === "left" || value === "right" || value === "hidden",
+  windowControlsStyle: (value) => value === "native" || value === "traffic-lights",
   resultTabNamingMode: (value) => value === "source" || value === "ordinal" || value === "comment",
   activeCustomThemeId: (value) => typeof value === "string" && value.trim().length > 0,
   sidebarDensity: (value) => value === "default" || value === "compact",

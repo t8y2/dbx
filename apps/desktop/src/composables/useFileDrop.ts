@@ -7,11 +7,12 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { useLargeSqlFileStreamingFallback } from "@/composables/useLargeSqlFileFallback";
-import { isSqlFileDialogOpen } from "@/composables/useDialogSources";
+import { isSqlFileExecutorOccupied } from "@/composables/useDialogSources";
 import * as api from "@/lib/backend/api";
 import type { ConnectionConfig, ExternalSqlFileVersion, TreeNode } from "@/types/database";
 import { detectDatabaseFileType } from "@/lib/database/databaseFileDetection";
-import { isSchemaAware, supportsSqlFileExecution } from "@/lib/database/databaseFeatureSupport";
+import { isSchemaAware, schemaNodeHasLoadableName, supportsSqlFileExecution } from "@/lib/database/databaseFeatureSupport";
+import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
 import { connectionUsesConnectionRootSchemaMode } from "@/lib/database/jdbcDialect";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage, isScriptFilePath, isSqlFilePath, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { activeTabExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab } from "@/lib/sql/externalSqlFileTarget";
@@ -45,14 +46,8 @@ export function useFileDrop(appliedUiScale: () => number = () => 1) {
   const { toast } = useToast();
   const { openInStreamingExecutorOnTooLarge } = useLargeSqlFileStreamingFallback();
 
-  // The dialog consumes its source only on open. A second event can arrive
-  // before Vue consumes the first source or while the preview is loading.
-  function executorOccupied() {
-    return !!connectionStore.sqlFileSource || isSqlFileDialogOpen() || connectionStore.sqlFileExecutionBusy;
-  }
-
   function routeSidebarSqlFiles(paths: string[], position?: { x: number; y: number }): string[] {
-    const droppedPaths = paths.filter(isSqlFilePath);
+    const droppedPaths = [...new Set(paths.filter(isSqlFilePath))];
     if (!droppedPaths.length || !position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return paths;
 
     // Wry passes WebView2 client pixels but GTK widget coordinates and macOS
@@ -68,11 +63,11 @@ export function useFileDrop(appliedUiScale: () => number = () => 1) {
     // The executor trims identifiers and cannot express an external catalog.
     // Preserve the editor route when the exact target cannot be represented.
     if (!node?.connectionId || !node.database || node.catalog || node.database !== node.database.trim() || node.schema !== node.schema?.trim()) return paths;
-    if (node.type !== "database" && !(node.type === "schema" && node.schema)) return paths;
     const config = connectionStore.getConfig(node.connectionId);
-    if (!config || !supportsSqlFileExecution(config.db_type)) return paths;
+    if (!config || !supportsSqlFileExecution(config.db_type) || isXuguSyntheticTreeNode(config.db_type, node.type, node.schema)) return paths;
+    if (node.type !== "database" && !(node.type === "schema" && schemaNodeHasLoadableName(config.db_type, node.schema))) return paths;
     if (node.schema && !isSchemaAware(config.db_type) && !connectionUsesConnectionRootSchemaMode(config)) return paths;
-    if (executorOccupied()) {
+    if (isSqlFileExecutorOccupied(connectionStore)) {
       if (connectionStore.sqlFileExecutionBusy) toast(t("welcome.fileOpenFailed", { name: t("sqlFile.title"), message: t("sqlFile.status.running") }), { persistent: true });
       return paths;
     }
@@ -148,7 +143,7 @@ export function useFileDrop(appliedUiScale: () => number = () => 1) {
               const snapshot = await api.readExternalSqlFileSnapshot(path, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
               await openDroppedSqlFile(name, snapshot.content, path, snapshot.version, snapshot.encoding);
             } catch (e: any) {
-              if (executorOccupied() || !openInStreamingExecutorOnTooLarge(path, e)) {
+              if (!openInStreamingExecutorOnTooLarge(path, e)) {
                 toast(t("toolbar.sqlOpenFailed", { message: externalSqlFileOpenErrorMessage(e, (key, params) => t(key, params)) }), 5000);
               }
             }

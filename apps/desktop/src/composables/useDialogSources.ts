@@ -172,8 +172,10 @@ export function openDataGenerateSession(sessionId: string, target: { connectionI
   showTableDataGenerateDialog.value = true;
 }
 
-export function isSqlFileDialogOpen() {
-  return showSqlFileDialog.value;
+// Another file read can finish before Vue consumes the first source, while
+// its dialog is open, or after execution has moved to the background.
+export function isSqlFileExecutorOccupied(store: ReturnType<typeof useConnectionStore>) {
+  return !!store.sqlFileSource || showSqlFileDialog.value || store.sqlFileExecutionBusy;
 }
 
 export function useDialogSources() {
@@ -257,6 +259,11 @@ export function useDialogSources() {
       () => connectionStore.sqlFileSource,
       (v) => {
         if (v) {
+          // An asynchronous source must not change the target under a live preview.
+          if (showSqlFileDialog.value && sqlFilePrefillDroppedPaths.value?.length) {
+            connectionStore.sqlFileSource = null;
+            return;
+          }
           sqlFilePrefillConnectionId.value = v.connectionId;
           sqlFilePrefillDatabase.value = v.database;
           sqlFilePrefillSchema.value = v.schema;

@@ -4,6 +4,7 @@ import { createApp, h, nextTick, reactive, ref } from "vue";
 import type { TreeNode } from "@/types/database";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { ExternalSqlFileTooLargeError } from "@/lib/sql/sqlFileOpen";
+import { XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
 import { useFileDrop } from "../useFileDrop";
 
 const webview = vi.hoisted(() => ({ onDragDropEvent: vi.fn() }));
@@ -21,7 +22,6 @@ const api = vi.hoisted(() => ({
   listenSqlFileProgress: vi.fn(async () => () => {}),
   previewSqlFile: vi.fn(async (filePath: string) => ({ filePath, fileName: filePath, preview: "select 1", sizeBytes: 8 })),
   listDatabases: vi.fn(async () => [{ name: "db" }]),
-  listSchemas: vi.fn(async () => ["sales"]),
 }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => webview }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: pickFiles, save: saveFile }));
@@ -49,7 +49,9 @@ vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
 }));
 
 const connections = [
-  { id: "target", db_type: "postgres", is_production: false },
+  { id: "target", db_type: "postgres", database: "db", is_production: false },
+  { id: "xugu", db_type: "xugu" },
+  { id: "spanner", db_type: "spanner" },
   { id: "active", db_type: "mysql" },
   { id: "redis", db_type: "redis" },
 ];
@@ -58,6 +60,7 @@ const store = reactive({
   connections,
   getConfig: (id: string) => connections.find((config) => config.id === id),
   ensureConnected: vi.fn(),
+  readVisibleSchemaSelection: vi.fn(async () => ({ visibleNames: ["sales"] })),
   ensureVisibleDatabase: vi.fn(),
   loadDatabases: vi.fn(),
   sqlFileSource: null as unknown,
@@ -141,11 +144,20 @@ describe("SQL file drops", () => {
   it("queues all SQL paths once, in order, and leaves other files to the normal handler", async () => {
     store.treeNodes = [{ ...database, type: "schema", schema: "sales" }];
     vi.stubGlobal("devicePixelRatio", 1);
-    await drop([path, "mongo.js", "second.SQL"]);
+    await drop([path, "mongo.js", "second.SQL", path]);
     expect(document.elementFromPoint).toHaveBeenCalledWith(30, 60);
     expect(store.sqlFileSource).toEqual({ connectionId: "target", database: "db", schema: "sales", droppedPaths: [path, "second.SQL"] });
     expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledTimes(1);
     expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledWith("mongo.js", expect.any(Number));
+  });
+
+  it("recognizes the empty default schema only on Spanner", async () => {
+    store.treeNodes = [{ ...database, type: "schema", schema: "" }];
+    await drop();
+    expect(store.sqlFileSource).toBeNull();
+    store.treeNodes = [{ ...database, type: "schema", connectionId: "spanner", schema: "" }];
+    await drop();
+    expect(store.sqlFileSource).toMatchObject({ connectionId: "spanner", database: "db", schema: "", droppedPaths: [path] });
   });
 
   it("keeps a pending sidebar batch intact when a second drop arrives in the same tick", async () => {
@@ -174,6 +186,8 @@ describe("SQL file drops", () => {
     ["database with trailing whitespace", [{ ...database, database: "db " }]],
     ["schema with leading whitespace", [{ ...database, type: "schema", schema: " sales" }]],
     ["schema without an executor schema picker", [{ ...database, type: "schema", schema: "sales", connectionId: "active" }]],
+    ["public synonyms folder", [{ ...database, connectionId: "xugu", type: "schema", schema: XUGU_PUBLIC_SYNONYM_SCOPE }]],
+    ["scheduled jobs folder", [{ ...database, connectionId: "xugu", type: "schema", schema: XUGU_SCHEDULER_JOB_SCOPE }]],
     ["duplicate row ID", [database, { ...database, type: "schema", schema: "sales" }]],
     ["external catalog", [{ ...database, catalog: "external" }]],
   ] as const)("preserves the editor route for a %s", async (_, nodes) => {
@@ -256,7 +270,7 @@ describe("SQL file drops", () => {
 
   it.each(["[data-test-namespace]", "[data-sql-file-schema] input"])("blocks a later choice in %s that execution would trim to a different identifier", async (selector) => {
     api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "other " }]);
-    api.listSchemas.mockResolvedValueOnce(["sales", "other "]);
+    store.readVisibleSchemaSelection.mockResolvedValueOnce({ visibleNames: ["sales", "other "] });
     const { app, root, execute } = await mountExecutionDialog([path], "sales");
     try {
       await vi.waitFor(() => expect(execute().disabled).toBe(false));
@@ -274,7 +288,7 @@ describe("SQL file drops", () => {
     const gate = Promise.withResolvers<boolean>();
     requestConfirmation.mockReturnValueOnce(gate.promise);
     store.connections[0]!.is_production = true;
-    api.listSchemas.mockResolvedValueOnce(["sales", "other"]);
+    store.readVisibleSchemaSelection.mockResolvedValueOnce({ visibleNames: ["sales", "other"] });
     const { app, root, execute } = await mountExecutionDialog([path], "sales");
     try {
       await vi.waitFor(() => expect(execute().disabled).toBe(false));
@@ -319,6 +333,29 @@ describe("SQL file drops", () => {
     await nextTick();
     root.querySelector<HTMLButtonElement>("[data-sql-file-new-database-form] button")!.click();
   }
+
+  it("keeps execution disabled while the newly created database replaces the dropped target", async () => {
+    const gate = Promise.withResolvers<string[]>();
+    api.executeQuery.mockReturnValueOnce(gate.promise);
+    const { app, root, execute } = await mountExecutionDialog([path], "sales");
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      await createDatabase(root);
+      await vi.waitFor(() => expect(api.executeQuery).toHaveBeenCalledOnce());
+      expect(execute().disabled).toBe(true);
+      execute().click();
+      expect(api.executeSqlFiles).not.toHaveBeenCalled();
+      api.listDatabases.mockResolvedValue([{ name: "db" }, { name: "newdb" }]);
+      gate.resolve([]);
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      execute().click();
+      await vi.waitFor(() => expect(api.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ database: "newdb" }), [path]));
+      expect(api.executeSqlFiles.mock.calls[0]![0]).not.toHaveProperty("schema");
+    } finally {
+      gate.resolve([]);
+      app.unmount();
+    }
+  });
 
   it("still reports a database creation failure in the active dialog", async () => {
     api.executeQuery.mockRejectedValueOnce(new Error("creation denied"));
@@ -366,6 +403,7 @@ describe("SQL file drops", () => {
           .find((button) => button.textContent?.includes("sqlFile.browse"))!
           .click();
         await vi.waitFor(() => expect(pickFiles).toHaveBeenCalledOnce());
+        expect(execute().disabled).toBe(true);
       } else {
         api.executeQuery.mockReturnValueOnce(gate.promise);
         await createDatabase(root);
@@ -388,12 +426,44 @@ describe("SQL file drops", () => {
     }
   });
 
+  it("never treats the configured database as proof that the dropped row still exists", async () => {
+    api.listDatabases.mockResolvedValue([]);
+    const { app, execute } = await mountExecutionDialog([path]);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(api.listDatabases).toHaveBeenCalledExactlyOnceWith("target");
+      expect(execute().disabled).toBe(true);
+      expect(store.readVisibleSchemaSelection).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it("distinguishes a real schema matching the default option from the connection default", async () => {
+    const name = "__dbx_default_schema__";
+    store.readVisibleSchemaSelection.mockResolvedValueOnce({ visibleNames: [name, "other"] });
+    const { app, root, execute } = await mountExecutionDialog([path], name);
+    try {
+      await vi.waitFor(() => expect(execute().disabled).toBe(false));
+      const schema = root.querySelector<HTMLInputElement>("[data-sql-file-schema] input")!;
+      for (const value of ["other", name]) {
+        schema.value = value;
+        schema.dispatchEvent(new Event("change"));
+        await nextTick();
+      }
+      execute().click();
+      await vi.waitFor(() => expect(api.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ schema: name }), [path]));
+    } finally {
+      app.unmount();
+    }
+  });
+
   it("waits for the dropped schema to resolve and allows an explicit switch to the connection default", async () => {
     const gate = Promise.withResolvers<string[]>();
-    api.listSchemas.mockReturnValueOnce(gate.promise);
+    store.readVisibleSchemaSelection.mockReturnValueOnce(gate.promise.then((visibleNames) => ({ visibleNames })));
     const { app, root, execute } = await mountExecutionDialog([path], "sales");
     try {
-      await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true));
+      await vi.waitFor(() => expect(store.readVisibleSchemaSelection).toHaveBeenCalledWith("target", "db", true));
       expect(execute().disabled).toBe(true);
       gate.resolve(["sales"]);
       await vi.waitFor(() => expect(execute().disabled).toBe(false));
@@ -418,10 +488,10 @@ describe("SQL file drops", () => {
       await vi.waitFor(() => expect(execute().disabled).toBe(false));
       const database = root.querySelector<HTMLInputElement>("[data-test-namespace]")!;
       for (const name of ["other", "db"]) {
-        api.listSchemas.mockClear();
+        store.readVisibleSchemaSelection.mockClear();
         database.value = name;
         database.dispatchEvent(new Event("change"));
-        await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", name, true));
+        await vi.waitFor(() => expect(store.readVisibleSchemaSelection).toHaveBeenCalledWith("target", name, true));
         await nextTick();
         expect(root.querySelector<HTMLInputElement>("[data-sql-file-schema] input")!.value).toBe(name === "db" ? "sales" : "__dbx_default_schema__");
       }
@@ -431,11 +501,11 @@ describe("SQL file drops", () => {
   });
 
   it.each(["absent", "unavailable"])("blocks execution instead of falling back to the default schema when the dropped schema is %s", async (reason) => {
-    if (reason === "absent") api.listSchemas.mockResolvedValueOnce(["public"]);
-    else api.listSchemas.mockRejectedValueOnce(new Error("schema lookup failed"));
+    if (reason === "absent") store.readVisibleSchemaSelection.mockResolvedValueOnce({ visibleNames: ["public"] });
+    else store.readVisibleSchemaSelection.mockRejectedValueOnce(new Error("schema lookup failed"));
     const { app, root } = await mountExecutionDialog([path], "sales");
     try {
-      await vi.waitFor(() => expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true));
+      await vi.waitFor(() => expect(store.readVisibleSchemaSelection).toHaveBeenCalledWith("target", "db", true));
       await nextTick();
       expect(root.querySelector<HTMLButtonElement>("footer button:last-child")?.disabled).toBe(true);
       expect(api.executeSqlFiles).not.toHaveBeenCalled();
@@ -511,11 +581,20 @@ describe("SQL file drops", () => {
         [path, "auto"],
         ["second.sql", "auto"],
       ]);
-      expect(api.listSchemas).toHaveBeenCalledWith("target", "db", true);
+      expect(api.listDatabases).toHaveBeenCalledOnce();
+      expect(store.readVisibleSchemaSelection).toHaveBeenCalledExactlyOnceWith("target", "db", true);
       await drop(["subsequent.sql"]);
       expect(dialogs!.sqlFilePrefillDroppedPaths.value).toEqual([path, "second.sql"]);
       expect(api.readExternalSqlFileSnapshot).toHaveBeenCalledExactlyOnceWith("subsequent.sql", expect.any(Number));
       expect(api.previewSqlFile).toHaveBeenCalledTimes(2);
+      // An earlier file-picker read may report an oversized file after this drop.
+      const { useLargeSqlFileStreamingFallback } = await import("../useLargeSqlFileFallback");
+      expect(useLargeSqlFileStreamingFallback().openInStreamingExecutorOnTooLarge("large.sql", new ExternalSqlFileTooLargeError(1024, 512))).toBe(false);
+      store.sqlFileSource = { connectionId: "active", database: "other", filePath: "late.sql" };
+      await nextTick();
+      expect(dialogs!.sqlFilePrefillDroppedPaths.value).toEqual([path, "second.sql"]);
+      expect(dialogs!.sqlFilePrefillSchema.value).toBe("sales");
+      expect(store.sqlFileSource).toBeNull();
       dialogs!.showSqlFileDialog.value = false;
       await nextTick();
       expect(dialogs!.sqlFilePrefillDroppedPaths.value).toBeUndefined();
@@ -523,9 +602,12 @@ describe("SQL file drops", () => {
       await drop();
       await vi.waitFor(() => expect(api.previewSqlFile).toHaveBeenCalledTimes(3));
       await nextTick();
+      expect(api.listDatabases).toHaveBeenCalledTimes(2);
       expect(execute()?.disabled).toBe(true);
       expect(api.executeSqlFiles).not.toHaveBeenCalled();
     } finally {
+      dialogs!.showSqlFileDialog.value = false;
+      await nextTick();
       app.unmount();
     }
   });

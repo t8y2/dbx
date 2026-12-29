@@ -626,3 +626,32 @@ describe("multi-result preservation after submit", () => {
   });
 });
 
+
+test("parallel result reads leave server sort state intact until the execution slot is free", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const { useDataGridActions } = await import("../../apps/desktop/src/composables/useDataGridActions.ts");
+    const queryStore = useQueryStore();
+    useConnectionStore().addEphemeralConnection(conn("mysql-1"));
+    const id = queryStore.createTab("mysql-1", "app");
+    const tab = queryStore.getExecutionTab(id)!;
+    tab.result = { columns: ["id"], rows: [[2], [1]], affected_rows: 0, execution_time_ms: 1 };
+    tab.resultBaseSql = "SELECT id FROM users";
+    tab.resultSortColumn = "id";
+    tab.resultSortDirection = "desc";
+    tab.resultSortMode = "database";
+    tab.parallelResultRuns = [{ id: "worker", sequence: 2, title: "Run 2", createdAt: 1, sql: "SELECT 2" }];
+    const execute = vi.spyOn(queryStore, "executeTabSql").mockResolvedValue(true);
+    const actions = useDataGridActions(computed(() => tab));
+    await actions.onSort(id, "id", 0, null);
+    assert.equal(tab.resultSortDirection, "desc");
+    assert.equal(execute.mock.calls.length, 0);
+    tab.parallelResultRuns = undefined;
+    await actions.onSort(id, "id", 0, null);
+    assert.equal(tab.resultSortDirection, undefined);
+    assert.equal(execute.mock.calls.length, 1);
+  } finally {
+    restoreStorage();
+  }
+});

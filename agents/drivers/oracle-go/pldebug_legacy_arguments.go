@@ -12,8 +12,11 @@ type plDebugLegacyArgumentNode struct {
 	children []*plDebugLegacyArgumentNode
 }
 
-func plDebugLegacyNoArgumentsRow(row plDebugNativeMetadataRow) bool {
-	for key, expected := range map[string]string{"POSITION": "1", "SEQUENCE": "0", "DATA_LEVEL": "0", "IN_OUT": "IN", "DEFAULTED": "N", "CHAR_LENGTH": "0", "CHAR_USED": "0"} {
+func plDebugLegacyNoArgumentsRow(row plDebugNativeMetadataRow, missingDefaulted bool) bool {
+	if _, present := row["DEFAULTED"]; present == missingDefaulted || (present && row.text("DEFAULTED") != "N") {
+		return false
+	}
+	for key, expected := range map[string]string{"POSITION": "1", "SEQUENCE": "0", "DATA_LEVEL": "0", "IN_OUT": "IN", "CHAR_LENGTH": "0", "CHAR_USED": "0"} {
 		if row.text(key) != expected {
 			return false
 		}

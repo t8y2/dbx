@@ -122,6 +122,7 @@ where
         // package approvals. Keep the later check after those awaited steps too.
         super::transfer::check_data_charset_transfer(&state, &request).await?;
         super::transfer::validate_transfer_database_pair(&request, &source_db_type, &target_db_type)?;
+        super::transfer::check_mysql_doris_target(&state, &request, &target_db_type).await?;
         if super::transfer::mysql_xugu::is_pair(&source_db_type, &target_db_type) {
             super::transfer::mysql_xugu::preflight(&state, &request, &source_pool_key, &target_pool_key).await?;
         }
@@ -191,6 +192,43 @@ where
             )
             .await;
             return;
+        }
+        for (connection_id, pool_key, db_type) in [
+            (&request.source_connection_id, &source_pool_key, &source_db_type),
+            (&request.target_connection_id, &target_pool_key, &target_db_type),
+        ] {
+            if let Err(error) = super::transfer::opengauss_pool_identifier_quote_for_transfer(
+                &state,
+                connection_id,
+                pool_key,
+                db_type,
+                Some(&transfer_id),
+            )
+            .await
+            {
+                let cancelled = error == "Cancelled";
+                emit_terminal_progress(
+                    &app,
+                    history.as_ref(),
+                    TransferProgress {
+                        oracle_package_approval: None,
+                        oracle_package_preflight: None,
+                        oracle_routine_operation: None,
+                        transfer_id: transfer_id.clone(),
+                        table: String::new(),
+                        table_index: 0,
+                        total_tables,
+                        rows_transferred: 0,
+                        total_rows: None,
+                        status: if cancelled { TransferStatus::Cancelled } else { TransferStatus::Error },
+                        error: (!cancelled).then_some(error),
+                        terminal: true,
+                    },
+                )
+                .await;
+                super::transfer::clear_cancelled(&transfer_id).await;
+                return;
+            }
         }
         // Sort tables by FK dependency so referenced tables are transferred first,
         // and keep the foreign key metadata fetched along the way — MySQL-family
@@ -531,6 +569,9 @@ where
         };
 
         for (i, table) in sorted_tables.iter().enumerate() {
+            // A table may finish, fail or be cancelled before its first batch.
+            last_rows_transferred = 0;
+            last_total_rows = None;
             if super::transfer::is_cancelled(&transfer_id).await {
                 emit_terminal_progress(
                     &app,
@@ -600,6 +641,8 @@ where
             .await;
             match result {
                 Ok(result) => {
+                    last_rows_transferred = result.moved_rows;
+                    last_total_rows = result.source_row_count.or(last_total_rows);
                     if let Some(journal) = history.as_ref() {
                         journal
                             .finish_table(

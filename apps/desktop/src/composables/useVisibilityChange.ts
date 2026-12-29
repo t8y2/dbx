@@ -1,6 +1,5 @@
 import { onMounted, onUnmounted } from "vue";
 import { refreshConnections } from "@/lib/backend/api";
-import { useQueryStore } from "@/stores/queryStore";
 
 let hiddenAt: number | null = null;
 
@@ -11,12 +10,8 @@ function handleVisibilityChange() {
     const wasHidden = hiddenAt;
     hiddenAt = null;
     if (wasHidden && Date.now() - wasHidden > 30_000) {
+      // An active query can outlive the background pause. Let its request settle independently.
       refreshConnections().catch(() => {});
-      const queryStore = useQueryStore();
-      const stuckTabs = queryStore.tabs.filter((t) => t.isExecuting);
-      if (stuckTabs.length > 0) {
-        queryStore.notifyConnectionMayBeLost();
-      }
     }
   }
 }

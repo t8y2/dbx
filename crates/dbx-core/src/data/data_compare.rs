@@ -12,12 +12,12 @@ use crate::query::{execute_sql_statement_with_options, QueryExecutionOptions};
 use crate::schema::get_columns_core;
 use crate::sql_dialect::{
     build_count_table_sql, build_iris_table_select_sql, firebird_rows_clause, pagination_strategy,
-    qualified_table_name, quote_iris_identifier, quote_table_identifier, table_data_qualified_table_name,
-    uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
+    qualified_table_name, quote_iris_identifier, quote_table_identifier, row_limit_clause, sqlserver_select_top_clause,
+    table_data_qualified_table_name, uses_single_row_insert_statements, PaginationContext, TablePaginationStrategy,
 };
 use crate::transfer::{
     generate_comment_ddl, generate_create_table_ddl, is_identity_column_extra,
-    is_postgres_generated_always_identity_extra, postgres_sequence_sync_statement,
+    is_postgres_generated_always_identity_extra, kingbase_sequence_sync_statement, postgres_sequence_sync_statement,
     wrap_dameng_identity_insert_sql_for_table,
 };
 
@@ -373,14 +373,27 @@ pub fn prepare_data_compare(options: DataComparePreparationOptions) -> Result<Da
     Ok(DataComparePreparation { result, sync_statements: sync_plan.sync_statements, sync_sql: sync_plan.sync_sql })
 }
 
+// Count, sampling and row queries receive only a schema. TDengine uses the
+// selected database as that namespace, including when the sidebar has no schema.
+fn compare_table_schema(database_type: DatabaseType, database: &str, schema: String) -> String {
+    if database_type == DatabaseType::Tdengine {
+        return crate::sql_dialect::tdengine_table_database(Some(database), Some(&schema))
+            .unwrap_or_default()
+            .to_owned();
+    }
+    schema
+}
+
 pub async fn prepare_data_compare_from_tables(
     state: &AppState,
-    options: DataCompareFromTablesOptions,
+    mut options: DataCompareFromTablesOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
 
     let source_count_sql =
@@ -570,12 +583,14 @@ pub async fn prepare_data_compare_from_tables(
 
 pub async fn prepare_data_compare_missing_target(
     state: &AppState,
-    options: DataCompareMissingTargetOptions,
+    mut options: DataCompareMissingTargetOptions,
 ) -> Result<DataCompareFromTablesPreparation, String> {
     let source_database_type = connection_database_type(state, &options.source_connection_id).await?;
     let target_database_type = connection_database_type(state, &options.target_connection_id).await?;
     ensure_data_compare_supported(source_database_type, "source")?;
     ensure_data_compare_supported(target_database_type, "target")?;
+    options.source_schema = compare_table_schema(source_database_type, &options.source_database, options.source_schema);
+    options.target_schema = compare_table_schema(target_database_type, &options.target_database, options.target_schema);
     let fetch_batch_size = options.fetch_batch_size.unwrap_or(DEFAULT_FETCH_BATCH_SIZE).max(1);
     let source_columns = get_columns_core(
         state,
@@ -760,9 +775,9 @@ pub fn compare_data_rows(options: CompareDataRowsOptions) -> Result<DataCompareR
     }
 
     let column_indexes = column_index_map(&options.columns);
-    let (source, source_order) =
+    let (mut source, source_order) =
         collect_compare_rows(&options.columns, &options.key_columns, &column_indexes, options.source_rows, "source")?;
-    let (target, target_order) =
+    let (mut target, target_order) =
         collect_compare_rows(&options.columns, &options.key_columns, &column_indexes, options.target_rows, "target")?;
     let key_columns: HashSet<&str> = options.key_columns.iter().map(String::as_str).collect();
     let ignored_columns = resolve_ignored_columns(&options.columns, &options.ignored_columns, &options.key_columns);
@@ -771,65 +786,64 @@ pub fn compare_data_rows(options: CompareDataRowsOptions) -> Result<DataCompareR
     let mut modified = Vec::new();
     let mut ignored_only_count = 0usize;
 
-    for key in &source_order {
-        let source_values = source.get(key).expect("source key should exist");
-        let Some(target_values) = target.get(key) else {
+    let compared: Vec<_> = options
+        .columns
+        .iter()
+        .filter(|column| !key_columns.contains(column.as_str()))
+        .map(|column| (column, column_indexes[column.as_str()], ignored_columns.contains(column)))
+        .collect();
+
+    // Consume matched rows as we go. Large text values can move into the diff
+    // instead of remaining live in both input maps until the entire diff is built.
+    for key in source_order {
+        let source_values = source.remove(&key).expect("source key should exist");
+        let Some(target_values) = target.remove(&key) else {
             added.push(DataCompareRow {
-                key: key.clone(),
-                key_values: key_values_for_row(source_values, &options.key_columns, &column_indexes),
-                values: row_object(&options.columns, source_values),
+                key,
+                key_values: key_values_for_row(&source_values, &options.key_columns, &column_indexes),
+                values: row_object_owned(&options.columns, source_values),
             });
             continue;
         };
 
-        let changes = options
-            .columns
-            .iter()
-            .filter(|column| !key_columns.contains(column.as_str()))
-            .filter_map(|column| {
-                let index = column_indexes.get(column.as_str()).copied()?;
-                let source_value = row_value(source_values, index);
-                let target_value = row_value(target_values, index);
-                (source_value != target_value).then(|| DataCompareChangedCell {
-                    column: column.clone(),
-                    source: source_value.clone(),
-                    target: target_value.clone(),
-                })
-            })
-            .collect::<Vec<_>>();
-
-        // An ignored column's difference never affects row identity: only changes on
-        // compared columns are reported, and a row whose differences were all ignored
-        // is counted separately instead of being reported as modified.
-        let visible_changes: Vec<DataCompareChangedCell> = if ignored_columns.is_empty() {
-            changes
-        } else {
-            let visible =
-                changes.iter().filter(|change| !ignored_columns.contains(&change.column)).cloned().collect::<Vec<_>>();
-            if visible.is_empty() && !changes.is_empty() {
-                ignored_only_count += 1;
+        let mut changes = Vec::new();
+        let mut ignored_difference = false;
+        for &(column, index, ignored) in &compared {
+            let left = row_value(&source_values, index);
+            let right = row_value(&target_values, index);
+            if left == right {
+                continue;
             }
-            visible
-        };
-
-        if !visible_changes.is_empty() {
+            if ignored {
+                ignored_difference = true;
+            } else {
+                changes.push(DataCompareChangedCell {
+                    column: column.clone(),
+                    source: left.clone(),
+                    target: right.clone(),
+                });
+            }
+        }
+        if !changes.is_empty() {
             modified.push(DataCompareModifiedRow {
-                key: key.clone(),
-                key_values: key_values_for_row(source_values, &options.key_columns, &column_indexes),
-                source_values: row_object(&options.columns, source_values),
-                target_values: row_object(&options.columns, target_values),
-                changes: visible_changes,
+                key,
+                key_values: key_values_for_row(&source_values, &options.key_columns, &column_indexes),
+                source_values: row_object_owned(&options.columns, source_values),
+                target_values: row_object_owned(&options.columns, target_values),
+                changes,
             });
+        } else if ignored_difference {
+            ignored_only_count += 1;
         }
     }
 
     let mut removed = Vec::new();
-    for key in &target_order {
-        if let Some(target_values) = target.get(key).filter(|_| !source.contains_key(key)) {
+    for key in target_order {
+        if let Some(target_values) = target.remove(&key) {
             removed.push(DataCompareRow {
-                key: key.clone(),
-                key_values: key_values_for_row(target_values, &options.key_columns, &column_indexes),
-                values: row_object(&options.columns, target_values),
+                key,
+                key_values: key_values_for_row(&target_values, &options.key_columns, &column_indexes),
+                values: row_object_owned(&options.columns, target_values),
             });
         }
     }
@@ -859,6 +873,19 @@ fn resolve_ignored_columns(columns: &[String], ignored_columns: &[String], key_c
 /// so larger pages mostly just save round trips.
 const DEFAULT_FETCH_BATCH_SIZE: usize = 10_000;
 
+/// Bound transient pages for wide tables. Never use the byte estimate as an
+/// exhaustion signal: a complete comparison must still read the full row budget.
+fn compare_page_size(requested: usize, columns: usize, previous_page: &[Vec<Value>]) -> usize {
+    let width = if previous_page.is_empty() {
+        columns.saturating_mul(std::mem::size_of::<Value>())
+    } else {
+        let estimated_bytes = previous_page.iter().map(|row| super::row_payload_bytes(row)).sum::<usize>();
+        log::debug!("data compare page rows={} estimated_bytes={estimated_bytes}", previous_page.len());
+        estimated_bytes.div_ceil(previous_page.len())
+    };
+    requested.min(super::ROW_BATCH_TARGET_BYTES / width.max(1)).max(1)
+}
+
 static NULL_VALUE: Value = Value::Null;
 
 type CompareRowValues = Vec<Value>;
@@ -884,11 +911,13 @@ fn collect_compare_rows(
 
     for row in rows {
         let key = key_for_row(&row, key_columns, column_indexes);
-        if items.contains_key(&key) {
-            return Err(duplicate_key_error(label, key_columns, &key));
-        }
-        order.push(key.clone());
-        items.insert(key, normalize_row_len(row, columns.len()));
+        use std::collections::hash_map::Entry;
+        let entry = match items.entry(key) {
+            Entry::Vacant(entry) => entry,
+            Entry::Occupied(entry) => return Err(duplicate_key_error(label, key_columns, entry.key())),
+        };
+        order.push(entry.key().clone());
+        entry.insert(normalize_row_len(row, columns.len()));
     }
 
     Ok((items, order))
@@ -919,14 +948,6 @@ struct GenerateDataSyncSqlOptions<'a> {
     column_info: &'a [DataGridColumnInfo],
     diff: &'a DataCompareResult,
     database_type: Option<DatabaseType>,
-}
-
-fn row_object(columns: &[String], row: &[Value]) -> HashMap<String, Value> {
-    columns
-        .iter()
-        .enumerate()
-        .map(|(index, column)| (column.clone(), row.get(index).cloned().unwrap_or(Value::Null)))
-        .collect()
 }
 
 fn row_object_owned(columns: &[String], row: Vec<Value>) -> HashMap<String, Value> {
@@ -1050,8 +1071,9 @@ fn generate_insert_sync_statements(
     // The wrapper stays inside each statement so a per-statement retry keeps it.
     let sqlserver_identity_insert =
         options.database_type == Some(DatabaseType::SqlServer) && writes_identity(is_identity_column_extra);
-    // PostgreSQL rejects explicit values for GENERATED ALWAYS identity columns without an override.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    // PostgreSQL and KingbaseES reject explicit values for GENERATED ALWAYS
+    // identity columns without an override.
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && writes_identity(is_postgres_generated_always_identity_extra)
     {
         " OVERRIDING SYSTEM VALUE"
@@ -1091,26 +1113,38 @@ fn generate_insert_sync_statements(
         .collect()
 }
 
-/// Explicit inserts into serial/identity columns do not advance PostgreSQL sequences,
-/// so the next default value would collide with a synchronized row. Move each sequence
-/// past the column's current maximum once the inserts have run.
+/// Explicit inserts into serial/identity columns do not advance PostgreSQL or
+/// KingbaseES sequences, so the next default value can collide with a synchronized
+/// row. Move each sequence past the column's current maximum once the inserts have
+/// run.
 ///
-/// Shares the transfer pipeline's `setval` shape, so like pg_dump the reset can also
-/// move a sequence backward when it sits above the table maximum (ids that were
-/// allocated and later deleted).
+/// PostgreSQL keeps its existing `setval` shape (like pg_dump it can also move a
+/// sequence backward when it sits above the table maximum). KingbaseES uses the
+/// forward-only `DO` block from `transfer.rs` instead, so a sequence that is already
+/// ahead of the synchronized rows is never rolled back.
 fn generate_sequence_reset_statements(
     options: &GenerateDataSyncSqlOptions<'_>,
     table: &str,
     column_info: &[DataGridColumnInfo],
 ) -> Vec<String> {
-    if options.database_type != Some(DatabaseType::Postgres) || options.diff.added.is_empty() {
-        return Vec::new();
-    }
+    let database_type = match options.database_type {
+        Some(database_type @ (DatabaseType::Postgres | DatabaseType::Kingbase)) if !options.diff.added.is_empty() => {
+            database_type
+        }
+        _ => return Vec::new(),
+    };
     options
         .columns
         .iter()
         .filter(|column| is_postgres_sequence_backed_column(column_info_for(column_info, column)))
-        .map(|column| format!("{};", postgres_sequence_sync_statement(table, column)))
+        .map(|column| {
+            let statement = if database_type == DatabaseType::Kingbase {
+                kingbase_sequence_sync_statement(table, column)
+            } else {
+                postgres_sequence_sync_statement(table, column)
+            };
+            format!("{statement};")
+        })
         .collect()
 }
 
@@ -1250,7 +1284,7 @@ async fn connection_database_type(state: &AppState, connection_id: &str) -> Resu
         .read()
         .await
         .get(connection_id)
-        .map(|config| config.db_type)
+        .map(super::table_read_dialect)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))
 }
 
@@ -1360,7 +1394,10 @@ fn build_data_compare_select_sql(
         ),
         TablePaginationStrategy::SqlServerTop => {
             if offset == 0 {
-                return format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order_by}");
+                return format!(
+                    "SELECT {} {select_columns} FROM {table}{order_by}",
+                    sqlserver_select_top_clause(row_limit)
+                );
             }
             let page_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "dbx_page");
             let row_number_alias = quote_table_identifier(Some(DatabaseType::SqlServer), "__dbx_row_num");
@@ -1531,8 +1568,10 @@ async fn fetch_compare_rows_by_offset(
     mut offset: usize,
     mut rows: Vec<Vec<Value>>,
 ) -> Result<Vec<Vec<Value>>, String> {
+    let mut page_size = compare_page_size(fetch_batch_size, columns.len(), &[]);
     while rows.len() < row_budget {
-        let batch_size = fetch_batch_size.min(row_budget - rows.len());
+        let batch_size = page_size.min(row_budget - rows.len());
+        let started = std::time::Instant::now();
         let sql =
             build_data_compare_select_sql(database_type, schema, table_name, columns, key_columns, batch_size, offset);
         let result = execute_sql_statement_with_options(
@@ -1548,6 +1587,14 @@ async fn fetch_compare_rows_by_offset(
         let fetched = result.rows.len();
         if fetched == 0 {
             break;
+        }
+        log::debug!(
+            "data compare page offset={} requested={batch_size} fetched={fetched} elapsed_ms={}",
+            rows.len(),
+            started.elapsed().as_millis()
+        );
+        if fetched == batch_size && rows.len() + fetched < row_budget {
+            page_size = compare_page_size(fetch_batch_size, columns.len(), &result.rows);
         }
         rows.extend(result.rows);
         if fetched < batch_size {
@@ -1578,8 +1625,10 @@ async fn fetch_compare_rows_by_key(
     let mut rows: Vec<Vec<Value>> = Vec::new();
     let mut after: Option<Vec<String>> = None;
 
+    let mut page_size = compare_page_size(fetch_batch_size, columns.len(), &[]);
     while rows.len() < row_budget {
-        let batch_size = fetch_batch_size.min(row_budget - rows.len());
+        let batch_size = page_size.min(row_budget - rows.len());
+        let started = std::time::Instant::now();
         let sql = build_keyset_data_compare_select_sql(
             database_type,
             schema,
@@ -1602,6 +1651,14 @@ async fn fetch_compare_rows_by_key(
         let fetched = result.rows.len();
         if fetched == 0 {
             break;
+        }
+        log::debug!(
+            "data compare page offset={} requested={batch_size} fetched={fetched} elapsed_ms={}",
+            rows.len(),
+            started.elapsed().as_millis()
+        );
+        if fetched == batch_size && rows.len() + fetched < row_budget {
+            page_size = compare_page_size(fetch_batch_size, columns.len(), &result.rows);
         }
         rows.extend(result.rows);
         if fetched < batch_size {
@@ -1657,9 +1714,15 @@ fn build_keyset_data_compare_select_sql(
         .unwrap_or_default();
 
     if database_type == DatabaseType::SqlServer {
-        format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{where_sql} ORDER BY {order_by}")
+        format!(
+            "SELECT {} {select_columns} FROM {table}{where_sql} ORDER BY {order_by}",
+            sqlserver_select_top_clause(row_limit)
+        )
     } else {
-        format!("SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} LIMIT {row_limit};")
+        format!(
+            "SELECT {select_columns} FROM {table}{where_sql} ORDER BY {order_by} {};",
+            row_limit_clause(Some(database_type), row_limit, None)
+        )
     }
 }
 
@@ -1905,7 +1968,7 @@ fn build_limited_sampling_select_sql(
         }
         TablePaginationStrategy::SqlServerTop => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT TOP ({row_limit}) {select_columns} FROM {table}{order}")
+            format!("SELECT {} {select_columns} FROM {table}{order}", sqlserver_select_top_clause(row_limit))
         }
         TablePaginationStrategy::InformixFirst => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
@@ -1913,7 +1976,10 @@ fn build_limited_sampling_select_sql(
         }
         _ => {
             let order = order_by.map(|order_by| format!(" ORDER BY {order_by}")).unwrap_or_default();
-            format!("SELECT {select_columns} FROM {table}{order} LIMIT {row_limit}")
+            format!(
+                "SELECT {select_columns} FROM {table}{order} {}",
+                row_limit_clause(Some(database_type), row_limit, None)
+            )
         }
     }
 }
@@ -1992,7 +2058,10 @@ fn build_sampling_select_sql(
                 format!("SELECT {select_columns} FROM {table} TABLESAMPLE SYSTEM (1) LIMIT {sample_size}")
             }
             DatabaseType::SqlServer => {
-                format!("SELECT TOP ({sample_size}) {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)")
+                format!(
+                    "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({sample_size} ROWS)",
+                    sqlserver_select_top_clause(sample_size)
+                )
             }
             DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
                 format!("SELECT {select_columns} FROM {table} ORDER BY RAND() LIMIT {sample_size}")
@@ -2017,14 +2086,20 @@ fn build_sampling_select_sql(
             }
             _ => {
                 if key_columns.is_empty() {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 } else {
                     let order_by = key_columns
                         .iter()
                         .map(|column| format!("{} ASC", quote_table_identifier(Some(database_type), column)))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    format!("SELECT {select_columns} FROM {table} ORDER BY {order_by} LIMIT {sample_size}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} ORDER BY {order_by} {}",
+                        row_limit_clause(Some(database_type), sample_size, None)
+                    )
                 }
             }
         },
@@ -2082,7 +2157,8 @@ fn build_sampling_select_sql(
                 }
                 DatabaseType::SqlServer => {
                     format!(
-                        "SELECT TOP ({random_count}) {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)"
+                        "SELECT {} {select_columns} FROM {table} TABLESAMPLE ({random_count} ROWS)",
+                        sqlserver_select_top_clause(random_count)
                     )
                 }
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::Goldendb => {
@@ -2113,7 +2189,10 @@ fn build_sampling_select_sql(
                     format!("SELECT FIRST {random_count} {select_columns} FROM {table} ORDER BY RAND()")
                 }
                 _ => {
-                    format!("SELECT {select_columns} FROM {table} LIMIT {random_count}")
+                    format!(
+                        "SELECT {select_columns} FROM {table} {}",
+                        row_limit_clause(Some(database_type), random_count, None)
+                    )
                 }
             };
             let head =
@@ -2174,26 +2253,23 @@ fn compute_column_checksums(
     ignored_columns: &HashSet<String>,
 ) -> HashMap<String, String> {
     // Rows still follow the full SELECT column order after exclusions.
-    let column_indexes = column_index_map(columns);
-    let mut column_hashers: HashMap<String, Sha256> = columns
-        .iter()
-        .filter(|column| !ignored_columns.contains(column.as_str()))
-        .map(|column| (column.clone(), Sha256::new()))
+    let mut column_hashers: Vec<_> = column_index_map(columns)
+        .into_iter()
+        .filter(|(name, _)| !ignored_columns.contains(*name))
+        .map(|(name, index)| (name.to_owned(), index, Sha256::new()))
         .collect();
 
     for row in rows {
-        for (column_name, index) in &column_indexes {
-            if let Some(hasher) = column_hashers.get_mut(*column_name) {
-                let value_str = json_stringify(row_value(row, *index));
-                hasher.update(value_str.as_bytes());
-                hasher.update(b"\n");
-            }
+        for (_, index, hasher) in &mut column_hashers {
+            let value_str = json_stringify(row_value(row, *index));
+            hasher.update(value_str.as_bytes());
+            hasher.update(b"\n");
         }
     }
 
     column_hashers
         .into_iter()
-        .map(|(name, hasher)| {
+        .map(|(name, _, hasher)| {
             let hash = format!("{:x}", hasher.finalize());
             (name, hash)
         })
@@ -2281,6 +2357,15 @@ pub async fn verify_data(state: &AppState, options: VerifyDataOptions) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compare_pages_adapt_to_width_without_exceeding_the_requested_size() {
+        assert_eq!(compare_page_size(1000, 2, &[]), 1000);
+        assert!(compare_page_size(10_000, 200, &[]) < 10_000);
+        let wide = vec![Value::String("x".repeat(super::super::ROW_BATCH_TARGET_BYTES / 2))];
+        assert_eq!(compare_page_size(1000, 1, &[wide]), 1);
+        assert_eq!(compare_page_size(10, 1, &[vec![Value::Null]]), 10);
+    }
     use crate::models::connection::DatabaseType;
     use serde_json::json;
 
@@ -2608,6 +2693,87 @@ mod tests {
             .join("\n")
         );
         assert_eq!(preparation.sync_statements.len(), 3);
+    }
+
+    #[test]
+    fn kingbase_sync_omits_generated_columns_and_overrides_identity_columns() {
+        // #17542: KingbaseES shares PostgreSQL's OVERRIDING SYSTEM VALUE
+        // requirement for GENERATED ALWAYS AS IDENTITY columns.
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "generated_column_sync_test".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string(), "quantity".to_string(), "total_price".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column_with_extra("id", "bigint", "generated always as identity"),
+                data_compare_column("quantity", "integer"),
+                data_compare_column_with_extra(
+                    "total_price",
+                    "numeric(12,2)",
+                    "generated always as (quantity * 3.50) stored",
+                ),
+            ],
+            source_rows: vec![vec![json!(1), json!(2), json!(7.0)], vec![json!(2), json!(3), json!(10.5)]],
+            target_rows: vec![vec![json!(2), json!(1), json!(3.5)]],
+            database_type: Some(DatabaseType::Kingbase),
+        })
+        .expect("data compare preparation should succeed");
+
+        let expected_sequence_sync =
+            kingbase_sequence_sync_statement("\"public\".\"generated_column_sync_test\"", "id");
+        assert!(
+            expected_sequence_sync
+                .contains("pg_catalog.pg_get_serial_sequence('\"public\".\"generated_column_sync_test\"', 'id')"),
+            "{expected_sequence_sync}"
+        );
+        assert!(expected_sequence_sync.contains("ALTER SEQUENCE "), "{expected_sequence_sync}");
+        assert!(!expected_sequence_sync.contains("setval("), "{expected_sequence_sync}");
+        assert_eq!(
+            preparation.sync_sql,
+            format!(
+                "{}\n{};\n{}",
+                "INSERT INTO \"public\".\"generated_column_sync_test\" (\"id\", \"quantity\") OVERRIDING SYSTEM VALUE VALUES (1, 2);",
+                expected_sequence_sync,
+                "UPDATE \"public\".\"generated_column_sync_test\" SET \"quantity\" = 3 WHERE \"id\" = 2;"
+            )
+        );
+    }
+
+    #[test]
+    fn kingbase_sync_sequence_sync_is_forward_only_for_serial_and_identity_columns() {
+        let preparation = prepare_data_compare(DataComparePreparationOptions {
+            ignored_columns: Vec::new(),
+            table_name: "migration".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string(), "legacy_id".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: vec![
+                data_compare_column_with_extra("id", "integer", "generated always as identity"),
+                DataGridColumnInfo {
+                    column_default: Some("nextval('legacy_seq'::regclass)".to_string()),
+                    ..data_compare_column("legacy_id", "bigint")
+                },
+            ],
+            source_rows: vec![vec![json!(5), json!(9)]],
+            target_rows: Vec::new(),
+            database_type: Some(DatabaseType::Kingbase),
+        })
+        .expect("data compare preparation should succeed");
+
+        let reset_statements: Vec<&String> =
+            preparation.sync_statements.iter().filter(|statement| statement.starts_with("DO ")).collect();
+        assert_eq!(reset_statements.len(), 2);
+        for statement in reset_statements {
+            assert!(statement.starts_with("DO $dbx_seq$\n"), "{statement}");
+            assert!(statement.contains("ALTER SEQUENCE "), "{statement}");
+            assert!(statement.contains("RESTART WITH "), "{statement}");
+            assert!(statement.contains("PERFORM pg_catalog.nextval(dbx_sequence)"), "{statement}");
+            assert!(!statement.contains("setval("), "{statement}");
+            assert!(statement.contains("dbx_increment > 0 AND dbx_edge >= dbx_next"), "{statement}");
+            assert!(statement.contains("dbx_increment < 0 AND dbx_edge <= dbx_next"), "{statement}");
+            assert!(statement.ends_with("$dbx_seq$;"), "{statement}");
+        }
     }
 
     #[test]
@@ -3781,7 +3947,7 @@ mod tests {
         let keys = vec!["id".to_string()];
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "users", &columns, &keys, 500, None),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
         let boundary = keyset_boundary_literals(DatabaseType::SqlServer, &[json!(42), json!("x")], &[0]).unwrap();
         assert_eq!(
@@ -3794,7 +3960,7 @@ mod tests {
                 500,
                 Some(&boundary)
             ),
-            "SELECT TOP (500) [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
+            "SELECT TOP 500 [id], [name] FROM [dbo].[users] WHERE [id] > 42 ORDER BY [id] ASC"
         );
     }
 
@@ -3806,7 +3972,7 @@ mod tests {
         let mssql = keyset_boundary_literals(DatabaseType::SqlServer, &row, &[0, 1]).unwrap();
         assert_eq!(
             build_keyset_data_compare_select_sql(DatabaseType::SqlServer, "dbo", "t", &columns, &keys, 10, Some(&mssql)),
-            "SELECT TOP (10) [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
+            "SELECT TOP 10 [a], [b], [v] FROM [dbo].[t] WHERE ([a] > 1) OR ([a] = 1 AND [b] > N'o''k') ORDER BY [a] ASC, [b] ASC"
         );
         let pg = keyset_boundary_literals(DatabaseType::Postgres, &row, &[0, 1]).unwrap();
         assert_eq!(
@@ -3831,6 +3997,31 @@ mod tests {
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[Value::Null], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!({"a": 1})], &[0]), None);
         assert_eq!(keyset_boundary_literals(DatabaseType::Postgres, &[json!(1)], &[3]), None);
+    }
+
+    #[tokio::test]
+    async fn tdengine_jdbc_comparison_uses_the_selected_database() {
+        let directory = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&directory.path().join("state.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let config: crate::models::connection::ConnectionConfig = serde_json::from_value(json!({
+            "id": "compare", "name": "compare", "db_type": "jdbc", "driver_profile": "tdengine",
+            "host": "localhost", "port": 6041, "username": "", "password": "", "database": ""
+        }))
+        .unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let dialect = connection_database_type(&state, "compare").await.unwrap();
+        assert_eq!(dialect, DatabaseType::Tdengine);
+        ensure_data_compare_supported(dialect, "source").unwrap();
+        let schema = compare_table_schema(dialect, "metrics", String::new());
+        for sql in [
+            build_count_table_sql(Some(dialect), Some(&schema), "meters"),
+            build_data_compare_select_sql(dialect, &schema, "meters", &[], &[], 20, 0),
+            build_sampling_select_sql(dialect, &schema, "meters", &[], &[], &SamplingStrategy::Hybrid, 20),
+        ] {
+            assert!(sql.contains("FROM `metrics`.`meters`"), "{sql}");
+        }
+        assert_eq!(compare_table_schema(DatabaseType::Postgres, "metrics", "public".into()), "public");
     }
 
     #[test]
@@ -3861,7 +4052,7 @@ mod tests {
                 50,
                 0,
             ),
-            "SELECT TOP (50) [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
+            "SELECT TOP 50 [id], [name] FROM [dbo].[users] ORDER BY [id] ASC"
         );
     }
 
@@ -4124,11 +4315,10 @@ mod tests {
         );
 
         assert!(sql.contains("TABLESAMPLE (5 ROWS)"));
+        assert!(sql
+            .contains("SELECT TOP 2 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"));
         assert!(sql.contains(
-            "SELECT TOP (2) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] ASC, [tenant_id] ASC"
-        ));
-        assert!(sql.contains(
-            "SELECT TOP (3) [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
+            "SELECT TOP 3 [id], [tenant_id], [name] FROM [dbo].[EVENTS] ORDER BY [id] DESC, [tenant_id] DESC"
         ));
         assert!(!sql.contains(" LIMIT "));
     }

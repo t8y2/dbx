@@ -51,12 +51,40 @@ describe("sqlServerBatchPreamble", () => {
       expect(splitSqlServerBatchPreamble("SET @id = 7 /* NEXT VALUE FOR dbo.ids */; SELECT @id AS id")).toMatchObject({ preamble: "SET @id = 7;", query: "SELECT @id AS id" });
     });
 
+    it.each([
+      "DECLARE @id int\nDISABLE TRIGGER dbo.audit ON dbo.items",
+      "DECLARE @a int = 1, @id int = 2 /* 注释 */ ENABLE TRIGGER ALL ON dbo.items",
+      "SET @id += 1\nDISABLE TRIGGER ALL ON DATABASE",
+      "SELECT @id = id FROM dbo.items WHERE id = 1\nDISABLE TRIGGER ALL ON dbo.items",
+      "SELECT @id = 1\nDISABLE TRIGGER dbo.audit, dbo.log ON dbo.items",
+      "DECLARE @id int = 1 UNKNOWN COMMAND",
+      "SET @id =",
+      "SELECT @id = 1, @other =",
+    ])("变量声明或赋值边界不明时禁用重放（%s）", (statement) => {
+      expect(isSqlServerVariablePreambleStatement(statement)).toBe(false);
+      expect(splitSqlServerBatchPreamble(`${statement}\nSELECT @id AS id`)).toBeUndefined();
+    });
+
+    it("无分号声明后的触发器操作不进入最终查询的重放来源", () => {
+      const sql = "DECLARE @id int = 7\nDISABLE TRIGGER dbo.audit ON dbo.items\nSELECT @id AS id";
+      const { aligned } = alignSqlServerBatchResultsToStatements([tabularResult()], sql);
+      expect(aligned[0]?.statement.sql).toBe("SELECT @id AS id");
+      expect(aligned[0]?.preamble).toBeUndefined();
+    });
+
+    it("保留跨行声明和赋值，忽略字符串、标识符和注释中的触发器语句", () => {
+      const preamble = "DECLARE @a decimal(10, 2) = 1.5,\n@b nvarchar(max) = N'DISABLE TRIGGER';\nSET @a =\n  ABS(@a) + 1;\nSELECT @a = [DISABLE TRIGGER] FROM dbo.items;";
+      expect(splitSqlServerBatchPreamble(`${preamble}\n/* DISABLE TRIGGER */ SELECT @a AS id`)?.preamble).toBe(preamble);
+    });
+
     it("rejects result-returning SELECTs, cursors, table variables, session SETs, and DML", () => {
       expect(isSqlServerVariablePreambleStatement("SELECT * FROM esomaster WHERE SO_NUM = @so_num")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("SELECT @so_num")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("SELECT @so_num AS so_num")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("SELECT @@VERSION")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("SELECT a = 1 FROM dbo.items")).toBe(false);
+      expect(isSqlServerVariablePreambleStatement("SELECT @id = 1 COMMIT")).toBe(false);
+      expect(isSqlServerVariablePreambleStatement("SELECT @id = id FROM dbo.items ROLLBACK")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("DECLARE my_cur CURSOR FOR SELECT id FROM dbo.items")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("DECLARE @ids TABLE (id INT)")).toBe(false);
       expect(isSqlServerVariablePreambleStatement("DECLARE @ids AS TABLE (id INT)")).toBe(false);

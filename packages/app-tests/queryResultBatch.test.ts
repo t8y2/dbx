@@ -304,8 +304,15 @@ describe("Batch result sources and execution targets", () => {
     return { id, tab, store, actions: useDataGridActions(computed(() => tab)) };
   }
 
-  it.each(["DECLARE @id bigint = NEXT VALUE FOR dbo.ids", "DECLARE @id bigint = 42; SET @id = (nExT/**/VaLuE -- sequence\n FoR dbo.ids)", "DECLARE @id bigint\nSELECT @id = NEXT VALUE FOR dbo.ids"])("序列初始化只执行用户提交的原始批次，刷新、排序、翻页和导出均不重放（%s）", async (initializer) => {
-    const sql = `${initializer}; SELECT id FROM items WHERE id = @id`;
+  const unsafeInitializers = [
+    "DECLARE @id bigint = NEXT VALUE FOR dbo.ids;",
+    "DECLARE @id bigint = 42; SET @id = (nExT/**/VaLuE -- sequence\n FoR dbo.ids);",
+    "DECLARE @id bigint\nSELECT @id = NEXT VALUE FOR dbo.ids;",
+    "DECLARE @id int = 7\nDISABLE TRIGGER dbo.audit ON dbo.items",
+    "DECLARE @id int = 1; SET @id = 7\nDISABLE TRIGGER ALL ON dbo.items;",
+  ];
+  it.each(unsafeInitializers)("危险变量批次只执行原始提交，刷新、排序、翻页和导出均不重放（%s）", async (initializer) => {
+    const sql = `${initializer}\nSELECT id FROM items WHERE id = @id`;
     const row = { ...okResult, columns: ["id"], rows: [[7]], has_more: true };
     const submitted: string[] = [];
     mocks.executeMulti.mockImplementationOnce(async (_id, _database, statement) => {
@@ -328,8 +335,8 @@ describe("Batch result sources and execution targets", () => {
     expect(mocks.executeQuery).not.toHaveBeenCalled();
   });
 
-  it("多结果刷新不重放序列，其他批次仍按各自的执行库和常量导出", async () => {
-    const sql = "DECLARE @id bigint = NEXT VALUE FOR dbo.ids; SELECT @id AS id;\nGO\nUSE archive; DECLARE @id int = 42; SELECT id FROM items WHERE id = @id;";
+  it.each(["DECLARE @id bigint = NEXT VALUE FOR dbo.ids", "DECLARE @id int\nDISABLE TRIGGER dbo.audit ON dbo.items"])("禁止整组刷新危险批次，其他批次仍按各自的执行库和常量导出（%s）", async (initializer) => {
+    const sql = `${initializer}; SELECT @id AS id;\nGO\nUSE archive; DECLARE @id int = 42; SELECT id FROM items WHERE id = @id;`;
     const row = { ...okResult, columns: ["id"], rows: [[7]], truncated: true };
     mocks.executeMulti.mockResolvedValueOnce([row, { ...okResult, server_message: true }, { ...row }]);
     const { id, tab, actions, store } = await grid(sql);

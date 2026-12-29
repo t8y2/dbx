@@ -122,7 +122,7 @@ describe("query result SQL selection", () => {
   });
 
   it("prepends SQL Server DECLARE/SET sourcePreamble for grid base and execution SQL while keeping sourceStatement clean", () => {
-    const preamble = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';";
+    const preamble = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num = LTRIM(@so_num);";
     const statement = "SELECT * FROM esoitem WHERE SO_NUM = @so_num";
     const tab = queryTab({
       resultBaseSql: `${preamble}\nSELECT * FROM esomaster WHERE SO_NUM = @so_num;\n${statement};`,
@@ -141,8 +141,7 @@ describe("query result SQL selection", () => {
     expect(queryResultExecutionSql(tab)).toBe(`${preamble}\n${statement}`);
   });
 
-  it("旧快照含序列初始化时禁止回退到排序 SQL 或整批 SQL", () => {
-    const sourcePreamble = "DECLARE @id bigint = NEXT VALUE FOR dbo.ids;";
+  it.each(["DECLARE @id bigint = NEXT VALUE FOR dbo.ids;", "DECLARE @id int = 1\nDISABLE TRIGGER dbo.audit ON dbo.items;"])("旧快照含危险前置语句时禁止回退到排序 SQL 或整批 SQL（%s）", (sourcePreamble) => {
     const sourceStatement = "SELECT id FROM items WHERE id = @id";
     const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourcePreamble, sourceStatement, truncated: true };
     const tab = queryTab({ result, resultBaseSql: `${sourcePreamble} ${sourceStatement}`, resultSortedSql: `${sourcePreamble} ${sourceStatement} ORDER BY id` });

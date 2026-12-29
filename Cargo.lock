@@ -2629,6 +2629,7 @@ dependencies = [
  "dirs",
  "env_logger",
  "futures",
+ "libc",
  "log",
  "mysql_async",
  "reqwest 0.12.28",
@@ -2647,6 +2648,7 @@ dependencies = [
  "tower-http",
  "url",
  "uuid",
+ "winapi-util",
 ]
 
 [[package]]

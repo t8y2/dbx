@@ -1478,6 +1478,7 @@ fn query_result(columns: Vec<String>, rows: Vec<Vec<serde_json::Value>>, affecte
         column_sortables: Vec::new(),
         spatial_columns: Vec::new(),
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: Vec::new(),
         rows,
         affected_rows,

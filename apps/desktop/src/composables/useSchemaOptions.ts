@@ -1,5 +1,6 @@
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isSchemaAware as isSchemaAwareType, isSingleDatabase, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
+import { isKyuubiTrinoConnection } from "@/lib/database/jdbcDialect";
 import { sortSidebarNames } from "@/lib/database/databaseTree";
 import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import { loadingSchemaOptionsByKey, schemaOptionRequestGenerations, schemaOptionRequests, schemaOptionsByKey, schemaOptionsErrorByKey, supersedeSchemaOptionsRequests } from "@/lib/database/schemaOptionsCache";
@@ -30,14 +31,15 @@ export function useSchemaOptions() {
   }
 
   function isSchemaAware(connectionId: string): boolean {
-    return isSchemaAwareType(connectionStore.getConfig(connectionId)?.db_type);
+    const connection = connectionStore.getConfig(connectionId);
+    return isSchemaAwareType(connection?.db_type) || isKyuubiTrinoConnection(connection);
   }
 
   async function loadSchemaOptions(connectionId: string, database: string, force = false) {
     if (!isSchemaAware(connectionId)) return;
     const connection = connectionStore.getConfig(connectionId);
     const dbType = connection?.db_type;
-    if (!database && !isSingleDatabase(dbType) && !usesTreeSchemaMode(dbType)) return;
+    if (!database && !isSingleDatabase(dbType) && !usesTreeSchemaMode(dbType) && !isKyuubiTrinoConnection(connection)) return;
 
     // A forced read is a metadata freshness boundary: the picker may be holding
     // a list loaded before the schema set changed, or before the AI chat was

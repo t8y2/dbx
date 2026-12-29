@@ -64,8 +64,12 @@ fn quotes_identifiers_by_database_type() {
     assert_eq!(quote_table_identifier(Some(DatabaseType::Informix), "users_1"), "users_1");
     // SUNDB folds unquoted names to uppercase, so a simple lowercase name must stay
     // unquoted; quoting it preserved the case and the statement found no such table (#11986).
+    // Reserved spellings stay quoted (shared with the structure editor's Sundb arm, #18160),
+    // while STATUS (#18156) and YEAR (#12002) are not reserved and stay bare.
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "rs_salest_budget"), "rs_salest_budget");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "YEAR"), "YEAR");
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "ORDER"), "\"ORDER\"");
+    assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "comment"), "\"comment\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "user name"), "\"user name\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Sundb), "user\"name"), "\"user\"\"name\"");
     assert_eq!(quote_table_identifier(Some(DatabaseType::Jdbc), "users_1"), "users_1");

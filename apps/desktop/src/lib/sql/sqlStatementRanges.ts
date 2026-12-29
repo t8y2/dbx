@@ -3888,6 +3888,11 @@ export function isSqlServerSortableQuery(sql: string): boolean {
   return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
 }
 
+// 结果归属需要原始语句边界，执行范围会合并 DECLARE 和后续引用它的查询。
+export function sqlServerResultStatementRanges(sql: string, parameterOptions?: SqlParameterOptions): RawStatement[] {
+  return splitSqlStatementRanges(sql, "sqlserver", parameterOptions).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true }));
+}
+
 /** Detect implicit batches before rewriting and map sources when the statements allow it. */
 export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlParameterOptions): SqlServerResultBatch | undefined {
   const statements = splitSqlStatementRanges(sql, "sqlserver", parameterOptions);

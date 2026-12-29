@@ -333,25 +333,7 @@ import {
   type SqlVariableSyntaxToggles,
   updateSqlVariableSyntaxToggle,
 } from "@/lib/sql/sqlVariableSyntax";
-import {
-  buildMcpCherryStudioConfig,
-  buildMcpCodexConfig,
-  buildMcpDeepSeekHarnessConfig,
-  buildMcpJsonConfig,
-  buildMcpOpenCodeConfig,
-  buildMcpPiConfig,
-  buildMcpQoderConfig,
-  buildMcpTraeConfig,
-  buildMcpVsCodeConfig,
-  buildMcpWorkBuddyConfig,
-  buildMcpAntigravityConfig,
-  buildMcpAtomCodeConfig,
-  mcpWebBackendUrl,
-  mcpProfileEnv,
-  type McpHttpClientTab,
-  type McpLaunchConfig,
-  preferMcpNativeLaunch,
-} from "@/lib/mcp/mcpConfigTemplates";
+import { mcpWebBackendUrl, mcpProfileEnv, preferMcpNativeLaunch, MCP_STDIO_CLIENT_TABS, type McpHttpClientTab, type McpLaunchConfig, type McpStdioClientTab } from "@/lib/mcp/mcpConfigTemplates";
 import { beginMcpStatusRequest, createMcpStatusRefresh, mcpUpdateAvailability, verifiedNativeTarget, windowsMcpTarget } from "@/lib/mcp/mcpUpdateStatus";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import { addMcpAllowedToolName, customMcpAllowedToolNames, isMcpPolicyMutationBlocked, mcpExecutionModeFromPolicy, mcpPolicyFieldsForExecutionMode, MCP_PLUGIN_TOOLS_WILDCARD, toggleMcpAllowedToolName, type McpExecutionMode } from "@/lib/mcp/mcpPolicySelection";
@@ -4904,8 +4886,7 @@ async function exportDebugLogs() {
 }
 
 // ---------- MCP Server ----------
-type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity" | "atomcode";
-type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
+type McpCopyKind = "install-cmd" | "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpStdioClientTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -4918,7 +4899,7 @@ const mcpKeychainMessage = ref("");
 const mcpKeychainMessageError = ref(false);
 const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
 const mcpCopied = ref<"" | McpCopyKind>("");
-const mcpConfigTab = ref<McpConfigTab>("claude");
+const mcpConfigTab = ref<McpStdioClientTab>("claude");
 const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
@@ -5888,24 +5869,7 @@ const mcpLaunchConfig = computed<McpLaunchConfig | undefined>(() => {
   return env ? { command: "dbx-mcp-server", env } : undefined;
 });
 
-const mcpJsonRecommendedConfig = computed(() => buildMcpJsonConfig(mcpLaunchConfig.value));
-
-const mcpTraeRecommendedConfig = computed(() => buildMcpTraeConfig(mcpLaunchConfig.value));
-
-const mcpQoderRecommendedConfig = computed(() => buildMcpQoderConfig(mcpLaunchConfig.value));
-
-const mcpVsCodeRecommendedConfig = computed(() => buildMcpVsCodeConfig(mcpLaunchConfig.value));
-
-const mcpCherryStudioRecommendedConfig = computed(() => buildMcpCherryStudioConfig(mcpLaunchConfig.value));
-
-const mcpCodexRecommendedConfig = computed(() => buildMcpCodexConfig(mcpLaunchConfig.value));
-const mcpDeepSeekHarnessRecommendedConfig = computed(() => buildMcpDeepSeekHarnessConfig(mcpLaunchConfig.value));
-
-const mcpOpenCodeRecommendedConfig = computed(() => buildMcpOpenCodeConfig(mcpLaunchConfig.value));
-const mcpPiRecommendedConfig = computed(() => buildMcpPiConfig(mcpLaunchConfig.value));
-const mcpWorkBuddyRecommendedConfig = computed(() => buildMcpWorkBuddyConfig(mcpLaunchConfig.value));
-const mcpAntigravityRecommendedConfig = computed(() => buildMcpAntigravityConfig(mcpLaunchConfig.value));
-const mcpAtomCodeRecommendedConfig = computed(() => buildMcpAtomCodeConfig(mcpLaunchConfig.value));
+const mcpStdioClients = computed(() => MCP_STDIO_CLIENT_TABS.map((client) => ({ ...client, config: client.buildConfig(mcpLaunchConfig.value) })));
 
 const mcpWindowsVersionUnknown = computed(() => isWindows() && mcpStatus.value?.installation_source === "native" && !mcpStatus.value.current_version);
 const mcpStatusTone = computed<"ok" | "warning" | "muted">(() => {
@@ -15024,253 +14988,18 @@ LIMIT 100;</pre>
                     </div>
                     <Tabs v-model="mcpConfigTab" class="space-y-3">
                       <TabsList class="settings-mcp-config-tabs h-auto min-h-8 w-full min-w-0 max-w-full justify-start gap-1 overflow-x-auto overflow-y-hidden overscroll-x-contain group-data-horizontal/tabs:h-auto">
-                        <TabsTrigger value="claude" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Claude Code</TabsTrigger>
-                        <TabsTrigger value="cursor" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Cursor</TabsTrigger>
-                        <TabsTrigger value="codebuddy" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">CodeBuddy Code CLI</TabsTrigger>
-                        <TabsTrigger value="zcode" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">ZCode</TabsTrigger>
-                        <TabsTrigger value="trae" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">TRAE</TabsTrigger>
-                        <TabsTrigger value="vscode" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">VS Code</TabsTrigger>
-                        <TabsTrigger value="windsurf" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Windsurf</TabsTrigger>
-                        <TabsTrigger value="codex" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Codex</TabsTrigger>
-                        <TabsTrigger value="deepseek-harness" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">DeepSeek Harness</TabsTrigger>
-                        <TabsTrigger value="opencode" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">OpenCode</TabsTrigger>
-                        <TabsTrigger value="pi" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Pi</TabsTrigger>
-                        <TabsTrigger value="cherry-studio" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Cherry Studio</TabsTrigger>
-                        <TabsTrigger value="qoder" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Qoder</TabsTrigger>
-                        <TabsTrigger value="workbuddy" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">WorkBuddy</TabsTrigger>
-                        <TabsTrigger value="antigravity" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">Antigravity</TabsTrigger>
-                        <TabsTrigger value="atomcode" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">AtomCode</TabsTrigger>
+                        <TabsTrigger v-for="client in mcpStdioClients" :key="client.value" :value="client.value" class="settings-mcp-config-tab h-7 flex-none shrink-0 px-2.5">{{ client.label }}</TabsTrigger>
                       </TabsList>
 
-                      <TabsContent value="claude" class="m-0">
-                        <div class="relative rounded-md border bg-background p-3">
-                          <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpJsonRecommendedConfig }}</code></pre>
-                          <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('claude-config', mcpJsonRecommendedConfig)">
-                            <CheckCircle2 v-if="mcpCopied === 'claude-config'" class="h-3.5 w-3.5 text-green-500" />
-                            <Copy v-else class="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="cursor" class="m-0">
+                      <TabsContent v-for="client in mcpStdioClients" :key="client.value" :value="client.value" class="m-0">
                         <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpCursorConfigPath") }}
+                          <div v-if="client.hintKey" class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+                            {{ t(client.hintKey) }}
                           </div>
                           <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpJsonRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('cursor-config', mcpJsonRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'cursor-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="codebuddy" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpCodeBuddyConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpJsonRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('codebuddy-config', mcpJsonRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'codebuddy-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="zcode" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpZCodeConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpJsonRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('zcode-config', mcpJsonRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'zcode-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="trae" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpTraeConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpTraeRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('trae-config', mcpTraeRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'trae-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="vscode" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpVsCodeConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpVsCodeRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('vscode-config', mcpVsCodeRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'vscode-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="windsurf" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpWindsurfConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpJsonRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('windsurf-config', mcpJsonRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'windsurf-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="codex" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpCodexConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpCodexRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('codex-config', mcpCodexRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'codex-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="deepseek-harness" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpDeepSeekHarnessConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpDeepSeekHarnessRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('deepseek-harness-config', mcpDeepSeekHarnessRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'deepseek-harness-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="opencode" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpOpenCodeConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpOpenCodeRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('opencode-config', mcpOpenCodeRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'opencode-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="pi" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpPiConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpPiRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('pi-config', mcpPiRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'pi-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="cherry-studio" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpCherryStudioConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpCherryStudioRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('cherry-studio-config', mcpCherryStudioRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'cherry-studio-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="qoder" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpQoderConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpQoderRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('qoder-config', mcpQoderRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'qoder-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="workbuddy" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpWorkBuddyConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpWorkBuddyRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('workbuddy-config', mcpWorkBuddyRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'workbuddy-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="antigravity" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpAntigravityConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpAntigravityRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('antigravity-config', mcpAntigravityRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'antigravity-config'" class="h-3.5 w-3.5 text-green-500" />
-                              <Copy v-else class="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </div>
-                      </TabsContent>
-
-                      <TabsContent value="atomcode" class="m-0">
-                        <div class="space-y-2">
-                          <div class="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-                            {{ t("settings.mcpAtomCodeConfigPath") }}
-                          </div>
-                          <div class="relative rounded-md border bg-background p-3">
-                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ mcpAtomCodeRecommendedConfig }}</code></pre>
-                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText('atomcode-config', mcpAtomCodeRecommendedConfig)">
-                              <CheckCircle2 v-if="mcpCopied === 'atomcode-config'" class="h-3.5 w-3.5 text-green-500" />
+                            <pre class="overflow-x-auto whitespace-pre text-xs leading-relaxed"><code>{{ client.config }}</code></pre>
+                            <Button type="button" variant="outline" size="icon" class="absolute right-2 top-2 h-7 w-7" :title="t('common.copy')" @click="copyMcpText(`${client.value}-config`, client.config)">
+                              <CheckCircle2 v-if="mcpCopied === `${client.value}-config`" class="h-3.5 w-3.5 text-green-500" />
                               <Copy v-else class="h-3.5 w-3.5" />
                             </Button>
                           </div>

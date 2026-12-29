@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import en from "@/i18n/locales/en";
 import {
   buildMcpCherryStudioConfig,
   buildMcpCodexConfig,
@@ -13,17 +14,14 @@ import {
   buildMcpHttpWindsurfConfig,
   buildMcpJsonConfig,
   buildMcpOpenCodeConfig,
-  buildMcpPiConfig,
   buildMcpQoderConfig,
   buildMcpTraeConfig,
   buildMcpVsCodeConfig,
-  buildMcpWorkBuddyConfig,
-  buildMcpAntigravityConfig,
-  buildMcpAtomCodeConfig,
   MCP_HTTP_CLIENT_TABS,
   MCP_HTTP_TOKEN_ENV_VAR,
   MCP_HTTP_TOKEN_PLACEHOLDER,
   MCP_HTTP_VSCODE_TOKEN_INPUT_ID,
+  MCP_STDIO_CLIENT_TABS,
   mcpWebBackendUrl,
   mcpProfileEnv,
   preferMcpNativeLaunch,
@@ -42,21 +40,8 @@ describe("MCP config templates", () => {
     const shim = { command: "node", args: ["/old/shim.js"], env: { DBX_DATA_DIR: "/custom/data" } };
     const native = preferMcpNativeLaunch(shim, binary);
     expect(native).toEqual({ command: binary, env: shim.env });
-    for (const builder of [
-      buildMcpJsonConfig,
-      buildMcpTraeConfig,
-      buildMcpQoderConfig,
-      buildMcpVsCodeConfig,
-      buildMcpCherryStudioConfig,
-      buildMcpCodexConfig,
-      buildMcpDeepSeekHarnessConfig,
-      buildMcpOpenCodeConfig,
-      buildMcpPiConfig,
-      buildMcpWorkBuddyConfig,
-      buildMcpAntigravityConfig,
-      buildMcpAtomCodeConfig,
-    ]) {
-      const result = builder(native);
+    for (const { buildConfig } of MCP_STDIO_CLIENT_TABS) {
+      const result = buildConfig(native);
       expect(result).toContain(JSON.stringify(binary));
       expect(result).toContain("DBX_DATA_DIR");
       expect(result).not.toContain("shim.js");
@@ -90,45 +75,25 @@ describe("MCP config templates", () => {
     expect(config).not.toHaveProperty("mcp");
   });
 
-  it("builds the standard mcpServers JSON used by the Pi agent", () => {
-    expect(JSON.parse(buildMcpPiConfig())).toEqual({
-      mcpServers: {
-        dbx: {
-          command: "dbx-mcp-server",
-        },
-      },
+  it("gives every client that reads the standard mcpServers JSON the same config", () => {
+    const launch = { command: "npx", args: ["-y", "@dbx-app/mcp-server"], env: { DBX_DATA_DIR: "D:\\DBX Data" } };
+    const standard = JSON.stringify({ mcpServers: { dbx: launch } });
+    const clients = MCP_STDIO_CLIENT_TABS.filter(({ buildConfig }) => {
+      const config = buildConfig(launch);
+      return config.startsWith("{") && JSON.stringify(JSON.parse(config)) === standard;
     });
-    expect(buildMcpPiConfig({ command: "npx", args: ["-y", "@dbx-app/mcp-server"] })).toContain('"npx"');
+
+    expect(clients.map(({ value }) => value)).toEqual(["claude", "cursor", "codebuddy", "zcode", "trae", "windsurf", "pi", "qoder", "workbuddy", "antigravity", "atomcode"]);
   });
 
-  it("builds the standard mcpServers JSON used by WorkBuddy", () => {
-    const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
+  it("lists every client once, with a path hint for all but Claude Code", () => {
+    const values = MCP_STDIO_CLIENT_TABS.map(({ value }) => value);
 
-    expect(JSON.parse(buildMcpWorkBuddyConfig(launch))).toEqual({
-      mcpServers: {
-        dbx: launch,
-      },
-    });
-  });
-
-  it("builds the standard mcpServers JSON used by Antigravity", () => {
-    const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
-
-    expect(JSON.parse(buildMcpAntigravityConfig(launch))).toEqual({
-      mcpServers: {
-        dbx: launch,
-      },
-    });
-  });
-
-  it("builds the standard mcpServers JSON used by AtomCode", () => {
-    const launch = { command: "dbx-mcp-server", env: { DBX_DATA_DIR: "D:\\DBX Data" } };
-
-    expect(JSON.parse(buildMcpAtomCodeConfig(launch))).toEqual({
-      mcpServers: {
-        dbx: launch,
-      },
-    });
+    expect(new Set(values).size).toBe(values.length);
+    for (const { value, hintKey } of MCP_STDIO_CLIENT_TABS) {
+      if (value === "claude") expect(hintKey).toBeUndefined();
+      else expect(en.settings).toHaveProperty(hintKey!.replace("settings.", ""));
+    }
   });
 
   it("builds standard JSON configs with a direct node launch command", () => {

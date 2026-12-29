@@ -131,21 +131,34 @@ export function buildMcpOpenCodeConfig(config?: McpLaunchConfig): string {
   return JSON.stringify({ mcp: { dbx } }, null, 2);
 }
 
-export function buildMcpPiConfig(config?: McpLaunchConfig): string {
-  return buildMcpJsonConfig(config);
+export type McpStdioClientTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity" | "atomcode";
+
+export interface McpStdioClientTabOption {
+  value: McpStdioClientTab;
+  label: string;
+  hintKey?: string;
+  buildConfig: (config?: McpLaunchConfig) => string;
 }
 
-export function buildMcpWorkBuddyConfig(config?: McpLaunchConfig): string {
-  return buildMcpJsonConfig(config);
-}
-
-export function buildMcpAntigravityConfig(config?: McpLaunchConfig): string {
-  return buildMcpJsonConfig(config);
-}
-
-export function buildMcpAtomCodeConfig(config?: McpLaunchConfig): string {
-  return buildMcpJsonConfig(config);
-}
+/** To support another client, add a row; one that reads the standard `mcpServers` JSON uses `buildMcpJsonConfig`. */
+export const MCP_STDIO_CLIENT_TABS: readonly McpStdioClientTabOption[] = [
+  { value: "claude", label: "Claude Code", buildConfig: buildMcpJsonConfig },
+  { value: "cursor", label: "Cursor", hintKey: "settings.mcpCursorConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "codebuddy", label: "CodeBuddy Code CLI", hintKey: "settings.mcpCodeBuddyConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "zcode", label: "ZCode", hintKey: "settings.mcpZCodeConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "trae", label: "TRAE", hintKey: "settings.mcpTraeConfigPath", buildConfig: (config) => buildMcpTraeConfig(config) },
+  { value: "vscode", label: "VS Code", hintKey: "settings.mcpVsCodeConfigPath", buildConfig: buildMcpVsCodeConfig },
+  { value: "windsurf", label: "Windsurf", hintKey: "settings.mcpWindsurfConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "codex", label: "Codex", hintKey: "settings.mcpCodexConfigPath", buildConfig: buildMcpCodexConfig },
+  { value: "deepseek-harness", label: "DeepSeek Harness", hintKey: "settings.mcpDeepSeekHarnessConfigPath", buildConfig: buildMcpDeepSeekHarnessConfig },
+  { value: "opencode", label: "OpenCode", hintKey: "settings.mcpOpenCodeConfigPath", buildConfig: buildMcpOpenCodeConfig },
+  { value: "pi", label: "Pi", hintKey: "settings.mcpPiConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "cherry-studio", label: "Cherry Studio", hintKey: "settings.mcpCherryStudioConfigPath", buildConfig: buildMcpCherryStudioConfig },
+  { value: "qoder", label: "Qoder", hintKey: "settings.mcpQoderConfigPath", buildConfig: (config) => buildMcpQoderConfig(config) },
+  { value: "workbuddy", label: "WorkBuddy", hintKey: "settings.mcpWorkBuddyConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "antigravity", label: "Antigravity", hintKey: "settings.mcpAntigravityConfigPath", buildConfig: buildMcpJsonConfig },
+  { value: "atomcode", label: "AtomCode", hintKey: "settings.mcpAtomCodeConfigPath", buildConfig: buildMcpJsonConfig },
+];
 
 export const MCP_HTTP_TOKEN_ENV_VAR = "DBX_MCP_TOKEN";
 export const MCP_HTTP_TOKEN_PLACEHOLDER = "<YOUR_DBX_MCP_TOKEN>";

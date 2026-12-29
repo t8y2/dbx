@@ -16,6 +16,7 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -486,10 +487,12 @@ class InformixAgentTest {
     @Test
     void resolvesUtf8DatabaseLocaleFromSysmasterOnLocaleMismatchAndCachesResult() throws Exception {
         List<String> attemptedUrls = new ArrayList<>();
+        Map<String, String> properties = Map.of("DELIMIDENT", "y", "customFlag", "keep");
         Connection targetConn = stubConnection(null);
         Connection probeConn = stubConnection("en_US.57372   ");
         InformixAgent agent = new InformixAgent((url, params) -> {
             attemptedUrls.add(url);
+            Assertions.assertEquals(properties, params.getJdbc_driver_properties());
             if (url.contains("/sysmaster:")) {
                 return probeConn;
             }
@@ -499,6 +502,7 @@ class InformixAgentTest {
             throw new SQLException("Database locale information mismatch.", "IX000", -23197);
         });
         ConnectParams params = new ConnectParams("10.0.0.1", 9088, "utf8_db", "informix", "pw", "", "", false);
+        params.setJdbc_driver_properties(properties);
 
         Assertions.assertSame(targetConn, agent.openConnection(params));
         Assertions.assertSame(targetConn, agent.openConnection(params));

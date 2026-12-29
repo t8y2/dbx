@@ -1514,6 +1514,27 @@ fn is_positive_mysql_builtin_aggregate(sql: &str, function: &Function, canonical
     }
 }
 
+// 只接受可确认的 MySQL 内置排名函数，窗口内的分区和排序表达式仍由访问器逐项检查。
+fn is_mysql_ranking_window(sql: &str, function: &Function) -> bool {
+    let [part] = function.name.0.as_slice() else { return false };
+    let Some(name) = part.as_ident() else { return false };
+    let Some(sqlparser::ast::WindowType::WindowSpec(window)) = &function.over else { return false };
+    let FunctionArguments::List(args) = &function.args else { return false };
+    name.quote_style.is_none()
+        && ["row_number", "rank", "dense_rank"].iter().any(|builtin| name.value.eq_ignore_ascii_case(builtin))
+        && sql_char_at(sql, name.span.end) == Some('(')
+        && !function.uses_odbc_syntax
+        && function.parameters == FunctionArguments::None
+        && function.filter.is_none()
+        && function.null_treatment.is_none()
+        && function.within_group.is_empty()
+        && args.args.is_empty()
+        && args.clauses.is_empty()
+        && args.duplicate_treatment.is_none()
+        && window.window_name.is_none()
+        && window.window_frame.is_none()
+}
+
 /// Full-statement allowlist scan. Deliberately uses the `visitor`-feature walk
 /// (covers CTE bodies, FROM subqueries, LATERAL derived tables and ORDER BY
 /// expressions) instead of `visit_expressions`, which skips FROM subqueries.
@@ -1531,6 +1552,9 @@ impl Visitor for ProofFunctionVisitor<'_> {
     fn pre_visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let Expr::Function(function) = expr {
             if function.over.is_some() {
+                if self.mysql_source_sql.is_some_and(|sql| is_mysql_ranking_window(sql, function)) {
+                    return ControlFlow::Continue(());
+                }
                 self.rejected = true;
                 return ControlFlow::Break(());
             }

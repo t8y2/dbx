@@ -55,9 +55,9 @@ export function initialComparison(sources: OpenResultSource[], tabId: string, ru
 }
 
 // Guard both sides against a closed tab, eviction and reuse of the same slot.
-export function currentComparison(sources: OpenResultSource[], tabs: readonly QueryTab[]): boolean {
+export function comparisonAvailability(sources: OpenResultSource[], tabs: readonly QueryTab[]): boolean[] {
   const byId = new Map(tabs.map((tab) => [tab.id, tab]));
-  return sources.every((source) => {
+  return sources.map((source) => {
     const tab = byId.get(source.tabId);
     if (!tab || tab.mode !== "query" || tab.isExecuting) return false;
     const slot = source.runId === tab.activeResultRunId ? tab : tab.resultRuns?.find((run) => run.id === source.runId);

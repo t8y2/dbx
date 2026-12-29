@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createApp, h, nextTick } from "vue";
+import { createApp, h, nextTick, shallowRef } from "vue";
 import { expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { QueryTab } from "@/types/database";
@@ -27,11 +27,13 @@ vi.mock("./ResultSetComparisonGrid.vue", async () => {
 });
 it("compares two independent sources, excluding the other side and retaining loaded-only mode", async () => {
   const host = document.createElement("div");
-  const sources = comparisonSources(["dev", "qa", "prod"].map((id, i) => ({ id, connectionId: id, title: "query", database: "sales", mode: "query", result: { columns: ["id"], rows: [[i]], affected_rows: 0, execution_time_ms: 1, has_more: false } }) as QueryTab)).map((s) => ({
+  const tabs = shallowRef(["dev", "qa", "prod"].map((id, i) => ({ id, connectionId: id, title: "query", database: "sales", mode: "query", result: { columns: ["id"], rows: [[i]], affected_rows: 0, execution_time_ms: 1, has_more: false } }) as QueryTab));
+  const sources = comparisonSources(tabs.value).map((s) => ({
     ...s,
     connectionName: s.location.connectionId,
   }));
-  const app = createApp({ render: () => h(OpenResultComparisonDialog, { sources, pair: [0, 1] }) });
+  const onClose = vi.fn();
+  const app = createApp({ render: () => h(OpenResultComparisonDialog, { sources, pair: [0, 1], tabs: tabs.value, onClose }) });
   app.use(i18n).mount(host);
   try {
     const [left, right] = host.querySelectorAll("select");
@@ -43,6 +45,13 @@ it("compares two independent sources, excluding the other side and retaining loa
     expect(left!.options[2]?.disabled).toBe(true);
     expect(left!.options[1]?.disabled).toBe(false);
     expect([...host.querySelectorAll("[data-loaded-only=true]")].map((el) => el.textContent)).toEqual(["dev", "prod"]);
+    tabs.value = [tabs.value[0]!, tabs.value[2]!];
+    await nextTick();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(left!.options[1]?.disabled).toBe(true);
+    tabs.value = [tabs.value[0]!];
+    await nextTick();
+    expect(onClose).toHaveBeenCalledOnce();
   } finally {
     app.unmount();
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { comparisonSources, currentComparison, initialComparison } from "./openResultComparison";
+import { comparisonSources, initialComparison } from "./openResultComparison";
 import { computed, inject, ref, shallowRef, defineAsyncComponent, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
@@ -881,12 +881,6 @@ function compareWithOpenResult(runId = props.activeTab.activeResultRunId) {
   }
   openComparison.value = { sources, pair };
 }
-watch(
-  () => !openComparison.value || currentComparison(openComparison.value.sources, queryStore.tabs),
-  (current) => {
-    if (!current) openComparison.value = undefined;
-  },
-);
 watch(
   () => props.activeTab.id,
   () => {
@@ -2310,7 +2304,7 @@ function resultRunContextMenuItems(run: (typeof resultRuns.value)[number]): Cont
   const savedRuns = props.activeTab.resultRuns ?? [];
   const index = savedRuns.findIndex((item) => item.id === run.id);
   return [
-    ...(props.activeTab.mode === "query" ? [{ label: t("tabs.compareResultsTitle"), icon: Columns2, action: () => compareWithOpenResult(run.id) }] : []),
+    ...(props.activeTab.mode === "query" && comparisonSources([props.activeTab]).some((source) => source.runId === run.id) ? [{ label: t("tabs.compareResultsTitle"), icon: Columns2, action: () => compareWithOpenResult(run.id) }] : []),
     {
       label: t("tabs.renameResultRun"),
       action: () => openResultRunRename(run),
@@ -4747,7 +4741,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
-    <OpenResultComparisonDialog v-if="openComparison" :sources="openComparison.sources" :pair="openComparison.pair" @close="openComparison = undefined" />
+    <OpenResultComparisonDialog v-if="openComparison" :sources="openComparison.sources" :pair="openComparison.pair" :tabs="queryStore.tabs" @close="openComparison = undefined" />
     <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>

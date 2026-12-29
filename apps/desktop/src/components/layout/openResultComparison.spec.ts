@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { QueryResult, QueryTab, QueryResultRun } from "@/types/database";
-import { comparisonSources, currentComparison, initialComparison } from "./openResultComparison";
+import { comparisonSources, comparisonAvailability, initialComparison } from "./openResultComparison";
 const result = (value: number): QueryResult => ({ columns: ["id"], rows: [[value]], affected_rows: 0, execution_time_ms: 1, has_more: false });
 const tab = (id: string, values: QueryResult[]) => ({ mode: "query", id, connectionId: "new", database: "default", schema: "unrelated", title: "Query", results: values, result: values[0] }) as QueryTab;
 describe("loaded result comparisons", () => {
@@ -32,21 +32,27 @@ describe("loaded result comparisons", () => {
     expect(items.map((s) => s.location.connectionId)).toEqual(["old", "peer"]);
     expect(initialComparison(items, "tab", "other", 0)).toEqual([1, 0]);
     expect(initialComparison(items, "tab", "disk", 0)).toBeUndefined();
-    expect(currentComparison(items, [t])).toBe(true);
+    expect(comparisonAvailability(items, [t]).every(Boolean)).toBe(true);
     t.resultRuns!.pop();
     t.resultRuns!.splice(1, 1);
-    expect(currentComparison(items, [t])).toBe(false);
+    expect(comparisonAvailability(items, [t]).every(Boolean)).toBe(false);
   });
   it("invalidates a closed, rerun or replaced source even when result slots are reused", () => {
     const a = tab("a", [result(1)]),
       b = tab("b", [result(2)]);
     const items = comparisonSources([a, b]);
-    expect(currentComparison(items, [a])).toBe(false);
+    expect(comparisonAvailability(items, [a]).every(Boolean)).toBe(false);
     b.resultViewGeneration = "new";
-    expect(currentComparison(items, [a, b])).toBe(false);
+    expect(comparisonAvailability(items, [a, b]).every(Boolean)).toBe(false);
     b.resultViewGeneration = undefined;
     b.results = [result(3)];
-    expect(currentComparison(items, [a, b])).toBe(false);
+    expect(comparisonAvailability(items, [a, b]).every(Boolean)).toBe(false);
+  });
+  it("keeps the active pair when an unrelated result is evicted", () => {
+    const tabs = ["a", "b", "c"].map((id, i) => tab(id, [result(i)]));
+    const items = comparisonSources(tabs);
+    tabs[2]!.resultCacheState = "disk";
+    expect(comparisonAvailability(items, tabs)).toEqual([true, true, false]);
   });
   it("omits nonquery and evicted tabs and never compares one result with itself", () => {
     const t = tab("a", [result(1)]);

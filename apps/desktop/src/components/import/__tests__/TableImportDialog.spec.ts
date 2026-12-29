@@ -63,7 +63,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string, filename = "incoming.csv") {
+async function openWithCsv(prefillTable?: string, filename: string | string[] = "incoming.csv") {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -71,9 +71,18 @@ async function openWithCsv(prefillTable?: string, filename = "incoming.csv") {
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], filename)] });
+  Object.defineProperty(input, "files", { value: [filename].flat().map((name) => new File(["id\n1\n"], name)) });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
+}
+
+async function fillExcelRule(index: number, replacement: string) {
+  await vi.waitFor(() => expect(dialog()?.querySelectorAll("[data-excel-rule]")).toHaveLength(index + 1));
+  const inputs = dialog()!.querySelectorAll("[data-excel-rule]")[index]!.querySelectorAll("input");
+  ["男", replacement].forEach((value, i) => {
+    inputs[i]!.value = value;
+    inputs[i]!.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 beforeEach(() => {
@@ -96,25 +105,38 @@ describe("TableImportDialog", () => {
     await openWithCsv("customers", "incoming.xlsx");
     await click("Next");
     await click("Add value mapping");
-    const enter = async (index: number) => {
-      await vi.waitFor(() => expect(dialog()?.querySelectorAll("[data-excel-rule]")).toHaveLength(index + 1));
-      const inputs = dialog()!.querySelectorAll("[data-excel-rule]")[index]!.querySelectorAll("input");
-      ["男", "1"].forEach((value, i) => {
-        inputs[i]!.value = value;
-        inputs[i]!.dispatchEvent(new Event("input", { bubbles: true }));
-      });
-    };
     await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
-    await enter(0);
+    await fillExcelRule(0, "1");
     await vi.waitFor(() => expect(dialog()?.querySelector("tbody td span")?.textContent?.trim()).toBe("1"));
     await click("Add value mapping");
-    await enter(1);
+    await fillExcelRule(1, "1");
     await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
     dialog()!.querySelectorAll("[data-excel-rule]")[1]!.querySelector("button")!.click();
     await click("Next");
     await click("Start Import");
     await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
     expect(backend.importTableFile.mock.calls[0]?.[0].parseOptions.excelValueMaps).toEqual({ id: { 男: "1" } });
+  });
+
+  it("keeps Excel value mappings isolated when switching and submitting batch tasks", async () => {
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv(undefined, ["first.xlsx", "second.xlsx"]);
+    await click("Next");
+    await click("Add value mapping");
+    await fillExcelRule(0, "1");
+    await click("second");
+    await vi.waitFor(() => expect(dialog()?.querySelector("[data-excel-rule]")).toBeNull());
+    await click("Add value mapping");
+    await fillExcelRule(0, "2");
+    await click("first");
+    await vi.waitFor(() => expect(dialog()?.querySelectorAll<HTMLInputElement>("[data-excel-rule] input")[1]?.value).toBe("1"));
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledTimes(2));
+    expect(backend.importTableFile.mock.calls.map(([request]) => [request.table, request.parseOptions.excelValueMaps])).toEqual([
+      ["first", { id: { 男: "1" } }],
+      ["second", { id: { 男: "2" } }],
+    ]);
   });
 
   it.each([

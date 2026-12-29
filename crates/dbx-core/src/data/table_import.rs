@@ -8371,14 +8371,25 @@ fn validated_prepared_import_source(
     if prepared.columns.is_empty() || prepared.total_rows == 0 {
         return None;
     }
-    // Preview rows are reusable only while the source metadata and all parse options still match.
+    // A value mapping added after preview changes the inference sample, but not the
+    // worksheet columns. Reuse only the header if every other option still matches.
     let fingerprint = import_source_fingerprint(&request.file_path, format, &request.parse_options).ok()?;
-    if fingerprint != prepared.fingerprint {
-        return None;
-    }
+    let rows = if fingerprint == prepared.fingerprint {
+        prepared.rows.clone()
+    } else {
+        if format != TableImportSourceFormat::Excel || request.parse_options.excel_value_maps.is_empty() {
+            return None;
+        }
+        let mut preview_options = request.parse_options.clone();
+        preview_options.excel_value_maps.clear();
+        if import_source_fingerprint(&request.file_path, format, &preview_options).ok()? != prepared.fingerprint {
+            return None;
+        }
+        Vec::new()
+    };
     Some(ParsedImportFile {
         columns: prepared.columns.clone(),
-        rows: prepared.rows.clone(),
+        rows,
         total_rows: prepared.total_rows,
         sql_hex_literals: format == TableImportSourceFormat::Sql
             && request.parse_options.sql_dialect.is_some_and(sql_import_supports_hex_literals),
@@ -12044,6 +12055,37 @@ second</t></si>
     }
 
     #[test]
+    fn legacy_xls_maps_only_text_in_the_selected_column() {
+        let mut cells = Range::new((0, 0), (1, 1));
+        cells.set_value((0, 0), Data::String("A".into()));
+        cells.set_value((0, 1), Data::String("A".into()));
+        cells.set_value((1, 0), Data::Int(1));
+        let options = TableImportParseOptions {
+            has_header: Some(false),
+            excel_value_maps: BTreeMap::from([(
+                "column_1".into(),
+                BTreeMap::from([("A".into(), "1".into()), ("1".into(), "other".into())]),
+            )]),
+            ..Default::default()
+        };
+        let parsed = parse_xlsx_range(
+            &cells,
+            &options,
+            10,
+            &HashMap::new(),
+            &HashSet::new(),
+            true,
+            xlsx_cell_label_with_temporal_kind,
+            xlsx_cell_value_with_temporal_kind,
+            xlsx_cell_text_value,
+            xlsx_cell_is_numeric,
+            xlsx_cell_is_empty,
+        )
+        .unwrap();
+        assert_eq!(serde_json::json!(parsed.rows), serde_json::json!([["1", "A"], [1, null]]));
+    }
+
+    #[test]
     fn legacy_xls_rejects_numeric_to_text_without_affecting_numeric_targets() {
         let path = std::env::temp_dir().join(format!("dbx-table-import-formatted-{}.xls", uuid::Uuid::new_v4()));
         std::fs::write(&path, include_bytes!("../../tests/fixtures/issue3683-formatted-numbers.xls")).unwrap();
@@ -14253,6 +14295,56 @@ second</t></si>
         let rows =
             crate::db::sqlite::execute_query(&sqlite, "SELECT code,label FROM items ORDER BY code").await.unwrap().rows;
         assert_eq!(serde_json::json!(rows), serde_json::json!([[1, "男"], [2, "unknown"]]));
+
+        // Preview sees only column B. A later row starts in A and would shift the mapped values.
+        let sparse = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>
+            <row r="1"><c r="B1" t="inlineStr"><is><t>男</t></is></c></row>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>女</t></is></c></row>
+        </sheetData></worksheet>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sparse, None)).unwrap();
+        request.import_id = "map-sparse".into();
+        request.parse_options = TableImportParseOptions { title_row: Some(0), ..Default::default() };
+        let (preview, _) = parse_xlsx_preview_file_with_options(&request.file_path, &request.parse_options, 1).unwrap();
+        assert_eq!(preview.columns, ["column_1"]);
+        request.prepared_source = Some(TableImportPreparedSource {
+            fingerprint: import_source_fingerprint(
+                &request.file_path,
+                TableImportSourceFormat::Excel,
+                &request.parse_options,
+            )
+            .unwrap(),
+            columns: preview.columns,
+            rows: preview.rows,
+            total_rows: preview.total_rows,
+            total_rows_exact: false,
+            effective_encoding: None,
+        });
+        request.mappings.truncate(1);
+        request.mappings[0].source_column = "column_1".into();
+        request
+            .parse_options
+            .excel_value_maps
+            .insert("column_1".into(), BTreeMap::from([("男".into(), "1".into()), ("女".into(), "2".into())]));
+        let prepared = validated_prepared_import_source(&request, TableImportSourceFormat::Excel).unwrap();
+        assert_eq!(prepared.columns, ["column_1"]);
+        assert!(prepared.rows.is_empty());
+        request.parse_options.sheet_index = Some(1);
+        assert!(validated_prepared_import_source(&request, TableImportSourceFormat::Excel).is_none());
+        request.parse_options.sheet_index = None;
+        let error = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("columns confirmed by the preview"), "{error}");
+        let remaining =
+            crate::db::sqlite::execute_query(&sqlite, "SELECT code,label FROM items ORDER BY code").await.unwrap().rows;
+        assert_eq!(remaining, rows);
     }
 
     #[tokio::test]

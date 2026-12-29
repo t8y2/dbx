@@ -781,7 +781,7 @@ const activeOutputView = computed<TabOutputView>({
     if (tab) queryStore.updateTabUiState(tab.id, { activeOutputView: view });
   },
 });
-const queryEditorDdlTarget = ref<{ connectionId: string; database: string; catalog?: string; schema?: string; tableName: string; objectType?: ObjectSourceKind } | null>(null);
+const queryEditorDdlTarget = ref<{ connectionId: string; database: string; catalog?: string; schema?: string; tableName: string; objectType?: ObjectSourceKind; column?: SqlObjectNavigationTarget["ddlColumn"] } | null>(null);
 const queryEditorObjectSourceTarget = ref<{
   connectionId: string;
   database: string;
@@ -4246,7 +4246,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
 function onViewTableDdl(table: SqlObjectNavigationTarget) {
   const target = tableTargetFromActiveTab(table);
   if (!target) return;
-  queryEditorDdlTarget.value = { ...target, objectType: sqlObjectNavigationSourceKind(table) };
+  queryEditorDdlTarget.value = { ...target, objectType: sqlObjectNavigationSourceKind(table), column: table.ddlColumn };
   showQueryEditorDdlDialog.value = true;
 }
 
@@ -7091,6 +7091,7 @@ onUnmounted(() => {
         :catalog="queryEditorDdlTarget.catalog"
         :schema="queryEditorDdlTarget.schema"
         :table-name="queryEditorDdlTarget.tableName"
+        :column="queryEditorDdlTarget.column"
         :object-type="queryEditorDdlTarget.objectType"
         :database-type="queryEditorDdlDatabaseType"
         :dialect="queryEditorDdlDialect"

@@ -1,6 +1,6 @@
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { connectionObjectTreeNodeSchema, connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
-import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
+import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type ExtractedSqlIdentifierPart, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { ActiveTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
@@ -68,9 +68,13 @@ export function queryCursorTableCandidate(tab: QueryTab | undefined | null, data
 }
 
 export function queryTableCandidateAtSqlPosition(input: QueryTableCandidateAtPositionInput): QueryCursorTableCandidate | null {
+  return queryTableCandidateFromIdentifierParts(input, extractQualifiedIdentifierPartsAt(input.sql, input.position));
+}
+
+export function queryTableCandidateFromIdentifierParts(input: Omit<QueryTableCandidateAtPositionInput, "sql" | "position">, identifiers: readonly ExtractedSqlIdentifierPart[]): QueryCursorTableCandidate | null {
   const dialect = sqlSemanticDialectFor({ databaseType: input.databaseType });
   // View-data SQL quotes resolved names, so fold only unquoted input exactly as the database does before quoting it again.
-  const parts = extractQualifiedIdentifierPartsAt(input.sql, input.position).map((part) => dialect.normalizeIdentifier(part.value, part.quoted));
+  const parts = identifiers.map((part) => dialect.normalizeIdentifier(part.value, part.quoted));
   if (parts.length === 0) return null;
 
   const tableName = parts[parts.length - 1];

@@ -3698,6 +3698,18 @@ public final class DamengAgent extends AbstractJdbcAgent {
         );
     }
 
+    @Override
+    public List<QueryResult> executeQueryResults(String sql, String schema, ExecuteQueryOptions options) {
+        if (!isDbmsOutputStatement(sql)) {
+            return List.of(executeQuery(sql, schema, options));
+        }
+        uncheckedVoid(() -> initializeDbmsOutputIfNeeded(sql));
+        return JdbcExecutor.current().executeAll(
+            requireConnected(), sql, options.getMaxRows(), options.getFetchSize(), options.getTimeoutSecs(),
+            this::resultValue, schema, this::setSchemaSQL, DamengAgent::statementPrintMessages
+        );
+    }
+
     static List<String> statementPrintMessages(Statement statement) {
         try {
             Object target = statement;

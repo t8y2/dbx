@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Loader2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
+import { useResultCountDisplay } from "@/composables/useResultCountDisplay";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -21,6 +22,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const displayResultCount = useResultCountDisplay();
 const pageInput = ref(String(props.currentPage));
 const maximumPage = computed(() => Math.max(1, Math.ceil(props.totalRows / props.pageSize)));
 const pageSizeOptions = computed(() => [...new Set([...DOLT_DIFF_PAGE_SIZE_OPTIONS, props.pageSize])].sort((left, right) => left - right));
@@ -53,7 +55,7 @@ function selectPageSize(value: unknown) {
 
 <template>
   <div class="flex min-h-[30px] shrink-0 items-center gap-2 border-t bg-muted/30 px-1.5 py-0.5 pl-2">
-    <span class="text-[11px] text-muted-foreground">{{ t("grid.totalRows", { count: totalRows }) }}</span>
+    <span class="text-[11px] text-muted-foreground">{{ t("grid.totalRows", { count: displayResultCount(totalRows) }) }}</span>
     <div class="ml-auto flex min-w-max items-center gap-1">
       <Loader2 v-if="loading" class="h-3 w-3 animate-spin text-muted-foreground" />
       <Select :model-value="String(pageSize)" :disabled="loading" @update:model-value="selectPageSize">

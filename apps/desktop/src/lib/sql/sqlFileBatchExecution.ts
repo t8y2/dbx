@@ -284,7 +284,8 @@ export function deriveInitialPerFileOverrides(filePaths: readonly string[], glob
     if (normalizedRemembered.connectionId === normalizedGlobal.connectionId) {
       overrides[filePath] = {
         ...(normalizedRemembered.database !== normalizedGlobal.database ? { database: normalizedRemembered.database } : {}),
-        ...(normalizedRemembered.schema !== normalizedGlobal.schema ? { schema: normalizedRemembered.schema ?? "" } : {}),
+        // 跨库时不能继承全局schema，同名也要保留，空串表示使用目标库的默认schema。
+        ...(normalizedRemembered.schema || normalizedGlobal.schema ? { schema: normalizedRemembered.schema ?? "" } : {}),
       };
     } else {
       overrides[filePath] = {

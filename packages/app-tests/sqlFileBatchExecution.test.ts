@@ -41,6 +41,14 @@ test("resolves global defaults and per-file connection/database overrides", () =
   assert.equal(pruned["/batch/b.sql"]?.connectionId, "pg-1");
 });
 
+test("restores a remembered schema even when another database uses the same schema name", () => {
+  const globalTarget = { connectionId: "pg", database: "db1", schema: "tenant" };
+  const remembered = { connectionId: "pg", database: "db2", schema: "tenant" };
+  const overrides = deriveInitialPerFileOverrides(["/batch/b.sql"], globalTarget, () => remembered);
+  const { connectionId, database, schema } = resolveSqlFileTarget("/batch/b.sql", globalTarget, overrides);
+  assert.deepEqual({ connectionId, database, schema }, remembered);
+});
+
 test("groups consecutive batch files by resolved target without reordering", () => {
   const files = ["/batch/1.sql", "/batch/2.sql", "/batch/3.sql", "/batch/4.sql"];
   const targets: SqlFileTargetConfig[] = [

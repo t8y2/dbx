@@ -94,7 +94,7 @@ func TestExecuteOracleSelectFallsBackWhenValueRewriteCannotConvertGeometry(t *te
 					return queryResult{Columns: []string{"ID", "GEOM"}, Rows: [][]any{{"1", "<SDO_GEOMETRY>"}}}, nil
 				}
 			},
-			func(string) (string, error) { return rewrittenSQL, nil },
+			func(string, error) (string, error) { return rewrittenSQL, nil },
 			func(sqlText string, err error) (string, bool) {
 				if sqlText != originalSQL || !errors.Is(err, spatialUnavailableErr) {
 					t.Fatalf("fallback(%q, %v): want the original SQL and the rewrite error", sqlText, err)

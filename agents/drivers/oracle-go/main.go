@@ -5259,7 +5259,7 @@ func oraclePagedRetrySQL(sqlText string, loadColumns oracleColumnMetaLoader, err
 	if !shouldRetryOracleXMLTypeRewrite(err) {
 		return "", false
 	}
-	rewritten, rewriteErr := rewriteOracleSelectSQL(sqlText, loadColumns, false)
+	rewritten, rewriteErr := rewriteOracleDecodeFailure(sqlText, loadColumns, err)
 	if rewriteErr != nil || rewritten == sqlText {
 		return "", false
 	}
@@ -5546,14 +5546,14 @@ func (s *server) executeSelect(sqlText string, maxRows int, timeoutSecs int, def
 func executeOracleSelectWithXMLTypeRetry(
 	sqlText string,
 	execute func(string) (queryResult, error),
-	rewrite func(string) (string, error),
+	rewrite func(string, error) (string, error),
 	fallback func(string, error) (string, bool),
 ) (queryResult, error) {
 	result, err := execute(sqlText)
 	if err == nil || !shouldRetryOracleXMLTypeRewrite(err) {
 		return result, err
 	}
-	rewritten, rewriteErr := rewrite(sqlText)
+	rewritten, rewriteErr := rewrite(sqlText, err)
 	if rewriteErr != nil || rewritten == sqlText {
 		return result, err
 	}
@@ -5817,8 +5817,17 @@ func (s *server) queryOracleValueRewrite(originalSQL, rewrittenSQL string, timeo
 	return nil, err
 }
 
-func (s *server) rewriteXMLTypeSelectSQL(sqlText string) (string, error) {
-	return rewriteOracleXMLTypeSelectSQL(sqlText, s.loadOracleColumnMeta)
+func (s *server) rewriteXMLTypeSelectSQL(sqlText string, err error) (string, error) {
+	if s.hasManualTransaction() || oracleSQLLocksRows(sqlText) {
+		return sqlText, nil
+	}
+	return rewriteOracleDecodeFailure(sqlText, s.loadOracleColumnMeta, err)
+}
+
+func rewriteOracleDecodeFailure(sqlText string, loadColumns oracleColumnMetaLoader, err error) (string, error) {
+	formatDates := err != nil && strings.Contains(err.Error(), "abnormal data representation for date")
+	rewritten, _, rewriteErr := rewriteOracleSelectSQLDepth(sqlText, loadColumns, false, 0, formatDates)
+	return rewritten, rewriteErr
 }
 
 func rewriteOracleXMLTypeSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader) (string, error) {
@@ -5826,38 +5835,35 @@ func rewriteOracleXMLTypeSelectSQL(sqlText string, loadColumns oracleColumnMetaL
 }
 
 func rewriteOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool) (string, error) {
-	rewritten, _, err := rewriteOracleSelectSQLDepth(sqlText, loadColumns, deferLOBs, 0)
+	rewritten, _, err := rewriteOracleSelectSQLDepth(sqlText, loadColumns, deferLOBs, 0, false)
 	return rewritten, err
 }
 
-func rewriteOracleSelectSQLDepth(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool, depth int) (string, bool, error) {
+func rewriteOracleSelectSQLDepth(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool, depth int, formatDates bool) (string, bool, error) {
 	if depth > 8 {
 		return sqlText, false, nil
 	}
-	if rewritten, changed, handled, err := rewriteDirectOracleSelectSQL(sqlText, loadColumns, deferLOBs); handled || err != nil {
+	if rewritten, changed, handled, err := rewriteDirectOracleSelectSQL(sqlText, loadColumns, deferLOBs, formatDates); handled || err != nil {
 		return rewritten, changed, err
 	}
-	if deferLOBs {
-		return rewriteOracleFullPassthroughInnerSelect(sqlText, loadColumns, depth)
+	// DATE conversion changes the type seen by outer predicates. Recurse
+	// only into a bare SELECT * wrapper, never into sibling subqueries.
+	if !deferLOBs && !formatDates {
+		return rewriteNestedOracleSelects(sqlText, loadColumns, deferLOBs, depth)
 	}
-	rewritten, changed, err := rewriteNestedOracleSelects(sqlText, loadColumns, deferLOBs, depth)
-	return rewritten, changed, err
-}
-
-func rewriteOracleFullPassthroughInnerSelect(sqlText string, loadColumns oracleColumnMetaLoader, depth int) (string, bool, error) {
-	innerStart, innerEnd, ok := oracleFullPassthroughInnerSelectRange(sqlText)
+	innerStart, innerEnd, ok := oracleFullPassthroughInnerSelectRange(sqlText, formatDates)
 	if !ok {
 		return sqlText, false, nil
 	}
 	inner := sqlText[innerStart:innerEnd]
-	rewritten, changed, err := rewriteOracleSelectSQLDepth(inner, loadColumns, true, depth+1)
+	rewritten, changed, err := rewriteOracleSelectSQLDepth(inner, loadColumns, deferLOBs, depth+1, formatDates)
 	if err != nil || !changed {
 		return sqlText, false, err
 	}
 	return sqlText[:innerStart] + rewritten + sqlText[innerEnd:], true, nil
 }
 
-func oracleFullPassthroughInnerSelectRange(sqlText string) (int, int, bool) {
+func oracleFullPassthroughInnerSelectRange(sqlText string, bare bool) (int, int, bool) {
 	selectStart := leadingSQLSelectListStart(sqlText)
 	if selectStart < 0 {
 		return 0, 0, false
@@ -5896,6 +5902,9 @@ func oracleFullPassthroughInnerSelectRange(sqlText string) (int, int, bool) {
 	if pos < len(sqlText) && sqlText[pos] != ';' && !nextKeywordIsOracleClause(sqlText[pos:]) {
 		return 0, 0, false
 	}
+	if bare && !oracleSelectEnd(sqlText[pos:]) {
+		return 0, 0, false
+	}
 	return open + 1, close, true
 }
 
@@ -5924,7 +5933,7 @@ func rewriteNestedOracleSelects(sqlText string, loadColumns oracleColumnMetaLoad
 			}
 			inner := sqlText[pos+1 : end]
 			if startsWithSQLKeyword(trimLeadingSQLComments(inner), "select") {
-				rewrittenInner, innerChanged, err := rewriteOracleSelectSQLDepth(inner, loadColumns, deferLOBs, depth+1)
+				rewrittenInner, innerChanged, err := rewriteOracleSelectSQLDepth(inner, loadColumns, deferLOBs, depth+1, false)
 				if err != nil {
 					return "", false, err
 				}
@@ -5945,7 +5954,7 @@ func rewriteNestedOracleSelects(sqlText string, loadColumns oracleColumnMetaLoad
 	return builder.String(), true, nil
 }
 
-func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool) (string, bool, bool, error) {
+func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs, formatDates bool) (string, bool, bool, error) {
 	selectStart := leadingSQLSelectListStart(sqlText)
 	if selectStart < 0 {
 		return sqlText, false, false, nil
@@ -5959,12 +5968,15 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	}
 	selectListPrefix, selectList := splitOracleSelectListModifier(sqlText[selectStart:fromIdx])
 	deferSelectLOBs := deferLOBs && !startsWithSQLKeyword(strings.TrimSpace(selectListPrefix), "distinct")
-	tableRef, ok := parseSingleOracleTableRef(sqlText[fromIdx+len("from"):])
+	tableRef, ok := parseOracleTableRef(sqlText[fromIdx+len("from"):], formatDates)
 	if !ok {
 		return sqlText, false, false, nil
 	}
 	items := splitTopLevelSQLList(selectList)
 	if len(items) == 0 || !oracleSelectListMayReferenceTableColumns(items) {
+		return sqlText, false, true, nil
+	}
+	if formatDates && (strings.TrimSpace(selectListPrefix) != "" || !oraclePlainColumnList(items, tableRef)) {
 		return sqlText, false, true, nil
 	}
 	columns, err := loadColumns(tableRef.Schema, tableRef.Table)
@@ -5974,15 +5986,19 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	if deferSelectLOBs && oracleColumnsConflictWithLargeValueMarkers(columns) {
 		deferSelectLOBs = false
 	}
-	if !oracleColumnsNeedValueRewrite(columns, deferSelectLOBs) {
+	if !formatDates && !oracleColumnsNeedValueRewrite(columns, deferSelectLOBs) {
 		return sqlText, false, true, nil
 	}
-	rewrittenItems, changed := rewriteOracleSelectItems(items, columns, tableRef, deferSelectLOBs)
+	rewrittenItems, changed := rewriteOracleSelectItems(items, columns, tableRef, deferSelectLOBs, formatDates)
 	if !changed {
 		return sqlText, false, true, nil
 	}
 	var builder strings.Builder
 	builder.WriteString(sqlText[:selectStart])
+	// SELECT* has no separator; after expansion the first token can be CASE.
+	if selectListPrefix == "" {
+		builder.WriteByte(' ')
+	}
 	builder.WriteString(selectListPrefix)
 	builder.WriteString(strings.Join(rewrittenItems, ", "))
 	builder.WriteByte(' ')
@@ -6003,7 +6019,30 @@ type oracleIdentifierToken struct {
 	Quoted bool
 }
 
+func oracleSelectEnd(tail string) bool {
+	return tail == "" || strings.TrimSpace(tail) == ";"
+}
+
+// Replaying even a SELECT can change state, e.g. via a sequence or a
+// function. Only retry ordinary columns from one table after a DATE error.
+func oraclePlainColumnList(items []string, table oracleTableRef) bool {
+	for _, item := range items {
+		if qualifier, ok := parseOracleStarSelectItem(item); ok && oracleQualifierMatchesTable(qualifier, table) {
+			continue
+		}
+		qualifier, column, _, ok := parseOracleColumnSelectItem(item)
+		if !ok || !oracleQualifierMatchesTable(qualifier, table) || column.Name == "NEXTVAL" || column.Name == "CURRVAL" {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
+	return parseOracleTableRef(fromSQL, false)
+}
+
+func parseOracleTableRef(fromSQL string, bare bool) (oracleTableRef, bool) {
 	pos := skipSQLWhitespace(fromSQL, 0)
 	if pos >= len(fromSQL) || fromSQL[pos] == '(' {
 		return oracleTableRef{}, false
@@ -6023,13 +6062,17 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 		ref.Table = second.Name
 		pos = skipSQLWhitespace(fromSQL, afterSecond)
 	}
+	if bare && pos < len(fromSQL) && fromSQL[pos] == '@' {
+		// Local dictionary columns cannot verify a remote DATE projection.
+		return oracleTableRef{}, false
+	}
 	pos = parseOracleDatabaseLinkSuffix(fromSQL, pos)
 	if pos < len(fromSQL) {
 		if strings.HasPrefix(strings.TrimLeft(fromSQL[pos:], " \t\r\n"), ",") {
 			return oracleTableRef{}, false
 		}
 		if nextKeywordIsOracleClause(fromSQL[pos:]) {
-			return ref, true
+			return ref, !bare
 		}
 		if startsWithSQLKeyword(fromSQL[pos:], "join") ||
 			startsWithSQLKeyword(fromSQL[pos:], "inner") ||
@@ -6055,7 +6098,7 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 			return oracleTableRef{}, false
 		}
 	}
-	return ref, true
+	return ref, !bare || oracleSelectEnd(fromSQL[pos:])
 }
 
 // parseOracleDatabaseLinkSuffix consumes the `@link` (or `@!link`) suffix of a
@@ -6119,20 +6162,24 @@ func oracleSelectListMayReferenceTableColumns(items []string) bool {
 	return false
 }
 
-func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableRef oracleTableRef, deferLOBs bool) ([]string, bool) {
+func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableRef oracleTableRef, deferLOBs, formatDates bool) ([]string, bool) {
 	columnsByName := map[string]oracleColumnMeta{}
 	for _, column := range columns {
 		columnsByName[oracleIdentifierKey(column.Name)] = column
 	}
 	rewritten := make([]string, 0, len(items))
 	changed := false
+	projectedDate := false
 	sourceIndex := 0
 	for _, item := range items {
 		if qualifier, ok := parseOracleStarSelectItem(item); ok && oracleQualifierMatchesTable(qualifier, tableRef) {
 			for _, column := range columns {
 				columnRef := oracleColumnRef(tableRef.AliasText, column.Name)
 				outputAlias := quoteIdentifier(column.Name)
-				if isOracleGeometryType(column) && !deferLOBs {
+				if formatDates && strings.EqualFold(column.DataType, "DATE") {
+					projectedDate = true
+					rewritten = append(rewritten, oracleDateFallbackExpression(columnRef, outputAlias))
+				} else if isOracleGeometryType(column) && !deferLOBs {
 					rewritten = append(rewritten, oracleGeometryExpression(column, columnRef, outputAlias))
 				} else if isOracleXMLType(column.DataType) && !deferLOBs {
 					rewritten = append(rewritten, oracleXMLSerializeExpression(columnRef, outputAlias))
@@ -6153,6 +6200,10 @@ func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableR
 			continue
 		}
 		qualifier, column, alias, ok := parseOracleColumnSelectItem(item)
+		if formatDates && columnsByName[oracleIdentifierKey(column.Name)].Name != column.Name {
+			// A bare identifier can also denote a parameterless function.
+			return nil, false
+		}
 		if ok && oracleQualifierMatchesTable(qualifier, tableRef) {
 			if meta, exists := columnsByName[oracleIdentifierKey(column.Name)]; exists {
 				outputAlias := alias
@@ -6160,6 +6211,13 @@ func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableR
 					outputAlias = quoteIdentifier(meta.Name)
 				}
 				columnRef := oracleColumnRef(qualifier, meta.Name)
+				if formatDates && strings.EqualFold(meta.DataType, "DATE") {
+					projectedDate = true
+					rewritten = append(rewritten, oracleDateFallbackExpression(columnRef, outputAlias))
+					changed = true
+					sourceIndex++
+					continue
+				}
 				if isOracleGeometryType(meta) && !deferLOBs {
 					rewritten = append(rewritten, oracleGeometryExpression(meta, columnRef, outputAlias))
 					changed = true
@@ -6191,7 +6249,7 @@ func rewriteOracleSelectItems(items []string, columns []oracleColumnMeta, tableR
 		rewritten = append(rewritten, item)
 		sourceIndex++
 	}
-	return rewritten, changed
+	return rewritten, changed && (!formatDates || projectedDate)
 }
 
 func oracleDeferredLOBExpressions(columnRef, outputAlias string, sourceIndex int, column oracleColumnMeta) ([]string, bool) {
@@ -6207,6 +6265,13 @@ func oracleDeferredLOBExpressions(columnRef, outputAlias string, sourceIndex int
 	markerAlias := fmt.Sprintf("%s%s_%d", largeValueBytesColumnPrefix, kind, sourceIndex)
 	markerExpression := fmt.Sprintf("CASE WHEN %s IS NULL THEN NULL ELSE 'D:1' END AS %s", valueRef, quoteIdentifier(markerAlias))
 	return []string{valueExpression, markerExpression}, true
+}
+
+// go-ora reports an abnormal DATE when the payload is shorter than the
+// seven-byte Oracle DATE. Keep NULLs, render ordinary wall-clock values as
+// before, and expose malformed bytes rather than inventing a date or NULL.
+func oracleDateFallbackExpression(ref, alias string) string {
+	return fmt.Sprintf(`CASE WHEN %[1]s IS NULL THEN NULL WHEN VSIZE(%[1]s) <> 7 THEN '<invalid DATE: ' || DUMP(%[1]s, 16) || '>' ELSE TO_CHAR(%[1]s, 'YYYY-MM-DD"T"HH24:MI:SS') END AS %[2]s`, ref, alias)
 }
 
 func oracleSTGeometryExpression(columnRef, alias string) string {
@@ -6261,7 +6326,7 @@ func oracleSQLLocksRows(sqlText string) bool {
 		if pos < 0 {
 			return false
 		}
-		if sqlKeywordAt(sqlText, skipSQLWhitespace(sqlText, pos+len("for")), "update") {
+		if startsWithSQLKeyword(trimLeadingSQLComments(sqlText[pos+len("for"):]), "update") {
 			return true
 		}
 		searchFrom = pos + len("for")

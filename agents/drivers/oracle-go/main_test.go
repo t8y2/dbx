@@ -343,7 +343,7 @@ func TestExecuteOracleSelectRetriesXMLTypeDecodeFailures(t *testing.T) {
 			}
 			return queryResult{Columns: []string{"ID", "XML_CONTENT"}, Rows: [][]any{{"1", "<root/>"}}}, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			if sqlText != originalSQL {
 				t.Fatalf("rewrite input = %q, want original SQL", sqlText)
 			}
@@ -373,7 +373,7 @@ func TestExecuteOracleSelectDoesNotRewriteSuccessfulQueries(t *testing.T) {
 			calls++
 			return want, nil
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -401,7 +401,7 @@ func TestExecuteOracleSelectDoesNotRetryOrdinaryErrors(t *testing.T) {
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(sqlText string) (string, error) {
+		func(sqlText string, _ error) (string, error) {
 			rewriteCalled = true
 			return sqlText, nil
 		},
@@ -426,7 +426,7 @@ func TestExecuteOracleSelectKeepsDecodeErrorWhenNoXMLTypeRewriteApplies(t *testi
 			calls++
 			return queryResult{}, originalErr
 		},
-		func(input string) (string, error) {
+		func(input string, _ error) (string, error) {
 			return input, nil
 		},
 		nil,

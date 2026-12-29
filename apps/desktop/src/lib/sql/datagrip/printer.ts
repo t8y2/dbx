@@ -235,15 +235,14 @@ function printFrom(writer: DataGripWriter, children: AstNode[], settings: DataGr
   else writer.space();
   writeNodes(writer, primary, settings, baseIndent);
   if (firstJoin < 0) return;
+  const joinIndent = settings.alignJoinsWithFrom ? baseIndent : baseIndent + keywordLength + 1 + settings.indentWidth;
   let index = firstJoin;
   while (index < children.length) {
-    const join = children[index];
     const next = children.findIndex((node, candidate) => candidate > index && node.type === "keyword" && JOIN_WORDS.has(node.text));
     const end = next < 0 ? children.length : next;
-    writer.newline(baseIndent + keywordLength + 1 + settings.indentWidth);
-    writeNodes(writer, children.slice(index, end), settings, baseIndent + keywordLength + 1 + settings.indentWidth);
+    writer.newline(joinIndent);
+    writeNodes(writer, children.slice(index, end), settings, joinIndent);
     index = end;
-    void join;
   }
 }
 

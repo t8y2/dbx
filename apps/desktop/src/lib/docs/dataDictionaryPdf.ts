@@ -318,8 +318,8 @@ function kindLabel(table: DictionaryTable, labels: DataDictionaryLabels): string
 
 function columnRows(table: DictionaryTable, labels: DataDictionaryLabels): string[][] {
   return [
-    ["#", labels.column, labels.type, labels.nullable, labels.extra],
-    ...table.columns.map((column, index) => [String(index + 1), column.name, typeLabel(column), column.is_nullable ? "" : CHECK, [column.extra, columnComment(table, column)].filter((part) => part && part.trim() !== "").join(" ")]),
+    ["#", labels.column, labels.type, labels.nullable, labels.comment],
+    ...table.columns.map((column, index) => [String(index + 1), column.name, typeLabel(column), column.is_nullable ? CHECK : "", [column.extra, columnComment(table, column)].filter((part) => part && part.trim() !== "").join(" ")]),
   ];
 }
 

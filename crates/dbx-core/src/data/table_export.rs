@@ -1,9 +1,11 @@
 use super::duckdb_export::DuckDbExportSnapshot;
+use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{BufWriter, Write};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +25,7 @@ use crate::data_grid_sql::DataGridPrimaryKeyMode;
 pub use crate::database_export::ExportStatus;
 use crate::database_export::{
     build_export_insert_statements_excluding_with_dialect, export_data_identifier, export_data_table,
-    is_export_cancelled, is_internal_export_column, sql_export_excluded_primary_keys,
+    is_export_cancelled_now, is_internal_export_column, sql_export_excluded_primary_keys,
     BuildExportInsertStatementsOptions, SqlExportProjection, SqlInsertDialect, SqlInsertMode,
 };
 use crate::db::agent_driver::AgentTableReadStartParams;
@@ -252,11 +254,12 @@ fn resolve_requested_export_columns(
 }
 
 /// A data-grid SQL export must resolve column metadata from the table when the
-/// result-set types cannot drive the INSERT-omission rules: MySQL (generated
-/// column extras) and SQL Server (TDS reports `rowversion` as `varbinary`,
-/// never as `timestamp`).
+/// result-set types cannot drive the INSERT-omission rules: MySQL and
+/// PostgreSQL (generated column extras), and SQL Server (TDS reports
+/// `rowversion` as `varbinary`, never as `timestamp`).
 fn requested_sql_export_needs_column_metadata(database_type: DatabaseType, format: &str) -> bool {
-    matches!(database_type, DatabaseType::Mysql | DatabaseType::SqlServer) && format.eq_ignore_ascii_case("sql")
+    matches!(database_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::SqlServer)
+        && format.eq_ignore_ascii_case("sql")
 }
 
 fn ensure_sql_insert_export_types_supported(format: &str, column_types: &[Option<String>]) -> Result<(), String> {
@@ -311,8 +314,8 @@ fn resolve_requested_export_column_types(
                 .cloned()
                 .flatten()
                 .filter(|column_type| !column_type.trim().is_empty());
-            let metadata_type =
-                table_columns_by_name.get(&requested.to_ascii_lowercase()).map(|column| column.data_type.clone());
+            let metadata_type = find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .map(|column| column.data_type.clone());
             if database_type == DatabaseType::SqlServer {
                 metadata_type.filter(|column_type| !column_type.trim().is_empty()).or(requested_type)
             } else {
@@ -330,7 +333,23 @@ fn table_columns_by_name(table_columns: &[crate::db::ColumnInfo]) -> HashMap<Str
     by_name
 }
 
+fn find_table_column<'a>(
+    database_type: DatabaseType,
+    table_columns: &'a [crate::db::ColumnInfo],
+    table_columns_by_lower: &HashMap<String, &'a crate::db::ColumnInfo>,
+    requested: &str,
+) -> Option<&'a crate::db::ColumnInfo> {
+    if let Some(column) = table_columns.iter().find(|column| column.name == requested) {
+        return Some(column);
+    }
+    if matches!(database_type, DatabaseType::Postgres | DatabaseType::Redshift) {
+        return None;
+    }
+    table_columns_by_lower.get(&requested.to_ascii_lowercase()).copied()
+}
+
 fn resolve_requested_export_column_extras(
+    database_type: DatabaseType,
     requested_columns: &[String],
     table_columns: &[crate::db::ColumnInfo],
 ) -> Vec<Option<String>> {
@@ -338,7 +357,8 @@ fn resolve_requested_export_column_extras(
     requested_columns
         .iter()
         .map(|requested| {
-            table_columns_by_name.get(&requested.to_ascii_lowercase()).and_then(|column| column.extra.clone())
+            find_table_column(database_type, table_columns, &table_columns_by_name, requested)
+                .and_then(|column| column.extra.clone())
         })
         .collect()
 }
@@ -394,6 +414,7 @@ fn format_markdown_rows(rows: &[Vec<Value>]) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct TableExportSqlContext<'a> {
+    iotdb_tree: bool,
     database_type: DatabaseType,
     schema: Option<&'a str>,
 }
@@ -409,9 +430,9 @@ fn table_export_sql_context<'a>(database_type: DatabaseType, schema: Option<&'a 
     // GBase8s selects from the active database and rejects the owner-qualified
     // names produced for other connection types.
     if database_type == DatabaseType::Gbase8s {
-        TableExportSqlContext { database_type: DatabaseType::Informix, schema: None }
+        TableExportSqlContext { database_type: DatabaseType::Informix, schema: None, iotdb_tree: false }
     } else {
-        TableExportSqlContext { database_type, schema }
+        TableExportSqlContext { database_type, schema, iotdb_tree: database_type == DatabaseType::Iotdb }
     }
 }
 
@@ -420,7 +441,7 @@ fn table_export_query_columns<'a>(
     sql_context: &TableExportSqlContext<'_>,
     columns: &'a [String],
 ) -> Result<Cow<'a, [String]>, String> {
-    if sql_context.database_type != DatabaseType::Iotdb {
+    if !sql_context.iotdb_tree {
         return Ok(Cow::Borrowed(columns));
     }
 
@@ -466,6 +487,10 @@ fn table_page_sql(
     offset: u64,
     batch_size: usize,
 ) -> String {
+    if sql_context.iotdb_tree {
+        let select = table_cursor_sql(request, sql_context, col_names, column_types, primary_keys);
+        return format!("{select} LIMIT {batch_size} OFFSET {offset}");
+    }
     let default_order_columns = if sql_context.database_type == DatabaseType::InfluxDb {
         primary_keys.iter().find(|column| column.eq_ignore_ascii_case("time")).map(std::slice::from_ref).unwrap_or(&[])
     } else {
@@ -1043,13 +1068,46 @@ async fn close_table_export_cursor_if_open(
     }
 }
 
+#[derive(Clone, Default)]
+pub struct TableExportCancellation {
+    cancelled: Arc<AtomicBool>,
+    token: CancellationToken,
+    legacy_export_id: Option<String>,
+}
+
+impl TableExportCancellation {
+    fn for_legacy_export(export_id: &str) -> Self {
+        Self { legacy_export_id: Some(export_id.to_owned()), ..Self::default() }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.token.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst) || self.legacy_export_id.as_deref().is_some_and(is_export_cancelled_now)
+    }
+
+    fn ensure_active(&self) -> Result<(), String> {
+        if self.is_cancelled() || self.token.is_cancelled() {
+            return Err(crate::query::canceled_error());
+        }
+        Ok(())
+    }
+
+    pub fn token(&self) -> CancellationToken {
+        self.token.clone()
+    }
+}
+
 pub(crate) async fn start_export_cancel_watcher(
     export_id: String,
     cancelled: Arc<AtomicBool>,
     token: CancellationToken,
 ) {
     loop {
-        if is_export_cancelled(&export_id).await {
+        if is_export_cancelled_now(&export_id) {
             cancelled.store(true, Ordering::SeqCst);
             token.cancel();
             break;
@@ -1197,15 +1255,18 @@ fn export_insert_target_schema(request: &TableExportRequest, database_type: Data
     }
 }
 
-fn create_table_export_sql_writer(request: &TableExportRequest) -> Result<TableExportSqlWriter, String> {
+fn create_table_export_sql_writer(
+    request: &TableExportRequest,
+    output_path: &Path,
+) -> Result<TableExportSqlWriter, String> {
     if let Some(max_mb) = request.split_max_mb {
-        let zip_path = std::path::Path::new(&request.file_path);
-        let stem = zip_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or(&request.table_name);
-        let writer = crate::export_split_zip::SplitZipExportWriter::create(zip_path, max_mb, stem, "sql")?;
+        let stem =
+            Path::new(&request.file_path).file_stem().and_then(|stem| stem.to_str()).unwrap_or(&request.table_name);
+        let writer = crate::export_split_zip::SplitZipExportWriter::create(output_path, max_mb, stem, "sql")?;
         return Ok(TableExportSqlWriter::SplitZip(Box::new(writer)));
     }
     Ok(TableExportSqlWriter::Plain(BufWriter::new(
-        std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
+        std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?,
     )))
 }
 
@@ -1214,6 +1275,7 @@ async fn try_export_native_table_stream(
     state: &AppState,
     pool_key: &str,
     request: &TableExportRequest,
+    output_path: &Path,
     db_type: &DatabaseType,
     sql_context: &TableExportSqlContext<'_>,
     col_names: &[String],
@@ -1225,11 +1287,12 @@ async fn try_export_native_table_stream(
     row_limit: Option<usize>,
     batch_size: usize,
     on_progress: &impl Fn(TableExportProgress),
-    cancelled: Arc<AtomicBool>,
-    cancel_token: CancellationToken,
+    cancellation: &TableExportCancellation,
     xlsx_font_family: Option<&str>,
 ) -> Result<bool, String> {
     let sql = table_cursor_sql(request, sql_context, query_col_names, column_types, primary_keys);
+    let cancelled = cancellation.cancelled.as_ref();
+    let cancel_token = &cancellation.token;
     let mut rows_exported = 0_u64;
     let mut last_progress_rows = 0;
     let mut last_progress_at = std::time::Instant::now();
@@ -1258,9 +1321,8 @@ async fn try_export_native_table_stream(
 
     let stream_result = match request.format.to_lowercase().as_str() {
         "csv" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             if !request.csv_without_bom {
                 file.write_all(b"\xEF\xBB\xBF").map_err(|e| format!("Failed to write BOM: {e}"))?;
             }
@@ -1280,7 +1342,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1308,9 +1370,8 @@ async fn try_export_native_table_stream(
             result
         }
         "txt" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             let header = format_tsv(col_names, &[]);
             let header = header.strip_suffix('\n').unwrap_or(&header);
             file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write TXT: {e}"))?;
@@ -1322,7 +1383,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1353,7 +1414,7 @@ async fn try_export_native_table_stream(
             let xlsx_column_types = export_column_types(request, column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             let xlsx_file =
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
+                std::fs::File::create(output_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
             let mut writer = start_streaming_xlsx_workbook_with_options(
                 BufWriter::new(xlsx_file),
                 Some(&request.table_name),
@@ -1373,7 +1434,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row_cow(
@@ -1404,9 +1465,8 @@ async fn try_export_native_table_stream(
             result
         }
         "json" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             file.write_all(b"[\n").map_err(|e| format!("Failed to write JSON: {e}"))?;
             let mut is_first_row = true;
             let result = stream_native_table_rows(
@@ -1415,7 +1475,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     if !is_first_row {
@@ -1441,9 +1501,8 @@ async fn try_export_native_table_stream(
             result
         }
         "markdown" | "md" => {
-            let mut file = BufWriter::new(
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
-            );
+            let mut file =
+                BufWriter::new(std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?);
             file.write_all(format_markdown_header(col_names).as_bytes())
                 .map_err(|e| format!("Failed to write Markdown: {e}"))?;
             let mut wrote_rows = false;
@@ -1453,7 +1512,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     let formatted = crate::temporal_format::format_temporal_export_row(
@@ -1483,7 +1542,7 @@ async fn try_export_native_table_stream(
             result
         }
         "sql" => {
-            let mut file = create_table_export_sql_writer(request)?;
+            let mut file = create_table_export_sql_writer(request, output_path)?;
             let projection = SqlExportProjection::resolve(col_names, request.selected_columns.as_deref())?;
             let mut pending_rows: Vec<Vec<Value>> = Vec::new();
             let mut wrote_statements = false;
@@ -1529,7 +1588,7 @@ async fn try_export_native_table_stream(
                 db_type,
                 &sql,
                 row_limit,
-                &cancelled,
+                cancelled,
                 cancel_token.clone(),
                 |row| {
                     pending_rows.push(row.to_vec());
@@ -1570,7 +1629,7 @@ async fn try_export_native_table_stream(
             });
             Ok(true)
         }
-        Err(error) if cancelled.load(Ordering::SeqCst) || error == crate::query::canceled_error() => {
+        Err(error) if cancellation.is_cancelled() || error == crate::query::canceled_error() => {
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),
                 table_name: request.table_name.clone(),
@@ -1598,7 +1657,17 @@ pub async fn export_table_data_core(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> Result<(), String> {
-    export_table_data_with_cleanup(state, request, on_progress, false, None).await.result
+    export_table_data_with_cleanup(
+        state,
+        request,
+        Path::new(&request.file_path),
+        TableExportCancellation::for_legacy_export(&request.export_id),
+        on_progress,
+        false,
+        None,
+    )
+    .await
+    .result
 }
 
 pub struct ExportCompletion {
@@ -1611,12 +1680,36 @@ pub async fn export_table_data_core_with_completion(
     request: &TableExportRequest,
     on_progress: impl Fn(TableExportProgress),
 ) -> ExportCompletion {
-    export_table_data_with_cleanup(state, request, on_progress, true, None).await
+    export_table_data_with_cleanup(
+        state,
+        request,
+        Path::new(&request.file_path),
+        TableExportCancellation::for_legacy_export(&request.export_id),
+        on_progress,
+        true,
+        None,
+    )
+    .await
+}
+
+/// Exports to a caller-owned staging file. The user-facing destination in the
+/// request still supplies names for formats such as split SQL ZIP archives.
+pub async fn export_table_data_to_path_with_completion(
+    state: &AppState,
+    request: &TableExportRequest,
+    output_path: &Path,
+    cancellation: TableExportCancellation,
+    on_progress: impl Fn(TableExportProgress),
+    xlsx_font_family: Option<&str>,
+) -> ExportCompletion {
+    export_table_data_with_cleanup(state, request, output_path, cancellation, on_progress, true, xlsx_font_family).await
 }
 
 pub async fn export_table_data_with_cleanup(
     state: &AppState,
     request: &TableExportRequest,
+    output_path: &Path,
+    cancellation: TableExportCancellation,
     on_progress: impl Fn(TableExportProgress),
     report_completion: bool,
     xlsx_font_family: Option<&str>,
@@ -1626,10 +1719,13 @@ pub async fn export_table_data_with_cleanup(
     {
         return ExportCompletion { result: Err(error), cleanup: Ok(()) };
     }
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let cancel_token = CancellationToken::new();
-    let cancel_watcher =
-        tokio::spawn(start_export_cancel_watcher(request.export_id.clone(), cancelled.clone(), cancel_token.clone()));
+    let cancel_watcher = cancellation.legacy_export_id.as_ref().map(|export_id| {
+        tokio::spawn(start_export_cancel_watcher(
+            export_id.clone(),
+            cancellation.cancelled.clone(),
+            cancellation.token(),
+        ))
+    });
     let last_rows_exported = std::sync::atomic::AtomicU64::new(0);
     let tracked_progress = |progress: TableExportProgress| {
         last_rows_exported.store(progress.rows_exported, Ordering::SeqCst);
@@ -1640,15 +1736,17 @@ pub async fn export_table_data_with_cleanup(
     let result = export_table_data_core_inner(
         state,
         request,
+        output_path,
         &tracked_progress,
-        cancelled.clone(),
-        cancel_token.clone(),
+        &cancellation,
         &cleanup_error,
         &mut duckdb_snapshot,
         xlsx_font_family,
     )
     .await;
-    cancel_watcher.abort();
+    if let Some(cancel_watcher) = cancel_watcher {
+        cancel_watcher.abort();
+    }
     let snapshot_cleanup = if let Some(snapshot) = duckdb_snapshot {
         if report_completion {
             snapshot.close_with_completion(state).await
@@ -1681,7 +1779,7 @@ pub async fn export_table_data_with_cleanup(
         }
     }
     let result = match result {
-        Err(error) if cancelled.load(Ordering::SeqCst) || error == crate::query::canceled_error() => {
+        Err(error) if cancellation.is_cancelled() || error == crate::query::canceled_error() => {
             on_progress(TableExportProgress {
                 export_id: request.export_id.clone(),
                 table_name: request.table_name.clone(),
@@ -1746,35 +1844,33 @@ fn table_export_request_for_pool<'a>(
     Ok(Cow::Owned(resolved))
 }
 
-async fn ensure_table_export_not_cancelled(
-    export_id: &str,
-    cancelled: &AtomicBool,
-    cancel_token: &CancellationToken,
-) -> Result<(), String> {
-    if cancelled.load(Ordering::SeqCst) || cancel_token.is_cancelled() || is_export_cancelled(export_id).await {
-        return Err(crate::query::canceled_error());
-    }
-    Ok(())
-}
-
 async fn export_table_data_core_inner(
     state: &AppState,
     request: &TableExportRequest,
+    output_path: &Path,
     on_progress: &impl Fn(TableExportProgress),
-    cancelled: Arc<AtomicBool>,
-    cancel_token: CancellationToken,
+    cancellation: &TableExportCancellation,
     cleanup_error: &std::sync::Mutex<Option<String>>,
     duckdb_snapshot: &mut Option<DuckDbExportSnapshot>,
     xlsx_font_family: Option<&str>,
 ) -> Result<(), String> {
-    ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+    let cancel_token = &cancellation.token;
+    cancellation.ensure_active()?;
     // 1. Get database type
-    let db_type = {
+    let (db_type, tree_mode) = {
         let configs = state.configs.read().await;
         let config = configs
             .get(&request.connection_id)
             .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
-        super::table_read_dialect(config)
+        (super::table_read_dialect(config), iotdb_export::tree_mode(config))
+    };
+    let mut tree_request;
+    let request = if tree_mode && request.schema.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        tree_request = request.clone();
+        tree_request.schema = Some(request.database.clone());
+        &tree_request
+    } else {
+        request
     };
 
     // 2. Get pool
@@ -1787,13 +1883,17 @@ async fn export_table_data_core_inner(
         _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
         result = crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type) => result?,
     };
-    let sql_context = table_export_sql_context(db_type, table_export_schema(db_type, request));
+    let sql_context = TableExportSqlContext {
+        iotdb_tree: tree_mode,
+        ..table_export_sql_context(db_type, table_export_schema(db_type, request))
+    };
 
     // 3. Resolve columns. Data grid exports can provide columns/primary keys
     // directly, which avoids expensive metadata round-trips on JDBC drivers.
     let requested_columns = request.columns.as_ref().filter(|columns| !columns.is_empty());
-    let (col_names, column_types, column_extras, primary_keys) = if let Some(requested_columns) = requested_columns {
-        let (col_names, requested_column_types, primary_keys) = resolve_requested_export_columns(
+    let (col_names, column_types, mut column_extras, primary_keys) = if let Some(requested_columns) = requested_columns
+    {
+        let (mut col_names, requested_column_types, primary_keys) = resolve_requested_export_columns(
             db_type,
             requested_columns,
             request.column_types.as_deref(),
@@ -1805,7 +1905,7 @@ async fn export_table_data_core_inner(
                 || requested_column_types.iter().any(|column_type| column_type.as_deref().is_none_or(str::is_empty)));
         let needs_column_metadata =
             requested_sql_export_needs_column_metadata(db_type, &request.format) || xlsx_needs_types;
-        let (column_types, column_extras) = if needs_column_metadata {
+        let (mut column_types, mut column_extras) = if needs_column_metadata {
             let table_columns = crate::schema::get_columns_core(
                 state,
                 &request.connection_id,
@@ -1816,7 +1916,7 @@ async fn export_table_data_core_inner(
             .await?;
             (
                 resolve_requested_export_column_types(db_type, &col_names, &requested_column_types, &table_columns),
-                resolve_requested_export_column_extras(&col_names, &table_columns),
+                resolve_requested_export_column_extras(db_type, &col_names, &table_columns),
             )
         } else {
             (
@@ -1828,6 +1928,9 @@ async fn export_table_data_core_inner(
                 ),
             )
         };
+        if tree_mode && request.format.eq_ignore_ascii_case("sql") {
+            iotdb_export::add_implicit_time(&mut col_names, &mut column_types, &mut column_extras);
+        }
         (col_names, column_types, column_extras, primary_keys)
     } else {
         let columns = crate::schema::get_columns_core(
@@ -1838,13 +1941,15 @@ async fn export_table_data_core_inner(
             &request.table_name,
         )
         .await?;
-        let col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
-        let column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
-        let column_extras: Vec<Option<String>> = columns.iter().map(|c| c.extra.clone()).collect();
+        let mut col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+        let mut column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
+        let mut column_extras: Vec<Option<String>> = columns.iter().map(|c| c.extra.clone()).collect();
+        if tree_mode {
+            iotdb_export::add_implicit_time(&mut col_names, &mut column_types, &mut column_extras);
+        }
         let primary_keys: Vec<String> = columns.iter().filter(|c| c.is_primary_key).map(|c| c.name.clone()).collect();
         (col_names, column_types, column_extras, primary_keys)
     };
-    let mut column_extras = column_extras;
     if request.format.eq_ignore_ascii_case("sql")
         && db_type == DatabaseType::Dameng
         && column_extras
@@ -1893,7 +1998,7 @@ async fn export_table_data_core_inner(
             .flatten()
             .any(|sql| !sql.trim().is_empty() && crate::transfer::opengauss::sql_has_double_quoted_identifier(sql))
     {
-        ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+        cancellation.ensure_active()?;
         let fetched_columns = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(crate::query::canceled_error()),
@@ -1908,7 +2013,7 @@ async fn export_table_data_core_inner(
         };
         let mut table_column_names: Vec<String> = fetched_columns.into_iter().map(|column| column.name).collect();
         if table_column_names.is_empty() {
-            ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+            cancellation.ensure_active()?;
             let qualified = crate::transfer::qualified_table_with_explicit_quote(
                 &request.table_name,
                 sql_context.schema.unwrap_or(""),
@@ -1940,7 +2045,7 @@ async fn export_table_data_core_inner(
         }
         resolved = table_export_request_for_pool(request, pool_quote, &all_columns)?;
     }
-    ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+    cancellation.ensure_active()?;
     let request = resolved.as_ref();
     let sql_projection = if request.format.eq_ignore_ascii_case("sql") {
         Some(SqlExportProjection::resolve(&col_names, request.selected_columns.as_deref())?)
@@ -1955,13 +2060,18 @@ async fn export_table_data_core_inner(
         ensure_sql_insert_export_types_supported(&request.format, &projection.project(&column_types))?;
     }
     let query_col_names = table_export_query_columns(request, &sql_context, &col_names)?;
+    let tree_device = tree_mode.then(|| iotdb_export::device(sql_context.schema, &request.table_name));
+    if let Some(device) = &tree_device {
+        iotdb_export::validate_measurements(device, &query_col_names)?;
+    }
 
     // Use keyset pagination when all PKs are in the selected (filtered) columns.
     // This avoids the OFFSET performance penalty for large tables.
     // When no PK is available, falls back to offset-based pagination.
     let has_custom_filter_or_order = request.where_input.as_ref().is_some_and(|value| !value.trim().is_empty())
         || request.order_by.as_ref().is_some_and(|value| !value.trim().is_empty());
-    let use_keyset = db_type != DatabaseType::InfluxDb
+    let use_keyset = !tree_mode
+        && db_type != DatabaseType::InfluxDb
         && !has_custom_filter_or_order
         && !primary_keys.is_empty()
         && primary_keys.iter().all(|pk| col_names.contains(pk));
@@ -2003,7 +2113,7 @@ async fn export_table_data_core_inner(
         }
     };
 
-    ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+    cancellation.ensure_active()?;
 
     // 7. Emit initial Running progress
     on_progress(TableExportProgress {
@@ -2019,6 +2129,7 @@ async fn export_table_data_core_inner(
         state,
         &pool_key,
         request,
+        output_path,
         &db_type,
         &sql_context,
         &col_names,
@@ -2029,9 +2140,8 @@ async fn export_table_data_core_inner(
         total_rows,
         row_limit,
         request.batch_size.unwrap_or(DEFAULT_BATCH_SIZE).max(1),
-        &on_progress,
-        cancelled.clone(),
-        cancel_token.clone(),
+        on_progress,
+        cancellation,
         xlsx_font_family,
     )
     .await?
@@ -2065,14 +2175,14 @@ async fn export_table_data_core_inner(
         snapshot.materialize(state, &sql, row_limit, Some(cancel_token.clone())).await?;
     }
 
-    ensure_table_export_not_cancelled(&request.export_id, &cancelled, &cancel_token).await?;
+    cancellation.ensure_active()?;
 
     // 8. Create output file
     let mut file = if request.format.eq_ignore_ascii_case("sql") {
-        create_table_export_sql_writer(request)?
+        create_table_export_sql_writer(request, output_path)?
     } else {
         TableExportSqlWriter::Plain(BufWriter::new(
-            std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create file: {e}"))?,
+            std::fs::File::create(output_path).map_err(|e| format!("Failed to create file: {e}"))?,
         ))
     };
     let mut text_buffer = String::new();
@@ -2083,6 +2193,23 @@ async fn export_table_data_core_inner(
     let mut cursor_session: Option<TableExportCursorSession> = None;
     let mut table_read_attempted = false;
     let mut table_read_completed = false;
+
+    // The tree agent returns Time even for measurement-only projections.
+    // Align every writer to its declared headers before formatting any cells.
+    let align_batch = |mut batch: QueryResult| -> Result<QueryResult, String> {
+        if let Some(device) = &tree_device {
+            if !batch.rows.is_empty() {
+                iotdb_export::align_rows(
+                    device,
+                    &col_names,
+                    &batch.columns,
+                    &mut batch.rows,
+                    sql_projection.is_some(),
+                )?;
+            }
+        }
+        Ok(batch)
+    };
 
     // Track last primary key values for keyset pagination
     let mut last_pk_values: Vec<Value> = Vec::new();
@@ -2098,7 +2225,7 @@ async fn export_table_data_core_inner(
 
             loop {
                 // Check cancellation between batches
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2136,7 +2263,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2201,7 +2329,7 @@ async fn export_table_data_core_inner(
             file.write_all(header.as_bytes()).map_err(|e| format!("Failed to write TXT: {e}"))?;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2239,7 +2367,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2302,7 +2431,7 @@ async fn export_table_data_core_inner(
             // instead of cloning the outer BufWriter's handle.  This avoids
             // sharing a file descriptor between two independent buffers.
             let xlsx_file =
-                std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
+                std::fs::File::create(output_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
             let mut writer = start_streaming_xlsx_workbook_with_options(
                 BufWriter::new(xlsx_file),
                 Some(&request.table_name),
@@ -2319,7 +2448,7 @@ async fn export_table_data_core_inner(
 
             loop {
                 // Check cancellation between batches
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2357,7 +2486,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2418,7 +2548,7 @@ async fn export_table_data_core_inner(
             let mut is_first_row = true;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2456,7 +2586,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2506,7 +2637,7 @@ async fn export_table_data_core_inner(
             let mut wrote_rows = false;
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2544,7 +2675,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2592,9 +2724,28 @@ async fn export_table_data_core_inner(
         "sql" => {
             let mut wrote_statements = false;
             let projection = sql_projection.as_ref().ok_or_else(|| "Missing SQL export projection".to_string())?;
+            let exclude_columns = projection.project_excluded_columns(
+                &col_names,
+                &sql_export_excluded_primary_keys(
+                    Some(db_type),
+                    request.primary_key_mode,
+                    &primary_keys,
+                    &col_names,
+                    &column_extras,
+                ),
+            );
+            if tree_mode {
+                let selected = projection.project(&col_names);
+                if selected.len() < 2
+                    || !selected[0].eq_ignore_ascii_case("time")
+                    || exclude_columns.iter().any(|column| column.eq_ignore_ascii_case("time"))
+                {
+                    return Err("IoTDB tree SQL export requires Time followed by at least one measurement".to_owned());
+                }
+            }
 
             loop {
-                if is_export_cancelled(&request.export_id).await {
+                if cancellation.is_cancelled() {
                     on_progress(TableExportProgress {
                         export_id: request.export_id.clone(),
                         table_name: request.table_name.clone(),
@@ -2632,20 +2783,30 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
                 }
 
+                let mut insert_columns = col_names.clone();
+                if let Some(device) = &tree_device {
+                    let prefix = format!("{device}.");
+                    for name in &mut insert_columns {
+                        if let Some(relative) = name.strip_prefix(&prefix) {
+                            *name = relative.to_owned();
+                        }
+                    }
+                }
                 let statements = build_export_insert_statements_excluding_with_dialect(
                     projection.project_insert_options(BuildExportInsertStatementsOptions {
                         database_type: Some(db_type),
                         identifier_quote: request.identifier_quote.clone(),
                         schema: export_insert_target_schema(request, db_type),
                         table_name: Some(request.table_name.clone()),
-                        qualified_table_name: None,
-                        columns: col_names.clone(),
+                        qualified_table_name: tree_device.clone(),
+                        columns: insert_columns,
                         column_types: column_types.clone(),
                         column_extras: column_extras.clone(),
                         spatial_columns: result.spatial_columns.clone(),
@@ -2654,16 +2815,7 @@ async fn export_table_data_core_inner(
                         batch_size: Some(request.insert_mode.batch_size(SQL_INSERT_BATCH_SIZE)),
                         preserve_original_language: false,
                     }),
-                    &projection.project_excluded_columns(
-                        &col_names,
-                        &sql_export_excluded_primary_keys(
-                            Some(db_type),
-                            request.primary_key_mode,
-                            &primary_keys,
-                            &col_names,
-                            &column_extras,
-                        ),
-                    ),
+                    &exclude_columns,
                     request.insert_dialect,
                 )?;
                 write_sql_export_statements(&mut file, statements, &mut wrote_statements)?;
@@ -2719,7 +2871,9 @@ async fn export_table_data_core_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::database_export::{build_export_insert_statements, clear_export_cancelled, set_export_cancelled};
+    use crate::database_export::{
+        build_export_insert_statements, clear_export_cancelled, is_export_cancelled, set_export_cancelled,
+    };
     use crate::models::connection::ConnectionConfig;
     #[cfg(unix)]
     use crate::plugins::{
@@ -2730,6 +2884,34 @@ mod tests {
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn staged_table_sql_zip_uses_the_destination_name_for_its_parts() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("selected-name.zip");
+        std::fs::write(&destination, b"previous export").unwrap();
+        let request: TableExportRequest = serde_json::from_value(json!({
+            "exportId": "staged-sql-zip",
+            "connectionId": "fixture",
+            "database": "main",
+            "tableName": "source",
+            "filePath": destination,
+            "format": "sql",
+            "splitMaxMb": crate::export_split_zip::MIN_SPLIT_PART_MAX_MB,
+        }))
+        .unwrap();
+        let target = crate::query_result_export::StagedExportTarget::new(&request.file_path).unwrap();
+        let mut writer = create_table_export_sql_writer(&request, target.path()).unwrap();
+        writer.write_sql_unit(b"INSERT INTO source VALUES (1);\n").unwrap();
+        writer.finish("source.sql").unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"previous export");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(target.path()).unwrap()).unwrap();
+        let mut sql = String::new();
+        archive.by_name("selected-name-part-1.sql").unwrap().read_to_string(&mut sql).unwrap();
+        assert_eq!(sql, "INSERT INTO source VALUES (1);\n");
+        drop(archive);
+        target.discard().unwrap();
+    }
 
     #[test]
     fn sql_export_primary_key_modes_keep_manual_keys_or_exclude_all_keys() {
@@ -3428,6 +3610,8 @@ mod tests {
         let columns = vec!["Time".to_string(), "root.test.device2.temperature".to_string()];
         let query_columns = table_export_query_columns(&request, &context, &columns).unwrap();
         assert_eq!(query_columns.as_ref(), &["temperature".to_string()]);
+        let table_mode = TableExportSqlContext { iotdb_tree: false, ..context };
+        assert_eq!(table_export_query_columns(&request, &table_mode, &columns).unwrap().as_ref(), columns);
 
         assert_eq!(
             table_cursor_sql(&request, &context, query_columns.as_ref(), &[], &[]),
@@ -3435,7 +3619,7 @@ mod tests {
         );
         assert_eq!(
             table_page_sql(&request, &context, query_columns.as_ref(), &[], &[], false, &[], 100, 50),
-            "SELECT temperature FROM \"root.test\".\"device2\" WHERE (temperature > 1) ORDER BY Time DESC LIMIT 50 OFFSET 100"
+            "SELECT temperature FROM root.test.device2 WHERE (temperature > 1) ORDER BY Time DESC LIMIT 50 OFFSET 100"
         );
 
         let csv = format_csv(&columns, &[vec![json!(1_700_000_000_000_i64), json!(21.5)]]);
@@ -3456,6 +3640,16 @@ mod tests {
         let sheet = read_zip_entry(&workbook, "xl/worksheets/sheet1.xml");
         assert!(sheet.contains("Time"));
         assert!(sheet.contains("root.test.device2.temperature"));
+    }
+
+    #[test]
+    fn iotdb_measurement_only_export_matches_requested_headers() {
+        let labels = vec!["Time".to_owned(), "root.db.d.temperature".to_owned(), "root.db.d.active".to_owned()];
+        let columns = vec!["active".to_owned(), "temperature".to_owned()];
+        let mut rows = vec![vec![json!("1747308643123456789"), json!(21.5), json!(true)]];
+        iotdb_export::align_rows("root.db.d", &columns, &labels, &mut rows, false).unwrap();
+        assert_eq!(format_tsv(&columns, &rows), "active\ttemperature\ntrue\t21.5");
+        assert_eq!(rows[0], [json!(true), json!(21.5)]);
     }
 
     #[test]
@@ -4649,7 +4843,8 @@ mod tests {
         for format in ["csv", "json", "xlsx"] {
             assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Mysql, format));
         }
-        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "sql"));
+        assert!(!requested_sql_export_needs_column_metadata(DatabaseType::Postgres, "csv"));
         assert!(!requested_sql_export_needs_column_metadata(DatabaseType::SqlServer, "csv"));
         assert_eq!(
             resolve_requested_export_column_types(
@@ -4661,8 +4856,30 @@ mod tests {
             vec![Some("geometry".to_string()), Some("bigint".to_string()), None]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&requested_columns, &table_columns),
+            resolve_requested_export_column_extras(DatabaseType::Mysql, &requested_columns, &table_columns),
             vec![Some("VIRTUAL GENERATED".to_string()), Some("auto_increment".to_string()), None]
+        );
+
+        let postgres_columns = vec![
+            crate::db::ColumnInfo {
+                name: "search_vector".to_string(),
+                data_type: "tsvector".to_string(),
+                ..Default::default()
+            },
+            crate::db::ColumnInfo {
+                name: "SEARCH_VECTOR".to_string(),
+                data_type: "tsvector".to_string(),
+                extra: Some("generated always as (to_tsvector('simple', 'x')) stored".to_string()),
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            resolve_requested_export_column_extras(
+                DatabaseType::Postgres,
+                &["search_vector".to_string(), "SEARCH_VECTOR".to_string()],
+                &postgres_columns,
+            ),
+            vec![None, Some("generated always as (to_tsvector('simple', 'x')) stored".to_string())]
         );
 
         // SQL Server: result-set types report `rowversion` as `varbinary`, so the
@@ -4693,7 +4910,7 @@ mod tests {
             vec![Some("int".to_string()), Some("timestamp".to_string()), Some("int".to_string())]
         );
         assert_eq!(
-            resolve_requested_export_column_extras(&sqlserver_requested, &sqlserver_columns),
+            resolve_requested_export_column_extras(DatabaseType::SqlServer, &sqlserver_requested, &sqlserver_columns),
             vec![None, None, Some("computed".to_string())]
         );
     }

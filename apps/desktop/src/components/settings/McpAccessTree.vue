@@ -111,7 +111,7 @@ const rows = computed(() =>
     scopeExceptionIds: scopeExceptionIds.value,
   }),
 );
-const exceptionCounts = computed(() => countMcpTreeExceptions(props.policy, scopeExceptionIds.value));
+const exceptionCounts = computed(() => countMcpTreeExceptions(props.policy, props.connections, scopeExceptionIds.value));
 const visibleConnectionCount = computed(() => {
   const all = buildMcpAccessTreeRows(props.policy, props.layout, props.connections, { expandedGroupIds: new Set(props.layout.groups.map((group) => group.id)), expandedConnectionIds: new Set() });
   return all.filter((row) => row.type === "connection" && row.visible).length;

@@ -184,4 +184,52 @@ describe("batch table drop", () => {
     expect(executeBatch).not.toHaveBeenCalled();
     expect(onProgress).not.toHaveBeenCalled();
   });
+
+  it("continues dropping remaining SQL Server tables when continueOnError is enabled", async () => {
+    const plan = [
+      { target: "parent_tbl", sql: "DROP TABLE [parent_tbl]" },
+      { target: "child_tbl", sql: "DROP TABLE [child_tbl]" },
+      { target: "other_tbl", sql: "DROP TABLE [other_tbl]" },
+    ];
+    const executeStatement = vi.fn().mockRejectedValueOnce(new Error("FOREIGN KEY constraint")).mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined);
+    const onProgress = vi.fn();
+
+    const result = await runBatchTableDrop({
+      databaseType: "sqlserver",
+      plan,
+      continueOnError: true,
+      executeStatement,
+      executeBatch: vi.fn(),
+      onProgress,
+    });
+
+    expect(executeStatement).toHaveBeenCalledTimes(3);
+    expect(result.succeeded).toEqual(["child_tbl", "other_tbl"]);
+    expect(result.failures?.map((f) => ({ target: f.target, message: f.error.message }))).toEqual([{ target: "parent_tbl", message: "FOREIGN KEY constraint" }]);
+    expect(result.failed?.message).toBe("FOREIGN KEY constraint");
+    expect(onProgress).toHaveBeenCalledTimes(3);
+  });
+
+  it("forwards continueOnError to executeBatch and collects both succeeded and failed targets", async () => {
+    const plan = [
+      { target: "parent_tbl", sql: "DROP TABLE `parent_tbl`" },
+      { target: "child_tbl", sql: "DROP TABLE `child_tbl`" },
+      { target: "orphan_tbl", sql: "DROP TABLE `orphan_tbl`" },
+    ];
+    const executeBatch = vi.fn(async () => [queryResult({ statement_index: 0, execution_error: true, rows: [["Cannot drop table referenced by a foreign key"]] }), queryResult({ statement_index: 1 }), queryResult({ statement_index: 2 })]);
+
+    const result = await runBatchTableDrop({
+      databaseType: "mysql",
+      plan,
+      continueOnError: true,
+      executeStatement: vi.fn(),
+      executeBatch,
+      onProgress: vi.fn(),
+    });
+
+    expect(executeBatch).toHaveBeenCalledWith("DROP TABLE `parent_tbl`;\nDROP TABLE `child_tbl`;\nDROP TABLE `orphan_tbl`", expect.any(Function), { continueOnError: true });
+    expect(result.succeeded).toEqual(["child_tbl", "orphan_tbl"]);
+    expect(result.failures?.map((f) => f.target)).toEqual(["parent_tbl"]);
+    expect(result.failed?.message).toBe("Cannot drop table referenced by a foreign key");
+  });
 });

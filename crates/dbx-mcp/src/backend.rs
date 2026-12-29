@@ -13,7 +13,7 @@ use dbx_core::{
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
     document_ops::CollectionInfo,
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
@@ -362,6 +362,9 @@ pub trait DbxBackend: Send + Sync {
             .map(|(connection_id, names)| (connection_id, McpConnectionGroupPath { ids: Vec::new(), names }))
             .collect())
     }
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
+        Ok(McpGroupLayout { connections: self.load_connection_group_details().await?, ..Default::default() })
+    }
     async fn execute_agent_tool(
         &self,
         connection: &ConnectionConfig,
@@ -455,6 +458,15 @@ pub trait DbxBackend: Send + Sync {
     ) -> Result<Vec<BatchStatementResult>, String> {
         let _ = (connection, database, schema, sql, options);
         Err("SQL batch execution is not supported by this backend.".to_string())
+    }
+    /// Backends without a local pool can only use metadata for the selected database.
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        let info = connection.database_info.as_ref()?;
+        let known_database = info.current_database.as_deref().or(connection.database.as_deref());
+        if known_database.unwrap_or_default() != database {
+            return None;
+        }
+        info.compatibility_mode.clone()
     }
     /// Dialect-aware execution plan for a batch script, computed the way the core
     /// will split it (including the SQL Server agent `GO`-batch splitter), so the
@@ -1532,12 +1544,16 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         self.state
             .storage
             .load_sidebar_layout()
             .await?
             .as_ref()
-            .map(connection_group_paths)
+            .map(connection_group_layout)
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -1830,6 +1846,10 @@ impl DbxBackend for LocalBackend {
         drop(registered);
         let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
+    }
+
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        dbx_core::data::sql_file_import::sql_file_compatibility_mode(&self.state, &connection.id, database).await
     }
 
     async fn execution_plan(
@@ -2197,13 +2217,17 @@ impl DbxBackend for WebBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         let layout = self
             .request(reqwest::Method::GET, "/api/layout/sidebar", None)
             .await?
             .json::<Option<Value>>()
             .await
             .map_err(|error| format!("Invalid sidebar layout response: {error}"))?;
-        layout.as_ref().map(connection_group_paths).transpose().map(Option::unwrap_or_default)
+        layout.as_ref().map(connection_group_layout).transpose().map(Option::unwrap_or_default)
     }
 
     async fn execute_agent_tool(
@@ -3678,6 +3702,7 @@ mod unavailable_backend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::mcp_policy::connection_group_paths;
     use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},

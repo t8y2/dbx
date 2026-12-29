@@ -84,6 +84,32 @@ describe("tableImport", () => {
     expect(formatTableImportPreviewCell({ value: 1 })).toBe('{"value":1}');
   });
 
+  it("shows SQL hex literal markers as literals", () => {
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED0005" }, null, 0, true)).toBe("X'ACED0005'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "" }, null, 0, true)).toBe("X''");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: "ACED…" }, null, 0, true)).toBe("X'ACED…'");
+    expect(formatTableImportPreviewCell({ $dbxSqlImportHexLiteral: 1 }, null, 0, true)).toBe('{"$dbxSqlImportHexLiteral":1}');
+    expect(formatTableImportPreviewCell("0x41", null, 0, true)).toBe("0x41");
+  });
+
+  it("suggests a binary column when any sampled value is a hex literal", () => {
+    // 转储常把空 BLOB 写成 ''，不能因为先读到文本就建成 TEXT 列。
+    const rows = [
+      ["", "0x41"],
+      [{ $dbxSqlImportHexLiteral: "ACED" }, "plain"],
+      [null, "text"],
+    ];
+    expect(suggestImportTargetDataTypes(["bytes", "note"], rows, "mysql", true)).toEqual({ bytes: "LONGBLOB", note: "TEXT" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "goldendb", true)).toEqual({ bytes: "LONGBLOB" });
+    expect(suggestImportTargetDataTypes(["bytes"], rows, "starrocks", true)).toEqual({ bytes: "VARBINARY" });
+  });
+
+  it("preserves SQL hexadecimal marker-shaped data in JSON imports", () => {
+    const value = { $dbxSqlImportHexLiteral: "4142" };
+    expect(formatTableImportPreviewCell(value)).toBe(JSON.stringify(value));
+    expect(suggestImportTargetDataTypes(["payload"], [[value]], "mysql")).toEqual({ payload: "JSON" });
+  });
+
   it("uses the backend elapsed time as the terminal source of truth", () => {
     expect(resolveTableImportElapsed(1_500, 1_000, false)).toBe(1_500);
     expect(resolveTableImportElapsed(1_500, 2_000, false)).toBe(2_000);

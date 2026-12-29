@@ -1,9 +1,11 @@
-import type { QueryResult } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
+import { isLegacyOracleMissingCursorPage } from "@/lib/query/queryResultError";
 
 /** Reach an offset using a forward-only cursor, keeping only the requested page. */
 export async function executeCursorOffsetPage(options: {
   offset: number;
   limit: number;
+  databaseType?: DatabaseType;
   fetchPage: (pageSize: number, sessionId?: string) => Promise<QueryResult[]>;
   closeSession: (sessionId: string) => Promise<unknown>;
   isCancelled: () => boolean;
@@ -17,6 +19,14 @@ export async function executeCursorOffsetPage(options: {
   let provenReadOnly: true | undefined;
   const timings: Record<string, number> = {};
   let pendingResults: QueryResult[] = [];
+  const closeSkippedCursor = async () => {
+    if (!sessionId) return;
+    try {
+      await options.closeSession(sessionId);
+    } catch (closeError) {
+      console.warn("[DBX][offset-replay-session-close:error]", { sessionId, error: closeError });
+    }
+  };
   const discardPending = async () => {
     const discarded = pendingResults;
     pendingResults = [];
@@ -33,12 +43,16 @@ export async function executeCursorOffsetPage(options: {
       // A statement failure (including a rolled-back manual-transaction batch
       // returned as a successful response) is not a cursor page: surface the
       // results unchanged instead of paging the error diagnostic away.
-      if (results.some((result) => result.execution_error === true || result.manual_transaction_session_ended === true)) return results;
+      if (results.some((result) => result.execution_error === true || result.manual_transaction_session_ended === true)) {
+        if (sessionId && !results.some((result) => result.session_id === sessionId)) await closeSkippedCursor();
+        return results;
+      }
       const page = results[0];
       if (!page) {
         if (sessionId) throw new Error("Result session ended before the requested page offset");
         return results;
       }
+      if (sessionId && isLegacyOracleMissingCursorPage(page, options.databaseType)) throw new Error("Query session not found");
       // Keep the previous cursor available for cleanup if a malformed response
       // promises more rows without returning its session.
       sessionId = page.session_id ?? (page.has_more ? sessionId : undefined);
@@ -74,13 +88,7 @@ export async function executeCursorOffsetPage(options: {
     } catch (releaseError) {
       console.warn("[DBX][offset-replay-large-value-release:error]", releaseError);
     }
-    if (sessionId) {
-      try {
-        await options.closeSession(sessionId);
-      } catch (closeError) {
-        console.warn("[DBX][offset-replay-session-close:error]", { sessionId, error: closeError });
-      }
-    }
+    await closeSkippedCursor();
     throw error;
   }
 }

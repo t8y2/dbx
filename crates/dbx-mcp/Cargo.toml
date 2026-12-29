@@ -48,6 +48,12 @@ url = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7", optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
+
 [dev-dependencies]
 dbx-core = { path = "../dbx-core", default-features = false, features = ["test-support"] }
 rmcp = { version = "3.5.1", features = ["transport-streamable-http-client-reqwest"] }

@@ -2726,6 +2726,14 @@ where
                 log::debug!("[schema][{vendor}:list_object_statistics:empty-fallback] schema={schema} source={source}");
             }
             Err(error) => {
+                // SQL variants can work around missing privileges or functions, but
+                // session recovery belongs to the outer metadata retry loop.
+                if db::agent_driver::try_agent_error_from_legacy(&error).is_some_and(|failure| {
+                    RecoveryPolicy::decide(&failure, RecoveryScope::ReadOnlyMetadata { retried: false })
+                        .discards_session()
+                }) {
+                    return Err(error);
+                }
                 log::debug!(
                     "[schema][{vendor}:list_object_statistics:fallback-failed] schema={schema} source={source} error={error}"
                 );

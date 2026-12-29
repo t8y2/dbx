@@ -4113,6 +4113,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mysql_execution_reuses_each_dump_encoding_from_directive_preflight() {
+        let sql = "INSERT INTO t VALUES ('中文');\n".repeat(10_000);
+        let utf8 = temporary_sql_file(sql.as_bytes()).await;
+        let gbk = temporary_sql_file(&encoding_rs::GBK.encode(&sql).0).await;
+        let mut bom = vec![0xff, 0xfe];
+        bom.extend(sql.encode_utf16().flat_map(u16::to_le_bytes));
+        let utf16 = temporary_sql_file(&bom).await;
+        let paths = [utf8.as_path(), gbk.as_path(), utf16.as_path()];
+        let token = CancellationToken::new();
+        let encodings = preflight_connection_directives(&paths, SqlFileEncoding::Auto, None, true, false, &token)
+            .await
+            .unwrap();
+        assert_eq!(encodings, [Some(encoding_rs::UTF_8), Some(encoding_rs::GBK), Some(encoding_rs::UTF_16LE)]);
+        for (path, encoding) in paths.into_iter().zip(encodings) {
+            let mut decoder = SqlFileStreamDecoder::open_for_import(path, encoding, true, None).await.unwrap();
+            let mut decoded = String::new();
+            while let Some(chunk) = decoder.next_chunk().await.unwrap() {
+                decoded.push_str(&chunk);
+            }
+            assert_eq!(decoded, sql);
+            tokio::fs::remove_file(path).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn file_progress_counts_source_bytes_without_counting_encoding_detection() {
         let sql = "SELECT '中文';\n".repeat(40_000);
         let mut utf16 = vec![0xff, 0xfe];

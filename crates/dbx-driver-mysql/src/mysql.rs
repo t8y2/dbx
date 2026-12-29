@@ -116,6 +116,7 @@ struct MySqlMetadataCapabilities {
     separate_table_metadata: AtomicBool,
     routine_use_dtd_identifier: AtomicBool,
     statistics_columns: AtomicU8,
+    omit_statistics_key_order: AtomicBool,
     /// 0 = unknown, 1 = no, 2 = yes (MariaDB >= 10.2.7 quotes string literals in
     /// information_schema.COLUMNS.COLUMN_DEFAULT and leaves expression defaults unquoted
     /// without emitting DEFAULT_GENERATED in EXTRA).
@@ -162,6 +163,12 @@ impl MySqlMetadataCapabilities {
 
     fn statistics_columns(&self) -> MySqlStatisticsColumns {
         MySqlStatisticsColumns::from_u8(self.statistics_columns.load(Ordering::Relaxed))
+    }
+
+    // Some compatible servers advertise 8.x but lack the ordering projection.
+    // Keep this probe independent of the expression/comment fallback.
+    fn include_statistics_key_order(&self, version: (u16, u16, u16)) -> bool {
+        version.0 == 8 && !self.omit_statistics_key_order.load(Ordering::Relaxed)
     }
 
     fn record_statistics_columns(&self, columns: MySqlStatisticsColumns) {
@@ -9804,11 +9811,13 @@ fn mysql_list_indexes_sql(
     table: &str,
     include_expression: bool,
     include_index_comment: bool,
+    include_key_order: bool,
 ) -> String {
+    let order_columns = if include_key_order { ", COLLATION, SUB_PART, IS_VISIBLE" } else { "" };
     let expression_column = if include_expression { "EXPRESSION, " } else { "" };
     let comment_column = if include_index_comment { ", INDEX_COMMENT" } else { "" };
     format!(
-        "SELECT INDEX_NAME, COLUMN_NAME, {expression_column}SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE{comment_column} \
+        "SELECT INDEX_NAME, COLUMN_NAME, {expression_column}SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE{comment_column}{order_columns} \
          FROM information_schema.STATISTICS \
          WHERE TABLE_SCHEMA = {} AND TABLE_NAME = {} \
          ORDER BY INDEX_NAME, SEQ_IN_INDEX",
@@ -9817,15 +9826,30 @@ fn mysql_list_indexes_sql(
     )
 }
 
-fn yashan_missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
-    matches!(error, mysql_async::Error::Server(server)
-        if server.code == 4243 && server.state == "HY000"
-            && server.message.trim().eq_ignore_ascii_case(&format!("YAS-04243 invalid identifier \"{column}\"")))
+fn missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
+    let mysql_async::Error::Server(server) = error else { return false };
+    let message = server.message.to_ascii_lowercase();
+    match server.code {
+        // ER_BAD_FIELD_ERROR localizes the prose but quotes the rejected identifier first.
+        1054 => {
+            message.split_once('\'').and_then(|(_, rest)| rest.split_once('\'')).is_some_and(|(name, _)| name == column)
+        }
+        // YashanDB reports a named missing identifier via its MySQL protocol.
+        // Only retry the exact optional column rejected by the server.
+        4243 if server.state == "HY000" => message.trim() == format!(r#"yas-04243 invalid identifier "{column}""#),
+        1105 => message.contains(&format!("unknown column '{column}'")),
+        3009 | 4518 if server.state.eq_ignore_ascii_case("HY000") => {
+            message.contains(&format!("column '{column}' not found"))
+        }
+        _ => false,
+    }
 }
 
 fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> bool {
     match error {
-        mysql_async::Error::Server(server_error) if server_error.code == 1054 => true,
+        mysql_async::Error::Server(server_error) if matches!(server_error.code, 1054 | 4243) => {
+            missing_statistics_column(error, "expression")
+        }
         mysql_async::Error::Server(server_error)
             if matches!(server_error.code, 3009 | 4518) && server_error.state.eq_ignore_ascii_case("HY000") =>
         {
@@ -9843,7 +9867,7 @@ fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> boo
             // columns through generic errCode=2 / MySQL error 1105 (HY000).
             server_error.message.to_ascii_lowercase().contains("unknown column 'expression' in ")
         }
-        _ => yashan_missing_statistics_column(error, "EXPRESSION"),
+        _ => false,
     }
 }
 
@@ -9851,13 +9875,15 @@ fn mysql_statistics_column_is_unsupported(error: &mysql_async::Error, columns: M
     match columns {
         MySqlStatisticsColumns::Full => mysql_statistics_expression_is_unsupported(error),
         MySqlStatisticsColumns::WithoutExpression => match error {
-            mysql_async::Error::Server(server_error) if server_error.code == 1054 => true,
+            mysql_async::Error::Server(server_error) if matches!(server_error.code, 1054 | 4243) => {
+                missing_statistics_column(error, "index_comment")
+            }
             mysql_async::Error::Server(server_error)
                 if server_error.code == 1105 && server_error.state.eq_ignore_ascii_case("HY000") =>
             {
                 server_error.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
             }
-            _ => yashan_missing_statistics_column(error, "INDEX_COMMENT"),
+            _ => false,
         },
         MySqlStatisticsColumns::Minimal => false,
     }
@@ -9902,20 +9928,55 @@ fn append_mysql_index_row(
         index_position
     };
 
-    let index_part = if include_expression {
+    let expression = if include_expression {
         get_opt_str(row, "EXPRESSION")
             // TiDB 4.0 returns the text "NULL", not SQL NULL, for ordinary
             // index keys. Only EXPRESSION uses this sentinel; a column can
             // legitimately be named NULL and must retain its original bytes.
             .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("NULL"))
             .map(|expression| format!("({})", expression.trim()))
-            .or_else(|| get_opt_str(row, "COLUMN_NAME").filter(|value| !value.is_empty()))
     } else {
-        get_opt_str(row, "COLUMN_NAME").filter(|value| !value.is_empty())
+        None
     };
-    let index_part = index_part
+    let is_expression = expression.is_some();
+    let index_part = expression
+        .or_else(|| get_opt_str(row, "COLUMN_NAME").filter(|value| !value.trim().is_empty()))
         .ok_or_else(|| format!("MySQL index metadata for {name:?} has a key without a column name or expression"))?;
-    indexes[index_position].columns.push(index_part);
+    let index = &mut indexes[index_position];
+    if let Some(collation) = row_get::<mysql_async::Value, _>(row, "COLLATION") {
+        let position = index.columns.len();
+        if get_opt_i32(row, "SEQ_IN_INDEX") != Some(position as i32 + 1)
+            || get_opt_i32(row, "NON_UNIQUE") != Some(i32::from(!index.is_unique))
+            || get_opt_str(row, "INDEX_TYPE") != index.index_type
+        {
+            return Err(format!("Inconsistent MySQL key metadata for index {name:?}"));
+        }
+        let visibility = match get_opt_str(row, "IS_VISIBLE").as_deref() {
+            Some("YES") => Some("VISIBLE".to_string()),
+            Some("NO") => Some("INVISIBLE".to_string()),
+            _ => None,
+        };
+        if position == 0 {
+            index.visibility = visibility.clone();
+            index.key_metadata_complete = include_index_comment && visibility.is_some();
+        }
+        // SQL NULL means a whole key. Missing metadata or a conversion failure does not.
+        index.key_metadata_complete &= index.visibility == visibility
+            && matches!(row_get::<mysql_async::Value, _>(row, "SUB_PART"), Some(mysql_async::Value::NULL));
+        index.key_is_expression.push(is_expression);
+        let direction = match &collation {
+            mysql_async::Value::Bytes(bytes) if bytes == b"A" => Some("ASC"),
+            mysql_async::Value::Bytes(bytes) if bytes == b"D" => Some("DESC"),
+            _ => None,
+        };
+        if let Some(direction) = direction.filter(|_| index.key_directions.len() == position) {
+            index.key_directions.push(direction.to_string());
+        } else {
+            index.key_directions.clear();
+            index.key_metadata_complete = false;
+        }
+    }
+    index.columns.push(index_part);
     Ok(())
 }
 
@@ -9942,10 +10003,11 @@ pub async fn table_open_metadata(
         && can_pair_table_metadata(conn.server_version(), database, table)
     {
         let (expression, comment) = stats.flags();
+        let with_order = capabilities.include_statistics_key_order(conn.server_version());
         let sql = format!(
             "{}; {}",
             columns_sql(database, table),
-            mysql_list_indexes_sql(database, table, expression, comment)
+            mysql_list_indexes_sql(database, table, expression, comment, with_order)
         );
         match read_table_metadata_sets(&mut conn, sql).await {
             Ok(Some(results)) => paired = Some(results),
@@ -10010,15 +10072,26 @@ async fn indexes_on_connection(
     table: &str,
 ) -> Result<Vec<IndexInfo>, String> {
     let mut current = pool.metadata_capabilities.statistics_columns();
+    let mut with_order = pool.metadata_capabilities.include_statistics_key_order(conn.server_version());
     // Column sets shrink in steps: MySQL 8+ carries both EXPRESSION and
     // INDEX_COMMENT, 5.5–5.7 / Doris / StarRocks v5 omit EXPRESSION, and
     // 5.0/5.1 also lack INDEX_COMMENT. Persist downgrades on the pool so later
     // tables do not repeat doomed probes (#14021, #15528).
     loop {
         let (with_expression, with_comment) = current.flags();
-        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment);
+        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment, with_order);
         let result = match conn.query_iter(&sql).await {
             Ok(result) => result,
+            Err(error)
+                if with_order
+                    && ["collation", "sub_part", "is_visible"]
+                        .iter()
+                        .any(|column| missing_statistics_column(&error, column)) =>
+            {
+                pool.metadata_capabilities.omit_statistics_key_order.store(true, Ordering::Relaxed);
+                with_order = false;
+                continue;
+            }
             Err(error) if mysql_statistics_column_is_unsupported(&error, current) => {
                 if let Some(next) = current.downgrade() {
                     pool.metadata_capabilities.record_statistics_columns(next);
@@ -13986,6 +14059,62 @@ mod tests {
     }
 
     #[test]
+    fn mysql_index_metadata_keeps_mixed_directions_aligned_and_rejects_gaps() {
+        let row = |position: i64, column: &str, direction: Value, prefix: Value| {
+            let columns = [
+                "INDEX_NAME",
+                "COLUMN_NAME",
+                "EXPRESSION",
+                "SEQ_IN_INDEX",
+                "NON_UNIQUE",
+                "INDEX_TYPE",
+                "INDEX_COMMENT",
+                "COLLATION",
+                "SUB_PART",
+                "IS_VISIBLE",
+            ]
+            .into_iter()
+            .map(|name| Column::new(ColumnType::MYSQL_TYPE_VAR_STRING).with_name(name.as_bytes()))
+            .collect();
+            mysql_test_row_with_columns(
+                vec![
+                    "ix".into(),
+                    column.into(),
+                    Value::NULL,
+                    Value::Int(position),
+                    Value::Int(1),
+                    "BTREE".into(),
+                    "".into(),
+                    direction,
+                    prefix,
+                    "YES".into(),
+                ],
+                columns,
+            )
+        };
+        let first = || row(1, " tenant_id", "A".into(), Value::NULL);
+        let second = || row(2, "score", "D".into(), Value::NULL);
+        let indexes = decode_mysql_index_metadata(&[first(), second()], true, true).unwrap();
+        assert_eq!(indexes[0].columns, [" tenant_id", "score"]);
+        assert_eq!(indexes[0].key_directions, ["ASC", "DESC"]);
+        assert_eq!(indexes[0].key_is_expression, [false, false]);
+        assert_eq!(indexes[0].visibility.as_deref(), Some("VISIBLE"));
+        assert!(indexes[0].key_metadata_complete);
+        for missing in [Value::NULL, "?".into()] {
+            let rows = [row(1, "tenant_id", missing, Value::NULL), second()];
+            let result = decode_mysql_index_metadata(&rows, true, true).unwrap();
+            assert!(result[0].key_directions.is_empty());
+            assert!(!result[0].key_metadata_complete);
+        }
+        let prefix = row(2, "slug", "D".into(), Value::Int(12));
+        let result = decode_mysql_index_metadata(&[first(), prefix], true, true).unwrap();
+        assert_eq!(result[0].key_directions, ["ASC", "DESC"]);
+        assert!(!result[0].key_metadata_complete);
+        assert!(decode_mysql_index_metadata(&[second()], true, true).is_err());
+        assert!(decode_mysql_index_metadata(&[first(), first()], true, true).is_err());
+    }
+
+    #[test]
     fn mysql_index_metadata_tidb_null_expression_preserves_keys_and_names() {
         let rows = vec![
             mysql_index_metadata_row("PRIMARY", "id".into(), "NULL".into(), 1, 0),
@@ -14052,11 +14181,13 @@ mod tests {
 
     #[test]
     fn mysql_index_metadata_query_has_expression_compatibility_fallback() {
-        let with_expression = mysql_list_indexes_sql("db", "users", true, true);
+        let with_expression = mysql_list_indexes_sql("db", "users", true, true, true);
+        assert!(with_expression.contains("COLLATION, SUB_PART, IS_VISIBLE"));
         assert!(with_expression.contains("EXPRESSION, SEQ_IN_INDEX"));
         assert!(with_expression.contains("INDEX_COMMENT"));
 
-        let without_expression = mysql_list_indexes_sql("db", "users", false, true);
+        let without_expression = mysql_list_indexes_sql("db", "users", false, true, true);
+        assert!(without_expression.contains("COLLATION"));
         assert!(!without_expression.contains("EXPRESSION"));
         assert!(without_expression.contains("INDEX_COMMENT"));
         assert!(without_expression.contains("ORDER BY INDEX_NAME, SEQ_IN_INDEX"));
@@ -14066,7 +14197,8 @@ mod tests {
     fn mysql_index_metadata_query_has_minimal_column_set_for_mysql_5_0() {
         // MySQL 5.0/5.1 STATISTICS predates both EXPRESSION (8.0) and
         // INDEX_COMMENT (5.5); the minimal set must select neither (#14021).
-        let minimal = mysql_list_indexes_sql("db", "users", false, false);
+        let minimal = mysql_list_indexes_sql("db", "users", false, false, false);
+        assert!(!minimal.contains("COLLATION"));
         assert!(!minimal.contains("EXPRESSION"));
         assert!(!minimal.contains("INDEX_COMMENT"));
         assert!(minimal.contains("INDEX_NAME, COLUMN_NAME, SEQ_IN_INDEX, NON_UNIQUE, INDEX_TYPE"));
@@ -14088,16 +14220,37 @@ mod tests {
 
         assert!(mysql_statistics_expression_is_unsupported(&unsupported));
         assert!(!mysql_statistics_expression_is_unsupported(&permission_denied));
+        let order_error = mysql_async::Error::Server(mysql_async::ServerError {
+            code: 1054,
+            message: "Unknown column 'IS_VISIBLE' in 'field list'".into(),
+            state: "42S22".into(),
+        });
+        assert!(missing_statistics_column(&order_error, "is_visible"));
+        assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::Full));
+        assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::WithoutExpression));
+        assert!(!missing_statistics_column(&permission_denied, "collation"));
+    }
+
+    #[test]
+    fn mysql_index_metadata_matches_only_the_rejected_column_in_localized_errors() {
+        let missing = |name: &str| {
+            completion_server_error(1054, "42S22", &format!("Unbekanntes Tabellenfeld '{name}' in 'field list'"))
+        };
+        assert!(mysql_statistics_expression_is_unsupported(&missing("EXPRESSION")));
+        assert!(mysql_statistics_column_is_unsupported(
+            &missing("INDEX_COMMENT"),
+            MySqlStatisticsColumns::WithoutExpression
+        ));
+        assert!(missing_statistics_column(&missing("IS_VISIBLE"), "is_visible"));
+        assert!(!mysql_statistics_expression_is_unsupported(&missing("EXPRESSION_EXTRA")));
+        let context = completion_server_error(1054, "42S22", "Unknown column 'id' in 'EXPRESSION'");
+        assert!(!mysql_statistics_expression_is_unsupported(&context));
     }
 
     #[test]
     fn yashan_statistics_retry_only_removes_the_named_optional_column() {
-        let missing = |code, state: &str, column| {
-            mysql_async::Error::Server(mysql_async::ServerError {
-                code,
-                state: state.to_owned(),
-                message: format!("YAS-04243 invalid identifier \"{column}\""),
-            })
+        let missing = |code, state: &str, column: &str| {
+            completion_server_error(code, state, &format!(r#"YAS-04243 invalid identifier "{column}""#))
         };
         let expression = missing(4243, "HY000", "EXPRESSION");
         let comment = missing(4243, "HY000", "INDEX_COMMENT");
@@ -14113,6 +14266,30 @@ mod tests {
             missing(4243, "HY000", "COLUMN_NAME"),
         ] {
             assert!(!mysql_statistics_column_is_unsupported(&other, Full));
+        }
+    }
+
+    #[test]
+    fn yashan_statistics_key_order_retries_are_independent_of_expression_and_comment() {
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        let missing =
+            |name: &str| completion_server_error(4243, "HY000", &format!(r#"YAS-04243 invalid identifier "{name}""#));
+        for column in ["collation", "sub_part", "is_visible"] {
+            let error = missing(&column.to_ascii_uppercase());
+            assert!(missing_statistics_column(&error, column));
+            for columns in [Full, WithoutExpression, Minimal] {
+                assert!(!mysql_statistics_column_is_unsupported(&error, columns));
+            }
+            for other in ["EXPRESSION", "INDEX_COMMENT", "COLUMN_NAME", "IS_VISIBLE_EXTRA"] {
+                assert!(!missing_statistics_column(&missing(other), column));
+            }
+        }
+        for error in [
+            completion_server_error(4243, "42000", r#"YAS-04243 invalid identifier "IS_VISIBLE""#),
+            completion_server_error(4243, "HY000", r#"YAS-04243 invalid identifier "IS_VISIBLE" extra"#),
+            completion_server_error(4243, "HY000", r#"YAS-04242 invalid identifier "IS_VISIBLE""#),
+        ] {
+            assert!(!missing_statistics_column(&error, "is_visible"));
         }
     }
 
@@ -14247,14 +14424,20 @@ mod tests {
         mysql_metadata_test_socket(listener.accept().await.unwrap().0).await
     }
 
-    async fn mysql_metadata_test_socket(mut socket: tokio::net::TcpStream) -> Vec<String> {
+    async fn mysql_metadata_test_socket(socket: tokio::net::TcpStream) -> Vec<String> {
+        mysql_metadata_test_socket_for_version(socket, b"5.7.99-Doris-3.1.1").await
+    }
+
+    const YASHAN_TEST_VERSION: &[u8] = b"8.0.13-YashanDB";
+
+    async fn mysql_metadata_test_socket_for_version(mut socket: tokio::net::TcpStream, version: &[u8]) -> Vec<String> {
         use mysql_async::consts::CapabilityFlags as Caps;
         use mysql_common::proto::MySerialize;
 
         let mut recorded_queries = Vec::new();
         let greeting = mysql_common::packets::HandshakePacket::new(
             10,
-            &b"5.7.99-Doris-3.1.1"[..],
+            version,
             1,
             *b"12345678",
             Some(&b"abcdefghijkl\0"[..]),
@@ -14283,6 +14466,15 @@ mod tests {
                     let sql = String::from_utf8_lossy(&command[1..]).to_string();
                     recorded_queries.push(sql.clone());
                     let upper = sql.to_ascii_uppercase();
+                    if version == YASHAN_TEST_VERSION && upper.contains("INFORMATION_SCHEMA.STATISTICS") {
+                        if let Some(column) =
+                            ["EXPRESSION", "IS_VISIBLE", "INDEX_COMMENT"].into_iter().find(|name| upper.contains(*name))
+                        {
+                            let message = format!(r#"YAS-04243 invalid identifier "{column}""#);
+                            mysql_tls_test_write(&mut socket, 1, &mysql_test_err_packet(4243, "HY000", &message)).await;
+                            continue;
+                        }
+                    }
                     if upper.starts_with("SHOW ") && upper.contains("FROM `PROXY``DB`") {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
@@ -14341,6 +14533,34 @@ mod tests {
             }
         }
         recorded_queries
+    }
+
+    #[tokio::test]
+    async fn yashan_statistics_fallbacks_are_cached_across_tables() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            mysql_metadata_test_socket_for_version(listener.accept().await.unwrap().0, YASHAN_TEST_VERSION).await
+        });
+        let url = format!("mysql://test@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        for table in ["events", "logs"] {
+            assert!(list_indexes(&pool, "app", table).await.unwrap().is_empty());
+        }
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let statistics: Vec<_> =
+            queries.into_iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
+        assert_eq!(
+            statistics,
+            [
+                mysql_list_indexes_sql("app", "events", true, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, true),
+                mysql_list_indexes_sql("app", "events", false, true, false),
+                mysql_list_indexes_sql("app", "events", false, false, false),
+                mysql_list_indexes_sql("app", "logs", false, false, false),
+            ]
+        );
     }
 
     #[tokio::test]
@@ -14656,6 +14876,7 @@ mod tests {
         let queries = server.await.unwrap();
         let index_reads: Vec<_> = queries.iter().filter(|sql| sql.contains("information_schema.STATISTICS")).collect();
         assert_eq!(index_reads.len(), 3);
+        assert!(index_reads.iter().all(|sql| sql.contains("COLLATION, SUB_PART, IS_VISIBLE")));
         assert!(index_reads[0].contains("information_schema.COLUMNS"));
         assert!(index_reads[1..].iter().all(|sql| !sql.contains("information_schema.COLUMNS")));
     }

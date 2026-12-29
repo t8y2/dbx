@@ -1632,9 +1632,9 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
-  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
-  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */
   key_metadata_complete?: boolean;
@@ -2893,6 +2893,11 @@ export interface DatabaseSearchTabState {
   activePerTableLimit: number;
 }
 
+export interface DdlViewerColumn {
+  name: string;
+  quoted: boolean;
+}
+
 export interface QueryTab extends ResultPayload, ResultViewState, ResultResidency {
   /** Ephemeral per-statement progress for the latest multi-statement execution. */
   batchSqlExecution?: BatchSqlExecution;
@@ -3147,6 +3152,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
     schema?: string;
     explicitOwner?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;

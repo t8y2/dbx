@@ -30,6 +30,8 @@ fn concurrent_index(columns: Vec<&str>) -> EditableStructureIndex {
         concurrently: true,
         original: None,
         oracle_original_missing: false,
+        key_directions: None,
+        mysql_order_context: None,
         marked_for_drop: false,
     }
 }

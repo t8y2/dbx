@@ -19,6 +19,7 @@ use super::validation::mysql_literal_default_error;
 use crate::table_structure_sql::ColumnExtra;
 
 const SINGLE_COLUMN_ADD_PREVIEW_ID_PREFIX: &str = "ddl-preview:";
+const SINGLE_COLUMN_ALTER_PREVIEW_ID_PREFIX: &str = "ddl-alter-preview:";
 
 fn single_column_literal_default_error(options: &SingleColumnAlterSqlOptions) -> Option<String> {
     mysql_literal_default_error(options.database_type, options.driver_profile.as_deref(), false, &options.column)
@@ -54,6 +55,23 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
         return TableStructureSqlResult { statements, warnings };
     }
 
+    let kingbase_mysql = super::column_format::kingbase_mysql(options.database_type, identifier_quote);
+    if options.database_type == Some(crate::models::connection::DatabaseType::Kingbase) {
+        if let Some(warning) =
+            super::column_format::kingbase_column_error(identifier_quote, std::slice::from_ref(&options.column), None)
+        {
+            return TableStructureSqlResult { statements, warnings: vec![warning] };
+        }
+        if kingbase_mysql
+            && kingbase_auto_increment_changed(&options.column)
+            && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
+            && !options.column.original.as_ref().is_some_and(|c| c.is_primary_key)
+        {
+            warnings.push("Apply AUTO_INCREMENT together with the primary key in the table structure editor.".into());
+            return TableStructureSqlResult { statements, warnings };
+        }
+    }
+
     // The sidebar marks field-DDL previews explicitly in the draft id. Keep
     // `original` in that request so generated-column expressions can be copied
     // into the ADD definition without changing the meaning of position data
@@ -83,7 +101,7 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push(format!("SQLite cannot add primary key column \"{}\" with ADD COLUMN.", options.column.name));
             return TableStructureSqlResult { statements, warnings };
         }
-        if dialect == StructureDialect::Mysql
+        if (dialect == StructureDialect::Mysql || kingbase_mysql)
             && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
         {
             warnings.push(format!(
@@ -124,6 +142,16 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
         return TableStructureSqlResult { statements, warnings };
     };
 
+    // A grid copy is a full definition of an existing key, not a request
+    // to enable AUTO_INCREMENT. Keep real edits on the normal diff path.
+    if kingbase_mysql
+        && options.column.id.starts_with(SINGLE_COLUMN_ALTER_PREVIEW_ID_PREFIX)
+        && original.extra.as_deref().is_some_and(|extra| extra.trim().eq_ignore_ascii_case("auto_increment"))
+        && options.column.extra.as_ref().is_some_and(|extra| extra.auto_increment == Some(true))
+    {
+        statements.extend(build_mysql_existing_column_sql(&table, &options.column, ""));
+        return TableStructureSqlResult { statements, warnings };
+    }
     if !has_existing_column_attribute_change(&options.column) && !has_column_extra_change(dialect, &options.column) {
         warnings.push("No changes detected for this column.".to_string());
         return TableStructureSqlResult { statements, warnings };
@@ -183,6 +211,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     match dialect {
         StructureDialect::Spark => statements.extend(build_spark_column_sql(&table, &options.column, &mut warnings)),
         StructureDialect::Mysql => statements.extend(build_mysql_existing_column_sql(&table, &options.column, "")),
+        StructureDialect::Postgres if kingbase_mysql && kingbase_auto_increment_changed(&options.column) => {
+            statements.extend(build_mysql_existing_column_sql(&table, &options.column, ""));
+        }
         StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, &options.column)),
         StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Postgres => {
@@ -570,6 +601,15 @@ fn mysql_generated_changed(curr: &ColumnExtra, orig: &str) -> bool {
         }
         None => false,
     }
+}
+
+pub(super) fn kingbase_auto_increment_changed(column: &EditableStructureColumn) -> bool {
+    let was_auto = column
+        .original
+        .as_ref()
+        .and_then(|c| c.extra.as_deref())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("auto_increment"));
+    column.extra.as_ref().and_then(|e| e.auto_increment).is_some_and(|enabled| enabled != was_auto)
 }
 
 pub(super) fn build_mysql_existing_column_sql(

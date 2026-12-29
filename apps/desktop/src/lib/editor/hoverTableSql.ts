@@ -24,7 +24,7 @@ export function scopeHoverTables(tables: SqlCompletionTable[], scope: HoverTable
 
 export function hoverTableMatchesScope(table: SqlCompletionTable, scope: HoverTableScope): boolean {
   if (normalizedScopePart(table.database) !== normalizedScopePart(scope.database)) return false;
-  if (normalizedScopePart(scope.catalog) && normalizedScopePart(table.catalog) !== normalizedScopePart(scope.catalog)) return false;
+  if (normalizedScopePart(table.catalog) !== normalizedScopePart(scope.catalog)) return false;
   if (normalizedScopePart(scope.schema) && normalizedScopePart(table.schema) !== normalizedScopePart(scope.schema)) return false;
   return true;
 }

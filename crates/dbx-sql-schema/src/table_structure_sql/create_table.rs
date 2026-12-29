@@ -79,6 +79,10 @@ fn build_create_table_sql_impl(
     server_version: Option<&str>,
     dialect_options: CreateTableDialectOptions,
 ) -> TableStructureSqlPlan {
+    let mysql_index_order_contract = match super::mysql_index_order::prepare_mysql_index_order(&mut options, true) {
+        Ok(contract) => contract,
+        Err(message) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into(),
+    };
     let native_mysql = options.database_type == Some(DatabaseType::Mysql)
         && !options.is_gaussdb_m_mode
         && options
@@ -211,6 +215,7 @@ fn build_create_table_sql_impl(
             }
         }
     }
+    warnings.extend(super::column_format::kingbase_auto_increment_error(&options));
     validate_columns(dialect, &active_columns, &mut warnings);
     validate_dameng_identity(&options, &active_columns, &mut warnings);
     validate_sqlserver_identity(&options, &active_columns, &mut warnings);
@@ -348,7 +353,7 @@ fn build_create_table_sql_impl(
             parts.push("NULL".to_string());
         }
         if generated_clause.is_none() {
-            if let Some(extra_clause) = column_extra_clause(dialect, column) {
+            if let Some(extra_clause) = column_extra_clause(dialect, column, options.database_type, identifier_quote) {
                 parts.push(extra_clause);
             }
         }
@@ -597,5 +602,6 @@ fn build_create_table_sql_impl(
         sql: TableStructureSqlResult { statements, warnings },
         trigger_operations,
         oracle_trigger_contract,
+        mysql_index_order_contract,
     }
 }

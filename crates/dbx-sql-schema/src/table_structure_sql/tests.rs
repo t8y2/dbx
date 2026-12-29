@@ -979,6 +979,8 @@ fn mysql_table_engine_rejects_non_mysql_and_unsafe_values() {
 
 fn index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|column| column.to_string()).collect(),
@@ -1171,6 +1173,88 @@ fn builds_mysql_column_and_index_changes() {
             "CREATE UNIQUE INDEX `uniq_users_email` ON `users` (`email`);",
         ]
     );
+}
+
+fn mixed_mysql_index() -> EditableStructureIndex {
+    serde_json::from_value(serde_json::json!({
+        "id": "existing:ix_mix", "name": "ix_mix", "columns": ["tenant_id", "score"], "indexType": "BTREE",
+        "keyDirections": ["ASC", "DESC"],
+        "mysqlOrderContext": {"version": "8.4.6", "engine": "InnoDB"},
+        "original": {"name": "ix_mix", "columns": ["tenant_id", "score"], "index_type": "BTREE",
+          "key_directions": ["ASC", "DESC"], "key_is_expression": [false, false],
+          "visibility": "VISIBLE", "key_metadata_complete": true}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn mysql_rebuild_index_preserves_mixed_order_and_ignores_default_opclass_padding() {
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    options.indexes[0].comment = "probe".into();
+    let plan = build_table_structure_change_sql(options.clone());
+    assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    assert_eq!(plan.statements, ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score` DESC) COMMENT 'probe';"]);
+    options.indexes[0].comment.clear();
+    options.indexes[0].column_opclasses = vec![None, None];
+    assert!(build_table_structure_change_sql(options).statements.is_empty());
+}
+
+#[test]
+fn mysql_index_order_direction_only_reorder_and_new_keys() {
+    use MysqlIndexDirection::{Asc, Desc};
+    let mut options = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.indexes[0].key_directions = Some(vec![Asc, Asc]);
+    let plan = build_table_structure_change_sql_plan(options.clone(), None);
+    assert_eq!(plan.mysql_index_order_contract, Some(1));
+    assert_eq!(
+        plan.sql.statements,
+        ["ALTER TABLE `USERS` DROP INDEX `ix_mix`, ADD INDEX `ix_mix` USING BTREE (`tenant_id`, `score`);"]
+    );
+    options.indexes[0].key_directions = Some(vec![Desc, Asc]);
+    options.indexes[0].columns.swap(0, 1);
+    assert!(build_table_structure_change_sql(options.clone()).statements[0].contains("(`score` DESC, `tenant_id`)"));
+    options.indexes[0].original = None;
+    options.indexes[0].is_unique = true;
+    options.indexes[0].columns = vec![" a`b".into(), "score DESC".into()];
+    assert_eq!(
+        build_table_structure_change_sql(options.clone()).statements,
+        ["CREATE UNIQUE INDEX `ix_mix` USING BTREE ON `USERS` (` a``b` DESC, `score DESC`);"]
+    );
+    let mut create = mysql_auto_increment_create_options();
+    create.indexes = options.indexes;
+    create.indexes[0].columns = vec!["id".into(), "name".into()];
+    create.indexes[0].key_directions = Some(vec![Asc, Desc]);
+    let result = build_create_table_sql(create);
+    assert_eq!(result.statements.len(), 1);
+    assert!(result.statements[0].contains("UNIQUE INDEX `ix_mix` USING BTREE (`id`, `name` DESC)"));
+}
+
+#[test]
+fn mysql_index_order_rejects_lossy_replacements_before_any_ddl() {
+    let mut base = index_change_options(DatabaseType::Mysql, None, mixed_mysql_index());
+    base.indexes[0].comment = "probe".into();
+    base.indexes[0].key_directions = None;
+    assert!(build_table_structure_change_sql(base.clone()).statements[0].contains("`score` DESC"));
+    for mutate in [
+        (|o: &mut TableStructureSqlOptions| o.indexes[0].columns.swap(0, 1)) as fn(&mut TableStructureSqlOptions),
+        |o| o.indexes[0].key_directions = Some(vec![MysqlIndexDirection::Asc]),
+        |o| o.indexes[0].original.as_mut().unwrap().key_metadata_complete = false,
+        |o| o.indexes[0].original.as_mut().unwrap().visibility = Some("INVISIBLE".into()),
+        |o| o.indexes[0].original.as_mut().unwrap().key_is_expression[1] = true,
+        |o| o.indexes[0].mysql_order_context = None,
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().version = "5.7.42".into(),
+        |o| o.indexes[0].mysql_order_context.as_mut().unwrap().engine = "MyISAM".into(),
+        |o| o.mysql_engine = Some("MyISAM".into()),
+        |o| o.indexes[0].index_type = "FULLTEXT".into(),
+        |o| o.is_gaussdb_m_mode = true,
+        |o| o.driver_profile = Some("tidb".into()),
+    ] {
+        let mut options = base.clone();
+        mutate(&mut options);
+        let result = build_table_structure_change_sql(options);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
 }
 
 #[test]
@@ -7125,12 +7209,14 @@ fn sundb_create_table_preserves_table_and_column_comments() {
     options.table_comment = Some("客户订单".into());
     let result = build_create_table_sql(options);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    // The simple table name goes out bare (SUNDB folds it to ORDERS, matching how the
+    // statement itself creates it), while names that need delimiters stay quoted.
     assert_eq!(
         result.statements,
         [
-            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
-            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
-            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+            "CREATE TABLE \"Sales Team\".Orders (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".Orders IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".Orders.\"Order\"\"Code\" IS '客户的 ''代码''';",
         ]
     );
 }
@@ -7149,15 +7235,18 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
     options.table_comment = Some(String::new());
     let result = build_table_structure_change_sql(options);
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
-    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    // Simple schema/table/column names go out bare: quoting them preserves their case
+    // while SUNDB folds unquoted names to uppercase, so `"APP"."ORDERS"` could miss the
+    // stored APP.ORDERS and report the object missing (#18156).
+    let rename = "ALTER TABLE APP.ORDERS RENAME COLUMN OLD_CODE TO NEW_CODE;";
+    let clear = "COMMENT ON COLUMN APP.ORDERS.NEW_CODE IS '';";
     assert_eq!(&result.statements[..2], [rename, clear]);
     assert_eq!(
         &result.statements[2..],
         [
-            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
-            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
-            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+            "ALTER TABLE APP.ORDERS ADD COLUMN Added INTEGER;",
+            "COMMENT ON COLUMN APP.ORDERS.Added IS '新增列';",
+            "COMMENT ON TABLE APP.ORDERS IS '';",
         ]
     );
 
@@ -7171,6 +7260,146 @@ fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
     });
     assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
     assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_quoted_metadata_names_keep_their_delimiters() {
+    // Delimited names (spaces, embedded quotes, or reserved-word spellings) must stay
+    // quoted so the statement still resolves to the exact stored name instead of erroring.
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    let batch = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("Sales Team"),
+        "Sales Data",
+        vec![dropped.clone()],
+    ));
+    let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        identifier_quote: None,
+        schema: Some("Sales Team".into()),
+        table_name: "Sales Data".into(),
+        column: dropped,
+    });
+    for result in [batch, single] {
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, ["ALTER TABLE \"Sales Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"]);
+    }
+}
+
+/// Reserved words keep their quotes in editor SQL (baring one is a syntax error), while
+/// the #18156 scenario (`t_demo`, `STATUS`) stays bare. The reserved set follows the
+/// Oracle words SUNDB's DDL surface is patterned on — the vendor driver keeps the real
+/// list server-side, so this errs toward quoting.
+#[test]
+fn sundb_reserved_word_names_keep_their_quotes() {
+    let mut order_col = existing_pk_column("ORDER", "VARCHAR(20)", false, false);
+    order_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    order_col.comment = "新注释".into();
+    let mut comment_col = existing_pk_column("COMMENT", "VARCHAR(20)", false, false);
+    comment_col.original.as_mut().unwrap().comment = Some("旧注释".into());
+    comment_col.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("USER"),
+        "SESSION",
+        vec![order_col, comment_col],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"ORDER\" IS '新注释';",
+            "COMMENT ON COLUMN \"USER\".\"SESSION\".\"COMMENT\" IS '新注释';",
+        ]
+    );
+}
+
+/// A mixed-case name that was created quoted stays bare here too: the editor cannot
+/// distinguish a quoted-created `Orders` from an unquoted-created `t_demo` because both
+/// arrive spelled as the driver reports them (the stored case for quoted names, the
+/// creation spelling for folded names). This mirrors the accepted trade-off of the data
+/// layer's Sundb arm (#12002) — which prefers unquoted-created tables over quoted
+/// mixed-case ones — and #18156's own 非保留字 expectation; reserved spellings keep their
+/// quotes via `is_sundb_reserved_identifier`.
+#[test]
+fn sundb_mixed_case_simple_names_follow_the_data_layer_trade_off() {
+    let mut status = existing_pk_column("OrderCode", "VARCHAR(20)", false, false);
+    status.original.as_mut().unwrap().comment = Some("旧注释".into());
+    status.comment = "新注释".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        Some("App"),
+        "Orders",
+        vec![status],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, ["COMMENT ON COLUMN App.Orders.OrderCode IS '新注释';"]);
+}
+
+/// Reproduces the report in #18156: editing a column comment in the structure
+/// editor of a table created without quotes generated
+/// `COMMENT ON COLUMN "t_demo"."STATUS" IS ...`, which SUNDB resolved as the
+/// lowercase delimited name `t_demo` and failed with "object does not exist".
+#[test]
+fn sundb_existing_column_comment_edits_leave_simple_identifiers_unquoted() {
+    let mut status = existing_pk_column("STATUS", "VARCHAR(20)", false, false);
+    status.original.as_mut().unwrap().comment = Some("审批状态 3通过".into());
+    status.comment = "审批状态 4拒绝".into();
+
+    let batch = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Sundb,
+        None,
+        "t_demo",
+        vec![status.clone()],
+    ));
+    assert!(batch.warnings.is_empty(), "{:?}", batch.warnings);
+    assert_eq!(batch.statements, ["COMMENT ON COLUMN t_demo.STATUS IS '审批状态 4拒绝';"]);
+    assert!(
+        !batch.statements.iter().any(|sql| sql.contains("\"t_demo\"")),
+        "quoting the simple table name breaks SUNDB resolution: {:?}",
+        batch.statements
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        identifier_quote: None,
+        schema: None,
+        table_name: "t_demo".into(),
+        column: status,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, ["COMMENT ON COLUMN t_demo.STATUS IS '审批状态 4拒绝';"]);
+}
+
+/// The other Sundb statements of the structure editor (add column with comment,
+/// table comment, ALTER COLUMN type/default/nullability) share the same quoting
+/// path and must keep simple identifiers bare too.
+#[test]
+fn sundb_full_structure_edit_keeps_simple_identifiers_unquoted() {
+    let mut changed = existing_pk_column("STATUS", "VARCHAR(20)", false, false);
+    changed.data_type = "VARCHAR(40)".into();
+    changed.is_nullable = true;
+    changed.original.as_mut().unwrap().is_nullable = false;
+    let mut added = column("added_flag");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("app"), "t_demo", vec![changed, added]);
+    options.table_comment = Some("演示表".into());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "ALTER TABLE app.t_demo ALTER COLUMN STATUS SET DATA TYPE VARCHAR(40);",
+            "ALTER TABLE app.t_demo ALTER COLUMN STATUS DROP NOT NULL;",
+            "ALTER TABLE app.t_demo ADD COLUMN added_flag INTEGER;",
+            "COMMENT ON COLUMN app.t_demo.added_flag IS '新增列';",
+            "COMMENT ON TABLE app.t_demo IS '演示表';",
+        ]
+    );
 }
 
 #[test]
@@ -12428,6 +12657,8 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
 
 fn gaussdb_m_index(name: &str, columns: &[&str]) -> EditableStructureIndex {
     EditableStructureIndex {
+        key_directions: None,
+        mysql_order_context: None,
         id: name.to_string(),
         name: name.to_string(),
         columns: columns.iter().map(|c| c.to_string()).collect(),
@@ -15574,6 +15805,8 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
     let mut options = structure_change_options(DatabaseType::SqlServer, Some("dbo"), "COPTH", vec![indexed_col]);
     options.indexes = vec![EditableStructureIndex {
         id: "existing:IX_COPTH_TOTAL".to_string(),
+        key_directions: None,
+        mysql_order_context: None,
         name: "IX_COPTH_TOTAL".to_string(),
         columns: vec!["TOTAL_AMOUNT".to_string()],
         is_unique: false,
@@ -15606,4 +15839,184 @@ fn sqlserver_computed_column_validations_and_dependency_guards() {
     let dep_res = build_table_structure_change_sql(options);
     assert!(dep_res.statements.is_empty(), "{:?}", dep_res.statements);
     assert!(dep_res.warnings.iter().any(|w| w.contains("IX_COPTH_TOTAL")));
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_create_and_add_use_the_server_quote() {
+    let mut id = existing_pk_column("order`id", "integer", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let create = build_create_table_sql(options.clone());
+    assert!(create.warnings.is_empty(), "{:?}", create.warnings);
+    assert!(create.statements[0].contains("`order``id` integer AUTO_INCREMENT"), "{create:?}");
+    let add = build_table_structure_change_sql(options.clone());
+    assert!(add.warnings.is_empty(), "{add:?}");
+    assert_eq!(add.statements, ["ALTER TABLE `app`.`orders` ADD COLUMN `order``id` integer NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`order``id`);"]);
+    options.identifier_quote = Some("\"".to_string());
+    assert!(build_create_table_sql(options).statements.iter().all(|sql| !sql.contains("AUTO_INCREMENT")));
+}
+
+#[test]
+fn kingbase_mysql_primary_key_and_auto_increment_move_together() {
+    let old = existing_pk_column("old_id", "integer", true, false);
+    let mut id = existing_pk_column("id", "bigint", false, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![old, id]);
+    options.identifier_quote = Some("`".to_string());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert_eq!(result.statements, ["ALTER TABLE `app`.`orders` DROP PRIMARY KEY, MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT, ADD PRIMARY KEY (`id`);"]);
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_existing_pk_round_trip() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let enable = build_table_structure_change_sql(options.clone());
+    assert_eq!(enable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL AUTO_INCREMENT;"]);
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    assert!(build_table_structure_change_sql(options.clone()).statements.is_empty());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let disable = build_table_structure_change_sql(options);
+    assert_eq!(disable.statements, ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` bigint NOT NULL;"]);
+}
+
+#[test]
+fn kingbase_mysql_single_column_preview_toggles_only_an_existing_key() {
+    let mut id = existing_pk_column("id", "integer", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let preview = |column| {
+        build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Kingbase),
+            driver_profile: None,
+            identifier_quote: Some("`".into()),
+            schema: Some("app".into()),
+            table_name: "orders".into(),
+            column,
+        })
+    };
+    assert_eq!(
+        preview(id.clone()).statements,
+        ["ALTER TABLE `app`.`orders` MODIFY COLUMN `id` integer NOT NULL AUTO_INCREMENT;"]
+    );
+    id.original.as_mut().unwrap().is_primary_key = false;
+    assert!(preview(id.clone()).statements.is_empty());
+    id.is_primary_key = false;
+    id.original.as_mut().unwrap().extra = Some("auto_increment".into());
+    id.name = "new_id".into();
+    assert!(preview(id.clone()).statements.iter().any(|sql| sql.contains("new_id")));
+    id.id = "ddl-preview:id".into();
+    assert!(preview(id).statements.is_empty());
+}
+
+#[test]
+fn kingbase_mysql_grid_alter_preview_keeps_existing_auto_increment() {
+    for primary in [false, true] {
+        let mut id = existing_pk_column("order_id", "bigint", primary, primary);
+        id.id = "ddl-alter-preview:existing:order_id".into();
+        id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+        id.original.as_mut().unwrap().extra = Some("AUTO_INCREMENT".into());
+        let mut options = SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Kingbase),
+            driver_profile: None,
+            identifier_quote: Some("`".into()),
+            schema: Some("app".into()),
+            table_name: "orders".into(),
+            column: id,
+        };
+        let preview = build_single_column_alter_sql(options.clone());
+        assert!(preview.warnings.is_empty(), "{preview:?}");
+        assert_eq!(
+            preview.statements,
+            ["ALTER TABLE `app`.`orders` MODIFY COLUMN `order_id` bigint NOT NULL AUTO_INCREMENT;"]
+        );
+        options.identifier_quote = None;
+        let unverified = build_single_column_alter_sql(options);
+        assert!(unverified.statements.is_empty());
+        assert!(unverified.warnings.iter().any(|warning| warning.contains("verified MySQL mode")));
+    }
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_requires_the_first_primary_key_column() {
+    let tenant = existing_pk_column("tenant", "integer", true, true);
+    let mut id = existing_pk_column("id", "integer", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![tenant, id]);
+    options.identifier_quote = Some("`".into());
+    let result = build_table_structure_change_sql(options.clone());
+    assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    options.indexes.push(existing_primary_index("orders_pkey", &["id", "tenant"]));
+    assert!(super::column_format::kingbase_auto_increment_error(&options).is_none());
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_rejects_conflicting_drafts() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    options.columns[0].default_value = "42".to_string();
+    let result = build_table_structure_change_sql(options.clone());
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+    options.columns[0].default_value.clear();
+    let mut duplicate = options.columns[0].clone();
+    duplicate.name = "other".to_string();
+    options.columns.push(duplicate);
+    let result = build_create_table_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty());
+}
+
+#[test]
+fn kingbase_rejects_mysql_auto_increment_drafts_without_a_verified_mode() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    for quote in [None, Some("\"".to_string())] {
+        options.identifier_quote = quote;
+        let mut create = options.clone();
+        create.columns[0].original = None;
+        let result = build_create_table_sql(create);
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+        let result = build_table_structure_change_sql(options.clone());
+        assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+    }
+    options.columns[0].original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    options.columns[0].extra.as_mut().unwrap().auto_increment = Some(false);
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && !result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_mysql_auto_increment_must_not_outlive_the_primary_key() {
+    let mut id = existing_pk_column("id", "bigint", true, false);
+    id.original.as_mut().unwrap().extra = Some("auto_increment".to_string());
+    id.extra = Some(ColumnExtra { auto_increment: Some(true), ..Default::default() });
+    let mut options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    options.identifier_quote = Some("`".to_string());
+    let rejected = build_table_structure_change_sql(options.clone());
+    assert!(rejected.statements.is_empty() && !rejected.warnings.is_empty(), "{rejected:?}");
+    // Existing non-primary keys may be backed by a unique index.
+    options.columns[0].original.as_mut().unwrap().is_primary_key = false;
+    let result = build_table_structure_change_sql(options);
+    assert!(result.statements.is_empty() && result.warnings.is_empty(), "{result:?}");
+}
+
+#[test]
+fn kingbase_sql_server_identity_is_not_a_mysql_auto_increment_draft() {
+    let mut id = existing_pk_column("id", "bigint", true, true);
+    id.original = None;
+    id.extra = Some(ColumnExtra {
+        auto_increment: Some(true),
+        identity: Some(ColumnIdentity { generation: None, seed: Some(10), increment: Some(2), current_value: None }),
+        ..Default::default()
+    });
+    let options = structure_change_options(DatabaseType::Kingbase, Some("app"), "orders", vec![id]);
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{result:?}");
+    assert!(result.statements[0].contains("GENERATED BY DEFAULT AS IDENTITY (START WITH 10 INCREMENT BY 2)"));
 }

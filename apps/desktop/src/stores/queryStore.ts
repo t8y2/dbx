@@ -122,7 +122,7 @@ import { formatMetadataColumnTypeLabel } from "@/lib/dataGrid/dataGridColumnType
 import { getCachedTableMetadata, loadTableColumns, loadTableIndexes, loadTableMetadata, loadTableMetadataForExport, tableMetadataToDataTabMeta, updateCachedTableMetadataType, type TableMetadataRequest } from "@/lib/metadata/tableMetadataCache";
 import { resolveCapturedLegacyLargeValueCells, type CapturedLegacyLargeValueExport } from "@/lib/dataGrid/legacyLargeValueExport";
 import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { loadDdlViewerSource } from "@/lib/metadata/ddlViewerSource";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -3545,6 +3545,7 @@ export const useQueryStore = defineStore("query", () => {
     const schema = ddlViewer.schema;
     const explicitOwner = ddlViewer.explicitOwner;
     const tableName = ddlViewer.tableName;
+    const column = ddlViewer.column;
     const objectType = ddlViewer.objectType;
     const settingsStore = useSettingsStore();
     const connectionStore = useConnectionStore();
@@ -3559,6 +3560,7 @@ export const useQueryStore = defineStore("query", () => {
         ddlViewer.schema === schema &&
         ddlViewer.explicitOwner === explicitOwner &&
         ddlViewer.tableName === tableName &&
+        ddlViewer.column === column &&
         ddlViewer.objectType === objectType
       );
     };
@@ -3575,7 +3577,7 @@ export const useQueryStore = defineStore("query", () => {
         const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(connectionId));
         const identifierQuote = connectionStore.connectionIdentifierQuote?.(connectionId);
         const formatOptions = buildDdlViewerFormatOptions(tab, ddlViewer, databaseType, settingsStore, identifierQuote);
-        const { ddl } = await loadObjectDdl(
+        const ddl = await loadDdlViewerSource(
           {
             connectionId,
             queryTimeoutSecs: connectionStore.getConfig(connectionId)?.query_timeout_secs,
@@ -3588,7 +3590,7 @@ export const useQueryStore = defineStore("query", () => {
             separateIndexes,
           },
           // 与弹框打开一致：默认优先使用缓存，开启「每次打开时刷新」才强制重查
-          { force: refresh },
+          { force: refresh, column },
         );
         if (!isCurrent()) return;
         if (separateIndexes !== currentSeparateIndexes()) {
@@ -7314,7 +7316,7 @@ export const useQueryStore = defineStore("query", () => {
     loadedSources: LoadedEditableSource[],
     tableSources?: Array<{ source: EditableQuerySource; columns: readonly { name: string }[] }>,
   ): { comments: Array<string | undefined>; typeLabels: Array<string | undefined>; mapping: Array<QueryResultSourceColumnRef | undefined> } {
-    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns.length);
+    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns);
     const comments: Array<string | undefined> = [];
     const typeLabels: Array<string | undefined> = [];
     const mapping: Array<QueryResultSourceColumnRef | undefined> = [];

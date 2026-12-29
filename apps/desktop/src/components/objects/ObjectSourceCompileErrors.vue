@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { AlertCircle, Sparkles, Copy, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -9,12 +9,13 @@ import { Button } from "@/components/ui/button";
  * 以前只拼成一行 toast 闪过去。这里把它们列出来：点一条跳到出错行，右键交给 AI 修。
  */
 const props = defineProps<{
-  messages: { attribute: string; line: number; position: number; text: string }[];
+  messages: { attribute: string; line: number; position: number; text: string; unlocated?: boolean }[];
   objectName: string;
+  writeAcknowledged?: boolean;
 }>();
 const emit = defineEmits<{
   /** 跳到出错位置；行列都是 1-based，和 Oracle 的报法一致。 */
-  navigate: [position: { line: number; column: number }];
+  navigate: [position: { line: number; column: number; text: string }];
   fixWithAi: [instruction: string];
   dismiss: [];
 }>();
@@ -22,16 +23,14 @@ const emit = defineEmits<{
 const { t } = useI18n();
 const expanded = ref(true);
 const menu = ref<{ x: number; y: number; index: number } | null>(null);
-
-// ERROR 先于 WARNING，其余按出现位置；同一次编译里错误往往比警告更该先看。
-const ordered = computed(() =>
-  [...props.messages]
-    .map((message, index) => ({ ...message, index }))
-    .sort((left, right) => {
-      const severity = Number(right.attribute.toUpperCase() === "ERROR") - Number(left.attribute.toUpperCase() === "ERROR");
-      return severity || left.line - right.line || left.position - right.position;
-    }),
+watch(
+  () => props.messages,
+  () => {
+    expanded.value = true;
+    menu.value = null;
+  },
 );
+
 const errorCount = computed(() => props.messages.filter((message) => message.attribute.toUpperCase() === "ERROR").length);
 
 function describe(message: { attribute: string; line: number; position: number; text: string }): string {
@@ -61,10 +60,10 @@ async function copyMessage(index: number) {
 </script>
 
 <template>
-  <aside v-if="messages.length" class="flex max-h-48 shrink-0 flex-col border-t bg-destructive/5" data-object-source-compile-errors>
+  <aside v-if="messages.length" class="flex min-h-0 max-h-full flex-col bg-destructive/5" data-object-source-compile-errors>
     <div class="flex h-7 shrink-0 items-center gap-1.5 px-2">
       <AlertCircle class="size-3.5 shrink-0 text-destructive" />
-      <button type="button" class="min-w-0 flex-1 truncate text-left text-xs font-medium" :aria-expanded="expanded" @click="expanded = !expanded">
+      <button type="button" class="min-w-0 flex-1 truncate text-left text-xs font-medium" :aria-expanded="expanded" :title="writeAcknowledged ? [t('objects.routineWriteAcknowledged'), t('objects.routineReadbackInvalid')].join(' ') : undefined" @click="expanded = !expanded">
         {{ t("objects.compileErrorsTitle", { count: errorCount || messages.length }) }}
       </button>
       <Button variant="ghost" size="icon" class="size-5 shrink-0" :title="t('common.close')" :aria-label="t('common.close')" @click="emit('dismiss')">
@@ -72,13 +71,14 @@ async function copyMessage(index: number) {
       </Button>
     </div>
     <ul v-show="expanded" class="min-h-0 overflow-auto px-1 pb-1">
-      <li v-for="message in ordered" :key="`${message.index}`">
+      <li v-for="(message, index) in messages" :key="index">
         <button
           type="button"
           class="flex w-full min-w-0 items-start gap-1.5 rounded px-1.5 py-1 text-left text-xs hover:bg-accent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
-          :title="t('objects.compileErrorGoTo', { line: message.line, column: message.position })"
-          @click="emit('navigate', { line: message.line, column: message.position })"
-          @contextmenu.prevent="openMenu($event, message.index)"
+          :aria-disabled="message.unlocated"
+          :title="message.unlocated ? undefined : t('objects.compileErrorGoTo', { line: message.line, column: message.position })"
+          @click="!message.unlocated && emit('navigate', { line: message.line, column: message.position, text: message.text })"
+          @contextmenu.prevent="openMenu($event, index)"
         >
           <span class="shrink-0 tabular-nums text-muted-foreground">{{ message.line }}:{{ message.position }}</span>
           <span class="shrink-0 font-medium" :class="message.attribute.toUpperCase() === 'ERROR' ? 'text-destructive' : 'text-amber-600 dark:text-amber-500'">{{ message.attribute }}</span>

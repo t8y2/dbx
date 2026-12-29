@@ -1,3 +1,5 @@
+import ts from "typescript";
+
 // The embedded browser has its own scoped file bridge. Tauri and ordinary
 // browser sessions continue using their respective backends.
 const app = "apps/desktop/src/App.vue";
@@ -8,8 +10,32 @@ const http = "apps/desktop/src/lib/backend/http.ts";
 const bridge = '(globalThis as unknown as { __DBX_SQL_FILES__?: <T>(op: string, payload?: object) => Promise<T> }).__DBX_SQL_FILES__';
 const patch = (file, name, from, to) => ({ file, name, from, to });
 const hook = (file, anchor, name) => patch(file, name, anchor, `const shellFiles = ${bridge};\n\n${anchor}`);
-const route = (name, signature, call) => patch(http, name, signature, `${signature}\n  if (shellFiles) return ${call};`);
-export const sqlFilePatches = [
+const route = (name, method, params, call) => ({ name, method, params, call });
+
+// Bind the bridge to the exported function and its positional arguments.
+// Appending optional desktop settings or changing a return type must not
+// invalidate every shell build. Missing or reordered inputs still fail closed.
+export function sqlFilePatches(read) {
+  const source = read(http);
+  const file = ts.createSourceFile(http, source, ts.ScriptTarget.Latest);
+  const functions = file.statements.filter(ts.isFunctionDeclaration);
+  return rules.map((rule) => {
+    if (!rule.method) return rule;
+    const matches = functions.filter((fn) => fn.name?.text === rule.method && fn.body);
+    const fn = matches[0];
+    if (matches.length !== 1 ||
+        !fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword) ||
+        !fn.modifiers?.some((m) => m.kind === ts.SyntaxKind.AsyncKeyword) ||
+        !rule.params.every((param, index) => fn.parameters[index]?.name.getText(file) === param) ||
+        !fn.parameters.slice(rule.params.length).every((param) => param.questionToken || param.initializer)) {
+      throw new Error(`[${rule.name}] ${http}: incompatible ${rule.method} (fail-closed)`);
+    }
+    const header = source.slice(fn.getStart(file), fn.body.getStart(file) + 1);
+    return patch(http, rule.name, header, `${header}\n  if (shellFiles) return ${rule.call};`);
+  });
+}
+
+const rules = [
   // A browser download cannot tell the caller whether the user cancelled.
   // Wait for the shell to confirm the write before reporting success.
   patch("apps/desktop/src/stores/connectionStore.ts", "shell-export-connections",
@@ -49,17 +75,17 @@ export const sqlFilePatches = [
     '    await locateFileTarget(path);\n    return;\n  }\n  if (!isTauriRuntime()) {',
     '    await locateFileTarget(path);\n    return;\n  }\n  if (!isTauriRuntime() && !shellFiles) {'),
   hook(http, 'export async function pendingOpenSqlFiles()', 'shell-file-api'),
-  route("shell-list", 'export async function listSqlFilesInFolder(_folderPath: string, _fileFilter?: string, _includeEmptyDirectories?: boolean): Promise<SqlFileEntry[]> {',
+  route("shell-list", "listSqlFilesInFolder", ["_folderPath", "_fileFilter", "_includeEmptyDirectories"],
     'shellFiles("list", { path: _folderPath, filter: _fileFilter })'),
-  route("shell-read", 'export async function readExternalSqlFileSnapshot(_path: string, _maxSizeBytes?: number, _encoding?: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileSnapshot> {',
+  route("shell-read", "readExternalSqlFileSnapshot", ["_path", "_maxSizeBytes", "_encoding"],
     'shellFiles("read", { path: _path, max: _maxSizeBytes, encoding: _encoding })'),
-  route("shell-text", 'export async function readExternalSqlFile(_path: string, _maxSizeBytes?: number): Promise<string> {',
+  route("shell-text", "readExternalSqlFile", ["_path", "_maxSizeBytes"],
     '(await readExternalSqlFileSnapshot(_path, _maxSizeBytes)).content'),
-  route("shell-inspect", 'export async function inspectExternalSqlFile(_path: string): Promise<import("@/lib/backend/tauri").ExternalSqlFileStatus> {',
+  route("shell-inspect", "inspectExternalSqlFile", ["_path"],
     'shellFiles("inspect", { path: _path })'),
-  route("shell-write", 'export async function writeExternalSqlFile(_path: string, _content: string, _options: { expectedContentHash?: string; expectedMissing?: boolean; encoding?: string } = {}): Promise<import("@/lib/backend/tauri").ExternalSqlFileWriteResult> {',
+  route("shell-write", "writeExternalSqlFile", ["_path", "_content", "_options"],
     'shellFiles("write", { path: _path, content: _content, options: _options })'),
-  route("shell-save-as", 'export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {',
+  route("shell-save-as", "saveExternalSqlFile", ["_defaultFileName", "_content", "_filterExtension", "_encoding"],
     'shellFiles("save", { name: _defaultFileName, content: _content, encoding: _encoding })'),
   patch("apps/desktop/src/composables/useExternalSqlFileChanges.ts", "shell-conflict-check",
     '!tab.externalSqlPath || !isTauriRuntime() || checkingTabIds.has(tab.id)',
@@ -68,8 +94,8 @@ export const sqlFilePatches = [
     `if (!tab.externalSqlPath || (!isTauriRuntime() && !${bridge}))`), replaceAll: true },
   patch(app, "shell-save-script-as", "if (!canSaveSqlTab(tab) || !isTauriRuntime())",
     `if (!canSaveSqlTab(tab) || (!isTauriRuntime() && !${bridge}))`),
-  patch(app, "shell-save-dialog", '<Button v-if="isDesktop || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile"',
-    '<Button v-if="isDesktop || isEmbeddedShell || saveSqlObjectSourcePayload" variant="secondary" data-test="save-sql-dialog-save-local" @click="saveActiveSqlAsLocalFile"'),
+  patch(app, "shell-save-dialog", '<Button v-if="isDesktop || saveSqlObjectSourcePayload"',
+    '<Button v-if="isDesktop || isEmbeddedShell || saveSqlObjectSourcePayload"'),
   hook(saved, "export function savedSqlExportFileName(", "shell-export-api"),
   patch(saved, "shell-export-sql", "  const defaultFileName = savedSqlExportFileName(fileName);",
     `  const defaultFileName = savedSqlExportFileName(fileName);
@@ -87,27 +113,27 @@ export const sqlFilePatches = [
   return "saved";`),
   patch(library, "shell-archive-cancel", '      await downloadSavedSqlArchive(entries, `${rootDirName}.zip`);',
     '      if (await downloadSavedSqlArchive(entries, `${rootDirName}.zip`) === "cancelled") return;'),
-  route("shell-create", 'export async function createSqlFileInFolder(_rootPath: string, _directoryPath: string, _fileName: string): Promise<string> {',
+  route("shell-create", "createSqlFileInFolder", ["_rootPath", "_directoryPath", "_fileName"],
     'shellFiles("create", { root: _rootPath, path: _directoryPath, name: _fileName })'),
-  route("shell-rename", 'export async function renameSqlFileInFolder(_rootPath: string, _filePath: string, _fileName: string): Promise<string> {',
+  route("shell-rename", "renameSqlFileInFolder", ["_rootPath", "_filePath", "_fileName"],
     'shellFiles("rename", { root: _rootPath, path: _filePath, name: _fileName })'),
-  route("shell-delete", 'export async function deleteSqlFileInFolder(_rootPath: string, _filePath: string): Promise<void> {',
+  route("shell-delete", "deleteSqlFileInFolder", ["_rootPath", "_filePath"],
     'shellFiles("delete", { root: _rootPath, path: _filePath })'),
-  route("shell-move", 'export async function moveSqlFileInFolder(_rootPath: string, _filePath: string, _targetRootPath: string, _directoryPath: string): Promise<string> {',
+  route("shell-move", "moveSqlFileInFolder", ["_rootPath", "_filePath", "_targetRootPath", "_directoryPath"],
     'shellFiles("move", { root: _rootPath, path: _filePath, targetRoot: _targetRootPath, to: _directoryPath })'),
-  route("shell-mkdir", 'export async function createSqlFolderInFolder(_rootPath: string, _directoryPath: string, _folderName: string): Promise<string> {',
+  route("shell-mkdir", "createSqlFolderInFolder", ["_rootPath", "_directoryPath", "_folderName"],
     'shellFiles("mkdir", { root: _rootPath, path: _directoryPath, name: _folderName })'),
-  route("shell-renameDir", 'export async function renameSqlFolderInFolder(_rootPath: string, _folderPath: string, _folderName: string): Promise<string> {',
+  route("shell-renameDir", "renameSqlFolderInFolder", ["_rootPath", "_folderPath", "_folderName"],
     'shellFiles("renameDir", { root: _rootPath, path: _folderPath, name: _folderName })'),
-  route("shell-deleteDir", 'export async function deleteSqlFolderInFolder(_rootPath: string, _folderPath: string): Promise<void> {',
+  route("shell-deleteDir", "deleteSqlFolderInFolder", ["_rootPath", "_folderPath"],
     'shellFiles("deleteDir", { root: _rootPath, path: _folderPath })'),
-  route("shell-search", 'export async function searchSqlFileContents(_roots: string[], _query: string, _fileFilter?: string, _includeContentHash?: boolean): Promise<import("@/lib/backend/tauri").SqlFileContentSearchResult> {',
+  route("shell-search", "searchSqlFileContents", ["_roots", "_query", "_fileFilter", "_includeContentHash"],
     'shellFiles("search", { roots: _roots, query: _query, filter: _fileFilter })'),
-  route("shell-global", 'export async function globalSearch(_request: GlobalSearchRequest): Promise<GlobalSearchResponse> {',
+  route("shell-global", "globalSearch", ["_request"],
     'shellFiles("global", { ..._request })'),
-  route("shell-cancel", 'export async function cancelGlobalSearch(_searchId: string): Promise<void> {',
+  route("shell-cancel", "cancelGlobalSearch", ["_searchId"],
     'shellFiles("cancel", { searchId: _searchId })'),
-  route("shell-reveal", 'export async function revealPathInFileManager(_path: string): Promise<void> {',
+  route("shell-reveal", "revealPathInFileManager", ["_path"],
     'shellFiles("reveal", { path: _path })'),
   patch("apps/desktop/src/composables/useSqlFileWatch.ts", "shell-watch-enable",
     "if (!isTauriRuntime()) return;", `if (!isTauriRuntime() && !${bridge}) return;`),
@@ -151,6 +177,6 @@ export const sqlFilePatches = [
   patch(panel, "shell-open-default",
     'async function openFileWithDefaultApp(path: string) {\n  if (!isTauriRuntime()) {',
     'async function openFileWithDefaultApp(path: string) {\n  if (!isTauriRuntime() && !shellFiles) {'),
-  route("shell-open-script-external", 'export async function openPathWithDefaultApp(_path: string): Promise<void> {',
+  route("shell-open-script-external", "openPathWithDefaultApp", ["_path"],
     'shellFiles("openDefault", { path: _path })'),
 ];

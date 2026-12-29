@@ -41,9 +41,6 @@ const props = defineProps<{
   columnPrimaryIndexLabel: string;
   columnUniqueIndexLabel: string;
   columnRegularIndexLabel: string;
-  columnPrimaryIndexHint?: string;
-  columnUniqueIndexHint?: string;
-  columnRegularIndexHint?: string;
   /** 该列的索引类型，undefined 时不显示标识 */
   columnIndexKind?: ColumnIndexKind;
   /** 该列当前展示值应用了格式化规则。 */
@@ -63,13 +60,6 @@ function columnIndexText(kind: ColumnIndexKind): string {
   if (kind === "primary") return props.columnPrimaryIndexLabel;
   if (kind === "unique") return props.columnUniqueIndexLabel;
   if (kind === "index") return props.columnRegularIndexLabel;
-  return "";
-}
-
-function columnIndexTooltip(kind: ColumnIndexKind): string {
-  if (kind === "primary") return props.columnPrimaryIndexHint ?? props.columnPrimaryIndexLabel;
-  if (kind === "unique") return props.columnUniqueIndexHint ?? props.columnUniqueIndexLabel;
-  if (kind === "index") return props.columnRegularIndexHint ?? props.columnRegularIndexLabel;
   return "";
 }
 
@@ -111,12 +101,8 @@ const emit = defineEmits<{
     <span v-if="columnColor && !selected && !searchMatch" data-column-color-tint aria-hidden="true" class="pointer-events-none absolute inset-0" :style="{ backgroundColor: columnColor }" />
     <span class="relative flex min-w-0 items-center gap-1 overflow-hidden">
       <!-- 索引标识：显示在列名左侧 -->
-      <LightTooltip v-if="columnIndexKind && columnIndexKind !== 'none'" :text="columnIndexTooltip(columnIndexKind)" side="bottom" :side-offset="4" :delay="150" :disabled="tooltipDisabled">
-        <span class="inline-flex shrink-0 cursor-help items-center justify-center">
-          <KeyRound v-if="columnIndexKind === 'primary'" data-column-index-icon :data-index-kind="columnIndexKind" class="h-3 w-3" :class="columnIndexColorClass(columnIndexKind)" :aria-label="columnIndexTooltip(columnIndexKind)" />
-          <Hash v-else data-column-index-icon :data-index-kind="columnIndexKind" class="h-3 w-3" :class="columnIndexColorClass(columnIndexKind)" :aria-label="columnIndexTooltip(columnIndexKind)" />
-        </span>
-      </LightTooltip>
+      <KeyRound v-if="columnIndexKind === 'primary'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
+      <Hash v-else-if="columnIndexKind && columnIndexKind !== 'none'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <LightTooltip :text="name" side="bottom" :side-offset="4" :disabled="tooltipDisabled" surface="popover" content-class="border border-border shadow-md">
         <span data-column-tooltip-trigger class="min-w-0 flex-1 truncate leading-4">{{ name }}</span>
         <template #content>
@@ -170,8 +156,8 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine" data-grid-header-type-line class="relative block h-3 truncate text-[10px] font-normal leading-3" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
-    <span v-if="showCommentLine" data-grid-header-comment-line class="relative block h-3 truncate text-[10px] font-normal leading-3 text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
+    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata relative block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
+    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata relative block truncate font-normal text-foreground/75" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
       columnComment
     }}</span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
@@ -179,16 +165,21 @@ const emit = defineEmits<{
 </template>
 
 <style scoped>
+.data-grid-header-metadata {
+  font-size: var(--dbx-grid-header-metadata-font-size, 11px);
+  line-height: 1.2;
+}
+
 .data-grid-header-cell {
-  background-color: rgb(239, 239, 239);
+  background-color: var(--data-grid-connection-header-bg, rgb(239, 239, 239));
 }
 
 .data-grid-header-cell--dark {
-  background-color: rgb(32, 32, 34) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(32, 32, 34)) !important;
 }
 
 .data-grid-header-cell--dark:hover {
-  background-color: rgb(46, 47, 51) !important;
+  background-color: var(--data-grid-connection-header-hover-bg, rgb(46, 47, 51)) !important;
 }
 
 .data-grid-header-cell--selected {
@@ -201,7 +192,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--frozen {
-  background-color: rgb(220, 225, 232) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(220, 225, 232)) !important;
 }
 
 .data-grid-header-cell--frozen-separator {
@@ -209,7 +200,7 @@ const emit = defineEmits<{
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen {
-  background-color: rgb(40, 42, 48) !important;
+  background-color: var(--data-grid-connection-header-bg, rgb(40, 42, 48)) !important;
 }
 
 .data-grid-header-cell--dark.data-grid-header-cell--frozen-separator {

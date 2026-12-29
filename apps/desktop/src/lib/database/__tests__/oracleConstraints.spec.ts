@@ -784,6 +784,25 @@ describe("Oracle CHECK/UNIQUE constraint preflight", () => {
     }
   });
 
+  it("ignores NOT NULL constraints reported beside editable CHECK/UNIQUE constraints", async () => {
+    const notNull: ConstraintInfo = {
+      name: "SYS_C008648",
+      constraint_type: "NOT NULL",
+      columns: ["CODE"],
+      definition: '"CODE" IS NOT NULL',
+      ref_columns: [],
+      enabled: true,
+      valid: true,
+      deferrable: false,
+      initially_deferred: false,
+      oracle_metadata: { metadataComplete: true, owner: "APP", constraintType: "C", status: "ENABLED", validated: "VALIDATED", deferrable: "NOT DEFERRABLE", deferred: "IMMEDIATE", rely: null, indexOwner: null, indexName: null, indexSharing: null, index: null },
+    };
+    vi.mocked(api.listConstraints).mockResolvedValue([notNull, uniqueInfo]);
+    const snapshot = await readOracleConstraintSnapshot(target);
+    expect(snapshot.constraints.map((constraint) => constraint.definition.name)).toEqual(["UQ_PAIR"]);
+    expect(snapshot.names.map((item) => item.name)).toEqual(["UQ_PAIR"]);
+  });
+
   it.each([
     { databaseType: "oceanbase-oracle", expression: '"A" >= 1', readback: '("A" >= 1)', matches: true, edit: false },
     { databaseType: "oceanbase-oracle", expression: '"A" >= 1', readback: '(("A" >= 1))', matches: true, edit: true },

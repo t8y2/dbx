@@ -25,7 +25,7 @@ export interface AiTableReferenceDropHandlerOptions {
  * decide that after this function returns.
  */
 export function aiTableMentionFromTableReference(payload: QueryEditorTableReferencePayload | null | undefined): AiTableMention | null {
-  if (!payload || payload.referenceType === "database" || payload.columnName) return null;
+  if (!payload || payload.referenceType === "database" || payload.referenceType === "schema" || payload.columnName) return null;
   const table = payload.tableName;
   if (!table) return null;
   const schema = payload.schema;

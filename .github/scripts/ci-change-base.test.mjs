@@ -21,10 +21,11 @@ function mergeFixture(context) {
   };
   const commit = (message) => {
     git("add", ".");
-    git("-c", "core.hooksPath=/dev/null", "commit", "-m", message);
+    git("-c", "core.hooksPath=/dev/null", "commit", "--no-gpg-sign", "-m", message);
     return git("rev-parse", "HEAD");
   };
   git("init", "--initial-branch=main");
+  git("config", "commit.gpgsign", "false");
   git("config", "user.email", "fixture@example.invalid");
   git("config", "user.name", "CI Fixture");
   write("crates/dbx-core/tests/old.rs", "original source\n");
@@ -42,7 +43,7 @@ function mergeFixture(context) {
   write("agents/drivers/zookeeper/main.go", "main native Agent changes\n");
   write("agents/drivers/oceanbase-oracle/src/main/java/Agent.java", "main JDBC changes\n");
   const actualBase = commit("main advances while PR remains open");
-  git("-c", "core.hooksPath=/dev/null", "merge", "--no-ff", "pull-request", "-m", "synthetic PR test merge");
+  git("-c", "core.hooksPath=/dev/null", "merge", "--no-gpg-sign", "--no-ff", "pull-request", "-m", "synthetic PR test merge");
   return { directory, root, staleBase, actualBase, pullRequestHead };
 }
 
@@ -67,7 +68,7 @@ test("PR routing uses the exact test merge first parent, excluding unrelated mai
     corrected.rust_matrix.include.map((entry) => entry.group),
     ["application"],
   );
-  assert.deepEqual(corrected.agent_rust.include, [{ driver: "duckdb" }]);
+  assert.deepEqual(corrected.agent_rust.include, [{ driver: "duckdb" }, { driver: "duckdb-2" }]);
   assert.equal(corrected.agent_java, false);
   assert.deepEqual(corrected.agent_go.include, []);
   assert.deepEqual(corrected.agent_integration.include, []);

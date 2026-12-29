@@ -5,7 +5,7 @@ import type { CalendarDateTime } from "@internationalized/date";
 import { useI18n } from "vue-i18n";
 import { onClickOutside } from "@vueuse/core";
 import { DynamicScroller, DynamicScrollerItem, RecycleScroller } from "vue-virtual-scroller";
-import { ChevronDown, Copy, ClipboardCopy, Eye, Trash2, Save, Plus, Loader2, Pencil, WrapText, ArrowUp, ArrowDown, ArrowUpDown, Search, Pause, X, FileArchive, Download } from "@lucide/vue";
+import { ChevronDown, Copy, ClipboardCopy, Eye, Trash2, Save, Plus, Loader2, Pencil, WrapText, ArrowUp, ArrowDown, ArrowUpDown, Search, Pause, X, FileArchive, Download, TerminalSquare } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -105,7 +105,12 @@ const redisExpiryTransport = {
   setExpireAt: api.redisSetExpireAt,
 };
 
-const emit = defineEmits<{ deleted: [keyRaw: string]; loaded: [value: RedisValue]; renamed: [oldKeyRaw: string, newKeyRaw: string, newKeyDisplay: string] }>();
+const emit = defineEmits<{
+  deleted: [keyRaw: string];
+  loaded: [value: RedisValue];
+  renamed: [oldKeyRaw: string, newKeyRaw: string, newKeyDisplay: string];
+  queryCollection: [keyRaw: string, kind: "list" | "zset"];
+}>();
 
 const REDIS_JSON_WRAP_STORAGE_KEY = "dbx-redis-json-word-wrap";
 const REDIS_JSON_UNICODE_MODE_STORAGE_KEY = "dbx-redis-json-unicode-mode";
@@ -3318,6 +3323,19 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
       <div class="shrink-0 border-b bg-background">
         <div class="flex h-9 items-center gap-2 px-4">
           <span class="dbx-editor-font-family min-w-0 flex-1 truncate text-sm font-semibold">{{ formatValue(data.key_display) }}</span>
+          <Button
+            v-if="data.data.kind === 'list' || data.data.kind === 'zset'"
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :disabled="hasUnsavedRedisDraft || editingTtl"
+            :title="t('redis.runCollectionInNewQuery')"
+            :aria-label="t('redis.runCollectionInNewQuery')"
+            data-redis-key-query
+            @click="emit('queryCollection', data.key_raw, data.data.kind)"
+          >
+            <TerminalSquare class="h-3.5 w-3.5" />
+          </Button>
           <AutoRefreshControl
             :enabled="autoRefreshEnabled"
             :interval-seconds="autoRefreshIntervalSeconds"

@@ -339,6 +339,7 @@ function isPostgresGrantSchema(schema: string): boolean {
             </SelectContent>
           </Select>
         </div>
+        <slot name="database-status" :database="database.database" />
         <div v-if="supportsTableGrants && database.database !== GLOBAL_SCOPE && selectedDatabaseSet.has(authorizationOptionKey(database))" class="mt-2 flex gap-2" :class="compact ? 'flex-col gap-1.5' : 'items-center pl-5'">
           <div v-if="!objectScope" class="flex items-center gap-2">
             <span v-if="!compact" class="shrink-0 text-[11px] text-muted-foreground">{{ t("userAdmin.tableScope") }}</span>

@@ -283,11 +283,14 @@ describe("SQL completion auto-alias column prefixes (#16222)", () => {
 describe("SQL completion auto-alias in SHOW statements (#18128)", () => {
   const applied = (markedSql: string, semantic: boolean) => completeAtMarker(markedSql, { semantic, databaseType: "mysql", dialect: "mysql" }).items.find((item) => item.type === "table" && item.label === "user_detail")?.apply;
 
-  it.each(["SHOW COLUMNS FROM user|", "SHOW FULL COLUMNS FROM |", "SHOW FIELDS FROM user|", "show index from user|", "/* schema */ SHOW KEYS FROM user|", "SELECT 1;\nSHOW COLUMNS FROM user|"])("inserts the bare table name in %s", (markedSql) => {
-    for (const semantic of [true, false]) expect(applied(markedSql, semantic), `semantic=${semantic}`).toBe("user_detail");
-  });
+  it.each(["SHOW COLUMNS FROM user|", "SHOW FULL COLUMNS FROM |", "SHOW FIELDS FROM user|", "show index from user|", "/* schema */ SHOW KEYS FROM user|", "SELECT 1;\nSHOW COLUMNS FROM user|", "CREATE PROCEDURE p()\nBEGIN\n  SHOW COLUMNS FROM user|"])(
+    "inserts the bare table name in %s",
+    (markedSql) => {
+      for (const semantic of [true, false]) expect(applied(markedSql, semantic), `semantic=${semantic}`).toBe("user_detail");
+    },
+  );
 
-  it.each(["SELECT * FROM user|", "SHOW COLUMNS FROM orders WHERE Field IN (SELECT user_name FROM user|"])("still adds an alias in %s", (markedSql) => {
+  it.each(["SELECT * FROM user|", "SHOW COLUMNS FROM orders WHERE Field IN (SELECT user_name FROM user|", "CREATE PROCEDURE p()\nBEGIN\n  SELECT * FROM user|"])("still adds an alias in %s", (markedSql) => {
     for (const semantic of [true, false]) expect(applied(markedSql, semantic), `semantic=${semantic}`).toMatch(/^user_detail \w+$/);
   });
 });

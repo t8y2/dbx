@@ -4803,7 +4803,7 @@ function showCreateTableTarget(sql: string, nameStart: number, options: SqlSeman
 /** `SHOW COLUMNS | INDEX | ... FROM t` has no place for a table alias, unlike a SELECT nested in it (#18128). */
 function isShowStatementTarget(beforeCursor: string, options: SqlSemanticBuildOptions): boolean {
   if (!/\bshow\b/i.test(beforeCursor)) return false;
-  if (!/^\s*show\s/i.test(maskSqlLiteralsAndComments(beforeCursor, options.databaseType, options.parameterOptions))) return false;
+  if (!/(?:^\s*|\b(?:begin|then|else|do)\s+)show\s/i.test(maskSqlLiteralsAndComments(beforeCursor, options.databaseType, options.parameterOptions))) return false;
   return !isInSelectQueryContext(beforeCursor, options.databaseType, options.parameterOptions);
 }
 

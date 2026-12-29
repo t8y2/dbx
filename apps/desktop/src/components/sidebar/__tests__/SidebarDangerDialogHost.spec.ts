@@ -1811,3 +1811,26 @@ it("keeps the accepted batch targets when a later batch conflicts with a dismiss
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(3));
   expect(execute.mock.calls.slice(1).map((call) => call[2])).toEqual(['TRUNCATE TABLE "lab"."beta";', 'TRUNCATE TABLE "lab"."gamma";']);
 });
+
+it.each([
+  ["truncateTable", "batchTruncate", false, 2],
+  ["emptyTable", "batchEmpty", true, 1],
+] as const)("applies the continue-on-error choice to %s", async (action, key, initial, count) => {
+  const { requestNode, execute, store } = mountSidebar();
+  const [alpha, beta] = ["alpha", "beta"].map((label): TreeNode => ({ id: label, type: "table", connectionId: "pg", database: "test", schema: "lab", label, tableName: label }));
+  store.treeNodes = [{ id: "pg", type: "connection", connectionId: "pg", label: "Test", isExpanded: true, children: [alpha, beta] }];
+  store.selectedTreeNodeIds = [alpha.id, beta.id];
+  execute.mockRejectedValueOnce(new Error("locked")).mockResolvedValue({ columns: [], rows: [], affected_rows: 0, execution_time_ms: 5 });
+  await requestNode(alpha, action);
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain('"beta"'));
+  const label = [...dialog()!.querySelectorAll("label")].find((el) => el.textContent?.includes(t("diff.continueOnError")))!;
+  const checkbox = label.querySelector("input")!;
+  expect(checkbox.checked).toBe(initial);
+  checkbox.click();
+  await nextTick();
+  expect(checkbox.checked).toBe(!initial);
+  const confirm = [...dialog()!.querySelectorAll("button")].find((el) => el.textContent?.trim() === t(`contextMenu.${key}`, { count: 2 }))!;
+  confirm.click();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  expect(execute).toHaveBeenCalledTimes(count);
+});

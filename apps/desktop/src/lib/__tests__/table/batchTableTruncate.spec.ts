@@ -31,3 +31,26 @@ describe("batch table truncate", () => {
     expect(refreshSucceeded).not.toHaveBeenCalled();
   });
 });
+
+it("reports all failures after refreshing only completed truncations", async () => {
+  const refresh = vi.fn(async () => {});
+  await expect(
+    runBatchTableTruncate(
+      ["a", "b", "c", "d"],
+      async (name) => {
+        if (name === "a" || name === "c") throw new Error("locked");
+      },
+      refresh,
+      { continueOnError: true, label: (t) => t },
+    ),
+  ).rejects.toThrow("a: locked\nc: locked");
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(["b", "d"]);
+});
+
+it("stops after a declined guard even when continuing after statement errors", async () => {
+  const refresh = vi.fn(async () => {});
+  const execute = vi.fn(async (name: string) => name !== "b");
+  expect(await runBatchTableTruncate(["a", "b", "c"], execute, refresh, { continueOnError: true, label: (t) => t })).toBe(false);
+  expect(execute).toHaveBeenCalledTimes(2);
+  expect(refresh).toHaveBeenCalledExactlyOnceWith(["a"]);
+});

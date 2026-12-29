@@ -118,7 +118,7 @@ export async function runForeignKeyChecksBatch(statements: readonly string[], mo
         .map((sql) => `${sql};`)
         .join("\n"),
       (progress) => onProgress?.({ completed: Math.min(progress.completed, count), total: count, success: progress.success }),
-      // Truncate and empty operations still collect an outcome for every target.
+      // Preserve the collecting default for callers without an explicit policy.
       { continueOnError: options?.continueOnError ?? true },
     );
     mapped = results.filter((result) => !result.server_message).map((result, position) => ({ ...result, statement_index: resultIndex(result, position) }));
@@ -151,10 +151,15 @@ export interface ForeignKeyChecksTargetResult<T> {
 }
 
 /** Map per-statement batch results back onto the plan targets (one statement per target). */
-export function foreignKeyChecksTargetResults<T>(plan: readonly { target: T }[], results: readonly QueryResult[]): ForeignKeyChecksTargetResult<T> {
+export function foreignKeyChecksTargetResults<T>(plan: readonly { target: T }[], results: readonly QueryResult[], options?: { continueOnError: boolean }): ForeignKeyChecksTargetResult<T> {
   const byIndex = new Map(results.map((result, position) => [resultIndex(result, position), result]));
   const outcome: ForeignKeyChecksTargetResult<T> = { succeeded: [], failed: [] };
+  // A fail-fast batch can omit the unattempted tail after a statement error.
+  // Missing results elsewhere are still failures, never implicit successes.
+  const lastIndex = results.reduce((last, row, i) => Math.max(last, resultIndex(row, i)), -1);
+  const stopped = options?.continueOnError === false && byIndex.get(lastIndex)?.execution_error === true;
   plan.forEach(({ target }, index) => {
+    if (stopped && index > lastIndex) return;
     const result = byIndex.get(index);
     if (!result) outcome.failed.push({ target, error: new Error("The statement was not executed") });
     else if (result.execution_error === true) outcome.failed.push({ target, error: new Error(resultError(result, "Statement failed")) });

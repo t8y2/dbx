@@ -395,6 +395,8 @@ import {
   dropTableCascade,
   batchDropCascade,
   batchDropContinueOnError,
+  batchEmptyContinueOnError,
+  batchTruncateContinueOnError,
   emptyTablePreviewSql,
   truncateTablePreviewSql,
   truncateTableCascade,
@@ -910,7 +912,7 @@ function batchForeignKeyChecksSelect(targets: readonly TreeNode[]): SidebarDange
 }
 
 /** Run one statement per target with the chosen FOREIGN_KEY_CHECKS on one session. */
-async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean }) {
+async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string; database: string }, plan: readonly { target: T; sql: string }[], onProgress?: (completed: number) => void, batchOptions?: { continueOnError: boolean; excludeUnattempted?: boolean }) {
   const mode = batchForeignKeyChecks.value;
   if (mode === "default") throw new Error("Foreign key checks override is not selected");
   const clientSessionId = `foreign-key-checks:${uuid()}`;
@@ -927,7 +929,7 @@ async function runSidebarForeignKeyChecksBatch<T>(scope: { connectionId: string;
     (progress) => onProgress?.(progress.completed),
     batchOptions,
   );
-  return foreignKeyChecksTargetResults(plan, results);
+  return foreignKeyChecksTargetResults(plan, results, batchOptions?.excludeUnattempted ? batchOptions : undefined);
 }
 
 const treeItemDialogOwner = Symbol("sidebar-tree-dialog-owner");
@@ -4497,6 +4499,7 @@ function requestBatchTruncate() {
   const targets = selectedBatchTruncateTargets();
   if (!targets.length || !canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   batchTruncateTargets.value = targets.slice();
+  batchTruncateContinueOnError.value = false;
   batchTruncateCascade.value = false;
   batchForeignKeyChecks.value = "default";
   void refreshBatchTruncatePreviewSql();
@@ -4507,6 +4510,7 @@ function requestBatchEmpty() {
   const targets = selectedBatchEmptyTargets();
   if (!targets.length || !canPrepareSidebarTableMutation(activeNode.value, targets)) return;
   batchEmptyTargets.value = targets.slice();
+  batchEmptyContinueOnError.value = true;
   batchEmptyPreviewSql.value = "";
   batchForeignKeyChecks.value = "default";
   void refreshBatchEmptyPreviewSql(batchEmptyTargets.value)
@@ -5873,7 +5877,7 @@ async function confirmExactBatchTriggerDrop() {
  * Truncate / empty several tables of one MySQL database as a single FOREIGN_KEY_CHECKS-wrapped
  * batch behind one production confirmation. Returns `undefined` when the guard was declined.
  */
-async function executeSidebarForeignKeyChecksTableBatch(targets: TreeNode[], buildSql: (target: TreeNode) => Promise<string | null | undefined>) {
+async function executeSidebarForeignKeyChecksTableBatch(targets: TreeNode[], continueOnError: boolean, buildSql: (target: TreeNode) => Promise<string | null | undefined>) {
   const scope = batchForeignKeyChecksScope(targets)!;
   await connectionStore.ensureConnected(scope.connectionId);
   const plan = await Promise.all(
@@ -5890,7 +5894,7 @@ async function executeSidebarForeignKeyChecksTableBatch(targets: TreeNode[], bui
     database: scope.database,
     sql: script,
     source: t("production.sourceSidebar"),
-    execute: () => runSidebarForeignKeyChecksBatch(scope, plan),
+    execute: () => runSidebarForeignKeyChecksBatch(scope, plan, undefined, { continueOnError, excludeUnattempted: true }),
   });
   if (!outcome) return undefined;
   await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
@@ -5913,21 +5917,20 @@ async function confirmBatchTruncate() {
   try {
     const useCascade = batchTruncateCascade.value && targets.every((node) => supportsTruncateTableCascade(databaseTypeForNode(node)));
     if (batchForeignKeyChecksActive(targets)) {
-      const outcome = await executeSidebarForeignKeyChecksTableBatch(targets, (target) => truncateSqlForTreeNode(target, { cascade: useCascade }));
+      const outcome = await executeSidebarForeignKeyChecksTableBatch(targets, batchTruncateContinueOnError.value, (target) => truncateSqlForTreeNode(target, { cascade: useCascade }));
       if (!outcome) return;
-      const failure = outcome.failed[0];
-      if (failure) throw new Error(`${failure.target.label}: ${failure.error.message}`);
+      if (outcome.failed.length) throw new Error(outcome.failed.map(({ target, error }) => `${target.label}: ${error.message}`).join("\n"));
       toast(t("contextMenu.batchTruncateSuccess", { count: targets.length }), 3000);
       showBatchTruncateConfirm.value = false;
       return;
     }
-    await runBatchTableTruncate(
+    const completed = await runBatchTableTruncate(
       targets,
       async (target) => {
-        if (!target.connectionId || !target.database) return false;
+        if (!target.connectionId || !target.database) throw new Error("Missing table connection context");
         await connectionStore.ensureConnected(target.connectionId);
         const sql = await truncateSqlForTreeNode(target, { cascade: useCascade });
-        if (!sql) return false;
+        if (!sql) throw new Error("Truncate table SQL is unavailable");
         const startTime = Date.now();
         const result = await executeTreeNodeSqlWithProductionGuard(target, sql, { database: target.database, schema: target.schema });
         if (result === undefined) return false;
@@ -5943,7 +5946,9 @@ async function confirmBatchTruncate() {
         return undefined;
       },
       refreshMutatedTableDataTabsForNodes,
+      { continueOnError: batchTruncateContinueOnError.value, label: (target) => target.label },
     );
+    if (!completed) return;
     toast(t("contextMenu.batchTruncateSuccess", { count: targets.length }), 3000);
     showBatchTruncateConfirm.value = false;
   } catch (e: any) {
@@ -5957,11 +5962,12 @@ async function confirmBatchEmpty() {
   const asynchronousMutation = targets.every((target) => databaseTypeForNode(target) === "clickhouse");
   if (batchForeignKeyChecksActive(targets)) {
     try {
-      const outcome = await executeSidebarForeignKeyChecksTableBatch(targets, emptySqlForTreeNode);
+      const outcome = await executeSidebarForeignKeyChecksTableBatch(targets, batchEmptyContinueOnError.value, emptySqlForTreeNode);
       if (!outcome) return;
       const feedback = batchTableEmptyFeedback(outcome, false);
+      const skipped = targets.length - outcome.succeeded.length - outcome.failed.length;
       if (feedback === "success") toast(t("contextMenu.batchEmptySuccess", { count: outcome.succeeded.length }), 3000);
-      else toast(t("contextMenu.batchEmptyPartialFail", { success: outcome.succeeded.length, failed: outcome.failed.length }), 5000);
+      else toast([t("contextMenu.batchEmptyPartialFail", { success: outcome.succeeded.length, failed: outcome.failed.length }), skipped ? t("databaseEmpty.skipped", { count: skipped }) : ""].filter(Boolean).join(" · "), 5000);
       batchEmptyTargets.value = [];
       showBatchEmptyConfirm.value = false;
     } catch (e: any) {
@@ -5969,40 +5975,41 @@ async function confirmBatchEmpty() {
     }
     return;
   }
-  const result = await runBatchTableEmpty(targets, async (target) => {
-    if (!target.connectionId || !target.database) throw new Error("Missing table connection context");
-    await connectionStore.ensureConnected(target.connectionId);
-    const sql = await emptySqlForTreeNode(target);
-    if (!sql) throw new Error("Empty table SQL is unavailable");
-    const startTime = Date.now();
-    const guardResult = await executeTreeNodeSqlWithProductionGuard(target, sql, { database: target.database, schema: target.schema });
-    if (guardResult === undefined) {
-      // The production guard declined the SQL: it was never sent, so this must
-      // not be recorded as a success nor counted as an emptied table.
-      throw new Error("Production safety confirmation declined");
-    }
-    await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
-      connectionId: target.connectionId,
-      connectionName: connectionStore.getConfig(target.connectionId)?.name,
-      database: target.database,
-      sql,
-      elapsedMs: Date.now() - startTime,
-      success: true,
-      target: target.label,
-    }).catch((err) => console.warn("[DBX] failed to record batch empty history", err));
-  });
+  const result = await runBatchTableEmpty(
+    targets,
+    async (target) => {
+      if (!target.connectionId || !target.database) throw new Error("Missing table connection context");
+      await connectionStore.ensureConnected(target.connectionId);
+      const sql = await emptySqlForTreeNode(target);
+      if (!sql) throw new Error("Empty table SQL is unavailable");
+      const startTime = Date.now();
+      const guardResult = await executeTreeNodeSqlWithProductionGuard(target, sql, { database: target.database, schema: target.schema });
+      if (guardResult === undefined) return false;
+      await recordTableMutationHistory(getTableMutationHistoryStoreOrNull(), {
+        connectionId: target.connectionId,
+        connectionName: connectionStore.getConfig(target.connectionId)?.name,
+        database: target.database,
+        sql,
+        elapsedMs: Date.now() - startTime,
+        success: true,
+        target: target.label,
+      }).catch((err) => console.warn("[DBX] failed to record batch empty history", err));
+    },
+    { continueOnError: batchEmptyContinueOnError.value },
+  );
   for (const failure of result.failed) {
     console.error(`Failed to empty table "${failure.target.label}":`, failure.error);
   }
   const feedback = batchTableEmptyFeedback(result, asynchronousMutation);
+  const stopReason = result.cancelled?.length ? t("databaseEmpty.cancelled", { count: result.cancelled.length }) : result.skipped?.length ? t("databaseEmpty.skipped", { count: result.skipped.length }) : "";
   if (feedback === "success") {
     toast(t("contextMenu.batchEmptySuccess", { count: result.succeeded.length }), 3000);
   } else if (feedback === "submitted") {
     toast(t("contextMenu.batchEmptySubmitted", { count: result.succeeded.length }), 3000);
   } else if (feedback === "submitted-partial") {
-    toast(t("contextMenu.batchEmptySubmittedPartial", { success: result.succeeded.length, failed: result.failed.length }), { persistent: true });
+    toast([t("contextMenu.batchEmptySubmittedPartial", { success: result.succeeded.length, failed: result.failed.length }), stopReason].filter(Boolean).join(" · "), { persistent: true });
   } else {
-    toast(t("contextMenu.batchEmptyPartialFail", { success: result.succeeded.length, failed: result.failed.length }), { persistent: true });
+    toast([t("contextMenu.batchEmptyPartialFail", { success: result.succeeded.length, failed: result.failed.length }), stopReason].filter(Boolean).join(" · "), { persistent: true });
   }
   await refreshMutatedTableDataTabsForNodes(result.succeeded);
   batchEmptyTargets.value = [];
@@ -7639,6 +7646,19 @@ routeDangerDialog(showBatchEmptyConfirm, () =>
       return batchForeignKeyChecksDisplaySql(batchEmptyTargets.value, batchEmptyPreviewSql.value);
     },
     select: batchForeignKeyChecksSelect(batchEmptyTargets.value),
+    options:
+      batchEmptyTargets.value.length > 1
+        ? [
+            {
+              checked: batchEmptyContinueOnError.value,
+              label: t("diff.continueOnError"),
+              hint: t("diff.continueOnErrorHint"),
+              onChange(checked) {
+                batchEmptyContinueOnError.value = checked;
+              },
+            },
+          ]
+        : undefined,
     confirmLabel: batchEmptyConfirmLabel(),
     confirm: confirmBatchEmpty,
   }),
@@ -7852,6 +7872,19 @@ routeDangerDialog(showBatchTruncateConfirm, () =>
       return batchForeignKeyChecksDisplaySql(batchTruncateTargets.value, batchTruncatePreviewSql.value);
     },
     select: batchForeignKeyChecksSelect(batchTruncateTargets.value),
+    options:
+      batchTruncateTargets.value.length > 1
+        ? [
+            {
+              checked: batchTruncateContinueOnError.value,
+              label: t("diff.continueOnError"),
+              hint: t("diff.continueOnErrorHint"),
+              onChange(checked) {
+                batchTruncateContinueOnError.value = checked;
+              },
+            },
+          ]
+        : undefined,
     confirmLabel: batchTruncateMenuLabel(),
     option: canBatchTruncateCascade.value
       ? {

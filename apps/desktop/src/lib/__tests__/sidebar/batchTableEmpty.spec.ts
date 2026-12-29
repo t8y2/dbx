@@ -145,3 +145,36 @@ describe("batch table empty", () => {
     expect(calls).toBeLessThanOrEqual(8);
   });
 });
+
+it("stops after the first failed empty when the checkbox is cleared", async () => {
+  const attempted: string[] = [];
+  const result = await runBatchTableEmpty(
+    ["a", "b", "c"],
+    async (name) => {
+      attempted.push(name);
+      if (name === "b") throw new Error("locked");
+    },
+    { continueOnError: false },
+  );
+  expect(attempted).toEqual(["a", "b"]);
+  expect(result.succeeded).toEqual(["a"]);
+  expect(result.failed.map((f) => f.target)).toEqual(["b"]);
+  expect(batchTableEmptyFeedback(result, false)).toBe("partial");
+});
+
+it("does not continue after production approval is declined", async () => {
+  const attempted: string[] = [];
+  const result = await runBatchTableEmpty(
+    ["a", "b", "c"],
+    async (name) => {
+      attempted.push(name);
+      return name !== "b";
+    },
+    { continueOnError: true },
+  );
+  expect(attempted).toEqual(["a", "b"]);
+  expect(result.succeeded).toEqual(["a"]);
+  expect(result.cancelled).toEqual(["b", "c"]);
+  expect(result.failed).toEqual([]);
+  expect(batchTableEmptyFeedback(result, false)).toBe("partial");
+});

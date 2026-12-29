@@ -47,14 +47,21 @@ export async function buildBatchTableEmptyPlan<T>(targets: readonly T[], buildSq
   return plan.filter((item): item is BatchTableEmptyPlanItem<T> => item !== undefined);
 }
 
-export async function runBatchTableEmpty<T>(targets: readonly T[], execute: (target: T) => Promise<void>): Promise<BatchTableEmptyResult<T>> {
+export async function runBatchTableEmpty<T>(targets: readonly T[], execute: (target: T) => Promise<boolean | void>, options?: { continueOnError: boolean }): Promise<BatchTableEmptyResult<T>> {
   const result: BatchTableEmptyResult<T> = { succeeded: [], failed: [] };
-  for (const target of targets) {
+  for (const [index, target] of targets.entries()) {
     try {
-      await execute(target);
+      if ((await execute(target)) === false) {
+        result.cancelled = targets.slice(index);
+        break;
+      }
       result.succeeded.push(target);
     } catch (error) {
       result.failed.push({ target, error });
+      if (options?.continueOnError === false) {
+        result.skipped = targets.slice(index + 1).map((target) => ({ target, reason: "stopped after error" }));
+        break;
+      }
     }
   }
   return result;

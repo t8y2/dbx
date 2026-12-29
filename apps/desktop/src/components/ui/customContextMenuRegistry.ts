@@ -3,8 +3,6 @@ import type { Component } from "vue";
 export interface ContextMenuItem {
   /** Stable built-in action key used by the sidebar's saved menu preferences. */
   sidebarActionId?: string;
-  /** Third-party trees must not be interpreted as built-in actions by their labels. */
-  menuOrigin?: "plugin";
   label: string;
   action?: () => void;
   disabled?: boolean | (() => boolean);
@@ -23,8 +21,6 @@ export interface ContextMenuItem {
   variant?: "default" | "destructive";
   visible?: boolean;
   children?: ContextMenuItem[];
-  /** An explicitly actionable parent executes its fixed first child on click. */
-  executeFirstChild?: boolean;
 }
 
 export type ContextMenuClose = () => void;

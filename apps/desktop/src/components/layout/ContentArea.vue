@@ -185,6 +185,7 @@ const DamengUserAdmin = defineAsyncComponent(() => import("@/components/admin/Da
 const DamengRoleAdmin = defineAsyncComponent(() => import("@/components/admin/DamengRoleAdmin.vue"));
 const SolrAdmin = defineAsyncComponent(() => import("@/components/solr/SolrAdmin.vue"));
 const PluginFilesystemTab = defineAsyncComponent(() => import("@/components/plugins/PluginFilesystemTab.vue"));
+const ResultSetComparisonDialog = defineAsyncComponent(() => import("@/components/layout/ResultSetComparisonDialog.vue"));
 const ExplainPlanViewer = defineAsyncComponent(() => import("@/components/explain/ExplainPlanViewer.vue"));
 const QueryChart = defineAsyncComponent(() => import("@/components/chart/QueryChart.vue"));
 const GraphResultView = defineAsyncComponent(() => import("@/components/graph/GraphResultView.vue"));
@@ -415,7 +416,7 @@ const columnInfoError = ref<string | undefined>(undefined);
 const dataGridRef = ref<DataGridHandle>();
 const queryEditorRef = ref<InstanceType<typeof QueryEditor>>();
 const elasticsearchJsonResponsePanelRef = ref<ElasticsearchJsonResponsePanelHandle>();
-const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean; saving: boolean }>();
+const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean }>();
 const standaloneResultToolbarRef = ref<HTMLElement | null>(null);
 const resultToolbarRef = ref<HTMLElement | null>(null);
 const standaloneResultToolbarWidth = ref(0);
@@ -855,6 +856,27 @@ const allResultExportSheets = computed(() => {
 type ResultSetItem = (typeof visibleResultItems.value)[number];
 
 const resultBatchBusy = ref(false);
+const comparisonItems = shallowRef<ResultSetItem[]>([]);
+const comparisonOpen = computed({
+  get: () => comparisonItems.value.length > 0,
+  set: (open) => {
+    if (!open) comparisonItems.value = [];
+  },
+});
+
+function compareSelectedResults(items: ResultSetItem[]) {
+  if (items.length >= 2) comparisonItems.value = items;
+}
+
+watch([() => props.activeTab.id, () => props.activeTab.activeResultRunId, () => props.activeTab.resultViewGeneration], () => {
+  comparisonOpen.value = false;
+});
+watch(
+  () => comparisonItems.value.every((item) => props.activeTab.results?.[item.index] === item.result),
+  (current) => {
+    if (!current) comparisonOpen.value = false;
+  },
+);
 
 async function copySelectedResultSql(items: ResultSetItem[]) {
   if (resultBatchBusy.value) return;
@@ -2666,18 +2688,6 @@ defineExpose({
     </div>
     <!-- Query mode: editor + results -->
     <template v-if="activeTab.mode === 'query'">
-      <div v-if="activeTab.queryCreation" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-        <select
-          class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
-          :aria-label="t('common.database') + ' / Schema'"
-          :value="activeTab.queryCreation.selected ?? ''"
-          :disabled="activeTab.queryCreation.selected !== undefined || activeTab.isExecuting || activeTab.isExplaining || !!activeTab.txnSessionId || activeTab.autoCommitOpenTransaction"
-          @change="queryStore.selectObjectTemplateTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
-        >
-          <option value="" disabled>—</option>
-          <option v-for="(target, index) in activeTab.queryCreation.targets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
-        </select>
-      </div>
       <Splitpanes horizontal class="query-output-splitpanes flex-1 min-h-0 overflow-hidden" @resize="onResultsSplitResize" @resized="onResultsResized">
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
@@ -2795,9 +2805,6 @@ defineExpose({
                   @execute="openPackageProcedureSql($event, true)"
                 />
                 <QueryEditor
-                  :txn-session-id="activeTab.txnSessionId"
-                  :auto-commit="activeTab.autoCommit"
-                  :is-cancelling="activeTab.isCancelling"
                   ref="queryEditorRef"
                   class="relative z-0 flex-1"
                   :class="{ 'min-w-0': showPackageMembers }"
@@ -3006,6 +3013,7 @@ defineExpose({
                   :key="`${activeTab.id}:${activeTab.activeResultRunId ?? 'current'}`"
                   :items="visibleResultItems"
                   :busy="resultBatchBusy"
+                  :can-compare="activeTab.mode === 'query' && activeOutputView === 'result' && redisResultViewMode === 'grid' && !hasNeo4jNodes && !activeElasticsearchJsonResponse"
                   :can-export-xlsx="activeOutputView === 'result' && redisResultViewMode === 'grid' && !!activeTab.result && hasTabularResult && !activeElasticsearchJsonResponse"
                   :active-index="activeTab.activeResultIndex ?? 0"
                   :active="activeOutputView === 'result'"
@@ -3017,6 +3025,7 @@ defineExpose({
                   @select="selectResultItem"
                   @copy-sql="copySelectedResultSql"
                   @copy-query-sql="copySelectedResultQueries"
+                  @compare="compareSelectedResults"
                   @export-xlsx="exportSelectedResultSheets"
                 />
               </template>
@@ -4562,21 +4571,8 @@ defineExpose({
 
     <!-- Structure mode: table structure editor -->
     <template v-else-if="activeTab.mode === 'structure'">
-      <div class="flex flex-1 min-h-0 flex-col">
-        <div v-if="activeTab.structureCreationTargets && !activeTab.structureTableName" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
-          <select
-            class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
-            :aria-label="t('common.database') + ' / Schema'"
-            :value="activeTab.structureCreationTargetIndex ?? ''"
-            :disabled="tableStructureEditorRef?.saving"
-            @change="!tableStructureEditorRef?.saving && queryStore.selectTableCreationTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option value="" disabled>—</option>
-            <option v-for="(target, index) in activeTab.structureCreationTargets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
-          </select>
-        </div>
+      <div class="flex-1 min-h-0">
         <TableStructureEditor
-          v-if="!activeTab.structureCreationTargets || activeTab.structureCreationTargetIndex !== undefined"
           ref="tableStructureEditorRef"
           :key="`${activeTab.id}-${activeTab.structureTableName || 'new'}`"
           :connection-id="activeTab.connectionId"
@@ -4664,18 +4660,7 @@ defineExpose({
       <DamengJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
     <template v-else-if="activeTab.mode === 'database-jobs' && activeConnection">
-      <DatabaseJobAdmin
-        :key="activeTab.id"
-        :connection="activeConnection"
-        :creation-targets="activeTab.nativeJobCreationTargets"
-        :initial-selection="activeTab.nativeJobAdmin"
-        :page-scope="activeTab.nativeJobPage"
-        :database="activeTab.database"
-        :workspace="queryStore.nativeJobWorkspaceForTab(activeTab.id)"
-        :create-request="activeTab.nativeJobCreateRequest"
-        @update:selection="activeTab.nativeJobAdmin = $event"
-        @create-request-consumed="activeTab.nativeJobCreateRequest = undefined"
-      />
+      <DatabaseJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
 
     <template v-else-if="activeTab.mode === 'dameng-users' && activeConnection">
@@ -4712,6 +4697,7 @@ defineExpose({
       :load-result="loadQueryResultForTransfer"
       :load-source-ddl="loadQueryResultSourceDdl"
     />
+    <ResultSetComparisonDialog v-if="comparisonOpen" v-model:open="comparisonOpen" :items="comparisonItems" :tab-id="activeTab.id" :connection-id="activeResultConnectionId" :database="activeResultDatabase" :schema="activeResultSchema" :database-type="activeEffectiveDatabaseType" />
   </div>
 </template>
 

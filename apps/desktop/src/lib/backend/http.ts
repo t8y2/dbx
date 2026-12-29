@@ -462,6 +462,7 @@ import { uuid } from "@/lib/common/utils";
 const DESKTOP_SETTINGS_STORAGE_KEY = "dbx-desktop-settings";
 const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
+  minimize_to_tray_on_start: false,
   linux_floating_frame_enabled: true,
   icon_theme: "default",
   quit_on_close: false,
@@ -665,14 +666,6 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
     connectionId,
     databaseInfo,
   });
-}
-
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, publicProof?: string): Promise<string | null> {
-  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint, publicProof });
-}
-
-export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
-  return post("/api/connection/postgres-schema-rename/preferences", { connectionId, database, oldName, newName, expected });
 }
 
 export async function unlockConnectionWrites(connectionId: string, durationSecs: number): Promise<number> {
@@ -1440,24 +1433,24 @@ export async function deleteSchemaCachePrefix(prefix: string): Promise<void> {
   return del(`/api/schema/cache-prefix?${qs({ prefix })}`);
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
-  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined, show_system_schemas: showSystemSchemas })}`);
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
+  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined })}`);
 }
 
-export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
+export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
   // Web backends before 0.6.85 have no /api/schema/schema-infos route, and the
   // /api router is nested above the static SPA fallback: a disk dist answers
   // 404 + index.html, an embedded dist answers 200 text/html + index.html. Both
   // mean "endpoint missing", so fall back to the names-only route instead of
   // failing the sidebar; any other error (500/422/401/network) still propagates.
-  const response = await fetch(apiUrl(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database, show_system_schemas: showSystemSchemas })}`));
+  const response = await fetch(apiUrl(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database })}`));
   if (response.ok) {
     const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
     if (!contentType.includes("text/html")) return response.json();
   } else if (response.status !== 404) {
     throw await backendResponseError(response);
   }
-  const schemas = await listSchemas(connectionId, database, false, showSystemSchemas);
+  const schemas = await listSchemas(connectionId, database);
   return schemas.map((name) => ({ name, comment: null }));
 }
 
@@ -1520,7 +1513,6 @@ export async function listObjects(
       execution_id: executionId,
       identity_mode: readOptions?.identityMode,
       lightweight: readOptions?.lightweight,
-      directory_page: readOptions?.directoryPage,
       exact_identity: options === true || undefined,
     })}`,
   );
@@ -1559,11 +1551,11 @@ export function nativeJobList(request: NativeJobListRequest): Promise<NativeJobL
 export function nativeJobReferences(request: NativeJobReferenceListRequest): Promise<NativeJobReferenceCatalog> {
   return post("/api/schema/native-jobs/references", request);
 }
-export function nativeJobRead(target: NativeJobRef, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobDetails> {
-  return post("/api/schema/native-jobs/read", pageScope ? { target, pageScope } : target);
+export function nativeJobRead(target: NativeJobRef): Promise<NativeJobDetails> {
+  return post("/api/schema/native-jobs/read", target);
 }
-export function nativeJobPrepare(mutation: NativeJobRequest, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobPreparedPlan> {
-  return post("/api/schema/native-jobs/prepare", pageScope ? { ...mutation, pageScope } : mutation);
+export function nativeJobPrepare(mutation: NativeJobRequest): Promise<NativeJobPreparedPlan> {
+  return post("/api/schema/native-jobs/prepare", mutation);
 }
 export function nativeJobApply(planId: string): Promise<NativeJobOperationStatus> {
   return post("/api/schema/native-jobs/apply", { planId });
@@ -4204,7 +4196,6 @@ export async function recordDatabaseExportDestination(_directory: string): Promi
 
 // --- Table Export ---
 
-type WebDataExportKind = "table" | "query-result";
 type WebDataExportProgress = TableExportProgress & { generation?: string };
 type WebDataExportAccepted = { generation: string };
 const activeWebDataExports = new Map<string, Promise<WebDataExportAccepted>>();
@@ -4215,8 +4206,8 @@ async function acceptWebExport(base: string, request: DatabaseExportRequest | Ta
   return response;
 }
 
-async function startWebDataExport(kind: WebDataExportKind, request: TableExportRequest | QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  const base = `/api/export/${kind}`;
+export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
+  const base = "/api/export/table";
   const id = encodeURIComponent(request.exportId);
   const key = `${base}/${id}`;
   if (activeWebDataExports.has(key)) return Promise.reject(new Error("An export with this ID is already running"));
@@ -4267,17 +4258,13 @@ async function startWebDataExport(kind: WebDataExportKind, request: TableExportR
   }
 }
 
-async function cancelWebDataExport(kind: WebDataExportKind | "database", exportId: string): Promise<void> {
+async function cancelWebDataExport(kind: "table" | "query-result" | "database", exportId: string): Promise<void> {
   const base = `/api/export/${kind}`;
   const operation = activeWebDataExports.get(`${base}/${encodeURIComponent(exportId)}`);
   if (!operation) return;
   const accepted = await operation.catch(() => null);
   if (!accepted) return;
   return post(`${base}/cancel`, { exportId, generation: accepted.generation });
-}
-
-export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  return startWebDataExport("table", request, onProgress);
 }
 
 // Native dexp/dimp tools only exist next to a local Dameng client install, so
@@ -4324,7 +4311,48 @@ export async function cancelTableExport(exportId: string): Promise<void> {
 }
 
 export async function startQueryResultExport(request: QueryResultExportRequest, onProgress: (progress: TableExportProgress) => void): Promise<TableExportProgress> {
-  return startWebDataExport("query-result", request, onProgress);
+  const base = "/api/export/query-result";
+  const id = encodeURIComponent(request.exportId);
+  const key = `${base}/${id}`;
+  if (activeWebDataExports.has(key)) throw new Error("An export with this ID is already running");
+
+  const accepted = acceptWebExport(base, request);
+  activeWebDataExports.set(key, accepted);
+  try {
+    const { generation } = await accepted;
+    const statusUrl = apiUrl(`${base}/status/${id}?generation=${encodeURIComponent(generation)}`);
+    let interruptedRequests = 0;
+    while (true) {
+      const response = await fetch(statusUrl, { cache: "no-store", signal: AbortSignal.timeout(8000) }).catch((error: unknown) => {
+        if (interruptedRequests >= 4) throw error;
+      });
+      // Retry temporary gateway interruptions against the same server job.
+      if (!response || (interruptedRequests < 4 && [502, 503, 504].includes(response.status))) {
+        interruptedRequests++;
+        await new Promise((resolve) => setTimeout(resolve, 1000 * interruptedRequests));
+        continue;
+      }
+      if (!response.ok) throw await backendResponseError(response);
+      const progress: WebDataExportProgress | null = await response.json();
+      interruptedRequests = 0;
+      if (progress) {
+        if (progress.exportId !== request.exportId || progress.generation !== generation) {
+          throw new Error("Export progress does not match the accepted task");
+        }
+        if (progress.status === "Done") progress.webQueryResultDownloadGeneration = generation;
+        onProgress(progress);
+        if (progress.status === "Error") throw new Error(progress.errorMessage || "Export failed");
+        if (progress.status === "Done" || progress.status === "Cancelled") return progress;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+  } finally {
+    activeWebDataExports.delete(key);
+  }
+}
+
+export function queryResultExportFileUrl(exportId: string, generation: string): string {
+  return apiUrl(`/api/export/query-result/download/${encodeURIComponent(exportId)}?generation=${encodeURIComponent(generation)}`);
 }
 
 export async function cancelQueryResultExport(exportId: string, _executionId?: string): Promise<void> {

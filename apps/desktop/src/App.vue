@@ -181,6 +181,7 @@ import {
   isObjectSourceSaveShortcutTarget,
   isOpenConnectionPickerShortcut,
   isOpenDatabasePickerShortcut,
+  isOpenPluginCenterShortcut,
   isOpenSchemaPickerShortcut,
   isOpenSettingsShortcut,
   isQuickOpenShortcut,
@@ -1482,10 +1483,13 @@ const toolbarHasUpdateAvailable = computed(() =>
     jdbcUpdateAvailable: toolbarJdbcUpdateAvailable.value,
     mcpUpdateAvailable: toolbarMcpUpdateAvailable.value,
     pluginUpdateCount: componentUpdates.pluginUpdateCount.value,
+    driverUpdateNotificationsEnabled: settingsStore.editorSettings.driverUpdateNotificationsEnabled,
     componentUpdatesRunning: componentUpdates.updating.value,
   }),
 );
-const showDriverStoreUpdateBadge = computed(() => driverStoreUpdateBadgeCount(settingsStore.editorSettings.autoUpdateDrivers, settingsStore.editorSettings.autoUpdateJdbc, toolbarDriverUpdateCount.value, toolbarJdbcUpdateAvailable.value));
+const showDriverStoreUpdateBadge = computed(() =>
+  driverStoreUpdateBadgeCount(settingsStore.editorSettings.autoUpdateDrivers, settingsStore.editorSettings.autoUpdateJdbc, toolbarDriverUpdateCount.value, toolbarJdbcUpdateAvailable.value, settingsStore.editorSettings.driverUpdateNotificationsEnabled),
+);
 const showMcpSettingsUpdateBadge = computed(() => showMcpUpdateBadge(settingsStore.editorSettings.autoUpdateMcp, toolbarMcpUpdateAvailable.value));
 const manualCheckingAllUpdates = ref(false);
 const checkingAllUpdates = computed(() => manualCheckingAllUpdates.value || checkingUpdates.value || componentUpdates.loading.value);
@@ -4345,7 +4349,7 @@ function onQueryEditorObjectSourceSaved() {
 
 async function changeActiveConnection(tabId: string, connectionId: string) {
   const tab = resolveToolbarTab(tabId);
-  if (!tab || tab.queryCreation) return;
+  if (!tab) return;
   const connection = connectionStore.getConfig(connectionId);
   if (!connection) return;
   if (connectionRequiredTabId.value === tab.id) {
@@ -5568,6 +5572,12 @@ async function handleKeydown(e: KeyboardEvent) {
     openSettings();
     return;
   }
+  if (isOpenPluginCenterShortcut(e, shortcuts)) {
+    e.preventDefault();
+    e.stopPropagation();
+    openPluginCenterPage();
+    return;
+  }
   if (workspaceRendered() && activeTab.value?.mode === "pl-debug") {
     const debug = usePlDebugStore();
     if (
@@ -6411,7 +6421,6 @@ onUnmounted(() => {
                 @export="dialogs.onExportClick"
                 @start-resize="startSidebarResize"
                 @collapse="setSidebarOpen(false)"
-                @new-connection="showConnectionDialog = true"
                 @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
                 @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
                 @add-to-ai="addToAi"

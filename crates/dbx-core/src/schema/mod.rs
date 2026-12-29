@@ -11813,16 +11813,14 @@ fn dameng_partition_status_sql(effective_schema: &str, table: &str, use_user_vie
         format!(
             "SELECT /*+ PARALLEL(1) */ 1 \
              FROM USER_PART_TABLES \
-             WHERE TABLE_NAME = {} \
-             LIMIT 1",
+             WHERE TABLE_NAME = {}",
             sql_string(table)
         )
     } else {
         format!(
             "SELECT /*+ PARALLEL(1) */ 1 \
              FROM ALL_PART_TABLES \
-             WHERE OWNER = {} AND TABLE_NAME = {} \
-             LIMIT 1",
+             WHERE OWNER = {} AND TABLE_NAME = {}",
             dameng_partition_owner_expr(effective_schema),
             sql_string(table)
         )
@@ -11834,16 +11832,14 @@ fn dameng_part_table_info_sql(effective_schema: &str, table: &str, use_user_view
         format!(
             "SELECT /*+ PARALLEL(1) */ PARTITIONING_TYPE, SUBPARTITIONING_TYPE \
              FROM USER_PART_TABLES \
-             WHERE TABLE_NAME = {} \
-             LIMIT 1",
+             WHERE TABLE_NAME = {}",
             sql_string(table)
         )
     } else {
         format!(
             "SELECT /*+ PARALLEL(1) */ PARTITIONING_TYPE, SUBPARTITIONING_TYPE \
              FROM ALL_PART_TABLES \
-             WHERE OWNER = {} AND TABLE_NAME = {} \
-             LIMIT 1",
+             WHERE OWNER = {} AND TABLE_NAME = {}",
             dameng_partition_owner_expr(effective_schema),
             sql_string(table)
         )
@@ -11978,23 +11974,85 @@ fn dameng_partition_bound_definition(
     }
 }
 
+fn dameng_partition_dictionary_unavailable(error: &str) -> bool {
+    use db::agent_driver::{try_agent_error_from_legacy, AgentCallError, AgentErrorCategory};
+
+    let (message, code) = match try_agent_error_from_legacy(error) {
+        Some(AgentCallError::Structured { context, message, .. }) if context.category == AgentErrorCategory::Sql => {
+            (message, context.vendor_code)
+        }
+        Some(AgentCallError::Legacy { hints, message, .. })
+            if matches!(hints.category, None | Some(AgentErrorCategory::Sql)) =>
+        {
+            (message, None)
+        }
+        Some(_) => return false,
+        None => (error.to_owned(), None),
+    };
+    let lower = message.to_ascii_lowercase();
+    if crate::query::is_connection_error(&message) || lower.contains("timeout") || lower.contains("超时") {
+        return false;
+    }
+    // Match DamengAgent's missing-view and privilege errors only. Other failures
+    // must reach metadata recovery instead of being cached as an empty table.
+    code == Some(-5669)
+        || ["-5669", "权限", "privilege", "permission denied", "access denied", "not authorized"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+        || (["all_", "user_"].iter().any(|scope| {
+            ["part_tables", "tab_partitions", "tab_subpartitions", "part_key_columns", "subpart_key_columns"]
+                .iter()
+                .any(|view| lower.contains(&format!("{scope}{view}")))
+        }) && (code == Some(-2106)
+            || ["-2106", "无效的表或视图名", "invalid table or view", "not exist", "not found"]
+                .iter()
+                .any(|marker| lower.contains(marker))))
+}
+
 async fn dameng_execute_partition_query(
     client: &mut db::agent_driver::AgentDriverClient,
-    sql: &str,
-    max_rows: usize,
-    timeout: Option<std::time::Duration>,
-) -> Result<db::QueryResult, String> {
-    client
-        .execute_query_with_timeout::<db::QueryResult>(
-            agent_execute_query_params(
-                sql,
+    sql_for_view: impl Fn(bool) -> String,
+    allow_user_fallback: bool,
+    page_size: usize,
+    timeout: Option<Duration>,
+) -> Result<Option<db::QueryResult>, String> {
+    for user_view in [false, true] {
+        if user_view && !allow_user_fallback {
+            break;
+        }
+        let sql = sql_for_view(user_view);
+        let mut result: Option<db::QueryResult> = None;
+        loop {
+            let offset = result.as_ref().map_or(0, |res| res.rows.len());
+            let page_sql = format!("{sql} LIMIT {page_size} OFFSET {offset}");
+            let params = agent_execute_query_params(
+                &page_sql,
                 None,
                 None,
-                QueryExecutionOptions { max_rows: Some(max_rows), ..Default::default() },
-            ),
-            timeout,
-        )
-        .await
+                QueryExecutionOptions { max_rows: Some(page_size), ..Default::default() },
+            );
+            let page = match client.execute_query_with_timeout::<db::QueryResult>(params, timeout).await {
+                Ok(page) => page,
+                Err(error) if offset == 0 && dameng_partition_dictionary_unavailable(&error) => break,
+                Err(error) => return Err(error),
+            };
+            let more = page.truncated || page.has_more || (page_size > 1 && page.rows.len() == page_size);
+            if more && page.rows.is_empty() {
+                return Err("Dameng partition metadata was truncated without returning a row".to_string());
+            }
+            if let Some(result) = result.as_mut() {
+                result.rows.extend(page.rows);
+                result.truncated = page.truncated;
+                result.has_more = page.has_more;
+            } else {
+                result = Some(page);
+            }
+            if !more {
+                return Ok(result);
+            }
+        }
+    }
+    Ok(None)
 }
 
 async fn dameng_table_partition_status_from_agent(
@@ -12003,37 +12061,25 @@ async fn dameng_table_partition_status_from_agent(
     schema: &str,
     table: &str,
     connected_username: Option<&str>,
-    timeout: Option<std::time::Duration>,
+    timeout: Option<Duration>,
 ) -> Result<TablePartitionStatus, String> {
     if table.trim().is_empty() {
         return Ok(TablePartitionStatus::default());
     }
     let mut client = client.lock().await;
-    let effective_schema = dameng_effective_partition_schema(database, schema);
-    let all_sql = dameng_partition_status_sql(effective_schema, table, false);
-    match dameng_execute_partition_query(&mut client, &all_sql, 1, timeout).await {
-        Ok(res) => Ok(TablePartitionStatus {
-            is_partitioned_parent: !res.rows.is_empty(),
-            is_partition: false,
-            is_foreign: false,
-        }),
-        Err(all_err) => {
-            if dameng_user_views_allowed(effective_schema, connected_username) {
-                let user_sql = dameng_partition_status_sql(effective_schema, table, true);
-                if let Ok(res) = dameng_execute_partition_query(&mut client, &user_sql, 1, timeout).await {
-                    return Ok(TablePartitionStatus {
-                        is_partitioned_parent: !res.rows.is_empty(),
-                        is_partition: false,
-                        is_foreign: false,
-                    });
-                }
-            }
-            log::warn!(
-                "[schema][dameng:table_partition_status] schema={effective_schema} table={table} error={all_err}"
-            );
-            Ok(TablePartitionStatus::default())
-        }
-    }
+    let schema = dameng_effective_partition_schema(database, schema);
+    let result = dameng_execute_partition_query(
+        &mut client,
+        |user| dameng_partition_status_sql(schema, table, user),
+        dameng_user_views_allowed(schema, connected_username),
+        1,
+        timeout,
+    )
+    .await?;
+    Ok(TablePartitionStatus {
+        is_partitioned_parent: result.is_some_and(|res| !res.rows.is_empty()),
+        ..Default::default()
+    })
 }
 
 async fn dameng_table_partitioning_from_agent(
@@ -12042,139 +12088,75 @@ async fn dameng_table_partitioning_from_agent(
     schema: &str,
     table: &str,
     connected_username: Option<&str>,
-    timeout: Option<std::time::Duration>,
+    timeout: Option<Duration>,
 ) -> Result<db::PgTablePartitioning, String> {
     if table.trim().is_empty() {
         return Ok(db::PgTablePartitioning::default());
     }
     let mut client = client.lock().await;
-    let effective_schema = dameng_effective_partition_schema(database, schema);
-    let allow_user_fallback = dameng_user_views_allowed(effective_schema, connected_username);
-
-    let (table_info, use_user_views) = match dameng_execute_partition_query(
+    let schema = dameng_effective_partition_schema(database, schema);
+    let allow_user = dameng_user_views_allowed(schema, connected_username);
+    let Some(table_info) = dameng_execute_partition_query(
         &mut client,
-        &dameng_part_table_info_sql(effective_schema, table, false),
+        |user| dameng_part_table_info_sql(schema, table, user),
+        allow_user,
         1,
         timeout,
     )
-    .await
-    {
-        Ok(res) => (res, false),
-        Err(all_err) => {
-            if allow_user_fallback {
-                match dameng_execute_partition_query(
-                    &mut client,
-                    &dameng_part_table_info_sql(effective_schema, table, true),
-                    1,
-                    timeout,
-                )
-                .await
-                {
-                    Ok(res) => (res, true),
-                    Err(user_err) => {
-                        log::warn!(
-                            "[schema][dameng:get_table_partitioning] schema={effective_schema} table={table} all_error={all_err} user_error={user_err}"
-                        );
-                        return Ok(db::PgTablePartitioning::default());
-                    }
-                }
-            } else {
-                log::warn!(
-                    "[schema][dameng:get_table_partitioning] schema={effective_schema} table={table} error={all_err}"
-                );
-                return Ok(db::PgTablePartitioning::default());
-            }
-        }
-    };
-
-    if table_info.rows.is_empty() {
+    .await?
+    else {
         return Ok(db::PgTablePartitioning::default());
-    }
-
-    let sub_method = cell_as_string(&table_info.rows[0], 1);
-    let has_subpartitions = sub_method
-        .as_deref()
+    };
+    let Some(info) = table_info.rows.first() else {
+        return Ok(db::PgTablePartitioning::default());
+    };
+    let has_subpartitions = cell_as_string(info, 1)
         .is_some_and(|method| !method.trim().is_empty() && !method.trim().eq_ignore_ascii_case("NONE"));
 
+    const PAGE_SIZE: usize = 2_000;
+    let Some(partitions) = dameng_execute_partition_query(
+        &mut client,
+        |user| dameng_tab_partitions_sql(schema, table, user),
+        allow_user,
+        PAGE_SIZE,
+        timeout,
+    )
+    .await?
+    else {
+        return Ok(db::PgTablePartitioning::default());
+    };
     let part_keys = dameng_execute_partition_query(
         &mut client,
-        &dameng_part_key_columns_sql(effective_schema, table, false, use_user_views),
-        64,
+        |user| dameng_part_key_columns_sql(schema, table, false, user),
+        allow_user,
+        PAGE_SIZE,
         timeout,
     )
-    .await
-    .ok();
-
-    let partitions = match dameng_execute_partition_query(
-        &mut client,
-        &dameng_tab_partitions_sql(effective_schema, table, use_user_views),
-        2000,
-        timeout,
-    )
-    .await
-    {
-        Ok(res) => res,
-        Err(err) if !use_user_views && allow_user_fallback => {
-            match dameng_execute_partition_query(
-                &mut client,
-                &dameng_tab_partitions_sql(effective_schema, table, true),
-                2000,
-                timeout,
-            )
-            .await
-            {
-                Ok(res) => res,
-                Err(user_err) => {
-                    log::warn!(
-                        "[schema][dameng:get_table_partitioning:partitions] schema={effective_schema} table={table} error={err} user_error={user_err}"
-                    );
-                    return Ok(db::PgTablePartitioning::default());
-                }
-            }
-        }
-        Err(err) => {
-            log::warn!(
-                "[schema][dameng:get_table_partitioning:partitions] schema={effective_schema} table={table} error={err}"
-            );
-            return Ok(db::PgTablePartitioning::default());
-        }
-    };
-
+    .await?;
     let (subpart_keys, subpartitions) = if has_subpartitions {
         let keys = dameng_execute_partition_query(
             &mut client,
-            &dameng_part_key_columns_sql(effective_schema, table, true, use_user_views),
-            64,
+            |user| dameng_part_key_columns_sql(schema, table, true, user),
+            allow_user,
+            PAGE_SIZE,
             timeout,
         )
-        .await
-        .ok();
-        let subs = match dameng_execute_partition_query(
+        .await?;
+        let subs = dameng_execute_partition_query(
             &mut client,
-            &dameng_tab_subpartitions_sql(effective_schema, table, use_user_views),
-            5000,
+            |user| dameng_tab_subpartitions_sql(schema, table, user),
+            allow_user,
+            PAGE_SIZE,
             timeout,
         )
-        .await
-        {
-            Ok(res) => Some(res),
-            Err(_) if !use_user_views && allow_user_fallback => dameng_execute_partition_query(
-                &mut client,
-                &dameng_tab_subpartitions_sql(effective_schema, table, true),
-                5000,
-                timeout,
-            )
-            .await
-            .ok(),
-            Err(_) => None,
-        };
+        .await?;
         (keys, subs)
     } else {
         (None, None)
     };
 
     Ok(dameng_table_partitioning_from_query_results(
-        effective_schema,
+        schema,
         &table_info,
         part_keys.as_ref(),
         subpart_keys.as_ref(),

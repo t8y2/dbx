@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
 import { useToast } from "@/composables/useToast";
 import i18n from "@/i18n";
-import { checkConnectionHealth, deleteSchemaCachePrefix, executeQuery, executeScript, listDatabases, listSchemaInfos, listTables, saveConnections, saveSchemaCache, saveTableVGroups } from "@/lib/backend/api";
+import { checkConnectionHealth, deleteSchemaCachePrefix, executeQuery, executeScript, listDatabases, listSchemaInfos, listSchemas, listTables, saveConnections, saveSchemaCache, saveTableVGroups } from "@/lib/backend/api";
 import { buildDatabaseTreeNodes } from "@/lib/database/databaseTree";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { executeMysqlDatabaseRename } from "@/lib/table/mysqlDatabaseRename";
@@ -30,6 +30,7 @@ vi.mock("@/lib/backend/api", async (original) => ({
   buildRenameDatabaseSql: async () => 'ALTER DATABASE nacos RENAME TO "nacos-config";',
   executeScript: vi.fn(async () => ({})),
   listSchemaInfos: vi.fn(async () => [{ name: "public" }]),
+  listSchemas: vi.fn(async () => ["public"]),
   listTables: vi.fn(async () => []),
   listObjects: vi.fn(async () => []),
   closeDatabaseConnection: async () => {},
@@ -231,36 +232,17 @@ it("invalidates database completions even without an explicit visible list", asy
 it("ignores stale database and schema completions returned after a rename", async () => {
   const { store, confirm } = await prepareRename("postgres");
   const databases = Promise.withResolvers<{ name: string }[]>();
-  const schemas = Promise.withResolvers<{ name: string }[]>();
+  const schemas = Promise.withResolvers<string[]>();
   vi.mocked(listDatabases).mockReturnValueOnce(databases.promise);
-  vi.mocked(listSchemaInfos).mockClear().mockReturnValueOnce(schemas.promise);
+  vi.mocked(listSchemas).mockReturnValueOnce(schemas.promise);
   const pending = Promise.all([store.listCompletionDatabases("c"), store.listCompletionSchemas("c", "nacos")]);
   await vi.waitFor(() => expect(listDatabases).toHaveBeenCalledWith("c"));
-  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledWith("c", "nacos", true));
   await confirm();
   databases.resolve([{ name: "nacos" }]);
-  schemas.resolve([{ name: "stale" }]);
-  expect(await pending).toEqual([[], []]);
+  schemas.resolve(["stale"]);
+  await pending;
   expect(await store.listCompletionDatabases("c")).toEqual(["nacos-config"]);
   expect(store.lookupLocalCompletionSchemas("c", "nacos")).toEqual([]);
-});
-
-it("moves the active navigation scope and explicit schema choices with a renamed database", async () => {
-  const { store, confirm } = await prepareRename("postgres");
-  onTestFinished(() => localStorage.removeItem("dbx-relational-navigation-scopes"));
-  const root = { connectionId: "c", kind: "database" } as const;
-  const schema = { connectionId: "c", kind: "schema", database: "nacos" } as const;
-  store.setRelationalNavigationSelection(root, { kind: "named", name: "nacos" });
-  store.setRelationalNavigationSelection(schema, { kind: "named", name: "accounting" });
-  vi.mocked(listSchemaInfos).mockResolvedValueOnce([{ name: "public" }, { name: "accounting" }]);
-  store.connections[0].schema_visibility = { migrate_legacy: false, databases: { nacos: { private: false, public: true }, other: {} } };
-  await confirm();
-  const expected = { migrate_legacy: false, databases: { "nacos-config": { private: false, public: true }, other: {} } };
-  expect(store.connections[0].schema_visibility).toEqual(expected);
-  expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ schema_visibility: expected })]);
-  expect(store.relationalNavigationSelection(root, [], false)).toEqual({ kind: "named", name: "nacos-config" });
-  expect(store.relationalNavigationSelection({ ...schema, database: "nacos-config" }, [], false)).toEqual({ kind: "named", name: "accounting" });
-  expect(store.relationalNavigationSelection(schema, [], false)).toEqual({ kind: "all" });
 });
 
 it("saves the renamed default database and its exact schema filter without requiring a database filter", async () => {
@@ -562,7 +544,7 @@ it("does not cancel a concurrent schema read for a sibling database", async () =
   const schemas = Promise.withResolvers<{ name: string }[]>();
   vi.mocked(listSchemaInfos).mockClear().mockReturnValueOnce(schemas.promise);
   const pending = store.loadSchemas("c", "orders", { force: true });
-  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledWith("c", "orders", true));
+  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledWith("c", "orders"));
   await confirm();
   schemas.resolve([{ name: "billing" }]);
   await pending;
@@ -578,7 +560,7 @@ it("keeps the renamed database's schema pages when a cancelled read finishes lat
   const rows = [{ name: "a" }, { name: "z" }];
   vi.mocked(listSchemaInfos).mockClear().mockReturnValueOnce(schemas.promise).mockResolvedValueOnce(rows);
   const stale = store.loadSchemas("c", "nacos", { force: true });
-  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledWith("c", "nacos", true));
+  await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledWith("c", "nacos"));
   await confirm();
   expect(node.children).toContainEqual(expect.objectContaining({ type: "schema", schema: "a", database: "nacos-config" }));
   schemas.resolve(rows);
@@ -599,7 +581,7 @@ it.each(["filter", "databases", "clear", "schemas"] as const)("preserves a compl
     filter: () => store.setVisibleDatabaseFilter("other", ["other_db"], []),
     databases: () => store.setVisibleDatabases("other", ["other_db"]),
     clear: () => store.clearVisibleDatabases("other"),
-    schemas: () => store.setVisibleSchemas("other", "other_db", ["public"], { names: ["public", "billing"], systemNames: new Set() }),
+    schemas: () => store.setVisibleSchemas("other", "other_db", ["public"]),
   };
   const pending = actions[selection]();
   await vi.waitFor(() => expect(saveConnections).toHaveBeenCalledTimes(1));
@@ -610,7 +592,7 @@ it.each(["filter", "databases", "clear", "schemas"] as const)("preserves a compl
   await pending;
   expect(store.getConfig("c")?.database).toBe("nacos-config");
   expect(saveConnections).toHaveBeenNthCalledWith(1, [expect.objectContaining({ id: "other" })]);
-  if (selection === "schemas") expect(store.getConfig("other")?.schema_visibility?.databases).toEqual({ other_db: { billing: false } });
+  if (selection === "schemas") expect(store.getConfig("other")?.visible_schemas).toEqual({ other_db: ["public"] });
   else if (selection === "clear") expect(store.getConfig("other")?.visible_database_patterns).toBeUndefined();
   else expect(store.getConfig("other")?.visible_databases).toEqual(["other_db"]);
 });
@@ -657,7 +639,7 @@ it("renames using the saved configuration after a pending visibility update fail
   store.connections[0].visible_schemas = { nacos: ["public"] };
   const save = Promise.withResolvers<void>();
   vi.mocked(saveConnections).mockReturnValueOnce(save.promise);
-  const pending = expect(store.setVisibleSchemas("c", "nacos", ["billing"], { names: ["public", "billing"], systemNames: new Set() })).rejects.toThrow("visibility unavailable");
+  const pending = expect(store.setVisibleSchemas("c", "nacos", ["billing"])).rejects.toThrow("visibility unavailable");
   await vi.waitFor(() => expect(saveConnections).toHaveBeenCalledTimes(1));
   const rename = confirm();
   await vi.waitFor(() => expect(executeScript).toHaveBeenCalledTimes(1));

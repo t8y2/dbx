@@ -4483,6 +4483,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "表示される直接付与",
     postgresTablePrivilegesReview: "現在のテーブルに実行する権限変更を確認してください。",
     copyExtractorMultiColumnFormat: "スマート コピーの複数列形式",
+    distinctValuesTotal: "計 {count} 種類の値",
+    distinctPageValuesTotal: "現在のページに計 {count} 種類の値",
+    distinctValuesMatched: "{count} 種類の値が一致",
+    distinctValuesShown: "{count} 種類の値を表示済み",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

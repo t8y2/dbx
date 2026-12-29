@@ -4192,6 +4192,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
+    distinctValuesTotal: "{count} valeurs au total",
+    distinctPageValuesTotal: "{count} valeurs sur cette page",
+    distinctValuesMatched: "{count} valeurs correspondantes",
+    distinctValuesShown: "{count} valeurs affichées",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

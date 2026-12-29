@@ -4158,6 +4158,10 @@ export default withEnglishFallback({
     collectionQueryDefaults: "集合預設查詢",
     collectionQueryDefaultsSave: "儲存目前篩選、排序和頁面大小",
     collectionQueryDefaultsSaveFailed: "無法儲存此集合的預設查詢。",
+    distinctValuesTotal: "共 {count} 種值",
+    distinctPageValuesTotal: "目前頁面共 {count} 種值",
+    distinctValuesMatched: "符合 {count} 種值",
+    distinctValuesShown: "已顯示 {count} 種值",
   },
   exportProgress: {
     downloadResult: "下載結果",

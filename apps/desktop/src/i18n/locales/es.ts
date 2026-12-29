@@ -4311,6 +4311,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Concesiones directas visibles",
     postgresTablePrivilegesReview: "Confirme los cambios de permisos que se aplicarán a la tabla actual.",
     copyExtractorMultiColumnFormat: "Formato multicolumna para copia inteligente",
+    distinctValuesTotal: "Total: {count} valores",
+    distinctPageValuesTotal: "Total en la página actual: {count} valores",
+    distinctValuesMatched: "{count} valores coincidentes",
+    distinctValuesShown: "{count} valores mostrados",
   },
   exportProgress: {
     recoveryTitle: "¿Eliminar la exportación cuyo final no se ha confirmado?",

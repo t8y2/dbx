@@ -3316,6 +3316,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
+    distinctValuesTotal: "Toplam {count} farklı değer",
+    distinctPageValuesTotal: "Geçerli sayfada toplam {count} farklı değer",
+    distinctValuesMatched: "{count} eşleşen farklı değer",
+    distinctValuesShown: "{count} farklı değer gösteriliyor",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

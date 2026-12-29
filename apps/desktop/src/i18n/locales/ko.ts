@@ -4132,6 +4132,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "표시되는 직접 권한 부여",
     postgresTablePrivilegesReview: "현재 테이블에 적용할 권한 변경 사항을 확인하세요.",
     copyExtractorMultiColumnFormat: "스마트 복사 다중 열 형식",
+    distinctValuesTotal: "총 값 {count}개",
+    distinctPageValuesTotal: "현재 페이지의 총 값 {count}개",
+    distinctValuesMatched: "일치하는 값 {count}개",
+    distinctValuesShown: "표시된 값 {count}개",
   },
   exportProgress: {
     recoveryTitle: "완료 여부가 확인되지 않은 내보내기를 삭제할까요?",

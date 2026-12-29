@@ -3694,6 +3694,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Widoczne bezpośrednie uprawnienia",
     postgresTablePrivilegesReview: "Potwierdź zmiany uprawnień, które zostaną zastosowane do bieżącej tabeli.",
     copyExtractorMultiColumnFormat: "Wielokolumnowy format inteligentnego kopiowania",
+    distinctValuesTotal: "Łącznie {count} wartości",
+    distinctPageValuesTotal: "Na bieżącej stronie: {count} wartości",
+    distinctValuesMatched: "Dopasowano {count} wartości",
+    distinctValuesShown: "Wyświetlono {count} wartości",
   },
   exportProgress: {
     connectionChanged: "Połączenie eksportu uległo zmianie. Rozpocznij nowy eksport.",

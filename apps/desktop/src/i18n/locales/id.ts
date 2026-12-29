@@ -3640,6 +3640,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Pemberian langsung yang terlihat",
     postgresTablePrivilegesReview: "Harap konfirmasi perubahan hak akses yang akan dilakukan pada tabel saat ini.",
     copyExtractorMultiColumnFormat: "Format multi-kolom salin cerdas",
+    distinctValuesTotal: "Total {count} nilai",
+    distinctPageValuesTotal: "Total {count} nilai di halaman ini",
+    distinctValuesMatched: "{count} nilai cocok",
+    distinctValuesShown: "{count} nilai ditampilkan",
   },
   exportProgress: {
     connectionChanged: "Koneksi ekspor berubah. Mulai ekspor baru.",

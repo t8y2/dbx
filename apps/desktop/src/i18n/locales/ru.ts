@@ -4262,6 +4262,10 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Видимые прямые предоставления прав",
     postgresTablePrivilegesReview: "Подтвердите изменения привилегий, которые будут применены к текущей таблице.",
     copyExtractorMultiColumnFormat: "Многоколоночный формат умного копирования",
+    distinctValuesTotal: "Всего значений: {count}",
+    distinctPageValuesTotal: "На текущей странице значений: {count}",
+    distinctValuesMatched: "Совпало значений: {count}",
+    distinctValuesShown: "Показано значений: {count}",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

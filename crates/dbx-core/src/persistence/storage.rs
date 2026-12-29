@@ -301,6 +301,7 @@ pub fn maybe_import_user_data_db(
     if !source_db_path.is_file() {
         return Ok(DataDbImportResult::SkippedNoSource);
     }
+    let _source_lock = corruption_recovery::try_lock_startup_read(&source_db_path)?;
     if inspect_sqlite_db_file(&source_db_path)? != SqliteDbFileState::Valid {
         return Ok(DataDbImportResult::SkippedInvalidSource);
     }
@@ -311,6 +312,10 @@ pub fn maybe_import_user_data_db(
     }
 
     let target_db_path = target_data_dir.join(STORAGE_DB_FILE_NAME);
+    std::fs::create_dir_all(target_data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
+    let _target_lock = corruption_recovery::try_acquire_recovery_lock(&target_db_path)?
+        .ok_or_else(|| "Cannot import into busy SQLite storage".to_string())?;
+    corruption_recovery::restore_orphaned_pre_recover_if_needed(&target_db_path)?;
     match inspect_sqlite_db_file(&target_db_path)? {
         SqliteDbFileState::Missing => {}
         SqliteDbFileState::Empty => {
@@ -327,7 +332,6 @@ pub fn maybe_import_user_data_db(
         SqliteDbFileState::Invalid => return Ok(DataDbImportResult::SkippedInvalidTarget),
     }
 
-    std::fs::create_dir_all(target_data_dir).map_err(|e| format!("Failed to create data dir: {e}"))?;
     source_conn
         .backup(DatabaseName::Main, &target_db_path, None)
         .map_err(|e| format!("Failed to import user data db: {e}"))?;
@@ -335,9 +339,15 @@ pub fn maybe_import_user_data_db(
     Ok(DataDbImportResult::Imported)
 }
 
+// 按字段顺序先关闭连接、再释放共享锁。后台任务与所有 Storage 副本共用同一生命周期。
+struct StorageDatabase {
+    handle: SqliteHandle,
+    _lock: Option<std::fs::File>,
+}
+
 #[derive(Clone)]
 pub struct Storage {
-    db: SqliteHandle,
+    db: Arc<StorageDatabase>,
     /// Path to the SQLite database file (`dbx.db`). Its parent directory is the
     /// application data dir where dbx-managed state (e.g. `known_hosts`) lives.
     path: PathBuf,
@@ -1694,8 +1704,18 @@ impl Storage {
 
     async fn open_unmigrated_raw(db_path: &Path) -> Result<(Self, Result<(), String>), String> {
         let path = db_path.to_path_buf();
-        let db_path = db_path.to_string_lossy().to_string();
-        let db = connect_path_create_if_missing(&db_path).await?;
+        let open_path = path.clone();
+        // 即使调用方取消等待，驱动的阻塞打开任务完成前也不能释放共享锁。
+        let db = tokio::spawn(async move {
+            let lock_path = open_path.clone();
+            let lock = tokio::task::spawn_blocking(move || corruption_recovery::prepare_storage_open(&lock_path))
+                .await
+                .map_err(|e| format!("SQLite storage lock task failed: {e}"))??;
+            let handle = connect_path_create_if_missing(&open_path.to_string_lossy()).await?;
+            Ok::<_, String>(Arc::new(StorageDatabase { handle, _lock: lock }))
+        })
+        .await
+        .map_err(|e| format!("SQLite open task failed: {e}"))??;
         let storage = Self {
             db,
             path,
@@ -1727,15 +1747,6 @@ impl Storage {
     /// desktop and web applications use this entry point so the migration
     /// wizard can inspect and execute the upgrade visibly.
     pub async fn open_unmigrated(db_path: &Path) -> Result<Self, String> {
-        if !corruption_recovery::is_memory_db_path(db_path) {
-            let path_for_orphan = db_path.to_path_buf();
-            tokio::task::spawn_blocking(move || {
-                corruption_recovery::restore_orphaned_pre_recover_if_needed(&path_for_orphan)
-            })
-            .await
-            .map_err(|e| format!("SQLite orphan staging check failed: {e}"))??;
-        }
-
         let (storage, schema) = Self::open_unmigrated_raw(db_path).await?;
         if corruption_recovery::is_memory_db_path(&storage.path) {
             schema?;
@@ -1826,6 +1837,12 @@ impl Storage {
                 schema?;
                 let (reopened, reopened_schema) = Self::open_unmigrated_raw(db_path).await?;
                 reopened_schema?;
+                let salvaged_app_state = match salvaged_app_state {
+                    Some(entries) => entries,
+                    None => {
+                        reopened.with_conn(|conn| Ok(corruption_recovery::salvage_app_state_for_fallback(conn))).await?
+                    }
+                };
                 *reopened.app_state_fallback.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) =
                     Some(salvaged_app_state);
                 Ok(reopened)
@@ -3009,7 +3026,7 @@ impl Storage {
 
     async fn init_schema(&self, migrate_legacy: bool) -> Result<(), String> {
         let migration_codec = migrate_legacy.then(|| self.secret_codec(true)).transpose()?;
-        self.db.with_connection(move |conn| {
+        self.db.handle.with_connection(move |conn| {
             for statement in SCHEMA_STATEMENTS {
                 conn.execute(statement, []).map_err(|e| e.to_string())?;
             }
@@ -3056,7 +3073,7 @@ impl Storage {
         F: FnOnce(&mut Connection) -> Result<T, String> + Send + 'static,
     {
         let db = self.db.clone();
-        tokio::task::spawn_blocking(move || db.with_connection(f)).await.map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || db.handle.with_connection(f)).await.map_err(|e| e.to_string())?
     }
 }
 
@@ -3578,6 +3595,7 @@ fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>)
 /// Read the opt-in before the window would otherwise become visible.
 pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
     let read_preference = || -> Result<bool, String> {
+        let _lock = corruption_recovery::try_lock_startup_read(path)?;
         let conn = open_read_only_sqlite(path)?;
         conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
         let settings = app_settings_map_from_conn(&conn)?;
@@ -3641,6 +3659,18 @@ fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
     [db_path.to_path_buf(), sidecar("-journal"), sidecar("-wal"), sidecar("-shm")]
 }
 
+#[cfg(unix)]
+fn is_group_shared(db_path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    // S_IWGRP on the directory: the operator made it writable by a group, so
+    // group members are expected to reach the database through it.
+    db_path
+        .parent()
+        .and_then(|dir| std::fs::metadata(dir).ok())
+        .is_some_and(|dir| dir.permissions().mode() & 0o020 != 0)
+}
+
 /// Restrict the SQLite files to the sharing model declared by the data
 /// directory itself.
 ///
@@ -3665,13 +3695,7 @@ fn sqlite_file_set(db_path: &Path) -> [PathBuf; 4] {
 fn restrict_db_file_permissions(db_path: &Path) {
     use std::os::unix::fs::PermissionsExt;
 
-    // S_IWGRP on the directory: the operator made it writable by a group, so
-    // group members are expected to reach the database through it.
-    let group_shared = db_path
-        .parent()
-        .and_then(|dir| std::fs::metadata(dir).ok())
-        .is_some_and(|dir| dir.permissions().mode() & 0o020 != 0);
-    let keep = if group_shared { 0o770 } else { 0o700 };
+    let keep = if is_group_shared(db_path) { 0o770 } else { 0o700 };
 
     for path in sqlite_file_set(db_path) {
         let Ok(metadata) = std::fs::metadata(&path) else { continue };

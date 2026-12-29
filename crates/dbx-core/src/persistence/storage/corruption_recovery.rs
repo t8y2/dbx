@@ -55,7 +55,7 @@ pub(super) struct StorageCorruptionRecoveryReport {
 pub(super) enum StorageRecoveryOutcome {
     Recovered(StorageCorruptionRecoveryReport),
     AlreadyHealthy,
-    DeferredBusy { salvaged_app_state: HashMap<String, String> },
+    DeferredBusy { salvaged_app_state: Option<HashMap<String, String>> },
     Aborted { reason: String, backup_path: Option<PathBuf> },
 }
 
@@ -86,7 +86,7 @@ fn is_rusqlite_busy_error(error: &rusqlite::Error) -> bool {
 pub(super) fn is_memory_db_path(path: &Path) -> bool {
     let raw = path.to_string_lossy();
     let trimmed = raw.trim();
-    trimmed == ":memory:" || trimmed.starts_with("file::memory:")
+    crate::db::sqlite::is_memory_database_path(trimmed) || trimmed.starts_with("file::memory:")
 }
 
 fn quote_ident(name: &str) -> String {
@@ -208,20 +208,61 @@ pub(super) fn detect_recoverable_table_corruption(conn: &Connection, tables: &[&
     damaged
 }
 
-fn acquire_recovery_lock(data_dir: &Path) -> Result<std::fs::File, String> {
+fn open_lock_file(db_path: &Path) -> Result<std::fs::File, String> {
+    let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
+    let lock_path = data_dir.join(RECOVERY_LOCK_FILE);
     let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(if super::is_group_shared(db_path) { 0o660 } else { 0o600 });
     }
-    let lock_path = data_dir.join(RECOVERY_LOCK_FILE);
-    let file =
-        options.open(&lock_path).map_err(|e| format!("Failed to open recovery lock {}: {e}", lock_path.display()))?;
-    fs2::FileExt::lock_exclusive(&file)
-        .map_err(|e| format!("Failed to lock recovery lock {}: {e}", lock_path.display()))?;
+    options
+        .open(&lock_path)
+        .or_else(|_| std::fs::File::open(&lock_path))
+        .map_err(|e| format!("Failed to open recovery lock {}: {e}", lock_path.display()))
+}
+
+fn acquire_storage_lock(db_path: &Path) -> Result<std::fs::File, String> {
+    let file = open_lock_file(db_path)?;
+    fs2::FileExt::lock_shared(&file).map_err(|e| format!("Failed to lock SQLite storage: {e}"))?;
     Ok(file)
+}
+
+pub(super) fn try_lock_startup_read(db_path: &Path) -> Result<std::fs::File, String> {
+    let file = open_lock_file(db_path)?;
+    fs2::FileExt::try_lock_shared(&file).map_err(|e| format!("Cannot read busy SQLite storage: {e}"))?;
+    Ok(file)
+}
+
+pub(super) fn try_acquire_recovery_lock(db_path: &Path) -> Result<Option<std::fs::File>, String> {
+    let file = open_lock_file(db_path)?;
+    match fs2::FileExt::try_lock_exclusive(&file) {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
+        Err(error) => Err(format!("Failed to lock SQLite recovery: {error}")),
+    }
+}
+
+pub(super) fn prepare_storage_open(db_path: &Path) -> Result<Option<std::fs::File>, String> {
+    if is_memory_db_path(db_path) {
+        return Ok(None);
+    }
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create data dir: {e}"))?;
+    }
+    loop {
+        let lock = acquire_storage_lock(db_path)?;
+        if db_path_has_data(db_path)? || find_newest_orphaned_pre_recover(db_path).is_none() {
+            return Ok(Some(lock));
+        }
+        // 不能在持有共享锁时等待升级。恢复后重新加锁检查，避免在两次改名之间创建空库。
+        drop(lock);
+        let _exclusive = try_acquire_recovery_lock(db_path)?
+            .ok_or_else(|| "SQLite storage is busy during orphan recovery".to_string())?;
+        restore_orphaned_pre_recover_if_needed(db_path)?;
+    }
 }
 
 fn copy_and_sync_file(source: &Path, destination: &Path) -> Result<(), String> {
@@ -428,10 +469,11 @@ struct AppStateSalvageSummary {
     dropped_keys: Vec<String>,
 }
 
-fn salvage_app_state_rows(
-    source_conn: &Connection,
-    target_tx: &Transaction<'_>,
-) -> Result<AppStateSalvageSummary, String> {
+pub(super) fn salvage_app_state_for_fallback(source_conn: &Connection) -> HashMap<String, String> {
+    salvage_app_state_rows(source_conn).salvaged_entries
+}
+
+fn salvage_app_state_rows(source_conn: &Connection) -> AppStateSalvageSummary {
     let mut summary = AppStateSalvageSummary::default();
     let mut candidate_keys = Vec::new();
     let mut seen_keys = HashSet::new();
@@ -467,11 +509,6 @@ fn salvage_app_state_rows(
     }
 
     // Step 3: Probe each key individually so one corrupted overflow chain only drops that row.
-    let mut inserted_keys = HashSet::new();
-    let mut insert_stmt = target_tx
-        .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)")
-        .map_err(|e| format!("Failed to prepare app_state insert: {e}"))?;
-
     for key in candidate_keys {
         match source_conn
             .query_row("SELECT value_json FROM app_state WHERE key = ?1", [&key], |row| row.get::<_, String>(0))
@@ -479,10 +516,6 @@ fn salvage_app_state_rows(
         {
             Ok(Some(value_json)) => {
                 if serde_json::from_str::<serde_json::Value>(&value_json).is_ok() {
-                    insert_stmt
-                        .execute([&key, &value_json])
-                        .map_err(|e| format!("Failed inserting salvaged app_state key '{key}': {e}"))?;
-                    inserted_keys.insert(key.clone());
                     summary.salvaged_entries.insert(key.clone(), value_json);
                     summary.salvaged_keys.push(key);
                 } else {
@@ -500,7 +533,7 @@ fn salvage_app_state_rows(
 
     // Step 4: If the primary-key index itself was unreadable, attempt a table-scan
     // salvage by rowid (`NOT INDEXED`) for any rows not yet recovered.
-    if inserted_keys.is_empty() {
+    if summary.salvaged_entries.is_empty() {
         if let Ok(mut stmt) = source_conn.prepare("SELECT rowid FROM app_state NOT INDEXED") {
             if let Ok(mut rows) = stmt.query([]) {
                 let mut rowids = Vec::new();
@@ -527,12 +560,8 @@ fn salvage_app_state_rows(
                         )
                         .optional()
                     {
-                        Ok(Some((key, value_json))) if !inserted_keys.contains(&key) => {
+                        Ok(Some((key, value_json))) if !summary.salvaged_entries.contains_key(&key) => {
                             if serde_json::from_str::<serde_json::Value>(&value_json).is_ok() {
-                                insert_stmt
-                                    .execute([&key, &value_json])
-                                    .map_err(|e| format!("Failed inserting salvaged app_state key '{key}': {e}"))?;
-                                inserted_keys.insert(key.clone());
                                 summary.salvaged_entries.insert(key.clone(), value_json);
                                 summary.salvaged_keys.push(key);
                             } else {
@@ -553,7 +582,7 @@ fn salvage_app_state_rows(
     summary.salvaged_keys.sort();
     summary.dropped_keys.sort();
     summary.dropped_keys.dedup();
-    Ok(summary)
+    summary
 }
 
 struct RebuildSummary {
@@ -623,7 +652,15 @@ where
         for table in &tables {
             if damaged_recoverable.contains(&table.name) {
                 if table.name == APP_STATE_TABLE {
-                    app_state_salvage = salvage_app_state_rows(&source_tx, &tx)?;
+                    app_state_salvage = salvage_app_state_rows(&source_tx);
+                    let mut insert_stmt = tx
+                        .prepare("INSERT OR REPLACE INTO app_state (key, value_json) VALUES (?1, ?2)")
+                        .map_err(|e| format!("Failed to prepare app_state insert: {e}"))?;
+                    for key in &app_state_salvage.salvaged_keys {
+                        insert_stmt
+                            .execute([key, &app_state_salvage.salvaged_entries[key]])
+                            .map_err(|e| format!("Failed inserting salvaged app_state key '{key}': {e}"))?;
+                    }
                 } else {
                     // Pure ephemeral caches (`schema_cache`, `tab_runtime_cache`) are recreated empty.
                     warn!("Rebuilding damaged cache table '{}' empty during SQLite recovery", table.name);
@@ -689,9 +726,7 @@ fn acquire_exclusive_swap_lock(conn: Connection, snapshot_data_version: i64) -> 
             if is_rusqlite_busy_error(&error) {
                 return Err(SwapLockFailure::Busy(error.to_string()));
             }
-            if !is_rusqlite_corruption_error(&error) {
-                return Err(SwapLockFailure::Other { reason: error.to_string(), source_modified: false });
-            }
+            return Err(SwapLockFailure::Other { reason: error.to_string(), source_modified: false });
         } else {
             let current_version: i64 = conn.pragma_query_value(None, "data_version", |row| row.get(0)).unwrap_or(0);
             let _ = conn.execute_batch("ROLLBACK;");
@@ -716,9 +751,8 @@ fn acquire_exclusive_swap_lock(conn: Connection, snapshot_data_version: i64) -> 
                 return Err(SwapLockFailure::Busy(error.to_string()));
             }
             Err(error) if is_rusqlite_corruption_error(&error) => {
-                // Corruption during checkpoint does not mean another process holds the file;
-                // `BEGIN EXCLUSIVE` below still rejects any concurrent connection.
-                source_modified = true;
+                // 检查点损坏无法证明其他进程持锁，也无法确认 WAL 已写回。WAL 下 BEGIN EXCLUSIVE 仍允许读者。
+                return Err(SwapLockFailure::Other { reason: error.to_string(), source_modified: true });
             }
             Err(error) => return Err(SwapLockFailure::Other { reason: error.to_string(), source_modified: false }),
         }
@@ -729,6 +763,16 @@ fn acquire_exclusive_swap_lock(conn: Connection, snapshot_data_version: i64) -> 
             return Err(SwapLockFailure::Busy(error.to_string()));
         }
         return Err(SwapLockFailure::Other { reason: error.to_string(), source_modified });
+    }
+
+    // 在事务内确认已退出 WAL，防止切换日志模式后有外部连接抢先重新启用 WAL。
+    let locked_mode: String = conn
+        .pragma_query_value(None, "journal_mode", |row| row.get(0))
+        .map_err(|e| SwapLockFailure::Other { reason: e.to_string(), source_modified })?;
+    if !locked_mode.eq_ignore_ascii_case("delete") {
+        return Err(SwapLockFailure::Busy(format!(
+            "cannot guarantee exclusive ownership in journal_mode={locked_mode}"
+        )));
     }
 
     // Re-check `data_version` inside the held `BEGIN EXCLUSIVE` transaction so no
@@ -748,9 +792,21 @@ fn acquire_exclusive_swap_lock(conn: Connection, snapshot_data_version: i64) -> 
     Ok(conn)
 }
 
-fn remove_sqlite_sidecars(db_path: &Path) {
+fn remove_sqlite_sidecars(db_path: &Path) -> Result<(), String> {
     for sidecar in sqlite_file_set(db_path).into_iter().skip(1) {
-        let _ = std::fs::remove_file(&sidecar);
+        if let Err(error) = std::fs::remove_file(&sidecar) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("Failed to remove old SQLite sidecar {}: {error}", sidecar.display()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn discard_recovery_database(recovering_path: &Path) {
+    let _ = std::fs::remove_file(recovering_path);
+    if let Err(error) = remove_sqlite_sidecars(recovering_path) {
+        warn!("{error}");
     }
 }
 
@@ -817,13 +873,14 @@ where
     F: FnOnce(),
 {
     let staging_old = staging_old_path_for(db_path);
+    // 旧库已在独占事务中完成 WAL 写回。改名后同名文件可能属于新库，不能再清理。
+    remove_sqlite_sidecars(db_path)?;
     if let Err(error) = stage_original_for_atomic_replace(db_path, &staging_old) {
         let _ = exclusive_conn.execute_batch("ROLLBACK;");
         drop(exclusive_conn);
         return Err(format!("Failed to stage original database before swap: {error}"));
     }
 
-    remove_sqlite_sidecars(db_path);
     before_rename();
 
     if let Err(error) = std::fs::rename(recovered_path, db_path) {
@@ -836,7 +893,6 @@ where
     sync_parent_dir(db_path);
     let _ = exclusive_conn.execute_batch("ROLLBACK;");
     drop(exclusive_conn);
-    remove_sqlite_sidecars(db_path);
     restrict_db_file_permissions(db_path);
     Ok(staging_old)
 }
@@ -852,11 +908,12 @@ where
     F: FnOnce(),
 {
     let staging_old = staging_old_path_for(db_path);
-    before_rename();
-    let _ = exclusive_conn.execute_batch("ROLLBACK;");
-    drop(exclusive_conn);
+    exclusive_conn.execute_batch("ROLLBACK;").map_err(|e| format!("Failed to release SQLite transaction: {e}"))?;
+    exclusive_conn.close().map_err(|(_, e)| format!("Failed to close damaged SQLite database: {e}"))?;
 
-    remove_sqlite_sidecars(db_path);
+    // Windows 改名时需要关闭 SQLite 句柄，跨进程排他锁仍覆盖清理和两次改名。
+    remove_sqlite_sidecars(db_path)?;
+    before_rename();
     std::fs::rename(db_path, &staging_old)
         .map_err(|e| format!("Failed to stage damaged database {}: {e}", db_path.display()))?;
 
@@ -871,7 +928,6 @@ where
     }
 
     sync_parent_dir(db_path);
-    remove_sqlite_sidecars(db_path);
     restrict_db_file_permissions(db_path);
     Ok(staging_old)
 }
@@ -933,34 +989,30 @@ fn find_newest_orphaned_pre_recover(db_path: &Path) -> Option<PathBuf> {
     candidates.pop().map(|(_, _, path)| path)
 }
 
+fn db_path_has_data(db_path: &Path) -> Result<bool, String> {
+    match std::fs::metadata(db_path) {
+        Ok(meta) => Ok(meta.is_file() && meta.len() > 0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!("Failed to inspect SQLite database {}: {error}", db_path.display())),
+    }
+}
+
 /// Guards against a crash or power loss between moving `dbx.db` aside to
 /// `{file_name}.pre-recover-*` and activating the rebuilt database: if `dbx.db`
 /// is missing or empty while an orphan `.pre-recover-*` file exists, restores it
 /// BEFORE `connect_path_create_if_missing` could create a brand-new empty DB.
 pub(super) fn restore_orphaned_pre_recover_if_needed(db_path: &Path) -> Result<bool, String> {
-    if is_memory_db_path(db_path) {
-        return Ok(false);
-    }
-    if std::fs::metadata(db_path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
-        return Ok(false);
-    }
-    if find_newest_orphaned_pre_recover(db_path).is_none() {
-        return Ok(false);
-    }
-
-    let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
-    let _recovery_lock = acquire_recovery_lock(data_dir)?;
-    if std::fs::metadata(db_path).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+    if db_path_has_data(db_path)? {
         return Ok(false);
     }
     let Some(orphan) = find_newest_orphaned_pre_recover(db_path) else {
         return Ok(false);
     };
 
+    remove_sqlite_sidecars(db_path)?;
     if db_path.is_file() {
-        let _ = std::fs::remove_file(db_path);
+        std::fs::remove_file(db_path).map_err(|e| format!("Failed to remove empty SQLite database: {e}"))?;
     }
-    remove_sqlite_sidecars(db_path);
     std::fs::rename(&orphan, db_path).map_err(|e| {
         format!("Failed to restore orphaned recovery staging file {} to {}: {e}", orphan.display(), db_path.display())
     })?;
@@ -997,8 +1049,12 @@ where
     }
 
     let data_dir = db_path.parent().unwrap_or_else(|| Path::new("."));
-    let _recovery_lock = match acquire_recovery_lock(data_dir) {
-        Ok(lock) => lock,
+    let _recovery_lock = match try_acquire_recovery_lock(db_path) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            warn!("Deferred SQLite recovery because {} is still in use", db_path.display());
+            return StorageRecoveryOutcome::DeferredBusy { salvaged_app_state: None };
+        }
         Err(reason) => return StorageRecoveryOutcome::Aborted { reason, backup_path: None },
     };
 
@@ -1061,8 +1117,7 @@ where
                 Ok(summary) => summary,
                 Err(reason) => {
                     drop(source_conn);
-                    let _ = std::fs::remove_file(&recovering_path);
-                    remove_sqlite_sidecars(&recovering_path);
+                    discard_recovery_database(&recovering_path);
                     // `db_path` was only read under `query_only = ON` and remains untouched on disk;
                     // clean up the unused backup directory so repeated failed startups never leak space.
                     let _ = std::fs::remove_dir_all(&backup_dir);
@@ -1078,8 +1133,7 @@ where
         let exclusive_conn = match acquire_exclusive_swap_lock(source_conn, rebuild_summary.snapshot_data_version) {
             Ok(conn) => conn,
             Err(SwapLockFailure::ConcurrentWrite) => {
-                let _ = std::fs::remove_file(&recovering_path);
-                remove_sqlite_sidecars(&recovering_path);
+                discard_recovery_database(&recovering_path);
                 let _ = std::fs::remove_dir_all(&backup_dir);
                 if attempt + 1 < MAX_RECOVERY_ATTEMPTS {
                     warn!(
@@ -1094,12 +1148,11 @@ where
                     db_path.display()
                 );
                 return StorageRecoveryOutcome::DeferredBusy {
-                    salvaged_app_state: rebuild_summary.app_state_salvage.salvaged_entries,
+                    salvaged_app_state: Some(rebuild_summary.app_state_salvage.salvaged_entries),
                 };
             }
             Err(SwapLockFailure::Busy(detail)) => {
-                let _ = std::fs::remove_file(&recovering_path);
-                remove_sqlite_sidecars(&recovering_path);
+                discard_recovery_database(&recovering_path);
                 // Original dbx.db was not modified, so remove the unused backup to avoid
                 // accumulating duplicate directories while another process holds the file.
                 let _ = std::fs::remove_dir_all(&backup_dir);
@@ -1111,12 +1164,11 @@ where
                     detail
                 );
                 return StorageRecoveryOutcome::DeferredBusy {
-                    salvaged_app_state: rebuild_summary.app_state_salvage.salvaged_entries,
+                    salvaged_app_state: Some(rebuild_summary.app_state_salvage.salvaged_entries),
                 };
             }
             Err(SwapLockFailure::Other { reason, source_modified }) => {
-                let _ = std::fs::remove_file(&recovering_path);
-                remove_sqlite_sidecars(&recovering_path);
+                discard_recovery_database(&recovering_path);
                 let backup_path = if source_modified {
                     let _ = write_recovery_manifest(
                         &backup_dir,
@@ -1140,8 +1192,7 @@ where
         let staging_old = match swap_database_file_under_lock(db_path, &recovering_path, exclusive_conn) {
             Ok(staging_old) => staging_old,
             Err(reason) => {
-                let _ = std::fs::remove_file(&recovering_path);
-                remove_sqlite_sidecars(&recovering_path);
+                discard_recovery_database(&recovering_path);
                 let _ = write_recovery_manifest(
                     &backup_dir,
                     &serde_json::json!({

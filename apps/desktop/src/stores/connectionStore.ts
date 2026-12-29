@@ -837,6 +837,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -845,12 +846,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,
@@ -865,6 +868,8 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateCompletionTableCache,
     editorCompletionCaches,
     publishSidebarForeignKeys,
+    publishCompletionCatalogs,
+    publishCompletionCatalogDatabases,
   } = createSqlCompletion({
     invalidateMetadataCaches,
     getConfig,
@@ -5315,6 +5320,7 @@ export const useConnectionStore = defineStore("connection", () => {
                 return null;
               });
             }
+            if (dorisCatalogs) publishCompletionCatalogs(connectionId, dorisCatalogs);
             if (dorisCatalogs && shouldShowDorisCatalogTree(dorisCatalogs)) {
               const cacheKey = schemaCacheKey(connectionId, "doris-catalogs");
               if (!options?.force) {
@@ -6313,6 +6319,7 @@ export const useConnectionStore = defineStore("connection", () => {
       );
       const visibleNameSet = new Set(visibleNames);
       const visibleDatabases = databases.filter((database) => visibleNameSet.has(database.name));
+      if (!isInternalDorisCatalog(node.catalogType, catalog)) publishCompletionCatalogDatabases(connectionId, catalog, visibleNames);
       let databaseNodes: TreeNode[];
       if (isInternalDorisCatalog(node.catalogType, catalog)) {
         // The internal catalog's databases are rendered as standard database
@@ -9685,6 +9692,7 @@ export const useConnectionStore = defineStore("connection", () => {
     listCompletionColumnsByPrefix,
     listCompletionForeignKeys,
     listCompletionSchemas,
+    listCompletionCatalogs,
     listCompletionDatabases,
     getSqlServerCompletionContext,
     lookupLocalCompletionTables,
@@ -9693,12 +9701,14 @@ export const useConnectionStore = defineStore("connection", () => {
     lookupLocalCompletionColumnsByPrefix,
     lookupLocalCompletionForeignKeys,
     lookupLocalCompletionSchemas,
+    lookupLocalCompletionCatalogs,
     lookupLocalCompletionDatabases,
     refreshCompletionTables,
     refreshCompletionObjects,
     refreshCompletionColumns,
     refreshCompletionForeignKeys,
     refreshCompletionSchemas,
+    refreshCompletionCatalogs,
     refreshCompletionDatabases,
     listElasticsearchCompletionIndices,
     listElasticsearchCompletionFields,

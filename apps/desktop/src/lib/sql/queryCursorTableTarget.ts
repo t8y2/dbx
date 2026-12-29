@@ -1,6 +1,6 @@
 import { physicalColumnNavigationSource } from "@/lib/sql/semantic/model";
 import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
-import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
+import { isDorisFamilyCatalogCapable, isSchemaAware, isSingleDatabase, normalizeDorisExternalCatalogName } from "@/lib/database/databaseFeatureSupport";
 import { connectionObjectTreeNodeSchema, connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type ExtractedSqlIdentifierPart, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { ActiveTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
@@ -9,6 +9,7 @@ import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType, QueryTab, TreeNode } from "@/types/database";
 
 export interface QueryCursorTableCandidate {
+  catalogFromQualifier?: boolean;
   catalog?: string;
   connectionId: string;
   database: string;
@@ -66,7 +67,7 @@ export function queryCursorTableCandidate(tab: QueryTab | undefined | null, data
     sql: tab.sql,
     position: cursor,
   });
-  return candidate && tab.catalog ? { ...candidate, catalog: tab.catalog } : candidate;
+  return candidate && tab.catalog && !candidate.catalogFromQualifier ? { ...candidate, catalog: tab.catalog } : candidate;
 }
 
 export function queryTableCandidateAtSqlPosition(input: QueryTableCandidateAtPositionInput): QueryCursorTableCandidate | null {
@@ -85,7 +86,7 @@ export function queryColumnDdlTarget(input: Omit<QueryTableCandidateAtPositionIn
     source.qualifiedName.parts.map((part) => ({ value: part.name, quoted: !!part.quote })),
   );
   if (!table) return null;
-  return { name: table.tableName, database: table.database, schema: table.schema, ddlColumn: { name: column.value, quoted: column.quoted } };
+  return { name: table.tableName, database: table.database, schema: table.schema, ...(table.catalogFromQualifier ? { catalog: table.catalog, catalogFromQualifier: true } : {}), ddlColumn: { name: column.value, quoted: column.quoted } };
 }
 
 function queryTableCandidateFromIdentifierParts(input: Omit<QueryTableCandidateAtPositionInput, "sql" | "position">, identifiers: readonly ExtractedSqlIdentifierPart[]): QueryCursorTableCandidate | null {
@@ -98,6 +99,9 @@ function queryTableCandidateFromIdentifierParts(input: Omit<QueryTableCandidateA
   let database = input.database;
   let schema = input.schema;
 
+  if (parts.length >= 3 && isDorisFamilyCatalogCapable(input.databaseType)) {
+    return { connectionId: input.connectionId, catalog: normalizeDorisExternalCatalogName(parts[parts.length - 3]), catalogFromQualifier: true, database: parts[parts.length - 2], tableName };
+  }
   if (parts.length >= 3) {
     database = parts[parts.length - 3];
     schema = parts[parts.length - 2];
@@ -125,6 +129,7 @@ export function queryTableNavigationTargetAtSqlPosition(input: QueryTableCandida
   return sqlObjectNavigationTarget({
     ...target,
     database: candidate.database,
+    ...(candidate.catalogFromQualifier ? { catalog: candidate.catalog, catalogFromQualifier: true } : {}),
     schema,
   });
 }
@@ -154,6 +159,7 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
   const target = sqlObjectNavigationTarget({
     name: resolvedTarget?.name ?? match?.name ?? candidate.tableName,
     database: candidate.database,
+    ...(candidate.catalogFromQualifier ? { catalog: candidate.catalog, catalogFromQualifier: true } : {}),
     schema: resolvedTarget?.schema ?? match?.schema ?? candidate.schema,
     type: resolvedTarget?.type ?? match?.type,
   });
@@ -203,7 +209,7 @@ export function queryContextTargetFromCandidate(tab: QueryTab | undefined | null
   return {
     type: "query-context",
     connectionId: tab.connectionId,
-    catalog: tab.catalog,
+    catalog: candidate?.catalogFromQualifier ? candidate.catalog : tab.catalog,
     database: candidate?.database || tab.database,
     schema: candidate?.schema ?? tab.schema,
   };

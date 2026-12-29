@@ -101,6 +101,54 @@ describe("editor metadata shared within a connection", () => {
     expect(editor(store).metadata.cachedColumnsByTable.size).toBe(0);
   });
 
+  it.each(["starrocks", "doris"])("按解析后的目录和数据库隔离同名表，兼容新旧引用并跨编辑器复用（%s）", async (databaseType) => {
+    const store = mockStore();
+    store.getConfig.mockReturnValue({ username: "alice", db_type: databaseType });
+    const options = { databaseType, database: "app_db", schema: undefined };
+    const first = editor(store, options).metadata;
+    const second = editor(store, options).metadata;
+    const hive = { name: "users", catalog: "hive_catalog", database: "ods_db" };
+    const iceberg = { ...hive, catalog: "iceberg_catalog" };
+    const other = { ...hive, database: "dwd_db" };
+    const legacyHive = { name: "users", database: "HIVE_CATALOG", schema: "ods_db" };
+    const legacyIceberg = { name: "users", database: "iceberg_catalog", schema: "ods_db" };
+    const hiveColumns = [{ table: "users", name: "hive_id" }];
+    const icebergColumns = [{ table: "users", name: "iceberg_id" }];
+    const otherColumns = [{ table: "users", name: "dwd_id" }];
+    store.listCompletionColumns.mockResolvedValueOnce(hiveColumns).mockResolvedValueOnce(icebergColumns).mockResolvedValueOnce(otherColumns);
+
+    expect(await first.ensureColumnsForTable(hive)).toEqual(hiveColumns);
+    expect(await first.ensureColumnsForTable(iceberg)).toEqual(icebergColumns);
+    expect(await second.ensureColumnsForTable(other)).toEqual(otherColumns);
+    expect(await second.ensureColumnsForTable(legacyHive)).toEqual(hiveColumns);
+    expect(await second.ensureColumnsForTable(legacyIceberg)).toEqual(icebergColumns);
+    expect(first.completionCacheKey(legacyHive)).toBe(first.completionCacheKey(hive));
+    expect(first.completionCacheKey(legacyIceberg)).toBe(first.completionCacheKey(iceberg));
+    expect(store.listCompletionColumns).toHaveBeenCalledTimes(3);
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(1, "c", "ods_db", "users", undefined, expect.anything(), "hive_catalog");
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(2, "c", "ods_db", "users", undefined, expect.anything(), "iceberg_catalog");
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(3, "c", "dwd_db", "users", undefined, expect.anything(), "hive_catalog");
+
+    first.cachePrefixColumns(first.completionPrefixCacheKey(hive, undefined, "id"), hiveColumns);
+    expect(second.lookupCachedPrefixColumns(legacyHive, undefined, "ID")).toEqual(hiveColumns);
+    expect(second.lookupCachedPrefixColumns(iceberg, undefined, "id")).toBeUndefined();
+    expect(second.lookupCachedPrefixColumns(other, undefined, "id")).toBeUndefined();
+  });
+
+  it("外部目录下显式指定内部目录时不复用同库同表的外部列", async () => {
+    const store = mockStore();
+    const { metadata } = editor(store, { databaseType: "starrocks", database: "ods_db", catalog: "hive_catalog", schema: undefined });
+    const external = { name: "users", database: "ods_db", catalog: "hive_catalog" };
+    const internal = { ...external, catalog: "default_catalog" };
+    const legacy = { name: "users", database: "default_catalog", schema: "ods_db" };
+    store.listCompletionColumns.mockResolvedValueOnce([{ table: "users", name: "external_id" }]).mockResolvedValueOnce([{ table: "users", name: "internal_id" }]);
+    expect((await metadata.ensureColumnsForTable(external))[0]?.name).toBe("external_id");
+    expect((await metadata.ensureColumnsForTable(internal))[0]?.name).toBe("internal_id");
+    expect((await metadata.ensureColumnsForTable(legacy))[0]?.name).toBe("internal_id");
+    expect(store.listCompletionColumns).toHaveBeenCalledTimes(2);
+    expect(store.listCompletionColumns).toHaveBeenNthCalledWith(2, "c", "ods_db", "users", undefined, expect.anything(), undefined);
+  });
+
   it("keeps SQL Server database-qualified names separate when no schema was selected", () => {
     const a = editor(mockStore(), { databaseType: "sqlserver", schema: undefined }).metadata;
     const key = a.completionCacheKey({ database: "archive", name: "orders" });
@@ -262,6 +310,24 @@ describe("connection completion cache", () => {
     expect((await request).map((item) => item.name)).toEqual(["fresh"]);
     expect(list).toHaveBeenCalledTimes(2);
   });
+  it("在连接补全索引已预热时，显式与旧版目录引用只读取各自的列", async () => {
+    const store = connection();
+    store.addEphemeralConnection({ id: "federated", db_type: "starrocks", username: "alice", name: "StarRocks", host: "localhost", port: 9030, password: "" });
+    const { metadata } = editor(store, { connectionId: "federated", databaseType: "starrocks", database: "app_db", schema: undefined });
+    const columns = vi.spyOn(api, "getColumns").mockImplementation(async (_id, database, _schema, _table, catalog) => [{ name: catalog + "_" + database, data_type: "int" }] as never);
+    const load = (catalog: string) => store.listCompletionColumns("federated", "ods_db", "users", undefined, undefined, catalog);
+    await Promise.all([load("hive_catalog"), load("iceberg_catalog")]);
+    const hive = { name: "users", database: "ods_db", catalog: "hive_catalog" };
+    const iceberg = { name: "users", database: "ods_db", catalog: "iceberg_catalog" };
+    expect(metadata.getCachedColumnsForTable(hive)?.[0].name).toBe("hive_catalog_ods_db");
+    expect(metadata.getCachedColumnsForTable(iceberg)?.[0].name).toBe("iceberg_catalog_ods_db");
+    expect((await metadata.ensureColumnsForTable({ name: "users", database: "iceberg_catalog", schema: "ods_db" }))[0]?.name).toBe("iceberg_catalog_ods_db");
+    expect(columns).toHaveBeenCalledTimes(2);
+    store.invalidateCompletionTableCache("federated", "ods_db", "users", undefined, "hive_catalog");
+    expect(metadata.invalidated).toBe(true);
+    expect(store.lookupLocalCompletionColumns("federated", "ods_db", "users", undefined, "iceberg_catalog")[0]?.name).toBe("iceberg_catalog_ods_db");
+  });
+
   it("shares raw requests and projected results, with targeted invalidation and catalog separation", async () => {
     const store = connection();
     const cols = vi.spyOn(api, "getColumns").mockImplementation(async () => [{ name: "id", data_type: "int" }] as never);

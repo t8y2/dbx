@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
-import { normalizeLocateCandidate, queryColumnDdlTarget, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
+import { sqlObjectNavigationContextTarget } from "@/lib/sql/sqlNavigation";
+import { queryTableNavigationTargetAtSqlPosition, queryTableCandidateAtSqlPosition, normalizeLocateCandidate, queryColumnDdlTarget, queryContextObjectActions, queryContextObjectRoute, resolveQueryContextObjectTarget } from "@/lib/sql/queryCursorTableTarget";
 import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
 import type { SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
 import type { TreeNode } from "@/types/database";
@@ -163,5 +164,22 @@ describe("queryColumnDdlTarget", () => {
 
   it.each(["WITH x AS (SELECT id FROM orders) SELECT i|d FROM x", "SELECT i|d FROM orders o JOIN customers c ON o.customer_id = c.id", "SELECT id AS order_|id FROM orders", "SELECT id FROM or|ders"])("does not guess a physical column in %s", (sql) => {
     expect(target(sql)).toBeNull();
+  });
+});
+
+describe("catalog-qualified navigation", () => {
+  it.each([
+    ["hive", "hive"],
+    ["default_catalog", undefined],
+    ["internal", undefined],
+  ])("opens %s.ods.users independently of the editor catalog", (catalogName, catalog) => {
+    const sql = "SELECT * FROM " + catalogName + ".ods.users";
+    const input = { connectionId: "c", database: "db", databaseType: "starrocks" as const, sql, position: sql.length - 2 };
+    const candidate = queryTableCandidateAtSqlPosition(input)!;
+    const contextTarget = resolveQueryContextObjectTarget(candidate, [{ name: "users", database: "ods", catalog }]);
+    const clickTarget = queryTableNavigationTargetAtSqlPosition(input, { name: "users" });
+    for (const target of [contextTarget, clickTarget]) {
+      expect(sqlObjectNavigationContextTarget(target, { connectionId: "c", database: "db", catalog: "other" })).toMatchObject({ tableName: "users", catalog, database: "ods", schema: undefined });
+    }
   });
 });

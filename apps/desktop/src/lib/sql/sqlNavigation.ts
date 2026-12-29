@@ -148,6 +148,9 @@ export type SqlObjectNavigationType = "table" | "view" | "materialized_view" | "
 export type SqlObjectNavigationRole = "relation_column_list" | "routine_call" | "unknown";
 
 export interface SqlObjectNavigationTarget {
+  /** An explicit internal catalog must clear an external catalog on the tab. */
+  catalog?: string;
+  catalogFromQualifier?: boolean;
   name: string;
   /** Physical column to preview when the action is View DDL. */
   ddlColumn?: DdlViewerColumn;
@@ -173,8 +176,8 @@ export function sqlObjectNavigationContextTarget(table: SqlObjectNavigationTarge
   return {
     connectionId: context.connectionId,
     database: table.database || context.database,
-    catalog: context.tableMeta?.catalog || context.catalog,
-    schema: table.schema || context.schema,
+    catalog: table.catalogFromQualifier ? table.catalog : context.tableMeta?.catalog || context.catalog,
+    schema: table.catalogFromQualifier ? table.schema : table.schema || context.schema,
     tableName: table.name,
     tableType: table.type ? sqlObjectNavigationTableType(table) : undefined,
   };
@@ -211,6 +214,7 @@ export interface SqlObjectNavigationIdentity {
 export function sqlObjectNavigationTarget(table: SqlObjectNavigationTarget): SqlObjectNavigationTarget {
   return {
     name: table.name,
+    ...(table.catalogFromQualifier ? { catalog: table.catalog, catalogFromQualifier: true } : {}),
     ...(table.database ? { database: table.database } : {}),
     ...(table.schema ? { schema: table.schema } : {}),
     ...(table.type ? { type: table.type } : {}),

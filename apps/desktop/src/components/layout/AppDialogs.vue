@@ -206,7 +206,7 @@ watch(
     :show-confirm="!isDdlBlockedDialog"
     :cancel-label="isDdlBlockedDialog ? t('common.close') : undefined"
     :initial-focus="isDdlBlockedDialog || isOracleManualDdl ? 'cancel' : 'confirm'"
-    :show-suppress-toggle="!isDdlBlockedDialog && activeDatabaseType !== 'redis'"
+    :show-suppress-toggle="!isDdlBlockedDialog && !isOracleManualDdl && activeDatabaseType !== 'redis'"
     :suppress-future-prompts="suppressDangerConfirm"
     @update:open="emit('update:showDangerDialog', $event)"
     @update:suppress-future-prompts="emit('update:suppressDangerConfirm', $event)"

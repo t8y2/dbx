@@ -122,6 +122,21 @@ test("Oracle manual DDL respects the existing DDL block and confirmation prefere
   assert.equal(run.mock.calls.length, 1);
 });
 
+test("Oracle manual DDL ignores stale suppression and rechecks a newly enabled DDL block", async () => {
+  const sql = "CREATE TABLE invoices (id NUMBER)";
+  const { execution, run } = manualDdlExecution(sql);
+  await execution.tryExecute(sql);
+  assert.equal(execution.dangerDialogMode.value, "oracle-manual-ddl");
+  execution.suppressDangerConfirm.value = true;
+  const settings = useSettingsStore().editorSettings;
+  settings.blockDdlExecution = true;
+  await execution.onDangerConfirm();
+  assert.equal(settings.confirmDangerousSqlExecution, true);
+  assert.equal(settings.blockDdlExecution, true);
+  assert.equal(execution.dangerDialogMode.value, "ddl-blocked");
+  assert.equal(run.mock.calls.length, 0);
+});
+
 test("Oracle manual DDL cannot bypass a denied read-only unlock", async () => {
   const { useReadOnlyUnlockStore } = await import("../../apps/desktop/src/stores/readOnlyUnlockStore.ts");
   const sql = "CREATE TABLE invoices (id NUMBER)";

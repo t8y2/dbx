@@ -1381,7 +1381,7 @@ export function useSqlExecution(deps: {
     pendingDangerTabId.value = undefined;
     pendingDangerSyntaxDialect.value = undefined;
     pendingDangerTimeoutSecsOverride.value = undefined;
-    if (suppressDangerConfirm.value && kind === "sql") {
+    if (suppressDangerConfirm.value && kind === "sql" && dangerDialogMode.value === "confirm") {
       settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: false });
     }
     suppressDangerConfirm.value = false;

@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql/driver"
+	"strings"
 	"testing"
 )
 
@@ -69,9 +70,9 @@ func TestLinkedSTGeometryMustNotCollapseDistinctRows(t *testing.T) {
 }
 
 func TestOracleQualifiedLinkAndStarModifier(t *testing.T) {
-	for _, tail := range []string{"", " t", "/* comment */ t", " WHERE 1=1"} {
+	for _, tail := range []string{"", " t", "/* comment */ t", "/* comment */ t  ", " WHERE 1=1"} {
 		ref, ok := parseSingleOracleTableRef("emp@hq.example.com@hq_1" + tail)
-		if !ok || ref.Link != "@hq.example.com@hq_1" {
+		if !ok || ref.Link != "@hq.example.com@hq_1" || (strings.Contains(tail, " t") && ref.AliasText != "t") {
 			t.Fatalf("incorrect link for tail %q: %+v", tail, ref)
 		}
 	}

@@ -6054,7 +6054,8 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 			return oracleTableRef{}, false
 		}
 		ref.Link = fromSQL[pos:end]
-		pos = len(fromSQL) - len(trimLeadingSQLComments(fromSQL[end:]))
+		fromSQL = trimLeadingSQLComments(fromSQL[end:])
+		pos = 0
 	}
 	if pos < len(fromSQL) {
 		if strings.HasPrefix(strings.TrimLeft(fromSQL[pos:], " \t\r\n"), ",") {

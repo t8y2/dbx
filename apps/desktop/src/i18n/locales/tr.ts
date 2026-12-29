@@ -10307,6 +10307,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Eklenti merkezini aç",
     sqlVariableSyntax_dollar: "Dolar oturum değişkeni",
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
+    dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
+    dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

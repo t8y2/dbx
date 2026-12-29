@@ -31,5 +31,8 @@ describe("aiConfigCandidates", () => {
   it("resolves the required-key rule from provider and endpoint, matching the model selector", () => {
     expect(getAiConfigRequiresApiKey("openai-compatible", "https://apinebula.ai/v1")).toBe(true);
     expect(getAiConfigRequiresApiKey("openai-compatible", "http://localhost:8000/v1")).toBe(false);
+    expect(getAiConfigRequiresApiKey("openai", "https://api.openai.com/v1/chat/completions")).toBe(true);
+    expect(getAiConfigRequiresApiKey("openai", "http://localhost:8000/v1/chat/completions")).toBe(false);
+    expect(getAiConfigRequiresApiKey("kimi", "https://api.kimi.com/coding/")).toBe(true);
   });
 });

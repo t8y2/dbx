@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
@@ -93,7 +94,7 @@ func TestSequenceReadDiscardsDesyncedSessionBeforeRetryAndCatalogFallback(t *tes
 
 func TestRetryRecognizesCatalogSequenceReads(t *testing.T) {
 	for _, sql := range []string{
-		"SELECT sys_catalog.sys_sequence_last_value(c.oid)::text FROM sys_catalog.sys_class c",
+		"SELECT sys_catalog.sys_sequence_last_value(c.oid)::text\r\nFROM sys_catalog.sys_class c",
 		"SELECT pg_catalog.pg_sequence_last_value(c.oid)::text FROM pg_catalog.pg_class c",
 	} {
 		if !canRetryKingbaseRead(sql) {
@@ -111,6 +112,7 @@ func TestServerSQLMessageIsNotADriverDesync(t *testing.T) {
 func TestDesyncDoesNotReplayWritesOrPinnedReads(t *testing.T) {
 	for _, query := range []string{
 		"CALL adjust_balance()", "DELETE FROM orders RETURNING *", "WITH changed AS (UPDATE t SET x = 1 RETURNING *) SELECT * FROM changed",
+		"SELECT 1 -- comment\r; DELETE FROM orders", "SELECT '\\'; DELETE FROM orders; -- '",
 		"SELECT 1; DELETE FROM orders", "SELECT 1 INTO saved", "SELECT nextval('s')", "SELECT do_work /* side effect */ (42)",
 		"SELECT mine.concat(1)", "SELECT mine.自定义concat(1)", "SELECT mine . /* qualified */ concat(1)", "SELECT \"mine\".concat(1)", "SELECT mine.pg_sequence_last_value(42)",
 		"SELECT 1",
@@ -129,6 +131,32 @@ func TestDesyncDoesNotReplayWritesOrPinnedReads(t *testing.T) {
 			state.queryErrors = []error{desync}
 			if _, err := s.executeQuery(queryOptions{SQL: query}); !errors.Is(err, desync) || state.queryCount != 1 {
 				t.Fatalf("expected one attempt and original error, got %d and %v", state.queryCount, err)
+			}
+		})
+	}
+}
+
+func TestDesyncAfterMultipleProcedureResultsDoesNotReplay(t *testing.T) {
+	for _, statement := range []string{"CALL run_proc()", "EXEC run_proc", "EXECUTE run_proc"} {
+		t.Run(statement, func(t *testing.T) {
+			desync := errors.New("kb: unexpected message 'C' in simple query execution")
+			rows := &procTestRows{
+				sets: []procTestResultSet{
+					{columns: []string{"a"}, rows: [][]driver.Value{{int64(1)}}},
+					{columns: []string{"b"}, rows: [][]driver.Value{{int64(2)}}},
+				},
+				closeErr: desync,
+			}
+			state := &procTestDriverState{queryFn: func(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+				return procedureRows{rows}, nil
+			}}
+			srv, db := openProcTestServer(t, state)
+			sqlText, _ := json.Marshal(statement)
+			_, _, err := srv.dispatch("execute_query", map[string]json.RawMessage{
+				"sql": sqlText, "returnAllResults": []byte("true"),
+			})
+			if !errors.Is(err, desync) || len(state.queries) != 1 || rows.currentSet != 1 || rows.closeCalls != 1 || db.Stats().InUse != 0 {
+				t.Fatalf("late error=%v queries=%v set=%d closes=%d inUse=%d", err, state.queries, rows.currentSet, rows.closeCalls, db.Stats().InUse)
 			}
 		})
 	}

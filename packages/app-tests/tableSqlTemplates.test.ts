@@ -117,6 +117,50 @@ test("builds DELETE template with TODO WHERE clause when no primary key exists",
   );
 });
 
+test("builds INSERT/UPDATE/DELETE templates honoring lower keywordCase (#17301)", () => {
+  const options = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns, keywordCase: "lower" as const };
+  assert.equal(buildTableInsertTemplate(options), 'insert into "public"."users" ("name", "created_at")\nvalues (\'name_value\', current_timestamp);');
+  assert.equal(buildTableUpdateTemplate(options), 'update "public"."users"\nset "name" = \'name_value\',\n    "created_at" = current_timestamp\nwhere "id" = 0;');
+  assert.equal(buildTableDeleteTemplate(options), 'delete from "public"."users"\nwhere "id" = 0;');
+  assert.equal(
+    buildTableDeleteTemplate({
+      databaseType: "sqlite",
+      tableName: "audit",
+      columns: [col({ name: "message", data_type: "text" })],
+      keywordCase: "lower",
+    }),
+    'delete from "audit"\nwhere /* TODO: add WHERE clause */;',
+  );
+});
+
+test("keeps INSERT/UPDATE/DELETE templates byte-identical for upper, preserve and the default", () => {
+  const base = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns };
+  for (const keywordCase of ["upper", "preserve", undefined] as const) {
+    const options = { ...base, keywordCase };
+    assert.equal(buildTableInsertTemplate(options), 'INSERT INTO "public"."users" ("name", "created_at")\nVALUES (\'name_value\', CURRENT_TIMESTAMP);');
+    assert.equal(buildTableUpdateTemplate(options), 'UPDATE "public"."users"\nSET "name" = \'name_value\',\n    "created_at" = CURRENT_TIMESTAMP\nWHERE "id" = 0;');
+    assert.equal(buildTableDeleteTemplate(options), 'DELETE FROM "public"."users"\nWHERE "id" = 0;');
+  }
+});
+
+test("re-cases boolean and spatial placeholder literals with keywordCase (#17301)", () => {
+  const placeholderColumns = [col({ name: "id", data_type: "integer", is_primary_key: true, extra: "auto_increment" }), col({ name: "enabled", data_type: "boolean" }), col({ name: "location", data_type: "geometry" })];
+  const base = { databaseType: "postgres" as const, schema: "public", tableName: "users", columns: placeholderColumns };
+  // sql-formatter lowercases TRUE/NULL under keywordCase: lower, so the
+  // generated literals must follow it or the INSERT/UPDATE disagrees with the
+  // formatter right after insertion.
+  assert.equal(buildTableInsertTemplate({ ...base, keywordCase: "lower" }), 'insert into "public"."users" ("enabled", "location")\nvalues (true, null);');
+  assert.equal(buildTableUpdateTemplate({ ...base, keywordCase: "lower" }), 'update "public"."users"\nset "enabled" = true,\n    "location" = null\nwhere "id" = 0;');
+  assert.equal(buildTableDeleteTemplate({ ...base, keywordCase: "lower" }), 'delete from "public"."users"\nwhere "id" = 0;');
+  for (const keywordCase of ["upper", "preserve", undefined] as const) {
+    assert.equal(buildTableInsertTemplate({ ...base, keywordCase }), 'INSERT INTO "public"."users" ("enabled", "location")\nVALUES (TRUE, NULL);');
+    assert.equal(buildTableUpdateTemplate({ ...base, keywordCase }), 'UPDATE "public"."users"\nSET "enabled" = TRUE,\n    "location" = NULL\nWHERE "id" = 0;');
+  }
+  // Engines that spell booleans as the numeric literal keep it as-is.
+  const sqliteColumns = [col({ name: "id", data_type: "integer", is_primary_key: true }), col({ name: "enabled", data_type: "boolean" })];
+  assert.equal(buildTableInsertTemplate({ databaseType: "sqlite", tableName: "audit", columns: sqliteColumns, keywordCase: "lower" }), 'insert into "audit" ("id", "enabled")\nvalues (0, 1);');
+});
+
 test("builds GaussDB M templates with the detected backtick identifier mode", () => {
   const options = {
     databaseType: "gaussdb" as const,

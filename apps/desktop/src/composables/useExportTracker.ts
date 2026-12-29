@@ -62,6 +62,7 @@ export interface ExportTask {
   dataTransferLabel?: string;
   dataTransferOptions?: DataTransferTaskOptions;
   databaseExportSource?: DatabaseExportSource;
+  webQueryResultDownloadGeneration?: string;
   currentObject?: string;
   preparing?: boolean;
   objectIndex?: number;
@@ -913,19 +914,24 @@ export function useExportTracker() {
     task.totalRows = progress.totalRows;
     const nextStatus = normalizeExportStatus(progress.status);
     task.status = task.status === "Cancelling" && (nextStatus === "PreparingSnapshot" || nextStatus === "Running" || nextStatus === "Writing") ? "Cancelling" : nextStatus;
+    if (progress.status === "Done" && progress.webQueryResultDownloadGeneration) {
+      task.webQueryResultDownloadGeneration = progress.webQueryResultDownloadGeneration;
+    }
     task.errorMessage = progress.errorMessage || null;
     if (task.status === "Done" || task.status === "Error" || task.status === "Cancelled") finishExportTask(task);
   }
 
-  function updateDatabaseExportTask(exportId: string, progress: api.ExportProgress & { overallPercent?: number }) {
+  function updateDatabaseExportTask(exportId: string, progress: Omit<api.ExportProgress, "status"> & { status: api.ExportProgress["status"] | "Queued"; overallPercent?: number }) {
     const task = taskMap.get(exportId);
     if (!task) return;
     task.currentObject = progress.currentObject;
     task.preparing = !!progress.preparing;
     task.rowsExported = progress.rowsExported;
     task.totalRows = progress.totalRows;
-    const nextStatus = normalizeExportStatus(progress.status);
-    task.status = task.status === "Cancelling" && nextStatus === "Running" ? "Cancelling" : nextStatus;
+    const nextStatus = progress.status === "Queued" ? "Queued" : normalizeExportStatus(progress.status);
+    if (nextStatus === "Queued") task.startedAt = undefined;
+    if (nextStatus === "Running") task.startedAt ??= Date.now();
+    task.status = task.status === "Cancelling" && (nextStatus === "Running" || nextStatus === "Queued") ? "Cancelling" : nextStatus;
     task.errorMessage = progress.error || null;
     task.objectIndex = progress.objectIndex;
     task.totalObjects = progress.totalObjects;

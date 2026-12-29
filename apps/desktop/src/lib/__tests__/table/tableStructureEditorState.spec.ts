@@ -111,6 +111,21 @@ describe("tableStructureEditorState", () => {
     });
   });
 
+  it("shows the length, precision and scale of Informix columns", () => {
+    const columns = [
+      { data_type: "CHAR", character_maximum_length: 8 },
+      { data_type: "LVARCHAR", character_maximum_length: 2048 },
+      { data_type: "DECIMAL", numeric_precision: 12, numeric_scale: 2 },
+      { data_type: "DECIMAL", numeric_precision: 16 },
+      { data_type: "MONEY", numeric_precision: 16, numeric_scale: 2 },
+      { data_type: "INTEGER" },
+    ].map((column, index) => ({ name: `value_${index}`, is_nullable: true, column_default: null, is_primary_key: false, ...column }));
+    expect(createColumnDrafts(columns, "informix").map((column) => column.dataType)).toEqual(["CHAR(8)", "LVARCHAR(2048)", "DECIMAL(12,2)", "DECIMAL(16)", "MONEY(16,2)", "INTEGER"]);
+    const money = { name: "price", data_type: "MONEY", is_nullable: true, column_default: null, is_primary_key: false, numeric_precision: 19, numeric_scale: 4 };
+    expect(createColumnDrafts([money], "gbase8s")[0]?.dataType).toBe("MONEY(19,4)");
+    expect(createColumnDrafts([money], "sqlserver")[0]?.dataType).toBe("MONEY");
+  });
+
   describe("DuckDB type parameters", () => {
     it("does not populate, expose, or save modifiers for %s", () => {
       for (const baseType of [

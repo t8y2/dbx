@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import type { TopicInfo, TopicRef, TopicStats } from "@/types/mq";
 import { mqGetTopicStats } from "@/lib/backend/api";
@@ -8,6 +8,7 @@ import { extractKafkaPartitionRows } from "@/lib/mq/kafkaTopicStats";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
 import MessageBrowser from "./MessageBrowser.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
+import KafkaTableBody from "./shared/KafkaTableBody.vue";
 
 interface Props {
   connectionId: string;
@@ -27,7 +28,8 @@ const { t } = useI18n();
 const topicSelector = ref<InstanceType<typeof RocketMqTopicSelect>>();
 const topics = ref<TopicInfo[]>([]);
 const topicName = ref(props.topic?.shortName ?? "");
-const stats = ref<TopicStats>();
+const partitionViewport = ref<HTMLElement>();
+const stats = shallowRef<TopicStats>();
 const statsLoading = ref(false);
 const statsError = ref<string>();
 let statsRequestVersion = 0;
@@ -35,6 +37,7 @@ const openSection = ref<"partitions" | "send">();
 
 function toggleSection(section: "partitions" | "send") {
   openSection.value = openSection.value === section ? undefined : section;
+  if (openSection.value === "partitions" && !stats.value && !statsLoading.value) void loadStats();
 }
 
 const selectedTopic = computed(() => topics.value.find((item) => item.shortName === topicName.value));
@@ -66,7 +69,7 @@ function handleTopicsLoaded(loaded: TopicInfo[]) {
 }
 
 async function loadStats() {
-  const topic = selectedTopicRef.value;
+  const topic = openSection.value === "partitions" ? selectedTopicRef.value : null;
   const requestVersion = ++statsRequestVersion;
   stats.value = undefined;
   statsError.value = undefined;
@@ -82,7 +85,6 @@ async function loadStats() {
   }
 }
 
-watch([() => props.connectionId, () => props.tenant, () => props.namespace, topicName], () => void loadStats(), { immediate: true });
 watch([() => props.connectionId, () => props.tenant, () => props.namespace], () => {
   topics.value = [];
   topicName.value = props.topic?.shortName ?? "";
@@ -93,6 +95,7 @@ watch(
     if (name) topicName.value = name;
   },
 );
+watch([() => props.connectionId, () => props.tenant, () => props.namespace, topicName], () => void loadStats());
 watch(selectedTopic, (topic) => emit("topicSelected", topic));
 </script>
 
@@ -122,8 +125,8 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
         <div v-if="statsError" class="panel-error">{{ statsError }}</div>
         <div v-else-if="statsLoading" class="section-empty">{{ t("common.loading") }}</div>
         <div v-else-if="!partitionRows.length" class="section-empty">{{ t("mqMonitoring.noKafkaPartitionMetrics") }}</div>
-        <div v-else class="partition-table-wrap">
-          <table class="partition-table">
+        <div v-else ref="partitionViewport" class="partition-table-wrap">
+          <table :aria-rowcount="partitionRows.length + 1" class="partition-table">
             <thead>
               <tr>
                 <th>{{ t("mqMonitoring.tablePartition") }}</th>
@@ -132,14 +135,14 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
                 <th>{{ t("mqMonitoring.tableMessageCount") }}</th>
               </tr>
             </thead>
-            <tbody>
-              <tr v-for="row in partitionRows" :key="row.partition">
+            <KafkaTableBody :rows="partitionRows" :viewport="partitionViewport" key-field="partition" :columns="4" :row-height="36" #default="{ row, rowIndex }">
+              <tr :aria-rowindex="rowIndex">
                 <td>{{ row.partition }}</td>
                 <td>{{ row.beginOffset.toLocaleString() }}</td>
                 <td>{{ row.endOffset.toLocaleString() }}</td>
                 <td>{{ row.messageCount.toLocaleString() }}</td>
               </tr>
-            </tbody>
+            </KafkaTableBody>
           </table>
         </div>
       </section>

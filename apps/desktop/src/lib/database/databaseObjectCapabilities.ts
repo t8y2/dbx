@@ -106,9 +106,8 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["cloudflare-d1", TABLE_VIEW_OBJECTS],
   ["duckdb", TABLE_VIEW_OBJECTS],
   ["clickhouse", TABLE_VIEW_OBJECTS],
-  ["gbase8s", TABLE_VIEW_OBJECTS],
-  // Informix lists procedures/functions from sysprocedures natively, so keep
-  // the routine-capable set here instead of the TABLE/VIEW-only one.
+  // Both agents list procedures and functions through sysprocedures.
+  ["gbase8s", ROUTINE_OBJECTS],
   ["informix", ROUTINE_OBJECTS],
   // Doris: backend listing path still uses the generic SHOW TABLES path (see
   // `list_tables_once` for `PoolKind::Mysql` in crates/dbx-core/src/schema/mod.rs)

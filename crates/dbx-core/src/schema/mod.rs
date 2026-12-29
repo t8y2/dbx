@@ -75,13 +75,13 @@ async fn clone_metadata_pool(state: &AppState, pool_key: &str) -> Option<PoolKin
     state.pool_handle(pool_key).await
 }
 
-struct EphemeralAgentMetadataSession {
+pub(crate) struct EphemeralAgentMetadataSession {
     client_session_id: Option<String>,
     cleanup_guard: Option<crate::connection::ClientSessionPoolCleanupGuard>,
 }
 
 impl EphemeralAgentMetadataSession {
-    async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
+    pub(crate) async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
         let db_config = connection_config(state, connection_id).await;
         Self::for_config(state, connection_id, database, task_kind, db_config.as_ref()).await
     }
@@ -103,11 +103,11 @@ impl EphemeralAgentMetadataSession {
         Self { client_session_id, cleanup_guard }
     }
 
-    fn client_session_id(&self) -> Option<&str> {
+    pub(crate) fn client_session_id(&self) -> Option<&str> {
         self.client_session_id.as_deref()
     }
 
-    async fn finish(mut self, state: &AppState, connection_id: &str, database: Option<&str>) {
+    pub(crate) async fn finish(mut self, state: &AppState, connection_id: &str, database: Option<&str>) {
         if close_ephemeral_agent_metadata_session(state, connection_id, database, self.client_session_id()).await {
             if let Some(cleanup_guard) = self.cleanup_guard.as_mut() {
                 cleanup_guard.disarm();
@@ -174,6 +174,23 @@ fn mysql_database_list_timeout(config: Option<&ConnectionConfig>) -> Duration {
 
 pub async fn list_databases_core(state: &AppState, connection_id: &str) -> Result<Vec<db::DatabaseInfo>, String> {
     retry_metadata_connection(state, connection_id, None, || list_databases_once(state, connection_id)).await
+}
+
+/// Only the sidebar requests unavailable databases and their status, so the
+/// ordinary database list still supplies the online names to query callers.
+pub async fn list_sqlserver_sidebar_databases_core(
+    state: &AppState,
+    connection_id: &str,
+) -> Result<Option<Vec<db::sqlserver::SqlServerSidebarDatabase>>, String> {
+    retry_metadata_connection(state, connection_id, None, || async {
+        let pool_handle = state.pool_handle(connection_id).await;
+        let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) else {
+            return Ok(None);
+        };
+        let mut client = lock_sqlserver_metadata_client(&client).await?;
+        db::sqlserver::list_sidebar_databases(&mut client).await.map(Some)
+    })
+    .await
 }
 
 /// Lists XuguDB tablespaces and their physical data files for the selected
@@ -2391,6 +2408,20 @@ fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAtte
         ("table-used-pages", dameng_object_statistics_sql(schema), true),
         ("rows-only", dameng_object_statistics_rows_only_sql(schema), true),
     ]
+}
+
+fn vastbase_object_statistics_sql(schema: &str) -> String {
+    let schema = if schema.is_empty() { "public" } else { schema };
+    format!(
+        "SELECT c.relname, n.nspname, \
+                CASE WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT) END AS estimated_rows, \
+                CASE WHEN c.relkind <> 'f' THEN pg_catalog.pg_total_relation_size(c.oid) END AS total_bytes \
+         FROM pg_catalog.pg_class c \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = E{} AND c.relkind IN ('r','m','f','p') \
+         ORDER BY c.relname",
+        sql_string(&schema.replace('\\', "\\\\")),
+    )
 }
 
 fn gbase8a_object_statistics_sql(database: &str) -> String {
@@ -9461,6 +9492,16 @@ async fn list_object_statistics_once(
             )
             .await;
         }
+        if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Vastbase) {
+            return agent_list_object_statistics(
+                client,
+                database,
+                schema,
+                vastbase_object_statistics_sql(schema),
+                agent_metadata_timeout(db_config.as_ref()),
+            )
+            .await;
+        }
         if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Gbase) {
             let sql = gbase8a_object_statistics_sql(database);
             return agent_list_object_statistics(
@@ -11102,7 +11143,62 @@ pub async fn list_foreign_keys_for_database_core(
     .await
 }
 
-async fn list_foreign_keys_core_for_session(
+/// One schema-compare side worth of metadata, keyed by the requested table name.
+///
+/// Tables without rows in a category simply keep an empty vector, so the
+/// frontend can merge the batch onto its per-table detail objects without
+/// special-casing missing keys.
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SchemaDiffTableMetadataBatch {
+    pub columns: HashMap<String, Vec<db::ColumnInfo>>,
+    pub indexes: HashMap<String, Vec<db::IndexInfo>>,
+    pub foreign_keys: HashMap<String, Vec<db::ForeignKeyInfo>>,
+    pub triggers: HashMap<String, Vec<db::TriggerInfo>>,
+}
+
+/// Reads the columns, indexes, foreign keys and triggers of a whole table list
+/// in a handful of schema-wide queries instead of four per table.
+///
+/// The schema-diff metadata gate admits one in-flight request per
+/// (connection, database), so the per-table readers serialize a large compare
+/// into thousands of round trips (#14405). All four categories share one pool
+/// client lock: the gate is capacity one anyway, and holding it across the four
+/// queries keeps a concurrent compare from interleaving its own queue between
+/// this compare's categories. Only native SQL Server pools are supported; the
+/// frontend routes other engines through the per-table readers.
+pub async fn get_schema_diff_metadata_batch_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<SchemaDiffTableMetadataBatch, String> {
+    if tables.is_empty() {
+        return Ok(SchemaDiffTableMetadataBatch::default());
+    }
+    if schema.trim().is_empty() || crate::sql_dialect::parse_sqlserver_linked_schema_ref(schema).is_some() {
+        return Err("Batched schema-diff metadata requires an explicit local SQL Server schema".to_string());
+    }
+    retry_metadata_connection_for_session(state, connection_id, Some(database), client_session_id, || async {
+        let pool_key =
+            state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+        let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(client) = extract_pool!(pool_handle.as_ref(), SqlServer) {
+            let mut client = lock_sqlserver_metadata_client(&client).await?;
+            let columns = db::sqlserver::get_columns_for_tables(&mut client, schema, tables).await?;
+            let indexes = db::sqlserver::list_indexes_for_tables(&mut client, schema, tables).await?;
+            let foreign_keys = db::sqlserver::list_foreign_keys_for_tables(&mut client, schema, tables).await?;
+            let triggers = db::sqlserver::list_triggers_for_tables(&mut client, schema, tables).await?;
+            return Ok(SchemaDiffTableMetadataBatch { columns, indexes, foreign_keys, triggers });
+        }
+        Err("Batched schema-diff metadata requires a native SQL Server connection".to_string())
+    })
+    .await
+}
+
+pub(crate) async fn list_foreign_keys_core_for_session(
     state: &AppState,
     connection_id: &str,
     database: &str,
@@ -12285,6 +12381,17 @@ pub(crate) async fn get_table_transfer_ddl_core(
     schema: &str,
     table: &str,
 ) -> Result<String, String> {
+    get_table_transfer_ddl_for_session(state, connection_id, database, schema, table, None).await
+}
+
+pub(crate) async fn get_table_transfer_ddl_for_session(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    client_session_id: Option<&str>,
+) -> Result<String, String> {
     get_table_ddl_core_with_options(
         state,
         connection_id,
@@ -12293,7 +12400,7 @@ pub(crate) async fn get_table_transfer_ddl_core(
         table,
         None,
         TableDdlOptions::TRANSFER,
-        None,
+        client_session_id,
     )
     .await
 }

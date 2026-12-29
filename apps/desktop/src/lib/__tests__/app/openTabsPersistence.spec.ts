@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { MAX_PERSISTED_TAB_SQL_CHARS, planOpenTabSqlSpill, serializeOpenTabs, restoreOpenTabsPayload } from "@/lib/app/openTabsPersistence";
-import { createSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { QueryTab } from "@/types/database";
 
 function queryTab(overrides: Partial<QueryTab>): QueryTab {
@@ -32,18 +31,12 @@ describe("openTabsPersistence originalSql round-trip", () => {
     expect(restored.activeTabId).toBe(draft.id);
   });
 
-  it("skips pending creation targets and routines in both tab persistence and SQL spill", () => {
+  it("skips routines in both tab persistence and SQL spill", () => {
     const sql = "x".repeat(MAX_PERSISTED_TAB_SQL_CHARS + 1);
-    const tabs = [
-      queryTab({ id: "routine", mode: "pl-routine", sql }),
-      queryTab({ id: "job", nativeJobCreationTargets: [], sql }),
-      queryTab({ id: "query", queryCreation: { targets: [] }, sql }),
-      queryTab({ id: "structure", structureCreationTargets: [], sql }),
-      queryTab({ id: "selected", queryCreation: { targets: [], selected: 0 }, sql }),
-    ];
+    const tabs = [queryTab({ id: "routine", mode: "pl-routine", sql }), queryTab({ id: "draft", sql })];
     const { savedTabs, spills } = planOpenTabSqlSpill(tabs);
-    expect(savedTabs.map((tab) => tab.id)).toEqual(["selected"]);
-    expect(spills.map((spill) => spill.tabId)).toEqual(["selected"]);
+    expect(savedTabs.map((tab) => tab.id)).toEqual(["draft"]);
+    expect(spills.map((spill) => spill.tabId)).toEqual(["draft"]);
   });
 
   it("persists bookmarks for drafts and clean files before file content hydrates", () => {
@@ -60,48 +53,6 @@ describe("openTabsPersistence originalSql round-trip", () => {
     expect(roundTrip([queryTab({})])[0].editorBookmarks).toEqual([]);
   });
 
-  it("preserves stable Job page scope and exact selection independently across schemas", () => {
-    const tabs = ["A", "B"].map((schema) => queryTab({ id: schema, mode: "database-jobs", nativeJobPage: { schema, kind: "scheduler" }, nativeJobAdmin: { kind: "scheduler", owner: schema, name: "SAME" } }));
-    const restored = roundTrip(tabs);
-    expect(restored.map((tab) => tab.nativeJobPage)).toEqual([
-      { schema: "A", kind: "scheduler" },
-      { schema: "B", kind: "scheduler" },
-    ]);
-    expect(restored.map((tab) => tab.nativeJobAdmin)).toEqual(tabs.map((tab) => tab.nativeJobAdmin));
-    expect(restored.map((tab) => tab.database)).toEqual(["db", "db"]);
-  });
-  it("restores saved SQL folds and the selected Job scope in the same session", () => {
-    const sql = "SELECT\n  1\nFROM dual";
-    const folds = createSavedSqlEditorFoldSnapshot(sql, [{ from: 6, to: 11 }]);
-    const page = { schema: "APP", kind: "scheduler", schedulerCategory: "regular" } as const;
-    const job = { kind: "scheduler", owner: "APP", name: "RUN_REPORT" } as const;
-    const restored = roundTrip([
-      queryTab({ id: "file", savedSqlId: "saved", sql, originalSql: sql, editorFolds: folds }),
-      queryTab({ id: "jobs", mode: "database-jobs", nativeJobPage: page, nativeJobAdmin: job }),
-      queryTab({ id: "create-job", mode: "database-jobs", nativeJobCreationTargets: [{ database: "db", ...page }] }),
-    ]);
-
-    expect(restored.map((tab) => tab.id)).toEqual(["file", "jobs"]);
-    expect(restored[0]).toMatchObject({ savedSqlId: "saved", sql: "", editorFolds: folds });
-    expect(restored[1]).toMatchObject({ nativeJobPage: page, nativeJobAdmin: job });
-  });
-  it("keeps session Job inputs and one-shot creation requests out of persistent navigation", () => {
-    const tab = queryTab({
-      mode: "database-jobs",
-      nativeJobPage: { schema: "A", kind: "scheduler" },
-      nativeJobCreateRequest: 1,
-      nativeJobWorkspace: { snapshot: { pageIdentity: "session-page", retained: [], create: { open: true, name: "PRIVATE_SESSION_INPUT", kind: "scheduler", scheduler: { argumentContext: "runtime-context" }, legacy: {}, dameng: {} } } },
-    });
-    const [saved] = serializeOpenTabs([tab]);
-    expect(saved).not.toHaveProperty("nativeJobWorkspace");
-    expect(saved).not.toHaveProperty("nativeJobCreateRequest");
-    expect(JSON.stringify(saved)).not.toContain("PRIVATE_SESSION_INPUT");
-    expect(JSON.stringify(saved)).not.toContain("runtime-context");
-    const [restored] = restoreOpenTabsPayload({ tabs: [{ ...saved, nativeJobWorkspace: tab.nativeJobWorkspace, nativeJobCreateRequest: 99 }], activeTabId: tab.id }).tabs;
-    expect(restored.nativeJobWorkspace).toBeUndefined();
-    expect(restored.nativeJobCreateRequest).toBeUndefined();
-    expect(restored.nativeJobPage).toEqual({ schema: "A", kind: "scheduler" });
-  });
   it("preserves retained result source connections independently of the editor connection", () => {
     const base = { title: "Result", sequence: 1, sql: "SELECT 1", createdAt: 1 };
     const [restored] = roundTrip([

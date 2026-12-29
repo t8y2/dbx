@@ -30,6 +30,7 @@ import { combineDataGridOrderByInputs } from "@/composables/useDataGridSortBuild
 import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql, queryResultHasAmbiguousSource } from "@/lib/tabs/tabPresentation";
+import { hasUnsafeSqlServerBatchReplay, prependSqlServerBatchPreamble, splitSqlServerBatchPreamble } from "@/lib/sql/sqlServerBatchPreamble";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
 import { isSqlServerSortableQuery } from "@/lib/sql/sqlStatementRanges";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
@@ -593,6 +594,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     if ((intent === "refresh" || intent === "auto-refresh" || intent === "row-identifier-change") && tab.mode === "query" && (tab.results?.length ?? 0) > 1) {
       const resultGroupSql = tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
       if (!resultGroupSql.trim()) return;
+      const targetOptions = activeQueryTargetOptions(tab, "batch");
+      const target = connectionStore.getConfig(targetOptions.executionTarget?.connectionId ?? tab.connectionId);
+      if (effectiveDatabaseTypeForConnection(target) === "sqlserver" && hasUnsafeSqlServerBatchReplay(resultGroupSql)) {
+        toast(t("grid.resultSourceAmbiguous"), 5000);
+        return;
+      }
       if (!(await allowResultGroupReload(tab, intent))) return;
       tab.resultSortColumn = undefined;
       tab.resultSortColumnIndex = undefined;
@@ -600,7 +607,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
       await queryStore.executeTabSql(tab.id, resultGroupSql, {
-        ...activeQueryTargetOptions(tab, "batch"),
+        ...targetOptions,
         ...refreshOptions,
         resultBaseSql: resultGroupSql,
         resultSortedSql: undefined,
@@ -619,6 +626,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
       return;
     }
     if (tab.resultSortedSql) {
+      const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
       const sortColumns = visibleQuerySortColumns(tab.result?.columns ?? [], tab.result?.hidden_column_indexes, tab.resultSortColumnIndex ?? -1);
       const rebuildHiddenKeySort = !!tab.result?.hidden_column_indexes?.length && tab.resultSortMode === "database" && !!tab.resultSortDirection && !!tab.resultSortColumn && !!sortColumns;
       // Only the sorted statement is reloaded here. Keep its source and index
@@ -641,15 +649,17 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
           : { resultSortedSql: tab.resultSortedSql }),
         preserveResultDuringExecution: true,
         preserveTotalRowCountDuringExecution: true,
+        ...(hasMultiResults ? { preserveActiveResultIndex: true } : {}),
       });
       return;
     }
     if (sql?.trim()) {
       const hasMultiResults = tab.mode === "query" && (tab.results?.length ?? 0) > 1;
-      await queryStore.executeTabSql(tab.id, sql, {
+      const reloadSql = tab.mode === "query" && tab.result?.sourcePreamble && sql.trim() === tab.result.sourceStatement?.trim() ? prependSqlServerBatchPreamble(tab.result.sourcePreamble, sql) : sql;
+      await queryStore.executeTabSql(tab.id, reloadSql, {
         ...(tab.mode === "query" ? activeQueryTargetOptions(tab) : {}),
         ...refreshOptions,
-        resultBaseSql: sql,
+        resultBaseSql: reloadSql,
         resultSortedSql: undefined,
         preserveResultDuringExecution: true,
         reapplyLocalSort: captureLocalResultSort(tab),
@@ -919,7 +929,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>,
     const executionTarget = targetOptions.executionTarget;
     const config = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
     const effectiveDbType = effectiveDatabaseTypeForConnection(config);
-    if (effectiveDbType === "sqlserver" && !isSqlServerSortableQuery(baseSql)) {
+    if (effectiveDbType === "sqlserver" && !isSqlServerSortableQuery(splitSqlServerBatchPreamble(baseSql)?.query ?? baseSql)) {
       toast(t("grid.sortUnsupported"), 5000);
       return;
     }

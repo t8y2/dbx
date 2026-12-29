@@ -384,6 +384,8 @@ jobs:
       # version tag, which is also where promote-release publishes the Release.
       tag: ${{ steps.version.outputs.tag }}
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: auto
     steps:
       - uses: actions/checkout@v7
 
@@ -735,6 +737,8 @@ jobs:
     needs: [promote-release, upload-r2]
     if: ${{ !cancelled() && needs.promote-release.result == 'success' && needs.upload-r2.result == 'success' }}
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: auto
     steps:
       - name: Copy immutable manifest to stable aliases
         env:

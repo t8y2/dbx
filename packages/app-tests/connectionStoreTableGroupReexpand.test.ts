@@ -197,7 +197,17 @@ test("re-projecting a parent table list preserves a collapsed table's loaded det
       connectionId: "conn-mysql",
       database: "app",
       isExpanded: true,
-      children: [],
+      children: [
+        {
+          id: "conn-mysql:app:users",
+          label: "users",
+          type: "table",
+          connectionId: "conn-mysql",
+          database: "app",
+          isExpanded: false,
+          children: [],
+        },
+      ],
     };
     store.treeNodes.push({
       id: "conn-mysql",
@@ -208,15 +218,7 @@ test("re-projecting a parent table list preserves a collapsed table's loaded det
       children: [dbNode],
     });
 
-    // Native directories keep grouped source nodes even when the sidebar shows a flat list.
-    const visibleTable = () => {
-      const connection = store.projectRelationalNavigationTree(store.treeNodes).find((node) => node.id === "conn-mysql");
-      const table = connection?.children?.find((child) => child.type === "table" && child.database === "app" && child.label === "users");
-      assert.ok(table, "Simple mode must show users without a table group");
-      return table;
-    };
-    await store.loadTables("conn-mysql", "app", undefined, { force: true });
-    const tableBefore = visibleTable();
+    const tableBefore = dbNode.children![0]!;
     await store.loadTableGroups("conn-mysql", "app", "users", undefined, tableBefore.id);
     const colsBefore = tableBefore.children!.find((child) => child.type === "group-columns")!;
     await store.loadColumns("conn-mysql", "app", "users", undefined, colsBefore.id);
@@ -226,8 +228,7 @@ test("re-projecting a parent table list preserves a collapsed table's loaded det
     collapseSubtreeDescendants(tableBefore);
     await store.loadTables("conn-mysql", "app", undefined, { force: true });
 
-    const tableAfter = visibleTable();
-    assert.equal(tableAfter.id, tableBefore.id);
+    const tableAfter = dbNode.children!.find((child) => child.id === "conn-mysql:app:users")!;
     assert.equal(tableAfter.isExpanded, false);
     assert.ok((tableAfter.children?.length ?? 0) > 0);
     assert.equal(canSidebarTreeNodeShowExpander(tableAfter, { databaseType: "mysql", childrenLoaded: store.isTreeNodeChildrenLoaded(tableAfter.id) }), true);

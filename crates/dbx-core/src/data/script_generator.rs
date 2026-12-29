@@ -2116,6 +2116,7 @@ mod tests {
             rename_candidates: vec![],
             rollback_graph: None,
             compatibility_warnings: vec![],
+            version_compatibility_warnings: vec![],
             permission_diffs: vec![],
             permission_sync_sql: None,
             dependency_graph: None,

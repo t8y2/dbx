@@ -5,6 +5,7 @@ import {
   convertToSchemaDiffObjects,
   detectDestructiveSchemaDiffStatements,
   groupDiffObjects,
+  mergeSchemaDiffCompatibilityWarnings,
   schemaDiffDeployTargetSchema,
   schemaDiffReviewAlert,
   selectSchemaDiffInput,
@@ -415,4 +416,25 @@ test("does not classify compatibility warnings as destructive when no delete SQL
   assert.equal(schemaDiffReviewAlert(0, 58), "compatibility");
   assert.equal(schemaDiffReviewAlert(1, 58), "destructive");
   assert.equal(schemaDiffReviewAlert(0, 0), null);
+});
+
+test("merges and deduplicates column and target-version compatibility warnings", () => {
+  const warningA = {
+    table: "orders",
+    column: "",
+    sourceType: "utf8mb4_0900_ai_ci",
+    targetType: "utf8mb4_unicode_ci",
+    risk: "low",
+    message: "mapped collation",
+  };
+  const warningB = {
+    table: "orders",
+    column: "id",
+    sourceType: "DEFAULT (uuid())",
+    targetType: "omitted",
+    risk: "high",
+    message: "omitted default",
+  };
+  const merged = mergeSchemaDiffCompatibilityWarnings([warningA], [warningA, warningB], undefined);
+  assert.deepEqual(merged, [warningA, warningB]);
 });

@@ -532,17 +532,17 @@ describe("TableStructureEditor primary key editing", () => {
   it("allows enabling identity on an existing Dameng integer column", async () => {
     const root = await mountEditor("dameng");
     const identity = columnPropertyCheckbox(root, "structureEditor.identity");
-    const nullable = columnCheckbox(root, "structureEditor.nullable");
+    const notNull = columnCheckbox(root, "structureEditor.notNull");
 
     expect(identity.disabled).toBe(false);
-    expect(nullable.checked).toBe(true);
+    expect(notNull.checked).toBe(false);
 
     identity.checked = true;
     identity.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
 
     expect(identity.checked).toBe(true);
-    expect(nullable.checked).toBe(false);
+    expect(notNull.checked).toBe(true);
     expect(Array.from(root.querySelectorAll<HTMLInputElement>('[data-column-row-index="0"] input[type="number"]')).every((input) => !input.disabled)).toBe(true);
     await vi.waitFor(() => expect(mocks.buildTableStructureChangeSql).toHaveBeenCalled());
     expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
@@ -583,17 +583,17 @@ describe("TableStructureEditor primary key editing", () => {
   it("enables the primary-key checkbox for an existing Dameng column and makes it not null", async () => {
     const root = await mountEditor("dameng");
     const primaryKey = columnCheckbox(root, "structureEditor.primaryKey");
-    const nullable = columnCheckbox(root, "structureEditor.nullable");
+    const notNull = columnCheckbox(root, "structureEditor.notNull");
 
     expect(primaryKey.disabled).toBe(false);
-    expect(nullable.checked).toBe(true);
+    expect(notNull.checked).toBe(false);
 
     primaryKey.checked = true;
     primaryKey.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
 
     expect(primaryKey.checked).toBe(true);
-    expect(nullable.checked).toBe(false);
+    expect(notNull.checked).toBe(true);
     await vi.waitFor(() => expect(mocks.buildTableStructureChangeSql).toHaveBeenCalled());
     expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -645,17 +645,17 @@ describe("TableStructureEditor primary key editing", () => {
   it.each(["oracle", "oceanbase-oracle"] as const)("enables a primary key on an existing keyless %s column and makes it not null", async (databaseType) => {
     const root = await mountEditor(databaseType);
     const primaryKey = columnCheckbox(root, "structureEditor.primaryKey");
-    const nullable = columnCheckbox(root, "structureEditor.nullable");
+    const notNull = columnCheckbox(root, "structureEditor.notNull");
 
     expect(primaryKey.disabled).toBe(false);
-    expect(nullable.checked).toBe(true);
+    expect(notNull.checked).toBe(false);
 
     primaryKey.checked = true;
     primaryKey.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
 
     expect(primaryKey.checked).toBe(true);
-    expect(nullable.checked).toBe(false);
+    expect(notNull.checked).toBe(true);
     await vi.waitFor(() => expect(mocks.buildTableStructureChangeSql).toHaveBeenCalled());
     expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -750,7 +750,7 @@ describe("TableStructureEditor primary key editing", () => {
   it("keeps the current SQL preview visible while a newer preview is loading", async () => {
     const root = await mountEditor("dameng", true);
     const primaryKey = columnCheckbox(root, "structureEditor.primaryKey");
-    const nullable = columnCheckbox(root, "structureEditor.nullable");
+    const notNull = columnCheckbox(root, "structureEditor.notNull");
     const firstSql = "ALTER TABLE users DROP CONSTRAINT users_pkey;";
 
     mocks.buildTableStructureChangeSql.mockResolvedValueOnce({ statements: [firstSql], warnings: [] });
@@ -766,8 +766,10 @@ describe("TableStructureEditor primary key editing", () => {
           resolveLatestPreview = resolve;
         }),
     );
-    nullable.checked = true;
-    nullable.dispatchEvent(new Event("change", { bubbles: true }));
+    // The column is NOT NULL while it is part of the primary key; clearing the
+    // "not null" checkbox makes it nullable and triggers the second preview.
+    notNull.checked = false;
+    notNull.dispatchEvent(new Event("change", { bubbles: true }));
     await nextTick();
 
     expect(buttonWithText(root, "structureEditor.copySql").disabled).toBe(true);
@@ -1680,9 +1682,9 @@ describe("TableStructureEditor metadata loading", () => {
     const root = await mountEditor("kingbase", false, { database: "mysql_app", tableName: "tbXXX" });
     mocks.buildTableStructureChangeSql.mockClear();
 
-    const nullableCheckbox = columnCheckbox(root, "structureEditor.nullable");
-    nullableCheckbox.checked = false;
-    nullableCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    const notNullCheckbox = columnCheckbox(root, "structureEditor.notNull");
+    notNullCheckbox.checked = true;
+    notNullCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
 
     await vi.waitFor(() =>
       expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(

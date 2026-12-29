@@ -5888,6 +5888,52 @@ func rewriteOracleFullPassthroughInnerSelect(sqlText string, loadColumns oracleC
 	return sqlText[:innerStart] + rewritten + sqlText[innerEnd:], true, nil
 }
 
+// Accept only the two literal bounds emitted by build_rownum_table_select_sql.
+// Only the inner projection changes. Never replay arbitrary outer predicates.
+var oracleFirstPageBound = regexp.MustCompile(`^WHERE ROWNUM <= [0-9]+;?$`)
+var oracleOffsetPageBound = regexp.MustCompile(`^WHERE "__dbx_row_num" > [0-9]+;?$`)
+
+func oracleDatePageRange(sqlText, projection string, open, close int) (int, int, bool) {
+	tail := strings.TrimSpace(sqlText[close+1:])
+	if oracleOffsetPageBound.MatchString(tail) {
+		const prefix = `SELECT dbx_inner.*, ROWNUM AS "__dbx_row_num" FROM (`
+		middle := sqlText[open+1 : close]
+		if !strings.HasPrefix(middle, prefix) {
+			return 0, 0, false
+		}
+		open += len(prefix)
+		end := findMatchingSQLParen(sqlText, open)
+		if end < 0 || end >= close {
+			return 0, 0, false
+		}
+		var ok bool
+		tail, ok = strings.CutPrefix(sqlText[end+1:close], " dbx_inner ")
+		if !ok || strings.Contains(tail, ";") {
+			return 0, 0, false
+		}
+		close = end
+	}
+	if !oracleFirstPageBound.MatchString(tail) {
+		return 0, 0, false
+	}
+	projection = strings.TrimSpace(projection)
+	if projection != "*" {
+		for _, item := range splitTopLevelSQLList(projection) {
+			name, end, ok := readOracleIdentifierToken(item, 0)
+			if !ok || !name.Quoted || strings.TrimSpace(item[end:]) != "" {
+				return 0, 0, false
+			}
+		}
+	}
+	inner := sqlText[open+1 : close]
+	if !strings.HasPrefix(inner, "SELECT "+projection+" FROM ") && !strings.HasPrefix(inner, "SELECT "+oracleGridRowID+", t.* FROM ") {
+		return 0, 0, false
+	}
+	return open + 1, close, true
+}
+
+const oracleGridRowID = `ROWIDTOCHAR(t.ROWID) AS "__DBX_ROWID"`
+
 func oracleFullPassthroughInnerSelectRange(sqlText string, bare bool) (int, int, bool) {
 	selectStart := leadingSQLSelectListStart(sqlText)
 	if selectStart < 0 {
@@ -5901,19 +5947,22 @@ func oracleFullPassthroughInnerSelectRange(sqlText string, bare bool) (int, int,
 	if strings.TrimSpace(prefix) != "" {
 		return 0, 0, false
 	}
-	items := splitTopLevelSQLList(selectList)
-	if len(items) != 1 {
-		return 0, 0, false
-	}
-	if _, ok := parseOracleStarSelectItem(items[0]); !ok {
-		return 0, 0, false
-	}
 	open := skipSQLWhitespace(sqlText, fromIdx+len("from"))
 	if open >= len(sqlText) || sqlText[open] != '(' {
 		return 0, 0, false
 	}
 	close := findMatchingSQLParen(sqlText, open)
 	if close < 0 || !startsWithSQLKeyword(trimLeadingSQLComments(sqlText[open+1:close]), "select") {
+		return 0, 0, false
+	}
+	if bare && startsWithSQLKeyword(strings.TrimSpace(sqlText[close+1:]), "where") {
+		return oracleDatePageRange(sqlText, selectList, open, close)
+	}
+	items := splitTopLevelSQLList(selectList)
+	if len(items) != 1 {
+		return 0, 0, false
+	}
+	if _, ok := parseOracleStarSelectItem(items[0]); !ok {
 		return 0, 0, false
 	}
 	pos := skipSQLWhitespace(sqlText, close+1)
@@ -5998,6 +6047,10 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 		return sqlText, false, false, nil
 	}
 	items := splitTopLevelSQLList(selectList)
+	gridRowID := formatDates && tableRef.AliasText == "t" && strings.TrimSpace(selectList) == oracleGridRowID+", t.*"
+	if gridRowID {
+		items = items[1:]
+	}
 	if len(items) == 0 || !oracleSelectListMayReferenceTableColumns(items) ||
 		(formatDates && (strings.TrimSpace(selectListPrefix) != "" || !oraclePlainColumnList(items, tableRef))) {
 		return sqlText, false, true, nil
@@ -6023,6 +6076,9 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 		builder.WriteByte(' ')
 	}
 	builder.WriteString(selectListPrefix)
+	if gridRowID {
+		builder.WriteString(oracleGridRowID + ", ")
+	}
 	builder.WriteString(strings.Join(rewrittenItems, ", "))
 	builder.WriteByte(' ')
 	builder.WriteString(sqlText[fromIdx:])

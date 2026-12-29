@@ -115,3 +115,39 @@ func TestOracleMalformedDateDoesNotReplaySequence(t *testing.T) {
 		})
 	}
 }
+
+// Match build_rownum_table_select_sql in dbx-sql-dialect. The bounds
+// and outer projections must be preserved byte for byte on retry.
+func TestOracleMalformedDateTablePages(t *testing.T) {
+	columns := fakeOracleColumnLoader([]oracleColumnMeta{{Name: "ID", DataType: "NUMBER"}, {Name: "D", DataType: "DATE"}})
+	decodeErr := errors.New("abnormal data representation for date")
+	const inner = `SELECT "ID", "D" FROM "APP"."TEST_LOBS"`
+	const first = `SELECT "ID", "D" FROM (` + inner + `) WHERE ROWNUM <= 100`
+	const next = `SELECT "ID", "D" FROM (SELECT dbx_inner.*, ROWNUM AS "__dbx_row_num" FROM (` + inner + `) dbx_inner WHERE ROWNUM <= 200) WHERE "__dbx_row_num" > 100`
+	const rowID = `SELECT "__DBX_ROWID", "ID", "D" FROM (SELECT ROWIDTOCHAR(t.ROWID) AS "__DBX_ROWID", t.* FROM "APP"."TEST_LOBS" t) WHERE ROWNUM <= 100`
+	for _, query := range []string{first, next, rowID, `SELECT * FROM (SELECT * FROM "APP"."TEST_LOBS") WHERE ROWNUM <= 10;`} {
+		retry, ok := oraclePagedRetrySQL(query, columns, decodeErr)
+		if !ok || strings.Count(retry, "DUMP(") != 1 || !strings.HasSuffix(retry, query[strings.LastIndex(query, ") WHERE "):]) {
+			t.Errorf("page was not preserved: %s => %s", query, retry)
+		}
+		if query == next && (!strings.Contains(retry, `dbx_inner WHERE ROWNUM <= 200`) || !strings.HasPrefix(retry, query[:strings.Index(query, inner)])) {
+			t.Errorf("lost inner limit or projection: %s", retry)
+		}
+		if query == rowID && !strings.Contains(retry, `ROWIDTOCHAR(t.ROWID) AS "__DBX_ROWID"`) {
+			t.Errorf("lost row identity: %s", retry)
+		}
+	}
+	for _, query := range []string{
+		first + " OR audit() = 1", first + "; DELETE FROM t", strings.Replace(first, "100", "seq.NEXTVAL", 1),
+		strings.Replace(first, inner, inner+" WHERE audit() = 1", 1),
+		strings.Replace(first, `"ID"`, "log_access()", 1),
+		strings.Replace(first, inner, `SELECT seq.NEXTVAL, "D" FROM "APP"."TEST_LOBS"`, 1),
+		strings.Replace(next, "dbx_inner.*", "seq.NEXTVAL, dbx_inner.*", 1),
+		strings.Replace(next, "200", "200 AND log_access() = 1", 1),
+		strings.Replace(rowID, "ROWIDTOCHAR", "log_access", 1),
+	} {
+		if retry, ok := oraclePagedRetrySQL(query, columns, decodeErr); ok {
+			t.Errorf("unexpected retry: %s", retry)
+		}
+	}
+}

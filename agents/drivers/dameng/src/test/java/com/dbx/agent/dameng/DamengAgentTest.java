@@ -17,6 +17,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.net.SocketTimeoutException;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -104,6 +106,24 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
                 default -> throw new AssertionError("Unexpected ResultSet call: " + method.getName());
             }
         );
+    }
+
+    @Test
+    void disconnectKeepsExternalDriverLoaderAliveForPooledConnections() throws Exception {
+        DamengAgent agent = new DamengAgent();
+        URLClassLoader loader = new URLClassLoader(new URL[0], getClass().getClassLoader());
+        DamengDriverLoader.LoadedDriver loaded = new DamengDriverLoader.LoadedDriver("test", null, loader);
+        Field externalDriver = DamengAgent.class.getDeclaredField("externalDriver");
+        externalDriver.setAccessible(true);
+        externalDriver.set(agent, loaded);
+
+        try {
+            agent.disconnect();
+            assertSame(loaded, externalDriver.get(agent));
+            assertSame(String.class, loader.loadClass("java.lang.String"));
+        } finally {
+            loader.close();
+        }
     }
 
     @Test

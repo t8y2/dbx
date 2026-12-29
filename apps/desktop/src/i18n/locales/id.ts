@@ -8232,6 +8232,11 @@ export default withEnglishFallback({
   },
 
   tableImport: {
+    excelRuleAdd: "Tambah pemetaan nilai",
+    excelRuleFrom: "Nilai awal",
+    excelRuleTo: "Ganti dengan",
+    excelRuleHint: "Cocokkan teks persis per kolom. Nilai lain tidak berubah.",
+    excelRuleInvalid: "Isi kedua nilai tanpa mengulangi nilai awal dalam kolom yang sama.",
     title: "Impor Data Tabel",
     titleDatabase: "Impor Data",
     minimize: "Perkecil impor",

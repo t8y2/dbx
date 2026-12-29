@@ -1,6 +1,6 @@
 use super::ROW_BATCH_TARGET_BYTES;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read as IoRead, Seek, SeekFrom, Write as IoWrite};
 use std::path::Path;
@@ -343,12 +343,37 @@ pub struct TableImportParseOptions {
     /// 显式配置空串表示关闭字面量，退回「空字段即 NULL」的旧行为。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub null_literal: Option<String>,
+    /// Exact text replacements keyed by normalized source header. Ordered for stable preview fingerprints.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub excel_value_maps: BTreeMap<String, BTreeMap<String, String>>,
     pub sheet_name: Option<String>,
     pub sheet_index: Option<usize>,
     pub json_shape: Option<TableImportJsonShape>,
     /// SQL 脚本的源方言（目标连接类型）。决定字符串转义、标识符大小写与语句拆分规则。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sql_dialect: Option<DatabaseType>,
+}
+
+impl TableImportParseOptions {
+    fn validate_excel_value_maps(&self, columns: &[String]) -> Result<(), String> {
+        for (column, values) in &self.excel_value_maps {
+            if !columns.contains(column) {
+                return Err(format!("Excel value mapping references unknown column '{column}'"));
+            }
+            if values.iter().any(|(from, to)| from.trim().is_empty() || to.trim().is_empty()) {
+                return Err(format!("Excel value mapping for '{column}' requires non-empty values"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn map_excel_text(values: Option<&BTreeMap<String, String>>, value: serde_json::Value) -> serde_json::Value {
+    // Do a single lookup on parsed text, excluding numbers formatted as text for the target.
+    if let Some(replacement) = value.as_str().and_then(|text| values?.get(text)) {
+        return serde_json::Value::String(replacement.clone());
+    }
+    value
 }
 
 impl Default for TableImportParseOptions {
@@ -364,6 +389,7 @@ impl Default for TableImportParseOptions {
             trim_values: Some(false),
             empty_string_as_null: Some(true),
             null_literal: None,
+            excel_value_maps: BTreeMap::new(),
             sheet_name: None,
             sheet_index: None,
             json_shape: Some(TableImportJsonShape::Auto),
@@ -4296,6 +4322,7 @@ fn parse_xlsx_preview_file_with_options(
         return Err("Import file has no columns in the selected row range".to_string());
     }
 
+    options.validate_excel_value_maps(&columns)?;
     let first_preview_row = row_range.data_start_row.max(start_row);
     let last_preview_row = requested_last_row.min(observed_max_row);
     if last_preview_row < first_preview_row {
@@ -4322,7 +4349,16 @@ fn parse_xlsx_preview_file_with_options(
                     raw_cells
                         .get(&(absolute_row, start_column + index))
                         .map(|cell| {
-                            xlsx_preview_cell_value(cell, &shared_strings, &styles, date_1904, empty_string_as_null)
+                            map_excel_text(
+                                options.excel_value_maps.get(&columns[index]),
+                                xlsx_preview_cell_value(
+                                    cell,
+                                    &shared_strings,
+                                    &styles,
+                                    date_1904,
+                                    empty_string_as_null,
+                                ),
+                            )
                         })
                         .unwrap_or(serde_json::Value::Null)
                 })
@@ -4601,6 +4637,7 @@ fn xlsx_stream_cell_value(
     styles: &[XlsxCellStyle],
     date_1904: bool,
     format_as_text: bool,
+    values: Option<&BTreeMap<String, String>>,
     empty_string_as_null: bool,
 ) -> Result<serde_json::Value, String> {
     if format_as_text && cell.cell_type.as_deref().unwrap_or_default().is_empty() {
@@ -4612,14 +4649,20 @@ fn xlsx_stream_cell_value(
         }
     }
     if cell.cell_type.as_deref() != Some("s") {
-        return Ok(xlsx_preview_cell_value(cell, &HashMap::new(), styles, date_1904, empty_string_as_null));
+        return Ok(map_excel_text(
+            values,
+            xlsx_preview_cell_value(cell, &HashMap::new(), styles, date_1904, empty_string_as_null),
+        ));
     }
     let Some(index) = cell.value.parse::<usize>().ok() else {
         return Ok(serde_json::Value::Null);
     };
-    Ok(shared_strings
-        .get(index)?
-        .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)))
+    Ok(map_excel_text(
+        values,
+        shared_strings
+            .get(index)?
+            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)),
+    ))
 }
 
 fn xlsx_cell_ref_text_value(cell: &DataRef<'_>, style: Option<&XlsxCellStyle>) -> Option<String> {
@@ -4641,7 +4684,8 @@ fn xlsx_cell_is_numeric(cell: &Data) -> bool {
     matches!(cell, Data::Float(_) | Data::Int(_))
 }
 
-struct XlsxStreamRowsState {
+struct XlsxStreamRowsState<'a> {
+    options: &'a TableImportParseOptions,
     sender: tokio::sync::mpsc::Sender<Result<XlsxStreamMessage, String>>,
     row_range: ImportRowRange,
     dimension: Option<((usize, usize), (usize, usize))>,
@@ -4659,8 +4703,9 @@ struct XlsxStreamRowsState {
     batch_size: usize,
 }
 
-impl XlsxStreamRowsState {
+impl<'a> XlsxStreamRowsState<'a> {
     fn new(
+        options: &'a TableImportParseOptions,
         sender: tokio::sync::mpsc::Sender<Result<XlsxStreamMessage, String>>,
         row_range: ImportRowRange,
         dimension: Option<((usize, usize), (usize, usize))>,
@@ -4670,6 +4715,7 @@ impl XlsxStreamRowsState {
         let batch_size = batch_size.max(1);
         let has_expected_columns = expected_columns.is_some();
         Self {
+            options,
             sender,
             row_range,
             dimension,
@@ -4821,6 +4867,7 @@ impl XlsxStreamRowsState {
             self.columns = (0..column_count).map(|index| format!("column_{}", index + 1)).collect();
         }
         if !self.header_sent {
+            self.options.validate_excel_value_maps(&self.columns)?;
             self.sender
                 .blocking_send(Ok(XlsxStreamMessage::Header(self.columns.clone())))
                 .map_err(|_| "Excel import consumer closed before the stream started".to_string())?;
@@ -4961,7 +5008,7 @@ fn stream_xlsx_rows_to_channel_with_control(
     let uncompressed_sheet_bytes = sheet.size().max(1);
     let mut reader = XmlReader::from_reader(BufReader::new(sheet));
     reader.config_mut().trim_text(false);
-    let mut rows = XlsxStreamRowsState::new(sender, row_range, None, expected_columns, batch_size);
+    let mut rows = XlsxStreamRowsState::new(options, sender, row_range, None, expected_columns, batch_size);
     let mut buffer = Vec::new();
     let mut current_row = 0usize;
     let mut current_column = 0usize;
@@ -5044,12 +5091,23 @@ fn stream_xlsx_rows_to_channel_with_control(
                         let format_as_text = row >= row_range.data_start_row
                             && !text_source_columns.is_empty()
                             && rows.is_text_source_column(column, &text_source_columns);
+                        let values = if row >= row_range.data_start_row && !options.excel_value_maps.is_empty() {
+                            let offset = column - rows.start_column;
+                            if rows.columns.is_empty() {
+                                options.excel_value_maps.get(&format!("column_{}", offset + 1))
+                            } else {
+                                rows.columns.get(offset).and_then(|name| options.excel_value_maps.get(name))
+                            }
+                        } else {
+                            None
+                        };
                         let value = xlsx_stream_cell_value(
                             &current_cell,
                             &mut shared_strings,
                             &styles,
                             date_1904,
                             format_as_text,
+                            values,
                             empty_string_as_null,
                         )?;
                         rows.push_cell(row, column, value, current_cell.has_content(), progress)?;
@@ -5209,6 +5267,9 @@ where
         if columns.is_empty() {
             columns = (0..source_row.len()).map(|index| format!("column_{}", index + 1)).collect();
         }
+        if total_rows == 0 {
+            options.validate_excel_value_maps(&columns)?;
+        }
         total_rows += 1;
         if rows.len() >= preview_limit {
             continue;
@@ -5230,7 +5291,7 @@ where
                             return Ok(serde_json::Value::String(text));
                         }
                     }
-                    Ok(cell_value(cell, style.and_then(|style| style.temporal_kind), empty_string_as_null))
+                    Ok(map_excel_text(options.excel_value_maps.get(column), cell_value(cell, style.and_then(|style| style.temporal_kind), empty_string_as_null)))
                 })
                 .transpose()?
                 .unwrap_or(serde_json::Value::Null);
@@ -11236,7 +11297,7 @@ mod tests {
         };
         let (sender, _receiver) = tokio::sync::mpsc::channel(16);
         let mut state =
-            XlsxStreamRowsState::new(sender, effective_import_row_range(&options).unwrap(), None, None, 500);
+            XlsxStreamRowsState::new(&options, sender, effective_import_row_range(&options).unwrap(), None, None, 500);
         state.initialize_range(7, 3);
         assert!(!state.selected_range_finished(10));
         assert!(state.selected_range_finished(11));
@@ -11348,7 +11409,8 @@ mod tests {
         // 1. Dimension ((1, 1), (10, 5)) starts at column 1, but first cell is at column 2 (B).
         // Since column axis requires equality (*start_column == first_column), the dimension
         // is rejected so streaming start_column matches first_column without being pulled left.
-        let mut state = XlsxStreamRowsState::new(sender.clone(), row_range, Some(((1, 1), (10, 5))), None, 500);
+        let mut state =
+            XlsxStreamRowsState::new(&options, sender.clone(), row_range, Some(((1, 1), (10, 5))), None, 500);
         state.initialize_range(2, 2);
         assert_eq!(state.start_row, Some(2));
         assert_eq!(state.start_column, 2);
@@ -11357,7 +11419,7 @@ mod tests {
         // 2. Dimension ((1, 2), (10, 5)) starts at column 2, and first cell is at row 3, column 2.
         // Row axis containment (*start_row <= first_row <= *end_row) holds and column axis matches (*start_column == first_column).
         // Dimension is accepted: declared_column_count = 5 - 2 + 1 = 4.
-        let mut state = XlsxStreamRowsState::new(sender, row_range, Some(((1, 2), (10, 5))), None, 500);
+        let mut state = XlsxStreamRowsState::new(&options, sender, row_range, Some(((1, 2), (10, 5))), None, 500);
         state.initialize_range(3, 2);
         assert_eq!(state.start_row, Some(3));
         assert_eq!(state.start_column, 2);
@@ -11530,6 +11592,49 @@ mod tests {
         assert_eq!(parsed.rows, vec![expected_row.clone()]);
         assert_eq!(preview.rows, parsed.rows);
         assert_eq!(streamed_rows, parsed.rows);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn xlsx_value_maps_are_column_scoped_and_match_preview_full_and_streamed_rows() {
+        let path = std::env::temp_dir().join(format!("dbx-value-map-{}.xlsx", uuid::Uuid::new_v4()));
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <dimension ref="A1:B5"/><sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>gender</t></is></c><c r="B1" t="inlineStr"><is><t>other</t></is></c></row>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>男</t></is></c><c r="B2" t="inlineStr"><is><t>男</t></is></c></row>
+            <row r="3"><c r="A3" t="inlineStr"><is><t>女</t></is></c></row>
+            <row r="4"><c r="A4" t="inlineStr"><is><t>unknown</t></is></c></row>
+            <row r="5"><c r="B5"><v>1</v></c></row>
+          </sheetData></worksheet>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet, None)).unwrap();
+        let file = path.to_string_lossy();
+        let mut options = TableImportParseOptions::default();
+        options.excel_value_maps.insert(
+            "gender".into(),
+            BTreeMap::from([
+                ("男".into(), "1".into()),
+                ("女".into(), "2".into()),
+                ("1".into(), "not recursive".into()),
+            ]),
+        );
+        let parsed = parse_xlsx_file_with_options(&file, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(&file, &options, 10).unwrap();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(32);
+        stream_xlsx_rows_to_channel(&file, &options, 1, None, HashSet::new(), false, sender).unwrap();
+        let mut streamed = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            if let XlsxStreamMessage::Rows(rows) = message.unwrap() {
+                streamed.extend(rows);
+            }
+        }
+        assert_eq!(preview.rows, streamed);
+        assert_eq!(parsed.rows, preview.rows);
+        assert_eq!(
+            serde_json::json!(streamed),
+            serde_json::json!([["1", "男"], ["2", null], ["unknown", null], [null, 1]])
+        );
+        options.excel_value_maps.insert("gone".into(), BTreeMap::new());
+        assert!(parse_xlsx_preview_file_with_options(&file, &options, 10).unwrap_err().contains("unknown column"));
         let _ = std::fs::remove_file(path);
     }
 
@@ -14075,6 +14180,79 @@ second</t></si>
         assert_eq!(streamed_rows[0], vec![serde_json::json!(1), serde_json::json!("Ada")]);
         assert_eq!(streamed_rows[1], vec![serde_json::json!(2), serde_json::json!("Grace")]);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn xlsx_value_maps_write_integer_codes_and_reject_invalid_rules_before_truncate() {
+        let dir = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap());
+        let database = dir.path().join("target.db");
+        let sqlite = crate::db::sqlite::connect_path_create_if_missing(database.to_str().unwrap()).await.unwrap();
+        crate::db::sqlite::execute_query(
+            &sqlite,
+            "CREATE TABLE items (code INTEGER, label TEXT); INSERT INTO items VALUES (999, 'old')",
+        )
+        .await
+        .unwrap();
+        let pool_key = "map:session:import";
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(pool_key.into(), PoolKind::Sqlite(sqlite.clone()));
+            })
+            .await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"map","name":"mapping","db_type":"sqlite","host":"","port":0,
+            "username":"","password":"","database":database.to_string_lossy()
+        }))
+        .unwrap();
+        state.configs.write().await.insert("map".into(), config);
+
+        let path = dir.path().join("data.xlsx");
+        let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <dimension ref="A1:B3"/><sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>gender</t></is></c><c r="B1" t="inlineStr"><is><t>name</t></is></c></row>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>男</t></is></c><c r="B2" t="inlineStr"><is><t>男</t></is></c></row>
+            <row r="3"><c r="A3" t="inlineStr"><is><t>女</t></is></c><c r="B3" t="inlineStr"><is><t>unknown</t></is></c></row>
+          </sheetData></worksheet>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet, None)).unwrap();
+        let mut request: TableImportRequest = serde_json::from_value(serde_json::json!({
+            "importId":"map-invalid","connectionId":"map","database":"","schema":"","table":"items",
+            "filePath":path.to_string_lossy(),"sourceFormat":"excel","mode":"truncate","batchSize":1,
+            "parseOptions":{"excelValueMaps":{"gender":{"男":"1","女":""}}},
+            "mappings":[{"sourceColumn":"gender","targetColumn":"code"},{"sourceColumn":"name","targetColumn":"label"}]
+        }))
+        .unwrap();
+        let error = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("non-empty values"), "{error}");
+        let rows = crate::db::sqlite::execute_query(&sqlite, "SELECT code,label FROM items").await.unwrap().rows;
+        assert_eq!(serde_json::json!(rows), serde_json::json!([[999, "old"]]));
+
+        request.import_id = "map-valid".into();
+        request.parse_options.excel_value_maps.get_mut("gender").unwrap().insert("女".into(), "2".into());
+        let summary = import_table_file_core(
+            &state,
+            &request,
+            &DatabaseType::Sqlite,
+            pool_key,
+            |_| Box::pin(async { false }),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(summary.rows_imported, 2);
+        let rows =
+            crate::db::sqlite::execute_query(&sqlite, "SELECT code,label FROM items ORDER BY code").await.unwrap().rows;
+        assert_eq!(serde_json::json!(rows), serde_json::json!([[1, "男"], [2, "unknown"]]));
     }
 
     #[tokio::test]

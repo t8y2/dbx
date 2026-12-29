@@ -8876,6 +8876,11 @@ export default withEnglishFallback({
     batchSizeAuto: "자동",
   },
   tableImport: {
+    excelRuleAdd: "값 매핑 추가",
+    excelRuleFrom: "원래 값",
+    excelRuleTo: "바꿀 값",
+    excelRuleHint: "열마다 정확히 일치하는 텍스트만 바꿉니다.",
+    excelRuleInvalid: "두 값을 모두 입력하고 같은 열의 원래 값이 중복되지 않게 하세요.",
     title: "테이블 데이터 가져오기",
     titleDatabase: "데이터 가져오기",
     minimize: "가져오기 창 최소화",

@@ -6796,6 +6796,7 @@ export interface TableImportColumnMapping {
 }
 
 export interface TableImportParseOptions {
+  excelValueMaps?: Record<string, Record<string, string>>;
   delimiter?: string | null;
   decimalSeparator?: string | null;
   encoding?: TableImportTextEncoding | null;

@@ -9066,6 +9066,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automático",
   },
   tableImport: {
+    excelRuleAdd: "Añadir asignación de valores",
+    excelRuleFrom: "Valor original",
+    excelRuleTo: "Reemplazar por",
+    excelRuleHint: "Se busca el texto exacto por columna. Los demás valores no cambian.",
+    excelRuleInvalid: "Complete ambos valores sin repetir el original en la misma columna.",
     title: "Importar datos a tabla",
     titleDatabase: "Importar datos",
     minimize: "Minimizar importación",

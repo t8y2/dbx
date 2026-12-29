@@ -10138,6 +10138,11 @@ export default {
     },
   },
   tableImport: {
+    excelRuleAdd: "Add value mapping",
+    excelRuleFrom: "Original value",
+    excelRuleTo: "Replace with",
+    excelRuleHint: "Match text exactly per column. Other values stay unchanged.",
+    excelRuleInvalid: "Fill both values and use each original value only once per column.",
     previewImportWriteSql: "Preview import SQL",
     copyImportWriteSql: "Copy SQL",
     openImportWriteSql: "Open in a new query",

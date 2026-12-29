@@ -8852,6 +8852,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatico",
   },
   tableImport: {
+    excelRuleAdd: "Aggiungi mappatura valori",
+    excelRuleFrom: "Valore originale",
+    excelRuleTo: "Sostituisci con",
+    excelRuleHint: "Il testo deve coincidere esattamente per colonna. Gli altri valori restano invariati.",
+    excelRuleInvalid: "Compila entrambi i valori senza ripetere quello originale nella stessa colonna.",
     title: "Importa Dati Tabella",
     titleDatabase: "Importa Dati",
     minimize: "Riduci a icona l'importazione",

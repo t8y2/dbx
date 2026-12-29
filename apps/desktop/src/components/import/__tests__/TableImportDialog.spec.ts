@@ -18,13 +18,13 @@ vi.mock("@/lib/backend/api", () => ({
   listSchemas: async () => ["public"],
   listTables: async () => [{ name: "customers" }],
   listDataTypes: async () => [],
-  previewTableImportFile: async () => ({
+  previewTableImportFile: async (_file: unknown, options: { sourceFormat: string }) => ({
     fileName: "incoming.csv",
     filePath: "/fixtures/incoming.csv",
-    fileType: "csv",
+    fileType: options.sourceFormat,
     sizeBytes: 5,
     columns: ["id"],
-    rows: [[1]],
+    rows: [[options.sourceFormat === "excel" ? "男" : 1]],
     totalRows: 1,
     sourceFingerprint: "incoming",
   }),
@@ -63,7 +63,7 @@ async function click(label: string) {
   buttons(label)[0]!.click();
 }
 
-async function openWithCsv(prefillTable?: string) {
+async function openWithCsv(prefillTable?: string, filename = "incoming.csv") {
   host = document.createElement("div");
   document.body.appendChild(host);
   app = createApp({ render: () => h(TableImportDialog, { open: true, prefillConnectionId: "db", prefillDatabase: "test", prefillSchema: "public", prefillTable }) });
@@ -71,7 +71,7 @@ async function openWithCsv(prefillTable?: string) {
   app.mount(host);
   await vi.waitFor(() => expect(dialog()?.querySelector('input[type="file"]')).toBeInstanceOf(HTMLInputElement));
   const input = dialog()!.querySelector<HTMLInputElement>('input[type="file"]')!;
-  Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], "incoming.csv")] });
+  Object.defineProperty(input, "files", { value: [new File(["id\n1\n"], filename)] });
   input.dispatchEvent(new Event("change", { bubbles: true }));
   await vi.waitFor(() => expect(dialog()?.textContent).toContain("1 rows, 1 columns"));
 }
@@ -91,6 +91,32 @@ afterEach(() => {
 });
 
 describe("TableImportDialog", () => {
+  it("previews and submits Excel substitutions, blocking incomplete and duplicate keys", async () => {
+    backend.importTableFile.mockImplementation(async ({ importId }: TableImportRequest) => ({ importId, rowsImported: 1, totalRows: 1, elapsedMs: 10 }));
+    await openWithCsv("customers", "incoming.xlsx");
+    await click("Next");
+    await click("Add value mapping");
+    const enter = async (index: number) => {
+      await vi.waitFor(() => expect(dialog()?.querySelectorAll("[data-excel-rule]")).toHaveLength(index + 1));
+      const inputs = dialog()!.querySelectorAll("[data-excel-rule]")[index]!.querySelectorAll("input");
+      ["男", "1"].forEach((value, i) => {
+        inputs[i]!.value = value;
+        inputs[i]!.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
+    await enter(0);
+    await vi.waitFor(() => expect(dialog()?.querySelector("tbody td span")?.textContent?.trim()).toBe("1"));
+    await click("Add value mapping");
+    await enter(1);
+    await vi.waitFor(() => expect(buttons("Next")[0]?.disabled).toBe(true));
+    dialog()!.querySelectorAll("[data-excel-rule]")[1]!.querySelector("button")!.click();
+    await click("Next");
+    await click("Start Import");
+    await vi.waitFor(() => expect(backend.importTableFile).toHaveBeenCalledOnce());
+    expect(backend.importTableFile.mock.calls[0]?.[0].parseOptions.excelValueMaps).toEqual({ id: { 男: "1" } });
+  });
+
   it.each([
     ["mysql", undefined, 10_000],
     ["mysql", "mysql", 10_000],

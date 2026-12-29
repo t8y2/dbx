@@ -7446,6 +7446,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Otomatik",
   },
   tableImport: {
+    excelRuleAdd: "Değer eşlemesi ekle",
+    excelRuleFrom: "İlk değer",
+    excelRuleTo: "Yeni değer",
+    excelRuleHint: "Yalnızca sütunda tam eşleşen metin değiştirilir.",
+    excelRuleInvalid: "Her iki değeri de girin, aynı sütunda ilk değeri tekrarlamayın.",
     title: "Tablo Verisi İçe Aktar",
     titleDatabase: "Veri İçe Aktar",
     target: "Hedef tablo",

@@ -10650,6 +10650,11 @@ export default withEnglishFallback({
     batchSizeAuto: "อัตโนมัติ",
   },
   tableImport: {
+    excelRuleAdd: "เพิ่มการจับคู่ค่า",
+    excelRuleFrom: "ค่าเดิม",
+    excelRuleTo: "แทนที่ด้วย",
+    excelRuleHint: "แทนที่ข้อความที่ตรงกันทุกตัวในแต่ละคอลัมน์เท่านั้น",
+    excelRuleInvalid: "กรอกทั้งสองค่าและอย่าใช้ค่าเดิมซ้ำในคอลัมน์เดียวกัน",
     title: "นำเข้าข้อมูล Table",
     titleDatabase: "นำเข้าข้อมูล",
     minimize: "ย่อการนำเข้า",

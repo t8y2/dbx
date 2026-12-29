@@ -9154,6 +9154,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automático",
   },
   tableImport: {
+    excelRuleAdd: "Adicionar mapeamento de valores",
+    excelRuleFrom: "Valor original",
+    excelRuleTo: "Substituir por",
+    excelRuleHint: "Correspondência exata do texto por coluna. Os demais valores permanecem iguais.",
+    excelRuleInvalid: "Preencha ambos os valores sem repetir o original na mesma coluna.",
     title: "Importar Dados da Tabela",
     titleDatabase: "Importar Dados",
     minimize: "Minimizar importação",

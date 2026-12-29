@@ -9211,6 +9211,11 @@ export default withEnglishFallback({
     batchSizeAuto: "自動",
   },
   tableImport: {
+    excelRuleAdd: "値のマッピングを追加",
+    excelRuleFrom: "元の値",
+    excelRuleTo: "置換後の値",
+    excelRuleHint: "列ごとに完全一致するテキストのみ置換します。",
+    excelRuleInvalid: "両方の値を入力し、同じ列で元の値が重複しないようにしてください。",
     title: "テーブルデータをインポート",
     titleDatabase: "データをインポート",
     minimize: "インポート画面を最小化",

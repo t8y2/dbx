@@ -9259,6 +9259,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatique",
   },
   tableImport: {
+    excelRuleAdd: "Ajouter une correspondance",
+    excelRuleFrom: "Valeur initiale",
+    excelRuleTo: "Remplacer par",
+    excelRuleHint: "Le texte doit correspondre exactement dans la colonne. Les autres valeurs sont conservées.",
+    excelRuleInvalid: "Renseignez les deux valeurs sans répéter la valeur initiale dans la même colonne.",
     title: "Importer des données de table",
     minimize: "Réduire l'import",
     restoreImport: "Restaurer l'import",

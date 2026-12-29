@@ -7936,6 +7936,11 @@ export default withEnglishFallback({
     tableRenameSave: "儲存",
   },
   tableImport: {
+    excelRuleAdd: "新增值對應",
+    excelRuleFrom: "原值",
+    excelRuleTo: "取代為",
+    excelRuleHint: "按欄精確比對文字，未符合的值保持不變。",
+    excelRuleInvalid: "請填寫兩項值，同一欄的原值不能重複。",
     previewImportWriteSql: "預覽匯入 SQL",
     copyImportWriteSql: "複製 SQL",
     openImportWriteSql: "在新查詢中開啟",

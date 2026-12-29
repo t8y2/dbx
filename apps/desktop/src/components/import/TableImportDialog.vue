@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import ExcelValueMappings from "./ExcelValueMappings.vue";
+import { excelValueMappings, type ExcelValueRule } from "@/lib/table/excelValueMappings";
 import { uuid } from "@/lib/common/utils";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { useI18n } from "vue-i18n";
@@ -104,6 +106,7 @@ interface BatchImportTask {
   preview: api.TableImportPreview;
   columnMapping: Record<string, string>;
   skippedTargets?: Map<string, string>;
+  excelRules?: ExcelValueRule[];
   columnGenerators: Record<string, string>;
   generatedColumns: GeneratedColumnItem[];
   columnDataTypes: Record<string, string>;
@@ -149,6 +152,7 @@ const sourceFormat = ref<api.TableImportSourceFormat>("csv");
 const preview = shallowRef<api.TableImportPreview | null>(null);
 const skippedTargets = ref(new Map<string, string>());
 const columnMapping = ref<Record<string, string>>({});
+const excelRules = ref<ExcelValueRule[]>([]);
 const columnGenerators = ref<Record<string, string>>({});
 const generatedColumns = ref<GeneratedColumnItem[]>([]);
 const columnDataTypes = ref<Record<string, string>>({});
@@ -302,6 +306,14 @@ const mappedColumns = computed<api.TableImportColumnMapping[]>(() => {
 
   return [...sourceMappings, ...extraMappings];
 });
+function ruleColumns(mappings: api.TableImportColumnMapping[]) {
+  return mappings.filter((mapping) => mapping.sourceColumn && !mapping.generator).map((mapping) => mapping.sourceColumn);
+}
+const excelColumns = computed(() => ruleColumns(mappedColumns.value));
+const excelMaps = computed(() => excelValueMappings(excelRules.value, excelColumns.value));
+function previewValue(cell: unknown, column: string) {
+  return sourceFormat.value === "excel" && typeof cell === "string" ? (excelMaps.value?.[column]?.[cell] ?? cell) : cell;
+}
 const mappedCount = computed(() => mappedColumns.value.length);
 const mappingValidation = computed(() => validateImportMappings(mappedColumns.value));
 const isUniqueKeyModelDatabase = computed(() => structureDatabaseType.value === "doris" || structureDatabaseType.value === "starrocks");
@@ -344,7 +356,7 @@ const batchTargetNamesValid = computed(() => {
 });
 const canImport = computed(() => {
   if (running.value || !props.prefillConnectionId || !existingTargetMetadataReady.value || conflictPolicyError.value) return false;
-  if (!isBatchImport.value) return !!preview.value?.rows.length && !!targetTableName.value && mappingValidation.value.valid;
+  if (!isBatchImport.value) return (sourceFormat.value !== "excel" || !!excelMaps.value) && !!preview.value?.rows.length && !!targetTableName.value && mappingValidation.value.valid;
   if (!batchTargetNamesValid.value) return false;
   return selectedBatchTasks.value.every((task) => {
     const sourceMappings = task.preview.columns
@@ -364,7 +376,7 @@ const canImport = computed(() => {
         targetDataType: item.targetDataType || suggestDataTypeForGenerator(item.generator, structureDatabaseType.value),
       }));
     const mappings = [...sourceMappings, ...extraMappings];
-    return task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
+    return (task.format !== "excel" || !!excelValueMappings(task.excelRules ?? [], ruleColumns(sourceMappings))) && task.preview.rows.length > 0 && !!task.tableName.trim() && validateImportMappings(mappings).valid;
   });
 });
 const importWritePreviewRequest = computed<api.TableImportSqlPreviewRequest | undefined>(() => {
@@ -406,7 +418,7 @@ const canGoNext = computed(() => {
     if (wizardStep.value === "mapping") return canImport.value;
   }
   if (wizardStep.value === "options") return !!preview.value?.rows.length && !!targetTableName.value && existingTargetMetadataReady.value;
-  if (wizardStep.value === "mapping") return existingTargetMetadataReady.value && mappingValidation.value.valid && !conflictPolicyError.value;
+  if (wizardStep.value === "mapping") return existingTargetMetadataReady.value && mappingValidation.value.valid && (sourceFormat.value !== "excel" || !!excelMaps.value) && !conflictPolicyError.value;
   return false;
 });
 const rawProgressPercent = computed(() => tableImportProgressPercent(progress.value));
@@ -652,6 +664,7 @@ function resetState() {
   previewLimit.value = 50;
   preview.value = null;
   columnMapping.value = {};
+  excelRules.value = [];
   columnGenerators.value = {};
   generatedColumns.value = [];
   columnDataTypes.value = {};
@@ -732,8 +745,9 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
   });
 }
 
-function importParseOptions(format: api.TableImportSourceFormat, currentPreview: api.TableImportPreview, sheetName = ""): api.TableImportParseOptions {
+function importParseOptions(format: api.TableImportSourceFormat, currentPreview: api.TableImportPreview, sheetName = "", maps = excelMaps.value): api.TableImportParseOptions {
   const options = taskParseOptions(format, sheetName);
+  if (format === "excel" && maps && Object.keys(maps).length) options.excelValueMaps = maps;
   // SQL retains the preview options for cache validation. The backend reuses the validated encoding.
   if (isDelimitedFormat(format) && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
     options.encoding = currentPreview.effectiveEncoding;
@@ -1108,6 +1122,7 @@ function assignSelectedSource(source: string | File) {
   selectedSource.value = source;
   preview.value = null;
   columnMapping.value = {};
+  excelRules.value = [];
   columnGenerators.value = {};
   generatedColumns.value = [];
   columnDataTypes.value = {};
@@ -1137,6 +1152,7 @@ function activateBatchTask(index: number) {
   preview.value = task.preview;
   columnMapping.value = { ...task.columnMapping };
   skippedTargets.value = task.skippedTargets ?? new Map();
+  excelRules.value = (task.excelRules ?? []).map((rule) => ({ ...rule }));
   columnGenerators.value = { ...task.columnGenerators };
   generatedColumns.value = (task.generatedColumns || []).map((col) => ({ ...col }));
   columnDataTypes.value = { ...task.columnDataTypes };
@@ -1149,6 +1165,7 @@ function saveActiveBatchTask() {
   task.tableName = newTableName.value.trim();
   task.columnMapping = { ...columnMapping.value };
   task.skippedTargets = skippedTargets.value;
+  task.excelRules = excelRules.value.map((rule) => ({ ...rule }));
   task.columnGenerators = { ...columnGenerators.value };
   task.generatedColumns = generatedColumns.value.map((col) => ({ ...col }));
   task.columnDataTypes = { ...columnDataTypes.value };
@@ -1200,6 +1217,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           tableName: uniqueTableName(tableBase, usedNames),
           preview: taskPreview,
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
+          excelRules: [],
           columnGenerators: {},
           generatedColumns: [],
           columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value, taskPreview.fileType === "sql"),
@@ -1735,7 +1753,7 @@ function canOpenStep(step: TableImportWizardStep) {
     if (step === "review") return canImport.value;
   }
   if (step === "mapping") return !!preview.value && existingTargetMetadataReady.value;
-  if (step === "review") return !!preview.value && existingTargetMetadataReady.value && mappingValidation.value.valid && !conflictPolicyError.value;
+  if (step === "review") return !!preview.value && existingTargetMetadataReady.value && mappingValidation.value.valid && (sourceFormat.value !== "excel" || !!excelMaps.value) && !conflictPolicyError.value;
   return false;
 }
 
@@ -1984,7 +2002,7 @@ async function startBatchImport() {
           filePath: task.preview.filePath,
           sourceRef: task.preview.sourceRef || null,
           sourceFormat: task.format,
-          parseOptions: importParseOptions(task.format, task.preview, task.sheetName),
+          parseOptions: importParseOptions(task.format, task.preview, task.sheetName, excelValueMappings(task.excelRules ?? [], ruleColumns(sourceMappings))),
           mappings,
           mode: "append",
           createTable: true,
@@ -2133,6 +2151,7 @@ async function reloadBatchPreviews(change: "text" | "rows") {
       if (requestId !== batchPreviewRequestId) return;
       task.preview = nextPreview;
       task.skippedTargets = undefined;
+      task.excelRules = [];
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
       task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value, nextPreview.fileType === "sql");
     }
@@ -2197,7 +2216,10 @@ watch([titleRow, dataStartRow, lastDataRow], () => {
 });
 watch([sourceFormat, trimValues, emptyStringAsNull, selectedSheet, jsonShape, previewLimit], schedulePreviewReload);
 watch([textEncoding, decimalSeparator], schedulePreviewReloadForTextOptions);
-watch([newTableName, columnMapping, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
+watch([selectedSheet, sourceFormat, titleRow], () => {
+  if (!isBatchImport.value) excelRules.value = [];
+});
+watch([newTableName, columnMapping, excelRules, columnGenerators, generatedColumns, columnDataTypes], saveActiveBatchTask, { deep: true });
 watch(wizardStep, (step) => {
   if (step !== "mapping") {
     closeDataTypePicker();
@@ -2838,6 +2860,7 @@ watch(rawProgressPercent, (percent) => {
                   </div>
                 </div>
               </div>
+              <ExcelValueMappings v-if="sourceFormat === 'excel'" v-model="excelRules" :columns="excelColumns" :invalid="!excelMaps" />
             </div>
 
             <div class="min-w-0 rounded-md border">
@@ -2877,7 +2900,7 @@ watch(rawProgressPercent, (percent) => {
                         }"
                       >
                         <span class="block truncate" :class="{ 'line-through': isSourceColumnSkipped(preview.columns[colIndex]) }" :data-cell-skipped="isSourceColumnSkipped(preview.columns[colIndex]) ? 'true' : undefined">
-                          {{ formatTableImportPreviewCell(cell, columnGenerators[preview.columns[colIndex]], rowIndex, preview.fileType === "sql") }}
+                          {{ formatTableImportPreviewCell(previewValue(cell, preview.columns[colIndex]), columnGenerators[preview.columns[colIndex]], rowIndex, preview.fileType === "sql") }}
                         </span>
                       </td>
                       <td v-for="genCol in activeGeneratedColumns" :key="genCol.id" class="max-w-[180px] border-b border-r px-2 py-1.5 font-mono text-primary/80 bg-muted/5 transition-colors">

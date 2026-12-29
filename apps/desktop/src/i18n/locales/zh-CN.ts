@@ -10094,6 +10094,11 @@ export default withEnglishFallback({
     },
   },
   tableImport: {
+    excelRuleAdd: "添加值映射",
+    excelRuleFrom: "原值",
+    excelRuleTo: "替换为",
+    excelRuleHint: "按列精确匹配文本，未匹配的值保持不变。",
+    excelRuleInvalid: "请填写两项值，同一列的原值不能重复。",
     previewImportWriteSql: "预览导入 SQL",
     copyImportWriteSql: "复制 SQL",
     openImportWriteSql: "在新查询中打开",

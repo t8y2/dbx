@@ -7560,6 +7560,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Avtomatik",
   },
   tableImport: {
+    excelRuleAdd: "Dəyər uyğunluğu əlavə et",
+    excelRuleFrom: "İlkin dəyər",
+    excelRuleTo: "Yeni dəyər",
+    excelRuleHint: "Mətn sütun üzrə dəqiq uyğunlaşdırılır. Digər dəyərlər dəyişmir.",
+    excelRuleInvalid: "Hər iki dəyəri daxil edin. Eyni sütunda ilkin dəyəri təkrarlamayın.",
     title: "Cədvəl məlumatlarını idxal et",
     titleDatabase: "Məlumatları idxal et",
     target: "Hədəf cədvəl",

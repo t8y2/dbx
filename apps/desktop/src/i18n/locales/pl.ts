@@ -8266,6 +8266,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Automatycznie",
   },
   tableImport: {
+    excelRuleAdd: "Dodaj mapowanie wartości",
+    excelRuleFrom: "Pierwotna wartość",
+    excelRuleTo: "Zamień na",
+    excelRuleHint: "Dokładne dopasowanie tekstu w kolumnie. Inne wartości pozostają bez zmian.",
+    excelRuleInvalid: "Uzupełnij obie wartości i nie powtarzaj pierwotnej wartości w jednej kolumnie.",
     title: "Aktualizacja zabezpieczeń danych",
     titleDatabase: "Importuj dane",
     minimize: "Minimalizuj import",

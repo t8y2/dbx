@@ -10321,6 +10321,11 @@ export default withEnglishFallback({
     batchSizeAuto: "Авто",
   },
   tableImport: {
+    excelRuleAdd: "Добавить замену значений",
+    excelRuleFrom: "Исходное значение",
+    excelRuleTo: "Заменить на",
+    excelRuleHint: "Заменяется только точно совпадающий текст в каждом столбце.",
+    excelRuleInvalid: "Заполните оба значения. Исходные значения в одном столбце не должны повторяться.",
     title: "Импорт данных таблицы",
     titleDatabase: "Импорт данных",
     minimize: "Свернуть окно импорта",

@@ -1,5 +1,11 @@
 package com.dbx.agent.dameng;
 
+import java.util.jar.JarOutputStream;
+import java.util.jar.JarEntry;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import org.junit.jupiter.api.io.TempDir;
+import com.dbx.agent.ConnectParams;
 import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.ExecuteQueryOptions;
 import com.dbx.agent.IndexInfo;
@@ -30,6 +36,7 @@ import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -143,6 +150,45 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
 
     private static final class SecondLoaderOnlyFixture {
     }
+
+    @Test
+    void poolIdentityTracksLoadedDriverContents(@TempDir Path dir) throws Exception {
+        Path driverJar = Path.of(dm.jdbc.driver.DmDriver.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Path helperJar = dir.resolve("helper.jar");
+        ConnectParams params = new ConnectParams();
+        params.setJdbc_driver_paths(List.of(driverJar.toString(), helperJar.toString()));
+        String originalIdentity = null;
+        for (int version : List.of(1, 2)) {
+            try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(helperJar))) {
+                String resource = LazyDriverHelper.class.getName().replace('.', '/') + ".class";
+                jar.putNextEntry(new JarEntry(resource));
+                try (var input = getClass().getClassLoader().getResourceAsStream(resource)) {
+                    input.transferTo(jar);
+                }
+                jar.putNextEntry(new JarEntry("version"));
+                jar.write(version);
+            }
+
+            DamengAgent first = new DamengAgent();
+            first.loadDriver(params);
+            var driver = first.connectionMetadataDriver("jdbc:dm://localhost");
+            try (URLClassLoader loader = (URLClassLoader) driver.getClass().getClassLoader()) {
+                first.disconnect();
+                DamengAgent second = new DamengAgent();
+                second.loadDriver(params);
+                assertSame(driver, first.connectionMetadataDriver("jdbc:dm://localhost"));
+                assertSame(driver, second.connectionMetadataDriver("jdbc:dm://localhost"));
+                // The helper is absent from the platform parent and has not been loaded before disconnect.
+                assertSame(loader, loader.loadClass(LazyDriverHelper.class.getName()).getClassLoader());
+                assertEquals(first.loadedDriverIdentity(), second.loadedDriverIdentity());
+                assertNotEquals(originalIdentity, second.loadedDriverIdentity());
+                originalIdentity = second.loadedDriverIdentity();
+                second.disconnect();
+            }
+        }
+    }
+
+    public static final class LazyDriverHelper { }
 
     @Test
     void physicalConnectionsDoNotEnableDbmsOutput() throws Exception {

@@ -175,6 +175,11 @@ public final class DamengAgent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected String loadedDriverIdentity() {
+        return externalDriver == null ? null : externalDriver.identity();
+    }
+
+    @Override
     protected Connection openConnection(ConnectParams params) throws Exception {
         return withSuppressedStdout(() -> {
             if (externalDriver == null) {

@@ -752,6 +752,7 @@ export const useConnectionStore = defineStore("connection", () => {
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
+    resetConnectionAttemptsForConfigChange,
     isConnectionClosedByUser,
     clearConnectionClosedByUser,
     disconnect,
@@ -773,7 +774,6 @@ export const useConnectionStore = defineStore("connection", () => {
     disconnectAndForgetConnectionPassword,
     retirePasswordAfterChange,
     warmConnection,
-    pendingConnectionWarmup,
     clearPoolWarmup,
     setBeforeConnectHandler,
   } = createConnectionLifecycle({
@@ -862,7 +862,7 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds,
     // Diagnostics and queued completion reads may run after a user disconnect.
     // Check again when the request actually starts, even if the tab is still open.
-    ensureConnected: (id, options) => ensureConnected(id, { ...options, skipIfClosedByUser: true }),
+    ensureConnected: (id, options) => ensureConnected(id, { ...options, passive: true, skipIfClosedByUser: true }),
     treeNodes,
     findConnectionNode,
     setDatabaseCompatibilityModesFromDatabases,
@@ -944,7 +944,7 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean } = {}): Promise<EtcdAccessCapabilities> {
+  async function ensureEtcdAccessCapabilities(connectionId: string, options: { force?: boolean; verifyHealth?: boolean; passive?: boolean } = {}): Promise<EtcdAccessCapabilities> {
     const config = getConfig(connectionId);
     if (config?.db_type !== "etcd") return unrestrictedEtcdAccess;
     const cached = etcdAccessCapabilities.value[connectionId];
@@ -953,7 +953,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (existing) return existing;
 
     const load = (async () => {
-      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false });
+      await ensureConnected(connectionId, { verifyHealth: options.verifyHealth ?? false, ...(options.passive ? { passive: true, skipIfClosedByUser: true } : {}) });
       const currentConfig = getConfig(connectionId);
       if (currentConfig?.db_type !== "etcd") return unrestrictedEtcdAccess;
       const generation = etcdAccessCapabilityGenerations.get(connectionId) ?? 0;
@@ -3757,7 +3757,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!cacheKey) return [];
     const connectionGeneration = sidebarTableSearchIndexConnectionGeneration(connectionId);
     const scopeGeneration = sidebarTableSearchIndexScopeGeneration(cacheKey);
-    await ensureConnected(connectionId);
+    await ensureConnected(connectionId, { passive: true, skipIfClosedByUser: true });
     const config = getConfig(connectionId);
     const objectTypes = sidebarIndexedObjectGroupTypes.has(parent.type) ? (objectTypesForGroupNode(parent.type) ?? undefined) : undefined;
     const pageSize = sidebarObjectGroupPageSize();
@@ -4378,6 +4378,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearPrimaryVisibleObjectNames(id);
       clearConnectionIdentifierQuote(id);
       clearConnectionPoolState(id);
+      resetConnectionAttemptsForConfigChange(id);
     }
     sidebarLayout.value = nextLayout;
     rebuildTreeNodes();
@@ -4447,6 +4448,7 @@ export const useConnectionStore = defineStore("connection", () => {
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     if (!runtimeConfigChanged) return;
+    resetConnectionAttemptsForConfigChange(config.id);
     clearEtcdAccessCapabilities(config.id);
     // Tabs opened before this edit keep whatever database they were created
     // with (queryStore snapshots it onto the tab); re-point the ones still on
@@ -4455,7 +4457,7 @@ export const useConnectionStore = defineStore("connection", () => {
     useQueryStore().syncTabsDatabaseForConnectionEdit(config.id, previousDatabase, config.database ?? "");
     clearPrimaryVisibleObjectNames(config.id);
     connectedIds.value.delete(config.id);
-    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记不该留下。
+    // 编辑连接会在保存后重新连上，不是"用户关闭"，标记和旧退避/熔断都不该留下。
     clearConnectionClosedByUser(config.id);
     clearSidebarStorageCaches(config.id);
     clearConnectionIdentifierQuote(config.id);
@@ -7562,7 +7564,7 @@ export const useConnectionStore = defineStore("connection", () => {
             });
           }
         }
-        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle";
+        const supportsLegacyPartitionGroups = supportsXuguChildMetadata || effectiveDbType === "oceanbase-oracle" || effectiveDbType === "dameng";
         if (supportsLegacyPartitionGroups || supportsMysqlTablePartitions(config)) {
           children.push({
             id: `${parentId}:__table-partitions`,
@@ -9607,7 +9609,6 @@ export const useConnectionStore = defineStore("connection", () => {
     ensureConnected,
     reconnectConnection,
     warmConnection,
-    pendingConnectionWarmup,
     loadConnectedConnectionRootForSidebarSearch,
     isTreeNodeChildrenLoaded,
     canUseLoadedTreeNodeToggle,

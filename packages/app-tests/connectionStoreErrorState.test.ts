@@ -605,3 +605,85 @@ test.each([
     restoreStorage();
   }
 });
+
+test("MySQL auth and host-blocked failures trip the passive circuit breaker and deduplicate concurrent connects", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  let connectAttempts = 0;
+  let releaseFirstConnect!: () => void;
+  globalThis.fetch = (async (input) => {
+    if (String(input) === "/api/connection/connect") {
+      connectAttempts += 1;
+      if (connectAttempts === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstConnect = resolve;
+        });
+        return new Response("MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'app'@'10.0.0.1' (using password: YES)", { status: 500 });
+      }
+      return jsonResponse("mysql-1");
+    }
+    return new Response("unexpected request", { status: 500 });
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    const mysqlConn: ConnectionConfig = { ...conn("mysql-1"), db_type: "mysql", host: "10.0.0.1", port: 3306, username: "app", password: "wrong", database: "prod" };
+    store.connections = [mysqlConn];
+
+    // Concurrent connect() + passive ensureConnected() collapse into a single handshake.
+    const explicit = store.connect(mysqlConn);
+    const passive = store.ensureConnected("mysql-1", { passive: true });
+    await vi.waitFor(() => assert.equal(connectAttempts, 1));
+    releaseFirstConnect();
+    await assert.rejects(() => explicit, /1045/);
+    await assert.rejects(() => passive, /1045/);
+    assert.equal(connectAttempts, 1);
+
+    // Passive reconnects and completion loaders must stay circuit-broken without new handshakes.
+    await assert.rejects(() => store.ensureConnected("mysql-1", { passive: true }), /1045/);
+    await assert.rejects(() => store.listCompletionTables("mysql-1", "prod"), /1045/);
+    await assert.rejects(() => store.listCompletionSchemas("mysql-1", "prod"), /1045/);
+    assert.equal(connectAttempts, 1);
+
+    // Explicit user reconnect bypasses and resets the circuit breaker immediately.
+    await store.connect(mysqlConn);
+    assert.equal(connectAttempts, 2);
+    assert.equal(store.connectedIds.has("mysql-1"), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
+test("passive MySQL reconnect recovers after a temporary server capacity rejection", async () => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  let now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  let attempts = 0;
+  globalThis.fetch = (async (input) => {
+    if (String(input) !== "/api/connection/connect") return new Response("unexpected request", { status: 500 });
+    attempts++;
+    if (attempts === 1) return new Response("MySQL connection failed: ERROR 1040 (08004): Too many connections", { status: 500 });
+    return jsonResponse("mysql-1");
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    store.connections = [{ ...conn("mysql-1"), db_type: "mysql", port: 3306, database: "prod" }];
+    await assert.rejects(() => store.ensureConnected("mysql-1", { passive: true }), /1040/);
+    await assert.rejects(() => store.listCompletionDatabases("mysql-1"), /1040/);
+    assert.equal(attempts, 1);
+    now += 15_000;
+    await store.ensureConnected("mysql-1", { passive: true });
+    assert.equal(attempts, 2);
+    assert.equal(store.connectedIds.has("mysql-1"), true);
+    assert.equal(store.connectionErrors["mysql-1"], undefined);
+  } finally {
+    clock.mockRestore();
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});

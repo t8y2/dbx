@@ -1,6 +1,5 @@
 // @vitest-environment happy-dom
 
-import { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { reactive, shallowRef } from "vue";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";

@@ -3,6 +3,7 @@ import { oracleRoutineOperationVerified } from "@/lib/table/oracleRoutineWrite";
 import { beginSourceSave, captureSourceIdentity } from "@/lib/table/objectSourceIdentity";
 import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { SchemaDiffObject } from "@/lib/schema/schemaDiff";
 import type { OracleRoutineIdentity, OracleRoutineOperation, OracleRoutinePlan, OracleRoutinePlanDraft, OracleRoutinePlanStep, OracleRoutineSnapshot, OracleRoutinePlanInput } from "@/types/schemaDiff";
 import { releaseOracleRoutineOperations, retainOracleRoutineOperations } from "@/lib/table/oracleRoutineOperationReferences";
@@ -37,7 +38,7 @@ export interface OracleRoutineDeployment {
   retainedOperationIds: string[];
   attemptedOperationIds: string[];
   disposed: boolean;
-  ddlPreferences?: { includeDdlStorage: boolean; compactDdlSql: boolean; separateDdlIndexes: boolean };
+  ddlPreferences?: DdlTextPreferences;
 }
 
 export function routineIdentityKey(identity: OracleRoutineIdentity): string {

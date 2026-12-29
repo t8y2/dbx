@@ -2372,6 +2372,8 @@ async fn execute_select_prepared(
     );
     let mut truncated = false;
 
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let rows_start = Instant::now();
     while let Some(row_result) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2392,6 +2394,10 @@ async fn execute_select_prepared(
                 *row_srid = srid;
             }
             values.push(value);
+        }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+            truncated = true;
+            break;
         }
         result_rows.push(values);
         spatial_values.push(row_srids);
@@ -2456,6 +2462,8 @@ async fn execute_select_text(
             .filter_map(|(index, col_type)| (*col_type == PgColType::Geometry).then_some(index)),
     );
     let mut truncated = false;
+    let mut budget = super::QuerySnapshotBudget::current();
+    let mut row_limit = row_limit;
 
     while let Some(message) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2477,6 +2485,12 @@ async fn execute_select_text(
                         .map(|c| client.decode(c.name()))
                         .collect::<Result<_, _>>()
                         .map_err(pg_error_to_string)?;
+                }
+                if result_rows.is_empty() {
+                    if let Some(limit) = &mut budget {
+                        row_limit =
+                            limit.include_columns(&columns, prepared_column_types.as_deref().unwrap_or_default());
+                    }
                 }
                 if result_rows.len() >= row_limit {
                     truncated = true;
@@ -2501,6 +2515,10 @@ async fn execute_select_text(
                             values.push(serde_json::Value::Null);
                         }
                     }
+                }
+                if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+                    truncated = true;
+                    break;
                 }
                 result_rows.push(values);
                 spatial_values.push(row_srids);

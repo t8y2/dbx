@@ -1649,6 +1649,17 @@ async function fetchScanBatchPage(maxIterations: number, options: { count?: numb
   return { result: filterScanResultToScope(scanned), metadataKeyCount: scanned.keys.length };
 }
 
+function advanceScan(result: RedisScanResult): number | undefined {
+  // Only a scan starting at zero requests DBSIZE. An empty final continuation
+  // can also mean every key was already loaded by a subtree scan.
+  const emptyDatabase = scanCursor.value === 0 && !result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value;
+  scanCursor.value = result.cursor;
+  hasMore.value = result.cursor !== 0 || result.cancelled === true;
+  if (!emptyDatabase && result.total_keys === 0) return undefined;
+  lastTotalKeys.value = result.total_keys;
+  return result.total_keys;
+}
+
 function appendScanResult(result: RedisScanResult, options: { updateTree?: boolean; buffer?: RedisKeyInfo[] } = {}): number {
   const newKeys = collectUniqueRedisKeys(result.keys, loadedKeyRaws);
   // 批次到达前端即为 TTL 的观测时刻，直连合并与 Fetch All 缓冲两条路径在此统一记录
@@ -1659,15 +1670,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
     appendFlatKeyRecords(newKeys);
   }
   const loadedCount = flatKeys.value.length + (options.buffer?.length ?? 0);
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  // DBSIZE is only called on the first batch page (cursor==0); subsequent
-  // pages return total_keys=0. Preserve the previously-fetched total when
-  // we get a zero from a continuation. A truly empty DB returns cursor==0
-  // and keys==[] along with total_keys==0, which we do record.
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) {
-    lastTotalKeys.value = result.total_keys;
-  }
+  const total = advanceScan(result);
 
   if (options.updateTree ?? true) {
     if (useFlatKeySearchRows.value) {
@@ -1686,7 +1689,7 @@ function appendScanResult(result: RedisScanResult, options: { updateTree?: boole
 
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : loadedCount,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
 
   return newKeys.length;
@@ -1701,12 +1704,10 @@ function bufferFetchAllScanResult(result: RedisScanResult, buffer: RedisKeyInfo[
     recordKeyTtlObservedAt(key);
     added++;
   }
-  scanCursor.value = result.cursor;
-  hasMore.value = result.cursor !== 0 || result.cancelled === true;
-  if (result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value)) lastTotalKeys.value = result.total_keys;
+  const total = advanceScan(result);
   connectionStore.updateRedisDbKeyStats(props.connectionId, props.db, {
     loaded: hasFilteredKeyRange.value ? undefined : baseLoadedCount + buffer.length,
-    total: result.total_keys > 0 || (!result.cancelled && result.cursor === 0 && result.keys.length === 0 && !hasFilteredKeyRange.value) ? result.total_keys : undefined,
+    total,
   });
   return added;
 }

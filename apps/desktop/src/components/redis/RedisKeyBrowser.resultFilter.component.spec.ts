@@ -275,3 +275,16 @@ it("continues a type-filtered scan past known matches and repeated nonmatching k
   expect(host.querySelector(rowSelector("other-type"))).toBeNull();
   expect(more.disabled).toBe(true);
 });
+
+it("keeps the database total when the final typed page contains only known keys", async () => {
+  saveRedisKeyBrowserState(stateKey, { searchPattern: "", searchMode: "key", fuzzyKeySearch: false, noExpiryOnly: false, keyTypeFilter: "hash" });
+  const cursors = mockScanPages((cursor) => ({ cursor: cursor === 0 ? 73 : 0, keys: ["order-other"] }));
+  await openBrowser();
+  const updates = vi.spyOn(useConnectionStore(), "updateRedisDbKeyStats");
+  const more = await waitElement<HTMLButtonElement>("[data-redis-load-more]");
+  more.click();
+  await vi.waitFor(() => expect(updates).toHaveBeenCalled());
+  expect(cursors).toEqual([0, 73]);
+  expect(updates).toHaveBeenLastCalledWith(connectionId, 0, { loaded: 1, total: undefined });
+  expect(more.disabled).toBe(true);
+});

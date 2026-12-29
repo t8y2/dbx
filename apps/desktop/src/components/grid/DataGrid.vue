@@ -340,7 +340,7 @@ import { resolveDataGridRowNumberLabel } from "@/lib/dataGrid/dataGridRowNumber"
 import { buildVisibleColumnSearchCandidates, computeColumnSearchScrollLeft, type DataGridSearchTarget } from "@/lib/dataGrid/dataGridColumnSearch";
 import { resolveCrosshairTarget, type CrosshairTarget } from "@/lib/dataGrid/crosshairHighlight";
 import { DATA_GRID_DARK_NEW_ROW_BG, DATA_GRID_DARK_STRIPED_ROW_BG, DATA_GRID_LIGHT_NEW_ROW_BG, DATA_GRID_LIGHT_STRIPED_ROW_BG, dataGridActiveRowBackground, dataGridConnectionColors } from "@/lib/dataGrid/dataGridPaintTheme";
-import { createRowLowerTextCache } from "@/lib/dataGrid/dataGridRowLowerText";
+import { createRowLowerTextCache, dataGridCellSearchText } from "@/lib/dataGrid/dataGridRowLowerText";
 import { dataGridPreviewLabelKey, dataGridSaveActionMode, dataGridSaveToolbarState } from "@/lib/dataGrid/dataGridSaveUi";
 import { buildDataGridSavedRowRefreshPlan, dataGridSavedRowRefreshPatches, executeDataGridSavedRowRefreshQuery } from "@/lib/dataGrid/dataGridSavedRowRefresh";
 import type { QueryEditabilityReason } from "@/lib/sql/sqlAnalysis";
@@ -9592,7 +9592,7 @@ let objectCellFormatCache = new WeakMap<object, Map<number, string>>();
 // The row cache already stores the formatted, normalized search text.
 // A full scan through the display cache evicts the viewport and builds a
 // composite string key for every cell, even when all values are distinct.
-const rowLowerTextCache = createRowLowerTextCache(formatCell);
+const rowLowerTextCache = createRowLowerTextCache((value, columnIndex) => dataGridCellSearchText(formatCell(value, columnIndex), value, displayColumnFormatters.value[columnIndex]));
 watch(deferredClientSearchText, (query) => {
   if (!query) rowLowerTextCache.clear();
 });

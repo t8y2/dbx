@@ -8,6 +8,13 @@ import (
 	"testing"
 )
 
+func TestTrinoDoesNotInventAHiveCatalog(t *testing.T) {
+	config, err := parseConnectionConfig(connectParams{Host: "example.org", DatabaseType: "kyuubi", URLParams: "hivevar:kyuubi.engine.type=TRINO"})
+	if err != nil || !config.isKyuubiTrino() || config.Database != "" {
+		t.Fatalf("unexpected Trino database %q, %v", config.Database, err)
+	}
+}
+
 func TestTrinoRPCScopesMetadataAndStatementsByCatalog(t *testing.T) {
 	behavior := &scriptedBehavior{
 		query: func(ctx context.Context, query string) (driver.Rows, error) {
@@ -17,13 +24,19 @@ func TestTrinoRPCScopesMetadataAndStatementsByCatalog(t *testing.T) {
 			case `SHOW SCHEMAS FROM "sales""db"`:
 				return newScriptedRows(ctx, []string{"Schema"}, []string{"STRING"}, [][]driver.Value{{"ops's"}, {"other"}}), nil
 			case `SELECT table_name, table_type FROM "sales""db".information_schema.tables WHERE table_schema = 'ops''s' ORDER BY table_name`:
-				return newScriptedRows(ctx, []string{"table_name", "table_type"}, []string{"STRING", "STRING"}, [][]driver.Value{{"base", "BASE TABLE"}, {"events", "VIEW"}, {"logs", "VIEW"}}), nil
+				return newScriptedRows(ctx, []string{"table_name", "table_type"}, []string{"STRING", "STRING"}, [][]driver.Value{{"base", "BASE TABLE"}, {"events", "VIEW"}, {"logs", "VIEW"}, {"mv", "MATERIALIZED VIEW"}}), nil
 			case `SELECT column_name, data_type, is_nullable, column_default, comment FROM "sales""db".information_schema.columns WHERE table_schema = 'ops''s' AND table_name = 'events' ORDER BY ordinal_position`:
 				return newScriptedRows(ctx, []string{"column_name", "data_type", "is_nullable", "column_default", "comment"}, []string{"STRING", "STRING", "STRING", "STRING", "STRING"}, [][]driver.Value{{"id", "bigint", "NO", "42", "编号"}}), nil
 			case `SELECT comment FROM system.metadata.table_comments WHERE catalog_name = 'sales"db' AND schema_name = 'ops''s' AND table_name = 'events'`:
 				return newScriptedRows(ctx, []string{"comment"}, []string{"STRING"}, [][]driver.Value{{"事件表"}}), nil
 			case `SHOW CREATE VIEW "sales""db"."ops's"."events"`:
 				return newScriptedRows(ctx, []string{"ddl"}, []string{"STRING"}, [][]driver.Value{{"CREATE VIEW events AS SELECT 1"}}), nil
+			case `SELECT table_name, comment FROM system.metadata.table_comments WHERE catalog_name = 'sales"db' AND schema_name = 'ops''s'`:
+				return newScriptedRows(ctx, []string{"table_name", "comment"}, []string{"STRING", "STRING"}, [][]driver.Value{{"mv", "summary"}}), nil
+			case `SHOW CREATE TABLE "sales""db"."ops's"."mv"`:
+				return nil, errors.New("relation is a materialized view")
+			case `SHOW CREATE MATERIALIZED VIEW "sales""db"."ops's"."mv"`:
+				return newScriptedRows(ctx, []string{"ddl"}, []string{"STRING"}, [][]driver.Value{{"CREATE MATERIALIZED VIEW mv AS SELECT 1"}}), nil
 			case "SELECT 1":
 				return newScriptedRows(ctx, []string{"n"}, []string{"INT"}, [][]driver.Value{{1}}), nil
 			}
@@ -60,6 +73,17 @@ func TestTrinoRPCScopesMetadataAndStatementsByCatalog(t *testing.T) {
 				t.Fatalf("got %#v, %v; want %#v", got, err, tt.want)
 			}
 		})
+	}
+	s.config.Database = `sales"db`
+	objects, err := s.listObjects("", schema, metadataListConstraints{ObjectTypes: []string{"MATERIALIZED_VIEW"}})
+	if err != nil || len(objects) != 1 || objects[0].ObjectType != "MATERIALIZED_VIEW" || objects[0].Name != "mv" || objects[0].Comment == nil || *objects[0].Comment != "summary" {
+		t.Fatalf("configured catalog or materialized view lost: %#v, %v", objects, err)
+	}
+	for _, kind := range []string{"MATERIALIZED_VIEW", ""} {
+		ddl, err := s.getTableDDL("", schema, "mv", kind)
+		if err != nil || ddl != "CREATE MATERIALIZED VIEW mv AS SELECT 1\n" {
+			t.Fatalf("materialized view DDL: %q, %v", ddl, err)
+		}
 	}
 	for _, method := range []string{"execute_query", "execute_query_page"} {
 		if _, _, err := s.dispatch(method, rawParams(params)); err != nil {

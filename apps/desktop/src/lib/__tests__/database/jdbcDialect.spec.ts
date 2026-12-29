@@ -923,6 +923,11 @@ it("keeps a Kyuubi Trino catalog separate from its execution and metadata schema
   expect(connectionObjectTreeNodeSchema(config, "iceberg")).toBeUndefined();
   expect(connectionDatabaseMetadataSchema(config, "iceberg")).toBe("");
   expect(connectionDatabaseMetadataSchema(config, "iceberg", "sales")).toBe("sales");
+  for (const prefix of ["hiveconf:", "hivevar:"]) {
+    const session = { db_type: "kyuubi", url_params: prefix + "kyuubi.engine.type=TRINO" } as const;
+    expect(connectionObjectTreeQuerySchema(session, "app")).toBe("");
+    expect(connectionObjectTreeQuerySchema({ ...session, url_params: "set:" + session.url_params }, "app")).toBe("app");
+  }
   expect(connectionObjectTreeQuerySchema({ ...config, host: "spark.example.org" }, "app")).toBe("app");
   expect(connectionObjectTreeQuerySchema({ ...config, url_params: "#kyuubi.engine.type=SPARK" }, "app")).toBe("app");
   expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", database_info: { compatibilityMode: "trino" } }, "app")).toBe("");

@@ -96,7 +96,7 @@ func TestGetObjectSourceReturnsProtocolObject(t *testing.T) {
 	}
 }
 
-func TestKyuubiTrinoUsesDoubleQuotesForMetadataFallbacksAndDDL(t *testing.T) {
+func TestKyuubiTrinoUsesDoubleQuotesForConfiguredCatalogAndDDL(t *testing.T) {
 	behavior := &scriptedBehavior{
 		getTables: func(context.Context, string, string, []string) (gohive.MetadataResult, error) {
 			return gohive.MetadataResult{}, errors.New("metadata unsupported")
@@ -110,11 +110,11 @@ func TestKyuubiTrinoUsesDoubleQuotesForMetadataFallbacksAndDDL(t *testing.T) {
 				return newScriptedRows(ctx, []string{"version"}, []string{"STRING"}, [][]driver.Value{{"1.10.0"}}), nil
 			case "SELECT CURRENT_USER()":
 				return newScriptedRows(ctx, []string{"current_user"}, []string{"STRING"}, [][]driver.Value{{"dbx"}}), nil
-			case `SHOW TABLES IN "analytics"`:
-				return newScriptedRows(ctx, []string{"table_name"}, []string{"STRING"}, [][]driver.Value{{`event"log`}}), nil
-			case `DESCRIBE "analytics"."event""log"`:
+			case `SELECT table_name, table_type FROM "default".information_schema.tables WHERE table_schema = 'analytics' ORDER BY table_name`:
+				return newScriptedRows(ctx, []string{"table_name", "table_type"}, []string{"STRING", "STRING"}, [][]driver.Value{{`event"log`, "BASE TABLE"}}), nil
+			case `SELECT column_name, data_type, is_nullable, column_default, comment FROM "default".information_schema.columns WHERE table_schema = 'analytics' AND table_name = 'event"log' ORDER BY ordinal_position`:
 				return newScriptedRows(ctx, []string{"col_name", "data_type", "comment"}, []string{"STRING", "STRING", "STRING"}, [][]driver.Value{{"id", "bigint", ""}}), nil
-			case `SHOW CREATE TABLE "analytics"."event""log"`:
+			case `SHOW CREATE TABLE "default"."analytics"."event""log"`:
 				return newScriptedRows(ctx, []string{"create_table"}, []string{"STRING"}, [][]driver.Value{{`CREATE TABLE "analytics"."event""log" ("id" bigint)`}}), nil
 			default:
 				return nil, errors.New("unexpected query: " + query)
@@ -124,6 +124,7 @@ func TestKyuubiTrinoUsesDoubleQuotesForMetadataFallbacksAndDDL(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	server.params.DatabaseType = "kyuubi"
 	server.config.DatabaseType = "kyuubi"
+	server.config.Database = "default"
 	server.config.HiveConfiguration = map[string]string{"set:hivevar:kyuubi.engine.type": "TRINO"}
 
 	info, err := server.connectionInfo()

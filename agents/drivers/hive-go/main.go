@@ -443,7 +443,7 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		)
 		return result, false, err
 	case "get_table_ddl":
-		result, err := server.getTableDDL(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"), "TABLE")
+		result, err := server.getTableDDL(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"), firstNonEmpty(stringParam(params, "object_type"), stringParam(params, "objectType")))
 		return result, false, err
 	case "get_explain_info":
 		result, err := server.getExplainInfo(stringParam(params, "sql"))

@@ -292,6 +292,7 @@ func (server *server) listSchemas(database string, visibleSchemas []string) ([]s
 	}
 	var databases []databaseInfo
 	if server.config.isKyuubiTrino() {
+		database = firstNonEmpty(database, server.config.Database)
 		statement := "SHOW SCHEMAS"
 		if database != "" {
 			statement += " FROM " + server.quoteIdentifier(database)
@@ -323,7 +324,7 @@ func (server *server) listSchemas(database string, visibleSchemas []string) ([]s
 }
 
 func (server *server) listTables(database, schema string, constraints metadataListConstraints) ([]tableInfo, error) {
-	if server.config.isKyuubiTrino() && database != "" {
+	if server.config.isKyuubiTrino() {
 		return server.trinoTables(database, schema, constraints)
 	}
 	schema = firstNonEmpty(schema, server.config.Database)
@@ -465,15 +466,16 @@ func showViewsUnsupported(err error) bool {
 }
 
 func (server *server) listObjects(database, schema string, constraints metadataListConstraints) ([]objectInfo, error) {
-	if !acceptsHiveTable(constraints.ObjectTypes) && !(server.supportsRoutines() && acceptsHiveRoutine(constraints.ObjectTypes)) {
+	trino := server.config.isKyuubiTrino()
+	includeTables := acceptsHiveTable(constraints.ObjectTypes) || (trino && len(hiveTableTypes(constraints.ObjectTypes)) > 0)
+	if !includeTables && !(server.supportsRoutines() && acceptsHiveRoutine(constraints.ObjectTypes)) {
 		return []objectInfo{}, nil
 	}
-	trino := server.config.isKyuubiTrino() && database != ""
 	if !trino {
 		schema = firstNonEmpty(schema, server.config.Database)
 	}
 	values := make([]objectInfo, 0)
-	if acceptsHiveTable(constraints.ObjectTypes) {
+	if includeTables {
 		tables, err := server.listTables(database, schema, constraints)
 		if err != nil {
 			return nil, err
@@ -640,7 +642,7 @@ func (server *server) getColumns(database, schema, table string) ([]columnInfo, 
 	if strings.TrimSpace(table) == "" {
 		return nil, errors.New("table is required")
 	}
-	if server.config.isKyuubiTrino() && database != "" {
+	if server.config.isKyuubiTrino() {
 		return server.trinoColumns(database, schema, table)
 	}
 	schema = firstNonEmpty(schema, server.config.Database)
@@ -697,7 +699,7 @@ func (server *server) getTableComment(database, schema, table string) (*string, 
 	if strings.TrimSpace(table) == "" {
 		return nil, errors.New("table is required")
 	}
-	if server.config.isKyuubiTrino() && database != "" {
+	if server.config.isKyuubiTrino() {
 		return server.trinoTableComment(database, schema, table)
 	}
 	schema = firstNonEmpty(schema, server.config.Database)
@@ -756,20 +758,36 @@ func (server *server) getTableDDL(database, schema, table, objectType string) (s
 	}
 	name := server.qualifiedName(schema, table)
 	kind := "TABLE"
-	if server.config.isKyuubiTrino() && database != "" {
+	if server.config.isKyuubiTrino() {
 		var err error
 		name, err = server.trinoTableName(database, schema, table)
 		if err != nil {
 			return "", err
 		}
-		if strings.EqualFold(objectType, "VIEW") {
+		switch strings.ToUpper(strings.ReplaceAll(objectType, "_", " ")) {
+		case "VIEW":
 			kind = "VIEW"
+		case "MATERIALIZED VIEW":
+			kind = "MATERIALIZED VIEW"
 		}
 	}
 	result, err := server.executeQuery(queryOptions{
 		SQL:     "SHOW CREATE " + kind + " " + name,
 		MaxRows: metadataQueryLimit,
 	})
+	if err != nil && server.config.isKyuubiTrino() && kind == "TABLE" {
+		// A generic get_table_ddl request may not carry a relation kind.
+		msg := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(msg, "materialized view"):
+			kind = "MATERIALIZED VIEW"
+		case strings.Contains(msg, "is a view"), strings.Contains(msg, "is of type view"):
+			kind = "VIEW"
+		}
+		if kind != "TABLE" {
+			result, err = server.executeQuery(queryOptions{SQL: "SHOW CREATE " + kind + " " + name, MaxRows: metadataQueryLimit})
+		}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -786,7 +804,7 @@ func (server *server) getTableDDL(database, schema, table, objectType string) (s
 }
 
 func (server *server) getObjectSource(database, schema, name, objectType string) (objectSource, error) {
-	if !server.config.isKyuubiTrino() || database == "" {
+	if !server.config.isKyuubiTrino() {
 		schema = firstNonEmpty(schema, database, server.config.Database)
 	}
 	var source string
@@ -881,7 +899,10 @@ func (server *server) completionAssistantSearch(input completionAssistantRequest
 		maxResults = 200
 	}
 	schemas := []string{firstNonEmpty(input.Schema, input.Database, server.config.Database)}
-	trino := server.config.isKyuubiTrino() && input.Database != ""
+	trino := server.config.isKyuubiTrino()
+	if trino {
+		input.Database = firstNonEmpty(input.Database, server.config.Database)
+	}
 	if input.GlobalSearch || (trino && input.Schema == "") {
 		listed, err := server.listSchemas(input.Database, nil)
 		if err != nil {

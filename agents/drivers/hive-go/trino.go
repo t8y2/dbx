@@ -27,13 +27,19 @@ func trinoLiteral(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
+func (s *server) trinoNamespace(catalog, suffix string) string {
+	if name := firstNonEmpty(catalog, s.config.Database); name != "" {
+		return s.quoteIdentifier(name) + "." + suffix
+	}
+	return suffix
+}
+
 func (s *server) trinoTables(catalog, schema string, constraints metadataListConstraints) ([]tableInfo, error) {
 	types := hiveTableTypes(constraints.ObjectTypes)
 	if len(types) == 0 || strings.TrimSpace(schema) == "" {
 		return []tableInfo{}, nil
 	}
-	statement := "SELECT table_name, table_type FROM " + s.quoteIdentifier(catalog) +
-		".information_schema.tables WHERE table_schema = " + trinoLiteral(schema) + " ORDER BY table_name"
+	statement := "SELECT table_name, table_type FROM " + s.trinoNamespace(catalog, "information_schema.tables") + " WHERE table_schema = " + trinoLiteral(schema) + " ORDER BY table_name"
 	result, err := s.executeQuery(queryOptions{SQL: statement, MaxRows: metadataQueryLimit})
 	if err != nil {
 		return nil, err
@@ -41,19 +47,39 @@ func (s *server) trinoTables(catalog, schema string, constraints metadataListCon
 	tables := make([]tableInfo, 0, len(result.Rows))
 	for _, row := range result.Rows {
 		name := rowString(row, 0)
-		kind := normalizeHiveTableType(rowString(row, 1))
+		kind := strings.ToUpper(strings.ReplaceAll(rowString(row, 1), "_", " "))
+		if kind == "BASE TABLE" {
+			kind = "TABLE"
+		}
 		if name != "" && containsString(types, kind) && metadataNameMatches(name, constraints.Filter) {
-			tables = append(tables, tableInfo{Name: name, TableType: kind})
+			tables = append(tables, tableInfo{Name: name, TableType: strings.ReplaceAll(kind, " ", "_")})
 		}
 	}
-	return applyMetadataWindow(tables, constraints.Offset, constraints.Limit), nil
+	tables = applyMetadataWindow(tables, constraints.Offset, constraints.Limit)
+	if len(tables) == 0 {
+		return tables, nil
+	}
+	// Table comments are optional. Avoid one query per object and keep the
+	// listing usable when the system catalog is inaccessible.
+	filter := trinoCommentFilter(firstNonEmpty(catalog, s.config.Database), schema)
+	comments, err := s.executeQuery(queryOptions{SQL: "SELECT table_name, comment FROM system.metadata.table_comments WHERE " + filter, MaxRows: metadataQueryLimit})
+	if err == nil {
+		byName := make(map[string]*string, len(comments.Rows))
+		for _, row := range comments.Rows {
+			byName[rowString(row, 0)] = optionalString(rowString(row, 1))
+		}
+		for i := range tables {
+			tables[i].Comment = byName[tables[i].Name]
+		}
+	}
+	return tables, nil
 }
 
 func (s *server) trinoTableName(catalog, schema, table string) (string, error) {
 	if strings.TrimSpace(schema) == "" {
 		return "", errors.New("Trino schema is required for a catalog-qualified table")
 	}
-	return s.quoteIdentifier(catalog) + "." + s.qualifiedName(schema, table), nil
+	return s.trinoNamespace(catalog, s.qualifiedName(schema, table)), nil
 }
 
 func (s *server) trinoColumns(catalog, schema, table string) ([]columnInfo, error) {
@@ -62,8 +88,7 @@ func (s *server) trinoColumns(catalog, schema, table string) ([]columnInfo, erro
 	}
 	// SHOW COLUMNS omits nullability and defaults. Keep those attributes when
 	// switching away from unscoped HiveServer2 metadata.
-	statement := "SELECT column_name, data_type, is_nullable, column_default, comment FROM " + s.quoteIdentifier(catalog) +
-		".information_schema.columns WHERE table_schema = " + trinoLiteral(schema) + " AND table_name = " + trinoLiteral(table) + " ORDER BY ordinal_position"
+	statement := "SELECT column_name, data_type, is_nullable, column_default, comment FROM " + s.trinoNamespace(catalog, "information_schema.columns") + " WHERE table_schema = " + trinoLiteral(schema) + " AND table_name = " + trinoLiteral(table) + " ORDER BY ordinal_position"
 	result, err := s.executeQuery(queryOptions{SQL: statement, MaxRows: metadataQueryLimit})
 	if err != nil {
 		return nil, err
@@ -82,9 +107,16 @@ func (s *server) trinoColumns(catalog, schema, table string) ([]columnInfo, erro
 	return columns, nil
 }
 
+func trinoCommentFilter(catalog, schema string) string {
+	target := "current_catalog"
+	if catalog != "" {
+		target = trinoLiteral(catalog)
+	}
+	return "catalog_name = " + target + " AND schema_name = " + trinoLiteral(schema)
+}
+
 func (s *server) trinoTableComment(catalog, schema, table string) (*string, error) {
-	statement := "SELECT comment FROM system.metadata.table_comments WHERE catalog_name = " + trinoLiteral(catalog) +
-		" AND schema_name = " + trinoLiteral(schema) + " AND table_name = " + trinoLiteral(table)
+	statement := "SELECT comment FROM system.metadata.table_comments WHERE " + trinoCommentFilter(firstNonEmpty(catalog, s.config.Database), schema) + " AND table_name = " + trinoLiteral(table)
 	result, err := s.executeQuery(queryOptions{SQL: statement, MaxRows: 1})
 	if err != nil || len(result.Rows) == 0 {
 		return nil, err

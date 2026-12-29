@@ -199,9 +199,6 @@ func parseConnectionConfig(params connectParams) (connectionConfig, error) {
 			config.Password = parsed.password
 		}
 	}
-	if config.Database == "" {
-		config.Database = defaultHiveDatabase
-	}
 
 	urlSections := parseHiveParameterSections(params.URLParams)
 	values := urlSections.session
@@ -244,6 +241,9 @@ func parseConnectionConfig(params connectParams) (connectionConfig, error) {
 		config.Endpoints = parsed.endpoints
 	}
 	applyOpenSessionVariables(&config, values, hiveConfs, hiveVars)
+	if config.Database == "" && !config.isKyuubiTrino() {
+		config.Database = defaultHiveDatabase
+	}
 	if err := applyDelegationToken(&config, values); err != nil {
 		return connectionConfig{}, err
 	}

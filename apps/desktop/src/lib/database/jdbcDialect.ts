@@ -329,7 +329,7 @@ export function connectionUsesDatabaseObjectTreeMode(connection?: JdbcDialectCon
 export function isKyuubiTrinoConnection(connection?: JdbcDialectConnection): boolean {
   if (connection?.db_type !== "kyuubi") return false;
   const mode = connection.database_info?.compatibilityMode?.trim().toLowerCase();
-  const engineSetting = /(?:^|[;?#&])\s*(?:set:hive(?:var|conf):)?kyuubi\.engine\.type\s*=\s*([^;?#&]+)/i;
+  const engineSetting = /(?:^|[;?#&])\s*(?:hive(?:var|conf):)?kyuubi\.engine\.type\s*=\s*([^;?#&]+)/i;
   // hive-go ignores a stale JDBC URL for a structured host.
   const jdbcEngine = connection.host?.trim() ? undefined : engineSetting.exec(connection.connection_string ?? "")?.[1];
   const engine = engineSetting.exec(connection.url_params ?? "")?.[1] ?? jdbcEngine;

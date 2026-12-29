@@ -19,6 +19,7 @@ COPY scripts/ scripts/
 COPY plugins/ plugins/
 COPY crates/dbx-core/assets/database-drivers.manifest.json crates/dbx-core/assets/database-drivers.manifest.json
 COPY crates/dbx-sql-core/assets/jdbc-dialect-rules.json crates/dbx-sql-core/assets/jdbc-dialect-rules.json
+COPY crates/dbx-ai-provider/assets/ai-api-key-policy.json crates/dbx-ai-provider/assets/ai-api-key-policy.json
 RUN pnpm build
 
 # Stage 2: Cross-compile Rust backend for the requested platform (native, no emulation)

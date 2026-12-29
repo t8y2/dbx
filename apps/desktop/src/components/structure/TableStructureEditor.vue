@@ -2829,6 +2829,29 @@ watch(
 const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle"));
 const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
+const editingOracleNotNullConstraint = shallowRef<ConstraintInfo>();
+const oracleNotNullColumns = computed(() => {
+  const targets = new Map<string, { column?: EditableStructureColumn }>();
+  if (!isOracleConstraintEditor.value || !structureCapabilities.value.alterNullability) return targets;
+
+  const primaryKeyColumns = new Set(constraintsForTab.value.filter((constraint) => constraint.constraint_type === "PRIMARY KEY").flatMap((constraint) => constraint.columns));
+  const columnsByOriginalName = new Map(columns.value.flatMap((column) => (column.original ? [[column.original.name, column] as const] : [])));
+  for (const constraint of constraintsForTab.value) {
+    if (constraint.constraint_type !== "NOT NULL" || constraint.enabled !== true || constraint.columns.length !== 1) continue;
+    const name = constraint.columns[0]!;
+    if (primaryKeyColumns.has(name)) continue;
+    const column = columnsByOriginalName.get(name);
+    if (column?.original?.is_nullable === false && !isColumnNullableDisabled(column)) {
+      targets.set(constraint.name, { column });
+    } else if (!columns.value.length) {
+      // The constraints tab can open before the field metadata has been requested.
+      targets.set(constraint.name, {});
+    }
+  }
+  return targets;
+});
+const canChangeOracleNotNull = computed(() => !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !oracleConstraintBusy.value && !oracleConstraintDraft.value && !existingPrimaryKeyDraft.value && !ddlDirty.value);
+
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
 const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
@@ -6769,6 +6792,33 @@ function isColumnNullableDisabled(column: EditableStructureColumn): boolean {
   if (databaseType.value === "starrocks" && (starRocksColumnDefinitionLocked(column, starrocksAlterContext.value) || column.original?.is_nullable)) return true;
   if (isSqlServerComputedChecked(column) && !isSqlServerComputedPersisted(column)) return true;
   return column.markedForDrop || column.isPrimaryKey || (!!column.original && !structureCapabilities.value.alterNullability);
+}
+
+async function resolveOracleNotNullColumn(constraint: ConstraintInfo) {
+  const target = oracleNotNullColumns.value.get(constraint.name);
+  if (!target || !canChangeOracleNotNull.value) return;
+  if (target.column) return target.column;
+
+  const identity = draftTargetIdentity();
+  const scope = { ...visibleTableStructureRefreshScope("constraints"), constraints: false, columns: true, tableComment: false };
+  await loadStructure(false, scope, true, { blockSecondaryMetadata: true, preserveDraft: true });
+  if (primaryKeyUnmounted || activeTab.value !== "constraints" || identity !== draftTargetIdentity() || !constraintsForTab.value.includes(constraint) || !canChangeOracleNotNull.value) return;
+  return oracleNotNullColumns.value.get(constraint.name)?.column;
+}
+
+async function editOracleNotNullColumn(constraint: ConstraintInfo) {
+  if (editingOracleNotNullConstraint.value === constraint) {
+    editingOracleNotNullConstraint.value = undefined;
+    return;
+  }
+  if (await resolveOracleNotNullColumn(constraint)) editingOracleNotNullConstraint.value = constraint;
+}
+
+async function toggleOracleNotNullRemoval(constraint: ConstraintInfo) {
+  const column = await resolveOracleNotNullColumn(constraint);
+  if (!column) return;
+  // Stage nullability on the same column draft as the Fields tab, then use its normal SQL preview and save flow.
+  column.isNullable = !column.isNullable;
 }
 
 function isColumnDefaultDisabled(column: EditableStructureColumn): boolean {
@@ -11051,26 +11101,43 @@ watch(
             <div v-else class="space-y-1.5">
               <div
                 v-for="constraint in constraintsForTab"
+                :data-constraint-row="constraint.name"
                 :key="constraint.name"
                 class="rounded-md border px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]"
                 :class="constraint.enabled === false && existingPrimaryKeyDraft?.name !== constraint.name ? 'opacity-60' : ''"
               >
-                <div class="flex flex-wrap items-center gap-1.5">
-                  <span class="font-mono font-medium">{{ constraint.name }}</span>
-                  <Badge variant="outline" class="shrink-0">{{ constraint.constraint_type }}</Badge>
-                  <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
-                  <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
-                  <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
-                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
-                  </template>
-                  <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Delete constraint ${constraint.name}`" :data-constraint-delete="constraint.name" @click="deleteOracleConstraint(constraint)">{{
-                      t("common.delete")
-                    }}</Button>
-                  </template>
+                <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3">
+                  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <span class="break-all font-mono font-medium">{{ constraint.name }}</span>
+                    <Badge variant="outline" class="shrink-0">{{ constraint.constraint_type }}</Badge>
+                    <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
+                    <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
+                  </div>
+                  <div class="flex items-center justify-end gap-1">
+                    <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
+                      <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
+                    </template>
+                    <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
+                      <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{
+                        t("common.edit")
+                      }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Delete constraint ${constraint.name}`" :data-constraint-delete="constraint.name" @click="deleteOracleConstraint(constraint)">{{
+                        t("common.delete")
+                      }}</Button>
+                    </template>
+                    <template v-if="oracleNotNullColumns.has(constraint.name)">
+                      <Button variant="ghost" size="sm" :disabled="!canChangeOracleNotNull" @click="editOracleNotNullColumn(constraint)">{{ t("common.edit") }}</Button>
+                      <Button variant="ghost" size="sm" :disabled="!canChangeOracleNotNull" @click="toggleOracleNotNullRemoval(constraint)">
+                        {{ t(oracleNotNullColumns.get(constraint.name)?.column?.isNullable ? "structureEditor.restore" : "common.delete") }}
+                      </Button>
+                    </template>
+                  </div>
                 </div>
+                <label v-if="editingOracleNotNullConstraint === constraint && oracleNotNullColumns.get(constraint.name)?.column" class="mt-1.5 flex w-fit items-center gap-1.5">
+                  <input data-oracle-not-null-constraint-input type="checkbox" :checked="oracleNotNullColumns.get(constraint.name)?.column?.isNullable === false" :disabled="!canChangeOracleNotNull" :class="structureCheckboxClass" @change="toggleOracleNotNullRemoval(constraint)" />
+                  {{ t("structureEditor.notNull") }}
+                </label>
                 <div v-if="oracleConstraintDraft?.original?.definition.name === constraint.name" class="mt-2 space-y-2" data-oracle-constraint-editor :data-constraint-editor="constraint.name">
                   <template v-if="oracleConstraintDraft.target?.kind === 'check'">
                     <Input v-model="oracleConstraintDraft.target.definition.name" :placeholder="t('structureEditor.constraintName')" :disabled="oracleConstraintBusy" />

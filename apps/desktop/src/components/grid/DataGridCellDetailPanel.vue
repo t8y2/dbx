@@ -2,6 +2,7 @@
 import DataGridCellDetailTextPreview from "@/components/grid/DataGridCellDetailTextPreview.vue";
 import DataGridLargeValuePreviewHint from "@/components/grid/DataGridLargeValuePreviewHint.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import { computed, ref, toRef, watch } from "vue";
 import { Code2, Copy, Download, Eye, FileDiff, FileUp, Pencil, RotateCcw, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
@@ -21,6 +22,7 @@ import type { DatabaseType } from "@/types/database";
 const { t } = useI18n();
 
 const props = defineProps<{
+  showZeroWidthChars?: boolean;
   detail: DataGridCellDetail;
   panelIsBottom: boolean;
   panelPinned?: boolean;
@@ -274,7 +276,7 @@ defineExpose({ openSearch });
             valueFillsHeight && !detail.imagePreviewUrl ? 'min-h-0 flex-1' : '',
           ]"
           @dblclick="emit('startEdit')"
-          >{{ presentedValuePreview }}</pre>
+        ><DataGridZeroWidthText v-if="showZeroWidthChars && !(detail.isNull ?? detail.value === null)" :text="presentedValuePreview" /><template v-else>{{ presentedValuePreview }}</template></pre>
         <DataGridLargeValuePreviewHint v-if="detail.isValuePreviewTruncated && !sideJsonView" :detail="detail" :style="transformOpen ? { display: 'none' } : null" :class="valueBesideImage ? 'col-start-1' : ''" />
       </div>
     </div>

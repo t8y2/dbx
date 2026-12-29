@@ -95,6 +95,7 @@ import ErrorBanner from "@/components/ui/ErrorBanner.vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import DataGridValueTransform from "@/components/grid/DataGridValueTransform.vue";
 import DataGridCellDetailPanel from "@/components/grid/DataGridCellDetailPanel.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import DataGridPagination from "@/components/grid/DataGridPagination.vue";
 import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
@@ -207,6 +208,7 @@ import {
 import { canApplyGridSelectionValue, canDeleteGridRowItem, canEditGridCellDetail, shouldShowQuickEntryDraftRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
 import { matchesResultClientFilter, type ResultClientFilter, type ResultClientFilterMode } from "@/lib/dataGrid/gridClientFilter";
 import { displayCellValue, firstLineCellDisplayValue, gridCellDisplayValue, limitDataGridCellDisplay, SQLSERVER_DATA_GRID_CELL_DISPLAY_MAX_LENGTH, type CellValue } from "@/lib/dataGrid/cellValue";
+import { ZERO_WIDTH_PATTERN, zeroWidthMeasureText } from "@/lib/dataGrid/zeroWidthChars";
 import { cellExternalUrl } from "@/lib/dataGrid/cellExternalUrl";
 import { getApplicablePreviewActions, type PreviewAction } from "@/lib/dataGrid/resultPreviewRegistry";
 import "@/lib/dataGrid/geometryMapPreview";
@@ -1155,6 +1157,7 @@ const paginationMaxRows = computed(() =>
 );
 const infiniteScrollMaxRows = computed(() => continuousQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows));
 const showWhitespaceEnabled = computed(() => settingsStore.editorSettings.dataGridShowWhitespace);
+const showZeroWidthCharsEnabled = computed(() => settingsStore.editorSettings.dataGridShowZeroWidthChars);
 const flatteningMultiLineEnabled = computed(() => settingsStore.editorSettings.flatteningMultiLineText);
 const dataGridStripedRows = computed(() => settingsStore.editorSettings.dataGridStripedRows);
 const expandedCellEditor = ref<{ rowId: number; col: number } | null>(null);
@@ -3577,10 +3580,16 @@ function displayColumnFormatter(columnIndex: number, configured: ColumnFormatter
 }
 const gridViewportWidth = ref(0);
 
+function cellMeasureText(value: string): string {
+  if (!showWhitespaceEnabled.value && !(showZeroWidthCharsEnabled.value && ZERO_WIDTH_PATTERN.test(value))) return value;
+  const text = gridCellDisplayValue(value, flatteningMultiLineEnabled.value, showWhitespaceEnabled.value, showZeroWidthCharsEnabled.value);
+  return showZeroWidthCharsEnabled.value ? zeroWidthMeasureText(text) : text;
+}
+
 function columnWidthDisplayValue(value: CellValue, columnIndex: number): CellValue {
   const formatter = columnFormatterForWidth?.(columnIndex);
   const display = formatter ? applyColumnFormatter(value, formatter) : value;
-  return showWhitespaceEnabled.value && typeof display === "string" ? gridCellDisplayValue(display, flatteningMultiLineEnabled.value, true) : display;
+  return typeof display === "string" ? cellMeasureText(display) : display;
 }
 
 const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitColumn, autoFitAllColumns, setColumnWidths, resetColumnWidths, hasUserSizedColumns, renderedColumnWidths, totalWidth, columnVars, getIsResizing } = useDataGridColumnResize({
@@ -8244,7 +8253,7 @@ function scheduleResultCellHoverPreview(rowIndex: number, visibleColIdx: number,
     const currentItem = displayItemAt(rowIndex);
     if (currentItem?.id !== item.id || !surface.isConnected || isScrolling.value || editingCell.value || readonlyTextCell.value) return;
     const text = formatGridItemCell(currentItem, actualColIdx);
-    if (!text.trim()) return;
+    if (!text.trim() && !(showZeroWidthCharsEnabled.value && text.includes("\uFEFF"))) return;
     const overflows = useCanvasGridRows.value ? canvasCellContentOverflows(currentItem, actualColIdx, visibleColIdx) : surface.scrollWidth > surface.clientWidth || /[\r\n]/.test(text);
     if (!overflows) return;
     resultCellHoverPreview.value = {
@@ -8257,7 +8266,7 @@ function scheduleResultCellHoverPreview(rowIndex: number, visibleColIdx: number,
   }, 450);
 }
 
-watch([isScrolling, () => props.result, dataGridRenderMode], clearResultCellHoverPreview);
+watch([isScrolling, () => props.result, dataGridRenderMode, showZeroWidthCharsEnabled], clearResultCellHoverPreview);
 onDeactivated(clearResultCellHoverPreview);
 onUnmounted(clearResultCellHoverPreview);
 
@@ -10405,7 +10414,7 @@ function canvasCellContentOverflows(item: RowItem, actualColIdx: number, visible
   const editText = cellEditorTextForValue(item.data[actualColIdx], actualColIdx);
   // Detect truncated previews before visual whitespace markers add characters.
   if (editText.includes("\n") || editText.includes("\r") || editText.length > formattedText.length) return true;
-  const displayText = showWhitespaceEnabled.value ? gridCellDisplayValue(formattedText, flatteningMultiLineEnabled.value, true) : formattedText;
+  const displayText = cellMeasureText(formattedText);
   const canvas = activeCanvasSurface();
   const context = canvas?.getContext("2d");
   if (!context) {
@@ -10671,6 +10680,7 @@ function drawCanvasGrid() {
     booleanDisplayMode: booleanDisplayMode.value,
     flatteningMultiLineEnabled: flatteningMultiLineEnabled.value,
     showWhitespace: showWhitespaceEnabled.value,
+    showZeroWidthChars: showZeroWidthCharsEnabled.value,
     stripedRows: dataGridStripedRows.value,
     zebraRowBg: settingsStore.editorSettings.dataGridZebraRowBg,
     crosshairRowBg: settingsStore.editorSettings.dataGridCrosshairRowBg,
@@ -10710,6 +10720,7 @@ watch(booleanCellValueStyle, () => {
 });
 watch(flatteningMultiLineEnabled, () => scheduleCanvasDraw());
 watch(showWhitespaceEnabled, () => scheduleCanvasDraw());
+watch(showZeroWidthCharsEnabled, () => scheduleCanvasDraw());
 watch(dataGridStripedRows, () => scheduleCanvasDraw());
 watch(colorizeDataGridCellTypes, () => scheduleCanvasDraw());
 watch(
@@ -14272,7 +14283,7 @@ const transposeRecordOffsets = computed(() => {
 function calcTransposeRecordWidth(recordIndex: number): number {
   const item = displayItemAt(recordIndex);
   if (!item) return defaultTransposeRecordWidth(columnWidthDensity.value);
-  return calculateTransposeRecordWidth(item.data, columnWidthDensity.value);
+  return calculateTransposeRecordWidth(item.data, columnWidthDensity.value, showZeroWidthCharsEnabled.value);
 }
 
 function getTransposeRecordWidth(recordIndex: number): number {
@@ -14283,6 +14294,7 @@ function ensureTransposeRecordWidths(count: number, refresh = false) {
   if (!refresh && transposeRecordWidths.value.length === count) return;
   transposeManualRecordWidthIndexes.value = new Set([...transposeManualRecordWidthIndexes.value].filter((index) => index < count));
   transposeRecordWidths.value = transposeRecordWidthsForDensity({
+    showZeroWidthChars: showZeroWidthCharsEnabled.value,
     records: { length: count, read: (index) => displayItemAt(index)?.data ?? [] },
     density: columnWidthDensity.value,
     previousWidths: transposeRecordWidths.value,
@@ -14292,11 +14304,11 @@ function ensureTransposeRecordWidths(count: number, refresh = false) {
 
 const estimatedTransposeRecordWidth = computed(() => averageTransposeRecordWidth(transposeRecordWidths.value, columnWidthDensity.value));
 
-watch([showTranspose, displayRowCount, columnWidthDensity], ([active, count, density], [wasActive, , previousDensity]) => {
+watch([showTranspose, displayRowCount, columnWidthDensity, showZeroWidthCharsEnabled], ([active, count, density, markers], [wasActive, , previousDensity, previousMarkers]) => {
   if (!active) return;
   // Auto-sizing reads cell contents. Ordinary grids must never do this work.
   // Manual widths remain in force across density changes.
-  ensureTransposeRecordWidths(count, !wasActive || density !== previousDensity);
+  ensureTransposeRecordWidths(count, !wasActive || density !== previousDensity || markers !== previousMarkers);
   nextTick(updateTransposeViewport);
 });
 const transposePinnedWidthOverride = ref<number | null>(null);
@@ -18402,6 +18414,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           <template v-if="newRowCellPlaceholder(activeTransposeItems.get(cell.recordIndex), cell.valueIndex)">
                             <span class="text-muted-foreground/70 italic">{{ firstLineCellDisplayValue(newRowCellPlaceholder(activeTransposeItems.get(cell.recordIndex), cell.valueIndex) ?? "", flatteningMultiLineEnabled) }}</span>
                           </template>
+                          <DataGridZeroWidthText v-else-if="showZeroWidthCharsEnabled && !gridDetailIsNullValue(cell.value) && ZERO_WIDTH_PATTERN.test(cell.display)" :text="gridCellDisplayValue(cell.display, flatteningMultiLineEnabled, showWhitespaceEnabled, true)" />
                           <template v-else>{{ gridCellDisplayValue(cell.display, flatteningMultiLineEnabled, showWhitespaceEnabled) }}</template>
                           <div v-if="cellDetailButtonVisible(cell.recordIndex, cell.valueIndex)" class="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
                             <LightDropdownMenu
@@ -19399,6 +19412,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                             <template v-if="newRowCellPlaceholder(item, col.actualColIdx)">
                               <span class="text-muted-foreground/70 italic">{{ firstLineCellDisplayValue(newRowCellPlaceholder(item, col.actualColIdx) ?? "", flatteningMultiLineEnabled) }}</span>
                             </template>
+                            <DataGridZeroWidthText v-else-if="showZeroWidthCharsEnabled && !gridDetailIsNullValue(item.data[col.actualColIdx])" :text="gridCellDisplayValue(formatGridItemCell(item, col.actualColIdx), flatteningMultiLineEnabled, showWhitespaceEnabled, true)" />
                             <template v-else>{{ gridCellDisplayValue(formatGridItemCell(item, col.actualColIdx), flatteningMultiLineEnabled, showWhitespaceEnabled) }}</template>
                             <div v-if="cellDetailButtonVisible(item.displayIndex, col.actualColIdx)" class="absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1">
                               <LightDropdownMenu
@@ -19733,6 +19747,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 ref="cellDetailPanelRef"
                 v-model:value="detailEditValue"
                 :detail="activeCellDetail"
+                :show-zero-width-chars="showZeroWidthCharsEnabled"
                 :panel-pinned="cellDetailPanelPinned"
                 :panel-is-bottom="cellDetailPanelIsBottom"
                 :metadata-collapsed="cellDetailMetadataCollapsed"
@@ -20001,6 +20016,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       v-if="cellDetailDialogMounted"
       v-model:open="cellDetailDialogOpen"
       :detail="dialogCellDetail"
+      :show-zero-width-chars="showZeroWidthCharsEnabled"
       :type-color-class="typeColorClass"
       :open-image-preview="openImagePreview"
       :copy-text="copyText"
@@ -20032,6 +20048,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       v-model:row-open="rowDetailDialogOpen"
       v-model:column-open="columnDetailDialogOpen"
       :row-detail="rowDetail"
+      :show-zero-width-chars="showZeroWidthCharsEnabled"
       :column-detail="columnDetail"
       :can-preview-row-json="context === 'table-data' && !usesMongoDocumentGridValues"
       :row-document-json="rowDetailMongoJson"
@@ -20359,7 +20376,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         class="pointer-events-none fixed z-[70] w-max max-w-[min(20rem,calc(100vw-16px))] max-h-[min(12rem,calc(50vh-24px))] overflow-hidden rounded-md border bg-popover px-3 py-2 text-xs whitespace-pre-wrap break-all text-popover-foreground shadow-md"
         :style="resultCellHoverPreview.style"
       >
-        {{ resultCellHoverPreview.text }}
+        <DataGridZeroWidthText v-if="showZeroWidthCharsEnabled" :text="resultCellHoverPreview.text" />
+        <template v-else>{{ resultCellHoverPreview.text }}</template>
       </div>
     </Teleport>
     <PostgresTablePrivilegesDialog v-if="tablePrivilegesOpen && tablePrivilegesTarget" v-model:open="tablePrivilegesOpen" v-bind="tablePrivilegesTarget" />

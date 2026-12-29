@@ -13,6 +13,7 @@ import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { isJsonColumnType } from "@/lib/dataGrid/cellDetailPresentation";
+import { ZERO_WIDTH_PATTERN, zeroWidthCode } from "@/lib/dataGrid/zeroWidthChars";
 import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler, fontSizeFromGestureScale } from "@/lib/editor/editorZoom";
 import i18n from "@/i18n";
 import EditorSearchPanel from "@/components/editor/EditorSearchPanel.vue";
@@ -33,6 +34,7 @@ export interface UseCellDetailEditorOptions {
   /** Keep source line endings and suppress change events during external text synchronization. */
   preserveLineEndings?: boolean;
   readOnly?: boolean | (() => boolean);
+  showZeroWidthChars?: boolean;
   /** Keep cell detail editors gutter-free unless a caller explicitly opts in. */
   lineNumbers?: boolean;
   /** A reactive source for opting into CodeMirror line wrapping. */
@@ -78,6 +80,31 @@ function shouldUseJsonMode(columnType?: string, value?: string): boolean {
   if (isJsonColumnType(columnType)) return true;
   if (value && looksLikeJsonString(value)) return true;
   return false;
+}
+
+// 只读 JSON 预览使用 CodeMirror 的占位组件，文档内容及复制、搜索仍基于原文。
+function previewSpecialChars() {
+  return highlightSpecialChars({
+    addSpecialChars: ZERO_WIDTH_PATTERN,
+    render(code, description, placeholder) {
+      const span = document.createElement("span");
+      const raw = String.fromCodePoint(code);
+      if (ZERO_WIDTH_PATTERN.test(raw)) {
+        span.dataset.zeroWidthCode = zeroWidthCode(raw);
+        span.className = "mx-px inline-block rounded-[3px] bg-amber-500/15 px-[3px] text-amber-700 before:content-[attr(data-zero-width-code)] dark:bg-amber-500/20 dark:text-yellow-300";
+        span.dir = "ltr";
+        span.textContent = raw;
+      } else {
+        span.className = "cm-specialChar";
+        span.textContent = placeholder;
+      }
+      if (description) {
+        span.title = description;
+        span.setAttribute("aria-label", description);
+      }
+      return span;
+    },
+  });
 }
 
 export function useCellDetailEditor(options: UseCellDetailEditorOptions): UseCellDetailEditorReturn {
@@ -271,7 +298,7 @@ export function useCellDetailEditor(options: UseCellDetailEditorOptions): UseCel
               }),
             ]
           : []),
-        highlightSpecialChars(),
+        options.readOnly === true && options.showZeroWidthChars ? previewSpecialChars() : highlightSpecialChars(),
         history(),
         ...(options.preserveLineEndings ? preserveSourceHistory(doc) : []),
         drawSelection(),

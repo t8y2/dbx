@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import DataGridRowJsonPreview from "@/components/grid/DataGridRowJsonPreview.vue";
+import DataGridZeroWidthText from "@/components/grid/DataGridZeroWidthText.vue";
 import RedisJsonEditor from "@/components/redis/RedisJsonEditor.vue";
 import { cellDetailPreviewText } from "@/lib/dataGrid/cellDetailPresentation";
 import { dataGridRowDetailPreviewFields, filterDataGridDetailFields, type DataGridCellDetail, type DataGridColumnDetail, type DataGridRowDetail } from "@/lib/dataGrid/dataGridDetail";
@@ -14,6 +15,7 @@ import { detailNavigationDelta, shouldIgnoreDataGridDetailNavigation, type DataG
 
 const { t } = useI18n();
 const props = defineProps<{
+  showZeroWidthChars?: boolean;
   rowDetail: DataGridRowDetail | null;
   columnDetail: DataGridColumnDetail | null;
   canPreviewRowJson?: boolean;
@@ -130,11 +132,16 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
                 <a v-if="field.imagePreviewUrl" :href="field.imagePreviewUrl" role="button" class="mb-2 block max-h-48 overflow-hidden rounded border bg-muted/20" @click.prevent="openImagePreview(field.imagePreviewUrl, field.column)"
                   ><img :src="field.imagePreviewUrl" :alt="field.column" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="max-h-48 w-full object-contain"
                 /></a>
-                <pre class="dbx-data-grid-value-font max-h-44 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words" :class="{ 'italic text-muted-foreground': field.isNull ?? field.value === null }">{{ cellDetailPreviewText(field, databaseType) }}</pre>
+                <pre
+                  class="dbx-data-grid-value-font max-h-44 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words"
+                  :class="{ 'italic text-muted-foreground': field.isNull ?? field.value === null }"
+                ><DataGridZeroWidthText v-if="showZeroWidthChars && !(field.isNull ?? field.value === null)" :text="cellDetailPreviewText(field, databaseType)" /><template v-else>{{ cellDetailPreviewText(field, databaseType) }}</template></pre>
                 <div v-if="field.isValuePreviewTruncated" class="mt-1 text-[11px] text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: field.rawValuePreview.length }) }}</div>
                 <div v-if="field.formattedJson" class="mt-2 space-y-1">
                   <div class="text-muted-foreground">{{ t("grid.formattedJson") }}</div>
-                  <pre class="dbx-data-grid-value-font max-h-44 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words">{{ field.formattedJson }}</pre>
+                  <pre
+                    class="dbx-data-grid-value-font max-h-44 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words"
+                  ><DataGridZeroWidthText v-if="showZeroWidthChars && !(field.isNull ?? field.value === null)" :text="field.formattedJson" /><template v-else>{{ field.formattedJson }}</template></pre>
                 </div>
               </td>
               <td class="px-2 py-2">
@@ -200,11 +207,16 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
                 <a v-if="field.imagePreviewUrl" :href="field.imagePreviewUrl" role="button" class="mb-2 block max-h-40 overflow-hidden rounded border bg-muted/20" @click.prevent="openImagePreview(field.imagePreviewUrl, field.column)"
                   ><img :src="field.imagePreviewUrl" :alt="field.column" loading="lazy" decoding="async" referrerpolicy="no-referrer" class="max-h-40 w-full object-contain"
                 /></a>
-                <pre class="dbx-data-grid-value-font max-h-36 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words" :class="{ 'italic text-muted-foreground': field.isNull ?? field.value === null }">{{ cellDetailPreviewText(field, databaseType) }}</pre>
+                <pre
+                  class="dbx-data-grid-value-font max-h-36 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words"
+                  :class="{ 'italic text-muted-foreground': field.isNull ?? field.value === null }"
+                ><DataGridZeroWidthText v-if="showZeroWidthChars && !(field.isNull ?? field.value === null)" :text="cellDetailPreviewText(field, databaseType)" /><template v-else>{{ cellDetailPreviewText(field, databaseType) }}</template></pre>
                 <div v-if="field.isValuePreviewTruncated" class="mt-1 text-[11px] text-muted-foreground">{{ t("grid.largeValuePreviewHint", { count: field.rawValuePreview.length }) }}</div>
                 <div v-if="field.formattedJson" class="mt-2 space-y-1">
                   <div class="text-muted-foreground">{{ t("grid.formattedJson") }}</div>
-                  <pre class="dbx-data-grid-value-font max-h-36 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words">{{ field.formattedJson }}</pre>
+                  <pre
+                    class="dbx-data-grid-value-font max-h-36 overflow-auto rounded border bg-muted/20 p-2 text-xs whitespace-pre-wrap break-words"
+                  ><DataGridZeroWidthText v-if="showZeroWidthChars && !(field.isNull ?? field.value === null)" :text="field.formattedJson" /><template v-else>{{ field.formattedJson }}</template></pre>
                 </div>
               </td>
               <td class="px-2 py-2">

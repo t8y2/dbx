@@ -1,6 +1,6 @@
 [package]
 name = "dbx-mcp"
-version = "0.4.154"
+version = "0.4.156"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -47,6 +47,12 @@ url = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [dev-dependencies]
 dbx-core = { path = "../dbx-core", default-features = false, features = ["test-support"] }

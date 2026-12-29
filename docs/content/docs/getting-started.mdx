@@ -59,7 +59,22 @@ This guide gets you through three things:
     flatpak update com.dbxio.dbx
     ```
 
-    On Kylin V10, UnionTech UOS, and similar Chinese desktop distributions, install from the [Spark App Store](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx) and choose the **APM build**. AmberPM provides a compatible runtime that reduces install/startup failures caused by distro dependency drift; updates are also available from the Spark App Store client.
+    **Choosing a build for Kylin or UnionTech UOS**
+
+    Check glibc and the CPU architecture. Choose x64 (amd64) for `x86_64` or ARM64 for `aarch64`. Both DEBs need a graphical desktop and a Debian package manager.
+
+    ```bash
+    getconf GNU_LIBC_VERSION
+    uname -m
+    ```
+
+    - **Standard Linux DEB** works directly on some Kylin V11 desktops. The standard build requires glibc 2.34 or later. Dependencies include WebKitGTK 4.1, GTK 3 and libappindicator3.
+    - **Compatibility DEB** targets Kylin V10 and UnionTech UOS desktops with glibc 2.28 or later, GTK 3.24 or later and WebKitGTK 4.0 (version 2.36 or later). Choose Linux DEB in the [download menu](/en). After installation, search for **DBX (Kylin)** in the applications menu or run `dbx-kylin` in a terminal. The app is installed in `/usr/lib/dbx-kylin/`. If no desktop shortcut appears, right-click the menu entry and choose **Send to Desktop** if available. Update in the app or install a newer version of the same package.
+    - **Linux browser package** is an option for Kylin Server editions with glibc older than 2.28 or systems missing desktop dependencies. Use the static browser package or see the Docker tab. Avoid replacing system glibc to install DBX.
+
+    Check dependencies with `apt -s install ./filename.deb`, substituting the actual package filename.
+
+    Alternatively, choose the **APM build** in the [Spark App Store](https://spk-resolv.spark-app.store/?spk=spk://store/development/dbx). AmberPM provides a compatibility runtime and the store handles updates.
 
     <Callout type="warn">
       The APM build runs DBX inside that compatibility runtime. If you select the host Java for Agent/JDBC drivers, prefix the path with `/host` — enter `/host/usr/bin/java` instead of `/usr/bin/java`.
@@ -89,10 +104,11 @@ This guide gets you through three things:
       --name dbx \
       -p 4224:4224 \
       -v dbx-data:/app/data \
+      -v dbx-backups:/app/backups \
       t8y2/dbx:latest
     ```
 
-    The `latest` tag pulls the current release. This uses the cross-platform `dbx-data` named volume. For faster pulls in China, use `docker.cnb.cool/dbxio.com/dbx:latest` instead.
+    The `latest` tag pulls the current release. This uses the `dbx-data` and `dbx-backups` named volumes. For faster pulls in China, use `docker.cnb.cool/dbxio.com/dbx:latest` instead.
 
     ### Environment Variables
 
@@ -104,8 +120,11 @@ This guide gets you through three things:
     | `DBX_DISABLE_PASSWORD` | `false` | Set to `true` or `1` to disable login protection |
     | `DBX_DISABLE_PASSWORD_VIEWER` | `false` | Set to `true` or `1` to keep saved connection credentials on the server and disable password viewing, password-inclusive copying, and secret sync exports |
     | `DBX_WEB_CAPTCHA` | Not set (`auto` in the UI) | Pins the login captcha and greys out 设置 → 安全: `always` (every login), `auto` (default, only after a failed attempt), `off` (trusted networks; the failure lockout still applies). Unset it to manage the policy from the UI |
+    | `DBX_BACKUP_ROOT` | `/app/backups` | Root directory for database backups inside the container |
     | `DBX_DATA_DIR` | `/app/data` | Persistent data directory |
     | `DBX_PORT` | `4224` | Container listen port |
+    | `DBX_WEB_LOGIN_NAME` | `DBX` | Name on the login and initial password setup pages, for example `Development` |
+    | `DBX_WEB_LOGIN_LOGO` | Built-in logo | Image filename in the Web static directory. For example, add `-v "$PWD/team.png:/app/static/team.png:ro" -e DBX_WEB_LOGIN_LOGO=team.png`. Use letters A–Z or a–z, digits, hyphens or underscores before the PNG, JPG, JPEG or WebP extension. The file is public. If it fails to load, DBX shows its built-in logo. |
     | `DBX_PUBLIC_BASE_PATH` | `/` | Deploy below a subpath, such as `/dbx` |
 
     With password viewing disabled, existing connections continue to use credentials stored on the server. Password fields show a fixed placeholder; leaving them unchanged preserves the saved value, and entering a new value replaces it. Changing a connection target while reusing hidden credentials is rejected; enter replacement credentials instead. Restart the server and reload the browser after changing this variable.
@@ -129,11 +148,60 @@ This guide gets you through three things:
           - "4224:4224"
         volumes:
           - dbx-data:/app/data
+          - dbx-backups:/app/backups
         restart: unless-stopped
 
     volumes:
       dbx-data:
+      dbx-backups:
     ```
+
+    ### Mount a database backup directory
+
+    By default, the Docker image only allows database backups in `/app/backups` (`DBX_BACKUP_ROOT`) and its subdirectories. A path such as `/app/data/xxx` fails validation because `/app/data` is outside the backup root.
+
+    The Compose example above stores backups in a named volume. To access backup files directly on the host, save the following configuration as `compose.yaml`.
+
+    **Existing deployments:** Keep the current `/app/data` mount. If backups are stored only in the container, copy the contents of `/app/backups` to the new host directory before recreating the container.
+
+    ```yaml
+    services:
+      dbx:
+        image: docker.cnb.cool/dbxio.com/dbx:latest
+        pull_policy: always
+        ports:
+          - "4224:4224"
+        volumes:
+          - ./data:/app/data
+          - ./dbx-backups:/app/backups
+        restart: unless-stopped
+    ```
+
+    Run these commands from the directory containing `compose.yaml`. Make sure the DBX process in the container can write to `./dbx-backups/xxx`.
+
+    ```bash
+    mkdir -p ./dbx-backups/xxx
+    docker compose up -d
+    ```
+
+    In **Settings → Database Backup**, enter the container path `/app/backups/xxx`. Backup files will appear in `./dbx-backups/xxx` on the host.
+
+    ### Customize the backup root (optional)
+
+    `DBX_BACKUP_ROOT` sets the backup root inside the container. It defaults to `/app/backups`. To change only the storage location on the host, edit the path to the left of the colon in the backup mount.
+
+    To store backups under `/app/data/xxx` on the existing data volume, replace the volume configuration under `services.dbx` in the example above with the following, keeping your original data mount:
+
+    ```yaml
+    environment:
+      DBX_BACKUP_ROOT: /app/data/xxx
+    volumes:
+      - ./data:/app/data
+    ```
+
+    **Before changing the root, save and verify a separate copy of your backups.** DBX does not migrate files automatically. If a history entry points outside the new root, you can no longer download or restore the backup through that entry, even if the file still exists.
+
+    Run `docker compose up -d` to apply the change. DBX creates the backup root at startup. In **Settings → Database Backup**, verify that the server backup root is `/app/data/xxx` and update existing schedules to use the new root or an existing writable subdirectory. Backups written to the root appear in `./data/xxx` on the host.
 
   </Tab>
 </Tabs>

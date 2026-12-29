@@ -438,16 +438,16 @@ describe("TableStructureEditor SQL Server computed columns", () => {
       ]),
     );
 
-    const nullableCheckbox = root.querySelector<HTMLInputElement>('input[aria-label="structureEditor.nullable"]')!;
+    const notNullCheckbox = root.querySelector<HTMLInputElement>('input[aria-label="structureEditor.notNull"]')!;
     const persistedCheckbox = root.querySelector<HTMLInputElement>("[data-sqlserver-computed-persisted]")!;
-    expect(nullableCheckbox.disabled).toBe(false);
-    expect(nullableCheckbox.checked).toBe(false);
+    expect(notNullCheckbox.disabled).toBe(false);
+    expect(notNullCheckbox.checked).toBe(true);
 
     persistedCheckbox.checked = false;
     persistedCheckbox.dispatchEvent(new Event("change"));
     await nextTick();
 
-    expect(nullableCheckbox.checked).toBe(true);
-    expect(nullableCheckbox.disabled).toBe(true);
+    expect(notNullCheckbox.checked).toBe(false);
+    expect(notNullCheckbox.disabled).toBe(true);
   });
 });

@@ -45,6 +45,10 @@ export function databaseTypeToDialectKind(dbType: DatabaseType): string {
   return DIALECT_KIND_MAP[dbType] ?? "unsupported";
 }
 
+export function canRefreshSchemaSyncDatabaseName(target: DatabaseType, state: { dirty: boolean; confirming: boolean; busy: boolean }): boolean {
+  return databaseTypeToDialectKind(target) === "mysql" && !state.dirty && !state.confirming && !state.busy;
+}
+
 /** The connection fields the JDBC product inference reads. */
 export type SchemaDiffDialectConnection = Partial<Pick<ConnectionConfig, "db_type" | "driver_profile" | "driver_label" | "connection_string" | "url_params" | "jdbc_driver_class" | "jdbc_driver_paths" | "database_info" | "external_config" | "username">>;
 
@@ -398,6 +402,8 @@ export interface GenerateSchemaSyncPlanOptions {
     target?: { connectionId: string; database: string; schema: string };
     tableMappings?: SchemaDiffTableMapping[];
   };
+  /** Honor "Include database name in generated SQL" for MySQL-like deploy scripts. */
+  includeDatabaseName?: boolean;
 }
 
 const MYSQL_LIKE_SCHEMA_DIFF_TARGET_TYPES = new Set<DatabaseType>(["mysql", "doris", "starrocks", "goldendb", "sundb", "databend", "gbase"]);

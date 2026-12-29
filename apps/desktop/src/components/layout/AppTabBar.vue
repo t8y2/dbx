@@ -186,7 +186,8 @@ function closeOtherActiveTabs() {
 
 function closeAllTabs() {
   closeSpecialRegularSurfaces();
-  queryStore.closeAllTabs();
+  // Pinned tabs are protected from the app-level close-all action (#17540); only regular tabs close.
+  queryStore.closeRegularTabs();
 }
 
 defineExpose({ closeOtherActiveTabs, closeAllTabs });

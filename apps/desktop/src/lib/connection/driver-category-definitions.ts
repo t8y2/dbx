@@ -28,6 +28,7 @@ export const AGENT_DRIVER_CATEGORY_MAP: Readonly<Record<string, DriverCategoryKe
   databricks: "analytics",
   db2: "sql",
   duckdb: "lightweight",
+  "duckdb-2": "lightweight",
   "sqlite-worker": "lightweight",
   etcd: "registry_config",
   etcd2: "registry_config",

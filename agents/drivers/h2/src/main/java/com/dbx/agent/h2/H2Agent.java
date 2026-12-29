@@ -222,7 +222,8 @@ public class H2Agent extends AbstractJdbcAgent {
         }
     }
 
-    private List<TableInfo> queryConstrainedTables(String schema, MetadataListConstraints constraints) {
+    // Package-private for tests: callers fall back to a full listing when it fails.
+    List<TableInfo> queryConstrainedTables(String schema, MetadataListConstraints constraints) {
         return unchecked(() -> {
             String effectiveSchema = resolveSchema(schema);
             List<TableInfo> result = new ArrayList<>();
@@ -232,7 +233,8 @@ public class H2Agent extends AbstractJdbcAgent {
             appendH2TableTypePredicate(sql, args, constraints, isVersion2OrLater());
             MetadataSqlSupport.appendNameFilter(sql, args, "TABLE_NAME", constraints);
             sql.append(" ORDER BY TABLE_NAME");
-            MetadataSqlSupport.appendLiteralLimitOffset(sql, constraints);
+            // H2 2.x rejects LIMIT in its Oracle, MSSQLServer, Derby and STRICT modes.
+            MetadataSqlSupport.appendLiteralOffsetFetch(sql, constraints);
             try (var stmt = requireConnected().prepareStatement(sql.toString())) {
                 MetadataSqlSupport.bind(stmt, args);
                 try (ResultSet rs = stmt.executeQuery()) {
@@ -285,7 +287,8 @@ public class H2Agent extends AbstractJdbcAgent {
         }
     }
 
-    private List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
+    // Package-private for tests: callers fall back to a full listing when it fails.
+    List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
         if (!isVersion2OrLater()) {
             return constraints.filterObjects(listObjects(schema));
         }
@@ -314,7 +317,8 @@ public class H2Agent extends AbstractJdbcAgent {
             StringBuilder sql = new StringBuilder("SELECT OBJECT_NAME, OBJECT_TYPE FROM (")
                 .append(String.join(" UNION ALL ", branches))
                 .append(") metadata_objects ORDER BY CASE OBJECT_TYPE WHEN 'BASE TABLE' THEN 0 WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3 ELSE 9 END, OBJECT_NAME");
-            MetadataSqlSupport.appendLiteralLimitOffset(sql, constraints);
+            // H2 2.x rejects LIMIT in its Oracle, MSSQLServer, Derby and STRICT modes.
+            MetadataSqlSupport.appendLiteralOffsetFetch(sql, constraints);
             try (var stmt = requireConnected().prepareStatement(sql.toString())) {
                 MetadataSqlSupport.bind(stmt, args);
                 try (ResultSet rs = stmt.executeQuery()) {

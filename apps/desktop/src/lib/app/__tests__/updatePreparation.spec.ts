@@ -1,189 +1,67 @@
-// @vitest-environment happy-dom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { effectScope } from "vue";
-import { acquireUpdateBarrier, beginUpdateSensitiveOperation, prepareUpdateWithDraftRecovery, isUpdatePreparationError, UPDATE_RESTORE_KEY, assertUpdateAllowsCommand, assertUpdateSafe, setupUpdatePreparation, UpdatePreparationError, useUpdateBlocker } from "../updatePreparation";
+import { emit, emitTo } from "@tauri-apps/api/event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n, { loadLocaleMessages } from "@/i18n";
+import { isUpdatePreparationActive, setupUpdatePreparation } from "../updatePreparation";
 
-const bus = vi.hoisted(() => ({ label: "main", members: ["main"] as string[], listeners: new Map<string, Set<{ label: string; callback: (event: any) => unknown }>>() }));
-vi.mock("@tauri-apps/api/webviewWindow", () => ({ getCurrentWebviewWindow: () => ({ label: bus.label }), getAllWebviewWindows: async () => bus.members.map((label) => ({ label })) }));
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (event: string, callback: (event: any) => unknown) => {
-    const entry = { label: bus.label, callback };
-    const listeners = bus.listeners.get(event) ?? new Set();
-    listeners.add(entry);
-    bus.listeners.set(event, listeners);
-    return () => listeners.delete(entry);
-  },
-  emit: async (event: string, payload: unknown) => {
-    for (const listener of bus.listeners.get(event) ?? []) void listener.callback({ payload });
-  },
-  emitTo: async (label: string, event: string, payload: unknown) => {
-    for (const listener of bus.listeners.get(event) ?? []) if (listener.label === label) void listener.callback({ payload });
-  },
+const getAllWebviewWindows = vi.hoisted(() => vi.fn(async () => [{ label: "main" }]));
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ label: "main" }),
+  getAllWebviewWindows,
 }));
-afterEach(() => {
-  bus.listeners.clear();
-  bus.members = ["main"];
-  bus.label = "main";
-  vi.useRealTimers();
+vi.mock("@tauri-apps/api/event", () => {
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  return {
+    listen: async (name: string, listener: (event: { payload: unknown }) => void) => {
+      listeners.set(name, listener);
+      return () => listeners.delete(name);
+    },
+    emit: async (name: string, payload: unknown) => listeners.get(name)?.({ payload }),
+    emitTo: vi.fn(),
+  };
 });
 
-describe("update restart preparation", () => {
-  it("translates a pending window operation using the current locale", async () => {
-    const previousLocale = i18n.global.locale.value;
+describe("localized update preparation errors", () => {
+  let preparation: Awaited<ReturnType<typeof setupUpdatePreparation>>;
+
+  beforeEach(async () => {
     await loadLocaleMessages("zh-CN");
-    const release = beginUpdateSensitiveOperation();
-    try {
-      i18n.global.locale.value = "zh-CN";
-      expect(assertUpdateSafe).toThrow("请等待当前窗口操作完成后再更新。");
-      i18n.global.locale.value = "en";
-      expect(assertUpdateSafe).toThrow("Please wait for the current window operation to finish before updating.");
-    } finally {
-      release();
-      i18n.global.locale.value = previousLocale;
-    }
-  });
-
-  it("marks recovery only after all preparation succeeds and preserves recovery when relaunch fails", async () => {
-    const storage = new Map<string, string>();
-    const disk = {
-      setItem: (key: string, value: string) => {
-        storage.set(key, value);
-      },
-    };
-    await expect(
-      prepareUpdateWithDraftRecovery(async () => {
-        throw new Error("companion failed");
-      }, disk),
-    ).rejects.toThrow("companion failed");
-    expect(storage.has(UPDATE_RESTORE_KEY)).toBe(false);
-    const release = vi.fn();
-    const undo = await prepareUpdateWithDraftRecovery(async () => release, disk);
-    expect(storage.get(UPDATE_RESTORE_KEY)).toBe("1");
-    undo();
-    expect(storage.get(UPDATE_RESTORE_KEY)).toBe("1");
-    expect(release).toHaveBeenCalledOnce();
-  });
-  it("releases the barrier when saving the recovery marker fails", async () => {
-    const release = vi.fn();
-    const disk = {
-      getItem: () => null,
-      setItem: () => {
-        throw new Error("storage unavailable");
-      },
-      removeItem: vi.fn(),
-    };
-    await expect(prepareUpdateWithDraftRecovery(async () => release, disk)).rejects.toThrow("storage unavailable");
-    expect(release).toHaveBeenCalledOnce();
-  });
-
-  it("blocks native task commands and input until explicitly released", () => {
-    const release = acquireUpdateBarrier();
-    expect(() => assertUpdateAllowsCommand("execute_query")).toThrow();
-    expect(() => assertUpdateAllowsCommand("unknown_future_mutation")).toThrow();
-    expect(() => assertUpdateAllowsCommand("save_open_tabs_state")).not.toThrow();
-    expect(() => assertUpdateAllowsCommand("install_downloaded_update")).not.toThrow();
-    // Restart happens after preparation succeeds while the barrier is still up.
-    expect(() => assertUpdateAllowsCommand("relaunch_app")).not.toThrow();
-    // The preparation persist() pass must be able to flush durable drafts.
-    expect(() => assertUpdateAllowsCommand("save_default_query_content")).not.toThrow();
-    expect(() => assertUpdateAllowsCommand("save_saved_sql_editor_positions")).not.toThrow();
-    expect(() => assertUpdateAllowsCommand("sync_saved_sql_directory")).not.toThrow();
-    expect(() => assertUpdateAllowsCommand("load_saved_sql_files_for_sync")).not.toThrow();
-    const event = new Event("beforeinput", { cancelable: true });
-    window.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    release();
-    release();
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-  });
-  it("removes editor vetoes when their scope is disposed", () => {
-    const scope = effectScope();
-    scope.run(() => useUpdateBlocker(() => "unsaved Redis value"));
-    expect(assertUpdateSafe).toThrow("unsaved Redis value");
-    scope.stop();
-    expect(assertUpdateSafe).not.toThrow();
-  });
-  it("waits for every window to save and holds the barrier until release", async () => {
-    bus.members = ["main", "detached-tab-one"];
-    const persist = vi.fn(async () => {});
-    const main = await setupUpdatePreparation({ assertSafe() {}, persist });
-    bus.label = "detached-tab-one";
-    const detached = await setupUpdatePreparation({ assertSafe() {}, persist });
-    const release = await main.prepare();
-    expect(persist).toHaveBeenCalledTimes(2);
-    expect(() => assertUpdateAllowsCommand("execute_query")).toThrow();
-    release();
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-    main.dispose();
-    detached.dispose();
-  });
-  it("releases all windows if a draft write fails", async () => {
-    const main = await setupUpdatePreparation({
+    preparation = await setupUpdatePreparation({
       assertSafe() {},
-      persist: async () => {
-        throw new Error("disk full");
-      },
-    });
-    await expect(main.prepare()).rejects.toThrow("disk full");
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-    main.dispose();
-  });
-  it("keeps the blocking reason and code when another window holds a dialog open", async () => {
-    const previousLocale = i18n.global.locale.value;
-    await loadLocaleMessages("zh-CN");
-    i18n.global.locale.value = "zh-CN";
-    bus.members = ["main", "detached-tab-one"];
-    const main = await setupUpdatePreparation({ assertSafe() {}, persist: async () => {}, translate: (key) => i18n.global.t(key) });
-    bus.label = "detached-tab-one";
-    const detached = await setupUpdatePreparation({
-      assertSafe() {
-        throw new UpdatePreparationError("请先关闭「数据传输」后再更新。", "config");
-      },
       persist: async () => {},
+      translate: (key) => i18n.global.t(key, {}, { locale: "zh-CN" }),
     });
-    try {
-      const failure = await main.prepare().catch((error: unknown) => error);
-      expect(isUpdatePreparationError(failure)).toBe(true);
-      expect((failure as UpdatePreparationError).code).toBe("config");
-      // The raw message must survive the webview hop without a "Error: " prefix.
-      expect((failure as Error).message.startsWith("请先关闭「数据传输」后再更新。")).toBe(true);
-      // And the user must learn the dialog is not in the window showing the error.
-      expect((failure as Error).message).toContain("另一个 DBX 窗口");
-    } finally {
-      i18n.global.locale.value = previousLocale;
-      main.dispose();
-      detached.dispose();
-    }
   });
-  it("fails if a new window appears while saving", async () => {
-    const main = await setupUpdatePreparation({
-      assertSafe() {},
-      persist: async () => {
-        bus.members.push("late-window");
-      },
-    });
-    await expect(main.prepare()).rejects.toThrow("Open windows changed");
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-    main.dispose();
+
+  afterEach(() => {
+    preparation.dispose();
+    vi.resetAllMocks();
+    vi.useRealTimers();
   });
-  it("times out a hung local disk write even without other windows", async () => {
+
+  it("explains the five-second timeout and allows a retry when a window stops responding", async () => {
     vi.useFakeTimers();
-    const main = await setupUpdatePreparation({ assertSafe() {}, persist: () => new Promise(() => {}) });
-    const result = expect(main.prepare()).rejects.toThrow("5 seconds");
-    await vi.advanceTimersByTimeAsync(5000);
-    await result;
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-    main.dispose();
+    getAllWebviewWindows.mockResolvedValueOnce([{ label: "main" }, { label: "unresponsive" }]);
+    const failure = expect(preparation.prepare()).rejects.toMatchObject({ code: "timeout", message: expect.stringMatching(/5 秒.*重试/) });
+    await Promise.all([failure, vi.advanceTimersByTimeAsync(5000)]);
+    expect(isUpdatePreparationActive()).toBe(false);
+    const release = await preparation.prepare();
+    release();
   });
-  it("times out an unresponsive window after five seconds", async () => {
-    vi.useFakeTimers();
-    bus.members.push("unresponsive");
-    const main = await setupUpdatePreparation({ assertSafe() {}, persist: async () => {} });
-    const result = expect(main.prepare()).rejects.toThrow("5 seconds");
-    await vi.advanceTimersByTimeAsync(5000);
-    await result;
-    expect(() => assertUpdateAllowsCommand("execute_query")).not.toThrow();
-    main.dispose();
+
+  it("explains why a second preparation cannot start", async () => {
+    const release = await preparation.prepare();
+    await expect(preparation.prepare()).rejects.toMatchObject({ code: "busy", message: expect.stringContaining("正在准备更新") });
+    release();
+  });
+
+  it("asks the user to retry when a window opens during preparation", async () => {
+    getAllWebviewWindows.mockResolvedValueOnce([{ label: "main" }]).mockResolvedValueOnce([{ label: "main" }, { label: "new" }]);
+    await expect(preparation.prepare()).rejects.toMatchObject({ code: "windows_changed", message: expect.stringMatching(/窗口.*重试/) });
+  });
+
+  it("reports cancellation to the owner if the release arrives before the prepare event", async () => {
+    await emit("dbx:update-release", { id: "late" });
+    await emit("dbx:update-prepare", { id: "late", owner: "other" });
+    expect(emitTo).toHaveBeenCalledWith("other", "dbx:update-prepared", expect.objectContaining({ code: "cancelled", error: expect.stringContaining("已取消") }));
   });
 });

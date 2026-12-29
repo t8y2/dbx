@@ -41,10 +41,15 @@ function collectSqlXmlKeywordPositions(tokens: readonly SqlSemanticToken[]): Set
   return keywords;
 }
 
+export interface SqlDatabaseLinkRange {
+  start: number;
+  end: number;
+}
+
 // 仅服务 SQL 解析，不扩展 Oracle 元数据或 UI 能力。每批扫描一次并保留原始位置，
 // 参数替换和 @set 展开共同保护对象链接，避免宽松前缀判断吞掉表达式或 DDL 参数。
-export function collectSqlDatabaseLinkStarts(sql: string, databaseType?: DatabaseType): Set<number> {
-  const links = new Set<number>();
+export function collectSqlDatabaseLinkRanges(sql: string, databaseType?: DatabaseType): SqlDatabaseLinkRange[] {
+  const links: SqlDatabaseLinkRange[] = [];
   if ((databaseType !== "oracle" && databaseType !== "oceanbase-oracle" && databaseType !== "dameng") || !sql.includes("@")) return links;
   const isReservedKeyword = databaseType === "dameng" ? isDamengReservedKeyword : isOracleReservedKeyword;
   const tokens = tokenizeSqlSemantic(sql, "oracle")
@@ -106,7 +111,13 @@ export function collectSqlDatabaseLinkStarts(sql: string, databaseType?: Databas
         }
       }
     }
-    if (objectContext) links.add(token.span.start);
+    if (!objectContext) continue;
+    const quotedLink = token.text === "@" ? tokens[i + 1] : undefined;
+    links.push({ start: token.span.start, end: quotedLink?.kind === "quoted_identifier" ? quotedLink.span.end : token.span.end });
   }
   return links;
+}
+
+export function collectSqlDatabaseLinkStarts(sql: string, databaseType?: DatabaseType): Set<number> {
+  return new Set(collectSqlDatabaseLinkRanges(sql, databaseType).map((range) => range.start));
 }

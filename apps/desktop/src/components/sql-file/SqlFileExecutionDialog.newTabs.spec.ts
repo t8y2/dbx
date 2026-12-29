@@ -162,10 +162,6 @@ vi.mock("@/lib/backend/api", () => ({
   inspectSqlFileTables: mocks.inspectSqlFileTables,
   listSchemas: mocks.listSchemas,
 }));
-vi.mock("@lucide/vue", () => {
-  const Icon = passthrough("span");
-  return { Check: Icon, CheckSquare: Icon, ChevronRight: Icon, Copy: Icon, FileCode: Icon, FolderOpen: Icon, Loader2: Icon, Play: Icon, Square: Icon, X: Icon };
-});
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: passthrough("div"),
   DialogFooter: passthrough("div"),
@@ -443,6 +439,22 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
     expect(mocks.executeSqlFiles).toHaveBeenNthCalledWith(2, expect.objectContaining({ connectionId: "pg-1", database: "reporting" }), ["/sql/second.sql"]);
     expect(mocks.refreshDatabaseTreeNode).toHaveBeenCalledWith("mysql-1", "app");
     expect(mocks.refreshDatabaseTreeNode).toHaveBeenCalledWith("pg-1", "reporting");
+  });
+
+  it("blocks connection directives outside the preview before opening a new tab", async () => {
+    mocks.openFileDialog.mockResolvedValue(["/sql/routed.sql"]);
+    mocks.previewSqlFile.mockResolvedValue({ filePath: "/sql/routed.sql", fileName: "routed.sql", sizeBytes: 64, preview: "SELECT 1;", canExecuteWithoutSelectedDatabase: true });
+    mocks.readExternalSqlFileSnapshot.mockResolvedValue({ content: "SELECT 1;\n-- @dbx connection=other\nSELECT 2;", encoding: "utf8" });
+    mountDialog({ prefillConnectionId: "mysql-1", prefillDatabase: "app" });
+    await flush();
+    findButton("sqlFile.browse").click();
+    await flush();
+    root!.querySelector<HTMLInputElement>("[data-sql-file-execute-in-new-tabs]")!.click();
+    await flush();
+    findButton("sqlFile.execute").click();
+    await vi.waitFor(() => expect(root!.textContent).toContain("multiDbExecute.scriptRequired"));
+    expect(mocks.openExternalSqlFile).not.toHaveBeenCalled();
+    expect(mocks.executeCurrentSql).not.toHaveBeenCalled();
   });
 
   it("stops on first file error when continueOnError is unchecked in new-tab mode", async () => {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendDebugLog, clearDebugLogs, formatLocalTimestamp, formatLocalTimestampForFilename, formatLocalTimezoneOffset, getDebugLogText, padNumber } from "@/lib/backend/debugLog";
+import { appendDebugLog, clearDebugLogs, downloadDebugLogs, formatLocalTimestamp, formatLocalTimestampForFilename, formatLocalTimezoneOffset, getDebugLogBundleText, getDebugLogText, padNumber } from "@/lib/backend/debugLog";
 
 class MemoryStorage implements Storage {
   private data = new Map<string, string>();
@@ -160,5 +160,55 @@ describe("debug log local timestamps", () => {
     expect(text).not.toContain("peering-secret");
     expect(text).not.toContain("oidc-secret");
     expect(text).toContain("visible");
+  });
+});
+
+describe("desktop log files", () => {
+  const invoke = vi.fn();
+  beforeEach(() => {
+    vi.stubGlobal("__TAURI_INTERNALS__", {});
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke }));
+    localStorage.setItem(DEBUG_LOG_ENABLED_KEY, "1");
+  });
+
+  afterEach(async () => {
+    await clearDebugLogs();
+    vi.doUnmock("@tauri-apps/api/core");
+    vi.unstubAllGlobals();
+    invoke.mockReset();
+  });
+
+  it("appends redacted deltas and drains pending entries before export and clear", async () => {
+    let file = "";
+    invoke.mockImplementation((cmd, args) => {
+      if (cmd === "append_frontend_debug_logs") file += args.batch;
+      if (cmd === "read_frontend_debug_logs") return file;
+      if (cmd === "clear_frontend_debug_logs") file = "";
+    });
+    appendDebugLog("error", "first password=hidden");
+    appendDebugLog("info", "second");
+    const text = await getDebugLogBundleText();
+    expect(text.match(/first/g)).toHaveLength(1);
+    expect(text).toContain("second");
+    expect(text).not.toContain("hidden");
+    expect(localStorage.getItem("dbx-debug-log-entries")).toBeNull();
+    appendDebugLog("error", "queued");
+    appendDebugLog("info", "pending");
+    await clearDebugLogs();
+    expect(await getDebugLogBundleText()).not.toMatch(/queued|pending|first|second/);
+  });
+
+  it("exports through the native writer without loading the archive into JavaScript", async () => {
+    invoke.mockImplementation((cmd) => cmd === "export_frontend_debug_logs");
+    appendDebugLog("info", "pending");
+    expect(await downloadDebugLogs()).toBe(true);
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).toEqual(["append_frontend_debug_logs", "load_native_debug_logs", "export_frontend_debug_logs"]);
+  });
+
+  it("reports failed writes without falling back to WebKit", async () => {
+    invoke.mockRejectedValueOnce(new Error("disk full"));
+    appendDebugLog("error", "message");
+    expect(await getDebugLogBundleText()).toContain("could not be persisted");
+    expect(localStorage.getItem("dbx-debug-log-entries")).toBeNull();
   });
 });

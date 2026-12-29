@@ -1,6 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "@/lib/backend/api";
+import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { saveObjectSourceTab } from "@/lib/table/objectSourceTabSave";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -11,6 +12,7 @@ import type { OracleRoutineOperation, OracleRoutineSaveInput } from "@/types/sch
 vi.mock("@/i18n", () => ({ default: { global: { t: (key: string) => key, locale: { value: "en-US" } } } }));
 vi.mock("@/lib/backend/api", () => ({
   buildExecutableObjectSourceStatements: vi.fn(),
+  buildNewObjectSourceStatements: vi.fn(),
   prepareOracleRoutineSave: vi.fn(),
   updateOracleRoutineOperationReferences: vi.fn(async () => {}),
   executeOracleRoutineOperation: vi.fn(),
@@ -114,7 +116,7 @@ describe("App object source tab Save handler", () => {
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
   });
 
-  it("does not mark a newer draft clean when the approved original finishes", async () => {
+  it("does not dispatch a source version edited while confirmation is open", async () => {
     const draft = openDraft("EditedWhileConfirming");
     const pending = draft.save();
     const safety = useProductionSafetyStore();
@@ -122,11 +124,41 @@ describe("App object source tab Save handler", () => {
     const newer = draft.sql.replace("RETURN 2", "RETURN 3");
     draft.queryStore.updateSql(draft.tab.id, newer);
     safety.confirm();
-    await expect(pending).resolves.toBe(true);
-    expect(api.executeOracleRoutineOperation).toHaveBeenCalledExactlyOnceWith("approval-EditedWhileConfirming", draft.sql);
+    await expect(pending).resolves.toBe(false);
+    expect(api.executeOracleRoutineOperation).not.toHaveBeenCalled();
     expect(draft.tab.sql).toBe(newer);
     expect(draft.tab.originalSql).toBe(draft.original);
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+  });
+
+  it.each(["newer text", "original text"])("keeps %s open when the approved version finishes compiling", async (draftChange) => {
+    const draft = openDraft("EditedDuringCompile");
+    const newer = draftChange === "original text" ? draft.original : draft.sql.replace("RETURN 2", "RETURN 3");
+    let finish!: () => void;
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve(operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]));
+        }),
+    );
+    draft.queryStore.closeTabsByIds([draft.tab.id]);
+    expect(draft.queryStore.closeConfirmDirtyTabIds).toEqual([draft.tab.id]);
+    draft.queryStore.suspendCloseConfirm();
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await vi.waitFor(() => expect(api.executeOracleRoutineOperation).toHaveBeenCalledOnce());
+    draft.queryStore.updateSql(draft.tab.id, newer);
+    finish();
+    await expect(pending).resolves.toBe(false);
+    expect(draft.tab.sql).toBe(newer);
+    expect(draft.tab.originalSql).toBe(draft.sql);
+    expect(serializeOpenTabs([draft.tab])[0]).toMatchObject({ sql: newer, originalSql: draft.sql });
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.queryStore.closeConfirmDirtyTabIds).toEqual([draft.tab.id]);
+    expect(draft.queryStore.resumeCloseConfirm()).toBe(true);
+    expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaved", 2000);
   });
 
   it.each(["FUNCTION", "PACKAGE", "PACKAGE_BODY"] as const)("INVALID %s readback retains the actual dirty tab and compiler location", async (kind) => {
@@ -144,8 +176,36 @@ describe("App object source tab Save handler", () => {
     await expect(pending).resolves.toBe(false);
     expect(draft.tab.sql).toBe(draft.sql);
     expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
-    expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("ERROR 3:12 missing identifier"), 5000);
+    expect(draft.tab.objectSourceCompileErrors?.messages).toMatchObject([{ line: 3, position: 12, text: "missing identifier", unlocated: true }]);
+    expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+    expect(draft.toast).not.toHaveBeenCalled();
     expect(draft.toast).not.toHaveBeenCalledWith("objects.sourceSaved", 2000);
+  });
+
+  it.each(["matching", "changed", "unconfirmed", "readback-failed"])("checks the exact write before revealing a %s diagnostic", async (scenario) => {
+    const draft = openDraft("CompilerPosition");
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementationOnce(async () => {
+      const result = operation(vi.mocked(api.prepareOracleRoutineSave).mock.calls.at(-1)![0]);
+      result.acknowledged = scenario !== "unconfirmed";
+      result.readback!.definitionMatches = scenario !== "changed";
+      result.readback!.state = scenario === "readback-failed" ? "readback-failed" : "invalid";
+      result.readback!.compilerMessages = [{ attribute: "ERROR", line: 1, position: 1, text: "PLS-00201" }];
+      return result;
+    });
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    if (scenario === "matching") {
+      expect(draft.tab.editorRevealRequest).toMatchObject({ line: 1, column: draft.sql.indexOf("FUNCTION") + 1 });
+      expect(draft.tab.uiState?.activeOutputView).toBe("messages");
+      expect(draft.toast).not.toHaveBeenCalled();
+    } else {
+      expect(draft.tab.objectSourceCompileErrors).toBeUndefined();
+      expect(draft.tab.editorRevealRequest).toBeUndefined();
+      expect(draft.toast).toHaveBeenCalledWith(expect.stringContaining("PLS-00201"), 5000);
+    }
   });
 
   it("does not attach compiler locations to source edited after the save started", async () => {
@@ -218,5 +278,98 @@ describe("trigger source tab Save handler", () => {
 
     expect(runAction).toHaveBeenCalledExactlyOnceWith(draft.tab.id);
     expect(api.buildExecutableObjectSourceStatements).not.toHaveBeenCalled();
+  });
+});
+
+describe("template draft Save handler", () => {
+  const template = "DELIMITER $$\n\nCREATE PROCEDURE `shop`.`new_procedure`()\nBEGIN\n  SELECT 1;\nEND$$\n\nDELIMITER ;";
+  const created = "CREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 1;\nEND;";
+
+  // The sidebar's own sequence for "New procedure" (issue #16030): a plain query tab, the
+  // template, then the draft identity. `sql` is what the user made of the template.
+  function openTemplateDraft(sql: string) {
+    const connection = { id: "template-draft-mysql", name: "Draft target", db_type: "mysql", is_production: false } as ConnectionConfig;
+    const connectionStore = useConnectionStore();
+    connectionStore.connections.push(connection);
+    const queryStore = useQueryStore();
+    const id = queryStore.createTab(connection.id, "shop", "contextMenu.createProcedure", "query");
+    queryStore.updateSql(id, template);
+    queryStore.setObjectSource(id, { name: "new_procedure", objectType: "PROCEDURE", draft: true });
+    queryStore.updateSql(id, sql);
+    const tab = queryStore.tabs.find((tab) => tab.id === id)!;
+    const toast = vi.fn();
+    const t = (key: string, values?: Record<string, unknown>) => `${key}${values ? `:${values.message}` : ""}`;
+    return { queryStore, tab, sql, toast, save: () => saveObjectSourceTab(tab, { connection, queryStore, t, toast }) };
+  }
+
+  const createsReport = () => vi.mocked(api.buildNewObjectSourceStatements).mockResolvedValueOnce({ statements: [created], target: { name: "new_customer_report" } });
+
+  // Reviewer scenario: `new_procedure` already exists in the database and the draft is renamed.
+  // The first save must create and nothing else.
+  it("creates the draft with create-only statements, then binds the tab to the new routine", async () => {
+    const renamed = template.replace("new_procedure", "new_customer_report");
+    const draft = openTemplateDraft(renamed);
+    createsReport();
+
+    await expect(draft.save()).resolves.toBe(true);
+
+    expect(api.buildNewObjectSourceStatements).toHaveBeenCalledExactlyOnceWith({ databaseType: "mysql", objectType: "PROCEDURE", schema: "shop", name: "new_procedure", source: renamed });
+    expect(api.buildExecutableObjectSourceStatements).not.toHaveBeenCalled();
+    expect(api.executeQuery.mock.calls.map((call) => call[2])).toEqual([created]);
+    expect(draft.tab.objectSource).toEqual({ schema: "shop", name: "new_customer_report", objectType: "PROCEDURE" });
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(false);
+    expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaved", 2000);
+  });
+
+  // The save after that is an ordinary object save: it replaces the routine the tab is bound
+  // to, and never goes near the placeholder name.
+  it("saves again from the bound tab by replacing only the new routine", async () => {
+    const draft = openTemplateDraft(template.replace("new_procedure", "new_customer_report"));
+    createsReport();
+    await draft.save();
+    const edited = draft.sql.replace("SELECT 1", "SELECT 2");
+    draft.queryStore.updateSql(draft.tab.id, edited);
+    const replacement = ["DROP PROCEDURE IF EXISTS `shop`.`new_customer_report`;", "CREATE PROCEDURE `shop`.`new_customer_report`()\nBEGIN\n  SELECT 2;\nEND;"];
+    vi.mocked(api.buildExecutableObjectSourceStatements).mockResolvedValueOnce(replacement);
+
+    await expect(draft.save()).resolves.toBe(true);
+
+    expect(api.buildNewObjectSourceStatements).toHaveBeenCalledTimes(1);
+    expect(api.buildExecutableObjectSourceStatements).toHaveBeenLastCalledWith({ databaseType: "mysql", objectType: "PROCEDURE", schema: "shop", name: "new_customer_report", source: edited });
+    const executed = api.executeQuery.mock.calls.map((call) => call[2]);
+    expect(executed).toEqual([created, ...replacement]);
+    expect(executed.some((sql) => sql.includes("new_procedure"))).toBe(false);
+  });
+
+  // The tab only binds itself to an object it can place in its own schema. Anything else keeps
+  // it a draft, so the next save still creates and cannot drop a guessed name.
+  it.each([
+    ["a routine in another schema", { name: "report", schema: "archive" }],
+    ["a declaration that could not be read", undefined],
+  ] as const)("keeps the tab a draft after creating %s", async (_label, target) => {
+    const renamed = template.replace("new_procedure", "new_customer_report");
+    const draft = openTemplateDraft(renamed);
+    vi.mocked(api.buildNewObjectSourceStatements).mockResolvedValueOnce({ statements: [created], ...(target ? { target } : {}) });
+
+    await expect(draft.save()).resolves.toBe(true);
+    expect(draft.tab.objectSource).toEqual({ name: "new_procedure", objectType: "PROCEDURE", draft: true });
+
+    createsReport();
+    await draft.save();
+    expect(api.buildExecutableObjectSourceStatements).not.toHaveBeenCalled();
+    expect(api.buildNewObjectSourceStatements).toHaveBeenCalledTimes(2);
+  });
+
+  // A name that is already taken fails on the server; the draft is still a draft afterwards.
+  it("keeps the tab a draft when the CREATE fails", async () => {
+    const draft = openTemplateDraft(template.replace("new_procedure", "new_customer_report"));
+    createsReport();
+    vi.mocked(api.executeQuery).mockRejectedValueOnce({ message: "PROCEDURE shop.new_customer_report already exists" });
+
+    await expect(draft.save()).resolves.toBe(false);
+
+    expect(draft.tab.objectSource).toEqual({ name: "new_procedure", objectType: "PROCEDURE", draft: true });
+    expect(draft.queryStore.isTabDirty(draft.tab)).toBe(true);
+    expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaveFailed:PROCEDURE shop.new_customer_report already exists", 5000);
   });
 });

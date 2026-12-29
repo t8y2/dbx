@@ -1394,6 +1394,7 @@ mod tests {
             system_kind: MqSystemKind::RocketMq,
             admin_url: String::new(),
             auth,
+            management_auth: None,
             tls_skip_verify: false,
             tls: None,
             pinned_version: None,

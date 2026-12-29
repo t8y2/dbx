@@ -8,6 +8,8 @@ import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineChangeSql, parseMysqlTableEn
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
+import { supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
+import { supportsDdlStoragePreference } from "@/lib/sql/ddlStorage";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { applyDdlSearchMarks } from "@/lib/sql/ddlSearchMarks";
 import DatabaseActionsMenu from "@/components/objects/DatabaseActionsMenu.vue";
@@ -521,9 +523,16 @@ const tableColumnsLoading = ref(false);
 const tableColumnsLoaded = ref(false);
 const rawTableDdlContent = ref("");
 // #16698: this panel owns its DDL switches; the editor settings only seed them.
-const ddlPreferences = ref<DdlTextPreferences>(props.initialDdlPreferences ?? ddlTextPreferencesFrom(settingsStore.editorSettings));
+const ddlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(props.initialDdlPreferences ?? settingsStore.editorSettings));
 watch(ddlPreferences, (preferences) => emit("ddlPreferencesChange", preferences));
-const tableDdlContent = computed(() => applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value));
+const tableDdlContent = computed(() =>
+  applyTableDdlPreviewPreferences(rawTableDdlContent.value, effectiveDatabaseType.value, ddlPreferences.value, {
+    dialect: sqlFormatDialectForDbType(effectiveDatabaseType.value),
+    schema: sidePanelRow.value?.schema || selectedSchema.value || undefined,
+    quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+  }),
+);
 const tableDdlLoading = ref(false);
 const tableDdlLoaded = ref(false);
 let tableDdlRequestId = 0;
@@ -2243,7 +2252,8 @@ async function fetchTableDdl(force = settingsStore.editorSettings.refreshDdlOnOp
     const { ddl } = await sidePanelGuard.wait(epoch, loadObjectDdl(request, { force }), metadataLoadBudgetMs(props.connection.query_timeout_secs));
     if (sidePanelGuard.isStale(epoch) || requestId !== tableDdlRequestId) return;
     const formatDialect = sqlFormatDialectForDbType(effectiveDatabaseType.value);
-    const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
+    const keepSchema = supportsDdlSchemaPreference(effectiveDatabaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName;
+    const unqualified = applyDdlDatabaseQualifier(ddl, formatDialect, effectiveDatabaseType.value, keepSchema, props.database, props.catalog, request.explicitOwner, settingsStore.editorSettings.generateSqlQuoteIdentifiers, connectionStore.connectionIdentifierQuote?.(props.connection.id));
     rawTableDdlContent.value = settingsStore.editorSettings.generateSqlQuoteIdentifiers ? unqualified : omitDdlIdentifierQuotes(unqualified, ddlQuoteFoldingDialect.value);
     loadedSuccessfully = true;
   } catch (e: any) {
@@ -4504,7 +4514,19 @@ async function confirmBatchEmptyTables() {
 
 async function exportStructure(row: ObjectBrowserRow) {
   try {
-    const content = await objectBrowserStructureExport(row, { connectionId: props.connection.id, database: props.database, selectedSchema: selectedSchema.value, catalog: props.catalog, databaseType: effectiveDatabaseType.value }, ddlPreferences.value);
+    const content = await objectBrowserStructureExport(
+      row,
+      {
+        connectionId: props.connection.id,
+        database: props.database,
+        selectedSchema: selectedSchema.value,
+        catalog: props.catalog,
+        databaseType: effectiveDatabaseType.value,
+        quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),
+      },
+      ddlPreferences.value,
+    );
     await saveFileContent(content, `${row.name}.sql`, "SQL", "sql");
   } catch (e: any) {
     console.error("Export structure failed:", e);
@@ -8472,7 +8494,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
               </Button>
             </template>
           </div>
-          <div v-if="tableInfoTab === 'ddl' && (effectiveDatabaseType === 'oracle' || effectiveDatabaseType === 'oceanbase-oracle')" class="border-b px-3 py-2">
+          <div v-if="tableInfoTab === 'ddl' && (supportsDdlStoragePreference(effectiveDatabaseType) || supportsDdlSchemaPreference(effectiveDatabaseType))" class="border-b px-3 py-2">
             <DdlStorageToggle :database-type="effectiveDatabaseType" :disabled="tableDdlLoading" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
           </div>
           <p v-if="propertyFocus && (tableInfoTab === 'indexes' || tableInfoTab === 'relations')" class="break-all border-b px-3 py-2 font-mono text-sm text-muted-foreground">{{ propertyFocus.owner }}.{{ propertyFocus.name }}</p>

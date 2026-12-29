@@ -140,6 +140,33 @@ def handle(request):
                                   'rows': [['outside', 'hidden'], ['sales', None], ['blank', '  '],
                                            ['Sales', '销售数据'], ['empty', '']],
                                   'affected_rows': 0, 'execution_time_ms': 0}
+                elif (root / 'dameng-partitions').exists():
+                    mode = (root / 'dameng-partitions').read_text()
+                    sql = params['sql']
+                    limit, offset = map(int, re.search(r'LIMIT (\d+) OFFSET (\d+)', sql).groups())
+                    if mode == 'fallback' and 'FROM ALL_' in sql:
+                        error = rpc_error('sql')
+                        error['message'] = '无效的表或视图名[ALL_PART_TABLES]'
+                    elif mode == 'lost' and '_TAB_PARTITIONS' in sql and offset:
+                        error = rpc_error('connection')
+                    elif mode == 'stalled' and '_TAB_PARTITIONS' in sql:
+                        result = {'rows': [], 'truncated': True, 'affected_rows': 0, 'execution_time_ms': 0}
+                    elif mode == 'timeout' and '_SUBPART_KEY_COLUMNS' in sql:
+                        error = rpc_error('timeout')
+                    else:
+                        if '_TAB_SUBPARTITIONS' in sql:
+                            rows = [[None, 'P1', 'SP%d' % i, i] for i in range(1, 5002)]
+                        elif '_TAB_PARTITIONS' in sql:
+                            rows = [[None, 'P%d' % i, i, None] for i in range(1, 2002)]
+                        elif '_PART_TABLES' in sql:
+                            rows = [['RANGE', 'HASH']]
+                        else:
+                            rows = [['ID']]
+                        page = rows[offset:offset + limit]
+                        # Simulate a shorter Agent response on the first page.
+                        truncated = offset == 0 and len(page) > 1000
+                        result = {'rows': page[:1000] if truncated else page, 'truncated': truncated,
+                                  'affected_rows': 0, 'execution_time_ms': 0}
                 elif 'ALL_TAB_COMMENTS' in params['sql'] and (root / 'comments.json').exists():
                     result = {'columns': ['TABLE_NAME', 'COMMENTS'], 'rows': json.loads((root / 'comments.json').read_text()),
                               'affected_rows': 0, 'execution_time_ms': 0}

@@ -65,6 +65,24 @@ describe("migration store", () => {
     expect(store.state.entered).toBe(false);
   });
 
+  it.each(["succeeded", "not_required"] as const)("handles %s credential errors without starting migration or exposing paths", async (state) => {
+    const locked = { ...done(), state, keyRecoveryRequired: true, keyProviderAvailable: false, keySource: "managed_data_dir", errorCode: "SECRET_RECORD_UNREADABLE", errorDetail: "/private/path" };
+    const backend = { migrationStatus: vi.fn().mockResolvedValueOnce(locked).mockResolvedValue(done()), migrationStart: vi.fn(), migrationRetry: vi.fn(), migrationCleanupBackups: vi.fn() };
+    const store = useMigrationStore(backend);
+    await store.initialize();
+    expect(store.recovery.value).toBe(true);
+    expect(store.blocking.value).toBe(true);
+    await store.start();
+    await store.retry();
+    expect(backend.migrationStart).not.toHaveBeenCalled();
+    expect(backend.migrationRetry).not.toHaveBeenCalled();
+    expect(store.diagnostic()).toMatchObject({ keySource: "managed_data_dir", hasBackup: true });
+    expect(JSON.stringify(store.diagnostic())).not.toMatch(/private|tmp/);
+    await store.retryStatus();
+    expect(store.recovery.value).toBe(false);
+    expect(store.blocking.value).toBe(false);
+  });
+
   it("keeps completed migration state on the status retry path when the device key needs recovery", async () => {
     const recovery = {
       ...done(),
@@ -320,7 +338,7 @@ describe("credential recovery", () => {
     backend.migrationResetCredentials.mockRejectedValue(failure);
     await store.resetCredentials(true);
     expect(store.state.resetFailure).toEqual(failure);
-    expect(store.diagnostic().credentialResetFailure).toEqual(failure);
+    expect(store.diagnostic().credentialResetFailure).toEqual({ code: failure.code, stage: failure.stage, hasBackup: true });
     expect(store.state.error).toBe("resetFailed");
     expect(store.state.resetPreparation).toBeNull();
     expect(backend.migrationStatus).toHaveBeenLastCalledWith(true);

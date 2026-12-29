@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::OracleDialect;
+use sqlparser::dialect::{Dialect, OracleDialect, SQLiteDialect};
 use sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::models::connection::DatabaseType;
@@ -177,11 +177,19 @@ pub struct SqlFileImportStatement {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DollarQuotes {
+    Disabled,
+    Ascii,
+    Postgres,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SqlDialectProfile {
     supports_hash_line_comments: bool,
     supports_slash_line_comments: bool,
     supports_clickhouse_hash_line_comments: bool,
     supports_backtick_identifiers: bool,
+    supports_bracket_identifiers: bool,
     /// Whether `/* ... */` comments nest. PostgreSQL and SQL Server document
     /// nesting (`/* /* */ */` needs both closers, so commenting out a block that
     /// already contains a comment keeps the whole block commented); MySQL
@@ -212,10 +220,13 @@ struct SqlDialectProfile {
     supports_slash_line_block_delimiter: bool,
     supports_custom_delimiter_commands: bool,
     supports_mysql_routine_blocks: bool,
-    supports_dollar_quoted_strings: bool,
+    dollar_quotes: DollarQuotes,
     supports_postgres_dollar_quoted_routines: bool,
     supports_hana_script_blocks: bool,
     supports_firebird_routine_blocks: bool,
+    /// SQLite `CREATE TRIGGER ... BEGIN ...; END;`: the body's semicolons do not
+    /// end the statement.
+    supports_sqlite_trigger_blocks: bool,
     /// Whether DB2 SQL PL routines embed their body in the DDL text
     /// (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
     /// internal `;` stays inside the statement (see [`starts_with_db2_routine_block`]).
@@ -242,6 +253,7 @@ impl Default for SqlDialectProfile {
             supports_slash_line_comments: false,
             supports_clickhouse_hash_line_comments: false,
             supports_backtick_identifiers: true,
+            supports_bracket_identifiers: false,
             supports_nested_block_comments: false,
             supports_oracle_q_quotes: false,
             supports_backslash_escaped_quotes: true,
@@ -251,10 +263,11 @@ impl Default for SqlDialectProfile {
             supports_slash_line_block_delimiter: false,
             supports_custom_delimiter_commands: true,
             supports_mysql_routine_blocks: false,
-            supports_dollar_quoted_strings: true,
+            dollar_quotes: DollarQuotes::Ascii,
             supports_postgres_dollar_quoted_routines: false,
             supports_hana_script_blocks: false,
             supports_firebird_routine_blocks: false,
+            supports_sqlite_trigger_blocks: false,
             supports_db2_routine_blocks: false,
             supports_go_batch_separator: false,
             keeps_sqlserver_module_batch_at_cursor: false,
@@ -289,7 +302,7 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::OceanbaseOracle) {
             return Self {
                 supports_backtick_identifiers: false,
-                supports_dollar_quoted_strings: false,
+                dollar_quotes: DollarQuotes::Disabled,
                 supports_custom_delimiter_commands: false,
                 ..Self::oracle_like()
             };
@@ -325,18 +338,21 @@ impl SqlDialectProfile {
             return Self::firebird();
         }
 
-        if matches!(db_type, DatabaseType::DuckDb) {
+        // These dialects share dollar-tag syntax with the editor's tagged
+        // regions, independently of their backslash and comment rules.
+        if matches!(db_type, DatabaseType::Redshift | DatabaseType::Questdb) {
             return Self {
-                supports_backslash_escaped_quotes: false,
-                supports_postgres_escape_strings: true,
+                dollar_quotes: DollarQuotes::Postgres,
+                supports_nested_block_comments: true,
                 ..Self::default()
             };
         }
 
-        if Self::is_postgres_string_lexer_database(db_type) {
+        if db_type == DatabaseType::DuckDb || Self::is_postgres_string_lexer_database(db_type) {
             return Self {
                 supports_backslash_escaped_quotes: false,
                 supports_nested_block_comments: true,
+                dollar_quotes: DollarQuotes::Postgres,
                 supports_postgres_escape_strings: true,
                 ..Self::default()
             };
@@ -344,6 +360,25 @@ impl SqlDialectProfile {
 
         if matches!(db_type, DatabaseType::Jdbc | DatabaseType::Hive) {
             return Self { supports_oracle_style_routine_bodies: true, ..Self::default() };
+        }
+
+        if matches!(
+            db_type,
+            DatabaseType::Sqlite | DatabaseType::Rqlite | DatabaseType::Turso | DatabaseType::CloudflareD1
+        ) {
+            // SQLite strings have no backslash escapes: '\' is a one-character literal.
+            return Self {
+                supports_backslash_escaped_quotes: false,
+                // $param$ is a named SQLite parameter, not a string opener.
+                dollar_quotes: DollarQuotes::Disabled,
+                supports_sqlite_trigger_blocks: true,
+                supports_bracket_identifiers: true,
+                ..Self::default()
+            };
+        }
+
+        if matches!(db_type, DatabaseType::Access) {
+            return Self { supports_bracket_identifiers: true, ..Self::default() };
         }
 
         if matches!(db_type, DatabaseType::InfluxDb3) {
@@ -371,8 +406,32 @@ impl SqlDialectProfile {
         )
     }
 
+    // PostgreSQL accepts every high-bit byte in an unquoted identifier
+    // or tag. A dollar sign inside such an identifier is not a quote.
+    fn dollar_tag_can_follow(&self, previous: Option<char>) -> bool {
+        // Profiles that accept ASCII tags also allow dollars within names.
+        // For example Oracle's col$tag$ must not swallow a later directive.
+        !previous.is_some_and(|ch| {
+            is_identifier_continue_char(ch)
+                || (self.dollar_quotes == DollarQuotes::Postgres && !ch.is_ascii())
+                || (self.dollar_quotes == DollarQuotes::Ascii && ch == '#')
+        })
+    }
+
+    fn dollar_tag_char(&self, ch: char, first: bool) -> bool {
+        if self.dollar_quotes == DollarQuotes::Disabled {
+            return false;
+        }
+        ch == '_'
+            || ch.is_ascii_alphabetic()
+            || ((!first || self.dollar_quotes == DollarQuotes::Ascii) && ch.is_ascii_digit())
+            || (self.dollar_quotes == DollarQuotes::Postgres && !ch.is_ascii())
+    }
+
     fn mysql_compatible() -> Self {
         Self {
+            // MySQL accepts '$' in identifiers. DELIMITER is handled separately.
+            dollar_quotes: DollarQuotes::Disabled,
             supports_hash_line_comments: true,
             supports_backslash_escaped_quotes: true,
             supports_mysql_routine_blocks: true,
@@ -383,6 +442,7 @@ impl SqlDialectProfile {
 
     fn clickhouse() -> Self {
         Self {
+            dollar_quotes: DollarQuotes::Postgres,
             // ClickHouse documents nested C-style blocks plus //, # and #! line comments.
             supports_nested_block_comments: true,
             supports_slash_line_comments: true,
@@ -413,6 +473,7 @@ impl SqlDialectProfile {
             supports_backslash_escaped_quotes: false,
             supports_nested_block_comments: true,
             supports_oracle_style_routine_bodies: true,
+            dollar_quotes: DollarQuotes::Postgres,
             supports_postgres_escape_strings: true,
             supports_slash_line_block_delimiter: true,
             supports_psql_control_commands: true,
@@ -425,18 +486,31 @@ impl SqlDialectProfile {
             supports_backslash_escaped_quotes: false,
             supports_nested_block_comments: true,
             supports_postgres_dollar_quoted_routines: true,
+            dollar_quotes: DollarQuotes::Postgres,
             supports_postgres_escape_strings: true,
             supports_psql_control_commands: true,
             ..Self::oracle_like()
         }
     }
 
+    // A doubled quote continues the same literal, even between chunks.
+    // In particular the second quote must not discard PostgreSQL's E prefix.
+    fn string_escapes(self, prefix: &str, previous: bool) -> bool {
+        self.supports_backslash_escaped_quotes
+            || (self.supports_postgres_escape_strings
+                && if prefix.ends_with('\'') { previous } else { ends_with_escape_string_prefix(prefix) })
+    }
+
     fn sql_server() -> Self {
         Self {
             supports_go_batch_separator: true,
+            supports_bracket_identifiers: true,
             keeps_sqlserver_module_batch_at_cursor: true,
             keeps_sqlserver_control_flow_batches: true,
             supports_nested_block_comments: true,
+            // T-SQL escapes a quote only by doubling it (`'it''s'`); a backslash
+            // is an ordinary character, so `'C:\temp\'` is a complete string.
+            supports_backslash_escaped_quotes: false,
             ..Self::default()
         }
     }
@@ -446,7 +520,13 @@ impl SqlDialectProfile {
     }
 
     fn firebird() -> Self {
-        Self { supports_backslash_escaped_quotes: false, supports_firebird_routine_blocks: true, ..Self::default() }
+        Self {
+            supports_backslash_escaped_quotes: false,
+            supports_firebird_routine_blocks: true,
+            supports_oracle_q_quotes: true,
+            dollar_quotes: DollarQuotes::Disabled,
+            ..Self::default()
+        }
     }
 
     fn is_mysql_compatible_database(db_type: DatabaseType) -> bool {
@@ -457,6 +537,7 @@ impl SqlDialectProfile {
                 | DatabaseType::StarRocks
                 | DatabaseType::ManticoreSearch
                 | DatabaseType::Goldendb
+                | DatabaseType::Gbase
         )
     }
 
@@ -478,6 +559,139 @@ impl SqlDialectProfile {
                 | DatabaseType::Transwarp
         )
     }
+}
+
+/// Use the same ordered JDBC evidence as the editor for SQL file parsing.
+/// This never changes the connection or driver used to execute a statement.
+pub fn sql_file_parsing_dialect(
+    config: &crate::models::connection::ConnectionConfig,
+    resolved: DatabaseType,
+) -> DatabaseType {
+    use crate::models::connection::{jdbc_dialect_hint, JdbcDialectHint};
+    use regex::Regex;
+    use std::sync::LazyLock;
+    use DatabaseType::*;
+
+    if config.db_type != Jdbc {
+        return resolved;
+    }
+    let profile = config.driver_profile.as_deref().unwrap_or_default().trim();
+    // Old GBase 8s connections can carry a GBase 8a URL.
+    if profile.eq_ignore_ascii_case("gbase8s") {
+        return Jdbc;
+    }
+    match jdbc_dialect_hint(config) {
+        Some(JdbcDialectHint::OceanbaseOracle) => return OceanbaseOracle,
+        Some(JdbcDialectHint::Redshift) => return Redshift,
+        Some(JdbcDialectHint::Oracle) => return Oracle,
+        None => {}
+    }
+
+    let info = config.database_info.as_ref();
+    let product = info.and_then(|i| i.product_name.as_deref()).unwrap_or_default().trim();
+    let class = config.jdbc_driver_class.as_deref().unwrap_or_default().trim();
+    let url = config.connection_string.as_deref().unwrap_or_default().trim();
+    let hidden_url = url.is_empty() || url.starts_with("__DBX_SAVED_CREDENTIAL__:");
+    static REDSHIFT_CLASS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)^com\.amazon\.redshift(?:\.jdbc(?:4[012])?)?\.driver$").unwrap());
+    static REDSHIFT_JAR: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(?:^|[\\/])redshift-?jdbc(?:4[012])?(?:-[a-zA-Z0-9_.-]+)?\.jar$").unwrap());
+    static REDSHIFT_PRODUCT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:amazon\s+)?redshift$").unwrap());
+    if hidden_url
+        && (REDSHIFT_PRODUCT.is_match(product)
+            || REDSHIFT_CLASS.is_match(class)
+            || (class.is_empty() && config.jdbc_driver_paths.iter().any(|p| REDSHIFT_JAR.is_match(p))))
+    {
+        return Redshift;
+    }
+
+    // Test each rule against all fields before trying the next rule. For
+    // example, a PostgreSQL profile wins over H2, but not over Phoenix.
+    #[derive(serde::Deserialize)]
+    struct Rule {
+        #[serde(rename = "type")]
+        dialect: DatabaseType,
+        pattern: String,
+    }
+    static RULES: LazyLock<Vec<(Regex, DatabaseType)>> = LazyLock::new(|| {
+        serde_json::from_str::<Vec<Rule>>(include_str!("../assets/jdbc-dialect-rules.json"))
+            .expect("valid JDBC dialect rules")
+            .into_iter()
+            .map(|rule| {
+                // JS word boundaries and decimal digits use ASCII, even for Chinese labels.
+                let source = rule.pattern.replace(r"\b", r"(?-u:\b)").replace(r"\d", "[0-9]");
+                let pattern = Regex::new(&format!("(?i){source}")).expect("valid JDBC pattern");
+                (pattern, rule.dialect)
+            })
+            .collect()
+    });
+    let identity = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(product)];
+    let metadata = [config.driver_profile.as_deref(), config.driver_label.as_deref(), Some(class)]
+        .into_iter()
+        .flatten()
+        .chain(config.jdbc_driver_paths.iter().map(String::as_str))
+        .chain(
+            [
+                Some(product),
+                info.and_then(|i| i.server_comment.as_deref()),
+                info.and_then(|i| i.driver_name.as_deref()),
+            ]
+            .into_iter()
+            .flatten(),
+        )
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let match_dialect = |url: &str| {
+        let fields = format!("{metadata}\n{url}");
+        RULES.iter().find(|(pattern, _)| pattern.is_match(&fields)).map(|(_, db)| *db)
+    };
+    let mut dialect = match_dialect(url);
+    if dialect == Some(Dameng) && !hidden_url {
+        // A database named "dameng" does not identify the driver. Retain the
+        // subprotocol and all independent driver evidence, as in the editor.
+        let subprotocol = url.split_once(':').and_then(|(scheme, rest)| {
+            if !scheme.eq_ignore_ascii_case("jdbc") {
+                return None;
+            }
+            let (driver, _) = rest.split_once(':')?;
+            Some(&url[..scheme.len() + driver.len() + 2])
+        });
+        dialect = match_dialect(subprotocol.unwrap_or_default());
+    }
+    if let Some(db) = dialect.filter(|db| *db != Jdbc) {
+        return db;
+    }
+
+    // ASE is a syntax choice only, and only explicit identity fields
+    // count. A driver directory called "ase" is not evidence of T-SQL.
+    static ASE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)(?:^|[\s_-])ase(?:$|[\s_-])|(?-u:\b)sap[\s_-]+ase(?-u:\b)|(?-u:\b)adaptive server enterprise(?-u:\b)",
+        )
+        .unwrap()
+    });
+    let explicit_identity = identity.into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+    if ASE.is_match(&explicit_identity) {
+        return SqlServer;
+    }
+    // The file planner also recognizes a Dameng profile without a visible URL.
+    static DM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:dm[0-9]*|dm6-custom)$").unwrap());
+    if hidden_url && DM.is_match(profile) {
+        return Dameng;
+    }
+    // Like ASE, jTDS Sybase uses T-SQL syntax without changing the driver.
+    // The editor may only see the driver class when the URL is redacted.
+    let jtds_sybase = url.get(.."jdbc:jtds:sybase:".len()).is_some_and(|s| s.eq_ignore_ascii_case("jdbc:jtds:sybase:"));
+    if dialect.is_none()
+        && (hidden_url || jtds_sybase)
+        && class.eq_ignore_ascii_case("net.sourceforge.jtds.jdbc.Driver")
+    {
+        return SqlServer;
+    }
+    // Only fall back to the backend driver resolver when the editor had
+    // no match. A recognized generic profile (Phoenix) must remain generic.
+    dialect.unwrap_or(resolved)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -738,6 +952,27 @@ impl OracleQQuoteState {
     }
 }
 
+// A closing bracket ends an identifier unless immediately followed by
+// another bracket. Remember the close even at the end of a decoder chunk.
+#[derive(Default, Clone, Copy, Debug)]
+enum BracketIdentifier {
+    #[default]
+    Outside,
+    Open,
+    Closed,
+}
+
+impl BracketIdentifier {
+    fn consume(&mut self, ch: char) -> bool {
+        *self = match (*self, ch) {
+            (Self::Open, ']') => Self::Closed,
+            (Self::Open, _) | (Self::Closed, ']') | (_, '[') => Self::Open,
+            _ => Self::Outside,
+        };
+        !matches!(self, Self::Outside)
+    }
+}
+
 /// Streaming state for a standalone Oracle SQL*Plus `PROMPT [text]` directive line.
 enum OraclePromptLineState {
     /// Accumulating a prefix of `"prompt"` (up to 6 ASCII characters) until
@@ -757,15 +992,21 @@ pub struct SqlStatementSplitter {
     single_quote_escape_string: bool,
     in_double_quote: bool,
     in_backtick: bool,
+    bracket: BracketIdentifier,
     in_line_comment: bool,
     /// Depth of the open `/* ... */` comment. Engines that nest block comments
     /// increment it for every inner `/*`, so the inner `*/` does not end the
     /// comment and hand commented-out statements to the executor.
     block_comment_depth: usize,
-    dollar_quote_tag: Option<String>,
+    // Offsets in the current statement survive decoder and ZIP-part boundaries.
+    // A complete tag is also its own closing pattern, excluding the opener.
+    pending_dollar_tag_start: Option<usize>,
+    dollar_quote_tag: Option<std::ops::Range<usize>>,
     postgres_dollar_quoted_routine: bool,
     previous: Option<char>,
     pending_mysql_line_comment_dashes: bool,
+    dash_comment_start: Option<usize>,
+    saw_connection_directive: bool,
     /// Open Oracle `q'...'` literal, if any.
     oracle_q_quote: OracleQQuoteState,
     /// PL/SQL block state of the buffered statement, advanced at each `;`.
@@ -783,6 +1024,9 @@ pub struct SqlStatementSplitter {
     /// stay O(N) across large PL/SQL package bodies and long comment preambles.
     buffer_has_executable_sql: bool,
     buffer_checked_len: usize,
+    /// Cached once the current SQL Server buffer is known to be a DECLARE batch;
+    /// avoids re-tokenizing a growing batch at every following semicolon.
+    sqlserver_declare_batch: bool,
     options: SqlParsingOptions,
 }
 
@@ -792,7 +1036,32 @@ pub struct SqlStatementWithControl {
     pub stop_on_error: bool,
 }
 
+/// The editor reserves the @dbx word in dash comments, including malformed
+/// directives. Call only after the dialect lexer has identified a real comment.
+pub fn is_dbx_directive_body(body: impl Iterator<Item = char>) -> bool {
+    let mut body = body.skip_while(|&ch| matches!(ch, ' ' | '\t'));
+    "@dbx".chars().all(|expected| body.next().is_some_and(|ch| ch.eq_ignore_ascii_case(&expected)))
+        && !body.next().is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 impl SqlStatementSplitter {
+    // MySQL treats "--@" as subtraction, but the editor reserves even
+    // malformed --@dbx markers. Wait for a word boundary, including EOF,
+    // without changing how the statement splitter reads the arithmetic.
+    fn ends_with_mysql_marker(&self) -> bool {
+        self.options.profile.requires_whitespace_after_line_comment_dashes
+            && matches!(self.previous, Some('x' | 'X'))
+            && self.buffer.as_bytes().last_chunk::<6>().is_some_and(|b| b.eq_ignore_ascii_case(b"--@dbx"))
+    }
+
+    /// Keep the start offset across decoder chunks. An unterminated last line
+    /// is only classified at EOF, so a split "@dbx_example" stays a comment.
+    pub fn has_connection_directive(&self, eof: bool) -> bool {
+        self.saw_connection_directive
+            || (eof && self.can_start_file_directive() && self.ends_with_mysql_marker())
+            || (eof && self.dash_comment_start.is_some_and(|start| is_dbx_directive_body(self.buffer[start..].chars())))
+    }
+
     pub fn with_options(options: SqlParsingOptions) -> Self {
         Self { options, ..Self::default() }
     }
@@ -802,6 +1071,7 @@ impl SqlStatementSplitter {
         !self.in_single_quote
             && !self.in_double_quote
             && !self.in_backtick
+            && !matches!(self.bracket, BracketIdentifier::Open)
             && !self.in_line_comment
             && self.block_comment_depth == 0
             && self.dollar_quote_tag.is_none()
@@ -826,6 +1096,9 @@ impl SqlStatementSplitter {
         if self.pending_mysql_line_comment_dashes {
             if let Some(first) = chars.first().copied() {
                 self.in_line_comment = dash_dash_starts_line_comment(self.options.profile, Some(first));
+                if self.in_line_comment {
+                    self.dash_comment_start = Some(self.buffer.len());
+                }
                 self.pending_mysql_line_comment_dashes = false;
             }
         }
@@ -882,20 +1155,11 @@ impl SqlStatementSplitter {
                 continue;
             }
             if let Some(tag) = &self.dollar_quote_tag {
-                let tag_chars = tag.chars().collect::<Vec<_>>();
-                if starts_with_chars(&chars, i, &tag_chars) {
-                    for tag_ch in &tag_chars {
-                        self.buffer.push(*tag_ch);
-                        self.previous = Some(*tag_ch);
-                    }
-                    self.line_has_content = true;
-                    i += tag_chars.len();
-                    self.dollar_quote_tag = None;
-                    continue;
-                }
-
                 let ch = chars[i];
                 self.buffer.push(ch);
+                if ch == '$' && self.buffer[tag.end..].ends_with(&self.buffer[tag.clone()]) {
+                    self.dollar_quote_tag = None;
+                }
                 self.previous = Some(ch);
                 self.update_line_start(ch);
                 i += 1;
@@ -905,9 +1169,17 @@ impl SqlStatementSplitter {
             let ch = chars[i];
             let next = chars.get(i + 1).copied();
 
+            if self.ends_with_mysql_marker()
+                && self.can_start_file_directive()
+                && !(ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                self.saw_connection_directive = true;
+            }
             if self.in_line_comment {
                 self.buffer.push(ch);
                 if ch == '\n' {
+                    self.saw_connection_directive = self.has_connection_directive(true);
+                    self.dash_comment_start = None;
                     self.in_line_comment = false;
                 }
                 self.previous = Some(ch);
@@ -927,13 +1199,11 @@ impl SqlStatementSplitter {
                     continue;
                 } else if self.previous == Some('*') && ch == '/' {
                     self.block_comment_depth -= 1;
-                    if self.block_comment_depth == 0 {
-                        // The closing slash must not pair with a following `/` or `*`.
-                        self.previous = None;
-                        self.update_line_start(ch);
-                        i += 1;
-                        continue;
-                    }
+                    // Even a nested closer must not reuse its slash to open another comment.
+                    self.previous = None;
+                    self.update_line_start(ch);
+                    i += 1;
+                    continue;
                 }
                 self.previous = Some(ch);
                 self.update_line_start(ch);
@@ -951,6 +1221,38 @@ impl SqlStatementSplitter {
             }
 
             if !self.in_single_quote && !self.in_double_quote && !self.in_backtick {
+                if self.options.profile.supports_bracket_identifiers && self.bracket.consume(ch) {
+                    self.buffer.push(ch);
+                    self.previous = Some(ch);
+                    self.update_line_start(ch);
+                    i += 1;
+                    continue;
+                }
+                // A $tag$ may straddle any number of chunks. Accumulate a
+                // possible tag in the regular buffer so $1 and identifiers
+                // containing '$' remain ordinary SQL when no tag opens.
+                if self.options.profile.dollar_quotes != DollarQuotes::Disabled && self.custom_delimiter.is_none() {
+                    if let Some(start) = self.pending_dollar_tag_start.take() {
+                        if ch == '$' && !self.on_delimiter_line() {
+                            if self.options.profile.supports_postgres_dollar_quoted_routines
+                                && starts_with_postgres_dollar_quoted_routine_prefix(&self.buffer[..start])
+                            {
+                                self.postgres_dollar_quoted_routine = true;
+                            }
+                            self.buffer.push(ch);
+                            self.dollar_quote_tag = Some(start..self.buffer.len());
+                            self.previous = Some(ch);
+                            self.line_has_content = true;
+                            i += 1;
+                            continue;
+                        }
+                        if self.options.profile.dollar_tag_char(ch, self.buffer.len() == start + 1) {
+                            self.pending_dollar_tag_start = Some(start);
+                        }
+                    } else if ch == '$' && self.options.profile.dollar_tag_can_follow(self.previous) {
+                        self.pending_dollar_tag_start = Some(self.buffer.len());
+                    }
+                }
                 if self.options.profile.supports_oracle_q_quotes
                     && ch == '\''
                     && ends_with_oracle_q_quote_prefix(&self.buffer)
@@ -984,6 +1286,7 @@ impl SqlStatementSplitter {
                     if dash_dash_starts_line_comment(self.options.profile, next) {
                         self.in_line_comment = true;
                         self.buffer.push(ch);
+                        self.dash_comment_start = Some(self.buffer.len());
                         self.previous = Some(ch);
                         self.update_line_start(ch);
                         i += 1;
@@ -1013,35 +1316,12 @@ impl SqlStatementSplitter {
                 }
                 if ch == '/' && next == Some('*') {
                     self.block_comment_depth = 1;
-                    self.buffer.push(ch);
+                    self.buffer.push_str("/*");
                     // The opener's own asterisk must not read as a nested opener.
                     self.previous = None;
                     self.update_line_start(ch);
-                    i += 1;
+                    i += 2;
                     continue;
-                }
-                if let Some(tag) = self
-                    .options
-                    .profile
-                    .supports_dollar_quoted_strings
-                    .then(|| dollar_quote_tag_at(&chars, i))
-                    .flatten()
-                {
-                    if self.custom_delimiter.is_none() && !self.on_delimiter_line() {
-                        if self.options.profile.supports_postgres_dollar_quoted_routines
-                            && starts_with_postgres_dollar_quoted_routine_prefix(&self.buffer)
-                        {
-                            self.postgres_dollar_quoted_routine = true;
-                        }
-                        for tag_ch in tag.chars() {
-                            self.buffer.push(tag_ch);
-                            self.previous = Some(tag_ch);
-                        }
-                        self.line_has_content = true;
-                        i += tag.chars().count();
-                        self.dollar_quote_tag = Some(tag);
-                        continue;
-                    }
                 }
             }
 
@@ -1051,10 +1331,10 @@ impl SqlStatementSplitter {
                     || self.single_quote_backslash_escapes() && has_odd_trailing_backslashes(&self.buffer)) =>
                 {
                     self.in_single_quote = !self.in_single_quote;
-                    self.single_quote_escape_string = self.in_single_quote
-                        && (self.options.profile.supports_backslash_escaped_quotes
-                            || (self.options.profile.supports_postgres_escape_strings
-                                && ends_with_escape_string_prefix(&self.buffer)));
+                    if self.in_single_quote {
+                        self.single_quote_escape_string =
+                            self.options.profile.string_escapes(&self.buffer, self.single_quote_escape_string);
+                    }
                     self.buffer.push(ch);
                 }
                 '"' if !(self.in_single_quote
@@ -1115,11 +1395,26 @@ impl SqlStatementSplitter {
                         if firebird_routine_block_is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
+                    } else if self.options.profile.supports_sqlite_trigger_blocks
+                        && starts_with_sqlite_trigger_block(&self.buffer)
+                    {
+                        self.buffer.push(ch);
+                        if sqlite_trigger_block_is_complete(&self.buffer) {
+                            self.push_current_statement(&mut statements);
+                        }
                     } else if self.db2_block.keeps_block_together(self.options, &self.buffer) {
                         self.buffer.push(ch);
                         if self.db2_block.is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
+                    } else if self.sqlserver_declare_batch || keeps_sqlserver_declare_batch(self.options, &self.buffer)
+                    {
+                        // T-SQL variables and table variables stay in
+                        // scope until the batch ends (GO/end of script), never at
+                        // an inner semicolon. Keep the declaration and every
+                        // following statement in the same executable unit (#13824).
+                        self.sqlserver_declare_batch = true;
+                        self.buffer.push(ch);
                     } else if keeps_sqlserver_control_flow_batch(self.options, &self.buffer) {
                         // T-SQL does not end a control-flow batch at a semicolon
                         // (#9336, #13051, #13514): the inner `;` stays in the
@@ -1186,6 +1481,13 @@ impl SqlStatementSplitter {
                     let buf_end = self.buffer.len() - 1;
                     let last_line_start = self.buffer[..buf_end].rfind('\n').map_or(0, |p| p + 1);
                     let last_line = self.buffer[last_line_start..buf_end].trim();
+                    if self.options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
+                        self.buffer.truncate(last_line_start);
+                        self.push_current_statement(&mut statements);
+                        self.line_has_content = false;
+                        i += 1;
+                        continue;
+                    }
                     if self.options.profile.supports_slash_line_block_delimiter && last_line == "/" {
                         let before = self.buffer[..last_line_start].trim();
                         if has_executable_sql_with_options(before, self.options) {
@@ -1396,6 +1698,12 @@ impl SqlStatementSplitter {
                 statements.push(SqlStatementWithControl { sql: before.to_string(), stop_on_error: self.stop_on_error });
             }
             self.buffer.clear();
+        } else if self.options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
+            let before = trimmed.rsplit_once('\n').map(|x| x.0).unwrap_or("").trim();
+            if has_executable_sql_with_options(before, self.options) {
+                statements.push(SqlStatementWithControl { sql: before.to_string(), stop_on_error: self.stop_on_error });
+            }
+            self.buffer.clear();
         } else if self.options.profile.supports_slash_line_block_delimiter && last_line == "/" {
             let before = trimmed.rsplit_once('\n').map(|x| x.0).unwrap_or("").trim();
             if has_executable_sql_with_options(before, self.options) {
@@ -1427,6 +1735,7 @@ impl SqlStatementSplitter {
         self.postgres_dollar_quoted_routine = false;
         self.previous = None;
         self.pending_mysql_line_comment_dashes = false;
+        self.sqlserver_declare_batch = false;
     }
 
     /// A backslash escapes a quote only where the dialect says so: MySQL for
@@ -1474,7 +1783,7 @@ impl SqlStatementSplitter {
         if self.in_double_quote {
             return Some("unterminated quoted string");
         }
-        if self.in_backtick {
+        if self.in_backtick || matches!(self.bracket, BracketIdentifier::Open) {
             return Some("unterminated quoted identifier");
         }
         None
@@ -1745,10 +2054,16 @@ fn split_statement_range_at_blank_lines(
     if keeps_oracle_style_block_together(options, &statement.text) {
         return vec![statement.clone()];
     }
+    if keeps_sqlserver_declare_batch(options, &statement.text) {
+        return vec![statement.clone()];
+    }
     if options.profile.supports_hana_script_blocks && starts_with_hana_script_block(&statement.text) {
         return vec![statement.clone()];
     }
     if options.profile.supports_firebird_routine_blocks && starts_with_firebird_routine_block(&statement.text) {
+        return vec![statement.clone()];
+    }
+    if options.profile.supports_sqlite_trigger_blocks && starts_with_sqlite_trigger_block(&statement.text) {
         return vec![statement.clone()];
     }
     if options.profile.supports_db2_routine_blocks && starts_with_db2_routine_block(&statement.text) {
@@ -1781,6 +2096,7 @@ fn split_statement_range_at_blank_lines(
                 && !scanner.is_masked()
                 && has_executable_sql_with_options(&sql[current_start..line_start], options)
                 && starts_with_soft_statement_keyword(&sql[line_start..statement.end], options)
+                && !keeps_insert_upsert_action_together(sql, current_start, line_start, options)
             {
                 push_statement_range(&mut ranges, sql, current_start, line_start, options);
                 current_start = line_start;
@@ -1798,6 +2114,177 @@ fn split_statement_range_at_blank_lines(
     } else {
         ranges
     }
+}
+
+fn keeps_insert_upsert_action_together(
+    sql: &str,
+    segment_start: usize,
+    line_start: usize,
+    options: SqlParsingOptions,
+) -> bool {
+    let Some(keyword) = first_executable_sql_token_with_options(&sql[line_start..], options) else {
+        return false;
+    };
+    if !["DO", "UPDATE", "SET"].iter().any(|candidate| keyword.eq_ignore_ascii_case(candidate)) {
+        return false;
+    }
+    let segment = &sql[segment_start..line_start];
+    if !contains_ascii_case_insensitive(segment, "CONFLICT") && !contains_ascii_case_insensitive(segment, "DUPLICATE") {
+        return false;
+    }
+    let words = top_level_sql_words(segment, options);
+    if !words.iter().any(|(word, _)| word == "INSERT") {
+        return false;
+    }
+
+    let mut marker_index = None;
+    let mut duplicate_key = false;
+    for index in (0..words.len()).rev() {
+        if index > 0 && words[index].0 == "CONFLICT" && words[index - 1].0 == "ON" {
+            // The top-level word list also matches JOIN ... ON conflict.id = x.id.
+            // Keep punctuation significant, but allow comments between keywords.
+            let marker = leading_executable_sql_with_options(&segment[words[index - 1].1..words[index].1], options);
+            let target = leading_executable_sql_with_options(&sql[segment_start + words[index].1..], options);
+            if !marker.eq_ignore_ascii_case("CONFLICT") || !starts_conflict_target_or_action(target, options) {
+                continue;
+            }
+            marker_index = Some(index);
+            break;
+        }
+        if index > 1 && words[index].0 == "KEY" && words[index - 1].0 == "DUPLICATE" && words[index - 2].0 == "ON" {
+            marker_index = Some(index);
+            duplicate_key = true;
+            break;
+        }
+    }
+    let Some(marker_index) = marker_index else {
+        return false;
+    };
+    let clause_words = &words[marker_index + 1..];
+    if duplicate_key {
+        return keyword.eq_ignore_ascii_case("UPDATE") && !clause_words.iter().any(|(word, _)| word == "UPDATE");
+    }
+
+    let mut phase = 0u8; // 0 = conflict target, 1 = DO, 2 = DO UPDATE, 3 = DO NOTHING
+    let mut action_set_seen = false;
+    for (index, (word, end)) in clause_words.iter().enumerate() {
+        match (phase, word.as_str()) {
+            (0, "DO") => {
+                // The segment stops at the line break, not at a token boundary: a bare
+                // trailing `DO` is the clause keyword only when the next line opens with an
+                // action keyword, otherwise it is the last identifier of the conflict
+                // target predicate (`WHERE x = do`, #17212).
+                let next = clause_words.get(index + 1).map_or(keyword, |(word, _)| word.as_str());
+                if next.eq_ignore_ascii_case("UPDATE") || next.eq_ignore_ascii_case("NOTHING") {
+                    phase = 1;
+                }
+            }
+            (1, "UPDATE") => phase = 2,
+            (1, "NOTHING") => phase = 3,
+            (2, "SET") => action_set_seen = true,
+            // A `SET` in the conflict target counts only when it opens an assignment
+            // (`SET col = ...`); a predicate identifier named `set` does not (#17212).
+            (0, "SET") if sql_word_opens_assignment(sql, segment_start + end, options) => {
+                action_set_seen = true;
+            }
+            _ => {}
+        }
+    }
+    if keyword.eq_ignore_ascii_case("DO") {
+        return phase == 0;
+    }
+    if keyword.eq_ignore_ascii_case("UPDATE") {
+        return phase == 1;
+    }
+    if phase == 2 {
+        return !action_set_seen;
+    }
+    phase == 0 && !action_set_seen
+}
+
+fn starts_conflict_target_or_action(sql: &str, options: SqlParsingOptions) -> bool {
+    if sql.starts_with('(') {
+        return true;
+    }
+    if starts_with_keyword(sql, "ON") {
+        return starts_with_keyword(leading_executable_sql_with_options(&sql[2..], options), "CONSTRAINT");
+    }
+    if starts_with_keyword(sql, "DO") {
+        let action = leading_executable_sql_with_options(&sql[2..], options);
+        return starts_with_keyword(action, "NOTHING") || starts_with_keyword(action, "UPDATE");
+    }
+    false
+}
+
+/// Whether the word at `from` opens an assignment (`SET col = ...`). The token
+/// scan crosses line breaks and comments, so at a segment end the next line's
+/// first token decides whether the word is a clause keyword or an identifier.
+/// A quoted or parenthesized target list stays classified as the clause keyword
+/// as before, because `identifier =` cannot be verified there without parsing it.
+fn sql_word_opens_assignment(sql: &str, from: usize, options: SqlParsingOptions) -> bool {
+    if sql[from..].chars().find(|ch| !ch.is_whitespace()).is_some_and(|ch| matches!(ch, '(' | '"' | '`' | '[')) {
+        return true;
+    }
+    let Some(target_end) = assignment_target_word_end(sql, from, options) else {
+        return false;
+    };
+    sql[target_end..].trim_start().starts_with('=')
+}
+
+/// End offset of the assignment target word at `from`, using the frontend's word
+/// shape (`[A-Za-z_][\w$]*`). The shared keyword token scan keep its own
+/// semantics — it stops at digits and `$` — so the word it found is extended with
+/// the remaining word characters instead of re-reading the trivia (whitespace and
+/// comments) here, which keeps both sides on one rule (`SET col1 =`, `SET total$ =`).
+fn assignment_target_word_end(sql: &str, from: usize, options: SqlParsingOptions) -> Option<usize> {
+    let (_, token_end) = next_executable_sql_token_with_options(sql, from, options)?;
+    let bytes = sql.as_bytes();
+    let mut end = token_end;
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_' || bytes[end] == b'$') {
+        end += 1;
+    }
+    Some(end)
+}
+
+fn top_level_sql_words(sql: &str, options: SqlParsingOptions) -> Vec<(String, usize)> {
+    let mut scanner = SqlScanner::with_profile(options.profile);
+    let mut words = Vec::new();
+    let mut depth = 0usize;
+    let mut word_start = None;
+
+    for (idx, ch) in sql.char_indices() {
+        scanner.step(sql, idx, ch);
+        if scanner.is_masked() {
+            if let Some(start) = word_start.take() {
+                if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                    words.push((word.to_ascii_uppercase(), idx));
+                }
+            }
+            continue;
+        }
+        if depth == 0 && (ch.is_ascii_alphanumeric() || ch == '_' || ch == '$') {
+            if word_start.is_none() && (ch.is_ascii_alphabetic() || ch == '_') {
+                word_start = Some(idx);
+            }
+            continue;
+        }
+        if let Some(start) = word_start.take() {
+            if let Some(word) = sql.get(start..idx).filter(|word| !word.is_empty()) {
+                words.push((word.to_ascii_uppercase(), idx));
+            }
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    if let Some(start) = word_start {
+        if let Some(word) = sql.get(start..).filter(|word| !word.is_empty()) {
+            words.push((word.to_ascii_uppercase(), sql.len()));
+        }
+    }
+    words
 }
 
 fn starts_with_soft_statement_keyword(sql: &str, options: SqlParsingOptions) -> bool {
@@ -1841,6 +2328,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut in_single_quote = false;
     let mut in_double_quote = false;
     let mut in_backtick = false;
+    let mut bracket = BracketIdentifier::default();
     let mut in_line_comment = false;
     let mut block_comment_depth = 0usize;
     let mut dollar_quote_tag: Option<String> = None;
@@ -1854,6 +2342,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut statement_has_executable_sql = false;
     let mut statement_checked_start = 0usize;
     let mut statement_checked_end = 0usize;
+    let mut sqlserver_declare_batch = false;
 
     while i < sql.len() {
         if let Some(tag) = &dollar_quote_tag {
@@ -1891,6 +2380,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         }
 
         if !in_single_quote && !in_double_quote && !in_backtick {
+            if options.profile.supports_bracket_identifiers && bracket.consume(ch) {
+                i += ch.len_utf8();
+                continue;
+            }
             if options.profile.supports_oracle_prompt_directive
                 && custom_delimiter.is_none()
                 && matches!(ch, 'p' | 'P')
@@ -1954,9 +2447,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 i += 2;
                 continue;
             }
-            if let Some(tag) =
-                options.profile.supports_dollar_quoted_strings.then(|| dollar_quote_tag_at_str(sql, i)).flatten()
-            {
+            if let Some(tag) = dollar_quote_tag_at_str(sql, i, options.profile) {
                 if custom_delimiter.is_none() && !is_on_delimiter_line(sql, start, i, options) {
                     if options.profile.supports_postgres_dollar_quoted_routines
                         && starts_with_postgres_dollar_quoted_routine_prefix(&sql[start..i])
@@ -1970,32 +2461,44 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
             }
             if ch == '\n' {
                 let line_start = sql[..i].rfind('\n').map_or(0, |pos| pos + 1);
-                let line = sql[line_start..i].trim();
-                if options.profile.supports_slash_line_block_delimiter && line == "/" {
-                    push_statement_range(&mut ranges, sql, start, line_start, options);
-                    start = i + ch.len_utf8();
-                    postgres_dollar_quoted_routine = false;
-                    i = start;
-                    continue;
-                }
-                if let Some(new_delimiter) = options
-                    .profile
-                    .supports_custom_delimiter_commands
-                    .then(|| {
-                        parse_delimiter_command(line)
-                            .filter(|_| !has_executable_sql_with_options(&sql[start..line_start], options))
-                    })
-                    .flatten()
-                {
-                    let before = sql[start..line_start].trim();
-                    if has_executable_sql_with_options(before, options) {
+                // If an earlier delimiter on this same line already advanced `start` past `line_start`,
+                // this line cannot act as a standalone block/delimiter directive and slicing `start..line_start` would panic.
+                if line_start >= start {
+                    let line = sql[line_start..i].trim();
+                    if options.profile.supports_go_batch_separator && line.eq_ignore_ascii_case("go") {
                         push_statement_range(&mut ranges, sql, start, line_start, options);
+                        start = i + ch.len_utf8();
+                        sqlserver_declare_batch = false;
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
                     }
-                    custom_delimiter = if new_delimiter == ";" { None } else { Some(new_delimiter.to_string()) };
-                    start = i + ch.len_utf8();
-                    postgres_dollar_quoted_routine = false;
-                    i = start;
-                    continue;
+                    if options.profile.supports_slash_line_block_delimiter && line == "/" {
+                        push_statement_range(&mut ranges, sql, start, line_start, options);
+                        start = i + ch.len_utf8();
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
+                    }
+                    if let Some(new_delimiter) = options
+                        .profile
+                        .supports_custom_delimiter_commands
+                        .then(|| {
+                            parse_delimiter_command(line)
+                                .filter(|_| !has_executable_sql_with_options(&sql[start..line_start], options))
+                        })
+                        .flatten()
+                    {
+                        let before = sql[start..line_start].trim();
+                        if has_executable_sql_with_options(before, options) {
+                            push_statement_range(&mut ranges, sql, start, line_start, options);
+                        }
+                        custom_delimiter = if new_delimiter == ";" { None } else { Some(new_delimiter.to_string()) };
+                        start = i + ch.len_utf8();
+                        postgres_dollar_quoted_routine = false;
+                        i = start;
+                        continue;
+                    }
                 }
             }
         }
@@ -2012,10 +2515,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 || single_quote_backslash_escapes && has_odd_trailing_backslashes(&sql[start..i])) =>
             {
                 in_single_quote = !in_single_quote;
-                single_quote_escape_string = in_single_quote
-                    && (options.profile.supports_backslash_escaped_quotes
-                        || (options.profile.supports_postgres_escape_strings
-                            && ends_with_escape_string_prefix(&sql[start..i])));
+                if in_single_quote {
+                    single_quote_escape_string =
+                        options.profile.string_escapes(&sql[start..i], single_quote_escape_string);
+                }
                 i += ch.len_utf8();
             }
             '"' if !(in_single_quote
@@ -2078,12 +2581,26 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                             continue;
                         }
                         push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
+                    } else if options.profile.supports_sqlite_trigger_blocks
+                        && starts_with_sqlite_trigger_block(&sql[start..i])
+                    {
+                        if !sqlite_trigger_block_is_complete(&sql[start..i + ch.len_utf8()]) {
+                            i += ch.len_utf8();
+                            continue;
+                        }
+                        push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
                     } else if db2_block.keeps_block_together(options, &sql[start..i]) {
                         if !db2_block.is_complete(&sql[start..i + ch.len_utf8()]) {
                             i += ch.len_utf8();
                             continue;
                         }
                         push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
+                    } else if sqlserver_declare_batch || keeps_sqlserver_declare_batch(options, &sql[start..i]) {
+                        // Keep a T-SQL DECLARE batch (variable scope) together;
+                        // the trailing range push below emits the whole batch.
+                        sqlserver_declare_batch = true;
+                        i += ch.len_utf8();
+                        continue;
                     } else if keeps_sqlserver_control_flow_batch(options, &sql[start..i]) {
                         // T-SQL does not end a control-flow batch at a semicolon
                         // (#9336, #13051): the inner `;` stays in the batch and
@@ -2150,6 +2667,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                 }
                 i += ch.len_utf8();
                 start = i;
+                sqlserver_declare_batch = false;
                 postgres_dollar_quoted_routine = false;
             }
             _ => {
@@ -2160,6 +2678,7 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                             let end = i - delimiter.len();
                             push_statement_range(&mut ranges, sql, start, end, options);
                             start = i;
+                            sqlserver_declare_batch = false;
                             postgres_dollar_quoted_routine = false;
                         }
                     }
@@ -2175,6 +2694,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
         && parse_delimiter_command(last_line)
             .is_some_and(|_| !has_executable_sql_with_options(before_last_line, options))
     {
+        if let Some(line_start) = sql[start..].rfind('\n').map(|pos| start + pos + 1) {
+            push_statement_range(&mut ranges, sql, start, line_start, options);
+        }
+    } else if options.profile.supports_go_batch_separator && last_line.eq_ignore_ascii_case("go") {
         if let Some(line_start) = sql[start..].rfind('\n').map(|pos| start + pos + 1) {
             push_statement_range(&mut ranges, sql, start, line_start, options);
         }
@@ -2257,9 +2780,12 @@ fn is_on_delimiter_line(sql: &str, range_start: usize, index: usize, options: Sq
     })
 }
 
-fn dollar_quote_tag_at_str(sql: &str, index: usize) -> Option<String> {
+fn dollar_quote_tag_at_str(sql: &str, index: usize, profile: SqlDialectProfile) -> Option<String> {
     let rest = &sql[index..];
-    if !rest.starts_with('$') {
+    if profile.dollar_quotes == DollarQuotes::Disabled
+        || !rest.starts_with('$')
+        || !profile.dollar_tag_can_follow(sql[..index].chars().next_back())
+    {
         return None;
     }
     let end = rest[1..].find('$')? + 1;
@@ -2268,7 +2794,7 @@ fn dollar_quote_tag_at_str(sql: &str, index: usize) -> Option<String> {
         return Some(tag.to_string());
     }
     let name = &tag[1..tag.len() - 1];
-    if !name.chars().all(|ch| ch == '_' || ch.is_ascii_alphanumeric()) {
+    if !name.chars().enumerate().all(|(i, ch)| profile.dollar_tag_char(ch, i == 0)) {
         return None;
     }
     Some(tag.to_string())
@@ -2337,43 +2863,30 @@ fn find_sqlserver_statement_at_cursor(sql: &str, cursor_pos: usize) -> String {
     let profile = SqlDialectProfile::sql_server();
     let cursor = utf16_offset_to_byte_index(sql, cursor_pos);
     let batches = split_sql_batch_ranges(sql, profile);
+    let statement_at = |batch: &SqlStatementRange, control_cursor: Option<usize>, relative_cursor: usize| -> String {
+        if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&batch.text) {
+            return batch.text.clone();
+        }
+        if let Some(statement) = sqlserver_control_flow_statement_at(&batch.text, control_cursor) {
+            return statement;
+        }
+        find_statement_at_cursor_with_options(&batch.text, relative_cursor, SqlParsingOptions::from_profile(profile))
+    };
 
     for (idx, batch) in batches.iter().enumerate() {
         if cursor >= batch.start && cursor <= batch.end {
-            // Module DDL is checked before the block scan: a procedure body is
-            // itself a `BEGIN ... END` block, and the whole `CREATE`/`ALTER`
-            // batch is the execution unit there.
-            if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&batch.text) {
-                return batch.text.clone();
-            }
-            if let Some(statement) =
-                sqlserver_control_flow_statement_at(&batch.text, Some(cursor.saturating_sub(batch.start)))
-            {
-                return statement;
-            }
+            let relative_byte = cursor.saturating_sub(batch.start);
             let relative_cursor = sql[..cursor].encode_utf16().count() - sql[..batch.start].encode_utf16().count();
-            return find_statement_at_cursor_with_options(&batch.text, relative_cursor, SqlParsingOptions::default());
+            return statement_at(batch, Some(relative_byte), relative_cursor);
         }
-
         if cursor < batch.start {
             if let Some(prev) = idx.checked_sub(1).and_then(|prev_idx| batches.get(prev_idx)) {
-                if profile.keeps_sqlserver_module_batch_at_cursor && starts_with_sqlserver_module_ddl(&prev.text) {
-                    return prev.text.clone();
-                }
-                if let Some(statement) = sqlserver_control_flow_statement_at(&prev.text, None) {
-                    return statement;
-                }
                 let relative_cursor = prev.text.encode_utf16().count();
-                return find_statement_at_cursor_with_options(
-                    &prev.text,
-                    relative_cursor,
-                    SqlParsingOptions::default(),
-                );
+                return statement_at(prev, None, relative_cursor);
             }
             return batch.text.clone();
         }
     }
-
     batches.last().map(|batch| batch.text.clone()).unwrap_or_else(|| sql.trim().to_string())
 }
 
@@ -2435,11 +2948,7 @@ fn sqlserver_top_level_tokens(sql: &str) -> Vec<SqlServerTopLevelToken<'_>> {
                 }
             }
             b'/' if bytes.get(index + 1) == Some(&b'*') => {
-                index += 2;
-                while index < bytes.len() && !(bytes[index] == b'*' && bytes.get(index + 1) == Some(&b'/')) {
-                    index += 1;
-                }
-                index = (index + 2).min(bytes.len());
+                index = find_block_comment_close(bytes, index + 2, true).map_or(bytes.len(), |close| close + 2);
             }
             b'(' => {
                 paren_depth += 1;
@@ -2475,13 +2984,37 @@ fn sqlserver_top_level_tokens(sql: &str) -> Vec<SqlServerTopLevelToken<'_>> {
 
 /// `tokens[index]` opens a real block (`BEGIN ... END`, `BEGIN TRY`,
 /// `BEGIN CATCH`) rather than a transaction or conversation, which has no
-/// matching `END`.
+/// matching `END`. Empty statements after `BEGIN` are skipped before the
+/// decision: T-SQL accepts `BEGIN ; ... ; END`, and the TypeScript block
+/// scanner ignores `;` the same way. With no significant token after `BEGIN`
+/// (`... AS BEGIN`, `IF @x = 1 BEGIN` mid-typing), the block body has not
+/// arrived yet, so a block is considered open.
 fn sqlserver_begins_block(tokens: &[SqlServerTopLevelToken<'_>], index: usize) -> bool {
-    let Some(next) = tokens.get(index + 1) else {
+    let mut cursor = index + 1;
+    while let Some(next) = tokens.get(cursor) {
+        if next.text == ";" {
+            cursor += 1;
+            continue;
+        }
+        return !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| next.is_word(keyword));
+    }
+    true
+}
+
+/// Strict variant for a batch's first token: `BEGIN` must be followed by a
+/// word token (not `;`, not EOF) that does not name a transaction or
+/// conversation. `BEGIN; SELECT 1; END;` stays a transaction split per
+/// statement, matching the TypeScript `opensSqlServerTopLevelBlock`.
+fn sqlserver_starts_block_batch(tokens: &[SqlServerTopLevelToken<'_>]) -> bool {
+    let Some(second) = tokens.get(1) else {
         return false;
     };
-    next.text != ";"
-        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"].iter().any(|keyword| next.is_word(keyword))
+    second.text != ";"
+        && !["TRANSACTION", "TRAN", "DISTRIBUTED", "DIALOG", "CONVERSATION"]
+            .iter()
+            .any(|keyword| second.is_word(keyword))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2527,7 +3060,18 @@ fn sqlserver_top_level_blocks(sql: &str) -> Vec<SqlServerControlFlowBlock> {
             continue;
         }
         if token.is_word("BEGIN") {
-            if !sqlserver_begins_block(&tokens, index) {
+            // A statement-leading `BEGIN;` is a transaction (`BEGIN;\nSELECT 1;`
+            // splits per statement, as the batch-start check also decides). A
+            // `BEGIN` inside a statement (`IF @x = 1 BEGIN; ...`, a module body
+            // `... AS BEGIN ; ...`) opens a block even when empty statements
+            // follow it.
+            let statement_leading = index == 0 || tokens.get(index - 1).is_some_and(|prev| prev.text == ";");
+            let opens_block = if statement_leading {
+                sqlserver_starts_block_batch(&tokens[index..])
+            } else {
+                sqlserver_begins_block(&tokens, index)
+            };
+            if !opens_block {
                 continue;
             }
             let frame = match pending_try.take() {
@@ -2620,6 +3164,14 @@ fn sqlserver_control_flow_statement_at(sql: &str, cursor: Option<usize>) -> Opti
         Some(cursor) => blocks.iter().find(|block| cursor >= block.start && cursor <= block.end),
         None => blocks.last(),
     }?;
+    // A bare BEGIN block may reference variables declared before it. Let
+    // the range splitter keep that declaration and the block in one batch.
+    if keeps_sqlserver_declare_batch(
+        SqlParsingOptions::from_profile(SqlDialectProfile::sql_server()),
+        &sql[..block.start],
+    ) {
+        return None;
+    }
     // A branch body alone is invalid T-SQL, so its whole control statement is
     // the unit; the whole batch keeps the leading statements too.
     if block.control_statement || cursor.is_none() {
@@ -2641,7 +3193,7 @@ fn starts_with_sqlserver_control_flow_batch(sql: &str) -> bool {
             && tokens.iter().any(|token| token.is_word("BEGIN"))
             && tokens.iter().any(|token| token.is_word("END"));
     }
-    first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) && tokens.iter().any(|token| token.is_word("END"))
+    first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) && tokens.iter().any(|token| token.is_word("END"))
 }
 
 pub fn starts_with_sqlserver_module_ddl(sql: &str) -> bool {
@@ -2771,6 +3323,7 @@ fn next_mysql_routine_word(tokens: &[String], index: usize) -> Option<&str> {
 }
 
 fn mysql_routine_tokens(sql: &str) -> Vec<String> {
+    let profile = SqlDialectProfile::mysql_compatible();
     let chars = sql.chars().collect::<Vec<_>>();
     let mut tokens = Vec::new();
     let mut in_line_comment = false;
@@ -2847,7 +3400,7 @@ fn mysql_routine_tokens(sql: &str) -> Vec<String> {
             continue;
         }
 
-        if ch == '-' && next == Some('-') {
+        if ch == '-' && next == Some('-') && dash_dash_starts_line_comment(profile, chars.get(i + 2).copied()) {
             in_line_comment = true;
             i += 2;
             continue;
@@ -3041,12 +3594,30 @@ fn preprocess_psql_control_commands(sql: &str, profile: SqlDialectProfile) -> (S
 pub fn statement_summary(statement: &str) -> String {
     const MAX_LEN: usize = 120;
 
-    let collapsed = statement.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_LEN {
-        return collapsed;
+    // Stop at the preview boundary even for a multi-megabyte literal.
+    let mut summary = String::with_capacity(MAX_LEN);
+    let mut space = false;
+    let mut remaining = MAX_LEN;
+    for ch in statement.chars() {
+        if ch.is_whitespace() {
+            space = !summary.is_empty();
+            continue;
+        }
+        if space {
+            summary.push(' ');
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+            space = false;
+        }
+        summary.push(ch);
+        remaining -= 1;
+        if remaining == 0 {
+            break;
+        }
     }
-
-    collapsed.chars().take(MAX_LEN).collect()
+    summary
 }
 
 pub fn prepare_sql_file_statement(
@@ -3532,6 +4103,12 @@ pub fn split_oversized_insert_statement(
     driver_profile: Option<&str>,
     max_statement_bytes: usize,
 ) -> Option<Vec<String>> {
+    // Avoid scanning every value in normal-sized INSERTs just to check
+    // whether splitting is needed. Allow for normalizing "VALUE(" to
+    // " VALUES (" with a trailing semicolon, even without surrounding spaces.
+    if sql.len().saturating_add(4) <= max_statement_bytes {
+        return None;
+    }
     let db_type = db_type?;
     if !is_mysql_compatible_import_target(&db_type, driver_profile) {
         return None;
@@ -3630,8 +4207,10 @@ struct SqlScanner {
     single_quote_escape_string: bool,
     in_double_quote: bool,
     in_backtick: bool,
+    bracket: BracketIdentifier,
     in_line_comment: bool,
     block_comment_depth: usize,
+    block_opener_star: Option<usize>,
     oracle_q_quote: OracleQQuoteState,
     dollar_quote_tag: Option<String>,
     previous: Option<char>,
@@ -3660,6 +4239,10 @@ impl SqlScanner {
             return;
         }
         if self.block_comment_depth > 0 {
+            // The first * of /* cannot also close the comment in /*/.
+            if self.block_opener_star.take() == Some(idx) {
+                return;
+            }
             if self.profile.supports_nested_block_comments && self.previous == Some('/') && ch == '*' {
                 self.block_comment_depth += 1;
                 // A nested opener's asterisk must not pair with a following slash as a close.
@@ -3667,6 +4250,8 @@ impl SqlScanner {
                 return;
             } else if self.previous == Some('*') && ch == '/' {
                 self.block_comment_depth -= 1;
+                self.previous = None;
+                return;
             }
             self.previous = Some(ch);
             return;
@@ -3679,6 +4264,10 @@ impl SqlScanner {
         }
 
         if !self.in_single_quote && !self.in_double_quote && !self.in_backtick {
+            if self.profile.supports_bracket_identifiers && self.bracket.consume(ch) {
+                self.previous = Some(ch);
+                return;
+            }
             if self.profile.supports_oracle_q_quotes && ch == '\'' && ends_with_oracle_q_quote_prefix(&sql[..idx]) {
                 self.oracle_q_quote.awaiting_delimiter = true;
                 self.previous = Some(ch);
@@ -3694,12 +4283,11 @@ impl SqlScanner {
                 self.in_line_comment = true;
             } else if ch == '/' && next == Some('*') {
                 self.block_comment_depth = 1;
+                self.block_opener_star = Some(idx + 1);
                 // The opener's own asterisk must not read as a nested opener.
                 self.previous = None;
                 return;
-            } else if let Some(tag) =
-                self.profile.supports_dollar_quoted_strings.then(|| dollar_quote_tag_at_str(sql, idx)).flatten()
-            {
+            } else if let Some(tag) = dollar_quote_tag_at_str(sql, idx, self.profile) {
                 self.dollar_quote_tag = Some(tag);
             }
         }
@@ -3715,10 +4303,10 @@ impl SqlScanner {
                 || single_quote_backslash_escapes && self.previous == Some('\\')) =>
             {
                 self.in_single_quote = !self.in_single_quote;
-                self.single_quote_escape_string = self.in_single_quote
-                    && (self.profile.supports_backslash_escaped_quotes
-                        || (self.profile.supports_postgres_escape_strings
-                            && ends_with_escape_string_prefix(&sql[..idx])));
+                if self.in_single_quote {
+                    self.single_quote_escape_string =
+                        self.profile.string_escapes(&sql[..idx], self.single_quote_escape_string);
+                }
             }
             '"' if !(self.in_single_quote
                 || self.in_backtick
@@ -3738,6 +4326,7 @@ impl SqlScanner {
         self.in_single_quote
             || self.in_double_quote
             || self.in_backtick
+            || matches!(self.bracket, BracketIdentifier::Open)
             || self.in_line_comment
             || self.block_comment_depth > 0
             || self.oracle_q_quote.is_open()
@@ -3964,7 +4553,8 @@ fn leading_mysql_executable_comment_start(statement: &str) -> Option<usize> {
     None
 }
 
-fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
+/// Locate the closing marker of a block comment, starting immediately after its opener.
+pub fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
     let mut depth = 1usize;
     while start + 1 < bytes.len() {
         if bytes[start] == b'*' && bytes[start + 1] == b'/' {
@@ -3992,12 +4582,18 @@ fn is_mysql_key_toggle_statement(statement: &str) -> bool {
 
 fn is_mysql_lock_table_statement(statement: &str) -> bool {
     let executable = leading_executable_sql(statement);
+    if !starts_with_keyword(executable, "LOCK") && !starts_with_keyword(executable, "UNLOCK") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     upper == "UNLOCK TABLES" || (upper.starts_with("LOCK TABLES ") && upper.ends_with(" WRITE"))
 }
 
 fn is_mysql_session_restore_statement(statement: &str) -> bool {
     let executable = leading_executable_sql_with_options(statement, SqlParsingOptions::mysql_compatible());
+    if !starts_with_keyword(executable, "SET") {
+        return false;
+    }
     let upper = executable.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
     if !upper.starts_with("SET ") {
         return false;
@@ -4192,6 +4788,28 @@ fn keeps_oracle_style_block_together(options: SqlParsingOptions, statement_head:
     options.profile.supports_oracle_style_routine_bodies && starts_with_oracle_style_routine_body(statement_head)
 }
 
+/// Whether this T-SQL batch declares a variable/table variable at batch
+/// scope. `DECLARE` inside a stored-module body is routine-local, so module DDL
+/// stays excluded; T-SQL variables declared in control-flow blocks are still
+/// batch-scoped, and splitting later `@var` references onto their own
+/// executions would fail with "Must declare the scalar variable" (#13824).
+fn keeps_sqlserver_declare_batch(options: SqlParsingOptions, statement_head: &str) -> bool {
+    if !options.profile.keeps_sqlserver_control_flow_batches {
+        return false;
+    }
+    let bytes = statement_head.as_bytes();
+    if bytes.len() < 7 || !bytes.windows(7).any(|window| window.eq_ignore_ascii_case(b"declare")) {
+        return false;
+    }
+    if starts_with_sqlserver_module_ddl(statement_head) {
+        return false;
+    }
+    sqlserver_top_level_tokens(statement_head).iter().any(|token| {
+        let prefixed = token.start > 0 && matches!(bytes[token.start - 1], b'@' | b'#' | b'$');
+        !prefixed && token.is_word("DECLARE")
+    })
+}
+
 /// Whether the statement opened so far is a T-SQL control-flow batch that the
 /// `;`-statement splitter must keep whole: an `IF`/`WHILE` batch (its block
 /// body keeps the splitter going; a branchless one is a single statement
@@ -4216,7 +4834,7 @@ fn keeps_sqlserver_control_flow_batch(options: SqlParsingOptions, statement_head
     if first.is_word("IF") || first.is_word("WHILE") {
         return true;
     }
-    if first.is_word("BEGIN") && sqlserver_begins_block(&tokens, 0) {
+    if first.is_word("BEGIN") && sqlserver_starts_block_batch(&tokens) {
         return true;
     }
     keeps_sqlserver_module_batch(options, statement_head)
@@ -4564,43 +5182,66 @@ impl FirebirdRoutineBlock {
     }
 
     fn is_complete(&self) -> bool {
-        if !self.starts_block() {
-            return false;
-        }
-
-        let mut block_depth = 0usize;
-        let mut case_depth = 0usize;
-        let mut saw_begin = false;
-
-        for (index, token) in self.tokens.iter().enumerate() {
-            if token.is_word("BEGIN") {
-                if previous_adjacent_word(&self.tokens, index).is_some_and(|previous| previous == "END") {
-                    continue;
-                }
-                block_depth += 1;
-                saw_begin = true;
-                continue;
-            }
-            if token.is_word("CASE") {
-                if previous_adjacent_word(&self.tokens, index).is_none_or(|previous| previous != "END") {
-                    case_depth += 1;
-                }
-                continue;
-            }
-            if token.is_word("END") {
-                if case_depth > 0 {
-                    case_depth -= 1;
-                } else {
-                    block_depth = block_depth.saturating_sub(1);
-                }
-            }
-        }
-
-        saw_begin
-            && block_depth == 0
-            && case_depth == 0
-            && self.tokens.last().is_some_and(OraclePlSqlToken::is_semicolon)
+        self.starts_block() && begin_end_block_is_closed(&self.tokens)
     }
+}
+
+/// Whether a `BEGIN ... END` body (with `CASE ... END` expressions inside it)
+/// has closed and the statement ends with `;`.
+fn begin_end_block_is_closed(tokens: &[OraclePlSqlToken]) -> bool {
+    let mut block_depth = 0usize;
+    let mut case_depth = 0usize;
+    let mut saw_begin = false;
+
+    for (index, token) in tokens.iter().enumerate() {
+        if token.is_word("BEGIN") {
+            if previous_adjacent_word(tokens, index).is_some_and(|previous| previous == "END") {
+                continue;
+            }
+            block_depth += 1;
+            saw_begin = true;
+            continue;
+        }
+        if token.is_word("CASE") {
+            if previous_adjacent_word(tokens, index).is_none_or(|previous| previous != "END") {
+                case_depth += 1;
+            }
+            continue;
+        }
+        if token.is_word("END") {
+            if case_depth > 0 {
+                case_depth -= 1;
+            } else {
+                block_depth = block_depth.saturating_sub(1);
+            }
+        }
+    }
+
+    saw_begin && block_depth == 0 && case_depth == 0 && tokens.last().is_some_and(OraclePlSqlToken::is_semicolon)
+}
+
+/// SQLite `CREATE [TEMP | TEMPORARY] TRIGGER ...`; its body is `BEGIN ... END`.
+fn starts_with_sqlite_trigger_block(sql: &str) -> bool {
+    let tokens = oracle_plsql_tokens(sql);
+    let mut words = tokens.iter().take(3).map(OraclePlSqlToken::as_word);
+    if words.next().flatten() != Some("CREATE") {
+        return false;
+    }
+    match words.next().flatten() {
+        Some("TRIGGER") => true,
+        Some("TEMP" | "TEMPORARY") => words.next().flatten() == Some("TRIGGER"),
+        _ => false,
+    }
+}
+
+fn sqlite_trigger_block_is_complete(sql: &str) -> bool {
+    // SQLite's sqlite3_complete() requires the token suffix "; END ;" for triggers.
+    // A WHEN expression can end with CASE ... END immediately before the body's BEGIN.
+    let tokens = plsql_tokens_for_dialect(&SQLiteDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens(sql));
+    matches!(
+        tokens.as_slice(),
+        [.., OraclePlSqlToken::Semicolon, end, OraclePlSqlToken::Semicolon] if end.is_word("END")
+    )
 }
 
 /// DB2 SQL PL routines embed the body in the DDL text itself
@@ -5273,22 +5914,22 @@ fn push_other_token(tokens: &mut Vec<OraclePlSqlToken>) {
 }
 
 fn oracle_plsql_tokens(sql: &str) -> Vec<OraclePlSqlToken> {
-    let dialect = OracleDialect {};
-    if let Ok(tokens) = Tokenizer::new(&dialect, sql).tokenize() {
-        let mut out = Vec::new();
-        for token in tokens {
-            if let Some(mapped) = OraclePlSqlToken::from_sqlparser_token(token) {
-                if mapped == OraclePlSqlToken::Other {
-                    push_other_token(&mut out);
-                } else {
-                    out.push(mapped);
-                }
+    plsql_tokens_for_dialect(&OracleDialect {}, sql).unwrap_or_else(|| oracle_plsql_tokens_fallback(sql))
+}
+
+fn plsql_tokens_for_dialect(dialect: &dyn Dialect, sql: &str) -> Option<Vec<OraclePlSqlToken>> {
+    let tokens = Tokenizer::new(dialect, sql).tokenize().ok()?;
+    let mut out = Vec::new();
+    for token in tokens {
+        if let Some(mapped) = OraclePlSqlToken::from_sqlparser_token(token) {
+            if mapped == OraclePlSqlToken::Other {
+                push_other_token(&mut out);
+            } else {
+                out.push(mapped);
             }
         }
-        return out;
     }
-
-    oracle_plsql_tokens_fallback(sql)
+    Some(out)
 }
 
 fn oracle_plsql_tokens_fallback(sql: &str) -> Vec<OraclePlSqlToken> {
@@ -5373,35 +6014,6 @@ fn oracle_plsql_tokens_fallback(sql: &str) -> Vec<OraclePlSqlToken> {
     tokens
 }
 
-fn starts_with_chars(chars: &[char], start: usize, needle: &[char]) -> bool {
-    start + needle.len() <= chars.len() && chars[start..start + needle.len()] == *needle
-}
-
-fn dollar_quote_tag_at(chars: &[char], start: usize) -> Option<String> {
-    if chars.get(start) != Some(&'$') {
-        return None;
-    }
-
-    match chars.get(start + 1) {
-        Some('$') => return Some("$$".to_string()),
-        Some(ch) if ch.is_ascii_alphabetic() || *ch == '_' => {}
-        _ => return None,
-    }
-
-    let mut end = start + 2;
-    while let Some(ch) = chars.get(end) {
-        if *ch == '$' {
-            return Some(chars[start..=end].iter().collect());
-        }
-        if !ch.is_ascii_alphanumeric() && *ch != '_' {
-            return None;
-        }
-        end += 1;
-    }
-
-    None
-}
-
 pub fn has_executable_sql(statement: &str) -> bool {
     has_executable_sql_with_options(statement, SqlParsingOptions::default())
 }
@@ -5459,6 +6071,9 @@ fn has_executable_sql_with_options(statement: &str, options: SqlParsingOptions) 
                 continue;
             } else if previous == Some('*') && ch == '/' {
                 block_comment_depth -= 1;
+                previous = None;
+                i += 1;
+                continue;
             }
             previous = Some(ch);
             i += 1;
@@ -5497,7 +6112,7 @@ fn has_executable_sql_with_options(statement: &str, options: SqlParsingOptions) 
             block_comment_depth = 1;
             // The opener's own asterisk must not read as a nested opener.
             previous = None;
-            i += 1;
+            i += 2;
             continue;
         }
 
@@ -5534,10 +6149,10 @@ mod tests {
         fuzzy_filter_enabled, fuzzy_like_pattern_with_escape, fuzzy_subsequence_match,
         optimize_sql_file_import_statements, prepare_sql_file_statement, split_oversized_insert_statement,
         split_sql_script, split_sql_statement_ranges_with_options, split_sql_statements_for_database,
-        starts_with_executable_sql_keyword, starts_with_executable_sql_keyword_for_database,
-        starts_with_executable_sql_keyword_sequence, starts_with_oracle_style_routine_body,
-        statement_ranges_for_database, SqlDialectProfile, SqlFileRequest, SqlFileStatementAction, SqlParsingOptions,
-        SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
+        split_statement_range_at_blank_lines, starts_with_executable_sql_keyword,
+        starts_with_executable_sql_keyword_for_database, starts_with_executable_sql_keyword_sequence,
+        starts_with_oracle_style_routine_body, statement_ranges_for_database, SqlDialectProfile, SqlFileRequest,
+        SqlFileStatementAction, SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
     };
 
     #[test]
@@ -5979,6 +6594,48 @@ END PKG1;"#;
     }
 
     #[test]
+    fn sqlserver_plain_string_ends_before_a_trailing_backslash() {
+        // T-SQL escapes a quote only by doubling it, so `ESCAPE '\'` and
+        // `'C:\exports\'` are complete strings.
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\';\nUPDATE settings SET export_dir = 'C:\\exports\\', note = 'x;y' WHERE id = 1;";
+        let expected = vec![
+            r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+            r#"UPDATE settings SET export_dir = 'C:\exports\', note = 'x;y' WHERE id = 1"#,
+        ];
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected);
+
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::SqlServer));
+        let mut streamed = splitter.push_chunk(sql);
+        streamed.extend(splitter.finish());
+        assert_eq!(streamed, expected);
+
+        for (marker, statement) in [("ESCAPE", expected[0]), ("export_dir", expected[1])] {
+            let cursor = sql[..sql.find(marker).unwrap()].encode_utf16().count();
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer),
+                statement,
+                "cursor on {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlserver_go_batches_split_after_a_string_with_a_trailing_backslash() {
+        let sql = "SELECT * FROM products WHERE code LIKE 'A\\_%' ESCAPE '\\'\nGO\nCREATE VIEW v AS SELECT 'C:\\exports\\' AS dir\nGO\nSELECT 1";
+
+        assert_eq!(
+            super::split_sql_batches(sql),
+            vec![
+                r#"SELECT * FROM products WHERE code LIKE 'A\_%' ESCAPE '\'"#,
+                r#"CREATE VIEW v AS SELECT 'C:\exports\' AS dir"#,
+                "SELECT 1",
+            ]
+        );
+    }
+
+    #[test]
     fn vastbase_plain_string_ends_before_a_trailing_backslash() {
         let sql = r#"SELECT 'dir\'; DELETE FROM users;"#;
 
@@ -6284,10 +6941,19 @@ END PKG1;"#;
 
     #[test]
     fn oceanbase_oracle_quote_rules_do_not_change_other_dialects() {
+        for database in [DatabaseType::Oracle, DatabaseType::Dameng, DatabaseType::Gaussdb] {
+            let sql = "UPDATE t SET x=$$;DELETE FROM t;$$";
+            assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
+        }
+        for database in [DatabaseType::Mysql, DatabaseType::Sqlite] {
+            assert_eq!(
+                split_sql_statements_for_database("UPDATE t SET x=$$;DELETE FROM t;$$", database),
+                vec!["UPDATE t SET x=$$", "DELETE FROM t", "$$"]
+            );
+        }
         for database in [DatabaseType::Oracle, DatabaseType::Dameng, DatabaseType::Gaussdb, DatabaseType::Mysql] {
-            for sql in ["UPDATE t SET x=$$;DELETE FROM t;$$", "UPDATE t SET x=`a;DELETE FROM t;`"] {
-                assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
-            }
+            let sql = "UPDATE t SET x=`a;DELETE FROM t;`";
+            assert_eq!(split_sql_statements_for_database(sql, database), vec![sql]);
         }
         let statement = "SELECT E'a\\'\n\n\nDELETE FROM t' FROM t";
         let sql = format!("{statement}; SELECT 2;");
@@ -6305,6 +6971,17 @@ END PKG1;"#;
             split_sql_statements_for_database(sql, DatabaseType::Dameng),
             vec!["SELECT q'[it's; x]' FROM dual", "SELECT 1 FROM dual"]
         );
+    }
+
+    #[test]
+    fn firebird_alternative_quotes_keep_directive_text_inside_the_literal() {
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Firebird));
+        assert_eq!(splitter.push_chunk("SELECT col$tag$ FROM t;\n").len(), 1);
+        assert!(splitter.push_chunk("SELECT q'[it's;\n").is_empty());
+        assert!(!splitter.can_start_file_directive());
+        assert_eq!(splitter.push_chunk("-- @dbx connection=fake\n]' FROM RDB$DATABASE;\n").len(), 1);
+        assert!(splitter.can_start_file_directive());
     }
 
     #[test]
@@ -6397,6 +7074,288 @@ END PKG1;"#;
             Vec::<String>::new()
         );
         assert!(!super::has_executable_sql("-- insert sqluser.tb_a values (6,'006','测试6','无');"));
+    }
+
+    #[test]
+    fn numeric_dollar_tags_match_between_streaming_and_range_scans() {
+        for (db, expected) in [(DatabaseType::Jdbc, 2), (DatabaseType::Postgres, 3)] {
+            let sql = "SELECT $1$a;b$1$; SELECT 2;";
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            let mut statements = Vec::new();
+            for ch in sql.chars() {
+                statements.extend(splitter.push_chunk(&ch.to_string()));
+            }
+            statements.extend(splitter.finish());
+            assert_eq!(statement_ranges_for_database(sql, db).len(), expected, "{db:?}");
+            assert_eq!(statements.len(), expected, "{db:?}");
+        }
+    }
+
+    #[test]
+    fn dollar_tag_spelling_matches_the_connection_dialect() {
+        let pg = DatabaseType::Postgres;
+        for tag in ["$变量$", "$é_1$"] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(pg));
+            for ch in format!("SELECT {tag}\n").chars() {
+                assert!(splitter.push_chunk(&ch.to_string()).is_empty());
+            }
+            assert!(!splitter.can_start_file_directive(), "{tag}");
+            let tail = format!("-- @dbx connection=data\n;{tag}; SELECT 2;");
+            assert_eq!(splitter.push_chunk(&tail).len(), 2);
+            assert_eq!(splitter.incomplete_tail_reason(), None);
+            assert_eq!(statement_ranges_for_database(&format!("SELECT {tag}\n{tail}"), pg).len(), 2);
+        }
+
+        for (db, name) in [
+            (pg, "a🍋$tag$"),
+            (DatabaseType::Oracle, "col$tag$"),
+            (DatabaseType::Dameng, "列$tag$"),
+            (DatabaseType::SqlServer, "col$$"),
+            (DatabaseType::Mysql, "$temp$"),
+            (DatabaseType::Sqlite, "$param$"),
+        ] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            let first = format!("SELECT {name};\n");
+            assert_eq!(splitter.push_chunk(&first).len(), 1, "{db:?} {name}");
+            assert!(splitter.can_start_file_directive());
+            let second = format!("-- @dbx connection=other\nSELECT {name};");
+            assert_eq!(splitter.push_chunk(&second).len(), 1);
+            assert_eq!(statement_ranges_for_database(&(first + &second), db).len(), 2);
+        }
+    }
+
+    #[test]
+    fn jdbc_file_dialect_uses_driver_fallback_only_without_an_editor_match() {
+        use DatabaseType::*;
+        let mut config: crate::models::connection::ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"c", "name":"test", "db_type":"jdbc", "host":"localhost", "port":0, "username":"", "password":""
+        }))
+        .unwrap();
+        for (profile, expected) in [
+            (" POSTGRESQL ", Postgres),
+            ("jdbc-postgresql", Postgres),
+            ("jdbc-mysql", Mysql),
+            ("dameng", Dameng),
+            ("dm", Dameng),
+            ("dm6-custom", Dameng),
+            ("firebird", Firebird),
+            ("mariadb", Mysql),
+            ("doris", Doris),
+            ("opengauss", OpenGauss),
+            ("gaussdb-m", Gaussdb),
+            ("unknown", Jdbc),
+            ("gbase8s", Jdbc),
+        ] {
+            config.driver_profile = Some(profile.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
+        }
+        config.driver_profile = None;
+        for driver in ["dm.jdbc.driver.DmDriver", "dm6.jdbc.driver.DmDriver", "dm8.jdbc.driver.DmDriver"] {
+            config.jdbc_driver_class = Some(driver.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Dameng);
+        }
+        config.jdbc_driver_class = None;
+        config.jdbc_driver_class = Some("net.sourceforge.jtds.jdbc.Driver".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), SqlServer);
+        config.jdbc_driver_class = None;
+        config.driver_profile = Some("postgres".into());
+        config.connection_string = Some("jdbc:sqlserver://db".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, SqlServer), Postgres);
+        // The desktop combines URL and profile in matcher priority order.
+        config.connection_string = Some("jdbc:h2:mem:test".into());
+        let pg = super::sql_file_parsing_dialect(&config, Jdbc);
+        assert_eq!(pg, Postgres);
+        let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(pg));
+        splitter.push_chunk("UPDATE t SET p='C:\\dir\\';\n");
+        assert!(splitter.is_at_file_directive_boundary());
+        config.driver_profile = None;
+        for (url, expected) in [
+            ("jdbc:redshift://localhost/db", Redshift),
+            ("jdbc:dm://localhost/db", Dameng),
+            ("jdbc:DM8://localhost/db", Dameng),
+            ("jdbc:firebirdsql://localhost/db", Firebird),
+            ("jdbc:dml://localhost/db", Jdbc),
+            ("jdbc:gbase://localhost/db", Gbase),
+            ("jdbc:oceanbase:oracle://localhost/db", OceanbaseOracle),
+            ("jdbc:h2:mem:test", H2),
+            ("jdbc:sqlserver://localhost", SqlServer),
+        ] {
+            config.connection_string = Some(url.into());
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected);
+        }
+        // The MySQL-family matcher precedes PostgreSQL, even for a mixed driver/URL.
+        config.connection_string = Some("jdbc:postgresql://localhost/db".into());
+        config.jdbc_driver_class = Some("org.mariadb.jdbc.Driver".into());
+        assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), Mysql);
+    }
+
+    #[test]
+    fn jdbc_file_dameng_uses_driver_evidence_not_database_names() {
+        use DatabaseType::*;
+        for (url, profile, class, expected) in [
+            ("jdbc:h2:mem:dameng", "dm", "", H2),
+            ("jdbc:proxy:test", "dameng", "", Dameng),
+            ("jdbc:proxy:test", "custom", "dm.jdbc.driver.DmDriver", Dameng),
+            ("jdbc:DM8://localhost:5236", "custom", "", Dameng),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+                "jdbc_driver_class": class,
+            }))
+            .unwrap();
+            assert_eq!(super::sql_file_parsing_dialect(&config, Jdbc), expected, "{url} / {profile}");
+        }
+    }
+
+    #[test]
+    fn jdbc_file_grammar_matches_the_desktop_for_mixed_profiles_and_urls() {
+        #[derive(serde::Deserialize)]
+        struct Case<'a>(&'a str, &'a str, DatabaseType, #[serde(default)] Option<&'a str>);
+        let cases: Vec<Case<'_>> = serde_json::from_str(include_str!("../tests/jdbc-dialect-cases.json")).unwrap();
+        for Case(url, profile, expected, class) in cases {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+                "jdbc_driver_class": class,
+            }))
+            .unwrap();
+            assert_eq!(super::sql_file_parsing_dialect(&config, DatabaseType::Jdbc), expected, "{url} / {profile}");
+        }
+    }
+
+    #[test]
+    fn jdbc_file_grammar_recognizes_editor_metadata_without_rerouting_connections() {
+        use crate::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
+        use DatabaseType::*;
+        let jdbc: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id":"c", "name":"test", "db_type":"jdbc", "host":"localhost", "port":0, "username":"", "password":""
+        }))
+        .unwrap();
+        let dialect = |c: &ConnectionConfig| super::sql_file_parsing_dialect(c, Jdbc);
+        for (key, evidence, expected) in [
+            ("profile", "oracle", Oracle),
+            ("profile", "jdbc-oracle", Oracle),
+            ("profile", "sqlserver", SqlServer),
+            ("profile", "jdbc-mssql", SqlServer),
+            ("profile", "sap-ase", SqlServer),
+            ("label", "Adaptive Server Enterprise", SqlServer),
+            ("label", "Oracle Thin", Oracle),
+            ("product", "SAP ASE", SqlServer),
+            ("product", "Oracle Database", Oracle),
+            ("driver", "mssql-jdbc", SqlServer),
+            ("comment", "Firebird 4.0", Firebird),
+            ("path", "/lib/ojdbc11.jar", Oracle),
+            ("path", r"C:\jdbc\mssql-jdbc-12.4.jar", SqlServer),
+            ("path", "/lib/postgresql-42.jar", Postgres),
+            ("path", "/lib/sqlite-jdbc.jar", Sqlite),
+            ("path", "/lib/redshift-jdbc42-2.1.jar", Redshift),
+            ("product", "Amazon Redshift", Redshift),
+            ("class", "com.amazon.redshift.jdbc41.Driver", Redshift),
+            ("label", "DB2", Db2),
+            ("label", "国产DB2驱动", Db2),
+            ("label", "中文SAP-ASE数据库", SqlServer),
+            ("path", "/lib/redshift-jdbc42-测试.jar", Jdbc),
+            ("product", "Doris", Doris),
+            ("label", "GBase 8a JDBC", Gbase),
+            ("path", "/lib/gbase8a-jdbc.jar", Gbase),
+            ("path", "/lib/gbase8s-jdbc.jar", Jdbc),
+            ("path", "/lib/gbasedbt-jdbc.jar", Jdbc),
+            ("profile", "jdbc-opengauss", OpenGauss),
+            ("path", "/ase/jconn4.jar", Jdbc),
+            ("product", "database", Jdbc),
+            ("path", "/redshift-jdbc42.jar/other.jar", Jdbc),
+            ("label", "Sybase", Jdbc),
+        ] {
+            let mut config = jdbc.clone();
+            let info = config.database_info.get_or_insert_with(DatabaseConnectionInfo::default);
+            match key {
+                "profile" => config.driver_profile = Some(evidence.into()),
+                "label" => config.driver_label = Some(evidence.into()),
+                "class" => config.jdbc_driver_class = Some(evidence.into()),
+                "path" => config.jdbc_driver_paths.push(evidence.into()),
+                "driver" => info.driver_name = Some(evidence.into()),
+                "product" => info.product_name = Some(evidence.into()),
+                "comment" => info.server_comment = Some(evidence.into()),
+                _ => unreachable!(),
+            }
+            let got = dialect(&config);
+            assert_eq!(got, expected, "{key}: {evidence}");
+            if matches!(expected, Oracle | SqlServer | Firebird) {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(got));
+                splitter.push_chunk("UPDATE t SET p='C:\\dir\\';\n");
+                assert!(splitter.is_at_file_directive_boundary(), "{key}: {evidence}");
+            }
+        }
+        let mut config = jdbc.clone();
+        config.connection_string = Some("jdbc:hive2://localhost/default".into());
+        assert_eq!(dialect(&config), Mysql);
+        config.driver_label = Some("Apache Hive".into());
+        assert_eq!(dialect(&config), Hive);
+        config.driver_label = None;
+        config.connection_string = Some("jdbc:sybase:Tds:localhost:5000/test".into());
+        assert_eq!(dialect(&config), Jdbc);
+        config.driver_label = Some("SAP ASE".into());
+        assert_eq!(dialect(&config), SqlServer);
+        config.connection_string = Some("jdbc:oracle:thin:@db".into());
+        assert_eq!(dialect(&config), Oracle);
+        config.driver_profile = Some("gbase8s".into());
+        config.connection_string = Some("jdbc:gbase://localhost/db".into());
+        config.jdbc_driver_class = Some("cn.gbase.Driver".into());
+        assert_eq!(dialect(&config), Jdbc);
+        let mut config = jdbc;
+        config.jdbc_driver_paths.push("/lib/redshift-jdbc42.jar".into());
+        config.connection_string = Some("__DBX_SAVED_CREDENTIAL__:opaque".into());
+        assert_eq!(dialect(&config), Redshift);
+        config.jdbc_driver_class = Some("custom.Driver".into());
+        assert_eq!(dialect(&config), Jdbc);
+    }
+
+    #[test]
+    fn gbase_file_grammar_preserves_mysql_comments_and_routine_boundaries() {
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Gbase));
+        assert!(splitter.push_chunk("# it's a comment\n").is_empty());
+        assert!(splitter.can_start_file_directive());
+        assert!(splitter.push_chunk("CREATE PROCEDURE p() BEGIN SELECT 1;\n").is_empty());
+        assert_eq!(splitter.push_chunk("SELECT 2; END;\n").len(), 1);
+        assert!(splitter.can_start_file_directive());
+    }
+
+    #[test]
+    fn file_dollar_tags_follow_the_selected_dialect_including_compatibility_modes() {
+        use DatabaseType::*;
+        let mysql = SqlParsingOptions::for_database_type_and_compatibility(Kingbase, Some("mysql"));
+        let jdbc = |mode| SqlParsingOptions::for_database_type_and_syntax_dialect(Jdbc, Some(mode));
+        for options in [Mysql, Doris, StarRocks, ManticoreSearch, Goldendb, Gbase, Sqlite, Turso, Rqlite, CloudflareD1]
+            .map(SqlParsingOptions::for_database_type)
+            .into_iter()
+            .chain([mysql, jdbc("mysql")])
+        {
+            let mut splitter = SqlStatementSplitter::with_options(options);
+            assert_eq!(splitter.push_chunk("SELECT $temp$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+            assert_eq!(splitter.push_chunk("SELECT a$$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+        }
+        for options in [
+            Postgres, DuckDb, ClickHouse, Redshift, Questdb, Kingbase, Highgo, Uxdb, Vastbase, Gaussdb, Kwdb,
+            OpenGauss, Gbase8c,
+        ]
+        .map(SqlParsingOptions::for_database_type)
+        .into_iter()
+        .chain([jdbc("postgres"), jdbc("clickhouse")])
+        {
+            let mut splitter = SqlStatementSplitter::with_options(options);
+            assert_eq!(splitter.push_chunk("SELECT t$tag$ FROM t;\n").len(), 1, "{options:?}");
+            assert!(splitter.can_start_file_directive());
+            assert!(splitter.push_chunk("SELECT $变量$text;\n").is_empty());
+            assert!(!splitter.can_start_file_directive());
+        }
+        // An unidentified JDBC driver keeps the generic ASCII tag grammar.
+        let mut generic = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(Jdbc));
+        assert!(generic.push_chunk("SELECT $body$text;\n").is_empty());
+        assert!(!generic.can_start_file_directive());
     }
 
     #[test]
@@ -6795,6 +7754,19 @@ END PKG1;"#;
     }
 
     #[test]
+    fn statement_summary_preserves_unicode_whitespace_and_truncation() {
+        for input in [
+            String::new(),
+            "  SELECT   '表'\t\n FROM t  ".into(),
+            format!("{}  next", "字".repeat(119)),
+            format!("INSERT INTO t VALUES ('{}')", "🙂".repeat(20_000)),
+        ] {
+            let collapsed = input.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert_eq!(super::statement_summary(&input), collapsed.chars().take(120).collect::<String>());
+        }
+    }
+
+    #[test]
     fn does_not_split_inserts_that_are_small_or_unsupported() {
         // Within the cap.
         let small = "INSERT INTO `t` VALUES (1),(2)";
@@ -7079,6 +8051,27 @@ SELECT 3;";
     }
 
     #[test]
+    fn mysql_routine_distinguishes_subtraction_from_dash_comments() {
+        let prefix = "CREATE PROCEDURE p() BEGIN SELECT 1--";
+        for db in [DatabaseType::Mysql, DatabaseType::Gbase] {
+            for tail in ["1;", "'1';", " END;\n;", "\tBEGIN;\n;", "\u{1}END;\n;"] {
+                let routine = format!("{prefix}{tail} END");
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+                assert!(splitter.push_chunk(prefix).is_empty());
+                assert!(splitter.push_chunk(tail).is_empty());
+                assert!(!splitter.is_at_file_directive_boundary());
+                assert_eq!(splitter.push_chunk(" END;\n"), vec![routine.as_str()], "{db:?}: {tail:?}");
+                assert!(splitter.is_at_file_directive_boundary());
+
+                let script = format!("{routine};\nSELECT 2;");
+                let ranges = statement_ranges_for_database(&script, db);
+                let texts: Vec<_> = ranges.iter().map(|range| range.text.as_str()).collect();
+                assert_eq!(texts, vec![routine.as_str(), "SELECT 2"], "{db:?}: {tail:?}");
+            }
+        }
+    }
+
+    #[test]
     fn mysql_routine_without_delimiter_handles_nested_end_suffixes() {
         let sql = "\
 CREATE PROCEDURE p()
@@ -7180,7 +8173,7 @@ SELECT 2;";
     fn sql_dialect_profiles_map_database_types_to_parser_capabilities() {
         let default = SqlDialectProfile::default();
         assert!(default.supports_custom_delimiter_commands);
-        assert!(default.supports_dollar_quoted_strings);
+        assert_eq!(default.dollar_quotes, super::DollarQuotes::Ascii);
         assert!(!default.supports_hash_line_comments);
         assert!(default.supports_backslash_escaped_quotes);
         assert!(!default.supports_postgres_escape_strings);
@@ -7401,6 +8394,91 @@ SELECT 2 FROM RDB$DATABASE;";
     }
 
     #[test]
+    fn sqlite_split_keeps_trigger_block_together() {
+        let trigger = "CREATE TRIGGER orders_audit AFTER INSERT ON orders\nBEGIN\n  INSERT INTO audit VALUES (NEW.id, CASE WHEN NEW.total > 100 THEN 'big' ELSE 'small' END);\n  UPDATE stats SET n = n + 1;\nEND;";
+        let sql = format!("CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL);\n{trigger}\nINSERT INTO orders(total) VALUES (9.5);");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Sqlite),
+            vec![
+                "CREATE TABLE orders(id INTEGER PRIMARY KEY, total REAL)",
+                trigger,
+                "INSERT INTO orders(total) VALUES (9.5)"
+            ]
+        );
+        let cursor = sql.find("UPDATE stats").unwrap();
+        assert_eq!(find_statement_at_cursor_for_database(&sql, cursor, DatabaseType::Sqlite), trigger);
+    }
+
+    #[test]
+    fn sqlite_trigger_when_case_is_followed_by_the_body_and_a_separate_statement() {
+        let trigger = "CREATE TRIGGER t AFTER INSERT ON a WHEN CASE WHEN NEW.x > 0 THEN 1 ELSE 0 END BEGIN\n  INSERT INTO b VALUES (CASE WHEN NEW.x = 1 THEN 0 ELSE NEW.x END);\n  UPDATE c SET n = n + 1; /* body */ END;";
+        let sql = format!("{trigger} SELECT 1;");
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            assert_eq!(split_sql_statements_for_database(&sql, db), vec![trigger, "SELECT 1"]);
+            assert_eq!(find_statement_at_cursor_for_database(&sql, sql.find("UPDATE c").unwrap(), db), trigger);
+        }
+    }
+
+    #[test]
+    fn sqlite_split_keeps_trigger_with_quoted_begin_end_identifiers_together() {
+        for name in ["[END]", "`END`", "\"END\"", "[BEGIN]", "`BEGIN`"] {
+            let trigger =
+                format!("CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO {name} VALUES (1); DELETE FROM b; END;");
+            let sql = format!("{trigger} SELECT 1;");
+            assert_eq!(
+                split_sql_statements_for_database(&sql, DatabaseType::Sqlite),
+                vec![trigger.as_str(), "SELECT 1"],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn sqlite_split_keeps_temp_trigger_block_together() {
+        let sql = "CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END; SELECT 1;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::Sqlite),
+            vec!["CREATE TEMP TRIGGER t AFTER DELETE ON a BEGIN DELETE FROM b; DELETE FROM c; END;", "SELECT 1"]
+        );
+    }
+
+    #[test]
+    fn sqlite_backslash_is_a_literal_character_in_strings() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "SELECT replace(path, '\\', '/') FROM files; DELETE FROM files WHERE path = 'tmp';",
+                &["SELECT replace(path, '\\', '/') FROM files", "DELETE FROM files WHERE path = 'tmp'"],
+            ),
+            ("SELECT '\\'; SELECT 2;", &["SELECT '\\'", "SELECT 2"]),
+            ("SELECT 'C:\\dir\\'; SELECT 2;", &["SELECT 'C:\\dir\\'", "SELECT 2"]),
+            (
+                "SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'; SELECT 1;",
+                &["SELECT * FROM t WHERE name LIKE 'A\\_%' ESCAPE '\\'", "SELECT 1"],
+            ),
+            ("SELECT 'a\\\\'; SELECT 2;", &["SELECT 'a\\\\'", "SELECT 2"]),
+            ("SELECT 'it''s'; SELECT 2;", &["SELECT 'it''s'", "SELECT 2"]),
+            ("SELECT \"a\\\"; SELECT 2;", &["SELECT \"a\\\"", "SELECT 2"]),
+        ];
+        for db in [DatabaseType::Sqlite, DatabaseType::Rqlite, DatabaseType::Turso, DatabaseType::CloudflareD1] {
+            for (sql, expected) in cases {
+                assert_eq!(split_sql_statements_for_database(sql, db), *expected, "{db:?}: {sql}");
+            }
+            let sql = "SELECT '\\'; DELETE FROM files;";
+            assert_eq!(
+                find_statement_at_cursor_for_database(sql, sql.find("DELETE").unwrap(), db),
+                "DELETE FROM files"
+            );
+        }
+
+        let mysql = "SELECT 'it\\'s; ok'; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(mysql, DatabaseType::Mysql),
+            vec!["SELECT 'it\\'s; ok'", "SELECT 2"]
+        );
+    }
+
+    #[test]
     fn firebird_split_keeps_procedure_with_declarations_together() {
         let sql = "\
 CREATE OR ALTER PROCEDURE SP_GET_USER (USER_ID INT)
@@ -7422,6 +8500,17 @@ SELECT 1 FROM RDB$DATABASE;";
                 "CREATE OR ALTER PROCEDURE SP_GET_USER (USER_ID INT)\nRETURNS (USERNAME VARCHAR(50), TOTAL_AMOUNT NUMERIC(18, 2))\nAS\nDECLARE VARIABLE V_TEMP NUMERIC(18, 2);\nDECLARE VARIABLE V_STATUS INT;\nBEGIN\n  SELECT FIRST 1 NAME FROM USERS WHERE ID = :USER_ID INTO :USERNAME;\n  V_TEMP = 100.50;\n  TOTAL_AMOUNT = :V_TEMP;\n  SUSPEND;\nEND;",
                 "SELECT 1 FROM RDB$DATABASE"
             ]
+        );
+    }
+
+    #[test]
+    fn firebird_split_keeps_if_for_while_bodies_together() {
+        let procedure = "CREATE OR ALTER PROCEDURE SP_FLAGS\nRETURNS (N INT)\nAS\nDECLARE VARIABLE I INT = 0;\nBEGIN\n  IF (I = 0) THEN\n  BEGIN\n    N = 1;\n  END\n  ELSE\n    N = 2;\n  FOR SELECT ID FROM USERS INTO :N DO\n  BEGIN\n    SUSPEND;\n  END\n  WHILE (I < 3) DO\n  BEGIN\n    I = I + 1;\n  END\nEND;";
+        let sql = format!("{procedure}\nSELECT 1 FROM RDB$DATABASE;");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Firebird),
+            vec![procedure, "SELECT 1 FROM RDB$DATABASE"]
         );
     }
 
@@ -8455,6 +9544,91 @@ $$ LANGUAGE plpgsql",
     }
 
     #[test]
+    fn nested_comments_do_not_change_the_target_of_the_next_statement() {
+        for db in [DatabaseType::DuckDb, DatabaseType::Redshift, DatabaseType::Questdb] {
+            let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+            splitter.push_chunk("SELECT 1; /* outer /* inner */\n-- @dbx connection=hidden\n*/");
+            assert!(!splitter.has_connection_directive(true), "{db:?}");
+            splitter.push_chunk("/* outer /* inner */ ' */ SELECT 2;\n-- @dbx connection=B\nSELECT 3;");
+            assert!(splitter.has_connection_directive(true), "{db:?}");
+        }
+    }
+
+    #[test]
+    fn file_directive_boundaries_respect_dialect_quotes_and_mysql_subtraction() {
+        use DatabaseType::*;
+        for (dialect, sql, directive) in [
+            (Mysql, "SELECT 1--1;\n--@DbX connection=B\nSELECT 2;", true),
+            (Mysql, "SELECT 1;--@dbx", true),
+            (Mysql, "SELECT 1--@dbx_example; SELECT '--@dbx';", false),
+            (Jdbc, "SELECT $1$a;\n-- @dbx connection=B\nb$1$;", false),
+            (Postgres, "SELECT $1$a;\n-- @dbx connection=B\nb$1$;", true),
+            (Mysql, "SELECT 1--1; /* --@dbx */ SELECT 2;", false),
+            (Postgres, "SELECT ARRAY[']'];\n-- @dbx connection=B\nSELECT 2;", true),
+            (Postgres, "SELECT E'a''b\\'c';\n-- @dbx connection=B\nSELECT 2; -- '\n", true),
+            (Postgres, "SELECT E'a''b\\'c\n-- @dbx hidden\n'; SELECT 2;", false),
+        ] {
+            for size in 1..=sql.len() {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(dialect));
+                for chunk in sql.as_bytes().chunks(size) {
+                    splitter.push_chunk(std::str::from_utf8(chunk).unwrap());
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{sql:?} in chunks of {size}");
+                assert_eq!(splitter.incomplete_tail_reason(), None, "{sql:?} in chunks of {size}");
+            }
+        }
+    }
+
+    #[test]
+    fn bracketed_names_do_not_hide_real_directives_or_create_spurious_ones() {
+        use DatabaseType::*;
+        for db in [Sqlite, Rqlite, Turso, CloudflareD1, Access, SqlServer] {
+            for (sql, directive) in [
+                ("SELECT 1 AS [a;\n-- @dbx connection=hidden\n]; SELECT 2;", false),
+                ("SELECT 1 AS [O'Brien];\n-- @dbx connection=B\nSELECT 2 AS [O'Brien];", true),
+            ] {
+                let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(db));
+                let mut statements = Vec::new();
+                for chunk in sql.as_bytes().chunks(1) {
+                    statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{db:?}: {sql}");
+                assert_eq!(splitter.incomplete_tail_reason(), None);
+                statements.extend(splitter.finish());
+                assert_eq!(statements.len(), 2, "{db:?}: {sql}");
+            }
+        }
+    }
+
+    #[test]
+    fn dollar_quote_boundaries_do_not_hide_connection_directives_across_chunks() {
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        for (sql, directive) in [
+            ("SELECT $a$'x$a$;\n-- @dbx connection=other\nSELECT 1; -- '\n", true),
+            ("SELECT 1; /* /* */*/\n-- @dbx connection=other\nSELECT 2;", true),
+            ("SELECT 1; /*/**/*/\n-- @dbx connection=other\nSELECT 2;", true),
+            ("SELECT $a$foo$a$;\n-- @dbx connection=other\nSELECT 1; -- $a$\n", true),
+            ("SELECT $$'a;\n-- @dbx connection=literal\n'$$; SELECT 2;", false),
+            ("SELECT $_a1$\n-- @dbx connection=literal\n$_a1$; SELECT $1;", false),
+            ("SELECT $1, $2, col$tag$;\n-- @dbx connection=other\nSELECT col$tag$;", true),
+            ("SELECT '$a$'; /* outer /* $a$ */\n-- @dbx connection=comment\n*/ SELECT 2;", false),
+        ] {
+            // Try every first boundary and tags split over several chunks.
+            for size in 1..=sql.len() {
+                let mut splitter = SqlStatementSplitter::with_options(options);
+                let mut statements = Vec::new();
+                for chunk in sql.as_bytes().chunks(size) {
+                    statements.extend(splitter.push_chunk(std::str::from_utf8(chunk).unwrap()));
+                }
+                assert_eq!(splitter.has_connection_directive(true), directive, "{sql:?} in chunks of {size}");
+                assert_eq!(splitter.incomplete_tail_reason(), None, "{sql:?} in chunks of {size}");
+                statements.extend(splitter.finish());
+                assert_eq!(statements.len(), 2, "{sql:?} in chunks of {size}: {statements:?}");
+            }
+        }
+    }
+
+    #[test]
     fn postgres_family_current_statement_keeps_dollar_quoted_routine_whole() {
         let sql = "\
 CREATE OR REPLACE FUNCTION f_pg() RETURNS int AS $$
@@ -8469,6 +9643,24 @@ SELECT f_pg();";
             let statement = find_statement_at_cursor_for_database(sql, sql.find("RETURN 1").unwrap(), db_type);
             assert!(statement.contains("LANGUAGE plpgsql"), "{db_type:?} resolved {statement:?}");
             assert!(!statement.contains("SELECT f_pg()"), "{db_type:?} resolved {statement:?}");
+        }
+    }
+
+    #[test]
+    fn sqlserver_go_inside_adjacent_block_comments_is_data() {
+        for body in ["/*/path\nGO\n*/", "/*/* inner */\nGO\n*/"] {
+            let first = format!("SELECT 1; {body} SELECT 2;");
+            let sql = format!("{first}\nGO\nSELECT 3;");
+            assert_eq!(super::split_sql_batches(&sql), [first, "SELECT 3;".to_string()]);
+        }
+    }
+
+    #[test]
+    fn sqlserver_batch_separator_inside_a_bracketed_name_is_data() {
+        for alias in ["[x]];\n-- @dbx connection=hidden\nGO\n]", "[O'Brien]", "[a\nGO\nb]"] {
+            let first = format!("SELECT 1 AS {alias};");
+            let sql = format!("{first}\nGO\nSELECT 2;");
+            assert_eq!(super::split_sql_batches(&sql), [first, "SELECT 2;".to_string()]);
         }
     }
 
@@ -9157,6 +10349,149 @@ CREATE OR REPLACE VIEW v_users AS SELECT id, name FROM users;";
     }
 
     #[test]
+    fn keeps_reported_postgres_upsert_set_together_across_blank_lines() {
+        let sql = "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2';";
+        let cursor = sql[..sql.find("SET test").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO public.data_test\n VALUES ('1')\n ON CONFLICT (test)\n\n\n   SET test = '2'"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_together_across_blank_lines() {
+        let sql =
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_postgres_do_update_set_with_predicate_identifiers_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name;";
+        let cursor = sql[..sql.find("SET name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON CONFLICT (id) WHERE set IS TRUE DO UPDATE\n\n\nSET name = excluded.name"
+        );
+    }
+
+    #[test]
+    fn keeps_set_continuation_when_conflict_predicate_ends_with_do_identifier() {
+        // A `DO` line is only a soft statement keyword for HANA script blocks, so in this
+        // splitter the conflict predicate's trailing `do` identifier can only strand a
+        // `SET`/`UPDATE` line (#17212).
+        let set_continuation = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do\n\n\nSET a = 2;";
+        let cursor = set_continuation[..set_continuation.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(set_continuation, cursor, DatabaseType::Postgres),
+            set_continuation.trim_end_matches(';')
+        );
+
+        // A trailing identifier followed by a real `DO` clause keyword still opens the
+        // action clause: `WHERE do` + `DO` + line-start `UPDATE SET ...` stays one statement.
+        let do_update_next_line =
+            "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = do DO\n\n\nUPDATE SET a = excluded.a;";
+        let cursor = do_update_next_line[..do_update_next_line.find("UPDATE SET").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(do_update_next_line, cursor, DatabaseType::Postgres),
+            do_update_next_line.trim_end_matches(';')
+        );
+    }
+
+    #[test]
+    fn keeps_set_continuation_when_conflict_predicate_has_set_identifier() {
+        let reported = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE x = set\n\n\nSET a = 2;";
+        let cursor = reported[..reported.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(reported, cursor, DatabaseType::Postgres),
+            reported.trim_end_matches(';')
+        );
+
+        let predicate = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) WHERE set IS TRUE\n\n\nSET a = 2;";
+        let cursor = predicate[..predicate.find("SET a").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(predicate, cursor, DatabaseType::Postgres),
+            predicate.trim_end_matches(';')
+        );
+
+        // A `SET` that already opened its assignment still ends the statement.
+        let split = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) DO UPDATE SET a = excluded.a\n\n\nSET statement_timeout = 0;";
+        let cursor = split[..split.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(split, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
+    fn statement_split_counts_match_the_shared_frontend_parity_fixture() {
+        // `apps/desktop/src/lib/__tests__/sql/sqlStatementRanges.spec.ts` asserts
+        // `executableStatementRanges(...).length` for the same fixture, so a change on
+        // either side cannot drift apart silently. The cases are PostgreSQL-shaped.
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../tests/fixtures/sql_split_parity.json")).unwrap();
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let sql = case["sql"].as_str().unwrap();
+            let expected = case["statements"].as_u64().unwrap() as usize;
+            let count: usize = split_sql_statement_ranges_with_options(sql, options)
+                .iter()
+                .map(|statement| split_statement_range_at_blank_lines(sql, statement, options).len())
+                .sum();
+            assert_eq!(count, expected, "{name}: {sql}");
+        }
+    }
+
+    #[test]
+    fn splits_the_next_set_statement_after_a_numeric_or_dollar_assignment_target() {
+        // The keyword token scan stops at digits and `$`, while the frontend word scan
+        // accepts `[\w$]*`; `SET col1 = ...` must still open the clause (#17212).
+        let numeric = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET col1 = excluded.col1\n\n\nSET statement_timeout = 0;";
+        let cursor = numeric[..numeric.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(numeric, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+
+        let dollar = "INSERT INTO t (a, b)\nVALUES (1, 2)\nON CONFLICT (id) SET total$ = excluded.total$\n\n\nSET statement_timeout = 0;";
+        let cursor = dollar[..dollar.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+        assert_eq!(
+            find_statement_at_cursor_for_database(dollar, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
+    fn keeps_mysql_duplicate_key_update_together_across_blank_lines() {
+        let sql = "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A';";
+        let cursor = sql[..sql.find("UPDATE name").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Mysql),
+            "INSERT INTO users (id, name)\nVALUES (1, 'A')\nON DUPLICATE KEY\n\n\nUPDATE name = 'A'"
+        );
+    }
+
+    #[test]
+    fn still_splits_set_statement_after_postgres_do_nothing_across_blank_lines() {
+        let sql = "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO NOTHING\n\n\nSET statement_timeout = 0;";
+        let cursor = sql[..sql.find("SET statement_timeout").unwrap() + 2].encode_utf16().count();
+
+        assert_eq!(
+            find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Postgres),
+            "SET statement_timeout = 0"
+        );
+    }
+
+    #[test]
     fn keeps_create_view_statement_together_across_double_blank_line() {
         let sql = "CREATE VIEW v AS\n\n\nSELECT 1";
         let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
@@ -9284,6 +10619,27 @@ END CATCH";
         );
     }
 
+    #[test]
+    fn sqlserver_current_statement_still_splits_bare_semicolon_begin_transaction() {
+        // #17411: `BEGIN;` at a statement boundary stays a transaction, the
+        // same as the splitter decides, so cursor lookup returns the statement
+        // under the cursor rather than the whole batch.
+        let sql = "BEGIN;\nSELECT 1;\nCOMMIT;";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+
+        let sql = "BEGIN\n;SELECT 1;\nEND";
+        let cursor = sql[..sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), "SELECT 1");
+    }
+
+    #[test]
+    fn sqlserver_current_statement_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;";
+        let cursor = sql[..sql.find("exec").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer), sql);
+    }
+
     // #13051: the reported script begins with `SET XACT_ABORT ON;`, so the batch
     // does not start with the block. The statement at the cursor is still found
     // by the enclosing top-level BEGIN TRY ... END CATCH block instead of being
@@ -9352,6 +10708,113 @@ END CATCH;";
             split_sql_statements_for_database(sql, DatabaseType::Mysql),
             vec!["SELECT 1", "# mysql comment\n\nSELECT 2 # trailing comment"]
         );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_declare_variable_batch_whole() {
+        let sql = "SET NOCOUNT ON;\nDECLARE @SerialNumber nvarchar(128)=N'HT#1';\nSELECT id FROM a WHERE sn=@SerialNumber;\nSELECT id FROM b WHERE sn=@SerialNumber;";
+        let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+        assert_eq!(statements.len(), 2, "{statements:?}");
+        assert_eq!(statements[0], "SET NOCOUNT ON");
+        assert!(statements[1].starts_with("DECLARE @SerialNumber"), "{statements:?}");
+        assert!(statements[1].contains("SELECT id FROM a WHERE sn=@SerialNumber"), "{statements:?}");
+        assert!(statements[1].contains("SELECT id FROM b WHERE sn=@SerialNumber"), "{statements:?}");
+
+        let cursor = sql[..sql.find("SELECT id FROM b").unwrap()].encode_utf16().count();
+        let statement = find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer);
+        assert!(statement.contains("DECLARE @SerialNumber"), "{statement}");
+        assert!(statement.contains("SELECT id FROM b WHERE sn=@SerialNumber"), "{statement}");
+        let set_cursor = sql[..sql.find("SET NOCOUNT").unwrap()].encode_utf16().count();
+        assert_eq!(find_statement_at_cursor_for_database(sql, set_cursor, DatabaseType::SqlServer), "SET NOCOUNT ON");
+
+        let blank_line_sql = "DECLARE @x INT = 1;\n\n\nSELECT @x;";
+        assert_eq!(split_sql_statements_for_database(blank_line_sql, DatabaseType::SqlServer), vec![blank_line_sql]);
+        let blank_cursor = blank_line_sql[..blank_line_sql.find("SELECT @x").unwrap()].encode_utf16().count();
+        let blank_statement =
+            find_statement_at_cursor_for_database(blank_line_sql, blank_cursor, DatabaseType::SqlServer);
+        assert!(blank_statement.contains("DECLARE @x INT = 1"), "{blank_statement}");
+        assert!(blank_statement.contains("SELECT @x"), "{blank_statement}");
+
+        let go_sql = "DECLARE @x INT = 1;\nSELECT @x;\nGO\nDELETE FROM t;";
+        let go_statements = split_sql_statements_for_database(go_sql, DatabaseType::SqlServer);
+        assert_eq!(go_statements.len(), 2, "{go_statements:?}");
+        assert!(go_statements[0].contains("DECLARE @x INT = 1"), "{go_statements:?}");
+        assert!(go_statements[0].contains("SELECT @x"), "{go_statements:?}");
+        assert!(go_statements[1].contains("DELETE FROM t"), "{go_statements:?}");
+        assert!(
+            !go_statements.iter().any(|statement| statement
+                .split_whitespace()
+                .next()
+                .is_some_and(|first| first.eq_ignore_ascii_case("go"))),
+            "{go_statements:?}"
+        );
+
+        let trailing_go_sql = "SELECT 1\nGO";
+        assert_eq!(split_sql_statements_for_database(trailing_go_sql, DatabaseType::SqlServer), vec!["SELECT 1"]);
+
+        let unicode_block_sql = "SET NOCOUNT ON\n-- 中文注释\nBEGIN\n  SELECT 1;\n  SELECT 2;\nEND";
+        let unicode_cursor = unicode_block_sql[..unicode_block_sql.find("SELECT 1").unwrap()].encode_utf16().count();
+        let unicode_statement =
+            find_statement_at_cursor_for_database(unicode_block_sql, unicode_cursor, DatabaseType::SqlServer);
+        assert!(unicode_statement.contains("BEGIN"), "{unicode_statement}");
+        assert!(unicode_statement.contains("SELECT 2"), "{unicode_statement}");
+
+        let eof_sql = "SELECT 1;\nGO\nSELECT 2;\n";
+        let eof_cursor = eof_sql.encode_utf16().count();
+        assert_eq!(find_statement_at_cursor_for_database(eof_sql, eof_cursor, DatabaseType::SqlServer), "SELECT 2;");
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_does_not_treat_prefixed_identifiers_as_declare() {
+        let sql = "SELECT 1 /* outer /* inner */ DECLARE @x int */; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["SELECT 1 /* outer /* inner */ DECLARE @x int */", "SELECT 2"]
+        );
+
+        let sql = "SELECT @declare FROM t; SELECT #declare FROM t2;";
+        let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+        assert_eq!(statements, vec!["SELECT @declare FROM t", "SELECT #declare FROM t2"]);
+
+        let sql = "SELECT @declare FROM t; SELECT 2;";
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["SELECT @declare FROM t", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_streamed_declare_scope_respects_bracket_identifiers_and_chunked_go() {
+        let first = "DECLARE @x int = 1;\nSELECT @x AS [a\nGO\nb];";
+        let sql = format!("{first}\nGO\nSELECT 2;");
+        let options = SqlParsingOptions::for_database_type(DatabaseType::SqlServer);
+        let ranges = split_sql_statement_ranges_with_options(&sql, options);
+        assert_eq!(ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(), [first, "SELECT 2"]);
+
+        let mut splitter = SqlStatementSplitter::with_options(options);
+        assert!(splitter.push_chunk(&format!("{first}\nG")).is_empty());
+        let mut streamed = splitter.push_chunk("O\nSELECT 2;");
+        streamed.extend(splitter.finish());
+        assert_eq!(streamed, [first, "SELECT 2"]);
+    }
+
+    #[test]
+    fn sqlserver_cursor_keeps_declarations_before_plain_blocks() {
+        let sql = "SET NOCOUNT ON;\nDECLARE @x int=1;\nBEGIN SELECT @x; END;\nGO\nSELECT 2;";
+        let cursor = sql[..sql.find("SELECT @x").unwrap()].encode_utf16().count();
+        let statement = find_statement_at_cursor_for_database(sql, cursor, DatabaseType::SqlServer);
+        assert_eq!(statement, "DECLARE @x int=1;\nBEGIN SELECT @x; END;");
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_block_declared_variable_batch_whole() {
+        for sql in [
+            "IF @f = 1 BEGIN DECLARE @x INT = 1; END; SELECT @x;",
+            "BEGIN TRY DECLARE @x INT = 1; SELECT @x; END TRY BEGIN CATCH SELECT 0; END CATCH; SELECT @x;",
+        ] {
+            let statements = split_sql_statements_for_database(sql, DatabaseType::SqlServer);
+            assert_eq!(statements, vec![sql], "{sql}");
+        }
     }
 
     // #13514: a JDBC SQL Server connection splits with the SQL Server profile
@@ -9607,6 +11070,56 @@ END";
     }
 
     #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_body_whose_begin_is_followed_by_semicolons() {
+        // #17411: T-SQL accepts empty statements right after the module body's
+        // BEGIN (`AS begin ; exec(...) ; end;`). The first `;` must not end the
+        // batch: the body's BEGIN is still the block opener.
+        let sql = "CREATE PROCEDURE v5.APrcGetGridDataNav_Demo(\"@nManID\" int, \"@sUserID\" varchar)\nAS \nbegin\t\n\t;exec('select 1')\n;end;";
+
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), vec![sql.to_string()]);
+        assert_eq!(
+            super::sql_execution_plan_for_database_with_compatibility(sql, DatabaseType::Kingbase, Some("sqlserver"))
+                .statements,
+            vec![sql.to_string()]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_a_module_batch_ending_before_a_following_statement() {
+        let sql = "CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["CREATE PROCEDURE p AS\nbegin\n\t;exec('select 1')\n;end;", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_keeps_begin_after_semicolon_as_block_inside_if_batch() {
+        let sql = "IF @x = 1 BEGIN;\nSELECT 1;\nEND\nSELECT 999;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::SqlServer),
+            vec!["IF @x = 1 BEGIN;\nSELECT 1;\nEND", "SELECT 999"]
+        );
+    }
+
+    #[test]
+    fn sqlserver_statement_splitter_still_splits_a_transaction_begin_with_a_semicolon() {
+        // `BEGIN;` at the start of a batch is a transaction, not a block: the
+        // TypeScript `opensSqlServerTopLevelBlock` reads its next word token
+        // strictly and sees none. Keep the two splitters in agreement.
+        for sql in ["BEGIN;", "BEGIN;\nSELECT 1;", "BEGIN;\nSELECT 1;\nCOMMIT;"] {
+            let expected = sql
+                .trim_end_matches(';')
+                .split(";\n")
+                .map(|part| part.trim().trim_end_matches(';').to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(split_sql_statements_for_database(sql, DatabaseType::SqlServer), expected, "{sql}");
+        }
+    }
+
+    #[test]
     fn sqlserver_statement_splitter_splits_a_same_line_statement_after_a_batch() {
         let sql = "CREATE PROCEDURE p AS BEGIN SELECT 1; END; SELECT 999;";
 
@@ -9799,6 +11312,35 @@ delimiter ;";
             ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(),
             vec!["select COUNT(1) FROM your_table", "select COUNT(1) FROM your_table;"]
         );
+    }
+
+    #[test]
+    fn delimiter_reset_after_unterminated_statement_does_not_panic_in_statement_ranges() {
+        let sql = "SELECT 1\nDELIMITER ;\nSELECT 2;";
+        let ranges =
+            split_sql_statement_ranges_with_options(sql, SqlParsingOptions::for_database_type(DatabaseType::Mysql));
+        assert_eq!(
+            ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(),
+            vec!["SELECT 1\nDELIMITER", "SELECT 2"]
+        );
+
+        // With default options (where `#` is not treated as a line comment), `DELIMITER $$`
+        // after `#` comments does not activate a custom delimiter, so the `;` on `DELIMITER ;`
+        // advances `start` past `line_start` before the trailing `\n` is processed.
+        let hash_comment_script = "\
+# comment
+DELIMITER $$
+
+CREATE PROCEDURE test_proc()
+BEGIN
+    SELECT 1;
+END$$
+
+DELIMITER ;
+CALL test_proc();
+DROP PROCEDURE IF EXISTS test_proc;";
+        let cursor = hash_comment_script[..hash_comment_script.find("CALL test_proc").unwrap()].encode_utf16().count();
+        assert_eq!(super::find_statement_at_cursor(hash_comment_script, cursor), "CALL test_proc()");
     }
 
     #[test]

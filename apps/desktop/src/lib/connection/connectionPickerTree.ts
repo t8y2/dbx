@@ -1,3 +1,4 @@
+import { matchPlainSidebarLabel } from "@/lib/sidebar/sidebarSearch";
 import type { SidebarLayout, SidebarOrderEntry } from "@/types/database";
 
 export interface ConnectionPickerConnection {
@@ -31,9 +32,10 @@ function collectLayoutConnectionIds(entries: SidebarOrderEntry[], into: Set<stri
   }
 }
 
-function connectionMatchesQuery(name: string, groupPath: string[], normalizedQuery: string): boolean {
-  if (name.toLowerCase().includes(normalizedQuery)) return true;
-  return groupPath.join(" / ").toLowerCase().includes(normalizedQuery);
+interface PickerSearchResult {
+  nameScore: number;
+  groupScore: number;
+  rows: ConnectionPickerRow[];
 }
 
 /**
@@ -47,42 +49,43 @@ function connectionMatchesQuery(name: string, groupPath: string[], normalizedQue
 export function buildConnectionPickerRows(layout: SidebarLayout, connections: readonly ConnectionPickerConnection[], collapsedGroupIds: ReadonlySet<string>, searchQuery: string): ConnectionPickerRow[] {
   const connectionById = new Map(connections.map((connection) => [connection.id, connection]));
   const groupById = new Map(layout.groups.map((group) => [group.id, group]));
-  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const query = searchQuery.trim();
+  const layoutConnectionIds = new Set<string>();
+  collectLayoutConnectionIds(layout.order, layoutConnectionIds);
+  const roots = [...layout.order];
+  for (const connection of connections) {
+    if (!layoutConnectionIds.has(connection.id)) roots.push({ type: "connection", id: connection.id });
+  }
 
-  if (normalizedQuery) {
-    const rows: ConnectionPickerRow[] = [];
-    const visitSearch = (entries: SidebarOrderEntry[], depth: number, groupPath: string[]): ConnectionPickerRow[] => {
-      const result: ConnectionPickerRow[] = [];
+  if (query) {
+    const score = (label: string) => matchPlainSidebarLabel(label, query)?.score ?? 0;
+    const visitSearch = (entries: SidebarOrderEntry[], depth: number, parentPath: string, ancestorMatched: boolean): PickerSearchResult[] => {
+      const results: PickerSearchResult[] = [];
       for (const entry of entries) {
         if (entry.type === "connection") {
           const connection = connectionById.get(entry.id);
           if (!connection) continue;
           const label = connection.name || connection.id;
-          if (connectionMatchesQuery(label, groupPath, normalizedQuery)) {
-            result.push({ key: `connection:${connection.id}`, kind: "connection", id: connection.id, label, depth, collapsed: false });
+          const nameScore = score(label);
+          if (nameScore || ancestorMatched) {
+            results.push({ nameScore, groupScore: 0, rows: [{ key: `connection:${connection.id}`, kind: "connection", id: connection.id, label, depth, collapsed: false }] });
           }
           continue;
         }
         const group = groupById.get(entry.id);
         if (!group) continue;
-        const childRows = visitSearch(groupEntryChildren(entry), depth + 1, [...groupPath, group.name]);
-        if (childRows.length === 0) continue;
-        result.push({ key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed: false }, ...childRows);
+        const path = parentPath ? `${parentPath} / ${group.name}` : group.name;
+        const groupScore = score(group.name) || (parentPath && !ancestorMatched ? score(path) : 0);
+        const children = visitSearch(groupEntryChildren(entry), depth + 1, path, ancestorMatched || groupScore > 0);
+        if (!children.length) continue;
+        const row: ConnectionPickerRow = { key: `group:${group.id}`, kind: "group", id: group.id, label: group.name, depth, collapsed: false };
+        const best = children[0]!;
+        results.push({ nameScore: best.nameScore, groupScore: Math.max(groupScore, best.groupScore), rows: [row, ...children.flatMap((child) => child.rows)] });
       }
-      return result;
+      // Keep each subtree together and prefer selectable names over group-only hits.
+      return results.sort((a, b) => b.nameScore - a.nameScore || b.groupScore - a.groupScore);
     };
-    rows.push(...visitSearch(layout.order, 0, []));
-
-    const layoutConnectionIds = new Set<string>();
-    collectLayoutConnectionIds(layout.order, layoutConnectionIds);
-    for (const connection of connections) {
-      if (layoutConnectionIds.has(connection.id)) continue;
-      const label = connection.name || connection.id;
-      if (connectionMatchesQuery(label, [], normalizedQuery)) {
-        rows.push({ key: `connection:${connection.id}`, kind: "connection", id: connection.id, label, depth: 0, collapsed: false });
-      }
-    }
-    return rows;
+    return visitSearch(roots, 0, "", false).flatMap((result) => result.rows);
   }
 
   const rows: ConnectionPickerRow[] = [];
@@ -115,14 +118,7 @@ export function buildConnectionPickerRows(layout: SidebarLayout, connections: re
       if (!collapsed) visitTree(groupEntryChildren(entry), depth + 1);
     }
   };
-  visitTree(layout.order, 0);
-
-  const layoutConnectionIds = new Set<string>();
-  collectLayoutConnectionIds(layout.order, layoutConnectionIds);
-  for (const connection of connections) {
-    if (layoutConnectionIds.has(connection.id)) continue;
-    rows.push({ key: `connection:${connection.id}`, kind: "connection", id: connection.id, label: connection.name || connection.id, depth: 0, collapsed: false });
-  }
+  visitTree(roots, 0);
   return rows;
 }
 

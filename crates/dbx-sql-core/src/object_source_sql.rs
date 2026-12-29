@@ -1356,6 +1356,16 @@ pub fn prepare_oracle_type_transfer_ddl(
     target_owner: Option<&str>,
     source: &str,
 ) -> Result<String, String> {
+    prepare_oracle_type_transfer_ddl_for_owner(target_database_type, object_type, None, target_owner, source)
+}
+
+pub fn prepare_oracle_type_transfer_ddl_for_owner(
+    target_database_type: DatabaseType,
+    object_type: &ObjectSourceKind,
+    source_owner: Option<&str>,
+    target_owner: Option<&str>,
+    source: &str,
+) -> Result<String, String> {
     if !matches!(target_database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
         return Err("Oracle type DDL preparation requires Oracle or OceanBase Oracle".into());
     }
@@ -1427,6 +1437,25 @@ pub fn prepare_oracle_type_transfer_ddl(
             let start =
                 routine_location_to_byte_offset(&sql, name_token.span.start).ok_or("Cannot locate TYPE name")?;
             edits.push((start, start, format!("{quoted_owner}.")));
+        }
+        if let Some(source) = source_owner.filter(|value| !value.is_empty() && *value != owner) {
+            // 仅识别独立属主限定符，保留注释、字符串、第三方属主及带引号标识符的大小写。
+            let locator = RoutineSourceLocator::new(&sql);
+            for (i, pair) in tokens.windows(2).enumerate().skip(name_index + 1) {
+                let Token::Word(word) = &pair[0].token else { continue };
+                if pair[1].token != Token::Period || tokens[i - 1].token == Token::Period {
+                    continue;
+                }
+                let matches = match word.quote_style {
+                    Some(_) => word.value == source,
+                    None => word.value.to_ascii_uppercase() == source,
+                };
+                if matches {
+                    let start = locator.offset(pair[0].span.start).ok_or("Cannot locate TYPE reference")?;
+                    let end = locator.offset(pair[0].span.end).ok_or("Cannot locate TYPE reference")?;
+                    edits.push((start, end, quoted_owner.clone()));
+                }
+            }
         }
     }
     edits.sort_by_key(|(start, _, _)| *start);
@@ -2596,20 +2625,20 @@ fn rewrite_oracle_routine_self_references(
 /// Built once per text so that mapping every token of a source stays linear. Scanning from
 /// the start for each token made fingerprinting a 40K-character package body quadratic:
 /// comparing a saved package with its readback took about ten seconds of pure CPU.
-struct RoutineSourceLocator<'a> {
+pub(crate) struct RoutineSourceLocator<'a> {
     source: &'a str,
     line_starts: Vec<usize>,
 }
 
 impl<'a> RoutineSourceLocator<'a> {
-    fn new(source: &'a str) -> Self {
+    pub(crate) fn new(source: &'a str) -> Self {
         let mut line_starts = vec![0];
         // `\n` is never part of a multi-byte UTF-8 sequence, so a byte scan is exact.
         line_starts.extend(source.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(offset, _)| offset + 1));
         Self { source, line_starts }
     }
 
-    fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
+    pub(crate) fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
         let line = usize::try_from(location.line).ok()?.checked_sub(1)?;
         let column = usize::try_from(location.column).ok()?;
         let start = *self.line_starts.get(line)?;

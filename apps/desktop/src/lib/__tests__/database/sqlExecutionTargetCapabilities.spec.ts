@@ -35,6 +35,14 @@ describe("sql execution target capabilities", () => {
     }
   });
 
+  it("does not require a database for TDengine, like MySQL", () => {
+    const required = (overrides: Partial<ConnectionConfig>) => sqlExecutionTargetCapabilities(connection(overrides))?.databaseRequired;
+    expect(required({ db_type: "mysql" })).toBe(false);
+    expect(required({ db_type: "tdengine" })).toBe(false);
+    expect(required({ db_type: "jdbc", connection_string: "jdbc:TAOS-WS://localhost:6041/" })).toBe(false);
+    expect(required({ db_type: "clickhouse" })).toBe(true);
+  });
+
   it("models connection-only query targets without database or schema", () => {
     const config = connection({ db_type: "etcd" });
     const capabilities = sqlExecutionTargetCapabilities(config);

@@ -39,13 +39,13 @@ it("compares only projected, complete fields by ordinal, preserving types and fu
 it("opens the comparison from a multiselection in display order, filters differences and dismisses stale results", async () => {
   const pinia = createPinia();
   setActivePinia(pinia);
-  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom", dataGridMultiRowTranspose: true });
+  useSettingsStore().updateEditorSettings({ dataGridRenderMode: "dom", dataGridMultiRowTranspose: true, columnFormatters: { "conn::db::public::users::internal": { kind: "mask", prefix: 0, suffix: 0 } } });
   const result = shallowRef<QueryResult>({
-    columns: ["name", "name", "memo"],
+    columns: ["name", "name", "memo", "internal"],
     rows: [
-      ["Ada", "Rome", "x"],
-      ["Bea", "Rome", "x"],
-      ["Cai", "London", "x"],
+      ["Ada", "Rome", "x", "private-a"],
+      ["Bea", "Rome", "x", "private-b"],
+      ["Cai", "London", "x", "private-c"],
     ],
     large_value_cells: [{ row_index: 0, column_index: 2, original_bytes: 9999 }],
     has_more: false,
@@ -53,7 +53,7 @@ it("opens the comparison from a multiselection in display order, filters differe
     execution_time_ms: 0,
   });
   const host = document.body.appendChild(document.createElement("div"));
-  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "results", result: result.value, resultTransposeEnabled: true })));
+  const app = createApp(() => h(TooltipProvider, null, () => h(DataGrid, { context: "results", connectionId: "conn", database: "db", schema: "public", tableMeta: { tableName: "users", columns: [], primaryKeys: [] }, result: result.value, resultTransposeEnabled: true })));
   app.use(pinia);
   app.use(i18n);
   app.mount(host);
@@ -76,7 +76,7 @@ it("opens the comparison from a multiselection in display order, filters differe
     dialog()!.querySelector<HTMLInputElement>("input")!.click();
     await nextTick();
     expect(dialog()!.querySelectorAll("tbody tr")).toHaveLength(1);
-    result.value = { ...result.value, rows: [["new", "row", ""]] };
+    result.value = { ...result.value, rows: [["new", "row", "", ""]] };
     await vi.waitFor(() => expect(dialog()).toBeNull());
   } finally {
     app.unmount();

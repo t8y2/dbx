@@ -181,7 +181,11 @@ beforeEach(() => {
   clearAllDataGridSavedRevertHistory();
   apiMocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
   apiMocks.beginManualTransaction.mockResolvedValue("revert-txn");
-  apiMocks.executeInManualTransaction.mockResolvedValue([{ affected_rows: 1 }]);
+  apiMocks.executeInManualTransaction.mockImplementation(async (_session, sql) => {
+    if (sql.includes("information_schema.ENGINES")) return [{ rows: [["InnoDB", "YES", "YES"]] }];
+    if (sql.startsWith("SHOW CREATE TABLE")) return [{ rows: [["users", "CREATE TABLE `users` (`id` int PRIMARY KEY) ENGINE=InnoDB"]] }];
+    return [{ affected_rows: 1 }];
+  });
   apiMocks.commitManualTransaction.mockResolvedValue({});
   apiMocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
 });

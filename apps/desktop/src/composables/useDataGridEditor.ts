@@ -27,6 +27,7 @@ import { rowStatusFilterAfterAddingRow, type RowStatusFilter } from "@/lib/dataG
 import type { GridNewRowMeta, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
 import { dataGridPendingRowLimit, dataGridPreparationBatchSize, finishDataGridRowPreparation, runDataGridRowPreparation, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "@/lib/dataGrid/dataGridRowPreparation";
 import { supportsDataGridTransaction } from "@/lib/table/tableEditing";
+import { mysqlUtf8Literal, quoteMysqlTableIdentifier } from "@/lib/table/mysqlTableEngine";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
@@ -38,6 +39,7 @@ import { DBX_NEO4J_ELEMENT_ID_COLUMN, usesSyntheticRowIdKey } from "@/lib/table/
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { uuid } from "@/lib/common/utils";
+import { readQualifiedName } from "@/lib/sql/insertValueHints";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import i18n from "@/i18n";
 
@@ -3203,11 +3205,55 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     });
   }
 
+  async function mysqlRevertBlockReason(statements: string[], execute: (sql: string) => ReturnType<typeof api.executeInManualTransaction>, needsSavepoint: boolean) {
+    const unsupported = i18n.global.t(dataGridSavedRevertReasonKey("unsupported_engine"));
+    const checked = new Set<string>();
+    for (const sql of statements) {
+      // 联表还原可能涉及多个库。只解析生成语句的表名部分，避免扫描大字段的值。
+      const tokens = tokenizeSqlSemantic(sql.slice(0, 512), "mysql", { mysqlBackslashEscape: true });
+      const update = sql.startsWith("UPDATE ");
+      const target = readQualifiedName(tokens, update ? 1 : 2);
+      if (!target?.name || target.database !== undefined) return unsupported;
+      const next = tokens[target.nextIndex]?.text;
+      const validTarget = (update && next === "SET") || (sql.startsWith("DELETE FROM ") && next === "WHERE") || (sql.startsWith("INSERT INTO ") && (next === "(" || next === "VALUES"));
+      if (!validTarget) return unsupported;
+      const table = target.schema === undefined ? quoteMysqlTableIdentifier(target.name) : `${quoteMysqlTableIdentifier(target.schema)}.${quoteMysqlTableIdentifier(target.name)}`;
+      if (checked.has(table)) continue;
+
+      // 在写入会话中解析默认库，并通过零行引用持有目标表的元数据锁，防止检查后切换引擎。
+      const query = [
+        "SELECT t.ENGINE, e.TRANSACTIONS, e.SAVEPOINTS FROM information_schema.TABLES t",
+        "LEFT JOIN information_schema.ENGINES e ON e.ENGINE = t.ENGINE AND e.SUPPORT IN ('YES', 'DEFAULT')",
+        `LEFT JOIN (SELECT 1 FROM ${table} LIMIT 0) AS dbx_target ON FALSE`,
+        `WHERE t.TABLE_SCHEMA = ${target.schema === undefined ? "DATABASE()" : mysqlUtf8Literal(target.schema)} AND t.TABLE_NAME = ${mysqlUtf8Literal(target.name)}`,
+      ].join(" ");
+      try {
+        const results = await execute(query);
+        const result = results.length === 1 ? results[0] : undefined;
+        const [engine, transactions, savepoints] = result?.rows?.length === 1 ? result.rows[0]! : [];
+        if (result?.execution_error || !engine || transactions !== "YES" || (needsSavepoint && savepoints !== "YES")) {
+          return `${unsupported} (${table}, ENGINE=${engine || "?"}, TRANSACTIONS=${transactions ?? "?"}${needsSavepoint ? `, SAVEPOINTS=${savepoints ?? "?"}` : ""})`;
+        }
+        // 同名临时表会遮住永久表，但 information_schema 仍只返回永久表的引擎。
+        const [definition] = await execute(`SHOW CREATE TABLE ${table}`);
+        if (definition?.execution_error || !String(definition?.rows?.[0]?.[1]).startsWith("CREATE TABLE ")) return `${unsupported} (${table})`;
+      } catch (error) {
+        return `${unsupported} (${table})\n${i18n.global.t("structureEditor.mysqlTableEngineLoadFailed", { message: normalizeDataGridSaveError("mysql", error) })}`;
+      }
+      checked.add(table);
+    }
+  }
+
   async function executeMysqlSavedRevert(batch: DataGridSavedBatchRecord, txnSessionId: string | undefined, canExecute: () => boolean) {
     const db = database.value ?? "";
     const session = txnSessionId || (await api.beginManualTransaction(connectionId.value!, db, batch.executionSchema));
     if (!session) throw new Error("Manual transaction session was not initialized");
     const execute = (sql: string) => api.executeInManualTransaction(session, sql, db, batch.executionSchema);
+    const reason = await mysqlRevertBlockReason(batch.rollbackStatements, execute, !!txnSessionId);
+    if (reason || !canExecute()) {
+      if (!txnSessionId) await api.rollbackManualTransaction(session).catch((error) => console.warn("[DBX] failed to roll back data grid revert", error));
+      return reason && canExecute() ? { reason } : undefined;
+    }
     // 用户的手动事务可能已有其他修改，撤销冲突时只回退本次操作。
     const savepoint = txnSessionId ? `dbx_revert_${uuid().replaceAll("-", "")}` : undefined;
     if (savepoint) await execute(`SAVEPOINT ${savepoint}`);
@@ -3343,6 +3389,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       if (transactionDatabaseType.value === "mysql" && hasBackendSaveTarget.value) {
         const result = await executeMysqlSavedRevert(batch, txnSessionId, canExecute);
         if (!result) return { status: "cancelled" };
+        if (result.reason !== undefined) {
+          saveError.value = result.reason;
+          return { status: "blocked", reason: result.reason };
+        }
         if ("conflict" in result) conflict = result.conflict;
         else apiResult = result;
       } else if (txnSessionId && hasBackendSaveTarget.value) {

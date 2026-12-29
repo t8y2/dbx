@@ -162,6 +162,9 @@ async function saveTwoInserts(editor: ReturnType<typeof useDataGridEditor>, tabl
   expect(editor.canRevertSavedChange.value).toBe(true);
 }
 
+const innodb = [{ columns: ["ENGINE", "TRANSACTIONS", "SAVEPOINTS"], rows: [["InnoDB", "YES", "YES"]] }];
+const ledgerDefinition = [{ rows: [["ledger", "CREATE TABLE `ledger` (`id` int PRIMARY KEY) ENGINE=InnoDB"]] }];
+
 beforeEach(() => {
   vi.resetAllMocks();
   clearAllDataGridSavedRevertHistory();
@@ -169,7 +172,11 @@ beforeEach(() => {
   mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
   mocks.executeInTransaction.mockResolvedValue({ affected_rows: 1 });
   mocks.beginManualTransaction.mockResolvedValue("revert-txn");
-  mocks.executeInManualTransaction.mockResolvedValue([{ affected_rows: 1 }]);
+  mocks.executeInManualTransaction.mockImplementation(async (_session, sql) => {
+    if (sql.includes("information_schema.ENGINES")) return innodb;
+    if (sql.startsWith("SHOW CREATE TABLE")) return ledgerDefinition;
+    return [{ affected_rows: 1 }];
+  });
   mocks.commitManualTransaction.mockResolvedValue({});
   mocks.rollbackManualTransaction.mockResolvedValue({});
   mocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
@@ -254,6 +261,8 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     const outcome = await editor.revertSavedChange();
     expect(outcome.status).toBe("reverted");
     expect(mocks.executeInManualTransaction.mock.calls.map((call) => call[1])).toEqual([
+      expect.stringContaining("information_schema.ENGINES"),
+      "SHOW CREATE TABLE `app`.`ledger`",
       "DELETE FROM `app`.`ledger` WHERE `id` = 9007199254740994 AND BINARY `note` = '  padded  ';",
       "INSERT INTO `app`.`ledger` (`id`, `note`, `amount`, `created_at`, `payload`) VALUES (9007199254740993, NULL, 123456789012.345678, '2026-05-01 12:34:56.123456', 0x00ff0102);",
     ]);
@@ -354,7 +363,10 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
 
     // Case 2: Race window — pre-flight passes, then UPDATE affects 0 rows -> conflict reported
     mocks.executeQuery.mockResolvedValueOnce({ columns: ["dbx_keyless_row_matches"], rows: [[1]] });
-    mocks.executeInManualTransaction.mockResolvedValueOnce([{ affected_rows: 0 }]);
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce(innodb)
+      .mockResolvedValueOnce(ledgerDefinition)
+      .mockResolvedValueOnce([{ affected_rows: 0 }]);
     const raceConflict = await editor.revertSavedChange();
     expect(raceConflict.status).toBe("conflict");
     expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
@@ -366,9 +378,13 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
   it.each([0, 2, undefined])("rolls back the whole MySQL revert on a per-statement count of %s", async (count) => {
     const { editor } = createTestEditor();
     await saveTwoInserts(editor);
-    mocks.executeInManualTransaction.mockResolvedValueOnce([{ affected_rows: count }]).mockResolvedValueOnce([{ affected_rows: count === 2 ? 0 : 2 }]);
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce(innodb)
+      .mockResolvedValueOnce(ledgerDefinition)
+      .mockResolvedValueOnce([{ affected_rows: count }])
+      .mockResolvedValueOnce([{ affected_rows: count === 2 ? 0 : 2 }]);
     expect((await editor.revertSavedChange()).status).toBe("conflict");
-    expect(mocks.executeInManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.executeInManualTransaction.mock.calls.map((call) => call[1])).toEqual([expect.stringContaining("information_schema.ENGINES"), "SHOW CREATE TABLE `ledger`", expect.stringMatching(/^DELETE FROM/)]);
     expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
     expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(editor.savedRevertHistory.value).toHaveLength(1);
@@ -378,12 +394,15 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
   it("rolls back when the result changes between the first and second MySQL DELETE", async () => {
     const { editor, generation } = createTestEditor();
     await saveTwoInserts(editor);
-    mocks.executeInManualTransaction.mockImplementationOnce(async () => {
-      generation.value = "gen-2";
-      return [{ affected_rows: 1 }];
-    });
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce(innodb)
+      .mockResolvedValueOnce(ledgerDefinition)
+      .mockImplementationOnce(async () => {
+        generation.value = "gen-2";
+        return [{ affected_rows: 1 }];
+      });
     expect(await editor.revertSavedChange()).toEqual({ status: "cancelled" });
-    expect(mocks.executeInManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.executeInManualTransaction.mock.calls.map((call) => call[1])).toEqual([expect.stringContaining("information_schema.ENGINES"), "SHOW CREATE TABLE `ledger`", expect.stringMatching(/^DELETE FROM/)]);
     expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
     expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(editor.savedRevertHistory.value).toHaveLength(1);
@@ -403,11 +422,15 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     await editor.saveChanges();
     session.value = "user-txn";
     mocks.executeInManualTransaction
+      .mockResolvedValueOnce(innodb)
+      .mockResolvedValueOnce(ledgerDefinition)
       .mockResolvedValueOnce([{ affected_rows: 0 }])
       .mockResolvedValueOnce([{ affected_rows: 2 }])
       .mockResolvedValueOnce([{ affected_rows: 0 }]);
     expect((await editor.revertSavedChange()).status).toBe("conflict");
-    const commands = mocks.executeInManualTransaction.mock.calls.map((call) => call[1]);
+    const [check, definition, ...commands] = mocks.executeInManualTransaction.mock.calls.map((call) => call[1]);
+    expect(check).toContain("information_schema.ENGINES");
+    expect(definition).toBe("SHOW CREATE TABLE `ledger`");
     const name = commands[0].split(" ")[1];
     expect(commands).toEqual([`SAVEPOINT ${name}`, insert, update, `ROLLBACK TO SAVEPOINT ${name}`, `RELEASE SAVEPOINT ${name}`]);
     expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
@@ -455,9 +478,21 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
         return "revert-txn";
       });
       const counts: number[] = [];
+      const metadata: string[] = [];
+      const definitions: string[] = [];
       mocks.executeInManualTransaction.mockImplementation(async (id, sql) => {
         expect(id).toBe(manual ? "user-txn" : "revert-txn");
         expect(sql).not.toContain(";");
+        if (sql.includes("information_schema.ENGINES")) {
+          const row = await query(`${sql};`);
+          metadata.push(row);
+          return [{ columns: innodb[0]!.columns, rows: [row.split("\t").map((value) => (value === "NULL" ? null : value))] }];
+        }
+        if (sql.startsWith("SHOW CREATE TABLE")) {
+          const row = (await query(`${sql};`)).split("\t");
+          definitions.push(row[1]!);
+          return [{ rows: [row] }];
+        }
         if (sql.startsWith("SELECT")) return [await guard(sql)];
         const result = await write(sql);
         if (sql.startsWith("DELETE")) counts.push(result.affected_rows);
@@ -488,6 +523,7 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
       await write(`UPDATE ${table} SET note = 'saved ' WHERE id = 2`);
       if (manual) await write("START TRANSACTION");
       expect((await editor.revertSavedChange()).status).toBe("reverted");
+      expect(metadata).toHaveLength(2);
       expect(await query(`SELECT COUNT(*) FROM ${table};`)).toBe("0");
       expect(mocks.commitManualTransaction).toHaveBeenCalledTimes(manual ? 0 : 1);
       const visible = other(`SELECT COUNT(*) FROM ${table};`);

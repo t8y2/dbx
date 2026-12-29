@@ -132,6 +132,18 @@ describe("editor metadata shared within a connection", () => {
     expect(b.metadata.cachedTables[0].name).toBe("orders");
   });
 
+  it("skips SQL Server insert hints while the connection is closed by the user", () => {
+    const store = mockStore();
+    const { metadata } = editor(store, { databaseType: "sqlserver", schema: "dbo" });
+    const columns = vi.spyOn(api, "getSqlServerColumnMetadata").mockResolvedValue([]);
+    store.isConnectionClosedByUser.mockReturnValue(true);
+    metadata.requestInsertValueHintTableColumns("orders");
+    expect(columns).not.toHaveBeenCalled();
+    store.isConnectionClosedByUser.mockReturnValue(false);
+    metadata.requestInsertValueHintTableColumns("orders");
+    expect(columns).toHaveBeenCalledOnce();
+  });
+
   it("coalesces SQL Server hints, discards obsolete responses and keeps the surviving editor updated", async () => {
     const store = mockStore();
     const sql = { databaseType: "sqlserver", schema: "dbo" };

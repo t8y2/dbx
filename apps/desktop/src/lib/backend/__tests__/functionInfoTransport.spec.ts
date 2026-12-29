@@ -306,9 +306,12 @@ describe.each(["http", "tauri"] as const)("FunctionInfo %s transport", (transpor
     expect(prepared.versionCompatibilityWarnings).toEqual([versionWarning]);
 
     response = { syncSql: "-- adapted", rollbackCompleteness: "complete", missingRollbackObjects: [], versionCompatibilityWarnings: [versionWarning] };
-    const plan = await backend.generateSchemaSyncPlan({ diffs: [], functionDiffs: [], sequenceDiffs: [], ruleDiffs: [], ownerDiffs: [] }, { databaseType: "mysql", targetServerVersion: "5.7.44" });
-    expect(sent()).toMatchObject({ targetServerVersion: "5.7.44" });
-    expect(plan.versionCompatibilityWarnings).toEqual([versionWarning]);
+    for (const includeDatabaseName of [true, false]) {
+      const options = { databaseType: "mysql" as const, targetSchema: "app", targetServerVersion: "5.7.44", includeDatabaseName };
+      const plan = await backend.generateSchemaSyncPlan({ diffs: [], functionDiffs: [], sequenceDiffs: [], ruleDiffs: [], ownerDiffs: [] }, options);
+      expect(sent()).toMatchObject(options);
+      expect(plan.versionCompatibilityWarnings).toEqual([versionWarning]);
+    }
 
     response = "-- adapted";
     await backend.generateSchemaSyncSql([], "mysql", "app", [], [], [], [], false, true, "5.7.44");

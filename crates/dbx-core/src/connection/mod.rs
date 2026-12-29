@@ -9382,9 +9382,15 @@ fn uses_shared_embedded_jdbc_runtime(config: &ConnectionConfig) -> bool {
     is_embedded_h2_jdbc(config) || is_embedded_derby_jdbc(config)
 }
 
+// Keep database-scoped pool keys in sync with DbxJdbcPlugin's URL routing.
+// PanWeiDB also selects the physical database when opening the JDBC URL.
 fn is_postgres_jdbc(config: &ConnectionConfig) -> bool {
     config.db_type == DatabaseType::Jdbc
-        && config.connection_string.as_deref().is_some_and(|url| url.trim().starts_with("jdbc:postgresql:"))
+        && config.connection_string.as_deref().is_some_and(|url| {
+            let url = url.trim();
+            url.starts_with("jdbc:postgresql:")
+                || url.get(.."jdbc:panweidb:".len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jdbc:panweidb:"))
+        })
 }
 
 #[cfg(all(test, unix))]

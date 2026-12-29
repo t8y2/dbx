@@ -17,6 +17,7 @@ const props = defineProps<{
 const selection = defineModel<Set<string>>({ required: true });
 const { t } = useI18n();
 const sides = ["available", "selected"] as const;
+const visibleNameKey = (name: string) => name;
 type Side = (typeof sides)[number];
 const searches = reactive<Record<Side, string>>({ available: "", selected: "" });
 // Checked rows are staging for a move, not part of the saved visibility filter.
@@ -113,10 +114,11 @@ function move(side: Side, names: readonly string[]) {
           </label>
         </div>
         <div class="h-56 p-1">
-          <RecycleScroller v-if="filtered[side].length" class="h-full" :items="filtered[side]" :item-size="32" :key-field="(name: string) => name" :buffer="320" :skip-hover="true">
+          <RecycleScroller v-if="filtered[side].length" class="h-full" :items="filtered[side]" :item-size="32" :key-field="visibleNameKey" :buffer="320" :skip-hover="true">
             <template #default="{ item: name, active }">
               <label v-if="active" class="flex h-8 min-w-0 items-center gap-2 rounded-sm px-2 hover:bg-accent" :data-visible-transfer-row="name" @dblclick.prevent="(side === 'available' || selection.has(name)) && move(side, [name])">
                 <input
+                  :key="name"
                   type="checkbox"
                   class="h-3.5 w-3.5 shrink-0 accent-primary"
                   :checked="checked[side].has(name) && (side === 'available' || selection.has(name))"

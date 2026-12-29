@@ -513,14 +513,40 @@ pub async fn save_snippet_sync_id(
     Ok(Json(()))
 }
 
+pub async fn initialize_snippet_sync_id(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<SaveSnippetSyncIdRequest>,
+) -> Result<Json<bool>, AppError> {
+    let id = req.snippet_id.as_deref().ok_or_else(|| AppError::from("Missing snippet ID"))?;
+    dbx_core::cloud_sync::initialize_snippet_sync_id_for_instance(
+        &state.app.storage,
+        req.provider,
+        req.instance_url.as_deref(),
+        id,
+    )
+    .await
+    .map(Json)
+    .map_err(AppError::from)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetrySnippetCleanupRequest {
+    pub config: SnippetSyncConfig,
+    pub expected_legacy_id: Option<String>,
+}
+
 pub async fn retry_snippet_legacy_cleanup(
     State(state): State<Arc<WebState>>,
-    Json(mut req): Json<SnippetConfigRequest>,
+    Json(mut req): Json<RetrySnippetCleanupRequest>,
 ) -> Result<Json<SnippetSyncSettings>, AppError> {
     resolve_snippet_token(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
     let provider = req.config.provider;
     let client = SnippetSyncClient::new(req.config).map_err(AppError::from)?;
-    retry_pending_snippet_cleanup(&state.app.storage, provider, &client).await.map(Json).map_err(AppError::from)
+    retry_pending_snippet_cleanup(&state.app.storage, provider, &client, req.expected_legacy_id.as_deref())
+        .await
+        .map(Json)
+        .map_err(AppError::from)
 }
 
 pub async fn snippet_sync_upload(
@@ -528,6 +554,7 @@ pub async fn snippet_sync_upload(
     Json(mut req): Json<SnippetUploadRequest>,
 ) -> Result<Json<SnippetSyncSummary>, AppError> {
     state.ensure_secret_export_allowed(req.include_secrets)?;
+    let migration_source = req.config.migration_source(&state.app.storage).await.map_err(AppError::from)?;
     resolve_snippet_token(&state.app.storage, &mut req.config).await.map_err(AppError::from)?;
     let snippet_passphrase = dbx_core::cloud_sync::resolve_snippet_passphrase(
         &state.app.storage,
@@ -536,17 +563,10 @@ pub async fn snippet_sync_upload(
     )
     .await
     .map_err(AppError::from)?;
-    let secrets_passphrase = if req.include_secrets {
-        Some(
-            req.secrets_passphrase
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| AppError::from("A sync password is required when including synced secrets."))?,
-        )
-    } else {
-        None
-    };
+    let secrets_passphrase = req
+        .config
+        .upload_secrets_passphrase(req.secrets_passphrase.as_deref(), req.include_secrets, req.automatic)
+        .map_err(AppError::from)?;
     let include_secrets = req.include_secrets;
     let snapshot = build_sync_snapshot_with_selection(
         &state.app.storage,
@@ -554,7 +574,7 @@ pub async fn snippet_sync_upload(
         req.editor_settings,
         dbx_core::cloud_sync::SyncExportOptions {
             include_secrets,
-            sync_passphrase: secrets_passphrase,
+            sync_passphrase: secrets_passphrase.filter(|_| include_secrets),
             include_ai_secrets: include_secrets,
             include_tunnel_secrets: include_secrets,
             include_plugin_secrets: include_secrets,
@@ -575,7 +595,9 @@ pub async fn snippet_sync_upload(
         )
         .await
         .map_err(AppError::from)?;
-    finalize_snippet_migration(&state.app.storage, &client, &mut summary).await.map_err(AppError::from)?;
+    finalize_snippet_migration(&state.app.storage, &client, &mut summary, migration_source.as_deref())
+        .await
+        .map_err(AppError::from)?;
     Ok(Json(summary))
 }
 
@@ -659,7 +681,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("storage.db");
         let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();
-        storage.save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash").await.unwrap();
+        storage
+            .save_snippet_migration_state("github", "replacement-id", "legacy-id", "content-hash", None)
+            .await
+            .unwrap();
         drop(storage);
 
         let storage = dbx_core::persistence::test_storage::open(&db).await.unwrap();

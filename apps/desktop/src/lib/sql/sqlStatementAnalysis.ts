@@ -2,7 +2,7 @@ import { EditorState, Text, type ChangeSet } from "@codemirror/state";
 import * as langSql from "@codemirror/lang-sql";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, type CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
-import { computeBlockFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
+import { computeBlockFoldRanges, sqlTransactionFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { executableStatementRangeCacheForDoc, type ExecutableStatementRangeCache } from "./executableStatementRangeCache";
 import type { SqlParameterOptions } from "./sqlParameters";
@@ -35,7 +35,9 @@ export class SqlStatementAnalysisEngine {
     const { doc: _doc, ...result } = executableStatementRangeCacheForDoc(null, doc, request.databaseType, parameterOptions);
     if (!request.includeFolds) {
       this.state = undefined;
-      return result;
+      // Transaction ranges use the statement index even when the Lezer parse is skipped.
+      const folds = request.databaseType ? sqlTransactionFoldRanges(doc, result.ranges, request.databaseType) : undefined;
+      return folds?.size ? { ...result, folds } : result;
     }
     const key = JSON.stringify([request.syntaxDialect, request.databaseType, request.driverProfile, parameterOptions]);
     if (this.state && this.key === key && changes) {

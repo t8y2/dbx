@@ -16,6 +16,9 @@ pub struct BackupStore {
 pub struct BackupSnapshot {
     pub schedules: Vec<BackupSchedule>,
     pub runs: Vec<BackupRun>,
+    /// Active runs whose jobs have not been claimed yet. Keep the legacy run status for older clients.
+    #[serde(default)]
+    pub queued_run_ids: Vec<String>,
     pub migrated: bool,
     pub heartbeat: Option<String>,
 }
@@ -76,6 +79,7 @@ fn insert_job(
         destination_directory: config.destination_directory.clone(),
         trigger: trigger.into(),
         source: if schedule.is_some() { "scheduled" } else { "one-shot" }.into(),
+        desktop_fallback: false,
         status: "running".into(),
         started_at: Utc::now().to_rfc3339(),
         completed_at: None,
@@ -126,9 +130,17 @@ impl BackupStore {
     pub async fn snapshot(&self) -> Result<BackupSnapshot, String> {
         self.access(|conn| {
             let tx = conn.transaction().map_err(sql_error)?;
+            let queued_run_ids = tx
+                .prepare("SELECT id FROM runs WHERE state='queued'")
+                .map_err(sql_error)?
+                .query_map([], |row| row.get(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<String>, _>>()
+                .map_err(sql_error)?;
             Ok(BackupSnapshot {
                 schedules: schedules(&tx)?,
                 runs: run_rows(&tx)?,
+                queued_run_ids,
                 migrated: tx
                     .query_row("SELECT EXISTS(SELECT 1 FROM metadata WHERE key='migrated')", [], |r| r.get(0))
                     .map_err(sql_error)?,
@@ -276,7 +288,7 @@ impl BackupStore {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
             let now = Utc::now();
             for mut schedule in schedules(&tx)? {
-                if !schedule.enabled {
+                if !schedule.is_due(now)? {
                     continue;
                 }
                 let pending: usize = tx
@@ -285,11 +297,7 @@ impl BackupStore {
                 if pending >= 100 {
                     break;
                 }
-                let due = chrono::DateTime::parse_from_rfc3339(&schedule.next_run_at)
-                    .map_err(|_| "Invalid persisted backup time")?
-                    .with_timezone(&Utc)
-                    <= now;
-                if !schedule.enabled || !due || active(&tx, &schedule.id)? {
+                if active(&tx, &schedule.id)? {
                     continue;
                 }
                 insert_job(&tx, schedule.config.clone(), Some(&schedule), schedule.name.clone(), "scheduled", None)?;
@@ -303,16 +311,45 @@ impl BackupStore {
         .await
     }
 
-    pub(crate) async fn claim(&self) -> Result<Option<Job>, String> {
+    /// Skip migration checks and writes while the standby is idle. The scheduler
+    /// rechecks deadlines in the same transaction that inserts the jobs.
+    pub(super) async fn has_pending_work(&self) -> Result<bool, String> {
         self.access(|conn| {
+            let pending: bool = conn
+                .query_row("SELECT EXISTS(SELECT 1 FROM runs WHERE state IN ('queued','running'))", [], |row| {
+                    row.get(0)
+                })
+                .map_err(sql_error)?;
+            if pending {
+                return Ok(true);
+            }
+            let now = Utc::now();
+            for schedule in schedules(conn)? {
+                if schedule.is_due(now)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .await
+    }
+
+    pub(crate) async fn claim(&self, desktop_fallback: bool) -> Result<Option<Job>, String> {
+        self.access(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
             let payload: Option<String> = tx
                 .query_row("SELECT job FROM runs WHERE state='queued' ORDER BY created_at,id LIMIT 1", [], |r| r.get(0))
                 .optional()
                 .map_err(sql_error)?;
-            let job: Option<Job> = payload.map(decode).transpose()?;
-            if let Some(job) = &job {
-                tx.execute("UPDATE runs SET state='running' WHERE id=?", [&job.run.id]).map_err(sql_error)?;
+            let mut job: Option<Job> = payload.map(decode).transpose()?;
+            if let Some(job) = &mut job {
+                // 领取和执行端标记同时提交，首次轮询即可判断退出是否会中断备份
+                job.run.desktop_fallback = desktop_fallback;
+                tx.execute(
+                    "UPDATE runs SET state='running',payload=? WHERE id=?",
+                    params![encode(&job.run)?, job.run.id],
+                )
+                .map_err(sql_error)?;
             }
             tx.commit().map_err(sql_error)?;
             Ok(job)
@@ -475,14 +512,21 @@ impl BackupStore {
     }
 
     pub(crate) async fn recover(&self) -> Result<(), String> {
-        self.access(|conn| {
+        self.recover_interrupted(true).await
+    }
+
+    pub(super) async fn recover_interrupted(&self, include_deletions: bool) -> Result<(), String> {
+        self.access(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(sql_error)?;
-            for mut run in run_rows(&tx)? {
-                let state: String =
-                    tx.query_row("SELECT state FROM runs WHERE id=?", [&run.id], |r| r.get(0)).map_err(sql_error)?;
-                if state != "running" && state != "deleting" {
-                    continue;
-                }
+            let interrupted = tx
+                .prepare("SELECT payload FROM runs WHERE state='running' OR (? AND state='deleting')")
+                .map_err(sql_error)?
+                .query_map([include_deletions], |row| row.get::<_, String>(0))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?;
+            for payload in interrupted {
+                let mut run: BackupRun = decode(payload)?;
                 run.status = "failed".into();
                 run.error =
                     Some("Backup interrupted: the previous worker stopped. Retained files may be incomplete.".into());

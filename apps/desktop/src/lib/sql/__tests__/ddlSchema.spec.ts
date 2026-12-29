@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import type { DatabaseType } from "@/types/database";
@@ -12,7 +13,9 @@ describe("supportsDdlSchemaPreference (#15020)", () => {
   });
 
   it("disables schema qualification toggle for database-prefixed, three-part, and non-SQL engines", () => {
-    const unsupported: Array<DatabaseType | undefined> = ["mysql", "mariadb", "sqlite", "sqlserver", "snowflake", "trino", "prestosql", "doris", "starrocks", "mongodb", "redis", "iotdb", "spanner", "gbase8s", undefined];
+    const mariadb = effectiveDatabaseTypeForConnection({ db_type: "mysql", driver_profile: "mariadb" });
+    expect(mariadb).toBe("mysql");
+    const unsupported: Array<DatabaseType | undefined> = ["mysql", mariadb, "sqlite", "sqlserver", "snowflake", "trino", "prestosql", "doris", "starrocks", "mongodb", "redis", "iotdb", "spanner", "gbase8s", undefined];
     for (const type of unsupported) {
       expect(supportsDdlSchemaPreference(type), String(type)).toBe(false);
     }
@@ -154,7 +157,7 @@ describe("applyDdlSchemaQualifier (#15020)", () => {
     ].join("\n");
 
     const qualified = applyDdlSchemaQualifier(ddl, {
-      dialect: "postgresql",
+      dialect: "postgres",
       databaseType: "postgres",
       includeSchema: true,
       schema: "sales",
@@ -172,7 +175,7 @@ describe("applyDdlSchemaQualifier (#15020)", () => {
     );
 
     const stripped = applyDdlSchemaQualifier(qualified, {
-      dialect: "postgresql",
+      dialect: "postgres",
       databaseType: "postgres",
       includeSchema: false,
       schema: "sales",

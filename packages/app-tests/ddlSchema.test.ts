@@ -47,7 +47,7 @@ test("PostgreSQL DDL qualifies ON table and ALTER TABLE ONLY without prefixing C
   const rawPg = ['CREATE TABLE "users" ("id" bigint);', 'CREATE INDEX "idx_users_id" ON "users" ("id");', 'ALTER TABLE ONLY "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");'].join("\n");
 
   const qualified = applyDdlSchemaQualifier(rawPg, {
-    dialect: "postgresql",
+    dialect: "postgres",
     databaseType: "postgres",
     includeSchema: true,
     schema: "app",

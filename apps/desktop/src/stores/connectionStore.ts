@@ -108,7 +108,16 @@ import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { connectionIsDorisFamilyCatalogCapable, isInternalDorisCatalog, isSchemaAware, normalizeSidebarObjectKind, schemaNodeHasLoadableName, shouldShowDorisCatalogTree, sidebarObjectKindsForDatabase, supportsPackageMemberExpansion, usesTreeSchemaMode } from "@/lib/database/databaseCapabilities";
 import { canClearDefaultDatabase, resolveDefaultDatabase } from "@/lib/database/defaultDatabase";
 import { normalizeProductionDatabase, productionDatabases } from "@/lib/database/productionSafety";
-import { connectionObjectTreeNodeSchema, connectionObjectTreeQuerySchema, connectionShouldDiscoverJdbcSchemas, connectionShouldLoadIdentifierQuote, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, gaussdbIdentifierQuoteOverride } from "@/lib/database/jdbcDialect";
+import {
+  connectionObjectTreeNodeSchema,
+  connectionObjectTreeQuerySchema,
+  connectionShouldDiscoverJdbcSchemas,
+  connectionShouldLoadIdentifierQuote,
+  connectionUsesTreeSchemaMode,
+  effectiveDatabaseTypeForConnection,
+  gaussdbIdentifierQuoteOverride,
+  isKyuubiTrinoConnection,
+} from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
@@ -3830,7 +3839,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function connectionDatabaseListCacheKey(connectionId: string, config: ConnectionConfig | undefined): string {
-    return schemaCacheKey(connectionId, config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4", config?.show_system_schemas === true ? "show-system" : "hide-system");
+    const version = isKyuubiTrinoConnection(config) ? "kyuubi-catalogs-v1" : config?.db_type === "sqlserver" ? "sqlserver-databases-v1" : "databases-v4";
+    return schemaCacheKey(connectionId, version, config?.show_system_schemas === true ? "show-system" : "hide-system");
   }
 
   function connectionRootCacheKey(connectionId: string, config: ConnectionConfig | undefined): string | null {
@@ -7668,10 +7678,9 @@ export const useConnectionStore = defineStore("connection", () => {
         await loadDorisCatalogTables(node, options);
       } else {
         const config = getConfig(node.connectionId);
-        const effectiveDbType = effectiveDatabaseTypeForConnection(config);
         if (config?.db_type === "sqlserver") {
           await loadSqlServerDatabaseObjects(node.connectionId, node.database, options);
-        } else if ((usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config)) {
+        } else if (connectionUsesTreeSchemaMode(config) || connectionShouldDiscoverJdbcSchemas(config)) {
           await loadSchemas(node.connectionId, node.database, options);
         } else {
           await loadTables(node.connectionId, node.database, undefined, options);

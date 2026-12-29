@@ -192,7 +192,6 @@ import {
   supportsTableStructureEditing,
   supportsTransfer,
   supportsPackageMemberExpansion,
-  usesTreeSchemaMode,
   isSingleDatabase,
   schemaNodeHasLoadableName,
 } from "@/lib/database/databaseCapabilities";
@@ -276,6 +275,7 @@ import {
   connectionObjectTreeQuerySchema,
   connectionTableSqlSchema,
   connectionUsesDatabaseObjectTreeMode,
+  connectionUsesTreeSchemaMode,
   effectiveDatabaseTypeForConnection,
   quoteFoldingDatabaseTypeForConnection,
   tableStructureDatabaseTypeForConnection,
@@ -1416,10 +1416,9 @@ async function toggle(requestId = beginNavigationRequest()) {
         await connectionStore.loadDorisCatalogTables(node, treeLoadSearchOptions);
       } else {
         const config = connectionStore.getConfig(node.connectionId);
-        const effectiveDbType = effectiveDatabaseTypeForConnection(config);
         if (config?.db_type === "sqlserver") {
           await connectionStore.loadSqlServerDatabaseObjects(node.connectionId, node.database, treeLoadSearchOptions);
-        } else if (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) {
+        } else if (connectionUsesTreeSchemaMode(config)) {
           await connectionStore.loadSchemas(node.connectionId, node.database, treeLoadSearchOptions);
         } else {
           await connectionStore.loadTables(node.connectionId, node.database, undefined, treeLoadSearchOptions);
@@ -6131,7 +6130,7 @@ const canCreateSchema = computed(() => {
 const canDropSchema = computed(() => {
   const config = activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined;
   const dbType = effectiveDatabaseTypeForConnection(config);
-  return activeNode.value.type === "schema" && !isXuguSyntheticTreeNode(config?.db_type, activeNode.value.type, activeNode.value.schema) && !isSqlServerLinkedNode(activeNode.value) && (usesTreeSchemaMode(dbType) || dbType === "dameng") && !connectionUsesDatabaseObjectTreeMode(config);
+  return activeNode.value.type === "schema" && !isXuguSyntheticTreeNode(config?.db_type, activeNode.value.type, activeNode.value.schema) && !isSqlServerLinkedNode(activeNode.value) && (connectionUsesTreeSchemaMode(config) || dbType === "dameng") && !connectionUsesDatabaseObjectTreeMode(config);
 });
 
 const canEditSchemaComment = computed(() => {

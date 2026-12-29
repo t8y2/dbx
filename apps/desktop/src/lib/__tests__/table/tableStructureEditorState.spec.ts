@@ -616,6 +616,9 @@ describe("tableStructureEditorState", () => {
     key!.extra.autoIncrement = false;
     expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
     expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(true);
+    other!.name = "renamed_code";
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!], other!)).toBe(true);
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!], other!)).toBe(false);
     other!.defaultValue = "nextval('code_seq')";
     expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(false);
     expect(parseExtraToColumnExtra("auto_increment", "postgres")).toEqual({});

@@ -7853,6 +7853,7 @@ export default withEnglishFallback({
     partitionsDefault: "Partition เริ่มต้น",
     partitionsRowEstimate: "แถวโดยประมาณ: {count}",
     partitionsSize: "ขนาด: {size}",
+    partitionsTablespace: "เทเบิลสเปซ: {tablespace}",
     partitionChildCount: "Sub-partition {count} รายการ | Sub-partitions {count} รายการ",
     partitionExpand: "ขยาย",
     partitionCollapse: "ยุบ",

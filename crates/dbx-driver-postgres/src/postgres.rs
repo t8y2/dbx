@@ -2418,6 +2418,7 @@ async fn execute_select_prepared(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -2541,6 +2542,7 @@ async fn execute_select_text(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -6010,6 +6012,7 @@ fn gauss_partition_nodes(
             is_leaf: !has_children,
             row_estimate: row.row_estimate,
             total_bytes: None,
+            tablespace: None,
             children: child_nodes,
         });
     }
@@ -6171,6 +6174,7 @@ fn build_partition_nodes(
             is_leaf: children.is_empty(),
             row_estimate,
             total_bytes,
+            tablespace: None,
             children,
         });
     }
@@ -10841,6 +10845,7 @@ pub async fn execute_query_with_max_rows(
                 column_sortables: Vec::new(),
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: affected,
@@ -11704,6 +11709,7 @@ async fn execute_query_with_max_rows_inner(
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -20053,6 +20059,7 @@ cat >&3"#,
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![
                 serde_json::json!("amount"),

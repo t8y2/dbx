@@ -3046,7 +3046,7 @@ export interface BlobBoundStatement {
   blobParameters: string[];
 }
 
-export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine";
+export type DataGridRollbackUnavailableReason = "missing_primary_key" | "generated_insert_key" | "unrestorable_deleted_row" | "unsupported_engine" | "no_rollback_sql";
 
 export interface DataGridSavePreparation {
   validationError?: string;
@@ -3062,7 +3062,8 @@ export interface DataGridSavePreparation {
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return invoke("prepare_data_grid_save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return invoke("prepare_data_grid_save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {

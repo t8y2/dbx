@@ -548,33 +548,33 @@ pub(super) fn kingbase_auto_increment_error(options: &TableStructureSqlOptions) 
     if options.database_type != Some(DatabaseType::Kingbase) {
         return None;
     }
-    // Existing primary key order comes from the index, new keys follow the draft.
-    let first = options
-        .indexes
-        .iter()
-        .filter_map(|i| i.original.as_ref())
-        .find(|i| i.is_primary)
-        .and_then(|i| i.columns.first())
-        .map(String::as_str);
-    kingbase_column_error(options.identifier_quote.as_deref(), &options.columns, first)
+    let ordered = match super::columns::ordered_primary_key_columns(options) {
+        Ok(columns) => columns,
+        Err(message) => return Some(message),
+    };
+    // The physical order is not a key edit for legacy requests. Explicit
+    // requests must use the same draft ids as ADD PRIMARY KEY, including renames.
+    let persisted = super::columns::original_primary_key_order_ids(options);
+    let membership_changed = options.columns.iter().any(|column| {
+        (!column.marked_for_drop && column.is_primary_key)
+            != column.original.as_ref().is_some_and(|original| original.is_primary_key)
+    });
+    let ordered_ids = ordered.iter().map(|column| column.id.as_str()).collect::<Vec<_>>();
+    let key_changed = membership_changed || (options.primary_key_columns.is_some() && ordered_ids != persisted);
+    let first = if options.primary_key_columns.is_some() || membership_changed { &ordered_ids } else { &persisted };
+    kingbase_column_error(options.identifier_quote.as_deref(), &options.columns, first.first().copied(), key_changed)
 }
 
 pub(super) fn kingbase_column_error(
     identifier_quote: Option<&str>,
     columns: &[EditableStructureColumn],
-    persisted_first: Option<&str>,
+    first_key_id: Option<&str>,
+    key_changed: bool,
 ) -> Option<String> {
     let mysql = identifier_quote == Some("`");
     let mut found = false;
-    let key_changed = columns
-        .iter()
-        .any(|c| (!c.marked_for_drop && c.is_primary_key) != c.original.as_ref().is_some_and(|o| o.is_primary_key));
-    let persisted_first = if key_changed { None } else { persisted_first };
-    let mut seen_key = false;
     for column in columns.iter().filter(|c| !c.marked_for_drop) {
-        let leads_key = column.is_primary_key
-            && persisted_first.map_or(!seen_key, |name| column.original.as_ref().is_some_and(|o| o.name == name));
-        seen_key |= column.is_primary_key;
+        let leads_key = column.is_primary_key && first_key_id == Some(column.id.as_str());
         let original = column.original.as_ref().and_then(|c| c.extra.as_deref()).unwrap_or("").trim();
         let was_auto = original.eq_ignore_ascii_case("auto_increment");
         let auto = column.extra.as_ref().filter(|e| e.auto_increment == Some(true));

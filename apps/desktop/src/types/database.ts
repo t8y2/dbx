@@ -1946,6 +1946,8 @@ export interface QueryResult {
     value_ref?: string;
     pending_decode?: boolean;
   }>;
+  /** Missing means unknown storage types. An empty list confirms no BLOBs. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
   raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */
@@ -2611,6 +2613,7 @@ export interface PgPartitionNode {
   isLeaf: boolean;
   rowEstimate?: number;
   totalBytes?: number;
+  tablespace?: string;
   children: PgPartitionNode[];
 }
 
@@ -2746,6 +2749,8 @@ export interface TableStructureEditorDraft {
   originalTableOwner?: string;
   columns: import("@/lib/table/tableStructureEditorSql").EditableStructureColumn[];
   indexes: import("@/lib/table/tableStructureEditorSql").EditableStructureIndex[];
+  /** Ordered primary-key column draft ids (#17603); omitted by older drafts. */
+  primaryKeyOrder?: string[];
   foreignKeys: import("@/lib/table/tableStructureEditorSql").EditableStructureForeignKey[];
   constraints?: ConstraintInfo[];
   existingPrimaryKey?: NonNullable<import("@/lib/table/tableStructureEditorSql").BuildTableStructureChangeSqlOptions["primaryKeyChange"]>;

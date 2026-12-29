@@ -75,6 +75,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     spatial_values: result.spatial_values?.map((row) => [...row]),
     large_value_cells: result.large_value_cells?.map((cell) => ({ ...cell })),
     raw_key_cells: result.raw_key_cells?.map((cell) => ({ ...cell })),
+    raw_blob_cells: result.raw_blob_cells?.map((cell) => ({ ...cell })),
     mongo_documents: result.mongo_documents ? clonePlain(result.mongo_documents) : undefined,
     mongo_copy_documents: result.mongo_copy_documents ? clonePlain(result.mongo_copy_documents) : undefined,
     redis_console_output: result.redis_console_output,

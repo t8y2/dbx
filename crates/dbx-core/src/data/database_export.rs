@@ -626,30 +626,57 @@ pub(crate) fn oracle_type_dependencies_sql(schema: &str) -> String {
         format!("'{}'", schema.replace('\'', "''"))
     };
     format!(
-        "SELECT NAME, REFERENCED_NAME FROM ALL_DEPENDENCIES \
-         WHERE OWNER = {owner} AND TYPE = 'TYPE' \
+        "SELECT NAME, REFERENCED_NAME, CASE WHEN EXISTS (\
+         SELECT 1 FROM ALL_TYPE_ATTRS a WHERE a.OWNER = d.OWNER AND a.TYPE_NAME = d.NAME \
+         AND a.ATTR_TYPE_MOD = 'REF' AND a.ATTR_TYPE_OWNER = d.REFERENCED_OWNER \
+         AND a.ATTR_TYPE_NAME = d.REFERENCED_NAME) THEN 'REF' END AS ATTR_KIND \
+         FROM ALL_DEPENDENCIES d WHERE OWNER = {owner} AND TYPE = 'TYPE' \
            AND REFERENCED_OWNER = {owner} AND REFERENCED_TYPE = 'TYPE' \
            AND NAME <> REFERENCED_NAME \
          ORDER BY NAME, REFERENCED_NAME"
     )
 }
 
-pub(crate) fn oracle_type_dependencies_from_rows(rows: &[Vec<Value>]) -> Vec<(String, String)> {
-    mysql_view_dependencies_from_rows(rows)
+pub(crate) fn oracle_type_order(names: &[String], rows: &[Vec<Value>]) -> (Vec<String>, Vec<String>) {
+    let dependencies = mysql_view_dependencies_from_rows(rows);
+    let sort = |edges: &[(String, String)]| crate::data::transfer::sort_table_names_by_dependencies(names, edges, true);
+    let mut order = sort(&dependencies);
+    let positions =
+        |ordered: &[String]| ordered.iter().enumerate().map(|(i, name)| (name.clone(), i)).collect::<HashMap<_, _>>();
+    let mut index = positions(&order);
+    let needs_forward = |child: &String, parent: &String, index: &HashMap<String, usize>| matches!((index.get(child), index.get(parent)), (Some(c), Some(p)) if c < p);
+    if !dependencies.iter().any(|(child, parent)| needs_forward(child, parent, &index)) {
+        return (order, Vec::new());
+    }
+
+    // 只有 REF 可以引用不完整类型。环内先按实体依赖排序，再预声明排在使用者之后的 REF 目标。
+    let (refs, required): (Vec<_>, Vec<_>) =
+        rows.iter().cloned().partition(|row| row.get(2).and_then(Value::as_str) == Some("REF"));
+    order = sort(&mysql_view_dependencies_from_rows(&required));
+    index = positions(&order);
+    let mut forwards = Vec::new();
+    for (child, parent) in mysql_view_dependencies_from_rows(&refs) {
+        if needs_forward(&child, &parent, &index) && !forwards.contains(&parent) {
+            forwards.push(parent);
+        }
+    }
+    (order, forwards)
+}
+
+pub(crate) fn oracle_forward_type_sql(schema: &str, name: &str) -> String {
+    let owner = if schema.is_empty() { String::new() } else { format!("\"{}\".", schema.replace('"', "\"\"")) };
+    format!("CREATE TYPE {owner}\"{}\"", name.replace('"', "\"\""))
 }
 
 fn sort_export_types_by_dependencies(
     types: Vec<crate::types::ObjectInfo>,
-    dependencies: &[(String, String)],
-) -> Vec<crate::types::ObjectInfo> {
-    if types.len() <= 1 || dependencies.is_empty() {
-        return types;
-    }
+    dependencies: &[Vec<Value>],
+) -> (Vec<crate::types::ObjectInfo>, Vec<String>) {
     let names: Vec<String> = types.iter().map(|item| item.name.clone()).collect();
-    let ordered_names = crate::data::transfer::sort_table_names_by_dependencies(&names, dependencies, true);
+    let (ordered_names, forwards) = oracle_type_order(&names, dependencies);
     let mut by_name: HashMap<String, crate::types::ObjectInfo> =
         types.into_iter().map(|item| (item.name.clone(), item)).collect();
-    ordered_names.into_iter().filter_map(|name| by_name.remove(&name)).collect()
+    (ordered_names.into_iter().filter_map(|name| by_name.remove(&name)).collect(), forwards)
 }
 
 async fn list_oracle_export_type_dependencies(
@@ -658,7 +685,7 @@ async fn list_oracle_export_type_dependencies(
     database: &str,
     schema: &str,
     client_session_id: &str,
-) -> Result<Vec<(String, String)>, String> {
+) -> Result<Vec<Vec<Value>>, String> {
     let options = database_export_query_options(state, connection_id, client_session_id, Some(usize::MAX)).await;
     let result = crate::query::execute_sql_statement_with_options(
         state,
@@ -670,7 +697,7 @@ async fn list_oracle_export_type_dependencies(
         options,
     )
     .await?;
-    Ok(oracle_type_dependencies_from_rows(&result.rows))
+    Ok(result.rows)
 }
 
 /// Views and materialized views reference relations through their rewrite rules, so
@@ -6350,6 +6377,7 @@ async fn export_database_sql_core_inner_with_phases(
         objects.retain(|object| selection.includes_object(kind, object));
     }
 
+    let mut forward_types = Vec::new();
     if types.len() > 1 {
         if let Ok(dependencies) = list_oracle_export_type_dependencies(
             state,
@@ -6360,7 +6388,7 @@ async fn export_database_sql_core_inner_with_phases(
         )
         .await
         {
-            types = sort_export_types_by_dependencies(types, &dependencies);
+            (types, forward_types) = sort_export_types_by_dependencies(types, &dependencies);
         }
     }
 
@@ -6650,6 +6678,10 @@ async fn export_database_sql_core_inner_with_phases(
     // columns, views, routines and packages can reference them. Any TYPE BODY
     // bundled by DBMS_METADATA.GET_DDL is held back for the post-routine slot.
     let mut deferred_type_bodies: HashMap<String, String> = HashMap::new();
+    for name in &forward_types {
+        let declaration = oracle_forward_type_sql(&request.schema, name);
+        writeln!(file, "{declaration};\n/\n").map_err(|error| format!("Failed to write file: {error}"))?;
+    }
     for type_obj in &types {
         if is_export_cancelled(&request.export_id).await {
             return Err("Export cancelled".to_string());
@@ -9050,14 +9082,15 @@ mod tests {
         assert!(sql.contains("REFERENCED_TYPE = 'TYPE'"));
         assert!(oracle_type_dependencies_sql("").contains("SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')"));
 
-        let ordered = sort_export_types_by_dependencies(
+        let (ordered, forward) = sort_export_types_by_dependencies(
             vec![
                 routine_object("TYPE", "T_ORDER_LIST", None),
                 routine_object("TYPE", "T_ORDER", None),
                 routine_object("TYPE", "T_ADDR", None),
             ],
-            &[("T_ORDER_LIST".into(), "T_ORDER".into()), ("T_ORDER".into(), "T_ADDR".into())],
+            &[vec!["T_ORDER_LIST".into(), "T_ORDER".into()], vec!["T_ORDER".into(), "T_ADDR".into()]],
         );
+        assert!(forward.is_empty());
         let names: Vec<_> = ordered.into_iter().map(|item| item.name).collect();
         assert_eq!(names, vec!["T_ADDR", "T_ORDER", "T_ORDER_LIST"]);
 

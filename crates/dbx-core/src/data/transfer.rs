@@ -13118,26 +13118,36 @@ fn resolve_oracle_schema(schema: &str, database: &str) -> String {
     }
 }
 
-async fn sort_oracle_type_names_by_dependencies(
+async fn prepare_oracle_type_order(
     state: &AppState,
     source_pool_key: &str,
+    target_pool_key: &str,
     source_schema: &str,
+    target_schema: &str,
+    target_db_type: &DatabaseType,
     names: Vec<String>,
-) -> Vec<String> {
+) -> Result<(Vec<String>, HashSet<String>), String> {
+    let mut declared = HashSet::new();
     if names.len() <= 1 {
-        return names;
+        return Ok((names, declared));
     }
     let sql = crate::data::database_export::oracle_type_dependencies_sql(source_schema);
-    match execute_read_on_pool(state, source_pool_key, &sql).await {
-        Ok(result) => {
-            let dependencies = crate::data::database_export::oracle_type_dependencies_from_rows(&result.rows);
-            sort_table_names_by_dependencies(&names, &dependencies, true)
-        }
+    let (order, forwards) = match execute_read_on_pool(state, source_pool_key, &sql).await {
+        Ok(result) => crate::data::database_export::oracle_type_order(&names, &result.rows),
         Err(error) => {
             log::warn!("[transfer] failed to resolve Oracle TYPE dependency order, using selection order: {error}");
-            names
+            return Ok((names, declared));
+        }
+    };
+    for name in forwards {
+        let exists = target_object_exists_sql(target_db_type, target_schema, &name, &TransferObjectKind::Type)?;
+        if execute_on_pool(state, target_pool_key, &exists).await?.rows.is_empty() {
+            let sql = crate::data::database_export::oracle_forward_type_sql(target_schema, &name);
+            execute_on_pool(state, target_pool_key, &sql).await?;
+            declared.insert(name);
         }
     }
+    Ok((order, declared))
 }
 
 async fn fetch_oracle_type_transfer_source(
@@ -13230,7 +13240,16 @@ where
     }
     let source_schema = resolve_oracle_schema(&request.source_schema, &request.source_database);
     let target_schema = resolve_oracle_schema(&request.target_schema, &request.target_database);
-    let ordered_names = sort_oracle_type_names_by_dependencies(state, source_pool_key, &source_schema, names).await;
+    let (ordered_names, declared) = prepare_oracle_type_order(
+        state,
+        source_pool_key,
+        target_pool_key,
+        &source_schema,
+        &target_schema,
+        target_db_type,
+        names,
+    )
+    .await?;
     for name in ordered_names {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
@@ -13254,7 +13273,8 @@ where
             });
         };
         let exists_sql = target_object_exists_sql(target_db_type, &target_schema, &name, &kind)?;
-        let exists = !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
+        let exists =
+            !declared.contains(&name) && !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
         if exists {
             outcome.skipped.push(format!("{kind:?}:{name}"));
             progress(&mut outcome, TransferStatus::Running, None);
@@ -13310,10 +13330,19 @@ where
             continue;
         }
         let names = selected_object_names(request.object_selection_mode().selections(), &kind);
-        let names = if kind == TransferObjectKind::Type {
-            sort_oracle_type_names_by_dependencies(state, source_pool_key, &source_schema, names).await
+        let (names, declared) = if kind == TransferObjectKind::Type {
+            prepare_oracle_type_order(
+                state,
+                source_pool_key,
+                target_pool_key,
+                &source_schema,
+                &target_schema,
+                target_db_type,
+                names,
+            )
+            .await?
         } else {
-            names
+            (names, HashSet::new())
         };
         for name in names {
             if is_cancelled(&request.transfer_id).await {
@@ -13338,7 +13367,8 @@ where
             };
             // skip if the target already has it (ALL_OBJECTS works for Oracle, OceanBase Oracle, and Dameng)
             let exists_sql = target_object_exists_sql(target_db_type, &target_schema, &name, &kind)?;
-            let exists = !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
+            let exists = !declared.contains(&name)
+                && !execute_on_pool(state, target_pool_key, &exists_sql).await?.rows.is_empty();
             if exists {
                 outcome.skipped.push(format!("{kind:?}:{name}"));
                 progress(&mut outcome, TransferStatus::Running, None);
@@ -21864,6 +21894,29 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             assert!(sql.contains("DBMS_METADATA.GET_DDL('TYPE_BODY', 'T_ADDR', 'HR')"));
             let sql = oracle_object_source_query(&TransferObjectKind::View, "", "V1").unwrap();
             assert!(!sql.contains(",'"));
+        }
+
+        #[test]
+        fn oracle_type_rewrites_only_the_source_owner_and_predeclares_ref_cycles() {
+            let ddl = build_oracle_type_transfer_ddl(
+                &DatabaseType::Oracle, &TransferObjectKind::Type, "SRC", "DST",
+                r#"CREATE TYPE SRC.T_LIST AS OBJECT (a src.T_ITEM, b "SRC"."T_X", c OTHER.SRC.T, d "src".T, e VARCHAR2(20) DEFAULT 'SRC.T' /* SRC.T */)"#,
+            ).unwrap();
+            assert_eq!(
+                ddl,
+                r#"CREATE OR REPLACE TYPE "DST".T_LIST AS OBJECT (a "DST".T_ITEM, b "DST"."T_X", c OTHER.SRC.T, d "src".T, e VARCHAR2(20) DEFAULT 'SRC.T' /* SRC.T */);"#
+            );
+            let (names, forwards) = crate::data::database_export::oracle_type_order(
+                &["A".into(), "B".into(), "C".into()],
+                &[
+                    vec!["A".into(), "B".into(), "REF".into()],
+                    vec!["B".into(), "A".into(), "REF".into()],
+                    vec!["C".into(), "A".into()],
+                ],
+            );
+            assert_eq!(names, ["A", "B", "C"]);
+            assert_eq!(forwards, ["B"]);
+            assert_eq!(crate::data::database_export::oracle_forward_type_sql("DST", "B"), r#"CREATE TYPE "DST"."B""#);
         }
 
         #[test]

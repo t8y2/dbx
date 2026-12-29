@@ -50,6 +50,8 @@ async function withSettings(test: (host: HTMLElement, checkbox: HTMLInputElement
   document.body.append(host);
   try {
     app.mount(host);
+    // 首次加载要先完成其他设置的初始化，再检查同步目标的回填。
+    await vi.waitFor(() => expect(api.snippetSyncSettings).toHaveBeenCalled(), { timeout: 3000 });
     await vi.waitFor(() => expect(host.querySelector<HTMLInputElement>("#snippet-sync-id")?.value).toBe("42"));
     const section = host.querySelector("#snippet-auto-upload-interval")!.closest(".settings-item")!;
     const checkbox = section.querySelector<HTMLInputElement>("input[type=checkbox]")!;

@@ -3020,31 +3020,19 @@ fn linked_i32(row: &tiberius::Row, index: usize) -> Option<i32> {
 }
 
 pub async fn list_schemas(client: &mut SqlServerClient) -> Result<Vec<String>, String> {
-    list_schemas_with_system(client, false).await
-}
-
-pub async fn list_schemas_with_system(
-    client: &mut SqlServerClient,
-    show_system_schemas: bool,
-) -> Result<Vec<String>, String> {
-    let sql = sqlserver_list_schemas_sql(show_system_schemas);
+    let sql = sqlserver_list_schemas_sql();
     let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows.iter().map(|row| row.get::<&str, _>(0).unwrap_or("").to_string()).collect())
 }
 
-fn sqlserver_list_schemas_sql(show_system_schemas: bool) -> String {
-    let predicate = if show_system_schemas {
-        String::new()
-    } else {
-        let excluded_schemas =
-            sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
-        format!("WHERE s.name NOT IN ({excluded_schemas}) ")
-    };
+fn sqlserver_list_schemas_sql() -> String {
+    let excluded_schemas =
+        sqlserver_hidden_schema_names().iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(",");
     format!(
         "SELECT s.name \
          FROM sys.schemas s \
-         {predicate}\
+         WHERE s.name NOT IN ({excluded_schemas}) \
          ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"
     )
 }
@@ -3540,34 +3528,7 @@ fn sqlserver_hidden_schema_names() -> &'static [&'static str] {
 
 pub async fn list_objects(client: &mut SqlServerClient, schema: &str) -> Result<Vec<crate::types::ObjectInfo>, String> {
     let sql = sqlserver_list_objects_sql(schema);
-    sqlserver_query_objects(client, schema, &sql).await
-}
-
-pub async fn list_objects_page(
-    client: &mut SqlServerClient,
-    schema: &str,
-    object_types: &[String],
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<crate::types::ObjectInfo>, String> {
-    if object_types.iter().any(|kind| {
-        !["TABLE", "VIEW", "PROCEDURE", "FUNCTION"].iter().any(|supported| kind.eq_ignore_ascii_case(supported))
-    }) {
-        return Err("Unsupported SQL Server object directory type".to_string());
-    }
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let sql = sqlserver_list_objects_page_sql(schema, object_types, limit, offset);
-    sqlserver_query_objects(client, schema, &sql).await
-}
-
-async fn sqlserver_query_objects(
-    client: &mut SqlServerClient,
-    schema: &str,
-    sql: &str,
-) -> Result<Vec<crate::types::ObjectInfo>, String> {
-    let stream = client.query(sql, &[]).await.map_err(|e| e.to_string())?;
+    let stream = client.query(&*sql, &[]).await.map_err(|e| e.to_string())?;
     let rows = stream.into_first_result().await.map_err(|e| e.to_string())?;
     Ok(rows
         .iter()
@@ -3588,26 +3549,6 @@ async fn sqlserver_query_objects(
             xugu_type_members_expandable: None,
         })
         .collect())
-}
-
-fn sqlserver_list_objects_page_sql(schema: &str, object_types: &[String], limit: usize, offset: usize) -> String {
-    let sql = sqlserver_list_objects_sql(schema).replacen("SELECT o.name,", "SELECT o.object_id, o.name,", 1);
-    let source = sql.rsplit_once(" ORDER BY ").map_or(sql.as_str(), |(query, _)| query);
-    let types = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]
-        .into_iter()
-        .filter(|kind| {
-            object_types.is_empty() || object_types.iter().any(|requested| requested.eq_ignore_ascii_case(kind))
-        })
-        .map(|kind| format!("'{kind}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let end = offset.saturating_add(limit);
-    format!(
-        "SELECT name, object_type, create_date, modify_date, object_comment \
-         FROM (SELECT directory.*, ROW_NUMBER() OVER (ORDER BY object_type, name, object_id) AS directory_row \
-               FROM ({source}) directory WHERE object_type IN ({types})) numbered \
-         WHERE directory_row > {offset} AND directory_row <= {end} ORDER BY directory_row"
-    )
 }
 
 fn sqlserver_list_objects_sql(schema: &str) -> String {
@@ -3944,18 +3885,41 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     } else {
         None
     };
+    let raw_extra = row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty());
+    let extra = sqlserver_column_extra(raw_extra, is_computed, computed_clause.as_deref());
     let column = ColumnInfo {
         name: row.get::<&str, _>(0).unwrap_or("").to_string(),
         data_type,
         is_nullable: row.get::<&str, _>(2).unwrap_or("NO") == "YES",
         column_default: row.get::<&str, _>(3).map(|s| s.to_string()),
         is_primary_key: row.get::<i32, _>(4).unwrap_or(0) == 1,
-        extra: row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+        extra,
         comment: row.get::<&str, _>(10).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
         numeric_precision: num_prec,
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        identity_seed: row
+            .try_get::<&str, _>(17)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_increment: row
+            .try_get::<&str, _>(18)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_current: row
+            .try_get::<&str, _>(19)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     SqlServerColumnMetadata {
@@ -3968,20 +3932,75 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     }
 }
 
+fn sqlserver_column_extra(raw_extra: Option<&str>, is_computed: bool, computed_clause: Option<&str>) -> Option<String> {
+    if is_computed {
+        if let Some(clause) = computed_clause.map(str::trim).filter(|clause| !clause.is_empty()) {
+            return Some(format!("computed {clause}"));
+        }
+        return Some("computed".to_string());
+    }
+    raw_extra.map(str::to_string)
+}
+
+fn is_wrapped_by_outer_parens(value: &str) -> bool {
+    if !value.starts_with('(') || !value.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_single_quote = false;
+    let mut in_bracket = false;
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single_quote = true,
+            '[' => in_bracket = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && index != value.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// SQL Server stores a computed column's definition as the normalized parse
 /// tree (`(CONVERT([binary](32),hashbytes('SHA2_256',[c])))`) in
 /// `sys.computed_columns`. `CREATE TABLE` needs `AS (<expression>)`, so the
-/// stored text is reused verbatim when it is already parenthesized (SQL Server
-/// always wraps the full expression) and wrapped otherwise. `PERSISTED` is
-/// part of the column definition and has to travel with the expression —
-/// `data_type` only carries the derived result type, which must not be written
-/// into the script.
+/// stored text is reused verbatim when it is already wrapped by a single pair
+/// of outer parentheses and wrapped otherwise. `PERSISTED` is part of the
+/// column definition and has to travel with the expression — `data_type` only
+/// carries the derived result type, which must not be written into the script.
 fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Option<String> {
     let definition = definition.trim();
     if definition.is_empty() {
         return None;
     }
-    let expression = if definition.starts_with('(') { definition.to_string() } else { format!("({definition})") };
+    let expression =
+        if is_wrapped_by_outer_parens(definition) { definition.to_string() } else { format!("({definition})") };
     Some(if is_persisted { format!("AS {expression} PERSISTED") } else { format!("AS {expression}") })
 }
 
@@ -4000,7 +4019,7 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, c.scale) AS DATETIME_PRECISION, \
          CASE \
            WHEN c.is_computed = 1 THEN 'computed' \
-           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(38), ic.seed_value) + ',' + CONVERT(VARCHAR(38), ic.increment_value) + ')' \
+           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(40), ic.seed_value) + ',' + CONVERT(VARCHAR(40), ic.increment_value) + ')' \
            ELSE NULL \
          END AS COLUMN_EXTRA, \
          ep.value AS COLUMN_COMMENT, \
@@ -4009,7 +4028,10 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -5648,15 +5670,15 @@ mod tests {
         requires_simple_query_batch, restore_sqlserver_blank_column_names, restore_sqlserver_legacy_probe_output_names,
         restore_sqlserver_spatial_column_types, restore_sqlserver_unsafe_column_types, server_messages_query_result,
         sqlserver_batch_can_use_execute, sqlserver_batch_metadata_chunks, sqlserver_batch_table_key,
-        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql, sqlserver_columns_sql_for_tables,
-        sqlserver_completion_assistant_sql, sqlserver_computed_column_clause, sqlserver_constraints_sql,
-        sqlserver_dml_output_returns_rows, sqlserver_done_trace_event, sqlserver_filter_definition_error,
-        sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables, sqlserver_hidden_schema_names,
-        sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables, sqlserver_legacy_indexes_sql,
-        sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce,
-        sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql, sqlserver_list_schemas_sql,
-        sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias, sqlserver_query_messages,
-        sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
+        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_column_extra, sqlserver_columns_sql,
+        sqlserver_columns_sql_for_tables, sqlserver_completion_assistant_sql, sqlserver_computed_column_clause,
+        sqlserver_constraints_sql, sqlserver_dml_output_returns_rows, sqlserver_done_trace_event,
+        sqlserver_filter_definition_error, sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables,
+        sqlserver_hidden_schema_names, sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables,
+        sqlserver_legacy_indexes_sql, sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe,
+        sqlserver_legacy_probe_with_nonce, sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql,
+        sqlserver_list_schemas_sql, sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias,
+        sqlserver_query_messages, sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
         sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
         sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
         sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
@@ -7449,8 +7471,26 @@ mod tests {
     #[test]
     fn sqlserver_computed_column_clause_wraps_a_bare_expression() {
         assert_eq!(sqlserver_computed_column_clause(" [a] + [b] ", false).as_deref(), Some("AS ([a] + [b])"));
+        assert_eq!(
+            sqlserver_computed_column_clause("([a] + [b]) * ([c] + [d])", true).as_deref(),
+            Some("AS (([a] + [b]) * ([c] + [d])) PERSISTED")
+        );
         assert_eq!(sqlserver_computed_column_clause("   ", true), None);
         assert_eq!(sqlserver_computed_column_clause("", false), None);
+    }
+
+    #[test]
+    fn sqlserver_column_extra_carries_computed_definition_and_persisted_flag() {
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE]) PERSISTED")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE]) PERSISTED")
+        );
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE])")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE])")
+        );
+        assert_eq!(sqlserver_column_extra(Some("computed"), true, None).as_deref(), Some("computed"));
+        assert_eq!(sqlserver_column_extra(Some("identity(1,1)"), false, None).as_deref(), Some("identity(1,1)"));
     }
 
     #[test]
@@ -7461,6 +7501,19 @@ mod tests {
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsComputed')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_reads_identity_seed_increment_and_last_value() {
+        let sql = sqlserver_columns_sql("dbo", "orders");
+
+        assert!(sql.contains(
+            "LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id"
+        ));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT"));
+        assert!(!sql.contains("TRY_CAST"));
     }
 
     #[test]
@@ -7788,33 +7841,6 @@ mod tests {
     }
 
     #[test]
-    fn sqlserver_directory_page_filters_types_before_numbering_and_preserves_bounds() {
-        let types = vec!["VIEW".to_string(), "FUNCTION".to_string()];
-        let sql = super::sqlserver_list_objects_page_sql("Sales'Ops", &types, 1000, 2000);
-
-        assert!(super::Parser::parse_sql(&super::MsSqlDialect {}, &sql).is_ok());
-        assert!(sql.contains("s.name = 'Sales''Ops'"));
-        assert!(sql.contains("ROW_NUMBER() OVER (ORDER BY object_type, name, object_id)"));
-        assert!(sql.contains("directory WHERE object_type IN ('VIEW', 'FUNCTION')"));
-        assert!(sql.ends_with("directory_row > 2000 AND directory_row <= 3000 ORDER BY directory_row"));
-        assert!(sql.contains(sqlserver_visible_object_predicate()));
-        assert!(sql.contains("OUTER APPLY"));
-        assert!(!sql.contains("OFFSET"));
-        assert!(!sql.contains("FETCH"));
-    }
-
-    #[test]
-    fn sqlserver_directory_page_empty_type_selection_keeps_all_supported_types() {
-        let sql = super::sqlserver_list_objects_page_sql("dbo", &[], 1000, 0);
-
-        assert!(sql.contains("object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION')"));
-        assert!(sql.ends_with("directory_row > 0 AND directory_row <= 1000 ORDER BY directory_row"));
-        let original = sqlserver_list_objects_sql("dbo");
-        assert!(!original.contains("ROW_NUMBER"));
-        assert!(!original.contains("directory_row"));
-    }
-
-    #[test]
     fn sqlserver_metadata_allows_cdc_system_shipped_objects() {
         let predicate = sqlserver_visible_object_predicate();
 
@@ -7840,23 +7866,13 @@ mod tests {
 
     #[test]
     fn sqlserver_list_schemas_includes_empty_user_schemas() {
-        let sql = sqlserver_list_schemas_sql(false);
+        let sql = sqlserver_list_schemas_sql();
 
         assert!(!sql.contains("sys.objects"));
         assert!(sql.contains("s.name NOT IN"));
         assert!(sql.contains("'db_owner'"));
         assert!(sql.contains("'db_datareader'"));
         assert!(sqlserver_hidden_schema_names().contains(&"sys"));
-    }
-
-    #[test]
-    fn sqlserver_complete_schema_candidates_do_not_exclude_system_or_empty_schemas() {
-        let sql = sqlserver_list_schemas_sql(true);
-
-        assert!(sql.contains("FROM sys.schemas s"));
-        assert!(!sql.contains("WHERE"));
-        assert!(!sql.contains("sys.objects"));
-        assert!(sql.contains("ORDER BY CASE WHEN s.name = 'dbo' THEN 0 ELSE 1 END, s.name"));
     }
 
     #[test]

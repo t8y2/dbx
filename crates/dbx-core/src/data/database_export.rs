@@ -1,3 +1,4 @@
+use super::iotdb_export;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -1143,6 +1144,11 @@ fn format_export_sql_literal_typed(
     if matches!(database_type, Some(DatabaseType::Mysql)) && column_type.is_some_and(is_mysql_bit_type) {
         return format_mysql_bit_literal(value);
     }
+    if database_type == Some(DatabaseType::Dameng) {
+        if let Some(literal) = crate::data_grid_sql::format_dameng_geometry_literal(value, column_type) {
+            return literal;
+        }
+    }
     if let Some(literal) = format_mysql_spatial_export_literal(value, database_type, column_type) {
         return literal;
     }
@@ -1308,7 +1314,10 @@ fn is_sqlserver_non_insertable_export_column(
     if database_type != Some(DatabaseType::SqlServer) {
         return false;
     }
-    if column_extra.is_some_and(|extra| extra.trim().eq_ignore_ascii_case("computed")) {
+    if column_extra.is_some_and(|extra| {
+        let lower = extra.trim().to_ascii_lowercase();
+        lower == "computed" || lower.starts_with("computed ") || lower.starts_with("as (")
+    }) {
         return true;
     }
     column_type.is_some_and(|column_type| {
@@ -4071,6 +4080,12 @@ fn matched_row_limit_sort_column(request: &DatabaseExportRequest, columns: &[Str
         .and_then(|name| columns.iter().find(|column| column.eq_ignore_ascii_case(name)).cloned())
 }
 
+// Tree queries always use LIMIT/OFFSET, even when a driver advertises
+// the implicit Time column as a key. Advance the same cursor the SQL uses.
+fn database_export_uses_keyset(tree_mode: bool, sort_column: Option<&str>, has_complete_primary_key: bool) -> bool {
+    !tree_mode && sort_column.is_none() && has_complete_primary_key
+}
+
 fn native_stream_order_expression(
     sort_column: Option<&str>,
     descending: bool,
@@ -4284,7 +4299,16 @@ fn write_database_export_rows_with_mode<W: Write>(
     // MySQL-family targets never carry a schema prefix, so a table whose own
     // name contains a dot must not be split at that dot (#13601).
     let schema = if omit_database_qualifier && supports_database_qualifier_omission(db_type) { "" } else { schema };
-    let qualified_table_name = qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote);
+    // Only the tree model has a synthesized Time without a category.
+    // Explicit time columns from DESC in the table dialect have category TIME.
+    let qualified_table_name = if *db_type == DatabaseType::Iotdb
+        && column_extras.first() == Some(&None)
+        && columns.first().is_some_and(|name| name == "Time")
+    {
+        iotdb_export::device(Some(schema), table)
+    } else {
+        qualified_table_with_explicit_quote(table, schema, db_type, None, identifier_quote)
+    };
     let statements = build_export_insert_statements_excluding_with_dialect(
         BuildExportInsertStatementsOptions {
             database_type: Some(*db_type),
@@ -5864,13 +5888,21 @@ async fn export_database_sql_core_inner_with_phases(
     emit_database_export_running(&on_progress, &request.export_id, "", 0, 0, 0, true);
 
     // 1. Get database type
-    let db_type = state
+    let (db_type, tree_mode) = state
         .configs
         .read()
         .await
         .get(&request.connection_id)
-        .map(|c| c.db_type)
+        .map(|c| (c.db_type, iotdb_export::tree_mode(c)))
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
+    let mut tree_request;
+    let request = if tree_mode && request.schema.trim().is_empty() {
+        tree_request = request.clone();
+        tree_request.schema = request.database.clone();
+        &tree_request
+    } else {
+        request
+    };
 
     // 2. Get pool
     let client_session_id = database_export_client_session_id(&request.export_id);
@@ -6585,7 +6617,8 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export structure
         if request.include_structure {
-            if request.drop_table_if_exists && db_type != DatabaseType::Postgres {
+            // IoTDB supplies its own dialect-specific delete preamble with the DDL.
+            if request.drop_table_if_exists && !matches!(db_type, DatabaseType::Postgres | DatabaseType::Iotdb) {
                 writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type, identifier_quote))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
@@ -6652,8 +6685,13 @@ async fn export_database_sql_core_inner_with_phases(
                     } else {
                         ddl
                     };
+                    let ddl = if db_type == DatabaseType::Iotdb {
+                        iotdb_export::structure_ddl(&ddl, request.drop_table_if_exists)
+                    } else {
+                        &ddl
+                    };
                     let ddl = format_export_table_ddl(
-                        &ddl,
+                        ddl,
                         Some(db_type),
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
@@ -6741,9 +6779,13 @@ async fn export_database_sql_core_inner_with_phases(
                         ))
                 })
                 .collect();
-            let col_names = export_columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
-            let col_types = export_columns.iter().map(|c| Some(c.data_type.clone())).collect::<Vec<_>>();
-            let col_extras = export_columns.iter().map(|c| c.extra.clone()).collect::<Vec<_>>();
+            let mut col_names = export_columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>();
+            let mut col_types = export_columns.iter().map(|c| Some(c.data_type.clone())).collect::<Vec<_>>();
+            let mut col_extras = export_columns.iter().map(|c| c.extra.clone()).collect::<Vec<_>>();
+            let tree_device = tree_mode.then(|| iotdb_export::device(Some(&request.schema), table_name));
+            if tree_mode {
+                iotdb_export::add_implicit_time(&mut col_names, &mut col_types, &mut col_extras);
+            }
             // Primary-key columns that actually appear in the SELECT list: the
             // sorted capped read (#14799 review) ties its ORDER BY off with them.
             // Keyset pagination validates its own cursor columns separately below.
@@ -6902,7 +6944,8 @@ async fn export_database_sql_core_inner_with_phases(
                     // walks the primary-key cursor, so a sorted read switches to the
                     // OFFSET paging path with the sorted order expression.
                     let sort_column = matched_row_limit_sort_column(request, &col_names);
-                    let use_keyset = sort_column.is_none() && has_complete_primary_key;
+                    let use_keyset =
+                        database_export_uses_keyset(tree_mode, sort_column.as_deref(), has_complete_primary_key);
                     let mut last_primary_key_values = Vec::new();
                     let mut offset = 0_u64;
                     // #14750: per-table read/write budget under the request's row cap.
@@ -7089,7 +7132,16 @@ async fn export_database_sql_core_inner_with_phases(
                             // Never ask the engine for more rows than the cap still owes.
                             let page_size = remaining.map_or(batch_size, |remaining| remaining.min(batch_size));
 
-                            let sql = if use_keyset {
+                            let sql = if let Some(device) = &tree_device {
+                                iotdb_export::page_sql(
+                                    device,
+                                    &col_names,
+                                    sort_column.as_deref(),
+                                    request.row_limit_sort_descending,
+                                    page_size,
+                                    offset,
+                                )?
+                            } else if use_keyset {
                                 let sql = keyset_pagination_sql_with_identifier_quote(
                                     &col_names,
                                     table_name,
@@ -7148,7 +7200,7 @@ async fn export_database_sql_core_inner_with_phases(
                                 Some(page_size),
                             )
                             .await;
-                            let result = match crate::query::execute_sql_statement_with_options(
+                            let mut result = match crate::query::execute_sql_statement_with_options(
                                 state,
                                 &request.connection_id,
                                 &request.database,
@@ -7177,6 +7229,14 @@ async fn export_database_sql_core_inner_with_phases(
                             // Defensive backstop: the query already asked for `page_size` rows,
                             // but a driver that ignores the row cap must not push the file past it.
                             let writable = remaining.map_or(row_count, |remaining| remaining.min(row_count));
+                            if let Some(device) = &tree_device {
+                                iotdb_export::align_sql_rows(
+                                    device,
+                                    &col_names,
+                                    &result.columns,
+                                    &mut result.rows[..writable],
+                                )?;
+                            }
                             write_database_export_rows_with_mode(
                                 &mut file,
                                 &result.rows[..writable],
@@ -12074,6 +12134,27 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
+    fn dameng_geometry_export_only_replays_typed_wkb_constructors() {
+        let shape = "sysgeo.ST_GEOMETRY(4326,0x0101000000000000000000f03f0000000000000040,1)";
+        let render = |db, ty, text: &str| super::format_export_sql_literal_typed(&json!(text), Some(db), ty, false);
+        for ty in ["sysgeo.ST_GEOMETRY", "ST_GEOMETRY", r#""sysgeo"."ST_GEOMETRY""#] {
+            assert_eq!(render(DatabaseType::Dameng, Some(ty), shape), shape);
+        }
+        assert_eq!(render(DatabaseType::Dameng, Some("VARCHAR"), shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Dameng, None, shape), format!("'{shape}'"));
+        assert_eq!(render(DatabaseType::Oracle, Some("ST_GEOMETRY"), shape), format!("'{shape}'"));
+        for invalid in [
+            "sysgeo.ST_GEOMETRY(4326,0x,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x001,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00 + 1,1)",
+            "sysgeo.ST_GEOMETRY(4326,0x00,1); SELECT (1)",
+            "sysgeo.ST_GEOMETRY(1+1,0x00,1)",
+        ] {
+            assert_eq!(render(DatabaseType::Dameng, Some("ST_GEOMETRY"), invalid), format!("'{invalid}'"));
+        }
+    }
+
+    #[test]
     fn dameng_bit_columns_export_as_numeric_literals() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Dameng),
@@ -12259,6 +12340,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 "row_version".to_string(),
                 "stamp_alias".to_string(),
                 "total".to_string(),
+                "total_amount".to_string(),
             ],
             column_types: vec![
                 Some("int".to_string()),
@@ -12266,8 +12348,16 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 Some("timestamp".to_string()),
                 Some("rowversion".to_string()),
                 Some("int".to_string()),
+                Some("decimal(18,2)".to_string()),
             ],
-            column_extras: vec![None, None, None, None, Some("computed".to_string())],
+            column_extras: vec![
+                None,
+                None,
+                None,
+                None,
+                Some("computed".to_string()),
+                Some("computed AS ([QTY]*[PRICE]) PERSISTED".to_string()),
+            ],
             spatial_columns: Vec::new(),
             spatial_values: Vec::new(),
             rows: vec![vec![
@@ -12276,6 +12366,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 json!("0x00000000000007D1"),
                 json!("0x00000000000007D2"),
                 json!(42),
+                json!(84.5),
             ]],
             batch_size: Some(10),
             preserve_original_language: false,
@@ -13032,6 +13123,61 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
             "INSERT INTO \"dbo\".\"event]log\" (\"enabled\", \"path\") VALUES (TRUE, 'C:\\exports\\O''Hara');\n"
+        );
+    }
+
+    #[test]
+    fn tree_dump_advances_offset_even_when_time_is_a_key() {
+        let columns = vec!["Time".to_owned(), "temp".to_owned()];
+        let use_keyset = super::database_export_uses_keyset(true, None, true);
+        assert!(!use_keyset);
+        let pages: Vec<_> = [0, 2]
+            .into_iter()
+            .map(|offset| super::iotdb_export::page_sql("root.db.d", &columns, None, false, 2, offset).unwrap())
+            .collect();
+        assert_eq!(
+            pages,
+            ["SELECT temp FROM root.db.d LIMIT 2 OFFSET 0", "SELECT temp FROM root.db.d LIMIT 2 OFFSET 2",]
+        );
+        assert!(super::database_export_uses_keyset(false, None, true));
+        assert!(!super::database_export_uses_keyset(false, Some("Time"), true));
+    }
+
+    #[test]
+    fn tree_dump_writes_absolute_device_and_precise_time() {
+        let mut file = Vec::new();
+        let mut rows = vec![vec![json!("1747308643123456789"), json!(false), json!(23)]];
+        let mut names = vec!["temp".to_owned(), "`ok.1`".to_owned()];
+        let mut types = vec![Some("INT32".to_owned()), Some("BOOLEAN".to_owned())];
+        let mut extras = vec![None, None];
+        super::iotdb_export::add_implicit_time(&mut names, &mut types, &mut extras);
+        super::iotdb_export::align_sql_rows(
+            "root.db.d",
+            &names,
+            &["Time".into(), "root.db.d.`ok.1`".into(), "root.db.d.temp".into()],
+            &mut rows,
+        )
+        .unwrap();
+        write_database_export_rows_with_mode(
+            &mut file,
+            &rows,
+            &names,
+            &types,
+            &extras,
+            "d",
+            "root.db",
+            &DatabaseType::Iotdb,
+            None,
+            SqlInsertDialect::Source,
+            SqlInsertMode::default(),
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(file).unwrap(),
+            "INSERT INTO root.db.d (Time, temp, `ok.1`) VALUES (1747308643123456789, 23, FALSE);\n"
         );
     }
 

@@ -49,6 +49,7 @@ describe("connectionStore completion persistence", () => {
   let saveSchemaCache: ReturnType<typeof vi.fn>;
   let deleteSchemaCachePrefix: ReturnType<typeof vi.fn>;
   let completionAssistantSearch: ReturnType<typeof vi.fn>;
+  let listTables: ReturnType<typeof vi.fn>;
   let getColumns: ReturnType<typeof vi.fn>;
   let mongoAggregateDocuments: ReturnType<typeof vi.fn>;
   let mongoListIndexSpecs: ReturnType<typeof vi.fn>;
@@ -68,6 +69,7 @@ describe("connectionStore completion persistence", () => {
       }
     });
     completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    listTables = vi.fn().mockResolvedValue([]);
     getColumns = vi.fn().mockResolvedValue([]);
     mongoAggregateDocuments = vi.fn().mockResolvedValue({ documents: [], extended_documents: [] });
     mongoListIndexSpecs = vi.fn().mockResolvedValue([]);
@@ -77,6 +79,7 @@ describe("connectionStore completion persistence", () => {
       saveSchemaCache,
       deleteSchemaCachePrefix,
       completionAssistantSearch,
+      listTables,
       getColumns,
       connectDb: vi.fn().mockResolvedValue("mysql-1"),
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -85,30 +88,44 @@ describe("connectionStore completion persistence", () => {
     }));
   });
 
-  async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" = "mysql") {
+  async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" | "saphana" = "mysql") {
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
-    const config = { ...mysqlConnection(), db_type: dbType };
+    const config = dbType === "saphana" ? { ...mysqlConnection(), id: "hana-1", name: "SAP HANA", db_type: dbType, port: 30015, username: "SYSTEM", database: "" } : { ...mysqlConnection(), db_type: dbType };
     store.connections = [config];
     store.connectedIds.add(config.id);
     return { store, config, fingerprint: quickOpenMetadataConnectionFingerprint(config) };
   }
 
-  it.each(["full", "prefix"])("does not reconnect when a %s column snapshot finishes loading after disconnect", async (mode) => {
-    const { store, config } = await storeWithConnection();
-    const { connectDb } = await import("@/lib/backend/api");
-    let release!: (payload: unknown) => void;
-    loadSchemaCache.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
-    const pending = mode === "prefix" ? store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em") : store.listCompletionColumns(config.id, "app", "users");
-    await vi.waitFor(() => expect(loadSchemaCache).toHaveBeenCalled());
-    store.connectedIds.delete(config.id);
-    store.invalidateCompletionCache(config.id, undefined, { preservePersisted: true });
-    release(null);
+  it.each([
+    ["native StarRocks", { id: "starrocks-1", db_type: "starrocks" as const, driver_profile: undefined }],
+    ["MySQL StarRocks profile", { id: "mysql-starrocks-1", db_type: "mysql" as const, driver_profile: "starrocks" }],
+    ["MySQL SelectDB profile", { id: "mysql-selectdb-1", db_type: "mysql" as const, driver_profile: "selectdb" }],
+  ])("shares a full table and view list across typed prefixes for %s", async (_label, profile) => {
+    const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
+    listTables.mockImplementation(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
 
-    await expect(pending).resolves.toEqual([]);
-    expect(connectDb).not.toHaveBeenCalled();
-    expect(completionAssistantSearch).not.toHaveBeenCalled();
-    expect(getColumns).not.toHaveBeenCalled();
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const initial = await store.listCompletionTables(config.id, "dw", "", 200);
+    expect(initial).toHaveLength(200);
+    expect(initial.some((table) => table.name === "z_ads_orders")).toBe(false);
+
+    const typed = await store.listCompletionTables(config.id, "dw", "z", 200);
+    expect(typed.map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(store.lookupLocalCompletionTables(config.id, "dw", "z", 200).map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(await store.refreshCompletionTables(config.id, "dw", "no_match", 200)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(listTables).toHaveBeenCalledWith(config.id, "dw", "dw", undefined, undefined);
+
+    listTables.mockResolvedValueOnce([{ name: "z_after_ddl", table_type: "BASE TABLE", comment: null }]);
+    store.invalidateCompletionCache(config.id, "dw");
+    expect((await store.listCompletionTables(config.id, "dw", "z", 200)).map((table) => table.name)).toEqual(["z_after_ddl"]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("serves persisted columns immediately and revalidates that table once", async () => {
@@ -190,6 +207,73 @@ describe("connectionStore completion persistence", () => {
     expect(columns).toMatchObject([{ name: "id", schema: "tenant", isPrimaryKey: true, isNullable: false }]);
     expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id")).toEqual(columns);
     expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "public", "id")).toEqual([]);
+  });
+
+  it("falls back to full-filter fuzzy table metadata before 2-char relaxation for SAP HANA schema-qualified completion (#16950)", async () => {
+    listTables.mockImplementation(async (_connectionId: string, _database: string, schema: string, filter?: string) => {
+      if (schema === "SAPHANADB" && filter === "ZMESS") {
+        return [{ name: "ZMEST_MESSAGE", table_type: "TABLE", comment: "SAP HANA message table" }];
+      }
+      return [];
+    });
+
+    const { store } = await storeWithConnection("saphana");
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 200, "SAPHANADB");
+
+    expect(completionAssistantSearch.mock.calls.map(([request]) => (request as { match_mode?: string }).match_mode)).toEqual(["prefix", "contains"]);
+    expect(listTables).toHaveBeenCalledOnce();
+    expect(listTables).toHaveBeenCalledWith("hana-1", "", "SAPHANADB", "ZMESS", 600);
+    expect(tables).toEqual([expect.objectContaining({ name: "ZMEST_MESSAGE", schema: "SAPHANADB", type: "table" })]);
+    expect(store.lookupLocalCompletionTables("hana-1", "", "zmess", 20, "saphanadb").map((table) => table.name)).toEqual(["ZMEST_MESSAGE"]);
+  });
+
+  it("ranks fuzzy matches ahead of alphabetical truncation when relaxed metadata fallback exceeds limit (#16950)", async () => {
+    listTables.mockImplementation(async (_connectionId: string, _database: string, _schema: string, filter?: string) => {
+      if (filter === "ZMESS") return [];
+      if (filter === "ZM") {
+        return [...Array.from({ length: 15 }, (_, index) => ({ name: `AZM_NOISE_${String(index).padStart(2, "0")}`, table_type: "TABLE", comment: null })), { name: "ZMEST_MESSAGE", table_type: "TABLE", comment: null }];
+      }
+      return [];
+    });
+
+    const { store } = await storeWithConnection("saphana");
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 5, "SAPHANADB");
+
+    expect(listTables.mock.calls.map((call) => call[3])).toEqual(["ZMESS", "ZM"]);
+    expect(tables).toHaveLength(5);
+    expect(tables[0]).toMatchObject({ name: "ZMEST_MESSAGE", schema: "SAPHANADB" });
+  });
+
+  it("does not repeat a failed full-filter verification before relaxing the HANA mask", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce([{ name: "ZMEST_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZMESS", 5, "SAPHANADB", false, undefined, undefined, { verifySchemaMetadata: true });
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZMESS", 5],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "ZMEST_MESSAGE", schema: "SAPHANADB" }]);
+  });
+
+  it("retries an invalidated two-character HANA lookup without indexing stale metadata", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables
+      .mockImplementationOnce(async () => {
+        store.invalidateCompletionTableCache(config.id, "", "Z_OLD_MESSAGE", "SAPHANADB");
+        return [{ name: "Z_OLD_MESSAGE", table_type: "TABLE" }];
+      })
+      .mockResolvedValueOnce([{ name: "Z_NEW_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZM", 5, undefined, false, "SAPHANADB");
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZM", 15],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "Z_NEW_MESSAGE", schema: "SAPHANADB" }]);
+    expect(store.lookupLocalCompletionTables(config.id, "", "ZM", 5, "SAPHANADB")).toEqual(tables);
   });
 
   it("does not merge globally indexed PostgreSQL tables back into a cached search_path lookup", async () => {
@@ -352,7 +436,7 @@ describe("connectionStore completion persistence", () => {
     expect(snapshot).toEqual([{ name: "email", table: "users", dataType: "varchar" }]);
     await vi.waitFor(() => expect(getColumns).toHaveBeenCalledTimes(1));
     // Prefix slices derived from the full snapshot are refreshed in place too.
-    await vi.waitFor(() => expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"])));
+    expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"]));
     await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ name: "email" })]));
     expect(getColumns).toHaveBeenCalledTimes(1);
   });

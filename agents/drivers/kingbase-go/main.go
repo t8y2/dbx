@@ -62,12 +62,13 @@ type connectParams struct {
 }
 
 type queryOptions struct {
-	SQL         string `json:"sql"`
-	Database    string `json:"database"`
-	Schema      string `json:"schema"`
-	MaxRows     int    `json:"maxRows"`
-	FetchSize   int    `json:"fetchSize"`
-	TimeoutSecs int    `json:"timeoutSecs"`
+	ReturnAllResults bool   `json:"returnAllResults"`
+	SQL              string `json:"sql"`
+	Database         string `json:"database"`
+	Schema           string `json:"schema"`
+	MaxRows          int    `json:"maxRows"`
+	FetchSize        int    `json:"fetchSize"`
+	TimeoutSecs      int    `json:"timeoutSecs"`
 }
 
 type completionAssistantRequest struct {
@@ -472,6 +473,10 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &opts); err != nil {
 			return nil, false, err
 		}
+		if opts.ReturnAllResults {
+			results, err := s.executeReadResults(opts, trimStatementSQL(opts.SQL), time.Now(), true)
+			return results, false, err
+		}
 		result, err := s.executeQuery(opts)
 		return result, false, err
 	case "execute_query_page", "start_table_read":
@@ -847,11 +852,20 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
-// executeReadQuery runs one read-only statement and fully drains its result.
-func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
-	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (queryResult, error) {
+	results, err := s.executeReadResults(opts, sqlText, start, false)
 	if err != nil {
 		return queryResult{}, err
+	}
+	return results[0], nil
+}
+
+// Only the multi-result RPC opts into collecting subsequent sets. The
+// single-result and paged contracts retain their original response shapes.
+func (s *server) executeReadResults(opts queryOptions, sqlText string, start time.Time, all bool) (results []queryResult, resultErr error) {
+	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+	if err != nil {
+		return nil, err
 	}
 	defer func() {
 		// gokb surfaces errors raised after the first result set (e.g. a
@@ -861,7 +875,9 @@ func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.
 		if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
 			resultErr = closeErr
 		}
-		result.Messages = messages.drain()
+		if len(results) > 0 {
+			results[0].Messages = messages.drain()
+		}
 		restore()
 		s.releaseConn(conn)
 		s.endOperation(cancel)
@@ -870,9 +886,36 @@ func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.
 	if maxRows <= 0 {
 		maxRows = defaultMaxRows
 	}
-	result, err = readRows(rows, maxRows)
-	result.ExecutionTimeMS = time.Since(start).Milliseconds()
-	return result, err
+	for {
+		result, err := readRows(rows, maxRows)
+		if err != nil {
+			return nil, err
+		}
+		if len(result.Columns) > 0 || len(results) == 0 {
+			results = append(results, result)
+		}
+		if !all || len(result.Columns) == 0 {
+			break
+		}
+		// gokb discovers the next RowDescription only when Next has
+		// consumed every row in the current set. A limit bounds what we
+		// keep, not how much of the wire response we must drain.
+		if result.Truncated {
+			for rows.Next() {
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+		}
+		if !rows.NextResultSet() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	results[0].ExecutionTimeMS = time.Since(start).Milliseconds()
+	return results, nil
 }
 
 // isGokbProtocolDesync reports whether gokb aborted the connection because

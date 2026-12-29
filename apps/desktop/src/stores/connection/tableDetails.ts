@@ -1,4 +1,3 @@
-import { isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import { exactOracleTriggerMetadata, oracleTriggerIdentityKey, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
@@ -9,7 +8,7 @@ import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { mongoCollectionKindFromNode } from "@/lib/sidebar/mongoCollectionMutation";
-import { loadTableIndexes, loadTableColumns } from "@/lib/metadata/tableMetadataCache";
+import { loadTableIndexes } from "@/lib/metadata/tableMetadataCache";
 import { buildColumnIndexMap, columnIndexNameKey } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import type { TreeNodeLoadHandle } from "@/lib/metadata/treeNodeLoadHandle";
 import i18n from "@/i18n";
@@ -78,15 +77,12 @@ export function createTableDetails({
         return;
       }
       const querySchema = metadataQuerySchema(connectionId, database, schema);
-      const connConfig = getConfig(connectionId);
-      const databaseType = effectiveDatabaseTypeForConnection(connConfig);
       if (options?.preserveExpansion) invalidatePendingTableReads({ connectionId, database, schema: querySchema, tableName: table });
-      const columns =
-        isOracleCompletionDatabase(databaseType) && querySchema
-          ? (await loadTableColumns({ connectionId, database, schema: querySchema, tableName: table, databaseType, catalog, driverProfile: connConfig?.driver_profile, force: options?.preserveExpansion })).columns
-          : await tableReads.getColumns(connectionId, database, querySchema, table, catalog);
+      const columns = await tableReads.getColumns(connectionId, database, querySchema, table, catalog);
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
+      const connConfig = getConfig(connectionId);
+      const databaseType = effectiveDatabaseTypeForConnection(connConfig);
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
@@ -313,16 +309,20 @@ export function createTableDetails({
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "partition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "partition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {
@@ -344,16 +344,20 @@ export function createTableDetails({
       if (!targetNode) return;
       setLoadedTableMetadataChildren(
         targetNode,
-        partitions.map((partition) => ({
-          id: `${parentId}:${partition.name}`,
-          label: `${partition.name} (${partition.partition_type}${partition.value ? `: ${partition.value}` : ""})`,
-          type: "subpartition" as const,
-          connectionId,
-          database,
-          schema,
-          tableName: table,
-          meta: partition,
-        })),
+        partitions.map((partition) => {
+          const detail = partition.partition_type ? `${partition.partition_type}${partition.value ? `: ${partition.value}` : ""}` : partition.value;
+          return {
+            id: `${parentId}:${partition.name}`,
+            label: detail ? `${partition.name} (${detail})` : partition.name,
+            objectName: partition.name,
+            type: "subpartition" as const,
+            connectionId,
+            database,
+            schema,
+            tableName: table,
+            meta: partition,
+          };
+        }),
       );
       targetNode.isExpanded = true;
     } catch (e) {

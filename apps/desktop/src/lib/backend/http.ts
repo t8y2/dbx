@@ -668,14 +668,6 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, publicProof?: string): Promise<string | null> {
-  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint, publicProof });
-}
-
-export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {
-  return post("/api/connection/postgres-schema-rename/preferences", { connectionId, database, oldName, newName, expected });
-}
-
 export async function unlockConnectionWrites(connectionId: string, durationSecs: number): Promise<number> {
   const state = await post<{ remainingMs: number }>("/api/connection/write-unlock", { connectionId, durationSecs });
   return state.remainingMs;
@@ -1441,24 +1433,24 @@ export async function deleteSchemaCachePrefix(prefix: string): Promise<void> {
   return del(`/api/schema/cache-prefix?${qs({ prefix })}`);
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
-  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined, show_system_schemas: showSystemSchemas })}`);
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
+  return get(`/api/schema/schemas?${qs({ connection_id: connectionId, database, apply_visible_filter: applyVisibleFilter || undefined })}`);
 }
 
-export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
+export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
   // Web backends before 0.6.85 have no /api/schema/schema-infos route, and the
   // /api router is nested above the static SPA fallback: a disk dist answers
   // 404 + index.html, an embedded dist answers 200 text/html + index.html. Both
   // mean "endpoint missing", so fall back to the names-only route instead of
   // failing the sidebar; any other error (500/422/401/network) still propagates.
-  const response = await fetch(apiUrl(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database, show_system_schemas: showSystemSchemas })}`));
+  const response = await fetch(apiUrl(`/api/schema/schema-infos?${qs({ connection_id: connectionId, database })}`));
   if (response.ok) {
     const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
     if (!contentType.includes("text/html")) return response.json();
   } else if (response.status !== 404) {
     throw await backendResponseError(response);
   }
-  const schemas = await listSchemas(connectionId, database, false, showSystemSchemas);
+  const schemas = await listSchemas(connectionId, database);
   return schemas.map((name) => ({ name, comment: null }));
 }
 
@@ -1521,7 +1513,6 @@ export async function listObjects(
       execution_id: executionId,
       identity_mode: readOptions?.identityMode,
       lightweight: readOptions?.lightweight,
-      directory_page: readOptions?.directoryPage,
       exact_identity: options === true || undefined,
     })}`,
   );
@@ -1560,11 +1551,11 @@ export function nativeJobList(request: NativeJobListRequest): Promise<NativeJobL
 export function nativeJobReferences(request: NativeJobReferenceListRequest): Promise<NativeJobReferenceCatalog> {
   return post("/api/schema/native-jobs/references", request);
 }
-export function nativeJobRead(target: NativeJobRef, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobDetails> {
-  return post("/api/schema/native-jobs/read", pageScope ? { target, pageScope } : target);
+export function nativeJobRead(target: NativeJobRef): Promise<NativeJobDetails> {
+  return post("/api/schema/native-jobs/read", target);
 }
-export function nativeJobPrepare(mutation: NativeJobRequest, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobPreparedPlan> {
-  return post("/api/schema/native-jobs/prepare", pageScope ? { ...mutation, pageScope } : mutation);
+export function nativeJobPrepare(mutation: NativeJobRequest): Promise<NativeJobPreparedPlan> {
+  return post("/api/schema/native-jobs/prepare", mutation);
 }
 export function nativeJobApply(planId: string): Promise<NativeJobOperationStatus> {
   return post("/api/schema/native-jobs/apply", { planId });
@@ -1700,7 +1691,18 @@ export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): 
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return post("/api/schema-diff/generate-sync-sql", {
     diffs,
     databaseType,
@@ -1711,6 +1713,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 

@@ -14,6 +14,7 @@ import { createStatementGutterMarkerDom } from "@/lib/editor/codemirrorStatement
 import { compareSqlCompletions } from "@/lib/editor/sqlCompletionPresentation";
 import { currentStatementFrameLayer } from "@/lib/editor/codemirrorCurrentStatementFrameLayer";
 import { createSqlAliasHighlights } from "@/lib/editor/codemirrorSqlAliasHighlights";
+import { createSqlAliasRenameHighlightExtension } from "@/lib/editor/codemirrorSqlAliasRename";
 import { createSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHighlight";
 import { elasticsearchLanguage } from "@/lib/elasticsearch/elasticsearchLanguage";
 import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec, supportsQueryEditorSqlLanguage } from "@/lib/editor/codemirrorSqlDialect";
@@ -31,14 +32,13 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
-import { watch } from "vue";
 import type { EditorView as EditorViewType, Tooltip, ViewUpdate } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
 import type { QueryEditorProps } from "./queryEditorTypes";
 import type { QueryEditorCodeMirrorRuntime, QueryEditorCodeMirrorModules } from "./queryEditorCodeMirrorRuntime";
 import type { useQueryEditorDiagnostics } from "./useQueryEditorDiagnostics";
-import type { useQueryEditorCompletion } from "./useQueryEditorCompletion";
+import type { SqlCompletionAsyncLoadingKind, useQueryEditorCompletion } from "./useQueryEditorCompletion";
 import type { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import type { useQueryEditorStatementBoundaries } from "./useQueryEditorStatementBoundaries";
 import type { ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
@@ -68,6 +68,8 @@ interface QueryEditorSqlExtensionsOptions {
   /** False once the document is too large for the full Lezer grammar; a lighter stream tokenizer takes over. */
   syntaxParsingEnabled: () => boolean;
 }
+
+let completionTooltipInstanceSeq = 0;
 
 export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensionsOptions) {
   const {
@@ -416,6 +418,30 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  const completionTooltipInstanceClass = `cm-dbx-completion-${++completionTooltipInstanceSeq}`;
+  const COMPLETION_LOADING_DELAY_MS = 150;
+
+  function completionLoadingLabel(kind: SqlCompletionAsyncLoadingKind | null, hasExistingCandidates: boolean): string {
+    if (kind === "tables") return t("editor.completion.loadingMoreTables");
+    if (kind === "columns") return t("editor.completion.loadingMoreColumns");
+    return hasExistingCandidates ? t("editor.completion.loadingMore") : t("common.loading");
+  }
+
+  function createCompletionLoadingElement(doc: Document, className: string, label: string): HTMLDivElement {
+    const container = doc.createElement("div");
+    container.className = className;
+    container.setAttribute("role", "status");
+    container.setAttribute("aria-live", "polite");
+    const spinner = doc.createElement("span");
+    spinner.className = "cm-completion-loading-spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const text = doc.createElement("span");
+    text.className = "cm-completion-loading-label";
+    text.textContent = label;
+    container.append(spinner, text);
+    return container;
+  }
+
   const setCompletionLoading = StateEffect.define<Tooltip | null>();
   const completionLoading = StateField.define<Tooltip | null>({
     create: () => null,
@@ -429,96 +455,153 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   });
   const completionLoadingPlugin = ViewPlugin.fromClass(
     class {
-      private readonly label: HTMLElement;
-      private readonly stopWatchingMetadata: () => void;
-      private readonly stopWatchingScope: () => void;
-      private timer: ReturnType<typeof setTimeout> | undefined;
-      private engineLoading = false;
-      private queued = false;
-      private destroyed = false;
+      private view: EditorViewType;
+      private emptyTimer: ReturnType<typeof setTimeout> | undefined;
+      private popupTimer: ReturnType<typeof setTimeout> | undefined;
+      private popupFooter: HTMLDivElement | null = null;
+      private popupHost: HTMLElement | null = null;
+      private unsubscribeLoading: (() => void) | null;
 
-      constructor(private editor: EditorViewType) {
-        this.label = this.loadingLabel("cm-completion-metadata-loading");
-        this.stopWatchingMetadata = watch(options.completion.metadataLoading, () => this.queueRefresh());
-        this.stopWatchingScope = watch(
-          () => (props.databaseType === "saphana" ? [props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion] : undefined),
-          (_scope, previousScope) => {
-            if (previousScope && this.emptyPending()) options.modules.closeCompletion(editor);
-          },
-        );
-        this.queueRefresh();
+      constructor(view: EditorViewType) {
+        this.view = view;
+        this.unsubscribeLoading = options.completion.onAsyncLoadingChange(() => {
+          this.sync(this.view, false);
+        });
+        this.sync(view, false);
       }
 
-      private loadingLabel(className: string) {
-        const dom = this.editor.dom.ownerDocument.createElement("div");
-        dom.className = className;
-        dom.setAttribute("role", "status");
-        dom.textContent = t("common.loading");
-        return dom;
+      private asyncKind(): SqlCompletionAsyncLoadingKind | null {
+        return options.completion.getAsyncLoadingKind();
       }
 
-      private emptyPending() {
-        const { state } = this.editor;
-        return options.modules.completionStatus(state) === "pending" && options.modules.currentCompletions(state).length === 0;
+      private status(view: EditorViewType) {
+        return options.modules.completionStatus(view.state);
       }
 
-      private enginePending() {
-        return props.databaseType === "saphana" && this.editor.hasFocus && this.emptyPending();
+      private hasCandidates(view: EditorViewType) {
+        return options.modules.currentCompletions(view.state).length > 0;
+      }
+
+      private needsEmptyTooltip(view: EditorViewType): boolean {
+        return view.hasFocus && this.status(view) === "pending" && !this.hasCandidates(view);
+      }
+
+      private needsInPopupIndicator(view: EditorViewType): boolean {
+        const status = this.status(view);
+        if (!status || !this.hasCandidates(view)) return false;
+        return status === "pending" || this.asyncKind() !== null;
+      }
+
+      private findAutocompleteTooltip(view: EditorViewType): HTMLElement | null {
+        return view.dom.ownerDocument.querySelector<HTMLElement>(`.cm-tooltip-autocomplete.${completionTooltipInstanceClass}`);
+      }
+
+      private clearEmptyTimer() {
+        clearTimeout(this.emptyTimer);
+        this.emptyTimer = undefined;
+      }
+
+      private clearPopupTimer() {
+        clearTimeout(this.popupTimer);
+        this.popupTimer = undefined;
+      }
+
+      private showPopupFooter(view: EditorViewType) {
+        const popup = this.findAutocompleteTooltip(view);
+        if (!popup || !this.needsInPopupIndicator(view)) {
+          this.hidePopupFooter();
+          return;
+        }
+        const kind = this.asyncKind() ?? "metadata";
+        const label = completionLoadingLabel(kind, true);
+        if (!this.popupFooter) {
+          this.popupFooter = createCompletionLoadingElement(view.dom.ownerDocument, "cm-completion-popup-loading", label);
+          this.popupFooter.addEventListener("mousedown", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+          });
+        } else {
+          const labelElement = this.popupFooter.querySelector<HTMLElement>(".cm-completion-loading-label");
+          if (labelElement && labelElement.textContent !== label) labelElement.textContent = label;
+        }
+        if (this.popupHost && this.popupHost !== popup) {
+          delete this.popupHost.dataset.dbxCompletionLoading;
+        }
+        this.popupHost = popup;
+        popup.dataset.dbxCompletionLoading = kind;
+        if (this.popupFooter.parentElement !== popup) {
+          popup.appendChild(this.popupFooter);
+        }
+      }
+
+      private hidePopupFooter() {
+        this.clearPopupTimer();
+        if (this.popupFooter?.parentElement) {
+          this.popupFooter.remove();
+        }
+        if (this.popupHost) {
+          delete this.popupHost.dataset.dbxCompletionLoading;
+          this.popupHost = null;
+        }
+      }
+
+      private sync(view: EditorViewType, resetDelays: boolean) {
+        const wantsEmpty = this.needsEmptyTooltip(view);
+        if (resetDelays || !wantsEmpty) this.clearEmptyTimer();
+        if (this.emptyTimer === undefined && wantsEmpty !== !!view.state.field(completionLoading)) {
+          this.emptyTimer = setTimeout(
+            () => {
+              this.emptyTimer = undefined;
+              const tooltip: Tooltip | null = this.needsEmptyTooltip(view)
+                ? {
+                    pos: view.state.selection.main.head,
+                    above: true,
+                    create: () => ({
+                      dom: createCompletionLoadingElement(view.dom.ownerDocument, "cm-completion-loading", completionLoadingLabel(this.asyncKind(), false)),
+                    }),
+                  }
+                : null;
+              if (view.dom.isConnected || !tooltip) {
+                view.dispatch({ effects: setCompletionLoading.of(tooltip) });
+              }
+            },
+            wantsEmpty ? COMPLETION_LOADING_DELAY_MS : 0,
+          );
+        }
+
+        const wantsInPopup = this.needsInPopupIndicator(view);
+        if (!wantsInPopup) {
+          this.hidePopupFooter();
+          return;
+        }
+        if (this.popupFooter?.parentElement && this.popupHost === this.findAutocompleteTooltip(view)) {
+          this.showPopupFooter(view);
+          return;
+        }
+        if (resetDelays) this.clearPopupTimer();
+        if (this.popupTimer === undefined) {
+          this.popupTimer = setTimeout(() => {
+            this.popupTimer = undefined;
+            this.showPopupFooter(view);
+          }, COMPLETION_LOADING_DELAY_MS);
+        }
       }
 
       update(update: ViewUpdate) {
-        const pending = this.enginePending();
-        if (update.docChanged || update.selectionSet || !pending) this.clearTimer();
-        if (pending && this.timer === undefined && !this.engineLoading) {
-          this.timer = setTimeout(() => {
-            this.timer = undefined;
-            this.engineLoading = this.enginePending();
-            this.queueRefresh();
-          }, 150);
-        }
-        this.queueRefresh();
-      }
-
-      private queueRefresh() {
-        if (this.queued) return;
-        this.queued = true;
-        queueMicrotask(() => {
-          this.queued = false;
-          if (this.destroyed) return;
-          const { editor } = this;
-          const metadataLoading = editor.hasFocus && !!options.modules.completionStatus(editor.state) && options.completion.metadataLoading.value;
-          const listId = editor.contentDOM.getAttribute("aria-controls");
-          const popup = listId ? editor.dom.ownerDocument.getElementById(listId)?.closest(".cm-tooltip-autocomplete") : null;
-          const showTop = !popup && (metadataLoading || (this.engineLoading && this.enginePending()));
-          if (!metadataLoading || !popup) this.label.remove();
-          if (showTop !== !!editor.state.field(completionLoading)) {
-            const tooltip = showTop ? { pos: editor.state.selection.main.head, above: true, create: () => ({ dom: this.loadingLabel("cm-completion-loading") }) } : null;
-            editor.dispatch({ effects: setCompletionLoading.of(tooltip) });
-          }
-          // Clear the top tooltip before attaching the footer outside the listbox.
-          if (metadataLoading && popup && this.label.parentElement !== popup) popup.append(this.label);
-        });
-      }
-
-      private clearTimer() {
-        clearTimeout(this.timer);
-        this.timer = undefined;
-        this.engineLoading = false;
+        this.view = update.view;
+        this.sync(update.view, update.docChanged || update.selectionSet);
       }
 
       destroy() {
-        this.destroyed = true;
-        this.clearTimer();
-        this.stopWatchingMetadata();
-        this.stopWatchingScope();
-        this.label.remove();
+        this.unsubscribeLoading?.();
+        this.unsubscribeLoading = null;
+        this.clearEmptyTimer();
+        this.hidePopupFooter();
       }
     },
   );
   const completionLoadingTheme = EditorView.baseTheme({
     ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none", whiteSpace: "nowrap" },
-    ".cm-completion-metadata-loading": { padding: "4px 12px", color: "var(--muted-foreground)" },
-    ".cm-tooltip-autocomplete > .cm-completion-metadata-loading": { borderTop: "1px solid var(--border)" },
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
@@ -534,21 +617,11 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       compareCompletions: (a, b) => compareSqlCompletions(a, b, settingsStore.editorSettings.sortCompletionColumnsAlphabetically),
       // Keep normal completion lists virtualized; batch-field selection needs every row in the DOM.
       maxRenderedOptions: batchSelection.expandedRendering ? Number.MAX_SAFE_INTEGER : 100,
+      tooltipClass: () => completionTooltipInstanceClass,
       optionClass: (completion) => ((completion as QueryCompletionOption).dbxBatchColumnSelectionAction ? "cm-batch-column-selection-action" : ""),
       addToOptions: [
         { position: 5, render: renderBatchColumnSelectionActionMarker },
         { position: 10, render: renderBatchColumnSelectionCheckbox },
-        {
-          position: 40,
-          render(completion) {
-            const prefix = (completion as QueryCompletionOption).dbxSourcePrefix;
-            if (!prefix) return null;
-            const label = document.createElement("span");
-            label.className = "dbx-completion-source-prefix";
-            label.textContent = prefix;
-            return label;
-          },
-        },
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
@@ -818,6 +891,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
         },
         { decorations: (value) => value.decorations },
       ),
+      createSqlAliasRenameHighlightExtension(),
       sqlSemanticHighlightTheme(EditorView),
       sqlFunctionHighlightPlugin,
       shellLineCommentTheme(EditorView),

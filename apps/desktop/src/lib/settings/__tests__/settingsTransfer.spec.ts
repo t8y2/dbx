@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
-import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, editorSettingsDraftPatchFromSettings } from "../editorSettingsDraft";
+import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
 
@@ -24,19 +24,6 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
-  it("round-trips the compact completion opt-out and leaves it in place when an older file omits it", () => {
-    const disabled = { ...DEFAULT_EDITOR_SETTINGS, compactSqlCompletionSources: false };
-    const imported = parseSettingsTransferFile(serializeSettingsTransfer(disabled));
-    expect(imported).toMatchObject({ ok: true, value: { editorSettings: { compactSqlCompletionSources: false } } });
-    expect(transferCategoryForKey("compactSqlCompletionSources")).toBe("editor");
-    expect(parseSettingsTransferFile(fileWith({ compactSqlCompletionSources: "false" })).ok).toBe(false);
-
-    const legacy = parseSettingsTransferFile(fileWith({ selectFirstCompletionOnOpen: false }));
-    if (!legacy.ok) throw new Error("Expected a valid partial older settings file");
-    const draft = { ...editorSettingsDraftFromSettings(disabled), ...editorSettingsDraftPatchFromSettings(legacy.value.editorSettings) };
-    expect(draft).toMatchObject({ compactSqlCompletionSources: false, selectFirstCompletionOnOpen: false });
-  });
-
   it("preserves enabled caps from upstream and current exports", () => {
     const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
     expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });
@@ -778,6 +765,22 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("imports older formatter backups missing caseWhenLayout and preserves explicit values", () => {
+    const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
+    delete legacy.caseWhenLayout;
+    const legacyResult = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) expect(legacyResult.value.editorSettings.sqlFormatter?.caseWhenLayout).toBe("auto");
+
+    const inlineFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "inline" as const };
+    const inlineResult = parseSettingsTransferFile(fileWith({ sqlFormatter: inlineFormatter }));
+    expect(inlineResult.ok).toBe(true);
+    if (inlineResult.ok) expect(inlineResult.value.editorSettings.sqlFormatter).toEqual(inlineFormatter);
+
+    const invalidResult = parseSettingsTransferFile(fileWith({ sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "compact" } }));
+    expect(invalidResult.ok).toBe(false);
   });
 
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {

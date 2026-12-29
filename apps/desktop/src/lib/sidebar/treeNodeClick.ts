@@ -59,8 +59,6 @@ export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyVal
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
 const toggleLeafNodeTypes = new Set<TreeNodeType>([
-  "oracle-db-link",
-  "native-job",
   "redis-db",
   "mq-tenant",
   "mqtt-topic",
@@ -85,8 +83,6 @@ const toggleLeafNodeTypes = new Set<TreeNodeType>([
   "dameng-job-admin",
   "database-job-admin",
   "postgres-aggregate-functions",
-  "process-list",
-  "server-dashboard",
 ]);
 // These are application entry points rather than database objects. They should
 // always navigate on a single click, even when the user prefers double-click
@@ -316,6 +312,11 @@ export function copyNameForTreeNode(node: TreeNode): string {
   if (tableChildGroupNodeTypes.has(node.type) && node.tableName) return node.tableName;
   if (databaseChildGroupNodeTypes.has(node.type)) return node.schema || node.database || node.label;
   if (node.type === "column") {
+    if (node.meta && "name" in node.meta) return node.meta.name;
+    return node.label.replace(/\s+\(.+\)$/, "");
+  }
+  if (node.type === "partition" || node.type === "subpartition") {
+    if (node.objectName) return node.objectName;
     if (node.meta && "name" in node.meta) return node.meta.name;
     return node.label.replace(/\s+\(.+\)$/, "");
   }

@@ -62,6 +62,7 @@ export interface QueryEditorContextMenuState {
   canImportTableData?: boolean;
   shortcuts: ShortcutSettings;
   expandSelectStar: (() => void) | undefined;
+  renameAlias?: (() => void) | undefined;
   canExplain?: boolean;
   hasContent?: boolean;
   canUndo?: boolean;
@@ -192,6 +193,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   // The menu closes before running its action, so retain this right-click's
   // resolved target instead of reading state after the close handler runs.
   const expandSelectStar = state.expandSelectStar;
+  const renameAlias = state.renameAlias;
   return [
     ...(state.hideExecutionControls
       ? []
@@ -261,9 +263,9 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
             icon: Download,
             disabled: !canExecuteContextSql,
             children: [
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.csv", label: t("editor.contextMenu.exportQueryResultTo", { format: "CSV" }), action: () => actions.exportQueryFromContextMenu("csv") },
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.xlsx", label: t("editor.contextMenu.exportQueryResultTo", { format: "XLSX" }), action: () => actions.exportQueryFromContextMenu("xlsx") },
-              { sidebarActionId: "editor.contextMenu.exportQueryResultTo.txt", label: t("editor.contextMenu.exportQueryResultTo", { format: "TXT" }), action: () => actions.exportQueryFromContextMenu("txt") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "CSV" }), action: () => actions.exportQueryFromContextMenu("csv") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "XLSX" }), action: () => actions.exportQueryFromContextMenu("xlsx") },
+              { sidebarActionId: "editor.contextMenu.exportQueryResultTo", label: t("editor.contextMenu.exportQueryResultTo", { format: "TXT" }), action: () => actions.exportQueryFromContextMenu("txt") },
             ],
           },
         ]),
@@ -275,6 +277,14 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       disabled: !expandSelectStar,
       icon: Table2,
       shortcut: shortcuts.expandSelectStar,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.renameAlias",
+      label: t("editor.contextMenu.renameAlias"),
+      action: () => renameAlias?.(),
+      disabled: !renameAlias,
+      icon: Pencil,
+      shortcut: shortcuts.renameSqlAlias,
     },
     { label: "", separator: true },
     {

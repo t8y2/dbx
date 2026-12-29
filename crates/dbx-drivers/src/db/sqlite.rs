@@ -785,6 +785,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn snapshot_wide_rows_stop_sqlite_at_the_first_over_budget_row() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let pool = connect_path(":memory:").await.unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counter = reads.clone();
+        pool.with_connection(|conn| {
+            conn.create_scalar_function("wide_row", 1, FunctionFlags::SQLITE_UTF8, move |_| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                Ok("x".repeat(64 * 1024))
+            })
+            .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let sql = "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+                   SELECT wide_row(n) AS payload FROM seq";
+        let query = execute_query_with_max_rows(&pool, sql, Some(1));
+        let result = crate::db::QuerySnapshotBudget::new(10_000, 16 * 1024 * 1024).scope(query).await.unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.rows.len(), 255);
+        assert_eq!(reads.load(Ordering::SeqCst), 256);
+
+        reads.store(0, Ordering::SeqCst);
+        let plain = execute_query_with_max_rows(&pool, sql, Some(1)).await.unwrap();
+        assert_eq!(plain.rows.len(), 1);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn progress_read_marks_the_inactivity_clock_for_a_multi_row_select() {
         let pool = connect_path(":memory:").await.expect("connect in-memory SQLite");
         execute_query(&pool, "CREATE TABLE progress_probe (id INTEGER PRIMARY KEY)").await.expect("create table");
@@ -3253,7 +3282,9 @@ pub async fn execute_query_with_max_rows(
         return worker.query(&sql, max_rows).await;
     }
     let pool = pool.clone();
-    tokio::task::spawn_blocking(move || execute_query_blocking(&pool, &sql, max_rows, None))
+    // 阻塞线程不继承异步任务上下文，远程worker仍只请求当前页。
+    let budget = super::QuerySnapshotBudget::current();
+    tokio::task::spawn_blocking(move || execute_query_blocking(&pool, &sql, max_rows, budget))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -3304,6 +3335,7 @@ pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy(
                     max_rows,
                     Some(&clock_for_query),
                     skip_foreign_key_checks,
+                    None,
                 )
             })
             .await
@@ -3367,9 +3399,9 @@ fn execute_query_blocking(
     pool: &SqliteHandle,
     sql: &str,
     max_rows: Option<usize>,
-    progress_clock: Option<&crate::execution::StreamProgressClock>,
+    budget: Option<super::QuerySnapshotBudget>,
 ) -> Result<QueryResult, String> {
-    execute_query_blocking_with_foreign_key_policy(pool, sql, max_rows, progress_clock, false)
+    execute_query_blocking_with_foreign_key_policy(pool, sql, max_rows, None, false, budget)
 }
 
 fn execute_query_blocking_with_foreign_key_policy(
@@ -3378,6 +3410,7 @@ fn execute_query_blocking_with_foreign_key_policy(
     max_rows: Option<usize>,
     progress_clock: Option<&crate::execution::StreamProgressClock>,
     skip_foreign_key_checks: bool,
+    mut budget: Option<super::QuerySnapshotBudget>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
@@ -3387,37 +3420,64 @@ fn execute_query_blocking_with_foreign_key_policy(
         let query_result = if sqlite_statement_returns_rows(sql) {
             let mut stmt = fk_guard.conn.prepare(sql).map_err(|e| e.to_string())?;
             let columns = stmt.column_names().iter().map(|name| name.to_string()).collect::<Vec<_>>();
-            let column_decl_types =
-                stmt.columns().iter().map(|column| column.decl_type().map(str::to_string)).collect::<Vec<_>>();
+            let column_types = stmt
+                .columns()
+                .iter()
+                .map(|column| column.decl_type().unwrap_or_default().to_string())
+                .collect::<Vec<_>>();
+            let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
             let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
             let mut result_rows = Vec::new();
 
-            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let mut truncated = false;
+            'read: while let Some(row) = rows.next().map_err(|e| e.to_string())? {
                 if let Some(progress_clock) = progress_clock {
                     progress_clock.mark();
                 }
-                let mut values = Vec::with_capacity(columns.len());
-                for i in 0..columns.len() {
-                    values.push(value_ref_to_json(
-                        row.get_ref(i).map_err(|e| e.to_string())?,
-                        column_decl_types.get(i).and_then(Option::as_deref),
-                    ));
-                }
-                result_rows.push(values);
-                if result_rows.len() > row_limit {
+                if result_rows.len() >= row_limit {
+                    truncated = true;
                     break;
                 }
-            }
-
-            let truncated = result_rows.len() > row_limit;
-            if truncated {
-                result_rows.truncate(row_limit);
+                let mut values = Vec::with_capacity(columns.len());
+                if let Some(limit) = &mut budget {
+                    if !limit.charge(size_of::<Vec<serde_json::Value>>()) {
+                        truncated = true;
+                        break;
+                    }
+                }
+                for (i, column_type) in column_types.iter().enumerate() {
+                    let raw = row.get_ref(i).map_err(|e| e.to_string())?;
+                    if let Some(limit) = &budget {
+                        // 先检查借用的数据，避免为超限的文本或二进制单元格分配副本。
+                        let bytes = match raw {
+                            ValueRef::Text(bytes) => bytes.len(),
+                            ValueRef::Blob(bytes)
+                                if is_sqlite_text_affinity(Some(column_type)) && std::str::from_utf8(bytes).is_ok() =>
+                            {
+                                bytes.len()
+                            }
+                            ValueRef::Blob(bytes) => bytes.len().saturating_mul(2).saturating_add(2),
+                            _ => 0,
+                        };
+                        if bytes > limit.remaining_bytes {
+                            truncated = true;
+                            break 'read;
+                        }
+                    }
+                    let value = value_ref_to_json(raw, Some(column_type));
+                    if budget.as_mut().is_some_and(|limit| !limit.charge(super::snapshot_value_bytes(&value))) {
+                        truncated = true;
+                        break 'read;
+                    }
+                    values.push(value);
+                }
+                result_rows.push(values);
             }
 
             QueryResult {
                 columns,
                 // Not guessed from the values: an export compares the types of every page.
-                column_types: column_decl_types.into_iter().map(Option::unwrap_or_default).collect(),
+                column_types,
                 deferred_large_value_cells: Vec::new(),
                 column_sortables: vec![],
                 spatial_columns: vec![],

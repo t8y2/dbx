@@ -46,7 +46,7 @@ import { search as cmSearch } from "@codemirror/search";
 import { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import { useQueryEditorDiagnostics } from "./useQueryEditorDiagnostics";
 import { useQueryEditorDocumentState } from "./useQueryEditorDocumentState";
-import type { CompletionMetadataScope, QueryEditorProps } from "./queryEditorTypes";
+import type { QueryEditorProps } from "./queryEditorTypes";
 import { useQueryEditorLayout } from "./useQueryEditorLayout";
 import { useQueryEditorExecution } from "./useQueryEditorExecution";
 import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
@@ -55,6 +55,8 @@ import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
+import EditorRenameAliasPanel from "./EditorRenameAliasPanel.vue";
+import { resolveSqlAliasRenameSession, type SqlAliasRenameSession } from "@/lib/editor/codemirrorSqlAliasRename";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
@@ -107,7 +109,6 @@ import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStor
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
 import { buildSelectStarExpansion, selectStarResultColumnsMatch } from "@/lib/sql/sqlCompletion";
-import { isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 
 import { sqlCompletionContextFromSemantic, sqlSemanticSelectStarIsOnlyProjection, sqlSemanticSelectStarQualifierSql, sqlSemanticSelectStarTableSources } from "@/lib/sql/semantic/completion";
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
@@ -227,8 +228,8 @@ function statementDatabaseType() {
   return queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
 }
 
-const COMPLETION_DEBOUNCE_DELAY_MS = 150;
 const COMPLETION_REMOTE_LATENCY_BUDGET_MS = 120;
+const COMPLETION_DEBOUNCE_DELAY_MS = 150;
 const COMPLETION_TRIGGER_DEFER_DELAY_MS = 50;
 const COMPLETION_TAB_RETRY_DELAY_MS = 16;
 const COMPLETION_TAB_MAX_WAIT_MS = COMPLETION_DEBOUNCE_DELAY_MS + COMPLETION_REMOTE_LATENCY_BUDGET_MS + 100;
@@ -387,6 +388,7 @@ const resultSearchPeer = useQuerySearchScope(
   (text) => searchPanelRef.value?.openSearch(text) ?? false,
 );
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
+const renameAliasPanelRef = ref<InstanceType<typeof EditorRenameAliasPanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
 const selectedSql = ref("");
@@ -643,6 +645,7 @@ interface SelectStarExpansionTarget {
 }
 
 const selectStarExpansionTarget = ref<SelectStarExpansionTarget | null>(null);
+const renameAliasTarget = ref<SqlAliasRenameSession | null>(null);
 
 const canExecuteContextSql = computed(() => executableSql.value.trim().length > 0);
 
@@ -994,6 +997,17 @@ function syncContextMenuState(currentView: EditorViewType, starPosition?: number
   syncEditorSelectionState(currentView);
   previewContextSql.value = resolvePreviewDmlCandidate(previewPosition);
   selectStarExpansionTarget.value = selectStarExpansionTargetForView(currentView, starPosition);
+  renameAliasTarget.value = renameAliasSessionForView(currentView, starPosition);
+}
+
+function renameAliasSessionForView(currentView: EditorViewType, position?: number): SqlAliasRenameSession | null {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return null;
+  const dialectOptions = sqlCompletionDialectOptions();
+  return resolveSqlAliasRenameSession(currentView.state, position, {
+    databaseType: dialectOptions.databaseType,
+    dialect: dialectOptions.dialect,
+    parameterOptions: dialectOptions.parameterOptions,
+  });
 }
 
 function clearScheduledPreviewContextRefresh() {
@@ -1685,6 +1699,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
+  const renameTarget = renameAliasTarget.value;
   return {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
@@ -1699,6 +1714,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
+    renameAlias: renameTarget ? () => void openRenameAlias(renameTarget) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),
     hasContent: (view.value?.state.doc.length ?? 0) > 0,
     canUndo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorUndoDepth?.(view.value.state) ?? 0) > 0,
@@ -1906,6 +1922,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
+        ...binding(shortcuts.renameSqlAlias, (currentView) => openRenameAlias(renameAliasSessionForView(currentView))),
         // The indent commands handle the key in writable documents. When they
         // decline in a read-only view, let Tab/Shift-Tab move focus normally.
         ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
@@ -2135,6 +2152,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     if (target) void expandSelectStar(target);
     return true;
   },
+  renameSqlAlias: (currentView) => openRenameAlias(renameAliasSessionForView(currentView)),
   toggleLineComment: (currentView) => codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false,
   toggleBlockComment: (currentView) => (supportsQueryEditorBlockComments(props.databaseType) ? (codeMirrorRuntime.codeMirrorToggleBlockComment?.(currentView) ?? false) : true),
   selectCurrentStatement: selectCurrentStatementFromView,
@@ -2218,40 +2236,31 @@ function resultColumnsForSelectStar(target: SelectStarExpansionTarget, sql: stri
 async function expandSelectStar(target = selectStarExpansionTarget.value) {
   const currentView = view.value;
   if (!currentView || props.readOnly) return;
-  const database = props.database;
-  if (!target || database == null) return;
+  if (!target) return;
 
-  const originalDocument = currentView.state.doc;
-  const contextKey = () => JSON.stringify([props.tabId, props.connectionId, props.database, props.schema, props.catalog, props.databaseType, props.clientSessionId, props.txnSessionId, props.autoCommit, props.completionContextVersion]);
-  const originalContext = contextKey();
-  const isCurrent = () => view.value === currentView && !props.readOnly && currentView.state.doc === originalDocument && contextKey() === originalContext;
+  const originalDocument = sqlDocumentText(currentView.state.doc);
+  // A wide join can exceed the shared cache capacity before all its
+  // references finish loading. Hold this operation's results directly.
   const generation = completionMetadata.generation;
   let loaded: SqlCompletionColumn[][];
-  let scope: CompletionMetadataScope | undefined;
   try {
-    if (isOracleCompletionDatabase(props.databaseType) && target.references.some((reference) => !reference.schema)) {
-      const schema = await completionMetadata.resolveOracleCompletionSchema();
-      if (!isCurrent()) return;
-      scope = { database, schema };
-    }
-    loaded = await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference, scope)));
+    loaded = await Promise.all(target.references.map((reference) => ensureColumnsForTable(reference, reference)));
   } catch (error) {
-    if (!isCurrent()) return;
     console.warn("expandSelectStar: failed to load columns", error);
     toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
     return;
   }
 
-  if (generation !== completionMetadata.generation || completionMetadata.invalidated || !isCurrent() || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
+  if (generation !== completionMetadata.generation || completionMetadata.invalidated || view.value !== currentView || sqlDocumentText(currentView.state.doc) !== originalDocument || currentView.state.sliceDoc(target.from, target.to) !== "*") return;
   const columnsByReference = new Map<string, SqlCompletionColumn[]>();
   for (const [index, reference] of target.references.entries()) {
     const columns = loaded[index];
-    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, sqlDocumentText(originalDocument)) : [];
+    const expansionColumns = columns?.length ? columns : target.references.length === 1 ? resultColumnsForSelectStar(target, originalDocument) : [];
     if (expansionColumns.length === 0) {
       toast(t("editor.contextMenu.expandSelectStarUnavailable"), 3000);
       return;
     }
-    columnsByReference.set(completionCacheKey(reference, scope), expansionColumns);
+    columnsByReference.set(completionCacheKey(reference), expansionColumns);
   }
   const expansion = buildSelectStarExpansion(target.context, columnsByReference, props.dialect, target.qualifierSql, props.databaseType, {
     autoAliasTables: settingsStore.editorSettings.autoAliasTables,
@@ -2852,7 +2861,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               run: createQueryEditorEscapeHandler({
                 clearBatchSelection: clearBatchColumnSelectionSession,
                 cancelPendingAcceptance: () => {
-                  completion.invalidateRequests();
+                  clearDeferredCompletionTrigger();
                   clearPendingCompletionEnter();
                   clearPendingCompletionTab();
                 },
@@ -2912,7 +2921,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 insertedLength += inserted.length;
                 removedLength += toA - fromA;
               });
-              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression();
+              const isRefactorRename = update.transactions.some((tr) => tr.isUserEvent("refactor.renameAlias"));
+              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression() || isRefactorRename;
               if (!suppressCompletionAutoStart && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
@@ -2942,7 +2952,6 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           // Clear activeCompletionOrigin when the completion session ends.
           if (initializedRuntime.codeMirrorCompletionStatus) {
             const status = initializedRuntime.codeMirrorCompletionStatus(update.state) ?? null;
-            completion.syncMetadataCompletion(status);
             if (status === null) {
               completion.activeOrigin = null;
               clearBatchColumnSelectionSession();
@@ -2979,7 +2988,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             return insertDroppedTableReference(currentView, event);
           },
           blur(_event, currentView) {
-            completion.invalidateRequests();
+            clearDeferredCompletionTrigger();
             imeCompositionActive = false;
             imeCompositionRecovered = false;
             // Focus moving to the sidebar or toolbar is when the tab's selection is read (locate at cursor).
@@ -3291,7 +3300,7 @@ watch(
 
 prefetchCompletionTablesIfEnabled();
 
-watch([() => props.clientSessionId, () => props.txnSessionId, () => props.autoCommit, () => props.completionContextVersion, () => props.connectionId && connectionStore.getConfig(props.connectionId)?.username], () => {
+watch([() => props.clientSessionId, () => props.completionContextVersion, () => props.connectionId && connectionStore.getConfig(props.connectionId)?.username], () => {
   completion.invalidateRequests();
   refreshCompletionCache();
   setSemanticDiagnostics([]);
@@ -3495,7 +3504,7 @@ function applyEditorCompletionExtension() {
 }
 
 watch(
-  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.compactSqlCompletionSources, settingsStore.editorSettings.completionAutoActivationDelayMs],
+  () => [settingsStore.editorSettings.snippets, settingsStore.editorSettings.sortCompletionColumnsAlphabetically, settingsStore.editorSettings.selectFirstCompletionOnOpen, settingsStore.editorSettings.completionAutoActivationDelayMs],
   () => {
     applyEditorCompletionExtension();
   },
@@ -3618,6 +3627,18 @@ function openSearch(): boolean {
 
 function openGotoLine(): boolean {
   return gotoLinePanelRef.value?.openGotoLine() ?? false;
+}
+
+function openRenameAlias(target?: SqlAliasRenameSession | null): boolean {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return false;
+  const currentView = view.value;
+  if (!currentView) return false;
+  const session = target === undefined ? renameAliasSessionForView(currentView) : target;
+  if (!session) {
+    toast(t("editor.renameAlias.unavailable"), 2500);
+    return true;
+  }
+  return renameAliasPanelRef.value?.openRenameAlias(session) ?? false;
 }
 
 function openReplace(): boolean {
@@ -3758,6 +3779,7 @@ defineExpose({
   focusEditor,
   openSearch,
   openReplace,
+  openRenameAlias,
   scrollCursorIntoView,
   beginExecutionViewportTracking,
   acceptGutterExecutionViewport,
@@ -3793,7 +3815,16 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel
+      ref="searchPanelRef"
+      :view="view"
+      :switch-to-results="resultSearchPeer"
+      docked
+      @open="
+        gotoLinePanelRef?.closeGotoLine();
+        renameAliasPanelRef?.closeRenameAlias(false);
+      "
+    />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div
@@ -3818,7 +3849,25 @@ defineExpose({
         />
       </QueryEditorContextMenu>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
-      <EditorGotoLinePanel ref="gotoLinePanelRef" :view="view" @open="searchPanelRef?.closeSearch()" />
+      <EditorGotoLinePanel
+        ref="gotoLinePanelRef"
+        :view="view"
+        @open="
+          searchPanelRef?.closeSearch();
+          renameAliasPanelRef?.closeRenameAlias(false);
+        "
+      />
+      <EditorRenameAliasPanel
+        ref="renameAliasPanelRef"
+        :view="view"
+        :database-type="props.databaseType"
+        :dialect="sqlBehaviorDialect()"
+        :parameter-options="sqlCompletionDialectOptions().parameterOptions"
+        @open="
+          searchPanelRef?.closeSearch();
+          gotoLinePanelRef?.closeGotoLine();
+        "
+      />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />

@@ -3885,12 +3885,13 @@ function continuesSqlServerStatement(sql: string, from: number): boolean {
 
 /** `SET NOCOUNT ON EXEC dbo.report` arrives as one statement when nothing separates its parts. */
 function sqlServerStatementParts(sql: string): string[] {
-  return splitSqlStatementRanges(sql, "sqlserver").flatMap((statement) => {
-    const starts = splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true })
-      .map((part) => part.from)
-      .filter((from, index) => index === 0 || !continuesSqlServerStatement(sql, from));
-    return starts.map((from, index) => sql.slice(from, starts[index + 1] ?? statement.to));
-  });
+  const parts: Array<{ from: number; to: number }> = [];
+  for (const { from, to } of sqlServerResultStatementRanges(sql)) {
+    const previous = parts[parts.length - 1];
+    if (previous && continuesSqlServerStatement(sql, from)) previous.to = to;
+    else parts.push({ from, to });
+  }
+  return parts.map(({ from, to }) => sql.slice(from, to));
 }
 
 /** Clearing a database sort executes the base SQL directly. A single range
@@ -3906,10 +3907,20 @@ export function isSqlServerSortableQuery(sql: string): boolean {
   return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
 }
 
-/** Skips the given keywords, and the row count after TOP. */
-function skipSqlServerKeywords(sql: string, from: number, keywords: ReadonlySet<string>): number {
+// 结果归属需要原始语句边界，执行范围会合并 DECLARE 和后续引用它的查询。
+export function sqlServerResultStatementRanges(sql: string, parameterOptions?: SqlParameterOptions): RawStatement[] {
+  return splitSqlStatementRanges(sql, "sqlserver", parameterOptions).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true }));
+}
+
+const SQLSERVER_WRITE_KEYWORDS = new Set(["ALTER", "CREATE", "DELETE", "DROP", "INSERT", "INTO", "MERGE", "TRUNCATE", "UPDATE"]);
+const SQLSERVER_WRITE_TARGET_PREFIXES = new Set(["EXISTS", "FROM", "IF", "INTO", "TABLE", "TOP"]);
+const SQLSERVER_INDEX_KEYWORDS = new Set(["CLUSTERED", "INDEX", "NONCLUSTERED", "UNIQUE"]);
+const SQLSERVER_SESSION_OBJECT = /^(?:@|#(?!#))[\p{L}\p{N}_@$#]+/u;
+
+/** Where the target starts in `DELETE TOP (5) FROM #rows` or `DROP TABLE IF EXISTS #rows`, given the end of the first word. */
+function sqlServerWriteTargetStart(sql: string, from: number): number {
   let pos = from;
-  for (let token = nextSqlWordToken(sql, pos, "sqlserver"); token && keywords.has(token.word); token = nextSqlWordToken(sql, pos, "sqlserver")) {
+  for (let token = nextSqlWordToken(sql, pos, "sqlserver"); token && SQLSERVER_WRITE_TARGET_PREFIXES.has(token.word); token = nextSqlWordToken(sql, pos, "sqlserver")) {
     pos = token.end;
     if (token.word !== "TOP") continue;
     pos = skipSqlTrivia(sql, pos, sql.length, "sqlserver");
@@ -3918,14 +3929,9 @@ function skipSqlServerKeywords(sql: string, from: number, keywords: ReadonlySet<
   return skipSqlTrivia(sql, pos, sql.length, "sqlserver");
 }
 
-const SQLSERVER_WRITE_KEYWORDS = new Set(["ALTER", "CREATE", "DELETE", "DROP", "INSERT", "INTO", "MERGE", "TRUNCATE", "UPDATE"]);
-const SQLSERVER_WRITE_TARGET_PREFIXES = new Set(["EXISTS", "FROM", "IF", "INTO", "TABLE", "TOP"]);
-const SQLSERVER_INDEX_KEYWORDS = new Set(["CLUSTERED", "INDEX", "NONCLUSTERED", "UNIQUE"]);
-const SQLSERVER_SESSION_OBJECT = /^(?:@|#(?!#))[\p{L}\p{N}_@$#]+/u;
-
 /** `@rows` and `#rows` vanish with the session, so writing to them again changes nothing lasting. `##rows` is shared. */
 function sqlServerWritesSessionObject(sql: string, keyword: string, from: number): boolean {
-  let pos = skipSqlServerKeywords(sql, from, SQLSERVER_WRITE_TARGET_PREFIXES);
+  let pos = sqlServerWriteTargetStart(sql, from);
   for (;;) {
     const name = SQLSERVER_SESSION_OBJECT.exec(sql.slice(pos))?.[0];
     if (!name) return false;
@@ -3950,23 +3956,15 @@ function sqlServerSqlHasWrite(sql: string): boolean {
   });
 }
 
-const SQLSERVER_SELECT_MODIFIERS = new Set(["ALL", "DISTINCT", "PERCENT", "TIES", "TOP", "WITH"]);
 const SQLSERVER_GRIDLESS_KEYWORDS = new Set(["ALTER", "CLOSE", "COMMIT", "CREATE", "DEALLOCATE", "DECLARE", "DENY", "DROP", "GRANT", "OPEN", "PRINT", "RAISERROR", "RETURN", "REVOKE", "ROLLBACK", "SAVE", "SET", "TRUNCATE", "USE"]);
-
-/** `SELECT @total = COUNT(*) ...` stores its values instead of returning a grid. */
-function sqlServerSelectAssignsVariable(sql: string, selectEnd: number): boolean {
-  const pos = skipSqlServerKeywords(sql, selectEnd, SQLSERVER_SELECT_MODIFIERS);
-  const name = sql[pos] === "@" ? SQLSERVER_SESSION_OBJECT.exec(sql.slice(pos))?.[0] : undefined;
-  return name !== undefined && /^[-+*/%&|^]?=/.test(sql.slice(skipSqlTrivia(sql, pos + name.length, sql.length, "sqlserver")));
-}
 
 /** How many grids a statement returns, or undefined when only running it can tell. */
 function sqlServerGridCount(sql: string): 0 | 1 | undefined {
-  const { words, ends } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
-  if (isSqlServerSortableQuery(sql)) return sqlServerSelectAssignsVariable(sql, ends[words.indexOf("SELECT")]!) ? 0 : 1;
+  if (isSqlServerSortableQuery(sql)) return 1;
   if (startsWithSqlServerModuleDdl(sql, 0)) return 0;
   const parts = sqlServerStatementParts(sql);
   if (parts.length > 1) return parts.every((part) => sqlServerGridCount(part) === 0) ? 0 : undefined;
+  const { words } = topLevelWordsInRange(sql, 0, sql.length, "sqlserver");
   const keyword = words[0] ?? "";
   // The splitter keeps `CREATE TABLE #ids (id INT) SELECT ...` together.
   if (SQLSERVER_GRIDLESS_KEYWORDS.has(keyword)) return words.some((word) => word === "SELECT" || word === "EXEC" || word === "EXECUTE") ? undefined : 0;
@@ -4008,7 +4006,8 @@ export interface SqlServerGridSource {
 /**
  * Finds the statement behind each grid in SQL Server's flat result list. Blocks and procedures
  * return any number of grids, so only grids counted from the start, from the end, or as the first
- * one of a single such statement are certain. Everything else stays undefined.
+ * one of a single such statement are certain. Everything else stays undefined. Scripts that use
+ * variables are mapped by `sqlServerVariableBatchSources` instead.
  */
 export function sqlServerGridSources(statements: readonly string[], results: readonly SqlServerResultShape[]): Array<SqlServerGridSource | undefined> {
   const counts = statements.map((statement) => sqlServerGridCount(statement));

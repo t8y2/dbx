@@ -1,3 +1,4 @@
+import { reconnectFailureKind } from "@/lib/connection/connectionHealth";
 import { createPoolWarmup } from "./poolWarmup";
 import { type createConnectionStatus, CONNECTION_ATTEMPT_CANCELLED_MESSAGE, SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE, connectionErrorMessage, isSupersededConnectionAttempt, isCancelledConnectionAttempt } from "./connectionStatus";
 import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
@@ -54,9 +55,7 @@ interface ConnectionLifecycleOptions {
   connectedIds: Ref<Set<string>>;
   tunnelProfileStore: ReturnType<typeof useTunnelProfileStore>;
   connections: Ref<ConnectionConfig[]>;
-  persistConnections: (configs: ConnectionConfig[], removedIds?: string[]) => Promise<void>;
-  runConnectionConfigWrite: <T>(connectionId: string, write: () => Promise<T>) => Promise<T>;
-  scheduleRelationalNavigationInitialization: (connectionId: string) => void;
+  persistConnections: (configs?: ConnectionConfig[], removedIds?: string[]) => Promise<void>;
   rebuildTreeNodes: () => void;
   normalizeConnection: (config: ConnectionConfig) => ConnectionConfig;
   ensureSqlServerLegacyCompatibilityComponentInstalled: (config: ConnectionConfig) => Promise<void>;
@@ -92,8 +91,6 @@ export function createConnectionLifecycle({
   tunnelProfileStore,
   connections,
   persistConnections,
-  runConnectionConfigWrite,
-  scheduleRelationalNavigationInitialization,
   rebuildTreeNodes,
   normalizeConnection,
   ensureSqlServerLegacyCompatibilityComponentInstalled,
@@ -139,11 +136,11 @@ export function createConnectionLifecycle({
   const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
   const { warmConnection, clearPoolWarmup } = createPoolWarmup((id) => connectedIds.value.has(id));
   const connectingIds = ref<Set<string>>(new Set());
-  const connectInFlight = new Map<string, Promise<void>>();
+  const connectInFlight = new Map<string, Promise<unknown>>();
   // 自动重连冷却：连接 id -> 冷却截止时间（Unix 毫秒）与最近一次失败。
   // 只拦「自动/被动」重连；connect() 与 forceReconnect 会清掉它。
   const automaticReconnectBlockedUntil = new Map<string, number>();
-  const automaticReconnectBlockedError = new Map<string, unknown>();
+  const automaticReconnectBlockedError = new Map<string, { error: unknown; database?: string }>();
   const automaticReconnectFailureCount = new Map<string, number>();
   const disconnectInFlight = new Map<string, Promise<void>>();
   const credentialCloseInFlight = new Map<string, Promise<void>>();
@@ -434,8 +431,10 @@ export function createConnectionLifecycle({
   }
 
   /** 自动重连退避中？（只用于非用户显式触发的重连，见 ensureConnected） */
-  function automaticReconnectCooldownRemainingMs(connectionId: string): number {
-    return Math.max(0, (automaticReconnectBlockedUntil.get(connectionId) ?? 0) - Date.now());
+  function automaticReconnectCooldownRemainingMs(config: ConnectionConfig): number {
+    const database = automaticReconnectBlockedError.get(config.id)?.database;
+    if (database !== undefined && database !== (config.database ?? "")) return 0;
+    return Math.max(0, (automaticReconnectBlockedUntil.get(config.id) ?? 0) - Date.now());
   }
 
   function clearAutomaticReconnectCooldown(connectionId: string) {
@@ -444,10 +443,32 @@ export function createConnectionLifecycle({
     automaticReconnectFailureCount.delete(connectionId);
   }
 
-  function noteAutomaticReconnectFailure(connectionId: string, error: unknown) {
+  function resetConnectionAttemptsForConfigChange(connectionId: string) {
+    // 保存新配置后不能再等待旧握手，迟到的结果沿用本地取消流程处理。
+    cancelLocalConnectionAttempt(connectionId);
+    clearAutomaticReconnectCooldown(connectionId);
+    bumpConnectionStateRevision(connectionId);
+  }
+
+  function noteAutomaticReconnectFailure(config: ConnectionConfig, error: unknown) {
+    const connectionId = config.id;
+    const kind = reconnectFailureKind(error);
+    automaticReconnectBlockedError.set(connectionId, { error, database: kind === "database" ? (config.database ?? "") : undefined });
+    if (kind === "capacity") {
+      // 连接上限会随其他会话释放而恢复，连续满载也只等待一个冷却窗口。
+      automaticReconnectFailureCount.delete(connectionId);
+      automaticReconnectBlockedUntil.set(connectionId, Date.now() + AUTOMATIC_RECONNECT_BACKOFF_MS[0]);
+      return;
+    }
+    if (kind === "auth" || kind === "database") {
+      // 鉴权/账号/主机封禁/TLS 证书错误立即熔断，库权限拒绝只拦同库的后台自动重试
+      // （避免触发内网 IDS/IPS 爆破误报或 MySQL max_connect_errors 封禁，#14824）。
+      automaticReconnectFailureCount.delete(connectionId);
+      automaticReconnectBlockedUntil.set(connectionId, Number.POSITIVE_INFINITY);
+      return;
+    }
     const failures = (automaticReconnectFailureCount.get(connectionId) ?? 0) + 1;
     automaticReconnectFailureCount.set(connectionId, failures);
-    automaticReconnectBlockedError.set(connectionId, error);
     if (failures > AUTOMATIC_RECONNECT_BACKOFF_MS.length) {
       // 连续多次失败：停止自动重连，等用户显式重试（避免第三方安全客户端被无限触发）。
       automaticReconnectBlockedUntil.set(connectionId, Number.POSITIVE_INFINITY);
@@ -457,7 +478,7 @@ export function createConnectionLifecycle({
   }
 
   function automaticReconnectCooldownError(connectionId: string): Error {
-    const lastError = automaticReconnectBlockedError.get(connectionId);
+    const lastError = automaticReconnectBlockedError.get(connectionId)?.error;
     return lastError instanceof Error ? lastError : new Error(connectionErrorMessage(lastError));
   }
 
@@ -569,20 +590,20 @@ export function createConnectionLifecycle({
 
   async function persistRememberedConnectionPassword(config: ConnectionConfig, rememberPassword: boolean, expectedConfigFingerprint: string, localAttempt: number): Promise<string | undefined> {
     if (!rememberPassword || !isCurrentLocalConnectionAttempt(config.id, localAttempt)) return;
-    return runConnectionConfigWrite(config.id, async () => {
-      const initial = getConfig(config.id);
-      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !initial || connectionConfigFingerprint(initial) !== expectedConfigFingerprint) return;
-      await persistConnections([{ ...initial, password: config.password, save_password: true }]);
-      const current = getConfig(config.id);
-      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
-        await persistConnections(current && !current.one_time ? [current] : [], current && !current.one_time ? [] : [config.id]);
-        return;
-      }
-      const committed = { ...current, password: config.password, save_password: true };
-      connections.value = connections.value.map((connection) => (connection.id === config.id ? committed : connection));
-      rebuildTreeNodes();
-      return connectionConfigFingerprint(committed);
-    });
+    const index = connections.value.findIndex((connection) => connection.id === config.id);
+    if (index < 0) return;
+    if (connectionConfigFingerprint(connections.value[index]) !== expectedConfigFingerprint) return;
+    const nextConnections = [...connections.value];
+    nextConnections[index] = { ...nextConnections[index], password: config.password, save_password: true };
+    await persistConnections(nextConnections);
+    const current = getConfig(config.id);
+    if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
+      await persistConnections();
+      return;
+    }
+    connections.value = nextConnections;
+    rebuildTreeNodes();
+    return connectionConfigFingerprint(nextConnections[index]!);
   }
 
   async function connectDbOnce(config: ConnectionConfig, localAttempt: number): Promise<{ id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }> {
@@ -663,7 +684,7 @@ export function createConnectionLifecycle({
     clearAutomaticReconnectCooldown(config.id);
     const localAttempt = beginLocalConnectionAttempt(config.id);
     const metadataRevision = connectionStateRevision(config.id);
-    try {
+    const connectPromise = (async () => {
       let rememberPassword = false;
       if (passwordChangeState === "ready") {
         const prompted = await ensureConnectionPassword({ ...config, password: "", save_password: false }, true);
@@ -740,23 +761,33 @@ export function createConnectionLifecycle({
       try {
         metadataConfigFingerprint = (await persistRememberedConnectionPassword(config, rememberPassword, expectedConfigFingerprint, localAttempt)) ?? expectedConfigFingerprint;
       } catch (error) {
-        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) setConnectionError(id, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }), true);
+        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) setConnectionError(id, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }));
       }
       ensureLocalConnectionAttemptActive(config.id, localAttempt);
       if (config.db_type !== "plugin" && !refreshMetadataBeforeReady) void refreshConnectedDatabaseInfo(id, { ...config, id }, metadataConfigFingerprint, isCurrentMetadata);
-      scheduleRelationalNavigationInitialization(id);
       return id;
+    })();
+    connectInFlight.set(config.id, connectPromise);
+    try {
+      return await connectPromise;
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(config.id, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !isCurrentConnectionStateRevision(config.id, metadataRevision)) throw e;
       if (isCancelledConnectionAttempt(e) || isSupersededConnectionAttempt(e)) {
-        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) clearConnectionError(config.id);
+        clearConnectionError(config.id);
       } else {
         recordConnectionError(config.id, e);
+        // 显式连接失败同样写入被动重连冷却/熔断，避免后台轮询或补全立刻补刀重试
+        // （手动再次点击 connect/ensureConnected 永远不经过被动冷却门禁）。
+        noteAutomaticReconnectFailure(config, e);
       }
       throw e;
     } finally {
+      if (connectInFlight.get(config.id) === connectPromise) {
+        connectInFlight.delete(config.id);
+      }
       finishLocalConnectionAttempt(config.id, localAttempt);
     }
   }
@@ -949,7 +980,10 @@ export function createConnectionLifecycle({
     const stateRevision = bumpConnectionStateRevision(connectionId);
     // 先写标记再清理：清理过程中存活下来的页签（未保存草稿、keep-tabs 模式）一旦被
     // 重新挂载，也不该在这一刻把连接连回来。
-    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
+    if (options.markClosedByUser !== false) {
+      markConnectionClosedByUser(connectionId);
+      clearAutomaticReconnectCooldown(connectionId);
+    }
     const shouldRemoveOneTimeConnection = getConfig(connectionId)?.one_time === true;
     const shouldRetireCredential = options.markClosedByUser !== false && getConfig(connectionId)?.save_password === false;
     if (!shouldRetireCredential && hasSqlServerActivityTraceForConnection(connectionId)) {
@@ -1059,7 +1093,7 @@ export function createConnectionLifecycle({
     };
     // 改密码后的退役是系统侧断开：用户随后会显式重连，写"用户已关闭"标记只会让
     // 页签界面在重连期间多停一档空态。
-    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections([getConfig(connectionId)!])]);
+    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections()]);
     if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
     try {
       const hasCredential = await api.sessionCredentialStatus(connectionId);
@@ -1161,7 +1195,8 @@ export function createConnectionLifecycle({
     // 在窗口内不再发起新的 connectDb。用户手动点击/显式重试永远不经过这里，不会被拦。
     // 第三方安全/零信任客户端会为每次新连接做一次授权检查并弹原生框，这一步把
     // “每个后台 tick 重连一次”收敛成少量失败，而不是一屏弹框。
-    if (options.passive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(connectionId) > 0) {
+    const effectivePassive = options.passive === true || isSidebarSearchLoad(connectionId);
+    if (effectivePassive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(config) > 0) {
       throw automaticReconnectCooldownError(connectionId);
     }
     const localAttempt = beginLocalConnectionAttempt(connectionId);
@@ -1235,7 +1270,7 @@ export function createConnectionLifecycle({
       try {
         metadataConfigFingerprint = (await persistRememberedConnectionPassword(config, rememberPassword, expectedConfigFingerprint, localAttempt)) ?? expectedConfigFingerprint;
       } catch (error) {
-        if (isCurrentLocalConnectionAttempt(connectionId, localAttempt)) setConnectionError(connectionId, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }), true);
+        if (isCurrentLocalConnectionAttempt(connectionId, localAttempt)) setConnectionError(connectionId, i18n.global.t("connection.rememberPasswordSaveFailed", { message: connectionErrorMessage(error) }));
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
       if (config.db_type !== "plugin" && !refreshMetadataBeforeReady) void refreshConnectedDatabaseInfo(connectionId, config, metadataConfigFingerprint, isCurrentMetadata);
@@ -1243,10 +1278,9 @@ export function createConnectionLifecycle({
     connectInFlight.set(connectionId, connectPromise);
     try {
       await connectPromise;
-      clearAutomaticReconnectCooldown(connectionId);
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+      clearAutomaticReconnectCooldown(connectionId);
       if (options.activate !== false) activeConnectionId.value = connectionId;
-      scheduleRelationalNavigationInitialization(connectionId);
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(connectionId, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
@@ -1258,6 +1292,7 @@ export function createConnectionLifecycle({
       if (isSupersededConnectionAttempt(e) && connectedIds.value.has(connectionId)) {
         return;
       }
+      if (!isCurrentLocalConnectionAttempt(connectionId, localAttempt) || !isCurrentConnectionStateRevision(connectionId, metadataRevision)) throw e;
       // 后台搜索触发的重连失败只留一行提示，避免把完整驱动错误（如旧版 SQL Server 的 TLS 提示）
       // 记到连接节点上，也避免搜索每轮都重复报同一个错。
       if (isSidebarSearchLoad(connectionId) && !isSupersededConnectionAttempt(e)) recordSidebarSearchConnectionFailure(connectionId, e);
@@ -1265,8 +1300,9 @@ export function createConnectionLifecycle({
       if (replacingSession && isCurrentConnectionStateRevision(connectionId, metadataRevision)) {
         void notifyConnectionStateChanged({ connectionId });
       }
-      // 只有后台/被动路径的失败才计入退避；用户主动发起的失败不惩罚后续用户操作。
-      if (options.passive && !isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(connectionId, e);
+      // 任何非取消/非被取代的连接失败都记录被动重连退避/熔断，防止后台路径立刻补刀重试；
+      // 用户主动点击入口不走被动冷却门禁，不会被拦。
+      if (!isSupersededConnectionAttempt(e)) noteAutomaticReconnectFailure(config, e);
       clearConnectionNodeLoading(connectionId);
       throw e;
     } finally {
@@ -1291,6 +1327,7 @@ export function createConnectionLifecycle({
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
+    resetConnectionAttemptsForConfigChange,
     isConnectionClosedByUser,
     clearConnectionClosedByUser,
     disconnect,

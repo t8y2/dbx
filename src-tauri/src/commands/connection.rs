@@ -562,12 +562,10 @@ mod tests {
             visible_databases: None,
             visible_database_patterns: None,
             visible_schemas: None,
-            schema_visibility: None,
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
             show_native_jobs: None,
-            show_extensions: None,
             show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
@@ -2706,6 +2704,7 @@ async fn connect_db_inner(
         state.remove_connection_pools_detached_checked(&id).await?;
     }
     drop_nacos_adapters_for_connection_ids(state.inner(), std::slice::from_ref(&id)).await;
+    let lifecycle = state.connection_lifecycle_snapshot(&id);
     let prepared = state.connection_endpoint_attempt(&id, &db_config).await?;
     let mut cancellation = dbx_core::connection::ZooKeeperTransportCancellation::new(state.inner(), &id, &prepared);
     let result = async {
@@ -3166,7 +3165,8 @@ async fn connect_db_inner(
         Ok(ConnectionConnectResult { id: id.clone(), oracle_connect_variant })
     }
     .await;
-    if result.is_err() {
+    if let Err(ref error) = result {
+        state.record_pool_auth_failure_if_current(&id, &id, &lifecycle, Some(attempt), error).await;
         state.reset_connection_transport_if_current(&id, &prepared.stamp).await;
     }
     cancellation.disarm();
@@ -3509,23 +3509,6 @@ pub async fn save_connection_database_info(
     database_info: Option<DatabaseConnectionInfo>,
 ) -> Result<(), String> {
     state.save_connection_database_info(&connection_id, database_info).await
-}
-
-#[tauri::command]
-pub async fn capture_postgres_schema_rename_target(
-    state: State<'_, Arc<AppState>>,
-    connection_id: String,
-    endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
-) -> Result<Option<String>, String> {
-    state.capture_postgres_schema_rename_target(&connection_id, &endpoint, "desktop", None, false).await
-}
-
-#[tauri::command]
-pub async fn save_postgres_schema_rename_preferences(
-    state: State<'_, Arc<AppState>>,
-    update: dbx_core::storage::PostgresSchemaRenamePreferenceUpdate,
-) -> Result<Option<dbx_core::storage::PostgresSchemaRenamePreferences>, String> {
-    state.save_postgres_schema_rename_preferences(update, "desktop").await
 }
 
 #[derive(serde::Serialize)]

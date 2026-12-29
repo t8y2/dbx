@@ -6615,7 +6615,7 @@ public final class DbxJdbcPlugin {
 
         if (fullPrecisionIntegers && (columnType == Types.TINYINT || columnType == Types.SMALLINT
             || columnType == Types.INTEGER || columnType == Types.BIGINT)) {
-            return rs.getBigDecimal(index);
+            return decimalText(rs.getBigDecimal(index));
         }
 
         if (columnType == Types.BOOLEAN) {
@@ -6698,12 +6698,18 @@ public final class DbxJdbcPlugin {
             return value.toString();
         }
         if (value instanceof BigDecimal decimal) {
-            return decimal;
+            return decimalText(decimal);
         }
         if (value instanceof Number || value instanceof Boolean || value instanceof String) {
             return value;
         }
         return value.toString();
+    }
+
+    // 精确十进制一律按字符串回传：Jackson 把 BigDecimal 写成 JSON number，前端 JSON.parse 再转
+    // double，17 位有效数字的 NUMBER 末位就被改掉（#18049）。Go agent 和原生驱动本来就返回字符串。
+    private static Object decimalText(BigDecimal value) {
+        return value == null ? null : value.toPlainString();
     }
 
     private static String clobToString(Clob clob) throws SQLException {

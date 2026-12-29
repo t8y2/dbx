@@ -82,6 +82,19 @@ final class InterSystemsNumericTest {
     }
 
     @Test
+    void returnsExactDecimalsAsTextSoEveryDigitSurvivesTheUi() throws Exception {
+        // 17 位有效数字的 NUMBER：double 最近的可表示值是 ...773，末位的 4 直接没了（#18049）
+        String[] values = { "2569784.9056603774", "123456789012345678901234567890.123456789", "1.5", "0", null };
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, values, null);
+        JsonNode response = fixture.query("executeQuery");
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(0, fixture.decimalReads);
+        for (int rowIndex = 0; rowIndex < values.length; rowIndex++) {
+            assertValue(values[rowIndex], response.path("result").path("rows").path(rowIndex).path(0));
+        }
+    }
+
+    @Test
     void preservesDriverFailuresAndClosesFailedQueryStatements() throws Exception {
         for (String method : new String[] { "executeQuery", "executeQueryPage" }) {
             Fixture fixture = new Fixture("jdbc:Cache://localhost/USER", Types.INTEGER,
@@ -114,9 +127,9 @@ final class InterSystemsNumericTest {
     private static void assertValue(String expected, JsonNode actual) {
         if (expected == null) assertTrue(actual.isNull());
         else {
-            assertTrue(actual.isNumber(), actual.toString());
-            assertEquals(0, new BigDecimal(expected).compareTo(actual.decimalValue()));
-            assertEquals(expected, actual.toString());
+            // 必须是 JSON 字符串：写成 number 前端 JSON.parse 会按 double 收，末位就被改掉（#18049）
+            assertTrue(actual.isTextual(), actual.toString());
+            assertEquals(expected, actual.asText());
         }
     }
 

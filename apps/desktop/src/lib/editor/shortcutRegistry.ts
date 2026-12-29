@@ -56,6 +56,8 @@ export type ShortcutActionId =
   | "foldAll"
   | "unfoldAll"
   | "editCell"
+  | "openCellDetails"
+  | "openRowDetails"
   | "editTableStructure"
   | "copyCurrentRow"
   | "deleteCurrentRow"
@@ -69,8 +71,10 @@ export type ShortcutActionId =
   | "goToLastPage"
   | "newQuery"
   | "openSettings"
+  | "openPluginCenter"
   | "closeTab"
   | "reopenClosedTab"
+  | "openRecentTabs"
   | "openRecentTables"
   | "closeOtherTabs"
   | "closeAllTabs"
@@ -103,6 +107,7 @@ export type ShortcutActionId =
   | "find"
   | "gotoLine"
   | "goToLastEditLocation"
+  | "goToObjectDefinition"
   | "replace"
   | "refreshData"
   | "toggleResultsPane"
@@ -526,6 +531,18 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: "F2",
   },
   {
+    id: "openCellDetails",
+    labelKey: "grid.openCellDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
+    id: "openRowDetails",
+    labelKey: "grid.openRowDetailsDialog",
+    scope: "grid",
+    defaultShortcut: "",
+  },
+  {
     id: "editTableStructure",
     labelKey: "settings.shortcutEditTableStructure",
     scope: "grid",
@@ -604,6 +621,15 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     defaultShortcut: "Mod+,",
   },
   {
+    // Unbound by default: quick open owns Mod+P and every other Mod+Alt
+    // surface-opening slot is taken (pickers Mod+Alt+C/D/S, search Mod+Alt+F),
+    // so the action waits for the user to pick a free key in settings.
+    id: "openPluginCenter",
+    labelKey: "settings.shortcutOpenPluginCenter",
+    scope: "global",
+    defaultShortcut: "",
+  },
+  {
     id: "closeTab",
     labelKey: "settings.shortcutCloseTab",
     scope: "global",
@@ -614,6 +640,12 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutReopenClosedTab",
     scope: "global",
     defaultShortcut: "Shift+Mod+T",
+  },
+  {
+    id: "openRecentTabs",
+    labelKey: "tabs.recentTabsTitle",
+    scope: "global",
+    defaultShortcut: "",
   },
   {
     id: "openRecentTables",
@@ -814,6 +846,13 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutGoToLastEditLocation",
     scope: "editor",
     defaultShortcut: "Shift+Mod+Backspace",
+  },
+  {
+    id: "goToObjectDefinition",
+    labelKey: "settings.shortcutGoToObjectDefinition",
+    scope: "editor",
+    // F12 opens DevTools in WebView2 before the editor receives the event.
+    defaultShortcut: "Mod+Alt+O",
   },
   {
     id: "replace",

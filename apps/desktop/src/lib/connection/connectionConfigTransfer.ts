@@ -71,6 +71,10 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
 /** Remove every credential-bearing field before creating a plaintext bundle. */
 export function scrubConnectionForPlaintextExport(connection: ConnectionConfig): ConnectionConfig {
   const scrubbed: ConnectionConfig = JSON.parse(JSON.stringify(connection)) as ConnectionConfig;
+  // Plaintext bundles intentionally omit the saved password. Stop the imported
+  // connection from treating the scrubbed empty string as a saved credential
+  // and silently connecting without asking the user for the password.
+  if (connection.password) scrubbed.save_password = false;
   scrubbed.password = "";
   scrubbed.url_params = scrubUrlParams(scrubbed.url_params, scrubbed.db_type === "sqlserver");
   scrubbed.init_script = undefined;

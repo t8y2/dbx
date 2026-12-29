@@ -20,6 +20,7 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -27,6 +28,11 @@ import java.util.Map;
 import java.util.Set;
 
 class Gbase8sAgentTest {
+    @Test
+    void tableDdlKeepsThePrecisionOfMoney() {
+        Assertions.assertTrue(new Gbase8sAgent().moneyTakesPrecision());
+    }
+
     @Test
     void mapsMysqlCompatExtendedColumnTypes() {
         Assertions.assertEquals("BIGINT UNSIGNED", Gbase8sAgent.mapColType(66));
@@ -294,7 +300,8 @@ class Gbase8sAgentTest {
         );
 
         Assertions.assertEquals(List.of("gbasedbt"), agent.listSchemas());
-        Assertions.assertEquals(1, sql.size());
+        Assertions.assertEquals(2, sql.size());
+        Assertions.assertTrue(sql.get(1).contains("p.type = 0"));
     }
 
     @Test
@@ -348,7 +355,8 @@ class Gbase8sAgentTest {
                 {"users", "T", "User table"},
                 {"v_active_users", "V", "Active users view"}
             }
-        )));
+        ), resultSet(new String[]{"colname"}, new Object[][]{}),
+            resultSet(new String[]{"procname", "isproc", "owner"}, new Object[][]{})));
 
         List<ObjectInfo> objects = agent.listObjects("root");
 
@@ -358,6 +366,86 @@ class Gbase8sAgentTest {
         Assertions.assertEquals("v_active_users", objects.get(1).getName());
         Assertions.assertEquals("VIEW", objects.get(1).getObject_type());
         Assertions.assertTrue(sql.get(0).contains("FROM systables"));
+    }
+
+    @Test
+    void listsOwnerRoutinesAndPaginatesOnceAcrossKinds() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(sql,
+            resultSet(new String[]{"tabname", "tabtype", "comments"}, new Object[][]{{"t", "T", null}}),
+            resultSet(new String[]{"colname"}, new Object[][]{{"type"}}),
+            resultSet(new String[]{"procname", "isproc", "owner"},
+                new Object[][]{{"calc ", "f", "app "}, {"run", "t", "app"}})));
+
+        List<ObjectInfo> objects = agent.listObjects("app", new MetadataListConstraints(null, 2, 1,
+            List.of("TABLE", "FUNCTION", "PROCEDURE")));
+
+        Assertions.assertEquals(List.of("calc", "run"), objects.stream().map(ObjectInfo::getName).toList());
+        Assertions.assertEquals(List.of("FUNCTION", "PROCEDURE"), objects.stream().map(ObjectInfo::getObject_type).toList());
+        Assertions.assertEquals("app", objects.get(0).getSchema());
+        Assertions.assertFalse(sql.get(0).contains("SKIP"), sql.get(0));
+        Assertions.assertTrue(sql.get(2).contains("FROM sysprocedures") && sql.get(2).contains("p.owner = ?"), sql.get(2));
+        Assertions.assertTrue(sql.get(2).contains("p.type = 0"));
+        Assertions.assertFalse(sql.get(2).contains("SKIP"));
+    }
+
+    @Test
+    void routineOnlyRequestsRetainOwnerWhenNoSchemaIsSelected() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(sql,
+            resultSet(new String[]{"colname"}, new Object[][]{}),
+            resultSet(new String[]{"procname", "isproc", "owner"},
+                new Object[][]{{"calc", "f", "app"}, {"call", "t", "app"}, {"other", "f", "app"}})));
+        List<ObjectInfo> objects = agent.listObjects(null, new MetadataListConstraints("ca", null, null, List.of("FUNCTION")));
+        Assertions.assertEquals(1, objects.size());
+        Assertions.assertEquals("app", objects.get(0).getSchema());
+        Assertions.assertEquals("calc", objects.get(0).getName());
+        Assertions.assertEquals(2, sql.size());
+        Assertions.assertTrue(sql.get(1).contains("FROM sysprocedures"));
+        Assertions.assertTrue(sql.get(1).contains("UPPER(p.procname) LIKE ?"));
+        Assertions.assertTrue(sql.get(1).contains("p.isproc = ?"));
+        Assertions.assertFalse(sql.get(1).contains("p.type = 0"));
+    }
+
+    @Test
+    void routinePagesUseCatalogFilteringAndSkipOnlyOnce() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(sql,
+            resultSet(new String[]{"colname"}, new Object[][]{{"type"}}),
+            resultSet(new String[]{"procname", "isproc", "owner"}, new Object[][]{{"calc", "f", "app"}}),
+            resultSet(new String[]{"procname", "isproc", "owner"}, new Object[][]{{"run", "t", "app"}})));
+
+        for (String kind : List.of("FUNCTION", "PROCEDURE")) {
+            List<ObjectInfo> page = agent.listObjects("app", new MetadataListConstraints(null, 1, 2, List.of(kind)));
+            Assertions.assertEquals(1, page.size());
+            Assertions.assertEquals(kind, page.get(0).getObject_type());
+            String query = sql.get(sql.size() - 1);
+            Assertions.assertTrue(query.startsWith("SELECT SKIP 2 FIRST 1 "), query);
+            Assertions.assertTrue(query.contains("p.isproc = ?") && query.contains("p.type = 0"), query);
+            Assertions.assertTrue(query.contains("GROUP BY p.procname, p.isproc, p.owner"), query);
+        }
+        Assertions.assertEquals(3, sql.size());
+    }
+
+    @Test
+    void routineSourceKeepsOverloadsSeparateAndReadOnly() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(sql,
+            resultSet(new String[]{"colname"}, new Object[][]{{"type"}}),
+            resultSet(new String[]{"procid", "data"}, new Object[][]{
+                {"101", "create function calc("}, {"101", "n int) end function;"},
+                {"102", "create function calc(n float) end function;"}
+            })));
+        ObjectSource source = agent.getObjectSource("app", "calc", "FUNCTION");
+        Assertions.assertEquals("create function calc(n int) end function;\n\ncreate function calc(n float) end function;", source.getSource());
+        Assertions.assertFalse(source.isEditable());
+        Assertions.assertTrue(sql.get(1).contains("p.owner = ?") && sql.get(1).contains("p.isproc = ?"), sql.get(1));
+        Assertions.assertTrue(sql.get(1).contains("p.type = 0"));
+        Assertions.assertTrue(sql.get(1).contains("ORDER BY p.procid, b.seqno"), sql.get(1));
     }
 
     @Test
@@ -381,6 +469,9 @@ class Gbase8sAgentTest {
         Assertions.assertEquals("VIEW", objects.get(0).getObject_type());
         Assertions.assertTrue(sql.get(0).contains("FROM systables"));
         Assertions.assertTrue(sql.get(0).contains("tabtype IN ('V')"));
+        Assertions.assertTrue(sql.get(0).contains("' VERSION'"), sql.get(0));
+        Assertions.assertTrue(sql.get(0).contains("'gbasedbt'"), sql.get(0));
+        Assertions.assertEquals(1, sql.size());
     }
 
     @Test
@@ -554,7 +645,7 @@ class Gbase8sAgentTest {
               "photo" BLOB,
               "document" CLOB,
               "is_active" BOOLEAN NOT NULL,
-              "notes" LVARCHAR,
+              "notes" LVARCHAR(2000),
               "meta" JSON
             );
             """, ddl);
@@ -1031,6 +1122,9 @@ class Gbase8sAgentTest {
         Assertions.assertTrue(sql.get(0).contains("t.owner = ?"), sql.get(0));
         Assertions.assertTrue(sql.get(0).contains("ORDER BY v.seqno"), sql.get(0));
         Assertions.assertTrue(sql.get(1).contains("system_boundary_tabid"), sql.get(1));
+        Assertions.assertTrue(sql.get(1).contains("SELECT MAX(v.tabid)"), sql.get(1));
+        Assertions.assertTrue(sql.get(1).contains("v.tabname = ' VERSION'"), sql.get(1));
+        Assertions.assertTrue(sql.get(1).contains("LOWER(TRIM(v.owner)) = 'gbasedbt'"), sql.get(1));
     }
 
     @Test
@@ -1110,6 +1204,110 @@ class Gbase8sAgentTest {
 
         Assertions.assertEquals("create view v1 as select 1 as id;", ddl);
         Assertions.assertFalse(ddl.contains("\0"));
+    }
+
+    @Test
+    void getTableDdlEmitsTableAndColumnCommentsFromSyscommsAndSyscolcomms() {
+        List<String> sql = new ArrayList<>();
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, preparedConnection(
+            sql,
+            // 1. tableType(schema, table)
+            resultSet(new String[]{"tabtype"}, new Object[][]{{"T"}}),
+            // 2. listIndexes: loadColumnNamesByNumber + sysindexes
+            resultSet(new String[]{"colno", "colname"}, new Object[][]{{1, "id"}, {2, "title"}}),
+            resultSet(new String[0], new Object[0][]),
+            // 3. listTables (via getTableComment)
+            resultSet(
+                new String[]{"tabname", "tabtype", "comments"},
+                new Object[][]{{"orders", "T", "table's 订单表\0"}}
+            ),
+            // 4. getColumns: primaryKeyColumnNumbers, sysdefaults, sysdefaultsexpr, syscolumns+syscolcomms
+            resultSet(
+                new String[]{
+                    "part1", "part2", "part3", "part4", "part5", "part6", "part7", "part8",
+                    "part9", "part10", "part11", "part12", "part13", "part14", "part15", "part16"
+                },
+                new Object[][]{{1, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null}}
+            ),
+            resultSet(new String[]{"colname", "coltype", "column_default", "default_class"}, new Object[0][]),
+            resultSet(new String[]{"colname", "column_default"}, new Object[0][]),
+            resultSet(
+                new String[]{"colname", "coltype", "colno", "collength", "comments", "extended_name"},
+                new Object[][]{
+                    {"id", 258, 1, 4, "owner's 主键\0", null},
+                    {"title", 13, 2, 64, "标题说明", null},
+                    {"note", 13, 3, 32, "   ", null}
+                }
+            )
+        ));
+
+        String ddl = agent.getTableDdl("gbasedbt", "orders");
+
+        Assertions.assertEquals(
+            "CREATE TABLE \"gbasedbt\".\"orders\" (\n"
+                + "  \"id\" INTEGER NOT NULL,\n"
+                + "  \"title\" VARCHAR(64),\n"
+                + "  \"note\" VARCHAR(32),\n"
+                + "  PRIMARY KEY (\"id\")\n"
+                + ");\n"
+                + "\nCOMMENT ON TABLE \"gbasedbt\".\"orders\" IS 'table''s 订单表';"
+                + "\nCOMMENT ON COLUMN \"gbasedbt\".\"orders\".\"id\" IS 'owner''s 主键';"
+                + "\nCOMMENT ON COLUMN \"gbasedbt\".\"orders\".\"title\" IS '标题说明';",
+            ddl
+        );
+        Assertions.assertFalse(ddl.contains("\0"), ddl);
+    }
+
+    @Test
+    void executeQueryInvalidatesTableCacheOnCommentStatements() {
+        List<String> sql = new ArrayList<>();
+        int[] listCalls = {0};
+        ResultSet firstTables = resultSet(
+            new String[]{"tabname", "tabtype", "comments"},
+            new Object[][]{{"orders", "T", "old comment"}}
+        );
+        ResultSet secondTables = resultSet(
+            new String[]{"tabname", "tabtype", "comments"},
+            new Object[][]{{"orders", "T", "new comment"}}
+        );
+        Statement ddlStatement = proxy(Statement.class, (method, args) -> {
+            if ("execute".equals(method.getName())) {
+                sql.add(String.valueOf(args[0]));
+                return false;
+            }
+            if ("getUpdateCount".equals(method.getName())) {
+                return 0;
+            }
+            return defaultValue(method.getReturnType());
+        });
+        Gbase8sAgent agent = new Gbase8sAgent();
+        TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) -> {
+            if ("getCatalog".equals(method.getName())) {
+                return "appdb";
+            }
+            if ("createStatement".equals(method.getName())) {
+                return ddlStatement;
+            }
+            if ("prepareStatement".equals(method.getName())) {
+                sql.add(String.valueOf(args[0]));
+                return proxy(PreparedStatement.class, (stmtMethod, stmtArgs) -> {
+                    if ("executeQuery".equals(stmtMethod.getName())) {
+                        return listCalls[0]++ == 0 ? firstTables : secondTables;
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            if ("isClosed".equals(method.getName())) {
+                return false;
+            }
+            return defaultValue(method.getReturnType());
+        }));
+
+        Assertions.assertEquals("old comment", agent.listTables("gbasedbt").get(0).getComment());
+        agent.executeQuery("COMMENT ON TABLE orders IS 'new comment'", null);
+        Assertions.assertEquals("new comment", agent.listTables("gbasedbt").get(0).getComment());
+        Assertions.assertEquals(2, listCalls[0]);
     }
 
     private static Connection preparedConnection(List<String> sql, ResultSet... resultSets) {
@@ -1227,6 +1425,9 @@ class Gbase8sAgentTest {
         });
         PreparedStatement statement = proxy(PreparedStatement.class, (method, args) -> {
             if ("executeQuery".equals(method.getName())) {
+                if (sql.get(sql.size() - 1).contains("c.colname = 'type'")) {
+                    return resultSet(new String[]{"colname"}, new Object[][]{{"type"}});
+                }
                 return resultSet;
             }
             return defaultValue(method.getReturnType());

@@ -2,7 +2,7 @@ use crate::models::connection::ProxyType;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -45,8 +45,7 @@ impl ProxyTunnelManager {
             return Ok(local_port);
         }
 
-        let local_port = portpicker::pick_unused_port().ok_or("No available port")?;
-        let listener = TcpListener::bind(("127.0.0.1", local_port))
+        let (listener, local_port) = dbx_driver_support::bind_ipv4_tunnel_listener(Ipv4Addr::LOCALHOST, 0)
             .await
             .map_err(|e| format!("Failed to bind proxy tunnel local port: {e}"))?;
 

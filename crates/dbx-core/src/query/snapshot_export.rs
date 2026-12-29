@@ -116,6 +116,16 @@ where
         }
         output.write_all(header.as_bytes()).map_err(|e| e.to_string())?;
     }
+    let format_csv_cell = |value: &Value| {
+        let mut cell = String::new();
+        dbx_formats::csv_export::push_query_result_csv_row_with_options(
+            &mut cell,
+            std::slice::from_ref(value),
+            request.quote_mode,
+            request.null_literal.as_deref(),
+        );
+        cell
+    };
     for (row_index, row) in request.rows.iter().enumerate() {
         if is_canceled(&cancel) {
             return Err(LargeValueOperationError::cancelled());
@@ -146,7 +156,7 @@ where
                 chunk_request.offset = 0;
                 chunk_request.limit = 4096;
                 let mut original_kind: Option<String> = None;
-                loop {
+                let length = loop {
                     if is_canceled(&cancel) {
                         return Err(LargeValueOperationError::cancelled());
                     }
@@ -164,11 +174,24 @@ where
                     original_kind = Some(kind.to_string());
                     cell_file.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
                     if eof {
-                        break;
+                        break next;
                     }
                     chunk_request.offset = next;
-                }
+                };
                 cell_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+                // Even short CLOBs can arrive as locators. checked_chunk validates the
+                // cumulative character offset, so only bounded text takes the inline path.
+                if !json
+                    && request.quote_mode.excel_integer_text()
+                    && original_kind.as_deref() == Some("text")
+                    && length <= dbx_formats::csv_export::EXCEL_TEXT_LITERAL_LIMIT as u64
+                {
+                    let mut text = String::new();
+                    cell_file.read_to_string(&mut text).map_err(|e| e.to_string())?;
+                    let cell = format_csv_cell(&Value::String(text));
+                    output.write_all(cell.as_bytes()).map_err(|e| e.to_string())?;
+                    continue;
+                }
                 let guard = !json
                     && stream_formula_guard(BufReader::new(CancelableReader {
                         reader: &mut cell_file,
@@ -176,7 +199,7 @@ where
                     }))?;
                 cell_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 let quoted = json
-                    || request.quote_mode == dbx_formats::csv_export::CsvQuoteMode::All
+                    || request.quote_mode.quotes_all()
                     || csv_needs_quotes(CancelableReader { reader: &mut cell_file, cancel: &cancel })?;
                 cell_file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 if quoted {
@@ -202,13 +225,7 @@ where
             } else if json {
                 serde_json::to_writer(&mut *output, value).map_err(|e| e.to_string())?;
             } else {
-                let mut cell = String::new();
-                dbx_formats::csv_export::push_query_result_csv_row_with_options(
-                    &mut cell,
-                    std::slice::from_ref(value),
-                    request.quote_mode,
-                    request.null_literal.as_deref(),
-                );
+                let cell = format_csv_cell(value);
                 output.write_all(cell.as_bytes()).map_err(|e| e.to_string())?;
             }
         }
@@ -446,6 +463,39 @@ mod tests {
             "format":format,"columns":["ID","PAYLOAD"],"rows":[[1,"preview"]],
             "cells":[{"rowIndex":0,"columnIndex":1,"valueRef":"original-locator"}],"nullLiteral":"\\N"
         })).unwrap()
+    }
+
+    #[tokio::test]
+    async fn excel_csv_formats_chunked_text_like_inline_cells() {
+        use dbx_formats::csv_export::{format_query_result_csv_with_options, CsvQuoteMode};
+        for mode in [CsvQuoteMode::AllExcel, CsvQuoteMode::NecessaryExcel] {
+            for value in ["0012345678901234567", "-123456789012", "=123456789012+1", &"1".repeat(255), &"2".repeat(256)]
+            {
+                let mut req = request("csv");
+                req.quote_mode = mode;
+                let expected = format_query_result_csv_with_options(
+                    &req.columns,
+                    &[vec![Value::from(1), Value::from(value)]],
+                    mode,
+                    Some(r"\N"),
+                );
+                let mut file = tempfile::tempfile().unwrap();
+                write_snapshot_export_with_fetch(req, &mut file, None, |chunk| {
+                    let start = chunk.offset as usize;
+                    let end = (start + 8).min(value.len());
+                    std::future::ready(Ok(serde_json::json!({
+                        "status":"ok", "data":&value[start..end], "next_offset":end,
+                        "eof":end == value.len(), "value_kind":"text"
+                    })))
+                })
+                .await
+                .unwrap();
+                file.rewind().unwrap();
+                let mut actual = String::new();
+                file.read_to_string(&mut actual).unwrap();
+                assert_eq!(actual, expected);
+            }
+        }
     }
 
     #[tokio::test]

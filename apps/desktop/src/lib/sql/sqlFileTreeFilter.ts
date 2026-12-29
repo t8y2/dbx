@@ -4,19 +4,28 @@ import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import type { SqlFileOrder } from "@/lib/sqlFile/sqlFileOrder";
 
 const SORT_ORDER_STORAGE_KEY = "dbx-sql-file-sort-order";
-export type SqlFileSortOrder = "asc" | "desc" | "manual";
-export type SqlFileSearchMode = "name" | "content";
+export type SqlFileSortOrder = "asc" | "desc" | "manual" | "modified-asc" | "modified-desc";
+export type SqlFileSearchMode = "name" | "content" | "todo";
 export const DEFAULT_SQL_FILE_SORT_ORDER: SqlFileSortOrder = "asc";
 
-/** Read the name or manual sort order for external SQL files. */
+/** Read the sort order for external SQL files. */
 export function getSqlFileSortOrder(): SqlFileSortOrder {
   const order = safeLocalStorageGet(SORT_ORDER_STORAGE_KEY)?.trim();
-  return order === "desc" || order === "manual" ? order : DEFAULT_SQL_FILE_SORT_ORDER;
+  return order === "desc" || order === "manual" || order === "modified-asc" || order === "modified-desc" ? order : DEFAULT_SQL_FILE_SORT_ORDER;
 }
 
 /** Persist the sort order for external SQL files. */
 export function saveSqlFileSortOrder(order: SqlFileSortOrder): boolean {
   return safeLocalStorageSet(SORT_ORDER_STORAGE_KEY, order);
+}
+
+/** Missing timestamps sort last in either direction. */
+export function compareSqlFileModifiedTime(a: SqlFileEntry, b: SqlFileEntry, order: SqlFileSortOrder): number {
+  if (order !== "modified-asc" && order !== "modified-desc") return 0;
+  const aTime = a.modified_at;
+  const bTime = b.modified_at;
+  if (!aTime || !bTime) return Number(Boolean(bTime)) - Number(Boolean(aTime));
+  return order === "modified-asc" ? aTime - bTime : bTime - aTime;
 }
 
 export interface SqlFileFilterResult {
@@ -39,6 +48,8 @@ export function compareSqlFileEntries(a: SqlFileEntry, b: SqlFileEntry, order: S
     const bRank = ranks.get(normalizeExternalSqlPath(b.path));
     if (aRank !== undefined || bRank !== undefined) return (aRank ?? Number.MAX_SAFE_INTEGER) - (bRank ?? Number.MAX_SAFE_INTEGER);
   }
+  const byModifiedTime = compareSqlFileModifiedTime(a, b, order);
+  if (byModifiedTime !== 0) return byModifiedTime;
   let cmp = a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
   if (cmp === 0) {
     cmp = a.name.localeCompare(b.name);
@@ -116,7 +127,7 @@ export function filterAndSortSqlFileEntries(entries: SqlFileEntry[], query: stri
 
     for (const item of items) {
       if (!item.is_dir) {
-        const matches = mode === "content" ? contentMatchPaths?.has(normalizeExternalSqlPath(item.path)) === true : item.name.toLowerCase().includes(q);
+        const matches = mode === "name" ? item.name.toLowerCase().includes(q) : contentMatchPaths?.has(normalizeExternalSqlPath(item.path)) === true;
         if (matches) {
           matchCount++;
           result.push(item);

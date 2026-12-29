@@ -28,8 +28,8 @@ describe("dataGridContextMenu", () => {
     expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe("local-desc");
   });
 
-  it("omits database sort entries from the sort menu when database sort is unsupported", () => {
-    const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode: "local" as const };
+  it.each(["local", "database"] as const)("allows clearing only local sorts while database sorting is blocked (%s)", (mode) => {
+    const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode };
     const items = createDataGridSortMenuItems({
       column: "id",
       columnIndex: 0,
@@ -40,7 +40,8 @@ describe("dataGridContextMenu", () => {
     });
     expect(items.map((item) => item.value)).toEqual(["local-asc", "local-desc", "clear"]);
     expect(items[0]?.separatorBefore).toBeFalsy();
-    expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe("local-desc");
+    expect(items.at(-1)?.disabled).toBe(mode === "database");
+    expect(dataGridSelectedSortMenuValue(state, "id", 0)).toBe(mode + "-desc");
   });
 
   it("omits database sort entries from the column context menu when database sort is unsupported", () => {
@@ -67,6 +68,7 @@ describe("dataGridContextMenu", () => {
       filterSubmenu: filter,
     });
     expect(items.map((item) => item.label)).toEqual(["local asc", "local desc", "clear sort", "", "filter"]);
+    expect(items.find((item) => item.label === "clear sort")?.disabled).toBe(true);
   });
 
   it("omits unavailable server actions and disables unavailable formatter", () => {

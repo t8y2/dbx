@@ -548,6 +548,7 @@ async function transfer() {
           <div class="space-y-1.5">
             <Label>{{ t("transfer.targetDatabase") }}</Label
             ><SearchableSelect
+              object-kind="DATABASE"
               v-model="targetDatabase"
               :options="targetDatabases"
               :loading="databasesLoading"
@@ -564,6 +565,7 @@ async function transfer() {
           <div class="space-y-1.5">
             <Label>{{ t("transfer.targetSchema") }}{{ isSchemaAware(targetDatabaseType) ? " *" : "" }}</Label
             ><SearchableSelect
+              object-kind="SCHEMA"
               v-model="targetSchema"
               :options="targetSchemas"
               :loading="schemasLoading"

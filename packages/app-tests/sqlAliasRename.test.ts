@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
+import { normalizeShortcutSettings } from "../../apps/desktop/src/lib/editor/shortcutRegistry.ts";
 import { EditorState } from "@codemirror/state";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import * as langSql from "@codemirror/lang-sql";
@@ -52,4 +53,16 @@ test("resolves and renames table aliases within a single statement using CodeMir
     true,
   );
   assert.equal(state.doc.toString(), sql);
+});
+
+test("clears the renameSqlAlias default when an explicit editor binding already owns Shift+F6", () => {
+  const occupied = normalizeShortcutSettings({ toggleCaseSelection: "Shift+F6" }, "Win32");
+  assert.equal(occupied.renameSqlAlias, "");
+  assert.equal(occupied.toggleCaseSelection, "Shift+F6");
+
+  const fresh = normalizeShortcutSettings(undefined, "MacIntel");
+  assert.equal(fresh.renameSqlAlias, "Shift+F6");
+
+  const explicit = normalizeShortcutSettings({ renameSqlAlias: "Alt+Shift+R" }, "Win32");
+  assert.equal(explicit.renameSqlAlias, "Alt+Shift+R");
 });

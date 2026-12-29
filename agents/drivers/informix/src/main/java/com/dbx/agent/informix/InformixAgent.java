@@ -27,10 +27,35 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 public final class InformixAgent extends AbstractJdbcAgent {
+    static final int DATABASE_LOCALE_MISMATCH_ERROR_CODE = -23197;
+    private static final String DEFAULT_UTF8_LOCALE = "en_US.utf8";
+    private static final int LOCALE_PROBE_LOGIN_TIMEOUT_SECS = 10;
+    // Whitelist for a JDBC locale value (language_territory.codeset) read from sysmaster:sysdbslocale.
+    private static final Pattern SAFE_DATABASE_LOCALE = Pattern.compile("[A-Za-z0-9_.\\-]{1,64}");
+
+    @FunctionalInterface
+    interface ConnectionOpener {
+        Connection open(String url, ConnectParams params) throws SQLException;
+    }
+
+    private final ConnectionOpener connectionOpener;
+    private final Map<String, String> resolvedLocaleByDatabase = new ConcurrentHashMap<>();
     private String loginOwner = "";
+
+    public InformixAgent() {
+        this((url, params) -> DriverManager.getConnection(url, params.getUsername(), params.getPassword()));
+    }
+
+    InformixAgent(ConnectionOpener connectionOpener) {
+        this.connectionOpener = Objects.requireNonNull(connectionOpener, "connectionOpener");
+    }
 
     @Override
     protected String driverClass() {
@@ -50,14 +75,12 @@ public final class InformixAgent extends AbstractJdbcAgent {
     @Override
     protected void afterDisconnect() {
         loginOwner = "";
+        resolvedLocaleByDatabase.clear();
     }
 
     public static String jdbcUrl(ConnectParams params) {
-        String rawUrlParams = params.getUrl_params();
-        String extraParams = rawUrlParams == null ? "" : trimEnd(trimStart(rawUrlParams.trim(), ':', ';'), ';');
-        String rawDatabase = params.getDatabase();
-        String database = rawDatabase == null || rawDatabase.trim().isEmpty()
-            ? "sysmaster" : rawDatabase.trim();
+        String extraParams = normalizeUrlParams(params.getUrl_params());
+        String database = effectiveDatabase(params);
 
         // Determine INFORMIXSERVER: from dedicated field, url_params, or default
         String informixServer = params.getInformix_server();
@@ -66,10 +89,6 @@ public final class InformixAgent extends AbstractJdbcAgent {
             informixServer = hasUrlParameter(extraParams, "INFORMIXSERVER") ? "" : defaultInformixServer(params.getHost());
         }
         String serverParam = informixServer.isEmpty() ? "" : "INFORMIXSERVER=" + informixServer;
-
-        if (extraParams.isEmpty()) {
-            extraParams = "CLIENT_LOCALE=en_US.utf8;DB_LOCALE=en_US.utf8";
-        }
 
         List<String> jdbcParams = new ArrayList<>();
         if (!serverParam.isEmpty()) {
@@ -129,6 +148,31 @@ public final class InformixAgent extends AbstractJdbcAgent {
         };
     }
 
+    /** DECIMAL and MONEY store precision * 256 + scale in collength. */
+    static Integer numericPrecision(int coltype, int length) {
+        return isDecimal(coltype) ? (Integer) ((length >> 8) & 0xff) : null;
+    }
+
+    /** Scale 255 marks a floating-point DECIMAL(p), which was declared without a scale. */
+    static Integer numericScale(int coltype, int length) {
+        int scale = length & 0xff;
+        return isDecimal(coltype) && scale != 255 ? (Integer) scale : null;
+    }
+
+    /** VARCHAR and NVARCHAR store reserved space * 256 + maximum size in collength. */
+    static Integer characterMaximumLength(int coltype, int length) {
+        return switch (coltype % 256) {
+            case 0, 15, 40 -> length;
+            case 13, 16 -> length & 0xff;
+            default -> null;
+        };
+    }
+
+    private static boolean isDecimal(int coltype) {
+        int baseType = coltype % 256;
+        return baseType == 5 || baseType == 8;
+    }
+
     public static Set<Integer> primaryKeyColumnNumbers(List<Integer> parts) {
         Set<Integer> result = new HashSet<>();
         for (Integer part : parts) {
@@ -149,15 +193,287 @@ public final class InformixAgent extends AbstractJdbcAgent {
 
     @Override
     protected Connection openConnection(ConnectParams params) throws SQLException {
-        String url = jdbcUrl(params);
+        sanitizeNonAsciiUserDir();
+        String cacheKey = localeCacheKey(params);
+        String cachedLocale = resolvedLocaleByDatabase.get(cacheKey);
+        ConnectParams initialParams = cachedLocale == null ? params : withLocaleOverride(params, cachedLocale);
+        String initialUrl = jdbcUrl(initialParams);
         try {
-            return DriverManager.getConnection(url, params.getUsername(), params.getPassword());
+            return connectionOpener.open(initialUrl, initialParams);
         } catch (SQLException error) {
-            throw new SQLException(
-                "Informix connection failed.\nURL: " + url.replaceAll("//[^@]+@", "//***@") + "\nError: " + error.getMessage(),
-                error.getSQLState(), error.getErrorCode()
-            );
+            if (!isDatabaseLocaleMismatch(error)) {
+                throw wrapConnectionFailure(initialUrl, error);
+            }
+            if (cachedLocale != null) {
+                resolvedLocaleByDatabase.remove(cacheKey, cachedLocale);
+            }
+            return retryWithResolvedDatabaseLocale(params, cacheKey, initialUrl, cachedLocale != null, error);
         }
+    }
+
+    private Connection retryWithResolvedDatabaseLocale(
+        ConnectParams params,
+        String cacheKey,
+        String failedUrl,
+        boolean usedCachedLocale,
+        SQLException originalError
+    ) throws SQLException {
+        String database = effectiveDatabase(params);
+        String candidateLocale = "sysmaster".equalsIgnoreCase(database) ? "" : probeDatabaseLocale(params, database);
+        List<String> candidates = new ArrayList<>();
+        if (!candidateLocale.isEmpty()) {
+            candidates.add(candidateLocale);
+        }
+        if (usedCachedLocale) {
+            candidates.add(""); // Retry the configured URL without a stale override.
+        }
+        if (!hasExplicitLocaleParams(params)) {
+            candidates.add(DEFAULT_UTF8_LOCALE);
+        }
+
+        Set<String> attemptedUrls = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        attemptedUrls.add(failedUrl);
+        for (String locale : candidates) {
+            ConnectParams retryParams = locale.isEmpty() ? params : withLocaleOverride(params, locale);
+            String retryUrl = jdbcUrl(retryParams);
+            if (!attemptedUrls.add(retryUrl)) {
+                continue;
+            }
+            try {
+                Connection connection = connectionOpener.open(retryUrl, retryParams);
+                if (!locale.isEmpty()) {
+                    resolvedLocaleByDatabase.put(cacheKey, locale);
+                }
+                return connection;
+            } catch (SQLException retryError) {
+                if (!isDatabaseLocaleMismatch(retryError)) {
+                    throw wrapConnectionFailure(retryUrl, retryError);
+                }
+                if (retryError != originalError) {
+                    originalError.addSuppressed(retryError);
+                }
+            }
+        }
+
+        throw wrapConnectionFailure(failedUrl, originalError);
+    }
+
+    private String probeDatabaseLocale(ConnectParams params, String database) {
+        ConnectParams defaultProbe = probeParamsForSysmaster(params);
+        try (Connection connection = openSysmasterProbeConnection(defaultProbe);
+             PreparedStatement stmt = connection.prepareStatement(
+                 "SELECT dbs_collate FROM sysmaster:sysdbslocale WHERE LOWER(dbs_dbsname) = ?")) {
+            stmt.setString(1, database.toLowerCase(Locale.ROOT));
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    String collate = normalizeOwner(rs.getString(1));
+                    return isSafeDatabaseLocale(collate) ? collate : "";
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall through when sysmaster catalog is unreachable or restricted.
+        }
+        return "";
+    }
+
+    private Connection openSysmasterProbeConnection(ConnectParams defaultProbe) throws SQLException {
+        String probeUrl = jdbcUrl(defaultProbe);
+        try {
+            return connectionOpener.open(probeUrl, defaultProbe);
+        } catch (SQLException error) {
+            if (!isDatabaseLocaleMismatch(error)) {
+                throw error;
+            }
+            ConnectParams utf8Probe = withLocaleOverride(defaultProbe, DEFAULT_UTF8_LOCALE);
+            return connectionOpener.open(jdbcUrl(utf8Probe), utf8Probe);
+        }
+    }
+
+    static boolean isDatabaseLocaleMismatch(Throwable error) {
+        Set<Throwable> visited = Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        Throwable current = error;
+        while (current != null && visited.add(current)) {
+            if (current instanceof SQLException sqlError) {
+                for (SQLException next = sqlError; next != null; next = next.getNextException()) {
+                    if (next.getErrorCode() == DATABASE_LOCALE_MISMATCH_ERROR_CODE) {
+                        return true;
+                    }
+                    if (!visited.add(next) && next != sqlError) {
+                        break;
+                    }
+                }
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    static String overrideLocaleParams(String rawUrlParams, String locale) {
+        String normalizedLocale = normalizeOwner(locale);
+        String original = rawUrlParams == null ? "" : rawUrlParams;
+        if (!isSafeDatabaseLocale(normalizedLocale)) {
+            return original;
+        }
+        String extraParams = normalizeUrlParams(rawUrlParams);
+        List<String> segments = new ArrayList<>();
+        boolean replacedClient = false;
+        boolean replacedDb = false;
+        if (!extraParams.isEmpty()) {
+            for (String segment : extraParams.split(";")) {
+                String trimmed = segment.trim();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                String key = urlParameterKey(trimmed);
+                if ("CLIENT_LOCALE".equalsIgnoreCase(key)) {
+                    if (!replacedClient) {
+                        segments.add("CLIENT_LOCALE=" + normalizedLocale);
+                        replacedClient = true;
+                    }
+                } else if ("DB_LOCALE".equalsIgnoreCase(key)) {
+                    if (!replacedDb) {
+                        segments.add("DB_LOCALE=" + normalizedLocale);
+                        replacedDb = true;
+                    }
+                } else {
+                    segments.add(trimmed);
+                }
+            }
+        }
+        if (!replacedClient) {
+            segments.add("CLIENT_LOCALE=" + normalizedLocale);
+        }
+        if (!replacedDb) {
+            segments.add("DB_LOCALE=" + normalizedLocale);
+        }
+        return String.join(";", segments);
+    }
+
+    static String stripLocaleParams(String rawUrlParams) {
+        String extraParams = normalizeUrlParams(rawUrlParams);
+        if (extraParams.isEmpty()) {
+            return "";
+        }
+        List<String> segments = new ArrayList<>();
+        for (String segment : extraParams.split(";")) {
+            String trimmed = segment.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            String key = urlParameterKey(trimmed);
+            if (!"CLIENT_LOCALE".equalsIgnoreCase(key) && !"DB_LOCALE".equalsIgnoreCase(key)) {
+                segments.add(trimmed);
+            }
+        }
+        return String.join(";", segments);
+    }
+
+    private static boolean isSafeDatabaseLocale(String locale) {
+        return locale != null && SAFE_DATABASE_LOCALE.matcher(locale).matches();
+    }
+
+    private static boolean hasExplicitLocaleParams(ConnectParams params) {
+        String extraParams = normalizeUrlParams(params.getUrl_params());
+        return hasUrlParameter(extraParams, "DB_LOCALE") || hasUrlParameter(extraParams, "CLIENT_LOCALE");
+    }
+
+    private static ConnectParams withLocaleOverride(ConnectParams params, String locale) {
+        return copyConnectParams(params, params.getDatabase(), overrideLocaleParams(params.getUrl_params(), locale));
+    }
+
+    private static ConnectParams probeParamsForSysmaster(ConnectParams params) {
+        String stripped = stripLocaleParams(params.getUrl_params());
+        String urlParams = stripped;
+        if (!hasUrlParameter(stripped, "LOGINTIMEOUT") && !hasUrlParameter(stripped, "INFORMIXCONTIME")) {
+            urlParams = stripped.isEmpty()
+                ? "LOGINTIMEOUT=" + LOCALE_PROBE_LOGIN_TIMEOUT_SECS
+                : stripped + ";LOGINTIMEOUT=" + LOCALE_PROBE_LOGIN_TIMEOUT_SECS;
+        }
+        return copyConnectParams(params, "sysmaster", urlParams);
+    }
+
+    private static ConnectParams copyConnectParams(ConnectParams params, String database, String urlParams) {
+        ConnectParams copy = new ConnectParams(
+            params.getHost(),
+            params.getPort(),
+            database,
+            params.getUsername(),
+            params.getPassword(),
+            urlParams,
+            params.getConnection_string(),
+            params.isMysql_compat_mode(),
+            params.getJdbc_driver_class(),
+            params.getJdbc_driver_paths()
+        );
+        copy.setPort_explicit(params.isPort_explicit());
+        copy.setSsl(params.isSsl());
+        copy.setCa_cert_path(params.getCa_cert_path());
+        copy.setClient_cert_path(params.getClient_cert_path());
+        copy.setClient_key_path(params.getClient_key_path());
+        copy.setGbase_server(params.getGbase_server());
+        copy.setInformix_server(params.getInformix_server());
+        copy.setSessionRole(params.getSessionRole());
+        copy.setDriver_profile(params.getDriver_profile());
+        copy.setInit_batches(params.getInit_batches());
+        return copy;
+    }
+
+    private static String localeCacheKey(ConnectParams params) {
+        String extraParams = normalizeUrlParams(params.getUrl_params());
+        String server = normalizeOwner(params.getInformix_server());
+        if (server.isEmpty()) {
+            server = hasUrlParameter(extraParams, "INFORMIXSERVER") ? "" : defaultInformixServer(params.getHost());
+        }
+        return params.getHost() + "|" + params.getPort() + "|" + server
+            + "|" + effectiveDatabase(params).toLowerCase(Locale.ROOT)
+            + "|" + extraParams;
+    }
+
+    private static String effectiveDatabase(ConnectParams params) {
+        String rawDatabase = params.getDatabase();
+        return rawDatabase == null || rawDatabase.trim().isEmpty() ? "sysmaster" : rawDatabase.trim();
+    }
+
+    private static String normalizeUrlParams(String rawUrlParams) {
+        return rawUrlParams == null ? "" : trimEnd(trimStart(rawUrlParams.trim(), ':', ';'), ';');
+    }
+
+    private static String urlParameterKey(String segment) {
+        int separator = segment.indexOf('=');
+        return separator < 0 ? "" : segment.substring(0, separator).trim();
+    }
+
+    private static SQLException wrapConnectionFailure(String url, SQLException error) {
+        return new SQLException(
+            "Informix connection failed.\nURL: " + url.replaceAll("//[^@]+@", "//***@") + "\nError: " + error.getMessage(),
+            error.getSQLState(),
+            error.getErrorCode(),
+            error
+        );
+    }
+
+    /**
+     * Informix JDBC encodes {@code System.getProperty("user.dir")} with strict ISO-8859-1 during
+     * ASF handshake ({@code Connection.encodeEnvPInfo}), failing with -23103 before any bytes hit
+     * the wire when the agent directory contains non-ISO-8859-1 characters (e.g. CJK Windows user
+     * profiles), and emitting raw Latin-1 bytes into UTF-8 sessions for 0x80-0xFF paths. Replacing
+     * non-ASCII {@code user.dir} with {@code "."} after JVM boot keeps {@code new File(".")}
+     * pointing at the real OS working directory while keeping the handshake payload pure ASCII.
+     */
+    static void sanitizeNonAsciiUserDir() {
+        String userDir = System.getProperty("user.dir");
+        if (userDir != null && !isAscii(userDir)) {
+            System.setProperty("user.dir", ".");
+        }
+    }
+
+    private static boolean isAscii(String value) {
+        for (int index = 0; index < value.length(); index++) {
+            if (value.charAt(index) > 0x7F) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @Override
@@ -375,6 +691,11 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected boolean moneyTakesPrecision() {
+        return true;
+    }
+
+    @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         return unchecked(() -> {
             Connection conn = requireConnected();
@@ -383,7 +704,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
             List<Object> args = new ArrayList<>();
             args.add(table);
             StringBuilder sql = new StringBuilder("""
-                SELECT c.colname, c.coltype, c.colno
+                SELECT c.colname, c.coltype, c.colno, c.collength
                 FROM syscolumns c
                 JOIN systables t ON t.tabid = c.tabid
                 WHERE t.tabname = ?
@@ -396,6 +717,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
                     while (rs.next()) {
                         String colname = rs.getString(1).trim();
                         int coltype = rs.getInt(2);
+                        int length = rs.getInt(4);
                         result.add(new ColumnInfo(
                             colname,
                             mapColType(coltype),
@@ -404,9 +726,9 @@ public final class InformixAgent extends AbstractJdbcAgent {
                             primaryKeyColumns.contains(rs.getInt(3)),
                             null,
                             null,
-                            null,
-                            null,
-                            null
+                            numericPrecision(coltype, length),
+                            numericScale(coltype, length),
+                            characterMaximumLength(coltype, length)
                         ));
                     }
                 }
@@ -625,6 +947,7 @@ public final class InformixAgent extends AbstractJdbcAgent {
     }
 
     public static void main(String[] args) {
+        sanitizeNonAsciiUserDir();
         new MultiSessionJsonRpcServer(InformixAgent::new).run();
     }
 }

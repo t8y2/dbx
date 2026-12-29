@@ -9,6 +9,7 @@ import com.dbx.agent.JdbcAgentProfile;
 import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.IndexInfo;
 import com.dbx.agent.MetadataListConstraints;
+import com.dbx.agent.MetadataSqlSupport;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryResult;
@@ -81,6 +82,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     );
 
     private final Object metadataCacheLock = new Object();
+    private String routineCatalog;
+    private String routinePredicate;
     private long databaseCacheTimeMillis;
     private List<DatabaseInfo> databaseCache = Collections.emptyList();
     private String schemaCacheCatalog = "";
@@ -448,7 +451,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             Set<String> schemas = new LinkedHashSet<>();
             try (PreparedStatement stmt = connection.prepareStatement(
                 "SELECT t.owner FROM systables t WHERE " + USER_TABLE_OR_VIEW + " AND t.tabtype IN ('T', 'V')"
-                    + " UNION SELECT p.owner FROM sysprocedures p WHERE " + USER_ROUTINE + " ORDER BY 1"
+                    + " UNION SELECT p.owner FROM sysprocedures p WHERE " + userRoutinePredicate() + " ORDER BY 1"
             ); ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     String owner = trim(rs.getString("owner"));
@@ -522,23 +525,62 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
         return listObjects(schema, MetadataListConstraints.NONE);
     }
 
+    // Match the JDBC driver's catalog check. Older releases lack the type column,
+    // while package-aware catalogs also contain entries for package members.
+    private String userRoutinePredicate() {
+        String catalog = currentCatalog();
+        synchronized (metadataCacheLock) {
+            if (catalog.equals(routineCatalog)) {
+                return routinePredicate;
+            }
+        }
+        String sql = "SELECT c.colname FROM systables t JOIN syscolumns c ON t.tabid = c.tabid"
+            + " WHERE t.tabname = 'sysprocedures' AND t.owner = 'gbasedbt' AND c.colname = 'type'";
+        try (PreparedStatement stmt = requireConnection().prepareStatement(sql);
+             ResultSet rs = stmt.executeQuery()) {
+            String predicate = rs.next() ? USER_ROUTINE + " AND p.type = 0" : USER_ROUTINE;
+            synchronized (metadataCacheLock) {
+                routineCatalog = catalog;
+                routinePredicate = predicate;
+            }
+            return predicate;
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     @Override
     public List<ObjectInfo> listObjects(String schema, MetadataListConstraints constraints) {
         MetadataListConstraints normalized = MetadataListConstraints.orNone(constraints);
-        String resolved = schema == null ? "" : schema.trim();
-        boolean routines = normalized.objectTypeAllowed("PROCEDURE") || normalized.objectTypeAllowed("FUNCTION");
-        // Apply offsets just once, after combining table-like objects and routines.
-        List<TableInfo> tables = listTables(resolved, routines ? normalized.withoutPaging() : normalized);
-        List<ObjectInfo> objects = StandardJdbcMetadata.INSTANCE.listObjects(tables, resolved);
-        if (!routines) {
-            return objects;
+        String resolved = trim(schema);
+        boolean procedures = normalized.objectTypeAllowed("PROCEDURE");
+        boolean functions = normalized.objectTypeAllowed("FUNCTION");
+        if (!procedures && !functions) {
+            return StandardJdbcMetadata.INSTANCE.listObjects(listTables(resolved, normalized), resolved);
         }
-        String sql = "SELECT DISTINCT p.procname, p.isproc, p.owner FROM sysprocedures p WHERE " + USER_ROUTINE
-            + (resolved.isEmpty() ? "" : " AND p.owner = ?") + " ORDER BY p.isproc, p.procname, p.owner";
-        try (PreparedStatement stmt = requireConnection().prepareStatement(sql)) {
-            if (!resolved.isEmpty()) {
-                stmt.setString(1, resolved);
-            }
+        // Only a mixed page needs a final offset across both lists.
+        boolean mixed = normalized.includesTableLikeTypes();
+        MetadataListConstraints page = mixed ? normalized.withoutPaging() : normalized;
+        List<ObjectInfo> objects = mixed
+            ? StandardJdbcMetadata.INSTANCE.listObjects(listTables(resolved, page), resolved)
+            : new ArrayList<>();
+        List<Object> args = new ArrayList<>();
+        StringBuilder sql = new StringBuilder("SELECT ");
+        MetadataSqlSupport.appendLiteralSkipFirst(sql, page);
+        sql.append("p.procname, p.isproc, p.owner FROM sysprocedures p WHERE ").append(userRoutinePredicate());
+        if (!resolved.isEmpty()) {
+            sql.append(" AND p.owner = ?");
+            args.add(resolved);
+        }
+        if (procedures != functions) {
+            sql.append(" AND p.isproc = ?");
+            args.add(procedures ? "t" : "f");
+        }
+        MetadataSqlSupport.appendNameFilter(sql, args, "p.procname", page);
+        // Overloads share one object-browser entry and must count once before paging.
+        sql.append(" GROUP BY p.procname, p.isproc, p.owner ORDER BY p.isproc, p.procname, p.owner");
+        try (PreparedStatement stmt = requireConnection().prepareStatement(sql.toString())) {
+            bind(stmt, args);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     String kind = "t".equalsIgnoreCase(trim(rs.getString("isproc"))) ? "PROCEDURE" : "FUNCTION";
@@ -548,7 +590,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
         } catch (SQLException e) {
             throw new RuntimeException(e);
         }
-        return normalized.filterObjects(objects);
+        return (mixed ? normalized : normalized.withoutPaging()).filterObjects(objects);
     }
 
     @Override
@@ -941,14 +983,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             List<TableInfo> result = new ArrayList<>();
             List<Object> args = new ArrayList<>();
             String owner = trim(schema);
-            // GBase 8s follows Informix-style SKIP/FIRST pagination in the SELECT list.
             StringBuilder sql = new StringBuilder("SELECT ");
-            if (constraints.hasOffset()) {
-                sql.append("SKIP ").append(constraints.getOffset()).append(' ');
-            }
-            if (constraints.hasLimit()) {
-                sql.append("FIRST ").append(constraints.getLimit()).append(' ');
-            }
+            MetadataSqlSupport.appendLiteralSkipFirst(sql, constraints);
             sql.append("t.tabname, t.tabtype, c.comments FROM systables t LEFT JOIN syscomms c ON c.tabid = t.tabid WHERE ")
                 .append(USER_TABLE_OR_VIEW);
             appendGbase8sTableTypePredicate(sql, constraints);
@@ -1138,7 +1174,7 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             SELECT p.procid, b.data FROM sysprocedures p
             JOIN sysprocbody b ON b.procid = p.procid
             WHERE p.procname = ? AND p.isproc = ? AND b.datakey = 'T' AND
-            """ + USER_ROUTINE + (owner.isEmpty() ? "" : " AND p.owner = ?") + " ORDER BY p.procid, b.seqno";
+            """ + userRoutinePredicate() + (owner.isEmpty() ? "" : " AND p.owner = ?") + " ORDER BY p.procid, b.seqno";
         StringBuilder source = new StringBuilder();
         try (PreparedStatement stmt = requireConnection().prepareStatement(sql)) {
             stmt.setString(1, name);
@@ -1560,6 +1596,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
 
     private void clearMetadataCache() {
         synchronized (metadataCacheLock) {
+            routineCatalog = null;
+            routinePredicate = null;
             databaseCacheTimeMillis = 0;
             databaseCache = Collections.emptyList();
             schemaCacheCatalog = "";

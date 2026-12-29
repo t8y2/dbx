@@ -3822,7 +3822,9 @@ pub fn optimize_sql_file_import_statements_with_max_insert_batch_statements(
                 let mergeable_insert = merge_adjacent_inserts
                     .then(|| {
                         let options = db_type.map(SqlParsingOptions::for_database_type).unwrap_or_default();
-                        parse_mergeable_insert(&sql, options)
+                        // A subquery may look up a row that an earlier INSERT in the file
+                        // just added. Inside one merged statement it would not see it.
+                        parse_mergeable_insert(&sql, options).filter(|insert| !may_contain_subquery(&insert.values))
                     })
                     .flatten();
                 if let Some(insert) = mergeable_insert {
@@ -4003,6 +4005,27 @@ fn parse_mergeable_insert(sql: &str, options: SqlParsingOptions) -> Option<Merge
         values,
         sql: executable.to_string(),
     })
+}
+
+/// Whether an INSERT's values may read a table through `(SELECT ...)`,
+/// `(WITH ... SELECT ...)` or PostgreSQL's `(TABLE ...)`. Text that mentions one is
+/// told apart only when every value is a number, NULL or a string without
+/// backslashes, which all dialects read alike. Any other match counts: that row only
+/// loses batching, while a missed subquery would store wrong data.
+fn may_contain_subquery(values: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static SUBQUERY_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?is)\((?:\s|/\*.*?\*/|--[^\n]*\n)*(?:WITH\b.*?\b)?(?:SELECT|TABLE)\b")
+            .expect("valid subquery regex")
+    });
+    static LITERALS_RE: LazyLock<Regex> = LazyLock::new(|| {
+        let value = r"(?:null|[+-]?[0-9]+(?:\.[0-9]+)?|'(?:[^'\\]|'')*')";
+        let row = format!(r"\(\s*{value}(?:\s*,\s*{value})*\s*\)");
+        Regex::new(&format!(r"(?i)\A\s*{row}(?:\s*,\s*{row})*\s*\z")).expect("valid literals regex")
+    });
+    SUBQUERY_RE.is_match(values) && !LITERALS_RE.is_match(values)
 }
 
 fn find_top_level_values_keyword(sql: &str) -> Option<(usize, usize)> {
@@ -7630,6 +7653,51 @@ END PKG1;"#;
         assert_eq!(optimized[0].source_statement_count, 2);
         assert_eq!(optimized[0].sql, "INSERT INTO users (id, name) VALUES\n(1, 'Ada'),\n(2, 'Linus')");
         assert_eq!(optimized[1].sql, "SELECT 1");
+    }
+
+    #[test]
+    fn keeps_inserts_with_subqueries_separate_so_they_see_earlier_rows() {
+        let root = "INSERT INTO menus (name, parent_id) VALUES ('Root', NULL)";
+        for values in [
+            "('Child', (SELECT id FROM menus WHERE name = 'Root'))",
+            "('Child', (\n  select max(id) from menus))",
+            "('Child', COALESCE((/* parent */ SELECT id FROM menus LIMIT 1), 0))",
+            "('Child (select one)', (SELECT id FROM menus WHERE name = 'Root'))",
+            "('Child', (WITH parent AS (SELECT id FROM menus) SELECT id FROM parent))",
+            "('Child', (WITH parent(name) AS (VALUES ('Root')) SELECT id FROM menus JOIN parent USING (name)))",
+        ] {
+            let statements = vec![root.to_string(), format!("INSERT INTO menus (name, parent_id) VALUES {values}")];
+            for db_type in [DatabaseType::Postgres, DatabaseType::Sqlite, DatabaseType::SqlServer, DatabaseType::Oracle]
+            {
+                let optimized = optimize_sql_file_import_statements(&statements, Some(db_type), None);
+
+                assert_eq!(
+                    optimized.iter().map(|statement| statement.sql.as_str()).collect::<Vec<_>>(),
+                    statements,
+                    "{db_type:?}"
+                );
+            }
+        }
+
+        let statements = vec!["INSERT INTO t VALUES (7)".to_string(), "INSERT INTO t VALUES ((TABLE t))".to_string()];
+        let optimized = optimize_sql_file_import_statements(&statements, Some(DatabaseType::Postgres), None);
+        assert_eq!(optimized.len(), 2);
+    }
+
+    #[test]
+    fn still_merges_inserts_whose_text_or_names_mention_select() {
+        let statements = vec![
+            "INSERT INTO notes (body, flag) VALUES ('please select a table', 1)".to_string(),
+            "INSERT INTO notes (body, flag) VALUES (upper('select'), 0)".to_string(),
+            "INSERT INTO notes (body, flag) VALUES ('coffee (with milk)', 0)".to_string(),
+            "INSERT INTO notes (body, flag) VALUES (selected_text(1), 1)".to_string(),
+            "INSERT INTO notes (body, flag) VALUES ('it''s (select an option)', -1.5), ('(TABLE 3)', NULL)".to_string(),
+        ];
+
+        let optimized = optimize_sql_file_import_statements(&statements, Some(DatabaseType::Postgres), None);
+
+        assert_eq!(optimized.len(), 1);
+        assert_eq!(optimized[0].source_statement_count, 5);
     }
 
     #[test]

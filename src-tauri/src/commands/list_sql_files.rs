@@ -719,6 +719,48 @@ fn rename_file_without_replacing(source: &Path, target: &Path) -> std::io::Resul
     }
 }
 
+#[cfg(unix)]
+fn release_directory_reservation(target: &Path, reservation: &std::fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+
+    // A different directory may now have this name. Only clean up the empty
+    // placeholder if it still has the identity recorded after mkdir.
+    if let Ok(current) = std::fs::symlink_metadata(target) {
+        if current.is_dir() && current.dev() == reservation.dev() && current.ino() == reservation.ino() {
+            let _ = std::fs::remove_dir(target);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn reserve_and_rename_directory(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    // mkdir reserves a previously absent name, including against dangling
+    // links. POSIX rename can replace the empty reservation, but cannot
+    // overwrite a nonempty directory. Never recursively clean up a failure.
+    std::fs::DirBuilder::new().mode(0o700).create(target)?;
+    let reservation = std::fs::symlink_metadata(target)?;
+    if let Err(error) = std::fs::rename(source, target) {
+        release_directory_reservation(target, &reservation);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn rename_directory_without_replacing(source: &Path, target: &Path) -> std::io::Result<()> {
+    let result = rename_file_without_replacing(source, target);
+    // Without native no-replace renames, tempfile falls back to hard_link,
+    // which Unix filesystems reject for directories (typically EPERM).
+    #[cfg(unix)]
+    if let Err(error) = &result {
+        if matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported) {
+            return reserve_and_rename_directory(source, target);
+        }
+    }
+    result
+}
+
 fn move_managed_sql_file(
     root_path: &str,
     file_path: &str,
@@ -825,11 +867,11 @@ fn transfer_sql_entry(
     if cut {
         // Validate the full subtree before moving the source. Never delete a user folder to emulate a cross-device rename.
         walk_sql_directory(&source, None, depth()?).map_err(|e| e.to_string())?;
-        rename_file_without_replacing(&source, &target).map_err(|e| e.to_string())?;
+        rename_directory_without_replacing(&source, &target).map_err(|e| e.to_string())?;
     } else if is_directory {
         let stage = tempfile::tempdir_in(&directory).map_err(|e| e.to_string())?;
         walk_sql_directory(&source, Some(stage.path()), depth()?).map_err(|e| e.to_string())?;
-        rename_file_without_replacing(stage.path(), &target).map_err(|e| e.to_string())?;
+        rename_directory_without_replacing(stage.path(), &target).map_err(|e| e.to_string())?;
         let _ = stage.keep();
     } else {
         let stage = tempfile::NamedTempFile::new_in(&directory).map_err(|e| e.to_string())?;
@@ -1088,6 +1130,55 @@ mod transfer_tests {
             assert!(folder.join("nested").exists());
             assert!(!destination.join("scripts").exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rollback_leaves_a_replaced_or_populated_directory_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let reservation = std::fs::symlink_metadata(&target).unwrap();
+        std::fs::write(target.join("keep.sql"), "SELECT 2").unwrap();
+        release_directory_reservation(&target, &reservation);
+        assert_eq!(std::fs::read_to_string(target.join("keep.sql")).unwrap(), "SELECT 2");
+
+        std::fs::rename(&target, root.path().join("moved")).unwrap();
+        std::fs::create_dir(&target).unwrap();
+        release_directory_reservation(&target, &reservation);
+        assert!(target.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_rename_fallback_reserves_names_and_rolls_back_only_its_empty_reservation() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let target = root.path().join("target");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::write(source.join("one.sql"), "SELECT 1").unwrap();
+
+        std::fs::create_dir(&target).unwrap();
+        assert_eq!(
+            reserve_and_rename_directory(&source, &target).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
+        std::fs::remove_dir(&target).unwrap();
+        std::fs::write(&target, "existing").unwrap();
+        assert!(reserve_and_rename_directory(&source, &target).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "existing");
+        std::fs::remove_file(&target).unwrap();
+        std::os::unix::fs::symlink(root.path().join("missing"), &target).unwrap();
+        assert!(reserve_and_rename_directory(&source, &target).is_err());
+        assert!(target.is_symlink());
+        std::fs::remove_file(&target).unwrap();
+
+        assert!(reserve_and_rename_directory(&root.path().join("missing"), &target).is_err());
+        assert!(!target.exists());
+        reserve_and_rename_directory(&source, &target).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read_to_string(target.join("one.sql")).unwrap(), "SELECT 1");
     }
 
     #[cfg(unix)]

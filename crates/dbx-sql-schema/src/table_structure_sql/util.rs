@@ -83,7 +83,7 @@ pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
             format!("`{}`", name.replace('`', "``"))
         }
         StructureDialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
-        StructureDialect::Informix if is_simple_informix_identifier(name) => name.to_string(),
+        StructureDialect::Informix | StructureDialect::Sundb if is_simple_informix_identifier(name) => name.to_string(),
         _ => quote_ansi_ident(name),
     }
 }
@@ -106,6 +106,32 @@ fn is_simple_informix_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+}
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::*;
+
+    #[test]
+    fn sundb_simple_identifiers_stay_bare_in_structure_editor_sql() {
+        // SUNDB folds unquoted identifiers to uppercase (storesUpperCaseIdentifiers=true /
+        // supportsMixedCaseIdentifiers=false), so a quoted `"t_demo"` keeps its lowercase
+        // spelling and the generated COMMENT ON COLUMN finds no such table (#18156). Mirror
+        // the Informix arm and the data-layer `quote_table_identifier` Sundb branch (#12002).
+        assert_eq!(quote_ident(StructureDialect::Sundb, "t_demo"), "t_demo");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "STATUS"), "STATUS");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "_seq$1"), "_seq$1");
+        // Names that genuinely need a delimiter keep the quoted, escaped form.
+        assert_eq!(quote_ident(StructureDialect::Sundb, "user name"), "\"user name\"");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "user\"name"), "\"user\"\"name\"");
+        assert_eq!(quote_ident(StructureDialect::Sundb, "Order\"Code"), "\"Order\"\"Code\"");
+        assert_eq!(quote_ident(StructureDialect::Sundb, ""), "\"\"");
+        // The Informix arm keeps its original behavior.
+        assert_eq!(quote_ident(StructureDialect::Informix, "t_demo"), "t_demo");
+        assert_eq!(quote_ident(StructureDialect::Informix, "user\"name"), "\"user\"\"name\"");
+        // Other ANSI-quote dialects are unchanged.
+        assert_eq!(quote_ident(StructureDialect::Postgres, "t_demo"), "\"t_demo\"");
+    }
 }
 
 /// Format an identifier that will be created by a CREATE/ADD statement.

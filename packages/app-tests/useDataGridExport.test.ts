@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { beforeEach, test, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
+import type { UseDataGridExportOptions } from "../../apps/desktop/src/composables/useDataGridExport.ts";
 import type { DataGridTableMeta } from "../../apps/desktop/src/lib/dataGrid/dataGridSql.ts";
 import { DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, type DataGridExtractorOptions } from "../../apps/desktop/src/lib/dataGrid/dataGridCopyExtractor.ts";
 import type { DatabaseType, QueryResult } from "../../apps/desktop/src/types/database.ts";
@@ -111,6 +112,8 @@ function buildExportHarness(
     allExportResults?: Array<{ sheetName: string; result: QueryResult; sql?: string }>;
     completeLocalResult?: QueryResult;
     tableMeta?: DataGridTableMeta;
+    hasUniqueQueryInsertTarget?: boolean;
+    includeDatabaseName?: boolean;
     sourceColumns?: Array<string | undefined>;
     databaseType?: DatabaseType;
     compatibilityMode?: Parameters<typeof useDataGridExport>[0]["compatibilityMode"];
@@ -148,7 +151,7 @@ function buildExportHarness(
   const fullExportResult = vi.fn(async () => {
     throw new Error("fullExportResult should not be called for streaming CSV/XLSX query exports");
   });
-  const queryResultExportRequest = vi.fn(async (options: { exportId: string; filePath: string; format: "csv" | "xlsx" | "txt" | "sql"; includeSqlSheet?: boolean; exportTableName?: string; exportColumnTypes?: Array<string | null | undefined>; insertMode?: "batch" | "single" }) => ({
+  const queryResultExportRequest = vi.fn(async (options: Parameters<NonNullable<UseDataGridExportOptions["queryResultExportRequest"]>>[0]) => ({
     exportId: options.exportId,
     connectionId: "conn-1",
     database: "db",
@@ -161,6 +164,7 @@ function buildExportHarness(
     format: options.format,
     includeSqlSheet: options.includeSqlSheet,
     exportTableName: options.exportTableName,
+    exportSchema: options.exportSchema,
     exportColumnTypes: options.exportColumnTypes,
     ...(options.insertMode ? { insertMode: options.insertMode } : {}),
     pageSize: 1000,
@@ -179,6 +183,8 @@ function buildExportHarness(
     exportSql: computed(() => options.exportSql ?? "SELECT * FROM users ORDER BY id DESC"),
     pageSql: computed(() => options.pageSql),
     tableMeta: computed(() => options.tableMeta),
+    hasUniqueQueryInsertTarget: computed(() => options.hasUniqueQueryInsertTarget === true),
+    includeDatabaseName: options.includeDatabaseName === undefined ? undefined : computed(() => !!options.includeDatabaseName),
     databaseType: computed(() => options.databaseType ?? "postgres"),
     compatibilityMode: options.compatibilityMode,
     connectionId: computed(() => "conn-1"),
@@ -653,6 +659,70 @@ test("SQL export forwards the selected single-row mode to query-result streaming
 
   assert.equal(queryResultExportRequest.mock.calls[0][0].insertMode, "single");
   assert.equal(apiMock.startQueryResultExport.mock.calls[0][0].insertMode, "single");
+});
+
+test("Kingbase table export keeps the read schema and applies the INSERT choice per export", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/users.sql");
+  const { composable } = buildExportHarness({ context: "table-data", databaseType: "kingbase", tableMeta: { schema: "Audit", tableName: "users", primaryKeys: [] }, includeDatabaseName: false });
+
+  for (const includeSchema of [true, false]) {
+    sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "batch", includeSchema });
+    await composable.exportSql();
+    const request = apiMock.startTableExport.mock.lastCall![0];
+    assert.equal(request.schema, "Audit");
+    assert.equal(request.omitDatabaseQualifier, !includeSchema);
+    assert.deepEqual(sqlInsertModeMock.showSqlInsertModeDialog.mock.lastCall![0].targetSchema, { name: "Audit", included: false });
+  }
+});
+
+test("Kingbase streaming INSERT uses the unique result target, never the execution schema", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/users.sql");
+  const { composable, queryResultExportRequest } = buildExportHarness({ databaseType: "kingbase", tableMeta: { schema: "Audit", tableName: "users", primaryKeys: [] }, hasUniqueQueryInsertTarget: true, includeDatabaseName: false });
+  sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "single", includeSchema: true });
+
+  await composable.exportSql();
+
+  const request = queryResultExportRequest.mock.lastCall![0];
+  assert.equal(request.exportSchema, "Audit");
+  assert.equal(apiMock.startQueryResultExport.mock.lastCall![0].schema, "public");
+  assert.equal(apiMock.startQueryResultExport.mock.lastCall![0].exportSchema, "Audit");
+  assert.equal(request.exportTableName, "users");
+  assert.equal(request.insertMode, "single");
+});
+
+test("Kingbase page INSERT can omit the schema without changing subsequent exports", async () => {
+  const download = installTextDownloadCapture();
+  try {
+    const { composable } = buildExportHarness({ databaseType: "kingbase", tableMeta: { schema: "Audit", tableName: "users", primaryKeys: [] }, hasUniqueQueryInsertTarget: true, includeDatabaseName: true });
+    sqlInsertModeMock.showSqlInsertModeDialog.mockResolvedValueOnce({ insertMode: "batch", includeSchema: false });
+    apiMock.buildExportSqlInsert.mockResolvedValueOnce("INSERT").mockResolvedValueOnce("INSERT");
+
+    await composable.exportCurrentPageSql();
+    assert.equal(apiMock.buildExportSqlInsert.mock.lastCall![0].schema, undefined);
+    assert.deepEqual(sqlInsertModeMock.showSqlInsertModeDialog.mock.lastCall![0].targetSchema, { name: "Audit", included: true });
+    await composable.exportSql([1]);
+    assert.equal(apiMock.buildExportSqlInsert.mock.lastCall![0].schema, "Audit");
+  } finally {
+    download.restore();
+  }
+});
+
+test("schema selection stays unavailable for ambiguous queries, unknown schemas and other engines", async () => {
+  runtimeMock.isTauri = true;
+  dialogMock.save.mockResolvedValue("/tmp/users.sql");
+  for (const [databaseType, schema, hasUniqueQueryInsertTarget] of [
+    ["kingbase", "Audit", false],
+    ["kingbase", undefined, true],
+    ["postgres", "Audit", true],
+  ] as const) {
+    const { composable, queryResultExportRequest } = buildExportHarness({ databaseType, tableMeta: { schema, tableName: "users", primaryKeys: [] }, hasUniqueQueryInsertTarget, includeDatabaseName: false });
+    await composable.exportSql();
+    assert.equal(sqlInsertModeMock.showSqlInsertModeDialog.mock.lastCall![0].targetSchema, undefined);
+    assert.equal(queryResultExportRequest.mock.lastCall![0].exportSchema, undefined);
+    assert.equal(queryResultExportRequest.mock.lastCall![0].exportTableName, hasUniqueQueryInsertTarget ? "users" : undefined);
+  }
 });
 
 test("table data SQL export forwards the selected mode to the table backend", async () => {

@@ -625,6 +625,10 @@ impl PluginSidecarSession {
         loop {
             let state = *prompt_state.borrow_and_update();
             if state.closed {
+                // 输出流关闭前可能已投递驱动错误。保留失败原因，但不能把关闭的连接报为成功。
+                if let Ok(Err(error)) = receiver.try_recv() {
+                    return Err(error);
+                }
                 return Err("Plugin session stopped".to_string());
             }
             let active = start.elapsed().saturating_sub(paused_total);
@@ -729,11 +733,17 @@ impl PluginSidecarSession {
                 Err(error) => error,
             };
             session.stdout_closed.store(true, Ordering::Release);
-            fail_pending(&session.pending, &message).await;
+            let pending_count = fail_pending(&session.pending, &message).await;
             // A plugin that died mid-prompt can no longer answer it.
             session.prompts.close();
             if matches!(session.status().state, PluginSessionState::Stopping | PluginSessionState::Stopped) {
                 return;
+            }
+            if pending_count > 0 {
+                log::warn!(
+                    "[plugin:{}] output stream ended with {pending_count} pending requests",
+                    session.plugin.manifest.id
+                );
             }
             let message = session.terminate_after_output_end(message).await;
             session.status.send_if_modified(|status| {
@@ -1208,11 +1218,13 @@ fn decode_response_value(plugin_id: &str, value: serde_json::Value) -> Result<se
     Ok(value.get("result").cloned().unwrap_or(serde_json::Value::Null))
 }
 
-async fn fail_pending(pending: &Mutex<HashMap<u64, PendingResponse>>, message: &str) {
+async fn fail_pending(pending: &Mutex<HashMap<u64, PendingResponse>>, message: &str) -> usize {
     let responses = std::mem::take(&mut *pending.lock().await);
+    let count = responses.len();
     for (_, sender) in responses {
         let _ = sender.send(Err(message.to_string()));
     }
+    count
 }
 
 fn validate_binary_channel(channel: &str) -> Result<(), String> {

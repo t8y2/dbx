@@ -752,7 +752,7 @@ export const useConnectionStore = defineStore("connection", () => {
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
-    clearAutomaticReconnectCooldown,
+    resetConnectionAttemptsForConfigChange,
     isConnectionClosedByUser,
     clearConnectionClosedByUser,
     disconnect,
@@ -4377,7 +4377,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearPrimaryVisibleObjectNames(id);
       clearConnectionIdentifierQuote(id);
       clearConnectionPoolState(id);
-      clearAutomaticReconnectCooldown(id);
+      resetConnectionAttemptsForConfigChange(id);
     }
     sidebarLayout.value = nextLayout;
     rebuildTreeNodes();
@@ -4447,6 +4447,7 @@ export const useConnectionStore = defineStore("connection", () => {
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     if (!runtimeConfigChanged) return;
+    resetConnectionAttemptsForConfigChange(config.id);
     clearEtcdAccessCapabilities(config.id);
     // Tabs opened before this edit keep whatever database they were created
     // with (queryStore snapshots it onto the tab); re-point the ones still on
@@ -4457,7 +4458,6 @@ export const useConnectionStore = defineStore("connection", () => {
     connectedIds.value.delete(config.id);
     // 编辑连接会在保存后重新连上，不是"用户关闭"，标记和旧退避/熔断都不该留下。
     clearConnectionClosedByUser(config.id);
-    clearAutomaticReconnectCooldown(config.id);
     clearSidebarStorageCaches(config.id);
     clearConnectionIdentifierQuote(config.id);
     clearConnectionPoolState(config.id);

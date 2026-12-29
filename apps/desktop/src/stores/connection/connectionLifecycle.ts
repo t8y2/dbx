@@ -443,6 +443,13 @@ export function createConnectionLifecycle({
     automaticReconnectFailureCount.delete(connectionId);
   }
 
+  function resetConnectionAttemptsForConfigChange(connectionId: string) {
+    // 保存新配置后不能再等待旧握手，迟到的结果沿用本地取消流程处理。
+    cancelLocalConnectionAttempt(connectionId);
+    clearAutomaticReconnectCooldown(connectionId);
+    bumpConnectionStateRevision(connectionId);
+  }
+
   function noteAutomaticReconnectFailure(config: ConnectionConfig, error: unknown) {
     const connectionId = config.id;
     const kind = reconnectFailureKind(error);
@@ -767,8 +774,9 @@ export function createConnectionLifecycle({
       if (isCancelledLocalConnectionAttempt(config.id, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !isCurrentConnectionStateRevision(config.id, metadataRevision)) throw e;
       if (isCancelledConnectionAttempt(e) || isSupersededConnectionAttempt(e)) {
-        if (isCurrentLocalConnectionAttempt(config.id, localAttempt)) clearConnectionError(config.id);
+        clearConnectionError(config.id);
       } else {
         recordConnectionError(config.id, e);
         // 显式连接失败同样写入被动重连冷却/熔断，避免后台轮询或补全立刻补刀重试
@@ -1270,8 +1278,8 @@ export function createConnectionLifecycle({
     connectInFlight.set(connectionId, connectPromise);
     try {
       await connectPromise;
-      clearAutomaticReconnectCooldown(connectionId);
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
+      clearAutomaticReconnectCooldown(connectionId);
       if (options.activate !== false) activeConnectionId.value = connectionId;
     } catch (e) {
       if (isCancelledLocalConnectionAttempt(connectionId, localAttempt)) {
@@ -1284,6 +1292,7 @@ export function createConnectionLifecycle({
       if (isSupersededConnectionAttempt(e) && connectedIds.value.has(connectionId)) {
         return;
       }
+      if (!isCurrentLocalConnectionAttempt(connectionId, localAttempt) || !isCurrentConnectionStateRevision(connectionId, metadataRevision)) throw e;
       // 后台搜索触发的重连失败只留一行提示，避免把完整驱动错误（如旧版 SQL Server 的 TLS 提示）
       // 记到连接节点上，也避免搜索每轮都重复报同一个错。
       if (isSidebarSearchLoad(connectionId) && !isSupersededConnectionAttempt(e)) recordSidebarSearchConnectionFailure(connectionId, e);
@@ -1318,7 +1327,7 @@ export function createConnectionLifecycle({
     trackDisconnectRequest,
     clearConnectionNodeLoading,
     clearConnectionPoolState,
-    clearAutomaticReconnectCooldown,
+    resetConnectionAttemptsForConfigChange,
     isConnectionClosedByUser,
     clearConnectionClosedByUser,
     disconnect,

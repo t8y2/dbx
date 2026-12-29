@@ -5336,7 +5336,12 @@ public final class DbxJdbcPlugin {
         String password = optionalText(connection, "password");
         if (username != null) properties.setProperty("user", username);
         if (password != null) properties.setProperty("password", password);
-        Driver driver = registeredDriver == null ? DriverManager.getDriver(url) : registeredDriver;
+        applyJdbcxExtensionSecurity(connection, url, properties);
+        Driver driver = registeredDriver;
+        // 自动发现的首个驱动可能不支持当前 URL，避免将属性交给无关驱动。
+        if (driver == null || (optionalText(connection, "jdbc_driver_class") == null && !driver.acceptsURL(url))) {
+            driver = DriverManager.getDriver(url);
+        }
         return JdbcConnectionParameters.describe(driver, url, properties);
     }
 

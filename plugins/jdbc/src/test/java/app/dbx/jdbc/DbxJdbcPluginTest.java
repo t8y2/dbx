@@ -2093,6 +2093,7 @@ final class DbxJdbcPluginTest {
     void passesDriverPropertiesToDriverConnectAndInvalidatesConnectionKey() throws Exception {
         String captureUrl = "jdbc:dbx-props-capture://127.0.0.1:5236/test";
         List<Properties> capturedProps = new ArrayList<>();
+        Properties metadataProps = new Properties();
         Driver driver = new Driver() {
             @Override
             public Connection connect(String url, Properties info) {
@@ -2127,7 +2128,13 @@ final class DbxJdbcPluginTest {
                 );
             }
             @Override public boolean acceptsURL(String url) { return captureUrl.equals(url) || url.startsWith("jdbcx:dbx-props-capture:"); }
-            @Override public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) { return new DriverPropertyInfo[0]; }
+            @Override
+            public DriverPropertyInfo[] getPropertyInfo(String url, Properties info) {
+                metadataProps.putAll(info);
+                DriverPropertyInfo secret = new DriverPropertyInfo("keyStorePwd", info.getProperty("keyStorePwd"));
+                secret.choices = new String[] {secret.value};
+                return new DriverPropertyInfo[] {secret};
+            }
             @Override public int getMajorVersion() { return 1; }
             @Override public int getMinorVersion() { return 0; }
             @Override public boolean jdbcCompliant() { return false; }
@@ -2189,6 +2196,7 @@ final class DbxJdbcPluginTest {
               "connection_string": "jdbcx:dbx-props-capture://127.0.0.1/test",
               "jdbc_driver_properties": {
                 "jdbcx.extension.whitelist": "shell,script,web,mcp",
+                "keyStorePwd": "metadata-secret",
                 "sm4Mode": "CBC"
               }
             }
@@ -2223,6 +2231,15 @@ final class DbxJdbcPluginTest {
             assertEquals("true", capturedProps.get(2).getProperty("customFlag"));
 
             // JDBCX extension whitelist security gate cannot be bypassed via driver properties.
+            JsonNode metadata = request("connectionParameters", "{\"connection\":" + connJdbcxAttempt + "}");
+            assertFalse(metadata.has("error"), metadata.toString());
+            assertEquals("help,var,version", metadataProps.getProperty("jdbcx.extension.whitelist"));
+            assertEquals("CBC", metadataProps.getProperty("sm4Mode"));
+            assertEquals("metadata-secret", metadataProps.getProperty("keyStorePwd"));
+            assertTrue(metadata.path("result").path(0).path("secret").asBoolean());
+            assertFalse(metadata.toString().contains("metadata-secret"));
+            assertEquals(3, capturedProps.size());
+
             JsonNode resJdbcx = request("testConnection", "{\"connection\":" + connJdbcxAttempt + "}");
             assertFalse(resJdbcx.has("error"), resJdbcx.toString());
             assertEquals(4, capturedProps.size());

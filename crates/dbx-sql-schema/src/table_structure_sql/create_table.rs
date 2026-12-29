@@ -129,6 +129,9 @@ fn build_create_table_sql_impl(
         options.table_name = clean(&options.table_name);
     }
     strip_inherited_mysql_column_charsets(&mut options);
+    if let Some(message) = super::foreign_keys::dameng_foreign_key_error(&options) {
+        return TableStructureSqlResult { statements: Vec::new(), warnings: vec![message] }.into();
+    }
     let ordered_foreign_keys = match super::oracle_foreign_keys::build_new_table_keys(&options) {
         Ok(statements) => statements,
         Err(message) => {

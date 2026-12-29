@@ -252,6 +252,11 @@ const damengCapabilities = capabilities({
   alterPrimaryKey: true,
 });
 
+export function foreignKeyActions(dbType: DatabaseType | undefined, dialect: TableStructureDialect): string[] {
+  if (dbType === "dameng") return ["", "CASCADE", "SET NULL", "SET DEFAULT", "NO ACTION"];
+  return dialect === "sqlserver" ? ["", "CASCADE", "SET NULL", "NO ACTION"] : ["", "CASCADE", "SET NULL", "RESTRICT", "NO ACTION"];
+}
+
 const irisCapabilities = capabilities({
   ...oracleCompatibleCapabilities,
   // IRIS exposes %DESCRIPTION at definition time but cannot alter persisted descriptions.
@@ -419,7 +424,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   duckdb: duckdbCapabilities,
   sqlserver: sqlserverCapabilities,
   oracle: oracleCapabilities,
-  dameng: damengCapabilities,
+  dameng: capabilities({ ...damengCapabilities, foreignKey: true }),
   "oceanbase-oracle": oceanbaseOracleCapabilities,
   iris: irisCapabilities,
   yashandb: oracleCompatibleCapabilities,

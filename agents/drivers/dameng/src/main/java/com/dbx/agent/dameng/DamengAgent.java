@@ -3291,7 +3291,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             SELECT /*+ MAX_OPT_N_TABLES(5) PARALLEL(1) */ constraint_object.NAME,
                 local_column.NAME,
                 referenced_table.NAME,
-                referenced_column.NAME
+                referenced_column.NAME, referenced_schema.NAME, foreign_key.FACTION, foreign_key.VALID
             FROM SYS.SYSOBJECTS schema_object
             JOIN SYS.SYSOBJECTS table_object ON table_object.SCHID = schema_object.ID
                 AND table_object.TYPE$ = 'SCHOBJ' AND table_object.SUBTYPE$ = 'UTAB'
@@ -3308,6 +3308,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
             JOIN SYS.SYSINDEXES referenced_index ON referenced_index.ID = referenced_index_object.ID
             JOIN SYS.SYSOBJECTS referenced_table ON referenced_table.ID = referenced_index_object.PID
                 AND referenced_table.TYPE$ = 'SCHOBJ' AND referenced_table.SUBTYPE$ = 'UTAB'
+            JOIN SYS.SYSOBJECTS referenced_schema ON referenced_schema.ID = referenced_table.SCHID
+                AND referenced_schema.TYPE$ = 'SCH'
             JOIN SYS.SYSCOLUMNS referenced_column ON referenced_column.ID = referenced_table.ID
                 AND SF_COL_IS_IDX_KEY(
                     referenced_index.KEYNUM,
@@ -3329,11 +3331,17 @@ public final class DamengAgent extends AbstractJdbcAgent {
             stmt.setString(2, table);
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
+                    // DM8 SYSCONS.FACTION is CHAR(2), update first and delete second.
+                    // Never infer defaults for a disabled key or an unknown catalog value.
+                    String rules = "Y".equalsIgnoreCase(rs.getString(7)) ? rs.getString(6) : null;
                     result.add(new ForeignKeyInfo(
                         rs.getString(1),
                         rs.getString(2),
                         rs.getString(3),
-                        rs.getString(4)
+                        rs.getString(4),
+                        rs.getString(5),
+                        foreignKeyAction(rules, 1),
+                        foreignKeyAction(rules, 0)
                     ));
                 }
             }
@@ -3344,7 +3352,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
     private List<ForeignKeyInfo> foreignKeysFromDictionaryViews(String schema, String table) throws Exception {
         List<ForeignKeyInfo> result = new ArrayList<>();
         String sql = """
-            SELECT /*+ PARALLEL(1) */ c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.TABLE_NAME, rcc.COLUMN_NAME
+            SELECT /*+ PARALLEL(1) */ c.CONSTRAINT_NAME, cc.COLUMN_NAME, rc.TABLE_NAME, rcc.COLUMN_NAME, rc.OWNER
             FROM ALL_CONSTRAINTS c
             JOIN ALL_CONS_COLUMNS cc ON c.CONSTRAINT_NAME = cc.CONSTRAINT_NAME AND c.OWNER = cc.OWNER
             JOIN ALL_CONSTRAINTS rc ON c.R_CONSTRAINT_NAME = rc.CONSTRAINT_NAME AND c.R_OWNER = rc.OWNER
@@ -3362,12 +3370,26 @@ public final class DamengAgent extends AbstractJdbcAgent {
                         rs.getString(1),
                         rs.getString(2),
                         rs.getString(3),
-                        rs.getString(4)
+                        rs.getString(4),
+                        rs.getString(5),
+                        null
                     ));
                 }
             }
         }
         return result;
+    }
+
+    private static String foreignKeyAction(String rules, int index) {
+        if (rules == null || rules.length() > 2) return null;
+        // JDBC may omit trailing CHAR padding.
+        return switch (index < rules.length() ? rules.charAt(index) : ' ') {
+            case ' ' -> "NO ACTION";
+            case 'C' -> "CASCADE";
+            case 'N' -> "SET NULL";
+            case 'D' -> "SET DEFAULT";
+            default -> null;
+        };
     }
 
     @Override

@@ -109,6 +109,7 @@ pub fn build_table_structure_change_sql_plan(
     // partitioned parent table) must never degrade into blocking index DDL
     // behind the caller's back, so the whole plan is refused up front.
     let mut plan_errors = validate_concurrent_index_scope(&options);
+    plan_errors.extend(foreign_keys::dameng_foreign_key_error(&options));
     plan_errors.extend(validate_spark_partition_renames(&options));
     plan_errors.extend(column_format::kingbase_auto_increment_error(&options));
     if !plan_errors.is_empty() {

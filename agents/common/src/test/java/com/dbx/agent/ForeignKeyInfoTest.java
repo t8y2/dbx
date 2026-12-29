@@ -17,6 +17,17 @@ class ForeignKeyInfoTest {
         assertEquals(key, decoded);
         assertNull(decoded.getRef_schema());
         assertNull(decoded.getOn_delete());
+        assertNull(decoded.getOn_update());
+    }
+
+    @Test
+    void updateActionIsOptionalAndSurvivesJson() {
+        ForeignKeyInfo key = new ForeignKeyInfo("FK", "A", "PARENT", "ID", "CRM", "SET NULL", "CASCADE");
+        var json = gson.toJsonTree(key).getAsJsonObject();
+        assertEquals("SET NULL", json.get("on_delete").getAsString());
+        assertEquals("CASCADE", json.get("on_update").getAsString());
+        assertEquals(key, gson.fromJson(json, ForeignKeyInfo.class));
+        assertNotEquals(key, new ForeignKeyInfo("FK", "A", "PARENT", "ID", "CRM", "SET NULL"));
     }
 
     @Test

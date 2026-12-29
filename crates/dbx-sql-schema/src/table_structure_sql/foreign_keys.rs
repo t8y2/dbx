@@ -115,7 +115,10 @@ fn drop_foreign_key_sql(dialect: StructureDialect, table: &str, name: &str, iden
         StructureDialect::Mysql => {
             format!("ALTER TABLE {table} DROP FOREIGN KEY {};", quote_ident_with(dialect, name, identifier_quote))
         }
-        StructureDialect::Postgres | StructureDialect::Oracle | StructureDialect::SqlServer => {
+        StructureDialect::Postgres
+        | StructureDialect::Oracle
+        | StructureDialect::Dameng
+        | StructureDialect::SqlServer => {
             format!("ALTER TABLE {table} DROP CONSTRAINT {};", quote_ident_with(dialect, name, identifier_quote))
         }
         _ => unreachable!("foreign key SQL requested for unsupported dialect"),
@@ -196,6 +199,9 @@ fn action_clause(dialect: StructureDialect, prefix: &str, value: &str, warnings:
     if action.is_empty() {
         return None;
     }
+    if dialect == StructureDialect::Dameng && action == "SET DEFAULT" {
+        return Some(format!("{prefix} {action}"));
+    }
     if dialect == StructureDialect::SqlServer && action == "RESTRICT" {
         return Some(format!("{prefix} NO ACTION"));
     }
@@ -230,4 +236,78 @@ fn normalize_action(value: &str) -> String {
 
 fn identifier_list(value: &str) -> Vec<String> {
     value.split(',').map(clean).filter(|value| !value.is_empty()).collect()
+}
+
+// The generic editor represents composite keys as comma-separated pairs. Validate the
+// replacement before emitting any DDL, especially the DROP of an existing constraint.
+pub(super) fn dameng_foreign_key_error(options: &TableStructureSqlOptions) -> Option<String> {
+    if options.database_type != Some(crate::models::connection::DatabaseType::Dameng)
+        || !has_foreign_key_edits(&options.foreign_keys)
+    {
+        return None;
+    }
+    let valid_rule =
+        |rule: &str| matches!(normalize_action(rule).as_str(), "CASCADE" | "SET NULL" | "SET DEFAULT" | "NO ACTION");
+    let mut originals = std::collections::HashSet::new();
+    for old in options.foreign_keys.iter().filter_map(|fk| fk.original.as_ref()) {
+        if old.name.trim().is_empty() || old.name.trim() != old.name || !originals.insert(old.name.as_str()) {
+            return Some("Missing or ambiguous Dameng foreign key identity.".into());
+        }
+    }
+    let mut names = std::collections::HashSet::new();
+    for fk in &options.foreign_keys {
+        if fk.marked_for_drop {
+            continue;
+        }
+        let name = fk.name.trim();
+        // Replacements are emitted one key at a time. A name still owned by a
+        // different constraint would fail at ADD after the previous DROP.
+        if originals.contains(name) && fk.original.as_ref().map(|old| old.name.as_str()) != Some(name) {
+            return Some(format!("Apply changes to the existing Dameng foreign key {name} before reusing its name."));
+        }
+        if name.is_empty() || fk.name != name || !names.insert(name) {
+            return Some("Dameng foreign key names must be nonempty and unique.".into());
+        }
+        if let Some(old) = &fk.original {
+            if !has_foreign_key_change(fk, old) {
+                continue;
+            }
+            let schema = old.ref_schema.as_deref().unwrap_or_default();
+            if schema.trim().is_empty()
+                || schema != schema.trim()
+                || old.ref_table.trim().is_empty()
+                || old.ref_table != old.ref_table.trim()
+                || !old.on_update.as_deref().is_some_and(valid_rule)
+                || !old.on_delete.as_deref().is_some_and(valid_rule)
+            {
+                return Some(format!(
+                    "Cannot replace Dameng foreign key {name} without its referenced schema and referential actions."
+                ));
+            }
+        }
+        if fk.ref_table.trim().is_empty()
+            || fk.ref_schema.trim().is_empty()
+            || fk.ref_table != fk.ref_table.trim()
+            || fk.ref_schema != fk.ref_schema.trim()
+            || [&fk.on_delete, &fk.on_update].iter().any(|rule| !rule.is_empty() && !valid_rule(rule))
+        {
+            return Some(format!("Check the referenced table and actions for Dameng foreign key {name}."));
+        }
+        let local: Vec<_> = fk.column.split(',').map(str::trim).collect();
+        let remote: Vec<_> = fk.ref_column.split(',').map(str::trim).collect();
+        let invalid = |cols: &[&str]| {
+            let mut unique = std::collections::HashSet::new();
+            cols.iter().any(|column| column.is_empty() || !unique.insert(*column))
+        };
+        if local.len() != remote.len()
+            || invalid(&local)
+            || invalid(&remote)
+            || local
+                .iter()
+                .any(|column| !options.columns.iter().any(|c| !c.marked_for_drop && c.name.trim() == *column))
+        {
+            return Some(format!("Check local and referenced column pairs for Dameng foreign key {name}."));
+        }
+    }
+    None
 }

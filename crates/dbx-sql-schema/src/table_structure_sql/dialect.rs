@@ -313,6 +313,7 @@ pub(super) fn capabilities_for(
         },
         Some(DatabaseType::Dameng) => TableStructureCapabilities {
             dialect: StructureDialect::Dameng,
+            foreign_key: true,
             add_column: true,
             drop_column: true,
             rename_column: true,

@@ -386,8 +386,8 @@ class DamengAgentMetadataTest {
             sqls,
             "SYS.SYSCONS foreign_key",
             List.of(
-                List.of("FK_ORDER_CUSTOMER", "TENANT_ID", "CUSTOMERS", "TENANT_ID"),
-                List.of("FK_ORDER_CUSTOMER", "CUSTOMER_ID", "CUSTOMERS", "ID")
+                List.of("FK_ORDER_CUSTOMER", "TENANT_ID", "CUSTOMERS", "TENANT_ID", "Crm", "CN", "Y"),
+                List.of("FK_ORDER_CUSTOMER", "CUSTOMER_ID", "CUSTOMERS", "ID", "Crm", "CN", "Y")
             ),
             null,
             "FROM ALL_CONSTRAINTS c",
@@ -400,12 +400,37 @@ class DamengAgentMetadataTest {
         Assertions.assertEquals(List.of("TENANT_ID", "ID"), foreignKeys.stream().map(ForeignKeyInfo::getRef_column).toList());
         String sql = sqls.get(0);
         Assertions.assertTrue(sql.contains("foreign_key.TABLEID = table_object.ID"), sql);
+        Assertions.assertEquals("Crm", foreignKeys.get(0).getRef_schema());
+        Assertions.assertEquals("SET NULL", foreignKeys.get(0).getOn_delete());
+        Assertions.assertEquals("CASCADE", foreignKeys.get(1).getOn_update());
+        Assertions.assertTrue(sql.contains("foreign_key.FACTION"), sql);
+        Assertions.assertTrue(sql.contains("referenced_table.SCHID"), sql);
         Assertions.assertTrue(sql.contains("foreign_key.FINDEXID"), sql);
         Assertions.assertTrue(sql.contains("foreign_key.TYPE$ = 'F'"), sql);
         Assertions.assertTrue(sql.contains("SF_GET_INDEX_KEY_SEQ"), sql);
         Assertions.assertTrue(sql.contains("schema_object.NAME = ?"), sql);
         Assertions.assertTrue(sql.contains("table_object.NAME = ?"), sql);
         Assertions.assertTrue(sqls.stream().noneMatch(query -> query.contains("ALL_CONSTRAINTS")), String.join("\n", sqls));
+    }
+
+    @Test
+    void preservesDamengForeignKeyRulesAndDoesNotGuessDisabledOrUnknownOnes() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+            new ArrayList<>(), "SYS.SYSCONS foreign_key", List.of(
+                List.of("FK_ONE", "K", "P", "ID", "APP", "D", "Y"),
+                List.of("FK_TWO", "K", "P", "ID", "APP", " D", "Y"),
+                List.of("FK_THREE", "K", "P", "ID", "APP", "XX", "Y"),
+                List.of("FK_FOUR", "K", "P", "ID", "APP", "CC", "N")
+            ), null, "FROM ALL_CONSTRAINTS c", List.of()
+        ));
+        List<ForeignKeyInfo> keys = agent.listForeignKeys("APP", "ORDERS");
+        Assertions.assertEquals("SET DEFAULT", keys.get(0).getOn_update());
+        Assertions.assertEquals("NO ACTION", keys.get(0).getOn_delete());
+        Assertions.assertEquals("NO ACTION", keys.get(1).getOn_update());
+        Assertions.assertEquals("SET DEFAULT", keys.get(1).getOn_delete());
+        Assertions.assertNull(keys.get(2).getOn_update());
+        Assertions.assertNull(keys.get(3).getOn_delete());
     }
 
     @Test
@@ -418,13 +443,15 @@ class DamengAgentMetadataTest {
             List.of(),
             new SQLException("no SYS constraint catalog privilege"),
             "FROM ALL_CONSTRAINTS c",
-            List.of(List.of("FK_ORDER_CUSTOMER", "CUSTOMER_ID", "CUSTOMERS", "ID"))
+            List.of(List.of("FK_ORDER_CUSTOMER", "CUSTOMER_ID", "CUSTOMERS", "ID", "Crm"))
         ));
 
         List<ForeignKeyInfo> foreignKeys = agent.listForeignKeys("APP", "ORDERS");
 
         Assertions.assertEquals(1, foreignKeys.size());
         Assertions.assertEquals("FK_ORDER_CUSTOMER", foreignKeys.get(0).getName());
+        Assertions.assertEquals("Crm", foreignKeys.get(0).getRef_schema());
+        Assertions.assertNull(foreignKeys.get(0).getOn_update());
         int systemQuery = indexOfSql(sqls, "SYS.SYSCONS foreign_key");
         int fallbackQuery = indexOfSql(sqls, "ALL_CONSTRAINTS");
         Assertions.assertTrue(fallbackQuery > systemQuery, String.join("\n", sqls));

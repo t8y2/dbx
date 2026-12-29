@@ -920,11 +920,7 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function canEditKingbaseAutoIncrement(
-  column: EditableStructureColumn,
-  columns: readonly EditableStructureColumn[],
-  firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey),
-): boolean {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
   if (column.extra.autoIncrement) return true;
   if (!column.isPrimaryKey || column.markedForDrop) return false;
   return (
@@ -1534,9 +1530,19 @@ export function createIndexDrafts(indexes: IndexInfo[], mysql = false): Editable
   }));
 }
 
+// Replacing a DM8 key drops and adds it. Old agents and dictionary-only accounts can
+// still inspect keys, but cannot safely reconstruct a missing rule or referenced schema.
+export function canReplaceDamengForeignKey(key: EditableStructureForeignKey): boolean {
+  const old = key.original;
+  if (!old) return true;
+  if (![old.name, old.ref_schema, old.ref_table].every((name) => name && name.trim() === name)) return false;
+  if (!old.on_update || !old.on_delete || !key.columns?.length || !key.refColumns || key.columns.length !== key.refColumns.length) return false;
+  return [...key.columns, ...key.refColumns].every((name) => !!name && name.trim() === name && !name.includes(","));
+}
+
 export function createForeignKeyDrafts(foreignKeys: ForeignKeyInfo[], databaseType?: DatabaseType): EditableStructureForeignKey[] {
   const oracle = databaseType === "oracle" || databaseType === "oceanbase-oracle";
-  if (oracle) {
+  if (oracle || databaseType === "dameng") {
     const definitions = new Map<string, ForeignKeyInfo>();
     for (const row of foreignKeys) {
       const previous = definitions.get(row.name);
@@ -1566,7 +1572,7 @@ export function createForeignKeyDrafts(foreignKeys: ForeignKeyInfo[], databaseTy
       refSchema: first.ref_schema ?? "",
       refTable: first.ref_table,
       refColumn: original.ref_column,
-      ...(oracle ? { columns: group.map((row) => row.column), refColumns: group.map((row) => row.ref_column) } : {}),
+      ...(oracle || databaseType === "dameng" ? { columns: group.map((row) => row.column), refColumns: group.map((row) => row.ref_column) } : {}),
       onUpdate: first.on_update ?? "",
       onDelete: first.on_delete ?? "",
       original,

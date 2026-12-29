@@ -284,6 +284,7 @@ export function useSqlExecution(deps: {
   const sqlParameterSourceSql = ref("");
   const sqlParameterNames = ref<SqlParameterDescriptor[]>([]);
   const sqlParameterDatabaseType = ref<DatabaseType | undefined>();
+  const sqlParameterCompatibilityMode = ref<string>();
   const sqlParameterEnabledSyntaxes = ref<SqlParameterSyntax[]>([]);
   const pendingSourceOffset = ref<number | undefined>();
   const pendingManualSelection = ref<true | undefined>();
@@ -622,7 +623,7 @@ export function useSqlExecution(deps: {
     const connection = resolveExecutionConnection(options.tabId);
     const databaseType = effectiveDatabaseTypeForConnection(connection) ?? connection?.db_type;
     const tab = resolveExecutionTab(options.tabId);
-    const compatibilityMode = databaseType === "opengauss" ? (tab ? connectionStore.databaseCompatibilityMode(tab.connectionId, tab.database) : undefined) : databaseType === "kingbase" ? connection?.database_info?.compatibilityMode : undefined;
+    const compatibilityMode = databaseType === "opengauss" || databaseType === "gaussdb" ? (tab ? connectionStore.databaseCompatibilityMode(tab.connectionId, tab.database) : undefined) : databaseType === "kingbase" ? connection?.database_info?.compatibilityMode : undefined;
     const toggles = resolveSqlVariableSyntaxToggles(settingsStore.editorSettings.sqlVariableSyntaxOverrides, databaseType, settingsStore.editorSettings.sqlVariableSubstitutionEnabled, compatibilityMode);
     const enabledSyntaxes = enabledSqlParameterSyntaxes(toggles);
     const parameterDatabaseType = kingbaseSqlDatabaseType(connection) ?? databaseType;
@@ -643,6 +644,7 @@ export function useSqlExecution(deps: {
     sqlParameterSourceSql.value = sql;
     sqlParameterNames.value = parameters;
     sqlParameterDatabaseType.value = parameterDatabaseType;
+    sqlParameterCompatibilityMode.value = compatibilityMode;
     sqlParameterEnabledSyntaxes.value = enabledSyntaxes;
     pendingSourceOffset.value = sourceOffset;
     pendingManualSelection.value = options.manualSelection;
@@ -1428,6 +1430,7 @@ export function useSqlExecution(deps: {
     sqlParameterSourceSql.value = "";
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
+    sqlParameterCompatibilityMode.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
     const sourceOffset = pendingSourceOffset.value;
     const manualSelection = pendingManualSelection.value;
@@ -1468,6 +1471,7 @@ export function useSqlExecution(deps: {
     sqlParameterSourceSql.value = "";
     sqlParameterNames.value = [];
     sqlParameterDatabaseType.value = undefined;
+    sqlParameterCompatibilityMode.value = undefined;
     sqlParameterEnabledSyntaxes.value = [];
     pendingSourceOffset.value = undefined;
     pendingManualSelection.value = undefined;
@@ -1546,6 +1550,7 @@ export function useSqlExecution(deps: {
     sqlParameterSourceSql,
     sqlParameterNames,
     sqlParameterDatabaseType,
+    sqlParameterCompatibilityMode,
     sqlParameterEnabledSyntaxes,
     onSqlParametersConfirm,
     prepareMultiExecute,

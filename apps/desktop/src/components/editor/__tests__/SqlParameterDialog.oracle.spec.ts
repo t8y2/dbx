@@ -17,10 +17,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
-async function show(databaseType: "mysql" | "oracle") {
+async function show(databaseType: "mysql" | "oracle" | "opengauss", compatibilityMode?: string) {
   const sql = "SELECT :year";
   const parameters = extractSqlParameterDescriptors(sql, { databaseType });
-  app = createApp({ render: () => h(SqlParameterDialog, { sql, parameters, databaseType, open: true }) });
+  app = createApp({ render: () => h(SqlParameterDialog, { sql, parameters, databaseType, compatibilityMode, open: true }) });
   app.use(createI18n({ locale: "en", legacy: false, messages: { en } })).mount(document.createElement("div"));
   await vi.waitFor(() => expect(document.querySelector('[role="dialog"] form input')).toBeTruthy());
   return document.querySelector<HTMLInputElement>('[role="dialog"] form input')!;
@@ -33,6 +33,12 @@ it("preserves numeric history matching outside Oracle", async () => {
   input.value = "7";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toBe("SELECT 7"));
+});
+
+it("keeps the captured Oracle compatibility mode in the preview", async () => {
+  rememberSqlParameterValue("year", { kind: "date", value: "2025-03-01" });
+  await show("opengauss", "A");
+  await vi.waitFor(() => expect(document.querySelector("pre")?.textContent).toBe("SELECT DATE '2025-03-01'"));
 });
 
 it("keeps the chosen Oracle rule when history and settings change during review", async () => {

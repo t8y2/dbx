@@ -1376,6 +1376,7 @@ const {
   sqlParameterSourceSql,
   sqlParameterNames,
   sqlParameterDatabaseType,
+  sqlParameterCompatibilityMode,
   sqlParameterEnabledSyntaxes,
   onSqlParametersConfirm,
   prepareMultiExecute,
@@ -6860,6 +6861,7 @@ onUnmounted(() => {
           :sql-parameter-source-sql="sqlParameterSourceSql"
           :sql-parameter-names="sqlParameterNames"
           :sql-parameter-database-type="sqlParameterDatabaseType"
+          :sql-parameter-compatibility-mode="sqlParameterCompatibilityMode"
           :sql-parameter-enabled-syntaxes="sqlParameterEnabledSyntaxes"
           @update:show-connection-dialog="setConnectionDialogOpen"
           @update:show-danger-dialog="showDangerDialog = $event"

@@ -12,6 +12,12 @@ describe("Oracle temporal SQL parameters", () => {
       "SELECT ':start' FROM baby WHERE birth_date >= TIMESTAMP '2024-04-01 12:34:56.789' AND birth_date <= DATE '2024-05-01' AND created >= TIMESTAMP '2024-04-01 12:34:56.789'",
     );
   });
+  it("uses explicit input formats for OceanBase Oracle literals", () => {
+    const ob = { databaseType: "oceanbase-oracle" as const, oracleParameterRules: [{ name: "DOB", template: "DATE {value}" }] };
+    for (const kind of ["date", "oracle:DOB"] as const) expect(sqlParameterLiteral({ kind, value: "2025-01-02" }, ob)).toBe("TO_DATE('2025-01-02', 'YYYY-MM-DD')");
+    expect(sqlParameterLiteral({ kind: "timestamp", value: "2025-01-02 12:34:56.789" }, ob)).toBe("TO_TIMESTAMP('2025-01-02 12:34:56.789', 'YYYY-MM-DD HH24:MI:SS.FF')");
+    expect(sqlParameterLiteral({ kind: "date", value: " " }, ob)).toBe("NULL");
+  });
   it("inserts one quoted value with literal replacement markers", () => {
     expect(substituteSqlParameters("SELECT :birth FROM dual", { birth: { kind: "oracle:Birth date", value: "O'Reilly $&" } }, options)).toBe("SELECT TO_DATE('O''Reilly $&', 'YYYY-MM-DD HH24:MI:SS') FROM dual");
     expect(sqlParameterLiteral({ kind: "timestamp", value: " " }, options)).toBe("NULL");

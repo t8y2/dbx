@@ -458,6 +458,17 @@ function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: Database
   return result + sql.slice(cursor);
 }
 
+function temporalParameterLiteral(type: string, value: string, databaseType?: DatabaseType) {
+  const text = value.trim();
+  if (!text) return "NULL";
+  const quoted = quoteSqlString(text);
+  if (databaseType !== "oceanbase-oracle") return type.toUpperCase() + " " + quoted;
+  // OceanBase parses ANSI literals with the session's NLS formats (#12841).
+  if (type.toUpperCase() === "DATE") return "TO_DATE(" + quoted + ", 'YYYY-MM-DD')";
+  const mask = text.includes(".") ? "YYYY-MM-DD HH24:MI:SS.FF" : "YYYY-MM-DD HH24:MI:SS";
+  return "TO_TIMESTAMP(" + quoted + ", '" + mask + "')";
+}
+
 export function sqlParameterLiteral(input: SqlParameterInput, options?: SqlParameterOptions): string {
   if (input.kind === "null") return "NULL";
   const raw = input.value;
@@ -465,10 +476,12 @@ export function sqlParameterLiteral(input: SqlParameterInput, options?: SqlParam
   if (input.kind === "number") return raw.trim() || "NULL";
   if (input.kind === "boolean") return normalizeBooleanLiteral(raw);
   if (isOracleSubstitutionDatabase(options?.databaseType, options?.compatibilityMode)) {
-    if (input.kind === "timestamp" || input.kind === "date") return raw.trim() ? `${input.kind.toUpperCase()} ${quoteSqlString(raw.trim())}` : "NULL";
+    if (input.kind === "timestamp" || input.kind === "date") return temporalParameterLiteral(input.kind, raw, options?.databaseType);
     if (input.kind.startsWith("oracle:")) {
       const rule = options?.oracleParameterRules?.find((entry) => `oracle:${entry.name}` === input.kind);
       if (validOracleParameterRule(rule)) {
+        const literal = /^(DATE|TIMESTAMP) +\{value\}$/i.exec(rule.template);
+        if (literal && options?.databaseType === "oceanbase-oracle") return temporalParameterLiteral(literal[1]!, raw, options.databaseType);
         // A function replacement keeps $&, $`, and $' in user text literal.
         return raw.trim() ? rule.template.replace("{value}", () => quoteSqlString(raw)) : "NULL";
       }

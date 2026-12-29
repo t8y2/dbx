@@ -30,6 +30,7 @@ const props = defineProps<{
   sql: string;
   parameters: SqlParameterDescriptor[];
   databaseType?: DatabaseType;
+  compatibilityMode?: string;
   enabledSyntaxes?: SqlParameterSyntax[];
 }>();
 
@@ -51,7 +52,7 @@ const settingsStore = useSettingsStore();
 const oracleParameterRules = ref(normalizeOracleParameterRules([]));
 const parameterKinds = computed(() => {
   const kinds: SqlParameterValueKind[] = ["string", "number", "boolean", "null", "raw"];
-  if (isOracleSubstitutionDatabase(props.databaseType)) {
+  if (isOracleSubstitutionDatabase(props.databaseType, props.compatibilityMode)) {
     kinds.push("date", "timestamp");
     for (const rule of oracleParameterRules.value) kinds.push(`oracle:${rule.name}`);
   }
@@ -76,7 +77,7 @@ function syntaxLabel(parameter: SqlParameterDescriptor): string {
   return parameter.collection ? "<foreach>" : syntaxLabels[parameter.syntax];
 }
 
-const baseParameterOptions = computed(() => ({ databaseType: props.databaseType, enabledSyntaxes: props.enabledSyntaxes, oracleParameterRules: oracleParameterRules.value }));
+const baseParameterOptions = computed(() => ({ databaseType: props.databaseType, compatibilityMode: props.compatibilityMode, enabledSyntaxes: props.enabledSyntaxes, oracleParameterRules: oracleParameterRules.value }));
 const showPreserveQuotedParameters = computed(() => hasQuotedBracedSqlParameters(props.sql, baseParameterOptions.value));
 const parameterOptions = computed(() => ({ ...baseParameterOptions.value, preserveQuotedBracedParameters: preserveQuotedBracedParameters.value }));
 const activeParameters = computed(() => (preserveQuotedBracedParameters.value ? extractSqlParameterDescriptors(props.sql, parameterOptions.value) : props.parameters));

@@ -61,6 +61,7 @@ const props = defineProps<{
   sqlParameterSourceSql: string;
   sqlParameterNames: SqlParameterDescriptor[];
   sqlParameterDatabaseType?: DatabaseType;
+  sqlParameterCompatibilityMode?: string;
   sqlParameterEnabledSyntaxes?: SqlParameterSyntax[];
 }>();
 
@@ -262,6 +263,7 @@ watch(
     :sql="sqlParameterSourceSql"
     :parameters="sqlParameterNames"
     :database-type="sqlParameterDatabaseType"
+    :compatibility-mode="sqlParameterCompatibilityMode"
     :enabled-syntaxes="sqlParameterEnabledSyntaxes"
     @update:open="emit('update:showSqlParameterDialog', $event)"
     @execute="emit('sqlParametersConfirm', $event)"

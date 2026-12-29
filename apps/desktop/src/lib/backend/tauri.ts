@@ -3606,8 +3606,30 @@ export async function readPluginLocalFolderBinary(pluginId: string, folderHandle
   return invoke("plugin_file_folder_read_binary", { pluginId, folderHandleId, relativePath });
 }
 
-export async function resolvePluginLocalFolderEntry(pluginId: string, folderHandleId: string, relativePath: string): Promise<string> {
-  return invoke("plugin_file_folder_resolve_entry", { pluginId, folderHandleId, relativePath });
+/** Where a granted folder entry was delivered: the OS handler was launched, or
+ *  the text was read through the verified descriptor for an editor tab. */
+export type PluginLocalFolderEntryOpened = { kind: "defaultApp" } | { kind: "editor"; path: string; content: string; version: ExternalSqlFileVersion; encoding: NonNullable<ExternalSqlFileSnapshot["encoding"]> };
+
+/** Opens a granted folder entry with the OS default handler. Verification and
+ *  the hand-off happen in Rust: the entry is opened relative to the granted
+ *  directory handle and only that descriptor's own path reaches the launcher. */
+export async function openPluginLocalFolderEntryWithDefaultApp(pluginId: string, folderHandleId: string, relativePath: string): Promise<void> {
+  await invoke("plugin_file_folder_open_entry", { pluginId, folderHandleId, relativePath, target: "defaultApp", maxSizeBytes: null });
+}
+
+/** Reads a granted folder entry for an editor tab. The content comes from the
+ *  descriptor Rust verified, so a swap after the check cannot change what the
+ *  tab shows or what a save compares against. */
+export async function readPluginLocalFolderEditorEntry(pluginId: string, folderHandleId: string, relativePath: string, maxSizeBytes?: number): Promise<Extract<PluginLocalFolderEntryOpened, { kind: "editor" }>> {
+  const opened = await invoke<PluginLocalFolderEntryOpened>("plugin_file_folder_open_entry", {
+    pluginId,
+    folderHandleId,
+    relativePath,
+    target: "editor",
+    maxSizeBytes: maxSizeBytes ?? null,
+  });
+  if (opened.kind !== "editor") throw new Error("unexpected plugin folder entry result");
+  return opened;
 }
 
 export async function writePluginLocalFolderText(pluginId: string, folderHandleId: string, relativePath: string, content: string, create = true): Promise<void> {

@@ -43,8 +43,15 @@ async function revokeGrant(grant: FolderGrant) {
   if (revoking.value !== null) return;
   revoking.value = grant.id;
   try {
-    await api.forgetPluginLocalFolderGrant(pluginId.value, grant.id);
-    // Drop just this row: the host already released the matching handle.
+    // The host reports whether the saved grant was actually removed. A failed
+    // write leaves the record on disk, where `openFolderRef` would still accept
+    // it, so the row stays and the user is told instead of seeing a folder that
+    // looks revoked but is not.
+    const revoked = await api.forgetPluginLocalFolderGrant(pluginId.value, grant.id);
+    if (!revoked) {
+      toast(t("pluginPlatform.folderGrants.revokeFailed", { message: t("pluginPlatform.folderGrants.revokeNotPersisted") }), 5000);
+      return;
+    }
     grants.value = grants.value.filter((item) => item.id !== grant.id);
   } catch (error) {
     toast(t("pluginPlatform.folderGrants.revokeFailed", { message: errorText(error) }), 5000);

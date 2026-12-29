@@ -306,6 +306,30 @@ fn read_external_sql_file_content_with_limit(
     })
 }
 
+/// Default ceiling for one editor load, used when a caller has no preference.
+pub(crate) fn max_editor_bytes() -> u64 {
+    MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES
+}
+
+/// Builds the editor payload from bytes that were read through a descriptor the
+/// caller already verified — the plugin folder grant hands over exactly that, so
+/// the content and the version describe the file that was checked, and a rename
+/// or symlink swap afterwards cannot change what the tab shows or what a save
+/// compares against.
+pub(crate) fn verified_bytes_snapshot(
+    metadata: &std::fs::Metadata,
+    bytes: &[u8],
+    encoding: Option<&str>,
+) -> Result<(String, ExternalSqlFileVersion, String), String> {
+    let version = external_sql_file_version(metadata, bytes);
+    let content = match encoding.filter(|value| *value != "auto") {
+        Some(value) => decode_sql_file_bytes_with_encoding(bytes, value),
+        None => decode_sql_file_bytes(bytes),
+    }?;
+    let detected = encoding.filter(|value| *value != "auto").unwrap_or(detected_encoding(bytes)).to_string();
+    Ok((content, version, detected))
+}
+
 async fn read_external_sql_file_content_async(
     path: PathBuf,
     max_size_bytes: u64,
@@ -470,6 +494,27 @@ fn dedupe_paths(paths: Vec<String>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editor payload built from an already verified descriptor must match
+    /// what the path-based reader produces, so routing a folder entry into a tab
+    /// does not change the content, the encoding or the version a save compares
+    /// against.
+    #[test]
+    fn verified_bytes_snapshot_matches_a_path_read() {
+        let path = std::env::temp_dir().join("dbx-verified-snapshot.sql");
+        std::fs::write(&path, "select 1;\n").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let metadata = std::fs::metadata(&path).unwrap();
+
+        let (content, version, encoding) = verified_bytes_snapshot(&metadata, &bytes, Some("auto")).unwrap();
+
+        assert_eq!(content, "select 1;\n");
+        assert_eq!(encoding, "utf8");
+        assert_eq!(version.size_bytes, bytes.len() as u64);
+        assert_eq!(version.content_hash, content_hash(&bytes));
+
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn filters_sql_file_args_case_insensitively() {

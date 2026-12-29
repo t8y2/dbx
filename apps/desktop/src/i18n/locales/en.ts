@@ -883,6 +883,7 @@ export default {
       none: "No folders saved yet",
       revoke: "Revoke folder access",
       revokeFailed: "Could not revoke folder access: {message}",
+      revokeNotPersisted: "the saved permission could not be removed from disk, so it is still active",
       needsConfirmation: "Needs confirmation",
     },
     shortcutsPluginCenter: "Beside Plugin Center (dropdown)",

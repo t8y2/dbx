@@ -828,6 +828,7 @@ export default withEnglishFallback({
       none: "尚未保存任何目录",
       revoke: "撤销目录访问",
       revokeFailed: "撤销目录访问失败：{message}",
+      revokeNotPersisted: "授权记录未能从磁盘删除，当前仍然有效",
       needsConfirmation: "需要重新确认",
     },
     shortcutsPluginCenter: "插件中心右侧（下拉）",

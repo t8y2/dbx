@@ -281,16 +281,28 @@ async function tauriFileApi() {
  * is presented in this app. The resolved absolute path never crosses back into
  * the plugin sandbox.
  */
+/**
+ * Opens a granted folder entry outside the plugin: SQL/script files become
+ * editor tabs (same resolution as opening a file from the OS), everything else
+ * goes to the system default handler.
+ *
+ * One Rust call does both the verification and the hand-off, anchored on the
+ * granted directory handle: the launcher receives the path of the descriptor
+ * that was verified, and the editor receives text read from that descriptor. No
+ * path crosses this boundary, so an entry swapped after the check cannot turn
+ * the second open into a symlink outside the grant. The SQL routing stays here
+ * because the host decides how a file is presented in this app, and the decision
+ * only needs the extension of the relative path.
+ */
 async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: string, relativePath: string, target: "app" | "system"): Promise<void> {
   const fileApi = await tauriFileApi();
-  const path = await fileApi.resolvePluginLocalFolderEntry(pluginId, folderHandleId, relativePath);
-  if (target === "system" || !isSqlOrScriptFilePath(path)) {
-    await fileApi.openPathWithDefaultApp(path);
+  if (target === "system" || !isSqlOrScriptFilePath(relativePath)) {
+    await fileApi.openPluginLocalFolderEntryWithDefaultApp(pluginId, folderHandleId, relativePath);
     return;
   }
-  const snapshot = await fileApi.readExternalSqlFileSnapshot(path, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb), "auto");
-  const destination = resolveExternalSqlFileTarget(path, (savedConnectionId) => !!useConnectionStore().getConfig(savedConnectionId), unassociatedExternalSqlFileTarget());
-  useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, path, snapshot.content, snapshot.version, destination.catalog, destination.schema, undefined, snapshot.encoding);
+  const entry = await fileApi.readPluginLocalFolderEditorEntry(pluginId, folderHandleId, relativePath, externalSqlEditorMaxBytes(settingsStore.editorSettings.externalSqlEditorMaxMb));
+  const destination = resolveExternalSqlFileTarget(entry.path, (savedConnectionId) => !!useConnectionStore().getConfig(savedConnectionId), unassociatedExternalSqlFileTarget());
+  useQueryStore().openExternalSqlFile(destination.connectionId, destination.database, entry.path, entry.content, entry.version, destination.catalog, destination.schema, undefined, entry.encoding);
 }
 
 // OS drops are the one flow where the renderer still names a path: the native

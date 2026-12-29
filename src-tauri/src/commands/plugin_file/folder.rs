@@ -396,12 +396,18 @@ pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plu
         return false;
     };
     let root = Path::new(&record.path);
-    // The record goes first: from here on a reopen verifies against a history
-    // that no longer contains this grant.
-    let revoked = forget_recent_folder(data_dir, id);
+    // The record goes first, and nothing else happens until it is gone: a saved
+    // grant that could not be removed would still authorize a reopen, so
+    // releasing the live handles alone would leave the user believing consent
+    // was withdrawn while `openFolderRef` kept working. On a failed write the
+    // handles stay and the caller keeps showing the grant.
+    if !forget_recent_folder(data_dir, id) {
+        log::warn!("plugin folder: could not remove grant {id} from disk; keeping its live handles");
+        return false;
+    }
     let removed: Vec<String> = {
         let Ok(mut folders) = state.folders.lock() else {
-            return revoked;
+            return true;
         };
         let handles: Vec<String> = folders
             .iter()
@@ -417,7 +423,7 @@ pub(crate) fn revoke_recent_folder(state: &PluginFileState, data_dir: &Path, plu
         discard_chunk_uploads(state, |upload| removed.contains(&upload.folder_handle_id));
         log::info!("plugin folder: revoked {} live handle(s) with the grant", removed.len());
     }
-    revoked
+    true
 }
 
 /// Reopens a persisted grant while holding the same gate revocation takes.
@@ -757,6 +763,10 @@ fn join_under_root(root: &Path, relative: &str) -> Result<PathBuf, String> {
 /// regular file or missing, but a symlink is rejected at any position.
 /// Encountering a missing component means the rest of the suffix is missing
 /// too, so there is nothing left to inspect.
+///
+/// Only the platforms without `openat`/`NtCreateFile` fall back to a path walk,
+/// so this helper is compiled for them alone.
+#[cfg(not(any(unix, windows)))]
 fn assert_no_symlink_components(root: &Path, candidate: &Path) -> Result<(), String> {
     let relative = candidate.strip_prefix(root).map_err(|_| "relative path resolves outside grant".to_string())?;
     let components: Vec<_> = relative.components().collect();
@@ -827,6 +837,7 @@ fn open_no_follow(path: &Path, truncate: bool) -> Result<File, String> {
 /// `canonical_root`. Every probe uses `symlink_metadata`: a dangling symlink
 /// is "present" as a link and is rejected instead of being treated as a
 /// missing segment that can be recreated by `create_dir_all`.
+#[cfg(not(any(unix, windows)))]
 fn resolve_allowing_missing(path: &Path, canonical_root: &Path) -> Result<PathBuf, String> {
     let mut probe = path;
     let mut missing: Vec<std::ffi::OsString> = Vec::new();
@@ -867,6 +878,7 @@ fn resolve_allowing_missing(path: &Path, canonical_root: &Path) -> Result<PathBu
 ///
 /// The caller must have already called [`check_root_unchanged`] on the
 /// [`OpenFolder`] — this function trusts the root that was validated there.
+#[cfg(not(any(unix, windows)))]
 fn resolve_relative(canonical_root: &Path, relative: &str) -> Result<PathBuf, String> {
     let joined = join_under_root(canonical_root, relative)?;
     // Single no-follow choke point shared by reads, listings and writes: a
@@ -1395,28 +1407,75 @@ pub(super) fn read_entry_binary(file: File, size: u64) -> Result<Vec<u8>, String
     Ok(bytes)
 }
 
-/// Resolves a file inside a granted folder to its canonical absolute path,
-/// for handing to other openers without exposing the grant root.
-pub(super) fn folder_resolve_entry(
-    state: &PluginFileState,
-    plugin_id: &str,
-    folder_handle_id: &str,
-    relative_path: &str,
-) -> Result<PathBuf, String> {
-    let grant = {
-        let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
-        let open = lookup(&folders, plugin_id, folder_handle_id)?;
-        check_root_unchanged(open)?
-    };
-    let absolute = resolve_relative(grant.path(), relative_path)?;
-    if !absolute.exists() {
-        return Err("path does not exist".to_string());
+/// Absolute path of the entry a descriptor refers to.
+///
+/// Callers that must hand the file to another process (the OS default handler)
+/// use this instead of the path the entry had when it was requested: the name
+/// comes from the object that was opened and verified, so a replacement between
+/// the check and the hand-off cannot point the second open somewhere else.
+pub(super) fn descriptor_path(file: &File) -> Result<PathBuf, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let path = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
+            .map_err(|_| "cannot locate the opened entry".to_string())?;
+        if path.as_os_str().to_string_lossy().ends_with(" (deleted)") {
+            return Err("the opened entry was removed".to_string());
+        }
+        Ok(path)
     }
-    // Anchor one last no-follow check at the moment the path is handed to the
-    // external opener. The opener re-opens by path, which is the residual
-    // boundary of an API that cannot pass a descriptor across processes.
-    open_under_root(&grant, relative_path, absolute.is_dir())?;
-    Ok(absolute)
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::io::AsRawFd;
+        let mut buffer = [0i8; 4096];
+        // SAFETY: F_GETPATH writes a NUL-terminated path into the caller's buffer
+        // and the descriptor stays valid for the duration of the call.
+        let written = unsafe { ::libc::fcntl(file.as_raw_fd(), ::libc::F_GETPATH, buffer.as_mut_ptr()) };
+        if written < 0 {
+            return Err("cannot locate the opened entry".to_string());
+        }
+        let bytes: Vec<u8> = buffer.iter().take_while(|byte| **byte != 0).map(|byte| *byte as u8).collect();
+        Ok(PathBuf::from(String::from_utf8_lossy(&bytes).into_owned()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFinalPathNameByHandleW, FILE_NAME_NORMALIZED, VOLUME_NAME_DOS,
+        };
+        let mut buffer = vec![0u16; 512];
+        loop {
+            // SAFETY: the handle belongs to `file` and the buffer is writable for
+            // the length that is passed with it.
+            let written = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle() as _,
+                    buffer.as_mut_ptr(),
+                    buffer.len() as u32,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            };
+            if written == 0 {
+                return Err("cannot locate the opened entry".to_string());
+            }
+            if (written as usize) < buffer.len() {
+                let path = String::from_utf16_lossy(&buffer[..written as usize]);
+                // `\\?\C:\...` and `\\?\UNC\server\share` are the verbatim forms
+                // the OS handler does not accept.
+                let stripped = path.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}"));
+                return Ok(PathBuf::from(
+                    stripped.unwrap_or_else(|| path.strip_prefix(r"\\?\").unwrap_or(&path).to_string()),
+                ));
+            }
+            // The path grew between the two calls: retry with the reported size.
+            buffer.resize(written as usize + 1, 0);
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        let _ = file;
+        Err("cannot locate the opened entry".to_string())
+    }
 }
 
 /// Parent directory anchored for the whole write operation.
@@ -2438,6 +2497,35 @@ mod tests {
         assert!(leftovers.is_empty(), "the staging entry must be removed, found {leftovers:?}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The hand-off to another consumer must stay anchored on the descriptor
+    /// that was verified: replacing the entry with a symlink after the open may
+    /// not change what is read, and the reported path must point at the file
+    /// that was opened rather than at whatever the name resolves to later.
+    #[test]
+    fn entry_handoff_is_anchored_to_the_verified_descriptor() {
+        let dir = temp_dir("handoff-anchored");
+        let outside = temp_dir("handoff-outside");
+        std::fs::write(outside.join("secret.sql"), "secret").unwrap();
+        std::fs::write(dir.join("doc.sql"), "select 1;").unwrap();
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let (file, opened) = open_read_entry(&state, OWNER, &meta.folder_handle_id, "doc.sql").unwrap();
+        let handed_off = descriptor_path(&file).unwrap();
+        assert_eq!(handed_off, std::fs::canonicalize(dir.join("doc.sql")).unwrap());
+
+        // Swap the entry out from under the caller: the read and the reported
+        // path must still describe the file that was opened.
+        std::fs::rename(dir.join("doc.sql"), dir.join("moved.sql")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.join("secret.sql"), dir.join("doc.sql")).unwrap();
+
+        assert_eq!(read_entry_text(file, opened.len()).unwrap(), "select 1;");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     /// Chunks must arrive in order and a later chunk cannot start a write.

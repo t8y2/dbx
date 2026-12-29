@@ -144,6 +144,9 @@ pub struct EditableStructureIndex {
     /// MySQL only. Absence differs from an explicit all-ascending replacement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_directions: Option<Vec<MysqlIndexDirection>>,
+    /// An explicit vector of nulls requests removal of all MySQL key prefixes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_prefix_lengths: Option<Vec<Option<u32>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mysql_order_context: Option<MysqlOrderContext>,
     /// Parallel to `columns`: operator class for each key column (PostgreSQL).
@@ -188,6 +191,9 @@ pub struct IndexInfo {
     /// Parallel to `columns`: MySQL or Oracle-family key order (`ASC` or `DESC`).
     #[serde(default)]
     pub key_directions: Vec<String>,
+    /// MySQL STATISTICS.SUB_PART per key. None means a full column, an empty vector means unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_prefix_lengths: Vec<Option<u32>>,
     /// MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`).
     #[serde(default)]
     pub visibility: Option<String>,

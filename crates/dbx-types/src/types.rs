@@ -993,6 +993,9 @@ pub struct IndexInfo {
     /// the source does not expose direction metadata.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_directions: Vec<String>,
+    /// MySQL STATISTICS.SUB_PART per key. None means a full column, an empty vector means unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_prefix_lengths: Vec<Option<u32>>,
     /// MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`), when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<String>,

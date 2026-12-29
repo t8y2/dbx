@@ -457,12 +457,17 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 .iter()
                 .filter_map(|index| index.original.as_ref())
                 .find(|original| {
-                    original.is_primary && (!original.key_directions.is_empty() || original.visibility.is_some())
+                    original.is_primary
+                        && (!original.key_directions.is_empty()
+                            || original.visibility.is_some()
+                            || original.key_prefix_lengths.iter().any(Option::is_some))
                 })
                 .filter(|_| options.database_type == Some(DatabaseType::Mysql) && !change.old_ids.is_empty());
             let pk_list = if let Some(primary) = ordered_index {
-                let Some(keys) = replacement_primary_key_parts(options, primary, StructureDialect::Mysql)
-                    .filter(|_| primary.key_metadata_complete)
+                let Some(keys) =
+                    replacement_primary_key_parts(options, primary, StructureDialect::Mysql).filter(|_| {
+                        primary.key_metadata_complete && !primary.key_prefix_lengths.iter().any(Option::is_some)
+                    })
                 else {
                     warnings.push("Cannot rebuild the MySQL primary key with incomplete key metadata. Refresh the table structure and try again.".to_string());
                     return Vec::new();

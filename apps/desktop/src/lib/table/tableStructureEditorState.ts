@@ -920,11 +920,7 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function canEditKingbaseAutoIncrement(
-  column: EditableStructureColumn,
-  columns: readonly EditableStructureColumn[],
-  firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey),
-): boolean {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: readonly EditableStructureColumn[], firstKey = columns.find((item) => !item.markedForDrop && item.isPrimaryKey)): boolean {
   if (column.extra.autoIncrement) return true;
   if (!column.isPrimaryKey || column.markedForDrop) return false;
   return (
@@ -1529,6 +1525,7 @@ export function createIndexDrafts(indexes: IndexInfo[], mysql = false): Editable
     comment: index.comment ?? "",
     columnOpclasses: index.column_opclasses ? [...index.column_opclasses] : [],
     ...(mysql ? { keyDirections: originalMysqlDirections(index) } : {}),
+    ...(index.key_prefix_lengths?.some((n) => n !== null) ? { keyPrefixLengths: [...index.key_prefix_lengths] } : {}),
     original: index,
     markedForDrop: false,
   }));

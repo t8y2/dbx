@@ -1634,6 +1634,7 @@ export interface IndexInfo {
   key_is_expression?: boolean[] | null;
   /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
+  key_prefix_lengths?: (number | null)[] | null;
   /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */

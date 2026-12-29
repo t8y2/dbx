@@ -173,7 +173,21 @@ import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCount
 import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOptions, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
-import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, originalMysqlDirections, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import {
+  assertMysqlOrderPreview,
+  formatIndexKeys,
+  mysqlHasPrefixes,
+  mysqlPrefixEditable,
+  mysqlPrefixesValid,
+  mysqlDraftDirections,
+  mysqlIndexBaselineChanged,
+  mysqlIndexForSql,
+  mysqlOrderChanged,
+  mysqlOrderContext,
+  mysqlOrderEditable,
+  originalMysqlDirections,
+  updateMysqlIndexKeys,
+} from "@/lib/table/mysqlIndexOrder";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
 import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
@@ -2588,7 +2602,7 @@ function displayedKeyDirections(index: EditableStructureIndex) {
 
 function indexSummary(index: EditableStructureIndex) {
   if (index.isPrimary) return primaryKeyColumnNames.value.join(", ");
-  return formatIndexKeys(index.columns, displayedKeyDirections(index));
+  return formatIndexKeys(index.columns, displayedKeyDirections(index), index.keyPrefixLengths);
 }
 
 function indexTitle(index: EditableStructureIndex): string {
@@ -3119,6 +3133,10 @@ const mysqlIndexContext = computed(() => {
   const ready = !mysqlTableEngineLoading.value && !mysqlTableEngineLoadError.value && (isCreateMode.value || engine.toLowerCase() === originalMysqlTableEngine.value.toLowerCase());
   return mysqlOrderContext(connection.value, ready ? engine : "");
 });
+
+function needsMysqlPrefixes(index: EditableStructureIndex): boolean {
+  return !index.markedForDrop && !index.isPrimary && indexChanged(index) && mysqlHasPrefixes(index);
+}
 
 function needsMysqlOrder(index: EditableStructureIndex): boolean {
   if (index.markedForDrop || index.isPrimary || !indexChanged(index)) return false;
@@ -4502,7 +4520,8 @@ async function refreshSqlPreview() {
       partitionResultPromise,
     ]);
     if (requestId !== sqlPreviewRequestId) return;
-    if (options.indexes.some((index) => index.mysqlOrderContext)) assertMysqlOrderPreview(result, t("structureEditor.indexOrderUnavailable"));
+    const prefixes = options.indexes.some(needsMysqlPrefixes);
+    if (prefixes || options.indexes.some((index) => index.mysqlOrderContext)) assertMysqlOrderPreview(result, t("structureEditor.indexOrderUnavailable"), prefixes);
     const statements = [...result.statements, ...ownerResult.statements, ...(mysqlAutoIncrementStatement ? [mysqlAutoIncrementStatement] : []), ...partitionResult.statements];
     // SQLite type-change apply regenerates this revision-checked plan, so its preview must stay byte-for-byte aligned.
     const triggerOperations = "triggerOperations" in result ? result.triggerOperations : undefined;
@@ -5153,7 +5172,7 @@ async function loadStructure(
           staleMysqlOrder = edits.some(
             (edit) =>
               edit.original &&
-              needsMysqlOrder(edit) &&
+              (needsMysqlOrder(edit) || needsMysqlPrefixes(edit)) &&
               mysqlIndexBaselineChanged(
                 edit.original,
                 nextIndexes.find((current) => current.name === edit.original?.name),
@@ -6777,7 +6796,7 @@ function addColumnsToIndex(index: EditableStructureIndex, targets: EditableStruc
   if (!canUseColumnIndexActions(targets) || !canEditIndexDraft(index) || !canAddColumnsToIndex(index, targets)) return;
   for (const column of targets) {
     if (indexContainsColumn(index, column)) continue;
-    if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+    if (index.keyPrefixLengths || index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
       updateMysqlIndexKeys(index, [...index.columns, draftColumnNameForSql(column.name, column.original?.name)]);
       continue;
     }
@@ -7099,6 +7118,11 @@ function indexColumnPickerOptions(index: EditableStructureIndex, included = fals
   });
 }
 
+function setIndexPrefix(index: EditableStructureIndex, name: string, length: number | null) {
+  if (!canEditIndexDraft(index) || !mysqlPrefixEditable(index, connection.value) || !index.columns.includes(name)) return;
+  index.keyPrefixLengths = index.columns.map((key, i) => (key === name ? length : (index.keyPrefixLengths?.[i] ?? null)));
+}
+
 function toggleKeyOrder(index: EditableStructureIndex, name: string) {
   if (!canEditIndexDraft(index) || !mysqlOrderEditable(index, mysqlIndexContext.value)) return;
   const position = index.columns.indexOf(name);
@@ -7110,7 +7134,7 @@ function toggleKeyOrder(index: EditableStructureIndex, name: string) {
 function toggleIndexColumn(index: EditableStructureIndex, col: string) {
   if (!canEditIndexDraft(index) || !canToggleIndexColumn(index, col)) return;
   const i = index.columns.indexOf(col);
-  if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+  if (index.keyPrefixLengths || index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
     updateMysqlIndexKeys(index, i < 0 ? [...index.columns, col] : index.columns.filter((_, position) => position !== i));
     refreshAutoIndexName(index);
     return;
@@ -7131,7 +7155,7 @@ function moveIndexColumn(index: EditableStructureIndex, name: string, direction:
   const from = index.columns.indexOf(name);
   const to = from + direction;
   if (from < 0 || to < 0 || to >= index.columns.length) return;
-  if (index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
+  if (index.keyPrefixLengths || index.keyDirections || mysqlOrderEditable(index, mysqlIndexContext.value)) {
     const reordered = [...index.columns];
     [reordered[from], reordered[to]] = [reordered[to], reordered[from]];
     updateMysqlIndexKeys(index, reordered);
@@ -7309,6 +7333,10 @@ function schemaIndexDraftIsReadOnly(index: EditableStructureIndex): boolean {
 
 function schemaIndexWriteWarning(): string | undefined {
   if (!isCreateMode.value && !ddlDirty.value && indexMetadataReadError.value && indexes.value.some(indexChanged)) return indexMetadataReadError.value;
+  for (const index of indexes.value.filter(needsMysqlPrefixes)) {
+    if (!mysqlPrefixEditable(index, connection.value)) return t("structureEditor.indexOrderUnavailable");
+    if (!mysqlPrefixesValid(index, (name) => activeColumnByName.value.get(name)?.dataType ?? "")) return `${index.name} · ${t("structureEditor.length")} (1–3072)`;
+  }
   if (indexes.value.some((index) => needsMysqlOrder(index) && !mysqlOrderEditable(index, mysqlIndexContext.value))) return t("structureEditor.indexOrderUnavailable");
   const blocked = indexes.value.find((index) => schemaIndexDraftIsReadOnly(index) && indexChanged(index));
   if (!blocked) return undefined;
@@ -11049,6 +11077,9 @@ watch(
                       :options="indexColumnPickerOptions(index)"
                       :directions="displayedKeyDirections(index) ?? (mysqlOrderEditable(index, mysqlIndexContext) ? mysqlDraftDirections(index) : undefined)"
                       :editable-order="mysqlOrderEditable(index, mysqlIndexContext)"
+                      :prefix-lengths="index.keyPrefixLengths"
+                      :editable-prefix="databaseType === 'mysql' && mysqlPrefixEditable(index, connection)"
+                      @prefix="(name, length) => setIndexPrefix(index, name, length)"
                       :placeholder="t('structureEditor.indexColumnsPlaceholder')"
                       :trigger-class="structureControlClass"
                       @toggle-order="toggleKeyOrder(index, $event)"

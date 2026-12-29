@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig, IndexInfo } from "@/types/database";
 import { createIndexDrafts } from "@/lib/table/tableStructureEditorState";
-import { assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { mysqlPrefixEditable, mysqlPrefixesValid, mysqlHasPrefixes, assertMysqlOrderPreview, formatIndexKeys, mysqlDraftDirections, mysqlIndexBaselineChanged, mysqlIndexForSql, mysqlOrderChanged, mysqlOrderContext, mysqlOrderEditable, updateMysqlIndexKeys } from "@/lib/table/mysqlIndexOrder";
 
 const mysql: ConnectionConfig = { id: "test", name: "mysql", db_type: "mysql", host: "localhost", port: 3306, username: "", password: "", database_info: { productVersion: "8.4.6", serverComment: "MySQL Community Server - GPL" } };
 const context = mysqlOrderContext(mysql, "InnoDB");
@@ -88,5 +88,47 @@ describe("MySQL index order", () => {
     updateMysqlIndexKeys(draft, ["score", "new key", "tenant_id"]);
     expect(draft.keyDirections).toEqual(["DESC", "ASC", "DESC"]);
     expect(mixed.key_directions).toEqual(["ASC", "DESC"]);
+  });
+});
+
+describe("MySQL prefix indexes", () => {
+  const original = { ...mixed, key_prefix_lengths: [null, 12] };
+  it("preserves key identity after reordering and removing a key, without mutating metadata", () => {
+    const draft = createIndexDrafts([original], true)[0]!;
+    expect(mysqlOrderChanged(draft)).toBe(false);
+    updateMysqlIndexKeys(draft, ["score", "tenant_id"]);
+    expect(formatIndexKeys(draft.columns, draft.keyDirections, draft.keyPrefixLengths)).toBe("score(12) DESC, tenant_id");
+    updateMysqlIndexKeys(draft, ["tenant_id"]);
+    updateMysqlIndexKeys(draft, ["tenant_id", "score"]);
+    expect(draft.keyPrefixLengths).toEqual([null, 12]);
+    draft.keyPrefixLengths![1] = null;
+    expect(mysqlHasPrefixes(draft)).toBe(true);
+    expect(mysqlOrderChanged(draft)).toBe(true);
+    expect(mysqlIndexForSql(draft, true, context).keyPrefixLengths).toEqual([null, null]);
+    expect(original.key_prefix_lengths).toEqual([null, 12]);
+    expect(mysqlIndexBaselineChanged(original, { ...original, key_prefix_lengths: [null, 10] })).toBe(true);
+  });
+  it("supports PolarDB and rejects unsupported definitions and invalid lengths", () => {
+    const draft = createIndexDrafts([{ ...original, key_directions: ["ASC", "ASC"] }])[0]!;
+    expect(mysqlPrefixEditable(draft, { ...mysql, driver_profile: "polardb" })).toBe(true);
+    expect(mysqlPrefixEditable(draft, { ...mysql, driver_profile: "tidb" })).toBe(false);
+    expect(mysqlPrefixEditable({ ...draft, indexType: "FULLTEXT" }, mysql)).toBe(false);
+    expect(mysqlPrefixEditable({ ...draft, original: { ...original, key_is_expression: [false, true] } }, mysql)).toBe(false);
+    for (const length of [-1, 0, 1.1, NaN, 17, 3073]) expect(mysqlPrefixesValid({ ...draft, keyPrefixLengths: [null, length] }, () => "VARCHAR(16)")).toBe(false);
+    expect(mysqlPrefixesValid(draft, () => "longblob")).toBe(true);
+    for (const type of ["CHAR", "NCHAR", "BINARY"]) {
+      expect(mysqlPrefixesValid(draft, () => type)).toBe(false);
+      expect(mysqlPrefixesValid(draft, () => type + "(12)")).toBe(true);
+    }
+    for (const type of ["TINYTEXT", "TINYBLOB"]) {
+      expect(mysqlPrefixesValid({ ...draft, keyPrefixLengths: [null, 256] }, () => type)).toBe(false);
+      expect(mysqlPrefixesValid({ ...draft, keyPrefixLengths: [null, 255] }, () => type)).toBe(true);
+    }
+    expect(mysqlPrefixesValid(draft, () => "int")).toBe(false);
+    expect(mysqlPrefixesValid({ ...draft, keyPrefixLengths: [12] }, () => "text")).toBe(false);
+    expect(mysqlIndexForSql(draft, false).keyPrefixLengths).toEqual([null, 12]);
+    const legacy = { statements: [], warnings: [], mysqlIndexOrderContract: 1 as const };
+    expect(() => assertMysqlOrderPreview(legacy, "upgrade", true)).toThrow("upgrade");
+    expect(() => assertMysqlOrderPreview({ ...legacy, mysqlIndexOrderContract: 2 }, "upgrade", true)).not.toThrow();
   });
 });

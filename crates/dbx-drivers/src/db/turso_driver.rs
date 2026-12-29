@@ -237,6 +237,7 @@ pub async fn list_indexes(client: &TursoClient, _schema: &str, table: &str) -> R
             owner: None,
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             name,
             columns,

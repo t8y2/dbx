@@ -4534,6 +4534,7 @@ fn sqlserver_index_info_from_rows(group: &[Row]) -> IndexInfo {
         owner: None,
         key_directions,
         visibility: None,
+        key_prefix_lengths: vec![],
         key_metadata_complete: false,
         name: row.get::<&str, _>("name").unwrap_or("").to_string(),
         columns,

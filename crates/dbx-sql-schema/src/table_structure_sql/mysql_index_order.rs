@@ -71,6 +71,11 @@ pub(super) fn prepare_mysql_index_order(
             .driver_profile
             .as_deref()
             .is_none_or(|s| s.trim().is_empty() || s.trim().eq_ignore_ascii_case("mysql"));
+    let prefixes_supported = native
+        || (options.database_type == Some(DatabaseType::Mysql)
+            && !options.is_gaussdb_m_mode
+            && options.driver_profile.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("polardb")));
+    let mut uses_prefixes = false;
     let mut context = None;
     for index in &mut options.indexes {
         if index.marked_for_drop
@@ -79,6 +84,28 @@ pub(super) fn prepare_mysql_index_order(
                 && !has_existing_index_change_for_database(index, options.database_type))
         {
             continue;
+        }
+        let has_prefix = index.original.as_ref().is_some_and(|o| o.key_prefix_lengths.iter().any(Option::is_some));
+        if index.key_prefix_lengths.is_some() || has_prefix {
+            // Never rebuild an existing prefix as a full column unless the
+            // client explicitly supplied a replacement for every key.
+            if !prefixes_supported
+                || index.is_primary
+                || !matches!(normalized_index_type(index).as_str(), "" | "BTREE")
+                || index.name.trim().is_empty()
+                || !plain_keys(&index.columns)
+                || index.key_prefix_lengths.as_ref().is_none_or(|lengths| {
+                    lengths.len() != index.columns.len() || lengths.iter().flatten().any(|n| !(1..=3072).contains(n))
+                })
+                || index.original.as_ref().is_some_and(|o| {
+                    original_directions(o).is_none()
+                        || o.key_prefix_lengths.len() != o.columns.len()
+                        || (!native && o.key_directions.iter().any(|d| d == "DESC"))
+                })
+            {
+                return Err(format!("Cannot safely apply key prefix lengths for MySQL index \"{}\".", index.name));
+            }
+            uses_prefixes = true;
         }
         let known_desc =
             native && index.original.as_ref().is_some_and(|o| o.key_directions.iter().any(|d| d == "DESC"));
@@ -117,13 +144,20 @@ pub(super) fn prepare_mysql_index_order(
             return Err(format!("Index \"{}\" needs one direction per key column.", index.name));
         }
     }
-    Ok(context.map(|_| 1))
+    Ok(if uses_prefixes { Some(2) } else { context.map(|_| 1) })
 }
 
 /// Only called for validated plain keys. Never interpret an identifier as SQL.
-pub(super) fn ordered_mysql_key_sql(column: &str, direction: MysqlIndexDirection) -> String {
+pub(super) fn ordered_mysql_key_sql(
+    column: &str,
+    prefix: Option<u32>,
+    direction: Option<MysqlIndexDirection>,
+) -> String {
     let mut key = quote_ident(StructureDialect::Mysql, column);
-    if direction == MysqlIndexDirection::Desc {
+    if let Some(length) = prefix {
+        key.push_str(&format!("({length})"));
+    }
+    if direction == Some(MysqlIndexDirection::Desc) {
         key.push_str(" DESC");
     }
     key

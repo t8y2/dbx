@@ -9823,8 +9823,15 @@ fn mysql_list_indexes_sql(
     include_expression: bool,
     include_index_comment: bool,
     include_key_order: bool,
+    include_prefix: bool,
 ) -> String {
-    let order_columns = if include_key_order { ", COLLATION, SUB_PART, IS_VISIBLE" } else { "" };
+    let order_columns = if include_key_order {
+        ", COLLATION, SUB_PART, IS_VISIBLE"
+    } else if include_prefix {
+        ", SUB_PART"
+    } else {
+        ""
+    };
     let expression_column = if include_expression { "EXPRESSION, " } else { "" };
     let comment_column = if include_index_comment { ", INDEX_COMMENT" } else { "" };
     format!(
@@ -9914,6 +9921,7 @@ fn append_mysql_index_row(
             owner: None,
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             name: name.clone(),
             columns: Vec::new(),
@@ -9951,6 +9959,18 @@ fn append_mysql_index_row(
         .or_else(|| get_opt_str(row, "COLUMN_NAME").filter(|value| !value.trim().is_empty()))
         .ok_or_else(|| format!("MySQL index metadata for {name:?} has a key without a column name or expression"))?;
     let index = &mut indexes[index_position];
+    if let Some(value) = row_get::<mysql_async::Value, _>(row, "SUB_PART") {
+        let prefix = if value == mysql_async::Value::NULL {
+            None
+        } else {
+            Some(
+                get_opt_i32(row, "SUB_PART")
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("Invalid prefix length for MySQL index {name:?}"))? as u32,
+            )
+        };
+        index.key_prefix_lengths.push(prefix);
+    }
     if let Some(collation) = row_get::<mysql_async::Value, _>(row, "COLLATION") {
         let position = index.columns.len();
         if get_opt_i32(row, "SEQ_IN_INDEX") != Some(position as i32 + 1)
@@ -9968,9 +9988,7 @@ fn append_mysql_index_row(
             index.visibility = visibility.clone();
             index.key_metadata_complete = include_index_comment && visibility.is_some();
         }
-        // SQL NULL means a whole key. Missing metadata or a conversion failure does not.
-        index.key_metadata_complete &= index.visibility == visibility
-            && matches!(row_get::<mysql_async::Value, _>(row, "SUB_PART"), Some(mysql_async::Value::NULL));
+        index.key_metadata_complete &= index.visibility == visibility && index.key_prefix_lengths.len() == position + 1;
         index.key_is_expression.push(is_expression);
         let direction = match &collation {
             mysql_async::Value::Bytes(bytes) if bytes == b"A" => Some("ASC"),
@@ -10015,7 +10033,7 @@ pub async fn table_open_metadata(
         let sql = format!(
             "{}; {}",
             columns_sql(database, table),
-            mysql_list_indexes_sql(database, table, expression, comment, with_order)
+            mysql_list_indexes_sql(database, table, expression, comment, with_order, true)
         );
         match read_table_metadata_sets(&mut conn, sql).await {
             Ok(Some(results)) => paired = Some(results),
@@ -10080,6 +10098,9 @@ async fn indexes_on_connection(
     table: &str,
 ) -> Result<Vec<IndexInfo>, String> {
     let mut current = pool.metadata_capabilities.statistics_columns();
+    // SUB_PART predates IS_VISIBLE. Keep querying it when the full MySQL 8
+    // projection is unavailable, including on PolarDB-X.
+    let mut with_prefix = true;
     let mut with_order = pool.metadata_capabilities.include_statistics_key_order(conn.server_version());
     // Column sets shrink in steps: MySQL 8+ carries both EXPRESSION and
     // INDEX_COMMENT, 5.5–5.7 / Doris / StarRocks v5 omit EXPRESSION, and
@@ -10087,7 +10108,7 @@ async fn indexes_on_connection(
     // tables do not repeat doomed probes (#14021, #15528).
     loop {
         let (with_expression, with_comment) = current.flags();
-        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment, with_order);
+        let sql = mysql_list_indexes_sql(database, table, with_expression, with_comment, with_order, with_prefix);
         let result = match conn.query_iter(&sql).await {
             Ok(result) => result,
             Err(error)
@@ -10098,6 +10119,11 @@ async fn indexes_on_connection(
             {
                 pool.metadata_capabilities.omit_statistics_key_order.store(true, Ordering::Relaxed);
                 with_order = false;
+                with_prefix = !missing_statistics_column(&error, "sub_part");
+                continue;
+            }
+            Err(error) if with_prefix && missing_statistics_column(&error, "sub_part") => {
+                with_prefix = false;
                 continue;
             }
             Err(error) if mysql_statistics_column_is_unsupported(&error, current) => {
@@ -14117,7 +14143,11 @@ mod tests {
         let prefix = row(2, "slug", "D".into(), Value::Int(12));
         let result = decode_mysql_index_metadata(&[first(), prefix], true, true).unwrap();
         assert_eq!(result[0].key_directions, ["ASC", "DESC"]);
-        assert!(!result[0].key_metadata_complete);
+        assert_eq!(result[0].key_prefix_lengths, [None, Some(12)]);
+        assert!(result[0].key_metadata_complete);
+        for malformed in [Value::Int(0), Value::Int(-1), "?".into()] {
+            assert!(decode_mysql_index_metadata(&[row(1, "slug", "A".into(), malformed)], true, true).is_err());
+        }
         assert!(decode_mysql_index_metadata(&[second()], true, true).is_err());
         assert!(decode_mysql_index_metadata(&[first(), first()], true, true).is_err());
     }
@@ -14189,12 +14219,12 @@ mod tests {
 
     #[test]
     fn mysql_index_metadata_query_has_expression_compatibility_fallback() {
-        let with_expression = mysql_list_indexes_sql("db", "users", true, true, true);
+        let with_expression = mysql_list_indexes_sql("db", "users", true, true, true, true);
         assert!(with_expression.contains("COLLATION, SUB_PART, IS_VISIBLE"));
         assert!(with_expression.contains("EXPRESSION, SEQ_IN_INDEX"));
         assert!(with_expression.contains("INDEX_COMMENT"));
 
-        let without_expression = mysql_list_indexes_sql("db", "users", false, true, true);
+        let without_expression = mysql_list_indexes_sql("db", "users", false, true, true, true);
         assert!(without_expression.contains("COLLATION"));
         assert!(!without_expression.contains("EXPRESSION"));
         assert!(without_expression.contains("INDEX_COMMENT"));
@@ -14205,7 +14235,9 @@ mod tests {
     fn mysql_index_metadata_query_has_minimal_column_set_for_mysql_5_0() {
         // MySQL 5.0/5.1 STATISTICS predates both EXPRESSION (8.0) and
         // INDEX_COMMENT (5.5); the minimal set must select neither (#14021).
-        let minimal = mysql_list_indexes_sql("db", "users", false, false, false);
+        let minimal = mysql_list_indexes_sql("db", "users", false, false, false, true);
+        assert!(minimal.contains("SUB_PART"));
+        assert!(!mysql_list_indexes_sql("db", "users", false, false, false, false).contains("SUB_PART"));
         assert!(!minimal.contains("COLLATION"));
         assert!(!minimal.contains("EXPRESSION"));
         assert!(!minimal.contains("INDEX_COMMENT"));

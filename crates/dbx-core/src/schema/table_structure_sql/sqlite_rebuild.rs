@@ -1728,6 +1728,7 @@ mod tests {
             original: None,
             oracle_original_missing: false,
             key_directions: None,
+            key_prefix_lengths: None,
             mysql_order_context: None,
             marked_for_drop: false,
         });
@@ -2051,6 +2052,7 @@ mod tests {
             original: Some(IndexInfo {
                 key_directions: Vec::new(),
                 visibility: None,
+                key_prefix_lengths: vec![],
                 key_metadata_complete: false,
                 name: "uq_items_value".to_string(),
                 columns: vec!["value".to_string()],
@@ -2066,6 +2068,7 @@ mod tests {
             }),
             oracle_original_missing: false,
             key_directions: None,
+            key_prefix_lengths: None,
             mysql_order_context: None,
             marked_for_drop: true,
         });

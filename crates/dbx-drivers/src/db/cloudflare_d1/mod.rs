@@ -303,6 +303,7 @@ pub async fn list_indexes(client: &CloudflareD1Client, _schema: &str, table: &st
             owner: None,
             key_directions: Vec::new(),
             visibility: None,
+            key_prefix_lengths: vec![],
             key_metadata_complete: false,
             name,
             columns,

@@ -5,7 +5,7 @@ import { ChevronDown, ChevronUp, Search, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { sortStructureIndexColumnOptions } from "@/lib/table/tableStructureEditorState";
-import { formatIndexKeys } from "@/lib/table/mysqlIndexOrder";
+import { formatIndexKeys, mysqlPrefixLimit } from "@/lib/table/mysqlIndexOrder";
 
 interface ColumnOption {
   name: string;
@@ -21,15 +21,24 @@ const props = defineProps<{
   reorderable?: boolean;
   directions?: readonly string[];
   editableOrder?: boolean;
+  editablePrefix?: boolean;
+  prefixLengths?: readonly (number | null)[];
 }>();
-const emit = defineEmits<{ toggle: [name: string]; move: [name: string, direction: -1 | 1]; toggleOrder: [name: string] }>();
-const summary = computed(() => formatIndexKeys(props.selected, props.directions));
+const emit = defineEmits<{ toggle: [name: string]; move: [name: string, direction: -1 | 1]; toggleOrder: [name: string]; prefix: [name: string, length: number | null] }>();
+const summary = computed(() => formatIndexKeys(props.selected, props.directions, props.prefixLengths));
 const { t } = useI18n();
 const open = ref(false);
 const search = ref("");
 const searchInput = ref<HTMLInputElement | null>(null);
 const optionInputs = ref<HTMLInputElement[]>([]);
 const selectedPositions = computed(() => new Map(props.selected.map((name, position) => [name, position + 1])));
+function prefixLength(name: string) {
+  return props.prefixLengths?.[(selectedPositions.value.get(name) ?? 0) - 1];
+}
+function changePrefix(name: string, event: Event) {
+  const input = event.target as HTMLInputElement;
+  emit("prefix", name, input.validity.badInput ? 0 : input.value === "" ? null : input.valueAsNumber);
+}
 function keyOrder(name: string) {
   return props.directions?.[(selectedPositions.value.get(name) ?? 0) - 1];
 }
@@ -91,7 +100,8 @@ function focusOption(event: KeyboardEvent, direction: 1 | -1) {
       side="bottom"
       :side-offset="6"
       :collision-padding="12"
-      class="index-column-picker dbx-data-grid-font-family w-[360px] max-w-[calc(100vw-24px)] gap-0 overflow-hidden rounded-md p-0"
+      :class="editablePrefix ? 'w-[440px]' : 'w-[360px]'"
+      class="index-column-picker dbx-data-grid-font-family max-w-[calc(100vw-24px)] gap-0 overflow-hidden rounded-md p-0"
       :aria-label="placeholder"
       data-index-column-picker
       @open-auto-focus="focusSearch"
@@ -137,6 +147,23 @@ function focusOption(event: KeyboardEvent, direction: 1 | -1) {
               <slot name="type" :column="column">{{ column.dataType }}</slot>
             </span>
           </label>
+          <input
+            v-if="editablePrefix && selectedPositions.has(column.name) && (mysqlPrefixLimit(column.dataType) || prefixLength(column.name) != null)"
+            type="number"
+            min="1"
+            step="1"
+            :max="mysqlPrefixLimit(column.dataType)"
+            class="mr-1 h-6 w-20 shrink-0 rounded border bg-background px-1 text-xs invalid:border-destructive"
+            :value="prefixLength(column.name)"
+            :disabled="column.disabled"
+            :placeholder="t('structureEditor.length')"
+            :aria-label="column.name + ' · ' + t('structureEditor.length')"
+            :title="t('structureEditor.length') + ' (1–' + mysqlPrefixLimit(column.dataType) + ')'"
+            :data-index-key-prefix="column.name"
+            @keydown.up.stop
+            @keydown.down.stop
+            @input="changePrefix(column.name, $event)"
+          />
           <Button
             v-if="editableOrder && keyOrder(column.name)"
             type="button"

@@ -1516,6 +1516,7 @@ mod tests {
                     comment: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 original_position: Some(1),
                 marked_for_drop: false,
@@ -2174,6 +2175,7 @@ mod tests {
                     comment: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 original_position: Some(0),
                 marked_for_drop: false,

@@ -16,6 +16,8 @@ import {
   mongoCompletionIndexesCacheKey,
 } from "@/lib/metadata/completionCachePersistence";
 import type { ConnectionConfig } from "@/types/database";
+import { CONNECTION_CLOSED_BY_USER_MESSAGE, CONNECTION_PASSWORD_REQUIRED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
+import { useConnectionPasswordPromptStore } from "@/stores/connectionPasswordPromptStore";
 
 function mysqlConnection(): ConnectionConfig {
   return {
@@ -45,66 +47,66 @@ function mongoConnection(): ConnectionConfig {
   } as ConnectionConfig;
 }
 
+// Load the store once during collection. A cold module import inside the first
+// test can outlive its timeout and make calls against the next test's mocks.
+const backend = vi.hoisted(() => ({
+  loadSchemaCache: vi.fn(),
+  saveSchemaCache: vi.fn(),
+  deleteSchemaCachePrefix: vi.fn(),
+  completionAssistantSearch: vi.fn(),
+  listTables: vi.fn(),
+  getColumns: vi.fn(),
+  connectDb: vi.fn(),
+  listInstalledAgents: vi.fn(),
+  sessionCredentialStatus: vi.fn(),
+  connectionDatabaseInfo: vi.fn(),
+  listSchemas: vi.fn(),
+  checkConnectionHealth: vi.fn(),
+  mongoAggregateDocuments: vi.fn(),
+  mongoListIndexSpecs: vi.fn(),
+}));
+vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+vi.mock("@/lib/backend/api", () => backend);
+
 describe("connectionStore completion persistence", () => {
   let persisted: Map<string, unknown>;
-  let loadSchemaCache: ReturnType<typeof vi.fn>;
-  let saveSchemaCache: ReturnType<typeof vi.fn>;
-  let deleteSchemaCachePrefix: ReturnType<typeof vi.fn>;
-  let completionAssistantSearch: ReturnType<typeof vi.fn>;
-  let getColumns: ReturnType<typeof vi.fn>;
-  let mongoAggregateDocuments: ReturnType<typeof vi.fn>;
-  let mongoListIndexSpecs: ReturnType<typeof vi.fn>;
+  const { loadSchemaCache, saveSchemaCache, deleteSchemaCachePrefix, completionAssistantSearch, listTables, getColumns, mongoAggregateDocuments, mongoListIndexSpecs } = backend;
 
   beforeEach(() => {
-    vi.resetModules();
     vi.unstubAllGlobals();
     setActivePinia(createPinia());
     persisted = new Map();
-    loadSchemaCache = vi.fn(async (key: string) => persisted.get(key) ?? null);
-    saveSchemaCache = vi.fn(async (key: string, payload: unknown) => {
+    loadSchemaCache.mockReset().mockImplementation(async (key: string) => persisted.get(key) ?? null);
+    saveSchemaCache.mockReset().mockImplementation(async (key: string, payload: unknown) => {
       persisted.set(key, payload);
     });
-    deleteSchemaCachePrefix = vi.fn(async (prefix: string) => {
+    deleteSchemaCachePrefix.mockReset().mockImplementation(async (prefix: string) => {
       for (const key of persisted.keys()) {
         if (key.startsWith(prefix)) persisted.delete(key);
       }
     });
-    completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
-    getColumns = vi.fn().mockResolvedValue([]);
-    mongoAggregateDocuments = vi.fn().mockResolvedValue({ documents: [], extended_documents: [] });
-    mongoListIndexSpecs = vi.fn().mockResolvedValue([]);
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({
-      loadSchemaCache,
-      saveSchemaCache,
-      deleteSchemaCachePrefix,
-      completionAssistantSearch,
-      getColumns,
-      connectDb: vi.fn().mockResolvedValue("mysql-1"),
-      listInstalledAgents: vi.fn().mockResolvedValue([]),
-      sessionCredentialStatus: vi.fn().mockResolvedValue(false),
-      connectionDatabaseInfo: vi.fn().mockResolvedValue(undefined),
-      listSchemas: vi.fn().mockResolvedValue(["public"]),
-      listTables: vi.fn().mockResolvedValue([{ name: "user_roles", table_type: "TABLE" }]),
-      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
-      mongoAggregateDocuments,
-      mongoListIndexSpecs,
-    }));
+    completionAssistantSearch.mockReset().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    listTables.mockReset().mockResolvedValue([]);
+    getColumns.mockReset().mockResolvedValue([]);
+    mongoAggregateDocuments.mockReset().mockResolvedValue({ documents: [], extended_documents: [] });
+    mongoListIndexSpecs.mockReset().mockResolvedValue([]);
+    backend.connectDb.mockReset().mockResolvedValue("mysql-1");
+    backend.listInstalledAgents.mockReset().mockResolvedValue([]);
+    backend.sessionCredentialStatus.mockReset().mockResolvedValue(false);
+    backend.connectionDatabaseInfo.mockReset().mockResolvedValue(undefined);
+    backend.listSchemas.mockReset().mockResolvedValue(["public"]);
+    backend.checkConnectionHealth.mockReset().mockResolvedValue(undefined);
   });
 
-  async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" = "mysql") {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
+  async function storeWithConnection(dbType: "mysql" | "postgres" | "sqlserver" | "saphana" = "mysql") {
     const store = useConnectionStore();
-    const config = { ...mysqlConnection(), db_type: dbType };
+    const config = dbType === "saphana" ? { ...mysqlConnection(), id: "hana-1", name: "SAP HANA", db_type: dbType, port: 30015, username: "SYSTEM", database: "" } : { ...mysqlConnection(), db_type: dbType };
     store.connections = [config];
     store.connectedIds.add(config.id);
     return { store, config, fingerprint: quickOpenMetadataConnectionFingerprint(config) };
   }
 
   it("keeps snapshots readable after password cancellation and revalidates only after explicit login (#17034)", async () => {
-    const { useConnectionStore, CONNECTION_PASSWORD_REQUIRED_MESSAGE } = await import("@/stores/connectionStore");
-    const { useConnectionPasswordPromptStore } = await import("@/stores/connectionPasswordPromptStore");
-    const api = await import("@/lib/backend/api");
     const store = useConnectionStore();
     const config = { ...mysqlConnection(), save_password: false };
     store.connections = [config];
@@ -132,13 +134,14 @@ describe("connectionStore completion persistence", () => {
     await expect(store.listCompletionTables(id, "app", "", 10, undefined, false, undefined, undefined, { requireComplete: true })).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(store.connectionErrors[id]).toBeUndefined();
-    for (const read of [api.connectDb, api.listSchemas, api.listTables, api.checkConnectionHealth, getColumns, completionAssistantSearch, saveSchemaCache, deleteSchemaCachePrefix]) expect(read).not.toHaveBeenCalled();
+    for (const read of [backend.connectDb, backend.listSchemas, listTables, backend.checkConnectionHealth, getColumns, completionAssistantSearch, saveSchemaCache, deleteSchemaCachePrefix]) expect(read).not.toHaveBeenCalled();
 
     prompt.mockResolvedValue({ password: "once", rememberPassword: false });
     await store.ensureConnected(id);
     expect(prompt).toHaveBeenCalledTimes(2);
-    expect(api.connectDb).toHaveBeenCalledOnce();
+    expect(backend.connectDb).toHaveBeenCalledOnce();
     expect(await store.refreshCompletionSchemas(id, "app")).toEqual(["public"]);
+    listTables.mockResolvedValueOnce([{ name: "user_roles", table_type: "TABLE" }]);
     expect(await store.refreshCompletionTables(id, "app", "us", 10)).toMatchObject([{ name: "user_roles" }]);
     getColumns.mockResolvedValue([{ name: "email" }, { name: "new_column" }]);
     await store.refreshCompletionColumns(id, "app", "users");
@@ -148,9 +151,22 @@ describe("connectionStore completion persistence", () => {
     expect(getColumns).toHaveBeenCalledOnce();
   });
 
+  it("respects an explicit disconnect even when the connection also needs a password", async () => {
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), save_password: false };
+    store.connections = [config];
+    store.userClosedConnectionIds.add(config.id);
+    const prompt = vi.spyOn(useConnectionPasswordPromptStore(), "requestPassword").mockResolvedValue(null);
+
+    await expect(store.listCompletionSchemas(config.id, "app")).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
+    expect(prompt).not.toHaveBeenCalled();
+    expect(backend.connectDb).not.toHaveBeenCalled();
+    expect(backend.listSchemas).not.toHaveBeenCalled();
+  });
+
   it("does not let a pending offline snapshot satisfy a fresh table request after login", async () => {
     const { store, config } = await storeWithConnection();
-    const { listTables } = await import("@/lib/backend/api");
+    listTables.mockResolvedValueOnce([{ name: "user_roles", table_type: "TABLE" }]);
     store.connections = [{ ...config, save_password: false }];
     store.connectedIds.delete(config.id);
     let finishRead!: () => void;
@@ -170,8 +186,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("does not start a connection from driver-specific completion when a password is missing", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
-    const api = await import("@/lib/backend/api");
     const store = useConnectionStore();
     store.connections = (["elasticsearch", "redis", "mongodb", "salesforce", "doris", "sqlserver"] as const).map((db_type) => ({ ...mysqlConnection(), id: db_type, db_type, save_password: false }));
     const results = await Promise.all([
@@ -188,8 +202,38 @@ describe("connectionStore completion persistence", () => {
     ]);
     for (const result of results) expect(result).toEqual([]);
     await expect(store.getSqlServerCompletionContext("sqlserver", "app")).rejects.toThrow(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
-    expect(api.sessionCredentialStatus).not.toHaveBeenCalled();
-    expect(api.connectDb).not.toHaveBeenCalled();
+    expect(backend.sessionCredentialStatus).not.toHaveBeenCalled();
+    expect(backend.connectDb).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["native StarRocks", { id: "starrocks-1", db_type: "starrocks" as const, driver_profile: undefined }],
+    ["MySQL StarRocks profile", { id: "mysql-starrocks-1", db_type: "mysql" as const, driver_profile: "starrocks" }],
+    ["MySQL SelectDB profile", { id: "mysql-selectdb-1", db_type: "mysql" as const, driver_profile: "selectdb" }],
+  ])("shares a full table and view list across typed prefixes for %s", async (_label, profile) => {
+    const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
+    listTables.mockImplementation(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const initial = await store.listCompletionTables(config.id, "dw", "", 200);
+    expect(initial).toHaveLength(200);
+    expect(initial.some((table) => table.name === "z_ads_orders")).toBe(false);
+
+    const typed = await store.listCompletionTables(config.id, "dw", "z", 200);
+    expect(typed.map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(store.lookupLocalCompletionTables(config.id, "dw", "z", 200).map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(await store.refreshCompletionTables(config.id, "dw", "no_match", 200)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(listTables).toHaveBeenCalledWith(config.id, "dw", "dw", undefined, undefined);
+
+    listTables.mockResolvedValueOnce([{ name: "z_after_ddl", table_type: "BASE TABLE", comment: null }]);
+    store.invalidateCompletionCache(config.id, "dw");
+    expect((await store.listCompletionTables(config.id, "dw", "z", 200)).map((table) => table.name)).toEqual(["z_after_ddl"]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("serves persisted columns immediately and revalidates that table once", async () => {
@@ -271,6 +315,73 @@ describe("connectionStore completion persistence", () => {
     expect(columns).toMatchObject([{ name: "id", schema: "tenant", isPrimaryKey: true, isNullable: false }]);
     expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "tenant", "id")).toEqual(columns);
     expect(store.lookupLocalCompletionColumnsByPrefix(config.id, "app", "users", "public", "id")).toEqual([]);
+  });
+
+  it("falls back to full-filter fuzzy table metadata before 2-char relaxation for SAP HANA schema-qualified completion (#16950)", async () => {
+    listTables.mockImplementation(async (_connectionId: string, _database: string, schema: string, filter?: string) => {
+      if (schema === "SAPHANADB" && filter === "ZMESS") {
+        return [{ name: "ZMEST_MESSAGE", table_type: "TABLE", comment: "SAP HANA message table" }];
+      }
+      return [];
+    });
+
+    const { store } = await storeWithConnection("saphana");
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 200, "SAPHANADB");
+
+    expect(completionAssistantSearch.mock.calls.map(([request]) => (request as { match_mode?: string }).match_mode)).toEqual(["prefix", "contains"]);
+    expect(listTables).toHaveBeenCalledOnce();
+    expect(listTables).toHaveBeenCalledWith("hana-1", "", "SAPHANADB", "ZMESS", 600);
+    expect(tables).toEqual([expect.objectContaining({ name: "ZMEST_MESSAGE", schema: "SAPHANADB", type: "table" })]);
+    expect(store.lookupLocalCompletionTables("hana-1", "", "zmess", 20, "saphanadb").map((table) => table.name)).toEqual(["ZMEST_MESSAGE"]);
+  });
+
+  it("ranks fuzzy matches ahead of alphabetical truncation when relaxed metadata fallback exceeds limit (#16950)", async () => {
+    listTables.mockImplementation(async (_connectionId: string, _database: string, _schema: string, filter?: string) => {
+      if (filter === "ZMESS") return [];
+      if (filter === "ZM") {
+        return [...Array.from({ length: 15 }, (_, index) => ({ name: `AZM_NOISE_${String(index).padStart(2, "0")}`, table_type: "TABLE", comment: null })), { name: "ZMEST_MESSAGE", table_type: "TABLE", comment: null }];
+      }
+      return [];
+    });
+
+    const { store } = await storeWithConnection("saphana");
+    const tables = await store.listCompletionTables("hana-1", "", "ZMESS", 5, "SAPHANADB");
+
+    expect(listTables.mock.calls.map((call) => call[3])).toEqual(["ZMESS", "ZM"]);
+    expect(tables).toHaveLength(5);
+    expect(tables[0]).toMatchObject({ name: "ZMEST_MESSAGE", schema: "SAPHANADB" });
+  });
+
+  it("does not repeat a failed full-filter verification before relaxing the HANA mask", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables.mockRejectedValueOnce(new Error("timeout")).mockResolvedValueOnce([{ name: "ZMEST_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZMESS", 5, "SAPHANADB", false, undefined, undefined, { verifySchemaMetadata: true });
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZMESS", 5],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "ZMEST_MESSAGE", schema: "SAPHANADB" }]);
+  });
+
+  it("retries an invalidated two-character HANA lookup without indexing stale metadata", async () => {
+    const { store, config } = await storeWithConnection("saphana");
+    listTables
+      .mockImplementationOnce(async () => {
+        store.invalidateCompletionTableCache(config.id, "", "Z_OLD_MESSAGE", "SAPHANADB");
+        return [{ name: "Z_OLD_MESSAGE", table_type: "TABLE" }];
+      })
+      .mockResolvedValueOnce([{ name: "Z_NEW_MESSAGE", table_type: "TABLE" }]);
+
+    const tables = await store.listCompletionTables(config.id, "", "ZM", 5, undefined, false, "SAPHANADB");
+
+    expect(listTables.mock.calls).toEqual([
+      [config.id, "", "SAPHANADB", "ZM", 15],
+      [config.id, "", "SAPHANADB", "ZM", 15],
+    ]);
+    expect(tables).toMatchObject([{ name: "Z_NEW_MESSAGE", schema: "SAPHANADB" }]);
+    expect(store.lookupLocalCompletionTables(config.id, "", "ZM", 5, "SAPHANADB")).toEqual(tables);
   });
 
   it("does not merge globally indexed PostgreSQL tables back into a cached search_path lookup", async () => {
@@ -455,7 +566,6 @@ describe("connectionStore completion persistence", () => {
     expect(persisted.has(completionTablesCacheKey(config.id, "app"))).toBe(true);
 
     setActivePinia(createPinia());
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const restarted = useConnectionStore();
     restarted.connections = [config];
     const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
@@ -506,7 +616,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("serves persisted Mongo fields and indexes offline, then revalidates once after login", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = { ...mongoConnection(), save_password: false };
     store.connections = [config];
@@ -538,7 +647,6 @@ describe("connectionStore completion persistence", () => {
 
     const renamed = { ...config, name: "Renamed", password: "rotated-password" };
     setActivePinia(createPinia());
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const restarted = useConnectionStore();
     restarted.connections = [renamed];
     const loaded = await restarted.loadPersistedCompletionTables(config.id, "app");
@@ -584,7 +692,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("discards a Mongo snapshot that finishes loading after disconnection", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = mongoConnection();
     store.connections = [config];
@@ -604,7 +711,6 @@ describe("connectionStore completion persistence", () => {
   });
 
   it("retries Mongo revalidation on the next request after a failed refresh", async () => {
-    const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     const config = mongoConnection();
     store.connections = [config];

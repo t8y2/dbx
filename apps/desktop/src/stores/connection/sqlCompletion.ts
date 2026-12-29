@@ -1,4 +1,5 @@
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE } from "@/lib/connection/connectionAttemptCancellation";
+import { isDorisFamilyCatalogCapable } from "@/lib/database/databaseFeatureSupport";
 import { tableReads } from "@/lib/metadata/tableMetadataReads";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -71,7 +72,7 @@ interface SqlCompletionOptions {
   invalidateMetadataCaches: (match: MetadataCacheInvalidation) => number;
   getConfig: (id: string) => ConnectionConfig | undefined;
   connectedIds: Ref<Set<string>>;
-  shouldDeferMetadataPrefetch: (id: string) => boolean;
+  shouldUseLocalMetadataOnly: (id: string) => boolean;
   ensureConnected: (id: string, options?: { activate?: boolean }) => Promise<void>;
   treeNodes: Ref<TreeNode[]>;
   findConnectionNode: (id: string) => TreeNode | null;
@@ -80,7 +81,7 @@ interface SqlCompletionOptions {
   metadataQuerySchema: (id: string, database: string, schema?: string) => string;
 }
 
-export function createSqlCompletion({ invalidateMetadataCaches, getConfig, connectedIds, shouldDeferMetadataPrefetch, ensureConnected, treeNodes, findConnectionNode, setDatabaseCompatibilityModesFromDatabases, isSchemaAwareDatabase, metadataQuerySchema }: SqlCompletionOptions) {
+export function createSqlCompletion({ invalidateMetadataCaches, getConfig, connectedIds, shouldUseLocalMetadataOnly, ensureConnected, treeNodes, findConnectionNode, setDatabaseCompatibilityModesFromDatabases, isSchemaAwareDatabase, metadataQuerySchema }: SqlCompletionOptions) {
   const completionTablesCache = ref<Record<string, SqlCompletionTable[]>>({});
   const completionObjectsCache = ref<Record<string, SqlCompletionObject[]>>({});
   const completionColumnsCache = ref<Record<string, ColumnInfo[]>>({});
@@ -509,7 +510,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
   // Driver-specific lists share the same boundary: try memory and disk first,
   // then check credentials before starting any backend work or caching a miss.
   function loadRemoteCompletionList<T>(connectionId: string, key: string, load: () => Promise<T[]>): Promise<T[]> {
-    if (shouldDeferMetadataPrefetch(connectionId)) return Promise.resolve([]);
+    if (shouldUseLocalMetadataOnly(connectionId)) return Promise.resolve([]);
     return withCompletionInFlight(key, async () => {
       await ensureConnected(connectionId);
       return load();
@@ -768,7 +769,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
 
   async function completionAssistantSearch(request: CompletionAssistantRequest, requestRevision = completionCacheRevision(request.connection_id, request.database), options: { activateConnection?: boolean; allowConnection?: boolean } = {}): Promise<CompletionAssistantResponse> {
     return withCompletionInFlight(`${request.connection_id}:${request.database}:assistant:${requestRevision}:${completionAssistantRequestKey(request)}`, async () => {
-      if (shouldDeferMetadataPrefetch(request.connection_id)) return { candidates: [], incomplete: true, fallback_used: false };
+      if (shouldUseLocalMetadataOnly(request.connection_id)) return { candidates: [], incomplete: true, fallback_used: false };
       if (options.allowConnection === false || options.activateConnection === false) {
         if (!connectedIds.value.has(request.connection_id)) return { candidates: [], incomplete: true, fallback_used: false };
       } else {
@@ -1359,7 +1360,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       async () => {
         const existing = completionColumnPrefixIndex.get(cacheKey);
         if (existing) return existing.columns;
-        if (shouldDeferMetadataPrefetch(connectionId)) return [];
+        if (shouldUseLocalMetadataOnly(connectionId)) return [];
         await ensureConnected(connectionId);
         const response = await completionAssistantSearch(
           {
@@ -1425,10 +1426,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     return withCompletionInFlight(
       `${connectionId}:completion-databases`,
       async () => {
-        if (shouldDeferMetadataPrefetch(connectionId)) return lookupLocalCompletionDatabases(connectionId);
+        if (shouldUseLocalMetadataOnly(connectionId)) return lookupLocalCompletionDatabases(connectionId);
         await ensureConnected(connectionId);
+        const revision = completionCacheRevision(connectionId);
         const config = getConfig(connectionId);
         const databases = await api.listDatabases(connectionId);
+        if (revision !== completionCacheRevision(connectionId)) return [];
         setDatabaseCompatibilityModesFromDatabases(connectionId, databases);
         completionDatabasesCache.value[connectionId] = filterDatabaseNamesForConnection(
           databases.map((database) => database.name),
@@ -1447,7 +1450,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       return sqlServerCompletionContextCache.value[cacheKey];
     }
     return withCompletionInFlight(`${cacheKey}:sqlserver-completion-context`, async () => {
-      if (shouldDeferMetadataPrefetch(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+      if (shouldUseLocalMetadataOnly(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       await ensureConnected(connectionId);
       const context = await api.getSqlServerCompletionContext(connectionId, database);
       sqlServerCompletionContextCache.value[cacheKey] = context;
@@ -1461,10 +1464,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (schemaListCache.value[cacheKey]) {
       return schemaListCache.value[cacheKey];
     }
+    if (shouldUseLocalMetadataOnly(connectionId)) return lookupLocalCompletionSchemas(connectionId, database);
+    const revision = completionCacheRevision(connectionId, database);
     return withCompletionInFlight(`${cacheKey}:schemas`, async () => {
-      // listSchemas can open a metadata pool without going through ensureConnected.
-      if (shouldDeferMetadataPrefetch(connectionId)) return lookupLocalCompletionSchemas(connectionId, database);
+      await ensureConnected(connectionId, { activate: false });
       const schemas = await api.listSchemas(connectionId, database);
+      if (revision !== completionCacheRevision(connectionId, database)) return [];
       schemaListCache.value[cacheKey] = schemas;
       evictOldestCacheEntries(schemaListCache.value, COMPLETION_CACHE_MAX);
       return schemas;
@@ -1475,7 +1480,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     const cacheKey = `${connectionId}:${database}`;
     const cached = elasticsearchCompletionIndicesCache.value[cacheKey];
     if (cached) return cached;
-    if (shouldDeferMetadataPrefetch(connectionId)) return [];
+    if (shouldUseLocalMetadataOnly(connectionId)) return [];
     if (options.allowConnection !== false) {
       await ensureConnected(connectionId, { activate: options.activateConnection !== false });
     } else if (!connectedIds.value.has(connectionId)) {
@@ -1574,7 +1579,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const persisted = await loadPersistedMongoCompletionCollections(connectionId, database);
       if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
-        if (shouldDeferMetadataPrefetch(connectionId)) return persisted;
+        if (shouldUseLocalMetadataOnly(connectionId)) return persisted;
         mongoCompletionCollectionsCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionCollectionsCache.value, COMPLETION_COLUMN_CACHE_MAX);
         scheduleMongoCompletionRevalidation("collections", connectionId, database, "", cacheKey);
@@ -1603,7 +1608,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const persisted = await loadPersistedMongoCompletionFields(connectionId, database, collection);
       if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
-        if (shouldDeferMetadataPrefetch(connectionId)) return persisted;
+        if (shouldUseLocalMetadataOnly(connectionId)) return persisted;
         mongoCompletionFieldsCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionFieldsCache.value, COMPLETION_COLUMN_CACHE_MAX);
         scheduleMongoCompletionRevalidation("fields", connectionId, database, collection, cacheKey);
@@ -1640,7 +1645,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const persisted = await loadPersistedMongoCompletionIndexes(connectionId, database, collection);
       if (requestRevision !== completionCacheRevision(connectionId, database)) return [];
       if (persisted.length > 0) {
-        if (shouldDeferMetadataPrefetch(connectionId)) return persisted;
+        if (shouldUseLocalMetadataOnly(connectionId)) return persisted;
         mongoCompletionIndexesCache.value[cacheKey] = persisted;
         evictOldestCacheEntries(mongoCompletionIndexesCache.value, COMPLETION_COLUMN_CACHE_MAX);
         scheduleMongoCompletionRevalidation("indexes", connectionId, database, collection, cacheKey);
@@ -1739,7 +1744,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     if (cached) return cached;
     try {
       return await withCompletionInFlight(`${connectionId}:salesforce-current-user`, async () => {
-        if (shouldDeferMetadataPrefetch(connectionId)) return null;
+        if (shouldUseLocalMetadataOnly(connectionId)) return null;
         await ensureConnected(connectionId);
         const user = await api.salesforceCurrentUser(connectionId);
         // Never cache an identity-less result: a partial failure would otherwise
@@ -1779,7 +1784,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       await withCompletionInFlight(
         `${scopeKey}:doris-tables:${revision}`,
         async () => {
-          if (shouldDeferMetadataPrefetch(connectionId)) return;
+          if (shouldUseLocalMetadataOnly(connectionId)) return;
           if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false });
           const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(getConfig(connectionId), database);
           const tables = await listCompletionTableMetadata(connectionId, database, querySchema, undefined, undefined, catalog);
@@ -1815,7 +1820,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       indexCompletionTables(connectionId, database, schema, matches, catalog);
       return matches;
     }
-    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+    if (config && isDorisFamilyCatalogCapable(config.db_type, config.driver_profile?.toLowerCase())) {
       return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
     }
     const normalizedFilter = trimmedFilter.toLowerCase();
@@ -1839,7 +1844,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
       return completionTablesCache.value[cacheKey];
     }
-    const localOnly = () => shouldDeferMetadataPrefetch(connectionId) || (options.allowConnection === false && !connectedIds.value.has(connectionId));
+    const localOnly = () => shouldUseLocalMetadataOnly(connectionId) || (options.allowConnection === false && !connectedIds.value.has(connectionId));
     const loadLocal = async () => {
       if (options.requireComplete) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       await loadPersistedCompletionTables(connectionId, database, schema, catalog);
@@ -1861,6 +1866,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
           if (normalizedFilter || limit) {
             let results: SqlCompletionTable[] = [];
             let assistantCompleted = false;
+            const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
             try {
               results = await listCompletionAssistantTables(connectionId, database, trimmedFilter, limit, schema, globalSearch, currentSchema, requestRevision, "prefix", options);
               assistantCompleted = true;
@@ -1875,7 +1881,6 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
             } catch (error) {
               if (options.requireComplete) throw error;
               if (searchPathOnly) return [];
-              const fallbackSchema = schema?.trim() || (!globalSearch ? currentSchema?.trim() || objectListSchemaForConnection(config) || undefined : undefined);
               if (fallbackSchema) {
                 const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, limit, catalog);
                 results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
@@ -1883,10 +1888,14 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
                 results = lookupLocalCompletionTables(connectionId, database, normalizedFilter, limit, undefined, catalog);
               }
             }
-            if (assistantCompleted && schema && options.verifySchemaMetadata) {
+            const verifySchema = !!schema && options.verifySchemaMetadata;
+            // listTables applies subsequence fuzzy matching (`%Z%M%E%S%S%`), so try the full filter
+            // before relaxing to a 2-character prefix that can crowd out matching tables on large schemas.
+            const tryFullFilter = results.length === 0 && trimmedFilter.length >= 2 && !globalSearch && !searchPathOnly;
+            if (assistantCompleted && fallbackSchema && (verifySchema || tryFullFilter)) {
               try {
-                const tables = await listCompletionTableMetadata(connectionId, database, schema, trimmedFilter, limit, catalog);
-                results = dedupeTables([...tableInfosToCompletionTables(tables, schema, catalog), ...results]);
+                const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, trimmedFilter, verifySchema ? limit : expandedCompletionLimit(limit), catalog);
+                results = dedupeTables([...tableInfosToCompletionTables(tables, fallbackSchema, catalog), ...results]);
               } catch {
                 // The completion index still provides a best-effort result when
                 // authoritative metadata is temporarily unavailable.
@@ -1899,10 +1908,10 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
                 } catch {
                   results = [];
                 }
-              } else if (schema) {
+              } else if (fallbackSchema) {
                 try {
-                  const tables = await listCompletionTableMetadata(connectionId, database, schema, relaxedFilter, expandedCompletionLimit(limit), catalog);
-                  results = tableInfosToCompletionTables(tables, schema, catalog);
+                  const tables = await listCompletionTableMetadata(connectionId, database, fallbackSchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
+                  results = tableInfosToCompletionTables(tables, fallbackSchema, catalog);
                 } catch {
                   results = [];
                 }
@@ -1910,7 +1919,12 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
                 results = lookupLocalCompletionTables(connectionId, database, relaxedFilter, expandedCompletionLimit(limit), undefined, catalog);
               }
             }
-            const limitedTables = limit ? dedupeTables(results).slice(0, limit) : results;
+            const dedupedTables = dedupeTables(results);
+            let limitedTables = dedupedTables;
+            if (limit && dedupedTables.length > limit) {
+              const ranked = normalizedFilter ? rankCompletionTables(dedupedTables, trimmedFilter, limit, { schema: fallbackSchema, unique: true, exactSchema }) : [];
+              limitedTables = ranked.length === limit ? ranked : dedupeTables([...ranked, ...dedupedTables]).slice(0, limit);
+            }
             if (requestRevision !== completionCacheRevision(connectionId, database)) return undefined;
             completionTablesCache.value[cacheKey] = limitedTables;
             indexCompletionTables(connectionId, database, undefined, limitedTables, catalog);
@@ -2039,7 +2053,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       await withCompletionInFlight(
         `${cacheKey}:objects:${requestRevision}`,
         async () => {
-          if (shouldDeferMetadataPrefetch(connectionId)) {
+          if (shouldUseLocalMetadataOnly(connectionId)) {
             if (options.requireComplete) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
             return;
           }
@@ -2078,7 +2092,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       );
     }
 
-    const objects = completionObjectsCache.value[cacheKey] ?? (shouldDeferMetadataPrefetch(connectionId) ? lookupLocalCompletionObjects(connectionId, database, filter, limit, schema) : []);
+    const objects = completionObjectsCache.value[cacheKey] ?? (shouldUseLocalMetadataOnly(connectionId) ? lookupLocalCompletionObjects(connectionId, database, filter, limit, schema) : []);
     const filtered = objects.filter((object) => {
       if (databaseType === "oceanbase-oracle") {
         if (object.type === "sequence") {
@@ -2188,7 +2202,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
     catalog?: string,
     options: { activateConnection?: boolean; requireComplete?: boolean; forceRefresh?: boolean } = {},
   ): Promise<SqlCompletionColumn[]> {
-    if (options.requireComplete && shouldDeferMetadataPrefetch(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    if (options.requireComplete && shouldUseLocalMetadataOnly(connectionId)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
     if (options.requireComplete && options.activateConnection === false && !connectedIds.value.has(connectionId)) throw new Error("Connection closed while loading columns");
     const config = getConfig(connectionId);
     // Use the effective database type (e.g. a JDBC connection whose URL is
@@ -2234,7 +2248,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       const outcome = await withCompletionInFlight<"cached" | "empty" | "stale" | "skipped" | SqlCompletionColumn[]>(
         `${cacheKey}:columns`,
         async () => {
-          if (shouldDeferMetadataPrefetch(connectionId) || (options.activateConnection === false && !connectedIds.value.has(connectionId))) return "skipped";
+          if (shouldUseLocalMetadataOnly(connectionId) || (options.activateConnection === false && !connectedIds.value.has(connectionId))) return "skipped";
           if (options.activateConnection !== false) await ensureConnected(connectionId);
           // Assistant candidates lack key and nullability metadata. Only SQL Server
           // temporary tables need its special name resolution. Keep unknowns unset.
@@ -2330,7 +2344,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       await withCompletionInFlight(
         `${cacheKey}:${requestRevision}`,
         async () => {
-          if (shouldDeferMetadataPrefetch(connectionId)) return;
+          if (shouldUseLocalMetadataOnly(connectionId)) return;
           await ensureConnected(connectionId);
           const querySchema = metadataQuerySchema(connectionId, database, schema);
           const foreignKeys = await tableReads.listForeignKeys(connectionId, database, querySchema, table, catalog);
@@ -2342,7 +2356,7 @@ export function createSqlCompletion({ invalidateMetadataCaches, getConfig, conne
       );
     }
     if (!completionForeignKeysCache.value[cacheKey]) {
-      if (shouldDeferMetadataPrefetch(connectionId)) return lookupLocalCompletionForeignKeys(connectionId, database, table, schema, catalog);
+      if (shouldUseLocalMetadataOnly(connectionId)) return lookupLocalCompletionForeignKeys(connectionId, database, table, schema, catalog);
       return listCompletionForeignKeys(connectionId, database, table, schema, catalog);
     }
 

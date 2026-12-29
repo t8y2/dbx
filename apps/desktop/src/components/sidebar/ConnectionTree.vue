@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { createIoTDBProjection, iotdbFolderIds } from "@/lib/sidebar/iotdbDeviceTree";
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { Switch } from "@/components/ui/switch";
 import { useI18n } from "vue-i18n";
@@ -1140,8 +1141,13 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
   return connectionIds;
 });
 
+const expandedDeviceFolders = ref(new Set<string>());
+const deviceTree = computed(() => {
+  const projection = isTreeSearchFiltering.value ? undefined : createIoTDBProjection((id) => store.getConfig(id), expandedDeviceFolders.value, store.sidebarTableSearchQueries);
+  return { nodes: flattenTree(navigationNodes.value, projection?.children), labels: projection?.labels };
+});
 const flatNodes = computed<FlatTreeNode[]>(() => {
-  const nodes = insertSidebarTableSearchControls(flattenTree(navigationNodes.value), {
+  const nodes = insertSidebarTableSearchControls(deviceTree.value.nodes, {
     enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
@@ -2312,6 +2318,10 @@ async function startRenamingConnectionNode(connectionId: string) {
 
 function expandSidebarNodePath(nodePath: TreeNode[]): void {
   expandSidebarLocatePath(nodePath, store.canUseLoadedTreeNodeToggle);
+  for (const [index, device] of nodePath.entries()) {
+    if (device.type !== "table" || !device.connectionId || !index || store.getConfig(device.connectionId)?.db_type !== "iotdb") continue;
+    for (const id of iotdbFolderIds(nodePath[index - 1].id, device.label)) expandedDeviceFolders.value.add(id);
+  }
 
   // 表分组行同样是投影出的合成节点（不登记已加载子节点，上面的守卫会跳过），
   // 折叠状态存在布局里，必须经布局 op 展开，否则下次投影又把它折叠回去。
@@ -2820,6 +2830,11 @@ function onNodeToggled(node: TreeNode, expanded: boolean) {
 }
 
 function handleTreeNodeToggled(node: TreeNode, expanded: boolean) {
+  if (node.type === "iotdb-path") {
+    if (expanded) expandedDeviceFolders.value.add(node.id);
+    else expandedDeviceFolders.value.delete(node.id);
+    return;
+  }
   const restorePinnedFocus = !expanded && node.type === "connection" && stickyConnectionRowRef.value?.contains(document.activeElement);
   onNodeToggled(node, expanded);
   if (restorePinnedFocus) void focusSidebarTreeNode(node.id);
@@ -3286,6 +3301,7 @@ watch(sidebarTableNameFilterOpen, (open) => {
 });
 
 function collapseAllTreeNodes() {
+  expandedDeviceFolders.value.clear();
   store.collapseAllTreeNodes();
   for (const pending of pendingSearchExpansions) pending.expanded = false;
   // 与 onSearchToggle 一致：scope-only 过滤也要填充 searchCollapsedIds，
@@ -4031,6 +4047,7 @@ defineExpose({
             <TreeItem
               :node="item.node"
               :depth="item.depth"
+              :device-label="deviceTree.labels?.get(item.node)"
               :reorder-disabled="isRootListPartial"
               :move-to-group-only="isConnectionListAlphabeticallySorted"
               :pending-rename="pendingRenameNodeId === item.node.id"
@@ -4094,6 +4111,7 @@ defineExpose({
               :key="item.renderKey"
               :node="item.node"
               :depth="item.depth"
+              :device-label="deviceTree.labels?.get(item.node)"
               :reorder-disabled="isRootListPartial"
               :move-to-group-only="isConnectionListAlphabeticallySorted"
               :pending-rename="pendingRenameNodeId === item.node.id"

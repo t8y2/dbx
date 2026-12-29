@@ -9,6 +9,7 @@ export type TreeNodeIconInfo = {
 
 export function getTreeNodeIconInfo(node: TreeNode): TreeNodeIconInfo | null {
   switch (node.type) {
+    case "iotdb-path":
     case "schema":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-amber-500" };
     case "connection":

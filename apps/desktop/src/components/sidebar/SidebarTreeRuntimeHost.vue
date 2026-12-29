@@ -1094,6 +1094,10 @@ ORDER BY p.proname, argument_types;`;
 
 async function toggle(requestId = beginNavigationRequest()) {
   const node = activeNode.value;
+  if (node.type === "iotdb-path") {
+    emit("node-toggled", node, !node.isExpanded);
+    return;
+  }
   // Remote sidebar search intentionally descends into one active connection.
   // Keep that scope aligned even when this toggle is satisfied entirely from
   // already-loaded children and therefore performs no connection request.
@@ -1473,6 +1477,10 @@ async function toggle(requestId = beginNavigationRequest()) {
 
 function runRowClickAction(clickDetail: number) {
   const node = activeNode.value;
+  if (node.type === "iotdb-path") {
+    if (clickDetail <= 1) void toggle();
+    return;
+  }
   if (node.type === "load-more") {
     if (clickDetail > 1) return;
     beginNavigationRequest();
@@ -10395,6 +10403,7 @@ function bindMenuTarget(items: ContextMenuItem[], target: SidebarActionTarget, s
 }
 
 function buildContextMenu(node: TreeNode): ContextMenuItem[] {
+  if (node.type === "iotdb-path") return [];
   const previousNode = activeNode.value;
   const menuContext = createSidebarMenuContext(node, connectionStore.selectedTreeNodeIds, databaseTypeForNode(node));
   acceptedSelectionIds = menuContext.selectedNodeIds;

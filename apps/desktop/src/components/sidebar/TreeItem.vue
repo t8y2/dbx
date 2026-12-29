@@ -217,6 +217,7 @@ const useWindowsSidebarCommentFont = isWindows();
 const props = defineProps<{
   node: TreeNode;
   depth: number;
+  deviceLabel?: string;
   reorderDisabled?: boolean;
   moveToGroupOnly?: boolean;
   referenceDragDisabled?: boolean;
@@ -503,7 +504,7 @@ function isTableNameDisplayNode(node: TreeNode): boolean {
 function visibleLabel(node: TreeNode): string {
   const withValidity = (label: string) => (node.valid === false ? `${label} · INVALID` : label);
   if (isTableNameDisplayNode(node)) {
-    return withValidity(sidebarDisplayTableName(node.label, settingsStore.editorSettings.sidebarHiddenTablePrefixes));
+    return withValidity(props.deviceLabel ?? sidebarDisplayTableName(node.label, settingsStore.editorSettings.sidebarHiddenTablePrefixes));
   }
   return withValidity(displayLabel(node));
 }

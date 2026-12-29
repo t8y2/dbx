@@ -65,6 +65,32 @@ impl From<&ConnectionConfig> for ConnectionSummary {
 /// bridge error is the app's own reply, e.g. a failed statement.
 pub const DBX_NOT_RUNNING_MESSAGE: &str = "DBX is not running. Please start DBX first.";
 
+async fn resolve_sqlserver_catalog_via_query<B: DbxBackend + ?Sized>(
+    backend: &B,
+    connection: &ConnectionConfig,
+    execution_database: &str,
+    candidate_database: &str,
+) -> Result<Option<String>, String> {
+    let trimmed = candidate_database.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Ok(None);
+    }
+    let escaped = trimmed.replace('\'', "''");
+    let sql = format!("SELECT DB_NAME(DB_ID(N'{escaped}'))");
+    let execution_database = execution_database.trim();
+    let query_database =
+        if !execution_database.is_empty() { execution_database } else { connection.database.as_deref().unwrap_or("") };
+    let result = backend.execute_query(connection, query_database, &sql, Some(1), Some(5)).await?;
+    Ok(result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string))
+}
+
 pub(crate) fn legacy_mcp_allow_writes() -> Option<bool> {
     parse_legacy_mcp_allow_writes(&std::env::var("DBX_MCP_ALLOW_WRITES").ok()?)
 }
@@ -459,6 +485,22 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, sql, max_rows, timeout_secs);
         Err("SQL queries are not supported by this backend.".to_string())
     }
+    /// Resolve a SQL Server catalog selector to its server-canonical name via
+    /// `DB_NAME(DB_ID(...))` under the instance's actual collation, never
+    /// client-side case folding. Runs the probe against the admitted
+    /// `execution_database` (falling back to `connection.database` only when
+    /// blank) so logins without access to the connection's default database
+    /// still verify catalogs they can access. Returns `Ok(None)` if no matching
+    /// catalog exists, or `Err` when verification is unavailable (fail closed).
+    async fn resolve_sqlserver_catalog_name(
+        &self,
+        connection: &ConnectionConfig,
+        execution_database: &str,
+        candidate_database: &str,
+    ) -> Result<Option<String>, String> {
+        let _ = (connection, execution_database, candidate_database);
+        Err("SQL Server catalog verification is not supported by this backend.".to_string())
+    }
     /// Acquire a read-only estimated execution plan for `sql` without executing
     /// the statement (`mode = "estimated"` only; never `EXPLAIN ANALYZE`).
     async fn explain_query(
@@ -771,7 +813,7 @@ impl WebBackend {
                     "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
                 );
             }
-            self.ensure_connected(connection).await?;
+            self.ensure_connected_for_database(connection, Some(database)).await?;
             let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
 
             // Replicate the confirmed-SQL binding check here because the
@@ -1063,11 +1105,31 @@ impl WebBackend {
     }
 
     async fn ensure_connected(&self, connection: &ConnectionConfig) -> Result<(), String> {
+        self.ensure_connected_for_database(connection, None).await
+    }
+
+    async fn ensure_connected_for_database(
+        &self,
+        connection: &ConnectionConfig,
+        database: Option<&str>,
+    ) -> Result<(), String> {
         let mut connected = self.connected.lock().await;
         if connected.get(&connection.id) == Some(connection) {
             return Ok(());
         }
-        self.request(reqwest::Method::POST, "/api/connection/connect", Some(json!({ "config": connection }))).await?;
+        // Keep `config.database` intact so dbx-web registers the connection's
+        // saved default database in shared runtime state, while passing any
+        // distinct admitted execution catalog separately for the initial pool
+        // (so logins denied access to `config.database` still connect cleanly
+        // without mutating the shared runtime default for subsequent callers).
+        let mut payload = json!({ "config": connection });
+        if let Some(database) = database
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && Some(*value) != connection.database.as_deref().map(str::trim))
+        {
+            payload["database"] = json!(database);
+        }
+        self.request(reqwest::Method::POST, "/api/connection/connect", Some(payload)).await?;
         connected.insert(connection.id.clone(), connection.clone());
         Ok(())
     }
@@ -1943,6 +2005,15 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn resolve_sqlserver_catalog_name(
+        &self,
+        connection: &ConnectionConfig,
+        execution_database: &str,
+        candidate_database: &str,
+    ) -> Result<Option<String>, String> {
+        resolve_sqlserver_catalog_via_query(self, connection, execution_database, candidate_database).await
+    }
+
     async fn explain_query(
         &self,
         connection: &ConnectionConfig,
@@ -2521,7 +2592,7 @@ impl DbxBackend for WebBackend {
         if connection.db_type == DatabaseType::MongoDb {
             return Err("MongoDB shell commands in DBX Web mode are not implemented by the Rust CLI yet.".to_string());
         }
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         self.request(
             reqwest::Method::POST,
             "/api/query/execute",
@@ -2533,6 +2604,15 @@ impl DbxBackend for WebBackend {
         .map_err(|error| format!("Invalid query response: {error}"))
     }
 
+    async fn resolve_sqlserver_catalog_name(
+        &self,
+        connection: &ConnectionConfig,
+        execution_database: &str,
+        candidate_database: &str,
+    ) -> Result<Option<String>, String> {
+        resolve_sqlserver_catalog_via_query(self, connection, execution_database, candidate_database).await
+    }
+
     async fn explain_query(
         &self,
         connection: &ConnectionConfig,
@@ -2541,7 +2621,7 @@ impl DbxBackend for WebBackend {
         sql: &str,
         timeout_secs: Option<u64>,
     ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         let request = dbx_core::query::plugin_plan::PluginPlanRequest {
             connection_id: connection.id.clone(),
             database: (!database.trim().is_empty()).then(|| database.to_string()),
@@ -2569,7 +2649,7 @@ impl DbxBackend for WebBackend {
         if connection.db_type == DatabaseType::MongoDb {
             return Err("MongoDB batch execution in DBX Web mode is not implemented by the Rust CLI yet.".to_string());
         }
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         let mut body = json!({
             "connectionId": connection.id,
             "database": database,
@@ -2695,7 +2775,7 @@ impl DbxBackend for WebBackend {
         database: &str,
         schema: &str,
     ) -> Result<Vec<TableInfo>, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         if connection.db_type == DatabaseType::MongoDb {
             let collections = self.list_mongo_collections(&connection.id, database).await?;
             return Ok(collections
@@ -2733,7 +2813,7 @@ impl DbxBackend for WebBackend {
         schema: &str,
         table: &str,
     ) -> Result<Vec<ColumnInfo>, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         if connection.db_type == DatabaseType::MongoDb {
             #[derive(Deserialize)]
             struct MongoDocuments {
@@ -2782,7 +2862,7 @@ impl DbxBackend for WebBackend {
         schema: &str,
         routine_types: Option<&[String]>,
     ) -> Result<Vec<dbx_core::db::ObjectInfo>, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         let types = routine_types.map(|types| types.join(",")).unwrap_or_else(|| "PROCEDURE,FUNCTION".to_string());
         self.request(
             reqwest::Method::GET,
@@ -2817,7 +2897,7 @@ impl DbxBackend for WebBackend {
             dbx_core::db::ObjectSourceKind::Function => "FUNCTION",
             _ => unreachable!("parse_routine_kind only yields routines"),
         };
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         let mut query = format!(
             "/api/schema/object-source?connection_id={}&database={}&schema={}&table={}&object_type={}",
             url_encode(&connection.id),
@@ -2842,7 +2922,7 @@ impl DbxBackend for WebBackend {
         database: &str,
         options: DocsSnapshotOptions,
     ) -> Result<dbx_core::docs::SchemaSnapshot, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         self.request(
             reqwest::Method::POST,
             "/api/docs/snapshot",
@@ -2867,7 +2947,7 @@ impl DbxBackend for WebBackend {
         command: &str,
         skip_safety_check: bool,
     ) -> Result<RedisCommandResult, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(&database.to_string())).await?;
         self.request(
             reqwest::Method::POST,
             "/api/redis/execute-command",
@@ -2903,7 +2983,7 @@ impl DbxBackend for WebBackend {
         database: &str,
         command: &MongoCommand,
     ) -> Result<dbx_core::db::QueryResult, String> {
-        self.ensure_connected(connection).await?;
+        self.ensure_connected_for_database(connection, Some(database)).await?;
         let connection_id = &connection.id;
         match command {
             MongoCommand::InDatabase { database, command } => {
@@ -6644,6 +6724,211 @@ mod tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("not supported"));
+    }
+
+    #[tokio::test]
+    async fn web_backend_resolve_sqlserver_catalog_name_uses_execution_database_and_escapes_sql() {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse, Json, Router};
+
+        // Stateful mock mirroring dbx-web's shared `configs` + per-catalog pool routing:
+        // - `/api/connection/connect` registers `payload["config"]` (preserving its
+        //   saved `config.database` as the shared runtime default) and opens the initial
+        //   pool for `payload["database"].unwrap_or(config.database)`.
+        // - `/api/query/execute` resolves empty/omitted `database` against the shared
+        //   runtime default `configs[connectionId]["database"]`.
+        let runtime_configs = Arc::new(std::sync::Mutex::new(HashMap::<String, Value>::new()));
+        let requests = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let connects = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let state_configs = Arc::clone(&runtime_configs);
+        let recorded = Arc::clone(&requests);
+        let recorded_connects = Arc::clone(&connects);
+        let router = Router::new().fallback(move |request: Request| {
+            let state_configs = Arc::clone(&state_configs);
+            let recorded = Arc::clone(&recorded);
+            let recorded_connects = Arc::clone(&recorded_connects);
+            async move {
+                match request.uri().path() {
+                    "/api/auth/check" => {
+                        Json(json!({"authenticated": true, "required": false, "setup_required": false})).into_response()
+                    }
+                    "/api/connection/connect" => {
+                        let body = axum::body::to_bytes(request.into_body(), 16384).await.unwrap();
+                        let payload: Value = serde_json::from_slice(&body).unwrap();
+                        recorded_connects.lock().unwrap().push(payload.clone());
+                        let config = payload["config"].clone();
+                        let conn_id = config["id"].as_str().unwrap_or_default().to_string();
+                        let initial_db = payload
+                            .get("database")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .or_else(|| config.get("database").and_then(Value::as_str))
+                            .unwrap_or_default()
+                            .to_string();
+                        // Register the shared runtime config with its original `config.database`.
+                        state_configs.lock().unwrap().insert(conn_id, config);
+                        if initial_db == "inaccessible_default" {
+                            return (StatusCode::FORBIDDEN, "Login failed for inaccessible_default").into_response();
+                        }
+                        Json(json!({})).into_response()
+                    }
+                    "/api/query/execute" => {
+                        let body = axum::body::to_bytes(request.into_body(), 8192).await.unwrap();
+                        let payload: Value = serde_json::from_slice(&body).unwrap();
+                        recorded.lock().unwrap().push(payload.clone());
+                        let conn_id = payload["connectionId"].as_str().unwrap_or_default();
+                        let runtime_default = state_configs
+                            .lock()
+                            .unwrap()
+                            .get(conn_id)
+                            .and_then(|cfg| cfg.get("database"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let effective_db = payload
+                            .get("database")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                            .or(runtime_default)
+                            .unwrap_or_default();
+                        if effective_db == "inaccessible_default" {
+                            return (StatusCode::FORBIDDEN, "Login failed for inaccessible_default").into_response();
+                        }
+                        let sql = payload["sql"].as_str().unwrap_or_default();
+                        let cell = if sql == "SELECT DB_NAME(DB_ID(N'O''BrienDb'))" {
+                            json!("O'BrienDb")
+                        } else if sql == "SELECT DB_NAME()" {
+                            json!(effective_db)
+                        } else {
+                            Value::Null
+                        };
+                        let result = dbx_core::db::QueryResult {
+                            columns: vec!["name".to_string()],
+                            column_types: Vec::new(),
+                            deferred_large_value_cells: Vec::new(),
+                            column_sortables: Vec::new(),
+                            spatial_columns: Vec::new(),
+                            raw_key_cells: Vec::new(),
+                            raw_blob_cells: None,
+                            spatial_values: Vec::new(),
+                            rows: vec![vec![cell]],
+                            affected_rows: 0,
+                            execution_time_ms: 1,
+                            server_execute_time_us: None,
+                            query_timings_ms: None,
+                            truncated: false,
+                            session_id: None,
+                            has_more: false,
+                            elasticsearch_raw_body: None,
+                            messages: Vec::new(),
+                        };
+                        Json(result).into_response()
+                    }
+                    _ => StatusCode::NOT_FOUND.into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let http_server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+        // Scenario A: Saved default catalog is inaccessible ("inaccessible_default").
+        let backend_a = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        let conn_a = new_connection_config(
+            "mssql-a".to_string(),
+            "Restricted Default SQL Server".to_string(),
+            DatabaseType::SqlServer,
+            "127.0.0.1".to_string(),
+            1433,
+            "sa".to_string(),
+            "secret".to_string(),
+            Some("inaccessible_default".to_string()),
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Cold connect passes original `config.database = "inaccessible_default"`
+        // alongside separate bootstrap `database = "appdb"`, escapes single quotes,
+        // and returns the server-canonical catalog name.
+        let resolved = backend_a.resolve_sqlserver_catalog_name(&conn_a, "appdb", "O'BrienDb").await.unwrap();
+        assert_eq!(resolved.as_deref(), Some("O'BrienDb"));
+
+        // NULL server result maps cleanly to Ok(None).
+        let missing = backend_a.resolve_sqlserver_catalog_name(&conn_a, "appdb", "MissingDb").await.unwrap();
+        assert_eq!(missing, None);
+
+        // Blank and NUL-containing inputs return Ok(None) without issuing a query.
+        assert_eq!(backend_a.resolve_sqlserver_catalog_name(&conn_a, "appdb", "   ").await.unwrap(), None);
+        assert_eq!(backend_a.resolve_sqlserver_catalog_name(&conn_a, "appdb", "bad\0db").await.unwrap(), None);
+
+        // Subsequent default-scoped request omitting database still resolves to
+        // shared runtime default "inaccessible_default" and fails closed (never
+        // silently lands on "appdb").
+        let default_err = backend_a.execute_query(&conn_a, "", "SELECT DB_NAME()", Some(1), Some(5)).await.unwrap_err();
+        assert!(default_err.contains("inaccessible_default"), "{default_err}");
+
+        // Cold fallback with empty execution_database fails closed at connect.
+        let cold_fallback_backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        let fallback_err =
+            cold_fallback_backend.resolve_sqlserver_catalog_name(&conn_a, "", "appdb").await.unwrap_err();
+        assert!(fallback_err.contains("inaccessible_default"), "{fallback_err}");
+
+        // Scenario B: Saved default catalog is accessible ("configured_default").
+        // Cold request 1 runs on "appdb"; subsequent default-scoped request 2
+        // omitting database must land on "configured_default" (NOT "appdb").
+        let backend_b = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        let conn_b = new_connection_config(
+            "mssql-b".to_string(),
+            "Shared Default SQL Server".to_string(),
+            DatabaseType::SqlServer,
+            "127.0.0.1".to_string(),
+            1433,
+            "sa".to_string(),
+            "secret".to_string(),
+            Some("configured_default".to_string()),
+            false,
+            None,
+        )
+        .unwrap();
+        let cold_appdb = backend_b.execute_query(&conn_b, "appdb", "SELECT DB_NAME()", Some(1), Some(5)).await.unwrap();
+        assert_eq!(cold_appdb.rows, vec![vec![json!("appdb")]]);
+
+        let later_default = backend_b.execute_query(&conn_b, "", "SELECT DB_NAME()", Some(1), Some(5)).await.unwrap();
+        assert_eq!(later_default.rows, vec![vec![json!("configured_default")]]);
+
+        // Default trait implementation on StubBackend fails closed.
+        assert!(StubBackend.resolve_sqlserver_catalog_name(&conn_a, "appdb", "appdb").await.is_err());
+
+        // Verify shared runtime configs kept their original saved default databases.
+        {
+            let configs = runtime_configs.lock().unwrap();
+            assert_eq!(configs["mssql-a"]["database"], json!("inaccessible_default"));
+            assert_eq!(configs["mssql-b"]["database"], json!("configured_default"));
+        }
+
+        // Verify connect payloads kept `config.database` intact and passed bootstrap `database` separately.
+        let sent_connects = connects.lock().unwrap();
+        assert_eq!(sent_connects.len(), 3);
+        assert_eq!(sent_connects[0]["config"]["database"], json!("inaccessible_default"));
+        assert_eq!(sent_connects[0]["database"], json!("appdb"));
+        assert_eq!(sent_connects[1]["config"]["database"], json!("inaccessible_default"));
+        assert!(sent_connects[1].get("database").is_none());
+        assert_eq!(sent_connects[2]["config"]["database"], json!("configured_default"));
+        assert_eq!(sent_connects[2]["database"], json!("appdb"));
+
+        let sent = requests.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent[0]["database"], json!("appdb"));
+        assert_eq!(sent[0]["sql"], json!("SELECT DB_NAME(DB_ID(N'O''BrienDb'))"));
+        assert_eq!(sent[1]["database"], json!("appdb"));
+        assert_eq!(sent[1]["sql"], json!("SELECT DB_NAME(DB_ID(N'MissingDb'))"));
+        assert_eq!(sent[2]["database"], json!(""));
+        assert_eq!(sent[3]["database"], json!("appdb"));
+        assert_eq!(sent[4]["database"], json!(""));
+
+        http_server.abort();
     }
 }
 

@@ -48,7 +48,8 @@ use dbx_core::{
     models::connection::DatabaseType,
     production_safety::{
         is_production_database, mongo_pipeline_targets_production_database,
-        sql_references_disallowed_database_for_connection, targets_production_database,
+        sql_referenced_databases_exact_for_connection, sql_references_disallowed_database_for_connection,
+        targets_production_database,
     },
     query::plugin_plan::{
         explain_database_type_for_connection, mcp_explain_timeout_secs, supports_estimated_plan_for_connection,
@@ -1313,6 +1314,14 @@ pub struct McpScope {
     pub connection_name: Option<String>,
     pub database: Option<String>,
     pub schema: Option<String>,
+    /// Conversation execution Target database when multi-database read context
+    /// intentionally clears the single-database hard bound (`database = None`).
+    /// Acts as the default database when a call omits `database`/`db`, and as
+    /// the target database bound for confirmed writes.
+    pub target_database: Option<String>,
+    /// Schema belonging to `target_database`. Applied only when the resolved
+    /// database matches `target_database` so it never leaks onto other databases.
+    pub target_schema: Option<String>,
 }
 
 struct ResolvedConnection {
@@ -1350,6 +1359,9 @@ impl McpScope {
                 connection_ids.push(connection_id);
             }
         }
+        let target_database = non_empty("DBX_MCP_TARGET_DATABASE");
+        // Ignore an orphan target schema when no target database is present.
+        let target_schema = target_database.as_ref().and_then(|_| non_empty("DBX_MCP_TARGET_SCHEMA"));
         Self {
             connection_ids,
             group_ids: setting("DBX_MCP_SCOPE_GROUP_IDS").map(|raw| scoped_connection_ids(Some(&raw))),
@@ -1359,10 +1371,15 @@ impl McpScope {
             connection_name: non_empty("DBX_MCP_SCOPE_CONNECTION_NAME"),
             database: non_empty("DBX_MCP_SCOPE_DATABASE"),
             schema: non_empty("DBX_MCP_SCOPE_SCHEMA"),
+            target_database,
+            target_schema,
         }
     }
 
     fn enabled(&self) -> bool {
+        // Target hints (`target_database` / `target_schema`) guide default
+        // resolution and confirmed-write binding without activating scoped
+        // connection/plugin router isolation on their own.
         self.group_scope_enabled()
             || self.connection_scope_enabled()
             || self.database.is_some()
@@ -2865,7 +2882,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, &resolved.connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -2947,7 +2964,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, &resolved.connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -3033,7 +3050,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, &resolved.connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -3081,7 +3098,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, &resolved.connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -3186,7 +3203,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -3353,7 +3370,7 @@ impl DbxMcpServer {
                 format!("Cursor \"{cursor_id}\" is bound to a different connection."),
             );
         }
-        if owner.schema != self.scope.schema {
+        if owner.schema.as_deref() != self.default_schema_for_database(connection, &owner.database).await {
             return tool_error(
                 "CURSOR_SCOPE_MISMATCH",
                 format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
@@ -3648,15 +3665,10 @@ impl DbxMcpServer {
             }
             None => None,
         };
-        let database = match self.resolve_database(request.database, &resolved) {
+        let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
             Ok(database) => database,
             Err(error) => return error,
         };
-        if let Some(session) = &session {
-            if let Err(error) = validate_session_database(session, &database) {
-                return error;
-            }
-        }
         let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
             Ok(binding) => binding,
             Err(error) => return error,
@@ -3782,14 +3794,23 @@ impl DbxMcpServer {
         }
         // A pinned session makes USE/SET CATALOG meaningful, so database
         // switching is allowed — unless a hard database scope is configured,
+        // or a confirmed write is bound to a conversation Target database,
         // which a USE statement could otherwise escape.
-        let allow_database_switch = session.is_some() && self.scope.database.is_none();
+        let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
+        let allow_database_switch = session.is_some()
+            && self.scope.database.is_none()
+            && !(self.scope.target_database.is_some() && has_confirmed_write);
         if connection.db_type != DatabaseType::MongoDb {
             if let Err(error) = ensure_sql_database_scope(&resolved.database_scope, connection, &database, &sql) {
                 return error;
             }
             if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &sql) {
                 return error;
+            }
+            if let Some(message) =
+                self.confirmed_write_target_database_error(connection, &database, &sql, has_confirmed_write).await
+            {
+                return tool_error("DATABASE_OUT_OF_SCOPE", message);
             }
         }
         let (policy, approval_token) = match self
@@ -3818,12 +3839,13 @@ impl DbxMcpServer {
         let (page_size, max_rows_clamped_to) =
             resolve_execute_query_max_rows(request.max_rows, MAX_EXECUTE_QUERY_ROWS as u64);
         let was_read_only_sql = !is_write_sql_for_database(&sql, connection.db_type);
+        let effective_schema = self.default_schema_for_database(connection, &database).await.map(str::to_string);
         let cursor_owner = CursorOwnerContext {
             connection_id: connection.id.clone(),
             database: database.clone(),
             tool_name: tool_name.to_string(),
             session_id: session.as_ref().map(|session| session.id.clone()),
-            schema: self.scope.schema.clone(),
+            schema: effective_schema.clone(),
             sql: sql.clone(),
             allow_database_switch,
             was_read_only_sql,
@@ -3875,6 +3897,12 @@ impl DbxMcpServer {
                 ensure_sql_database_execution_scope(&refreshed.policy, &refreshed.connection, &database, &sql)
             {
                 return error;
+            }
+            if let Some(message) = self
+                .confirmed_write_target_database_error(&refreshed.connection, &database, &sql, has_confirmed_write)
+                .await
+            {
+                return tool_error("DATABASE_OUT_OF_SCOPE", message);
             }
             let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
                 Ok(binding) => binding,
@@ -3968,7 +3996,7 @@ impl DbxMcpServer {
         }
         let history_sql = sql.clone();
         let mut arguments = json!({ "sql": sql, "limit": page_size as u64 });
-        if let Some(schema) = self.scope.schema.as_deref() {
+        if let Some(schema) = effective_schema {
             arguments["schema"] = json!(schema);
         }
         if let Some(session) = &session {
@@ -4133,15 +4161,10 @@ impl DbxMcpServer {
             }
             None => None,
         };
-        let database = match self.resolve_database(request.database, &resolved) {
+        let database = match self.resolve_database_for_session(request.database, &resolved, session.as_ref()) {
             Ok(database) => database,
             Err(error) => return error,
         };
-        if let Some(session) = &session {
-            if let Err(error) = validate_session_database(session, &database) {
-                return error;
-            }
-        }
         // Resolve the target and session before accessing any file. Read exactly
         // once, so approval, scope checks, execution and history see the same SQL.
         let from_file = request.sql_file.is_some();
@@ -4163,8 +4186,12 @@ impl DbxMcpServer {
             return tool_error("SQL_BATCH_EMPTY", "SQL script cannot be empty.");
         }
         // A pinned session makes USE/SET CATALOG meaningful, so database
-        // switching is allowed — unless a hard database scope is configured.
-        let allow_database_switch = session.is_some() && self.scope.database.is_none();
+        // switching is allowed — unless a hard database scope is configured
+        // or a confirmed write is bound to a conversation Target database.
+        let has_confirmed_write = mcp_confirmed_write_sql_from_env().is_some();
+        let allow_database_switch = session.is_some()
+            && self.scope.database.is_none()
+            && !(self.scope.target_database.is_some() && has_confirmed_write);
         let (database, policy) = match session_database_policy(&resolved, session.as_ref(), &database) {
             Ok(binding) => binding,
             Err(error) => return error,
@@ -4174,6 +4201,11 @@ impl DbxMcpServer {
         }
         if let Err(error) = ensure_sql_database_execution_scope(&resolved.policy, connection, &database, sql) {
             return error;
+        }
+        if let Some(message) =
+            self.confirmed_write_target_database_error(connection, &database, sql, has_confirmed_write).await
+        {
+            return tool_error("DATABASE_OUT_OF_SCOPE", message);
         }
         // Only probe a pool after file, session and database-scope validation.
         // Ordinary SQL and inline batches need no additional connection lookup.
@@ -4332,6 +4364,12 @@ impl DbxMcpServer {
             {
                 return error;
             }
+            if let Some(message) = self
+                .confirmed_write_target_database_error(&refreshed.connection, &database, sql, has_confirmed_write)
+                .await
+            {
+                return tool_error("DATABASE_OUT_OF_SCOPE", message);
+            }
             let (_, refreshed_policy) = match session_database_policy(&refreshed, Some(session), &database) {
                 Ok(binding) => binding,
                 Err(error) => return error,
@@ -4461,7 +4499,7 @@ impl DbxMcpServer {
         // `timeout_secs` takes precedence over the global MCP policy override,
         // which in turn overrides the connection's configured timeout.
         options.timeout_secs = request.timeout_secs.or(resolved.policy.query_timeout_secs);
-        let schema = self.scope.schema.as_deref();
+        let schema = self.default_schema_for_database(connection, &database).await;
         let started_at = Instant::now();
         let execution = self.backend.execute_batch(connection, &database, schema, sql, options).await;
         self.notify_desktop_metadata_changed(connection, &database, sql).await;
@@ -5276,7 +5314,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -5429,7 +5467,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -5956,7 +5994,7 @@ impl DbxMcpServer {
             Ok(database) => database,
             Err(error) => return error,
         };
-        let schema = match self.resolve_schema(request.schema) {
+        let schema = match self.resolve_schema_for_database(request.schema, connection, &database).await {
             Ok(schema) => schema,
             Err(error) => return error,
         };
@@ -6011,6 +6049,17 @@ impl DbxMcpServer {
                 ensure_sql_database_execution_scope(&resolved.policy, connection, &database, &request.sql)
             {
                 return error;
+            }
+            if let Some(message) = self
+                .confirmed_write_target_database_error(
+                    connection,
+                    &database,
+                    &request.sql,
+                    mcp_confirmed_write_sql_from_env().is_some(),
+                )
+                .await
+            {
+                return tool_error("DATABASE_OUT_OF_SCOPE", message);
             }
         }
         let (policy, approval_token) = if connection.db_type == DatabaseType::MongoDb {
@@ -6807,14 +6856,122 @@ impl DbxMcpServer {
             }
             scoped.to_string()
         } else {
-            requested.or_else(|| resolved.connection.database.clone()).unwrap_or_default()
+            requested
+                .or_else(|| self.scope.target_database.clone())
+                .or_else(|| resolved.connection.database.clone())
+                .unwrap_or_default()
         };
         ensure_database_in_scope(&resolved.database_scope, &database)?;
         Ok(database)
     }
 
-    /// Resolve the schema for scoped CLI agents. A selected schema is a hard
-    /// bound, matching the existing database scope behavior.
+    /// Resolve the database for a session-aware call. When a pinned session is
+    /// present and `requested` is omitted, stay on the session's original
+    /// admitted selector (`session.database`) for scope/policy admission
+    /// (matching `execute_cursor_page`); `session_database_policy` then
+    /// promotes the execution database to the server-verified catalog while
+    /// enforcing policy against both spellings.
+    #[allow(clippy::result_large_err)]
+    fn resolve_database_for_session(
+        &self,
+        requested: Option<String>,
+        resolved: &ResolvedConnection,
+        session: Option<&McpSession>,
+    ) -> Result<String, CallToolResult> {
+        let requested = requested.map(|database| database.trim().to_string()).filter(|database| !database.is_empty());
+        if let Some(session) = session {
+            if let Some(requested) = requested {
+                let database = self.resolve_database(Some(requested), resolved)?;
+                validate_session_database(session, &database)?;
+                return Ok(database);
+            }
+            return self.resolve_database(Some(session.database.clone()), resolved);
+        }
+        self.resolve_database(requested, resolved)
+    }
+
+    /// Returns whether `candidate` and `target` refer to the same database on
+    /// `connection`. Non-SQL-Server dialects require exact byte-identical
+    /// equality (so case-sensitive engines such as Linux MySQL with
+    /// `lower_case_table_names = 0` never conflate distinct databases like
+    /// `dev_orders` and `DEV_ORDERS`). On SQL Server, catalog equivalence
+    /// depends on the server's instance collation (case-sensitive instances
+    /// such as `Latin1_General_CS_AS` / `BIN2` treat `AppDb` and `appdb` as
+    /// distinct catalogs), so non-identical spellings are resolved on the
+    /// server via `DB_NAME(DB_ID(...))` through the admitted
+    /// `execution_database` and fail closed when verification is unavailable
+    /// or yields distinct catalogs.
+    async fn database_matches_target(
+        &self,
+        connection: &ConnectionConfig,
+        execution_database: &str,
+        candidate: &str,
+        target: &str,
+    ) -> bool {
+        if candidate == target {
+            return true;
+        }
+        if connection.db_type != DatabaseType::SqlServer {
+            return false;
+        }
+        let Ok(Some(resolved_candidate)) =
+            self.backend.resolve_sqlserver_catalog_name(connection, execution_database, candidate).await
+        else {
+            return false;
+        };
+        let Ok(Some(resolved_target)) =
+            self.backend.resolve_sqlserver_catalog_name(connection, execution_database, target).await
+        else {
+            return false;
+        };
+        resolved_candidate == resolved_target
+    }
+
+    /// Default schema for `database`: the hard-bound `scope.schema` when set,
+    /// or `scope.target_schema` only when `database` matches `target_database`
+    /// (verified by server collation on SQL Server) so a Target schema never
+    /// leaks onto another context database (#13182).
+    async fn default_schema_for_database(&self, connection: &ConnectionConfig, database: &str) -> Option<&str> {
+        if let Some(scoped) = self.scope.schema.as_deref() {
+            return Some(scoped);
+        }
+        let (Some(target_db), Some(target_schema)) =
+            (self.scope.target_database.as_deref(), self.scope.target_schema.as_deref())
+        else {
+            return None;
+        };
+        self.database_matches_target(connection, database, database, target_db).await.then_some(target_schema)
+    }
+
+    /// Resolve the schema for scoped CLI agents. A hard `scope.schema` remains
+    /// a strict bound; in multi-database context, `target_schema` applies only
+    /// as the default for `target_database`.
+    #[allow(clippy::result_large_err)]
+    async fn resolve_schema_for_database(
+        &self,
+        requested: Option<String>,
+        connection: &ConnectionConfig,
+        database: &str,
+    ) -> Result<String, CallToolResult> {
+        let requested = requested.map(|schema| schema.trim().to_string()).filter(|schema| !schema.is_empty());
+        if let Some(scoped) = self.scope.schema.as_deref() {
+            if let Some(requested) = requested.as_deref() {
+                if requested != scoped {
+                    return Err(tool_error(
+                        "SCHEMA_OUT_OF_SCOPE",
+                        format!("Schema \"{requested}\" is outside the scoped schema \"{scoped}\"."),
+                    ));
+                }
+            }
+            return Ok(scoped.to_string());
+        }
+        if let Some(requested) = requested {
+            return Ok(requested);
+        }
+        Ok(self.default_schema_for_database(connection, database).await.map(str::to_string).unwrap_or_default())
+    }
+
+    #[cfg(test)]
     #[allow(clippy::result_large_err)]
     fn resolve_schema(&self, requested: Option<String>) -> Result<String, CallToolResult> {
         let requested = requested.map(|schema| schema.trim().to_string()).filter(|schema| !schema.is_empty());
@@ -6830,6 +6987,64 @@ impl DbxMcpServer {
             return Ok(scoped.to_string());
         }
         Ok(requested.unwrap_or_default())
+    }
+
+    /// Confirmed SQL writes in a multi-database CLI run are authorized only for
+    /// the conversation's execution Target database; extra selected databases
+    /// remain read-only context (#12972 / #13182).
+    ///
+    /// Checks both the nominal execution database and every database referenced
+    /// in SQL without client-side case folding across all dialects (requiring
+    /// exact byte-identical equality on non-SQL-Server dialects, server-verified
+    /// catalog identity via the admitted execution database on SQL Server, and
+    /// immediately rejecting any SQL Server four-part linked-server reference).
+    /// This check is intentionally conservative: a confirmed write that writes
+    /// into Target while reading another database (for example
+    /// `INSERT INTO target_db.t SELECT * FROM context_db.t`) is also rejected
+    /// with `DATABASE_OUT_OF_SCOPE`, so confirmed writes cannot touch or depend
+    /// on non-Target databases via qualified references or multi-table
+    /// mutations. Pure read queries remain unaffected.
+    async fn confirmed_write_target_database_error(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        sql: &str,
+        has_confirmed_write: bool,
+    ) -> Option<String> {
+        if !has_confirmed_write {
+            return None;
+        }
+        let target_db = self.scope.target_database.as_deref()?;
+        let is_write = match classify_sql_risk_for_database(sql, connection.db_type) {
+            Ok(risk) => risk != SqlRisk::ReadOnly || is_write_sql_for_database(sql, connection.db_type),
+            Err(_) => true,
+        };
+        if !is_write {
+            return None;
+        }
+        if !self.database_matches_target(connection, database, database, target_db).await {
+            return Some(format!(
+                "Confirmed write SQL is bound to target database \"{target_db}\" and cannot execute against \"{database}\"."
+            ));
+        }
+        // Preserve exact SQL identifier casing and SQL Server linked-server
+        // qualifiers across all dialects so case-sensitive databases (e.g.
+        // Linux MySQL or CS SQL Server) and remote linked-server writes never
+        // match local Target by mistake.
+        let referenced = sql_referenced_databases_exact_for_connection(sql, connection, database);
+        if referenced.uncertain || !referenced.linked_servers.is_empty() {
+            return Some(format!(
+                "Confirmed write SQL is bound to target database \"{target_db}\" and cannot write to another database."
+            ));
+        }
+        for referenced_db in referenced.databases {
+            if !self.database_matches_target(connection, database, &referenced_db, target_db).await {
+                return Some(format!(
+                    "Confirmed write SQL is bound to target database \"{target_db}\" and cannot write to another database."
+                ));
+            }
+        }
+        None
     }
 
     // CallToolResult is the rmcp wire response type; keeping it unboxed avoids conversions at every tool boundary.
@@ -6857,7 +7072,18 @@ impl DbxMcpServer {
             ensure_database_in_scope(&resolved.database_scope, &scoped_database.to_string())?;
             return Ok(scoped_database);
         }
-        let database = requested.or_else(|| redis_database(&resolved.connection)).unwrap_or(0);
+        let database = if let Some(requested) = requested {
+            requested
+        } else if let Some(target) = self.scope.target_database.as_deref() {
+            parse_redis_database(target).ok_or_else(|| {
+                tool_error(
+                    "INVALID_DATABASE_SCOPE",
+                    format!("Redis database scope \"{target}\" must be a non-negative integer."),
+                )
+            })?
+        } else {
+            redis_database(&resolved.connection).unwrap_or(0)
+        };
         ensure_database_in_scope(&resolved.database_scope, &database.to_string())?;
         Ok(database)
     }
@@ -10024,6 +10250,9 @@ mod tests {
         transaction_open_after_owner: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
         transaction_open_error: Option<String>,
         transaction_database: Option<String>,
+        sqlserver_catalogs: Option<HashMap<String, String>>,
+        sqlserver_forbidden_execution_db: Option<String>,
+        sqlserver_catalog_lookups: std::sync::Mutex<Vec<(String, String)>>,
         policy_override: std::sync::Mutex<Option<McpGlobalPolicy>>,
         salesforce_identity: Option<SalesforceCurrentUser>,
         approved_sql: std::sync::Mutex<Vec<String>>,
@@ -10084,6 +10313,9 @@ mod tests {
                 transaction_open_after_owner: None,
                 transaction_open_error: None,
                 transaction_database: None,
+                sqlserver_catalogs: None,
+                sqlserver_forbidden_execution_db: None,
+                sqlserver_catalog_lookups: std::sync::Mutex::new(Vec::new()),
                 policy_override: std::sync::Mutex::new(None),
                 salesforce_identity: None,
                 approved_sql: std::sync::Mutex::new(Vec::new()),
@@ -10581,6 +10813,26 @@ mod tests {
         async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
             self.plugin_discoveries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(self.plugin_providers.clone())
+        }
+
+        async fn resolve_sqlserver_catalog_name(
+            &self,
+            _connection: &ConnectionConfig,
+            execution_database: &str,
+            candidate_database: &str,
+        ) -> Result<Option<String>, String> {
+            self.sqlserver_catalog_lookups
+                .lock()
+                .unwrap()
+                .push((execution_database.to_string(), candidate_database.to_string()));
+            if self.sqlserver_forbidden_execution_db.as_deref().is_some_and(|forbidden| execution_database == forbidden)
+            {
+                return Err(format!("Login denied for database \"{execution_database}\"."));
+            }
+            let Some(catalogs) = self.sqlserver_catalogs.as_ref() else {
+                return Err("SQL Server catalog verification is not configured in FakeBackend.".to_string());
+            };
+            Ok(catalogs.get(candidate_database.trim()).cloned())
         }
 
         async fn product_call(
@@ -14845,6 +15097,423 @@ mod tests {
         assert_eq!(server.resolve_schema(Some("REPORTING".to_string())).unwrap(), "REPORTING");
         let error = server.resolve_schema(Some("APP_USER".to_string())).unwrap_err();
         assert!(result_text(&error).contains("SCHEMA_OUT_OF_SCOPE"));
+    }
+
+    #[tokio::test]
+    async fn target_database_and_schema_apply_without_leaking_to_other_databases() {
+        let scope = McpScope::from_settings(|key| match key {
+            "DBX_MCP_SCOPE_DATABASE" => Some("".into()),
+            "DBX_MCP_SCOPE_SCHEMA" => Some("".into()),
+            "DBX_MCP_TARGET_DATABASE" => Some(" dev_orders ".into()),
+            "DBX_MCP_TARGET_SCHEMA" => Some(" app_schema ".into()),
+            _ => None,
+        });
+        assert_eq!(scope.database, None);
+        assert_eq!(scope.schema, None);
+        assert_eq!(scope.target_database.as_deref(), Some("dev_orders"));
+        assert_eq!(scope.target_schema.as_deref(), Some("app_schema"));
+        // Target hints alone must NOT activate scoped router isolation.
+        assert!(!scope.enabled());
+
+        // Orphan target_schema without target_database is ignored at parse time.
+        let orphan_schema = McpScope::from_settings(|key| match key {
+            "DBX_MCP_TARGET_SCHEMA" => Some("app_schema".into()),
+            _ => None,
+        });
+        assert_eq!(orphan_schema.target_database, None);
+        assert_eq!(orphan_schema.target_schema, None);
+        assert!(!orphan_schema.enabled());
+
+        // Standalone server with orphan target settings preserves lazy plugin meta routing.
+        let lazy_server = DbxMcpServer::with_plugin_tools_mode(
+            Arc::new(FakeBackend::default()),
+            scope.clone(),
+            false,
+            PluginToolsMode::Lazy,
+        );
+        assert_eq!(lazy_server.configured_plugin_tools_mode(None), PluginToolsMode::Lazy);
+
+        let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), scope, false);
+        let pg = connection("pg-1", "Shared Postgres", "postgres", "postgres");
+        let resolved_all = resolved_connection_for_test(pg.clone());
+
+        // Unspecified database resolves to Target (not connection.database "postgres")
+        // and defaults schema to Target's schema.
+        assert_eq!(server.resolve_database(None, &resolved_all).unwrap(), "dev_orders");
+        assert_eq!(server.resolve_schema_for_database(None, &pg, "dev_orders").await.unwrap(), "app_schema");
+        assert_eq!(server.default_schema_for_database(&pg, "dev_orders").await, Some("app_schema"));
+
+        // Explicit schema on Target overrides the soft default.
+        assert_eq!(
+            server.resolve_schema_for_database(Some("reporting".into()), &pg, "dev_orders").await.unwrap(),
+            "reporting"
+        );
+
+        // Explicit context database does NOT inherit Target's schema.
+        assert_eq!(server.resolve_database(Some("dev_users".into()), &resolved_all).unwrap(), "dev_users");
+        assert_eq!(server.resolve_schema_for_database(None, &pg, "dev_users").await.unwrap(), "");
+        assert_eq!(server.default_schema_for_database(&pg, "dev_users").await, None);
+
+        // Persisted DatabaseScope::Selected still governs both Target and context databases.
+        let selected_allows_target = ResolvedConnection {
+            database_scope: DatabaseScope::Selected(vec!["dev_orders".into(), "dev_users".into()]),
+            ..resolved_connection_for_test(pg.clone())
+        };
+        assert_eq!(server.resolve_database(None, &selected_allows_target).unwrap(), "dev_orders");
+        assert_eq!(server.resolve_database(Some("dev_users".into()), &selected_allows_target).unwrap(), "dev_users");
+        let disallowed = server.resolve_database(Some("postgres".into()), &selected_allows_target).unwrap_err();
+        assert!(result_text(&disallowed).contains("DATABASE_OUT_OF_SCOPE"));
+
+        let selected_excludes_target = ResolvedConnection {
+            database_scope: DatabaseScope::Selected(vec!["dev_users".into()]),
+            ..resolved_connection_for_test(pg.clone())
+        };
+        let blocked_target = server.resolve_database(None, &selected_excludes_target).unwrap_err();
+        assert!(result_text(&blocked_target).contains("DATABASE_OUT_OF_SCOPE"));
+
+        // Confirmed writes stay bound to Target (nominal AND database-qualified),
+        // conservatively rejecting cross-DB writes even when reading from context DB,
+        // while pure reads on context databases remain allowed.
+        let mysql = connection("mysql-1", "Shared MySQL", "mysql", "prod_billing");
+        assert!(server
+            .confirmed_write_target_database_error(&mysql, "dev_orders", "UPDATE invoices SET status = 'VOID'", true)
+            .await
+            .is_none());
+        assert!(server
+            .confirmed_write_target_database_error(
+                &mysql,
+                "dev_orders",
+                "UPDATE dev_orders.invoices SET status = 'VOID'",
+                true,
+            )
+            .await
+            .is_none());
+        assert!(server
+            .confirmed_write_target_database_error(&mysql, "dev_users", "SELECT * FROM dev_users.invoices", true)
+            .await
+            .is_none());
+        let wrong_nominal = server
+            .confirmed_write_target_database_error(&mysql, "dev_users", "UPDATE invoices SET status = 'VOID'", true)
+            .await
+            .expect("non-target nominal write must fail");
+        assert!(wrong_nominal.contains("target database \"dev_orders\""));
+        for qualified_write in [
+            "UPDATE dev_users.invoices SET status = 'VOID'",
+            "UPDATE DEV_ORDERS.invoices SET status = 'VOID'",
+            "INSERT INTO prod_billing.audit VALUES (1)",
+            "DELETE FROM prod_billing.invoices WHERE id = 1",
+            "INSERT INTO dev_orders.invoices SELECT * FROM dev_users.invoices",
+        ] {
+            let err = server
+                .confirmed_write_target_database_error(&mysql, "dev_orders", qualified_write, true)
+                .await
+                .unwrap_or_else(|| panic!("qualified write must fail: {qualified_write}"));
+            assert!(err.contains("target database \"dev_orders\""), "{err}");
+        }
+
+        // PostgreSQL schema-qualified writes (2-part schema.table) stay within Target.
+        assert!(server
+            .confirmed_write_target_database_error(&pg, "dev_orders", "UPDATE app_schema.invoices SET a = 1", true)
+            .await
+            .is_none());
+
+        // SQL Server catalog equivalence is determined by the server's collation
+        // probed through the admitted execution database (even when the saved
+        // connection default database is inaccessible to the login), never by
+        // client-side case folding.
+        let mssql = connection("mssql-1", "Shared SQL Server", "sqlserver", "inaccessible_default");
+        let mssql_scope = McpScope {
+            target_database: Some("appdb".into()),
+            target_schema: Some("app_schema".into()),
+            ..Default::default()
+        };
+
+        // Case-insensitive SQL Server instance: appdb / AppDb / APPDB all resolve to "AppDb".
+        let ci_backend = Arc::new(FakeBackend {
+            connections: vec![mssql.clone()],
+            sqlserver_catalogs: Some(HashMap::from([
+                ("appdb".into(), "AppDb".into()),
+                ("AppDb".into(), "AppDb".into()),
+                ("APPDB".into(), "AppDb".into()),
+                ("OtherDb".into(), "OtherDb".into()),
+                ("Dev_Users".into(), "Dev_Users".into()),
+            ])),
+            sqlserver_forbidden_execution_db: Some("inaccessible_default".into()),
+            ..Default::default()
+        });
+        let ci_server = DbxMcpServer::with_runtime_options(ci_backend.clone(), mssql_scope.clone(), false);
+        assert_eq!(ci_server.default_schema_for_database(&mssql, "AppDb").await, Some("app_schema"));
+        assert_eq!(ci_server.default_schema_for_database(&mssql, "OtherDb").await, None);
+        assert!(ci_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "AppDb",
+                "UPDATE [APPDB].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .is_none());
+        let ci_wrong_catalog = ci_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "appdb",
+                "UPDATE [Dev_Users].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .expect("SQL Server qualified write to another catalog must fail");
+        assert!(ci_wrong_catalog.contains("target database \"appdb\""));
+
+        // Four-part SQL Server linked-server writes (including omitted-component
+        // T-SQL multipart forms) and non-Target omitted-schema forms are ALWAYS
+        // rejected, while local Target omitted-schema and `..object` forms succeed.
+        for allowed_local_write in [
+            "UPDATE AppDb..invoices SET status = 'VOID'",
+            "UPDATE [AppDb]..[invoices] SET status = 'VOID'",
+            "UPDATE ..invoices SET status = 'VOID'",
+            "UPDATE dbo.invoices SET status = 'VOID'",
+        ] {
+            assert!(
+                ci_server
+                    .confirmed_write_target_database_error(&mssql, "AppDb", allowed_local_write, true)
+                    .await
+                    .is_none(),
+                "local target write should succeed on CI SQL Server: {allowed_local_write}"
+            );
+        }
+        for rejected_write in [
+            "UPDATE [LinkedProd].[AppDb].[dbo].[invoices] SET status = 'VOID'",
+            "UPDATE LinkedProd.appdb.dbo.invoices SET status = 'VOID'",
+            "UPDATE LinkedProd.AppDb..invoices SET status = 'VOID'",
+            "UPDATE [LinkedProd].[AppDb]..[invoices] SET status = 'VOID'",
+            "UPDATE LinkedProd..dbo.invoices SET status = 'VOID'",
+            "UPDATE LinkedProd...invoices SET status = 'VOID'",
+            "UPDATE OtherDb..invoices SET status = 'VOID'",
+            "UPDATE [OtherDb]..[invoices] SET status = 'VOID'",
+            "UPDATE ...invoices SET status = 'VOID'",
+            "UPDATE LinkedProd....invoices SET status = 'VOID'",
+        ] {
+            let rejected_err = ci_server
+                .confirmed_write_target_database_error(&mssql, "AppDb", rejected_write, true)
+                .await
+                .unwrap_or_else(|| panic!("disallowed SQL Server write must fail: {rejected_write}"));
+            assert!(rejected_err.contains("target database \"appdb\""), "{rejected_err}");
+        }
+
+        // Executing a query resolves default_schema_for_database ONCE (2 catalog
+        // lookups for candidate + target, not 4 across cursor + arguments).
+        ci_backend.sqlserver_catalog_lookups.lock().unwrap().clear();
+        let ci_query = ci_server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("mssql-1"),
+                database: Some("AppDb".into()),
+                sql: Some("SELECT 1".into()),
+                cursor: None,
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+                timeout_secs: None,
+            }))
+            .await;
+        assert_ne!(ci_query.is_error, Some(true), "{}", result_text(&ci_query));
+        {
+            let lookups = ci_backend.sqlserver_catalog_lookups.lock().unwrap();
+            assert_eq!(lookups.len(), 2, "schema should resolve once per query: {lookups:?}");
+            assert!(lookups.iter().all(|(exec_db, _)| exec_db == "AppDb"), "{lookups:?}");
+        }
+
+        // Case-sensitive SQL Server instance (Latin1_General_CS_AS / BIN2):
+        // "appdb" and "AppDb" are two DISTINCT catalogs on the server.
+        let cs_backend = Arc::new(FakeBackend {
+            sqlserver_catalogs: Some(HashMap::from([
+                ("appdb".into(), "appdb".into()),
+                ("AppDb".into(), "AppDb".into()),
+            ])),
+            sqlserver_forbidden_execution_db: Some("inaccessible_default".into()),
+            ..Default::default()
+        });
+        let cs_server = DbxMcpServer::with_runtime_options(cs_backend, mssql_scope.clone(), false);
+        assert_eq!(cs_server.default_schema_for_database(&mssql, "appdb").await, Some("app_schema"));
+        assert_eq!(cs_server.default_schema_for_database(&mssql, "AppDb").await, None);
+        assert!(cs_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "appdb",
+                "UPDATE [appdb].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .is_none());
+        assert!(cs_server
+            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE appdb..invoices SET status = 'VOID'", true)
+            .await
+            .is_none());
+        assert!(cs_server
+            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE ..invoices SET status = 'VOID'", true)
+            .await
+            .is_none());
+        let cs_omitted_schema_mismatch = cs_server
+            .confirmed_write_target_database_error(&mssql, "appdb", "UPDATE AppDb..invoices SET status = 'VOID'", true)
+            .await
+            .expect("case-sensitive SQL Server AppDb..invoices must fail");
+        assert!(cs_omitted_schema_mismatch.contains("target database \"appdb\""));
+        let cs_nominal_mismatch = cs_server
+            .confirmed_write_target_database_error(&mssql, "AppDb", "UPDATE invoices SET status = 'VOID'", true)
+            .await
+            .expect("case-sensitive SQL Server nominal write to distinct AppDb must fail");
+        assert!(cs_nominal_mismatch.contains("target database \"appdb\""));
+        let cs_qualified_mismatch = cs_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "appdb",
+                "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .expect("case-sensitive SQL Server qualified write to distinct AppDb must fail");
+        assert!(cs_qualified_mismatch.contains("target database \"appdb\""));
+        let cs_linked_err = cs_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "appdb",
+                "UPDATE [LinkedProd].[appdb].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .expect("case-sensitive SQL Server linked-server write must fail");
+        assert!(cs_linked_err.contains("target database \"appdb\""));
+
+        // Unverified SQL Server backend fails closed on differing spellings while
+        // keeping exact byte-identical Target matches working.
+        let unverified_server =
+            DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), mssql_scope, false);
+        assert_eq!(unverified_server.default_schema_for_database(&mssql, "appdb").await, Some("app_schema"));
+        assert_eq!(unverified_server.default_schema_for_database(&mssql, "AppDb").await, None);
+        assert!(unverified_server
+            .confirmed_write_target_database_error(
+                &mssql,
+                "appdb",
+                "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID'",
+                true,
+            )
+            .await
+            .is_some());
+
+        // Redis target database takes precedence over connection.database when db is omitted,
+        // and respects DatabaseScope::Selected.
+        let redis_conn = connection("redis-1", "Shared Redis", "redis", "0");
+        let redis_resolved = resolved_connection_for_test(redis_conn.clone());
+        let redis_server = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend::default()),
+            McpScope { target_database: Some("2".into()), ..Default::default() },
+            false,
+        );
+        assert_eq!(redis_server.resolve_redis_database(None, &redis_resolved).unwrap(), 2);
+        assert_eq!(redis_server.resolve_redis_database(Some(3), &redis_resolved).unwrap(), 3);
+
+        let redis_selected_ok = ResolvedConnection {
+            database_scope: DatabaseScope::Selected(vec!["2".into(), "3".into()]),
+            ..resolved_connection_for_test(redis_conn.clone())
+        };
+        assert_eq!(redis_server.resolve_redis_database(None, &redis_selected_ok).unwrap(), 2);
+        assert_eq!(redis_server.resolve_redis_database(Some(3), &redis_selected_ok).unwrap(), 3);
+        let redis_disallowed = redis_server.resolve_redis_database(Some(0), &redis_selected_ok).unwrap_err();
+        assert!(result_text(&redis_disallowed).contains("DATABASE_OUT_OF_SCOPE"));
+
+        let redis_selected_excludes_target = ResolvedConnection {
+            database_scope: DatabaseScope::Selected(vec!["3".into()]),
+            ..resolved_connection_for_test(redis_conn)
+        };
+        let redis_target_blocked =
+            redis_server.resolve_redis_database(None, &redis_selected_excludes_target).unwrap_err();
+        assert!(result_text(&redis_target_blocked).contains("DATABASE_OUT_OF_SCOPE"));
+
+        let invalid_redis = DbxMcpServer::with_runtime_options(
+            Arc::new(FakeBackend::default()),
+            McpScope { target_database: Some("not-a-db".into()), ..Default::default() },
+            false,
+        );
+        let invalid_err = invalid_redis.resolve_redis_database(None, &redis_resolved).unwrap_err();
+        assert!(result_text(&invalid_err).contains("INVALID_DATABASE_SCOPE"));
+    }
+
+    #[tokio::test]
+    async fn pinned_sqlserver_session_omitted_database_uses_admitted_selector_and_verified_catalog() {
+        for scope in [
+            // Single-DB hard scope matching the admitted selector ("appdb"), while
+            // SQL Server verifies the canonical catalog spelling as "AppDb".
+            McpScope { database: Some("appdb".into()), ..Default::default() },
+            // Multi-DB Target mode pointing elsewhere ("dev_orders"): omitted
+            // database on the pinned session must stay on the pinned session.
+            McpScope { target_database: Some("dev_orders".into()), ..Default::default() },
+        ] {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("sqlserver", "Shared SQL Server", "sqlserver", "master")],
+                policy: McpGlobalPolicy { read_only: true, ..Default::default() },
+                transaction_database: Some("AppDb".into()),
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
+            let opened = server
+                .open_session(Parameters(OpenSessionRequest {
+                    selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                    database: Some("appdb".into()),
+                    enable_transactions: true,
+                }))
+                .await;
+            assert_ne!(opened.is_error, Some(true), "{}", result_text(&opened));
+            let session_id = result_text(&opened)
+                .lines()
+                .find_map(|line| line.strip_prefix("session_id: ").map(str::trim))
+                .expect("session_id")
+                .to_string();
+
+            // Omitted database in dbx_execute_query must succeed on the pinned session.
+            let query = server
+                .execute_query(Parameters(ExecuteQueryRequest {
+                    selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                    database: None,
+                    sql: Some("SELECT 1".into()),
+                    cursor: None,
+                    session_id: Some(session_id.clone()),
+                    cell_char_offset: None,
+                    cell_char_limit: None,
+                    max_rows: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(
+                query.is_error,
+                Some(true),
+                "query on pinned SQL Server session failed: {}",
+                result_text(&query)
+            );
+
+            // Omitted database in dbx_execute_batch must also succeed on the pinned session.
+            let batch = server
+                .execute_batch(Parameters(ExecuteBatchQueryRequest {
+                    selector: ConnectionSelector { connection_id: Some("sqlserver".into()), connection_name: None },
+                    cell_window: CellWindowArgs::default(),
+                    database: None,
+                    sql: Some("SELECT 2".into()),
+                    sql_file: None,
+                    session_id: Some(session_id),
+                    continue_on_error: None,
+                    use_transaction: None,
+                    timeout_secs: None,
+                }))
+                .await;
+            assert_ne!(
+                batch.is_error,
+                Some(true),
+                "batch on pinned SQL Server session failed: {}",
+                result_text(&batch)
+            );
+
+            let executed = backend.transaction_owner_sql.lock().unwrap();
+            assert_eq!(executed.as_slice(), &["SELECT 1".to_string(), "SELECT 2".to_string()]);
+        }
     }
 
     #[test]

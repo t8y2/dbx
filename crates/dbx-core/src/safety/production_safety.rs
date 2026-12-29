@@ -109,8 +109,13 @@ const POSTGRES_SCOPE_QUERY_FUNCTIONS: &[&str] = &[
 ];
 
 const IDENTIFIER_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*";
-const TARGET_NAME_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){0,3}";
-const QUALIFIED_NAME_PATTERN: &str = r"[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:\s*\.\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)){1,3}";
+// Match full multipart object names including omitted intermediate/leading
+// qualifier positions (e.g. T-SQL `server.db..obj`, `server..dbo.obj`,
+// `server...obj`, `db..obj`, `..obj`) and over-long chains (`a.b.c.d.e`) so
+// positional parsing preserves every slot and fails closed on invalid or remote
+// forms instead of matching a local-looking fragment.
+const TARGET_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*|\.(?:\s*\.)*\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*)";
+const QUALIFIED_NAME_PATTERN: &str = r"(?:[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))+|\.(?:\s*\.)*\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*)(?:(?:\s*\.)+\s*(?:\*|[A-Za-z0-9_@$#-]*[A-Za-z_@$#][A-Za-z0-9_@$#-]*))*)";
 
 static DML_TARGET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(r"(?is)\b(?:FROM|JOIN|UPDATE|INTO|REFERENCES)\s+({TARGET_NAME_PATTERN})"))
@@ -203,6 +208,7 @@ static FIRST_KEYWORD_RE: LazyLock<Regex> =
 #[derive(Default)]
 struct ReferencedDatabaseAssessment {
     databases: HashSet<String>,
+    linked_servers: HashSet<String>,
     uncertain: bool,
 }
 
@@ -311,7 +317,9 @@ pub fn targets_production_database(config: &ConnectionConfig, active_database: &
     }
 
     let assessment = referenced_databases(sql, &config.db_type, active_database, false, false);
-    assessment.databases.into_iter().any(|database| marked.contains(&database)) || assessment.uncertain
+    assessment.databases.into_iter().any(|database| marked.contains(&database))
+        || !assessment.linked_servers.is_empty()
+        || assessment.uncertain
 }
 
 /// Returns whether a statement references a database outside an MCP database
@@ -328,6 +336,48 @@ pub fn sql_references_disallowed_database(
     allowed_databases: &[String],
 ) -> bool {
     sql_database_scope_is_disallowed(sql, db_type, active_database, allowed_databases, false)
+}
+
+/// Referenced databases extracted without case folding, so collation-sensitive
+/// engines such as SQL Server can resolve each candidate catalog on the server
+/// instead of assuming client-side case-insensitive equality, and non-SQL-Server
+/// engines can enforce exact-case target matching.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SqlReferencedDatabases {
+    pub databases: HashSet<String>,
+    /// Linked-server / external-server qualifiers extracted from four-part
+    /// SQL Server object names (`server.database.schema.object`). Local catalog
+    /// lookup cannot verify remote linked-server routing.
+    pub linked_servers: HashSet<String>,
+    pub uncertain: bool,
+}
+
+/// Extract database names referenced by `sql` while preserving exact identifier
+/// casing and SQL Server linked-server qualifiers.
+pub fn sql_referenced_databases_exact_for_connection(
+    sql: &str,
+    connection: &ConnectionConfig,
+    active_database: &str,
+) -> SqlReferencedDatabases {
+    let static_postgres_query = connection.db_type.is_native_postgres_profile(connection.driver_profile.as_deref())
+        && has_static_postgres_query_structure(sql);
+    let mysql_cte_qualifiers = static_mysql_cte_qualifiers(sql, &connection.db_type);
+    let mut assessment = referenced_databases_with_case(
+        sql,
+        &connection.db_type,
+        active_database,
+        true,
+        static_postgres_query || mysql_cte_qualifiers.is_some(),
+        false,
+    );
+    if let Some(qualifiers) = mysql_cte_qualifiers {
+        assessment.databases.extend(qualifiers);
+    }
+    SqlReferencedDatabases {
+        databases: assessment.databases,
+        linked_servers: assessment.linked_servers,
+        uncertain: assessment.uncertain,
+    }
 }
 
 /// Uses the connection profile to recognize PostgreSQL query blocks. Compatible
@@ -375,11 +425,22 @@ fn sql_database_scope_is_disallowed(
         true,
         static_postgres_query || mysql_cte_qualifiers.is_some(),
     );
-    assessment.uncertain || assessment.databases.into_iter().any(|database| !allowed.contains(&database))
+    assessment.uncertain
+        || !assessment.linked_servers.is_empty()
+        || assessment.databases.into_iter().any(|database| !allowed.contains(&database))
 }
 
 fn normalize_database_name(value: &str) -> String {
-    value.trim().trim_matches(|ch| matches!(ch, '`' | '"' | '[' | ']')).to_ascii_lowercase()
+    normalize_database_name_with_case(value, true)
+}
+
+fn normalize_database_name_with_case(value: &str, fold_case: bool) -> String {
+    let trimmed = value.trim().trim_matches(|ch| matches!(ch, '`' | '"' | '[' | ']'));
+    if fold_case {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn referenced_databases(
@@ -389,18 +450,32 @@ fn referenced_databases(
     include_read_references: bool,
     static_postgres_query: bool,
 ) -> ReferencedDatabaseAssessment {
+    referenced_databases_with_case(sql, db_type, active_database, include_read_references, static_postgres_query, true)
+}
+
+fn referenced_databases_with_case(
+    sql: &str,
+    db_type: &DatabaseType,
+    active_database: &str,
+    include_read_references: bool,
+    static_postgres_query: bool,
+    fold_case: bool,
+) -> ReferencedDatabaseAssessment {
     let mut assessment = ReferencedDatabaseAssessment::default();
     let cleaned = sql_target_safety_text(sql, db_type);
     let mut use_database = String::new();
-    let normalized_active_database = normalize_database_name(active_database);
+    let normalized_active_database = normalize_database_name_with_case(active_database, fold_case);
 
     for statement in cleaned.text.split(';').map(str::trim).filter(|statement| !statement.is_empty()) {
         let mut statement_databases = HashSet::new();
+        let mut statement_linked_servers = HashSet::new();
         let statement_is_mutation = crate::query_execution_sql::is_write_sql(statement);
         if let Some(database) = USE_RE
             .captures(statement)
             .and_then(|capture| capture.get(1))
-            .map(|value| normalize_target_database_name(value.as_str(), &cleaned.quoted_identifiers))
+            .map(|value| {
+                normalize_target_database_name_with_case(value.as_str(), &cleaned.quoted_identifiers, fold_case)
+            })
             .filter(|value| !value.is_empty())
         {
             use_database = database;
@@ -415,12 +490,14 @@ fn referenced_databases(
         let current_database =
             if use_database.is_empty() { normalized_active_database.as_str() } else { use_database.as_str() };
 
-        collect_qualified_target_databases(
+        if collect_qualified_target_databases(
             statement,
             db_type,
             &cleaned.quoted_identifiers,
             current_database,
+            fold_case,
             &mut statement_databases,
+            &mut statement_linked_servers,
             &[
                 &DML_TARGET_RE,
                 &APPLY_TARGET_RE,
@@ -432,7 +509,9 @@ fn referenced_databases(
                 &ROUTINE_CALL_TARGET_RE,
                 &PRIVILEGE_TARGET_RE,
             ],
-        );
+        ) {
+            assessment.uncertain = true;
+        }
         if include_read_references
             && !static_postgres_query
             && collect_comma_separated_from_databases(
@@ -440,7 +519,9 @@ fn referenced_databases(
                 db_type,
                 &cleaned.quoted_identifiers,
                 current_database,
+                fold_case,
                 &mut statement_databases,
+                &mut statement_linked_servers,
             )
         {
             assessment.uncertain = true;
@@ -450,21 +531,27 @@ fn referenced_databases(
         {
             assessment.uncertain = true;
         }
-        collect_qualified_target_database_groups(
+        if collect_qualified_target_database_groups(
             statement,
             db_type,
             &cleaned.quoted_identifiers,
             current_database,
+            fold_case,
             &mut statement_databases,
+            &mut statement_linked_servers,
             &RENAME_TABLE_TARGET_RE,
             &[1, 2],
-        );
+        ) {
+            assessment.uncertain = true;
+        }
         for capture in DATABASE_TARGET_RE.captures_iter(statement) {
             if let Some(database) = capture
                 .get(1)
                 .filter(|kind| database_target_kind_means_database(kind.as_str(), db_type))
                 .and_then(|_| capture.get(2))
-                .map(|value| normalize_target_database_name(value.as_str(), &cleaned.quoted_identifiers))
+                .map(|value| {
+                    normalize_target_database_name_with_case(value.as_str(), &cleaned.quoted_identifiers, fold_case)
+                })
                 .filter(|value| !value.is_empty())
             {
                 statement_databases.insert(database);
@@ -473,24 +560,36 @@ fn referenced_databases(
         for capture in PRIVILEGE_DATABASE_TARGET_RE.captures_iter(statement) {
             if let Some(database) = capture
                 .get(1)
-                .map(|value| normalize_target_database_name(value.as_str(), &cleaned.quoted_identifiers))
+                .map(|value| {
+                    normalize_target_database_name_with_case(value.as_str(), &cleaned.quoted_identifiers, fold_case)
+                })
                 .filter(|value| !value.is_empty())
             {
                 statement_databases.insert(database);
             }
         }
-        if let Some(database) = COPY_TARGET_RE
-            .captures(statement)
-            .and_then(|capture| capture.get(1))
-            .and_then(|target| {
-                database_from_qualified_name(target.as_str(), db_type, &cleaned.quoted_identifiers, current_database)
-            })
-            .filter(|value| !value.is_empty())
-        {
-            statement_databases.insert(database);
+        if let Some(target) = COPY_TARGET_RE.captures(statement).and_then(|capture| capture.get(1)).map(|target| {
+            database_from_qualified_name(
+                target.as_str(),
+                db_type,
+                &cleaned.quoted_identifiers,
+                current_database,
+                fold_case,
+            )
+        }) {
+            if target.uncertain {
+                assessment.uncertain = true;
+            }
+            if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+                statement_databases.insert(database);
+            }
+            if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+                statement_linked_servers.insert(linked_server);
+            }
         }
-        let has_resolved_target = !statement_databases.is_empty();
+        let has_resolved_target = !statement_databases.is_empty() || !statement_linked_servers.is_empty();
         assessment.databases.extend(statement_databases);
+        assessment.linked_servers.extend(statement_linked_servers);
         // The target regexes intentionally extract one object at a time. Until all
         // list forms are parsed, never let a resolved first target disable fallback.
         assessment.uncertain = assessment.uncertain
@@ -501,25 +600,34 @@ fn referenced_databases(
     assessment
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_qualified_target_databases(
     statement: &str,
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    fold_case: bool,
     databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
     patterns: &[&LazyLock<Regex>],
-) {
+) -> bool {
+    let mut uncertain = false;
     for pattern in patterns {
-        collect_qualified_target_database_groups(
+        if collect_qualified_target_database_groups(
             statement,
             db_type,
             quoted_identifiers,
             current_database,
+            fold_case,
             databases,
+            linked_servers,
             pattern,
             &[1],
-        );
+        ) {
+            uncertain = true;
+        }
     }
+    uncertain
 }
 
 /// Recognizes PostgreSQL query blocks without changing database-name resolution.
@@ -727,7 +835,9 @@ fn collect_comma_separated_from_databases(
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    fold_case: bool,
     databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
 ) -> bool {
     let mut uncertain = false;
     for capture in FROM_CLAUSE_RE.captures_iter(statement) {
@@ -739,13 +849,28 @@ fn collect_comma_separated_from_databases(
             continue;
         }
         for factor in factors {
-            let Some(target) = LEADING_TARGET_RE.captures(factor).and_then(|target| target.get(1)).and_then(|target| {
-                database_from_qualified_name(target.as_str(), db_type, quoted_identifiers, current_database)
-            }) else {
+            let Some(raw_target) = LEADING_TARGET_RE.captures(factor).and_then(|target| target.get(1)) else {
                 uncertain = true;
                 continue;
             };
-            databases.insert(target);
+            let target = database_from_qualified_name(
+                raw_target.as_str(),
+                db_type,
+                quoted_identifiers,
+                current_database,
+                fold_case,
+            );
+            if target.uncertain {
+                uncertain = true;
+            }
+            if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+                databases.insert(database);
+            } else if target.linked_server.is_none() {
+                uncertain = true;
+            }
+            if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+                linked_servers.insert(linked_server);
+            }
         }
     }
     uncertain
@@ -770,28 +895,48 @@ fn split_top_level_comma_separated_targets(value: &str) -> Vec<&str> {
     targets
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_qualified_target_database_groups(
     statement: &str,
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
+    fold_case: bool,
     databases: &mut HashSet<String>,
+    linked_servers: &mut HashSet<String>,
     pattern: &LazyLock<Regex>,
     capture_indexes: &[usize],
-) {
+) -> bool {
+    let mut uncertain = false;
     for capture in pattern.captures_iter(statement) {
         for capture_index in capture_indexes {
-            if let Some(database) = capture
-                .get(*capture_index)
-                .and_then(|target| {
-                    database_from_qualified_name(target.as_str(), db_type, quoted_identifiers, current_database)
-                })
-                .filter(|value| !value.is_empty())
-            {
-                databases.insert(database);
+            if let Some(raw_target) = capture.get(*capture_index) {
+                let target = database_from_qualified_name(
+                    raw_target.as_str(),
+                    db_type,
+                    quoted_identifiers,
+                    current_database,
+                    fold_case,
+                );
+                if target.uncertain {
+                    uncertain = true;
+                }
+                if let Some(database) = target.database.filter(|value| !value.is_empty()) {
+                    databases.insert(database);
+                }
+                if let Some(linked_server) = target.linked_server.filter(|value| !value.is_empty()) {
+                    linked_servers.insert(linked_server);
+                }
             }
         }
     }
+    uncertain
+}
+
+struct QualifiedDatabaseTarget {
+    database: Option<String>,
+    linked_server: Option<String>,
+    uncertain: bool,
 }
 
 fn database_from_qualified_name(
@@ -799,30 +944,62 @@ fn database_from_qualified_name(
     db_type: &DatabaseType,
     quoted_identifiers: &HashMap<String, String>,
     current_database: &str,
-) -> Option<String> {
-    let parts: Vec<String> = qualified_name
+    fold_case: bool,
+) -> QualifiedDatabaseTarget {
+    let slots: Vec<Option<String>> = qualified_name
         .split('.')
-        .map(|part| normalize_target_database_name(part, quoted_identifiers))
-        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let normalized = normalize_target_database_name_with_case(part, quoted_identifiers, fold_case);
+            (!normalized.is_empty()).then_some(normalized)
+        })
         .collect();
-    if parts.len() < 2 {
-        return (!current_database.is_empty()).then(|| current_database.to_string());
+    let local_database = (!current_database.is_empty()).then(|| current_database.to_string());
+
+    if matches!(db_type, DatabaseType::SqlServer) {
+        // SQL Server preserves omitted intermediate qualifier slots in
+        // multipart names: `server.database.schema.object`, `server.database..object`,
+        // `server..schema.object`, `server...object`, `database..object`, `..object`.
+        return match slots.as_slice() {
+            [_] | [_, _] => QualifiedDatabaseTarget { database: local_database, linked_server: None, uncertain: false },
+            [catalog, _, _] => QualifiedDatabaseTarget {
+                database: catalog.clone().or(local_database),
+                linked_server: None,
+                uncertain: false,
+            },
+            [Some(server), catalog, _, _] => QualifiedDatabaseTarget {
+                database: catalog.clone(),
+                linked_server: Some(server.clone()),
+                uncertain: false,
+            },
+            // Missing server in a 4-part name (e.g. `...obj` / `.db.dbo.obj`)
+            // or >4 qualifier positions (e.g. `a....b` / `a.b.c.d.e`) fail closed.
+            _ => QualifiedDatabaseTarget { database: None, linked_server: None, uncertain: true },
+        };
     }
-    // SQL Server accepts four-part names as `server.database.schema.object`.
-    // The database scope must use the second component in that form, otherwise
-    // a linked-server name that matches an allowed database could bypass it.
-    if matches!(db_type, DatabaseType::SqlServer) && parts.len() >= 4 {
-        return parts.get(1).cloned();
+
+    if slots.len() > 4 || slots.iter().any(Option::is_none) {
+        return QualifiedDatabaseTarget { database: None, linked_server: None, uncertain: true };
+    }
+    let parts: Vec<String> = slots.into_iter().flatten().collect();
+    if parts.len() < 2 {
+        return QualifiedDatabaseTarget { database: local_database, linked_server: None, uncertain: false };
     }
     if qualified_first_part_is_database(db_type, parts.len()) {
-        return parts.first().cloned();
+        return QualifiedDatabaseTarget { database: parts.into_iter().next(), linked_server: None, uncertain: false };
     }
-    (!current_database.is_empty()).then(|| current_database.to_string())
+    QualifiedDatabaseTarget { database: local_database, linked_server: None, uncertain: false }
 }
 
-fn normalize_target_database_name(value: &str, quoted_identifiers: &HashMap<String, String>) -> String {
-    let normalized = normalize_database_name(value);
-    quoted_identifiers.get(&normalized).map(|quoted| normalize_database_name(quoted)).unwrap_or(normalized)
+fn normalize_target_database_name_with_case(
+    value: &str,
+    quoted_identifiers: &HashMap<String, String>,
+    fold_case: bool,
+) -> String {
+    let lookup_key = normalize_database_name(value);
+    if let Some(quoted) = quoted_identifiers.get(&lookup_key) {
+        return normalize_database_name_with_case(quoted, fold_case);
+    }
+    normalize_database_name_with_case(value, fold_case)
 }
 
 fn qualified_first_part_is_database(db_type: &DatabaseType, part_count: usize) -> bool {
@@ -1210,11 +1387,13 @@ fn append_quoted_identifier_token(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_production_database, mongo_pipeline_targets_production_database, sql_references_disallowed_database,
-        sql_target_safety_text, targets_production_database,
+        is_production_database, mongo_pipeline_targets_production_database,
+        sql_referenced_databases_exact_for_connection, sql_references_disallowed_database, sql_target_safety_text,
+        targets_production_database,
     };
     use crate::models::connection::{ConnectionConfig, DatabaseType};
     use serde::Deserialize;
+    use std::collections::HashSet;
 
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -1868,6 +2047,169 @@ mod tests {
             "reporting",
             &["reporting".to_string()],
         ));
+    }
+
+    #[test]
+    fn exact_referenced_databases_preserve_sqlserver_catalog_casing() {
+        let mut mssql = config();
+        mssql.db_type = DatabaseType::SqlServer;
+
+        let bracketed = sql_referenced_databases_exact_for_connection(
+            "UPDATE [AppDb].[dbo].[invoices] SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!bracketed.uncertain);
+        assert_eq!(bracketed.databases, HashSet::from(["AppDb".to_string()]));
+
+        let unquoted = sql_referenced_databases_exact_for_connection(
+            "UPDATE APPDB.dbo.invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!unquoted.uncertain);
+        assert!(unquoted.linked_servers.is_empty());
+        assert_eq!(unquoted.databases, HashSet::from(["APPDB".to_string()]));
+
+        // Four-part SQL Server linked-server names preserve both the server
+        // qualifier and the catalog name.
+        let linked_bracketed = sql_referenced_databases_exact_for_connection(
+            "UPDATE [LinkedProd].[AppDb].[dbo].[invoices] SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!linked_bracketed.uncertain);
+        assert_eq!(linked_bracketed.databases, HashSet::from(["AppDb".to_string()]));
+        assert_eq!(linked_bracketed.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        let linked_unquoted = sql_referenced_databases_exact_for_connection(
+            "UPDATE LinkedProd.dev_orders.dbo.invoices SET status = 'VOID'",
+            &mssql,
+            "dev_orders",
+        );
+        assert!(!linked_unquoted.uncertain);
+        assert_eq!(linked_unquoted.databases, HashSet::from(["dev_orders".to_string()]));
+        assert_eq!(linked_unquoted.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        // T-SQL omitted-component multipart names preserve positional slots.
+        let linked_omitted_schema = sql_referenced_databases_exact_for_connection(
+            "UPDATE LinkedProd.AppDb..invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!linked_omitted_schema.uncertain);
+        assert_eq!(linked_omitted_schema.databases, HashSet::from(["AppDb".to_string()]));
+        assert_eq!(linked_omitted_schema.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        let linked_bracketed_omitted_schema = sql_referenced_databases_exact_for_connection(
+            "UPDATE [LinkedProd].[AppDb]..[invoices] SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!linked_bracketed_omitted_schema.uncertain);
+        assert_eq!(linked_bracketed_omitted_schema.databases, HashSet::from(["AppDb".to_string()]));
+        assert_eq!(linked_bracketed_omitted_schema.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        let linked_omitted_catalog = sql_referenced_databases_exact_for_connection(
+            "UPDATE LinkedProd..dbo.invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!linked_omitted_catalog.uncertain);
+        assert!(linked_omitted_catalog.databases.is_empty());
+        assert_eq!(linked_omitted_catalog.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        let linked_omitted_catalog_and_schema = sql_referenced_databases_exact_for_connection(
+            "UPDATE LinkedProd...invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!linked_omitted_catalog_and_schema.uncertain);
+        assert!(linked_omitted_catalog_and_schema.databases.is_empty());
+        assert_eq!(linked_omitted_catalog_and_schema.linked_servers, HashSet::from(["LinkedProd".to_string()]));
+
+        let other_db_omitted_schema = sql_referenced_databases_exact_for_connection(
+            "UPDATE OtherDb..invoices SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!other_db_omitted_schema.uncertain);
+        assert!(other_db_omitted_schema.linked_servers.is_empty());
+        assert_eq!(other_db_omitted_schema.databases, HashSet::from(["OtherDb".to_string()]));
+
+        let other_db_bracketed_omitted = sql_referenced_databases_exact_for_connection(
+            "UPDATE [OtherDb]..[invoices] SET status = 'VOID'",
+            &mssql,
+            "appdb",
+        );
+        assert!(!other_db_bracketed_omitted.uncertain);
+        assert!(other_db_bracketed_omitted.linked_servers.is_empty());
+        assert_eq!(other_db_bracketed_omitted.databases, HashSet::from(["OtherDb".to_string()]));
+
+        let local_double_dot =
+            sql_referenced_databases_exact_for_connection("UPDATE ..invoices SET status = 'VOID'", &mssql, "appdb");
+        assert!(!local_double_dot.uncertain);
+        assert!(local_double_dot.linked_servers.is_empty());
+        assert_eq!(local_double_dot.databases, HashSet::from(["appdb".to_string()]));
+
+        for invalid_multipart in [
+            "UPDATE ...invoices SET status = 'VOID'",
+            "UPDATE .AppDb.dbo.invoices SET status = 'VOID'",
+            "UPDATE LinkedProd....invoices SET status = 'VOID'",
+            "UPDATE a.b.c.d.e SET status = 'VOID'",
+        ] {
+            let parsed = sql_referenced_databases_exact_for_connection(invalid_multipart, &mssql, "appdb");
+            assert!(parsed.uncertain, "must fail closed as uncertain: {invalid_multipart}");
+        }
+
+        // Legacy scope & production-safety helpers also reject omitted-component remote/cross-DB forms.
+        assert!(sql_references_disallowed_database(
+            "UPDATE LinkedProd..dbo.invoices SET status = 'VOID'",
+            &DatabaseType::SqlServer,
+            "appdb",
+            &["appdb".to_string()],
+        ));
+        assert!(sql_references_disallowed_database(
+            "UPDATE OtherDb..invoices SET status = 'VOID'",
+            &DatabaseType::SqlServer,
+            "appdb",
+            &["appdb".to_string()],
+        ));
+        assert!(!sql_references_disallowed_database(
+            "UPDATE ..invoices SET status = 'VOID'",
+            &DatabaseType::SqlServer,
+            "appdb",
+            &["appdb".to_string()],
+        ));
+
+        let mut mysql = config();
+        mysql.db_type = DatabaseType::Mysql;
+        let cross_db = sql_referenced_databases_exact_for_connection(
+            "INSERT INTO dev_orders.invoices SELECT * FROM dev_users.invoices",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!cross_db.uncertain);
+        assert!(cross_db.linked_servers.is_empty());
+        assert_eq!(cross_db.databases, HashSet::from(["dev_orders".to_string(), "dev_users".to_string()]));
+
+        // MySQL database names preserve exact case (e.g. lower_case_table_names = 0),
+        // including inside static CTEs.
+        let mysql_upper = sql_referenced_databases_exact_for_connection(
+            "UPDATE DEV_ORDERS.invoices SET status = 'VOID'",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_upper.uncertain);
+        assert_eq!(mysql_upper.databases, HashSet::from(["DEV_ORDERS".to_string()]));
+
+        let mysql_cte = sql_referenced_databases_exact_for_connection(
+            "INSERT INTO dev_orders.summary WITH cte AS (SELECT id FROM DEV_ORDERS.invoices) SELECT id FROM cte",
+            &mysql,
+            "dev_orders",
+        );
+        assert!(!mysql_cte.uncertain);
+        assert_eq!(mysql_cte.databases, HashSet::from(["dev_orders".to_string(), "DEV_ORDERS".to_string()]));
     }
 
     #[test]

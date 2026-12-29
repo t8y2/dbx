@@ -123,6 +123,16 @@ pub fn dbx_mcp_scope_env(options: &CliAgentRunOptions) -> Vec<(&'static str, Str
         }
     }
     let multiple_databases = databases.len() > 1;
+    let has_connection = !options.connection_id.trim().is_empty() || !options.connection_name.trim().is_empty();
+    let target_database = {
+        let database = options.database.trim();
+        if !database.is_empty() {
+            database
+        } else {
+            databases.first().copied().unwrap_or("")
+        }
+    };
+    let target_schema = options.schema.as_deref().map(str::trim).filter(|schema| !schema.is_empty());
     // An empty value explicitly clears inherited/configured single-database
     // bounds. MCP's persisted connection/database policy still applies.
     let database_scope = if multiple_databases { "" } else { databases.first().copied().unwrap_or(&options.database) };
@@ -133,10 +143,22 @@ pub fn dbx_mcp_scope_env(options: &CliAgentRunOptions) -> Vec<(&'static str, Str
         ("DBX_MCP_SCOPE_CONNECTION_NAME", options.connection_name.clone()),
         ("DBX_MCP_SCOPE_DATABASE", database_scope.to_string()),
     ];
-    if multiple_databases {
+    if multiple_databases && has_connection {
         env.push(("DBX_MCP_SCOPE_SCHEMA", String::new()));
-    } else if let Some(schema) = options.schema.as_deref().filter(|schema| !schema.trim().is_empty()) {
-        env.push(("DBX_MCP_SCOPE_SCHEMA", schema.to_string()));
+        // Preserve the conversation's execution Target database (and its schema)
+        // when multi-database read context clears the single-database hard bound
+        // (#12972 / #13182), so unspecified-database calls and confirmed writes
+        // stay on Target instead of drifting to the connection's saved default.
+        env.push(("DBX_MCP_TARGET_DATABASE", target_database.to_string()));
+        env.push(("DBX_MCP_TARGET_SCHEMA", target_schema.unwrap_or("").to_string()));
+    } else {
+        env.push(("DBX_MCP_TARGET_DATABASE", String::new()));
+        env.push(("DBX_MCP_TARGET_SCHEMA", String::new()));
+        if multiple_databases {
+            env.push(("DBX_MCP_SCOPE_SCHEMA", String::new()));
+        } else if let Some(schema) = target_schema {
+            env.push(("DBX_MCP_SCOPE_SCHEMA", schema.to_string()));
+        }
     }
     if let Some(ref sql) = options.confirmed_write_sql {
         env.push(("DBX_MCP_CONFIRMED_WRITE_SQL", sql.clone()));
@@ -150,11 +172,12 @@ mod scope_env_tests {
 
     #[test]
     fn database_selection_controls_runtime_bounds_without_changing_write_permissions() {
-        for (selection, expected_database, expected_schema) in [
-            (vec![], "db_a", "public"),
-            (vec!["db_b"], "db_b", "public"),
-            (vec!["db_a", "db_b"], "", ""),
-            (vec![" db_a ", "db_a", " "], "db_a", "public"),
+        for (selection, expected_database, expected_schema, expected_target_db, expected_target_schema) in [
+            (vec![], "db_a", "public", "", ""),
+            (vec!["db_b"], "db_b", "public", "", ""),
+            (vec!["db_a", "db_b"], "", "", "db_a", "public"),
+            (vec!["db_b", "db_a"], "", "", "db_a", "public"),
+            (vec![" db_a ", "db_a", " "], "db_a", "public", "", ""),
         ] {
             let options = CliAgentRunOptions {
                 connection_id: "conn-1".into(),
@@ -172,10 +195,75 @@ mod scope_env_tests {
             let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&options).into_iter().collect();
             assert_eq!(env["DBX_MCP_SCOPE_DATABASE"], expected_database);
             assert_eq!(env["DBX_MCP_SCOPE_SCHEMA"], expected_schema);
+            assert_eq!(env["DBX_MCP_TARGET_DATABASE"], expected_target_db);
+            assert_eq!(env["DBX_MCP_TARGET_SCHEMA"], expected_target_schema);
             assert_eq!(env["DBX_MCP_SCOPE_CONNECTION_ID"], "conn-1");
             assert_eq!(env["DBX_MCP_ALLOW_WRITES"], "0");
             assert_eq!(env["DBX_MCP_ALLOW_DANGEROUS_SQL"], "0");
             assert!(!env.contains_key("DBX_MCP_CONFIRMED_WRITE_SQL"));
+        }
+    }
+
+    #[test]
+    fn multi_database_target_falls_back_only_when_primary_database_is_blank_and_keeps_confirmed_write() {
+        let fallback_options = CliAgentRunOptions {
+            connection_id: "conn-1".into(),
+            connection_name: "Test".into(),
+            database: "   ".into(),
+            selected_databases: vec!["dev_users".into(), "dev_orders".into()],
+            schema: None,
+            agent_mode: true,
+            allow_writes: false,
+            allow_dangerous: false,
+            confirmed_write_sql: None,
+            mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
+        };
+        let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&fallback_options).into_iter().collect();
+        assert_eq!(env["DBX_MCP_SCOPE_DATABASE"], "");
+        assert_eq!(env["DBX_MCP_SCOPE_SCHEMA"], "");
+        assert_eq!(env["DBX_MCP_TARGET_DATABASE"], "dev_users");
+        assert_eq!(env["DBX_MCP_TARGET_SCHEMA"], "");
+
+        let confirmed_options = CliAgentRunOptions {
+            connection_id: "conn-1".into(),
+            connection_name: "Test".into(),
+            database: "dev_orders".into(),
+            selected_databases: vec!["dev_users".into(), "dev_orders".into()],
+            schema: Some(" app_schema ".into()),
+            agent_mode: true,
+            allow_writes: true,
+            allow_dangerous: false,
+            confirmed_write_sql: Some("UPDATE invoices SET status = 'VOID' WHERE id = 1".into()),
+            mcp_server_command: None,
+            plugin_enabled_tools: Vec::new(),
+        };
+        let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&confirmed_options).into_iter().collect();
+        assert_eq!(env["DBX_MCP_SCOPE_DATABASE"], "");
+        assert_eq!(env["DBX_MCP_SCOPE_SCHEMA"], "");
+        assert_eq!(env["DBX_MCP_TARGET_DATABASE"], "dev_orders");
+        assert_eq!(env["DBX_MCP_TARGET_SCHEMA"], "app_schema");
+        assert_eq!(env["DBX_MCP_ALLOW_WRITES"], "1");
+        assert_eq!(env["DBX_MCP_CONFIRMED_WRITE_SQL"], "UPDATE invoices SET status = 'VOID' WHERE id = 1");
+
+        // Connectionless or zero-selection runs must never emit target database/schema hints.
+        for (database, selected) in [("", vec![]), ("dev_orders", vec!["dev_users", "dev_orders"])] {
+            let connectionless = CliAgentRunOptions {
+                connection_id: "   ".into(),
+                connection_name: "".into(),
+                database: database.into(),
+                selected_databases: selected.into_iter().map(str::to_string).collect(),
+                schema: Some("app_schema".into()),
+                agent_mode: true,
+                allow_writes: false,
+                allow_dangerous: false,
+                confirmed_write_sql: None,
+                mcp_server_command: None,
+                plugin_enabled_tools: Vec::new(),
+            };
+            let env: std::collections::HashMap<_, _> = dbx_mcp_scope_env(&connectionless).into_iter().collect();
+            assert_eq!(env["DBX_MCP_TARGET_DATABASE"], "");
+            assert_eq!(env["DBX_MCP_TARGET_SCHEMA"], "");
         }
     }
 

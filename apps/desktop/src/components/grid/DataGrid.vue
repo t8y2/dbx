@@ -448,7 +448,7 @@ import type { CellPosition } from "@/lib/dataGrid/gridSelection";
 import type { GridSnapshotSource } from "@/lib/gridSnapshot/gridSnapshot";
 import { createDataGridRuntimeScope } from "@/lib/dataGrid/dataGridRuntime";
 import { tabResultGroupPendingChangesState } from "@/lib/dataGrid/dataGridPendingChanges";
-import { useDataGridEditor, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
+import { useDataGridEditor, type DataGridRevertConfirmationRequest, type SavedRowRefreshRequest } from "@/composables/useDataGridEditor";
 import { useDataGridSort } from "@/composables/useDataGridSort";
 import { buildDataGridStructuredOrderBy, combineDataGridOrderByInputs, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
 import { useDataGridSearch, type DataGridSearchMatch } from "@/composables/useDataGridSearch";
@@ -5602,6 +5602,51 @@ watch(saveConfirmOpen, (isOpen) => {
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
 });
 
+const pendingRevertConfirmation = ref<DataGridRevertConfirmationRequest | null>(null);
+let resolveRevertConfirmation: ((confirmed: boolean) => void) | undefined;
+function settleRevertSavedConfirmation(confirmed: boolean) {
+  const resolve = resolveRevertConfirmation;
+  resolveRevertConfirmation = undefined;
+  pendingRevertConfirmation.value = null;
+  resolve?.(confirmed);
+}
+const revertSavedConfirmOpen = computed({
+  get: () => !!pendingRevertConfirmation.value,
+  set: (next: boolean) => {
+    if (!next) settleRevertSavedConfirmation(false);
+  },
+});
+function requestRevertSavedConfirmation(request: DataGridRevertConfirmationRequest): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (pendingRevertConfirmation.value) {
+      resolve(false);
+      return;
+    }
+    pendingRevertConfirmation.value = request;
+    resolveRevertConfirmation = resolve;
+  });
+}
+function confirmRevertSavedDialog() {
+  settleRevertSavedConfirmation(!props.databaseActionsDisabled);
+}
+onUnmounted(() => settleRevertSavedConfirmation(false));
+
+function formatSavedBatchSummary(batch: { updates: number; inserts: number; deletes: number }): string {
+  const parts: string[] = [];
+  if (batch.updates > 0) parts.push(t("grid.revertSavedUpdates", { count: batch.updates }));
+  if (batch.inserts > 0) parts.push(t("grid.revertSavedInserts", { count: batch.inserts }));
+  if (batch.deletes > 0) parts.push(t("grid.revertSavedDeletes", { count: batch.deletes }));
+  return parts.join(" · ");
+}
+
+const revertSavedConfirmSql = computed(() => pendingRevertConfirmation.value?.batch.rollbackStatements.join("\n") ?? "");
+const revertSavedConfirmDetails = computed(() => {
+  const batch = pendingRevertConfirmation.value?.batch;
+  if (!batch) return "";
+  const lines = [batch.tableLabel ? t("grid.revertSavedTarget", { target: batch.tableLabel }) : "", formatSavedBatchSummary(batch), t("grid.revertSavedTabScopeNotice")];
+  return lines.filter(Boolean).join("\n");
+});
+
 let resyncDetailEditOnDiscard: (() => void) | undefined;
 
 const editor = useDataGridEditor({
@@ -5633,6 +5678,7 @@ const editor = useDataGridEditor({
   dataGridQuickEntryEnabled: computed(() => settingsStore.editorSettings.dataGridQuickEntry),
   confirmDangerousRowDeletion: computed(() => settingsStore.editorSettings.confirmDangerousSqlExecution),
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
+  confirmRevertSavedChange: computed(() => requestRevertSavedConfirmation),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,
@@ -5705,6 +5751,12 @@ const {
   requestDeleteRows,
   cloneRows: cloneEditorRows,
   saveChanges,
+  revertSavedChange,
+  isRevertingSavedChange,
+  savedRevertHistory,
+  latestSavedBatch,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
   executeConditionalUpdate,
   cancelConditionalUpdate,
   discardChanges,
@@ -5746,6 +5798,11 @@ const sqlPreviewPanelProps = computed(() => ({
   loading: isPreviewLoading.value,
   canUndo: canUndoPendingChange.value,
   canRedo: canRedoPendingChange.value,
+  canRevertSaved: canRevertSavedChange.value && !props.databaseActionsDisabled,
+  revertSavedDisabledReason: revertSavedDisabledReason.value,
+  revertingSaved: isRevertingSavedChange.value,
+  savedRollbackSql: latestSavedRollbackSql.value,
+  onRevertSaved: onToolbarRevertSaved,
   onUndo: undoGridChange,
   onRedo: redoGridChange,
   onClose: closeSqlPreview,
@@ -5822,7 +5879,7 @@ async function openSqlPreview() {
   const stmts = await previewChanges();
   if (!gridClipboardActive || lifecycle !== gridClipboardLifecycle || !dataGridResultLifecycle.isCurrent(operation)) return;
   previewSqlText.value = stmts.join("\n");
-  if (stmts.length > 0 || previewValidationMessage.value) {
+  if (stmts.length > 0 || previewValidationMessage.value || latestSavedBatch.value) {
     sqlPreviewMode.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault ? "dialog" : "panel";
   }
 }
@@ -6330,6 +6387,16 @@ function onToolbarRollback() {
   discardChanges();
   prepareFullReload();
   emit("reload", props.sql, searchText.value, currentWhereInput(), effectiveOrderBy(), pageSize.value, (currentPage.value - 1) * pageSize.value);
+}
+
+async function onToolbarRevertSaved() {
+  if (props.databaseActionsDisabled) return;
+  const outcome = await revertSavedChange();
+  if (outcome.status === "reverted") {
+    toast(t("grid.revertSavedChangeSuccess"), 3000);
+  } else if (outcome.status === "error" && outcome.message) {
+    toast(outcome.message, 5000);
+  }
 }
 
 function addRow() {
@@ -6884,7 +6951,7 @@ async function confirmDropColumns() {
 }
 const previewToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(previewLabelKey.value),
-  visible: saveToolbarState.value.showActions && pendingChangeCount.value > 0,
+  visible: saveToolbarState.value.showActions && (pendingChangeCount.value > 0 || !!latestSavedBatch.value),
   disabled: isPreviewLoading.value,
   loading: isPreviewLoading.value,
   onTrigger: openSqlPreview,
@@ -6940,6 +7007,33 @@ const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() =
   disabled: saveToolbarState.value.actionsDisabled || (useTransaction.value && !!props.databaseActionsDisabled),
   onTrigger: useTransaction.value ? onToolbarRollback : discardChanges,
 }));
+const latestSavedRollbackSql = computed(() => latestSavedBatch.value?.rollbackStatements.join("\n") ?? "");
+const revertSavedToolbarTooltip = computed(() => {
+  if (revertSavedDisabledReason.value) return revertSavedDisabledReason.value;
+  const latest = latestSavedBatch.value;
+  if (!latest) return t("grid.revertSavedChange");
+  const summary = formatSavedBatchSummary(latest);
+  const parts = [summary ? t("grid.revertSavedTooltipWithSummary", { summary }) : t("grid.revertSavedChange")];
+  if (savedRevertHistory.value.length > 1) {
+    parts.push(t("grid.revertSavedHistoryCount", { count: savedRevertHistory.value.length }));
+  }
+  parts.push(t("grid.revertSavedTabScopeNotice"));
+  return parts.join(" · ");
+});
+const revertSavedToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
+  label: t("grid.revertSavedChange"),
+  tooltip: revertSavedToolbarTooltip.value,
+  visible: saveToolbarState.value.showActions && !!latestSavedBatch.value,
+  disabled: !canRevertSavedChange.value || !!props.databaseActionsDisabled,
+  loading: isRevertingSavedChange.value,
+  onTrigger: onToolbarRevertSaved,
+}));
+watch(
+  () => revertSavedToolbarCapability.value.visible,
+  (visible, previousVisible) => {
+    if (previousVisible && !visible) resetDataGridTopbarOverflowCompact();
+  },
+);
 
 // #13237: run the in-memory result-cell filters inside the existing client
 // filter pipeline, so empty states, the funnel, the local-filter chip and the
@@ -16731,6 +16825,10 @@ defineExpose({
   onToolbarRefresh,
   onToolbarCommit,
   onToolbarRollback,
+  onToolbarRevertSaved,
+  canRevertSavedChange,
+  revertSavedDisabledReason,
+  savedRevertHistory,
   prepareFullReload,
   resetInfiniteScrollState,
   showDdl: showTableInfo,
@@ -17834,6 +17932,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
             :preview="previewToolbarCapability"
             :save="saveToolbarCapability"
             :rollback="rollbackToolbarCapability"
+            :revert-saved="revertSavedToolbarCapability"
             @wheel="onDataGridTopbarFixedActionWheel"
           >
             <template #leading>
@@ -20349,6 +20448,18 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     <!-- Specialized non-transactional saves are reviewed here first. Cancel (or closing)
          denies the request and keeps the pending rows staged. -->
     <DangerConfirmDialog v-model:open="saveConfirmOpen" :title="saveConfirmTitle" :message="saveConfirmMessage" :details-text="saveConfirmDetails" :sql="saveConfirmSql" :confirm-label="saveConfirmLabel" :close-on-confirm="false" @confirm="confirmDataGridSave" />
+    <!-- Post-save revert executes inverse SQL against committed data; review first. -->
+    <DangerConfirmDialog
+      v-model:open="revertSavedConfirmOpen"
+      :title="t('grid.revertSavedChangeTitle')"
+      :message="t('grid.revertSavedChangeMessage')"
+      :details-text="revertSavedConfirmDetails"
+      :sql="revertSavedConfirmSql"
+      :confirm-label="t('grid.revertSavedChangeConfirm')"
+      :loading="isRevertingSavedChange"
+      :close-on-confirm="false"
+      @confirm="confirmRevertSavedDialog"
+    />
     <ImagePreviewDialog v-if="imagePreviewMounted" v-model:open="imagePreviewOpen" :src="imagePreviewSrc" :title="imagePreviewTitle" />
     <component v-if="previewDialogOpen && previewDialogConfig" :is="previewDialogConfig.component" v-model:open="previewDialogOpen" v-bind="previewDialogConfig.props" />
     <ExportProgressDialog

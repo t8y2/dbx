@@ -94,7 +94,7 @@ function installLocalStorage() {
   });
 }
 
-function makeResult(columns: string[], rows: unknown[][]): QueryResult {
+function makeResult(columns: string[], rows: QueryResult["rows"]): QueryResult {
   return { columns, rows, affected_rows: rows.length, execution_time_ms: 1 };
 }
 
@@ -140,7 +140,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
         if (split) {
           const pagedQuery =
             options.pagination.offset === 0
-              ? split.query.replace(/^SELECT\b/i, `SELECT TOP (${options.pagination.limit})`)
+              ? split.query.replace(/^SELECT\b/i, `SELECT TOP ${options.pagination.limit}`)
               : `SELECT * FROM (SELECT dbx_page_source.*, ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS [__dbx_row_num] FROM (${split.query}) dbx_page_source) dbx_page WHERE [__dbx_row_num] > ${options.pagination.offset} AND [__dbx_row_num] <= ${options.pagination.offset + options.pagination.limit} ORDER BY [__dbx_row_num];`;
           const pageSql = `${split.preamble}\n${pagedQuery}`;
           const baseSplit = splitSqlServerBatchPreamble(options.queryBaseSql);
@@ -220,7 +220,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
 
     // Post-edit save reload triggered by DataGrid passes activeGridSql.
     await actions.onReloadData(tabId, activeGridSql);
-    expect(mocks.executeMulti).toHaveBeenNthCalledWith(2, "sqlserver-1", "erp", `${ISSUE_15986_PREAMBLE}\nSELECT TOP (100) * FROM esoitem WHERE SO_NUM = @so_num`, undefined, expect.any(String), expect.any(Object));
+    expect(mocks.executeMulti).toHaveBeenNthCalledWith(2, "sqlserver-1", "erp", `${ISSUE_15986_PREAMBLE}\nSELECT TOP 100 * FROM esoitem WHERE SO_NUM = @so_num`, undefined, expect.any(String), expect.any(Object));
     expect(tab().results).toHaveLength(4);
     expect(tab().activeResultIndex).toBe(1);
     expect(tab().result?.rows).toEqual([[10, "07SO2608280001", "UPDATED"]]);
@@ -231,7 +231,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
 
     // Even if a caller triggers reload with bare sourceStatement, onReloadData still prepends sourcePreamble.
     await actions.onReloadData(tabId, "SELECT * FROM esoitem WHERE SO_NUM = @so_num");
-    expect(mocks.executeMulti).toHaveBeenNthCalledWith(3, "sqlserver-1", "erp", `${ISSUE_15986_PREAMBLE}\nSELECT TOP (100) * FROM esoitem WHERE SO_NUM = @so_num`, undefined, expect.any(String), expect.any(Object));
+    expect(mocks.executeMulti).toHaveBeenNthCalledWith(3, "sqlserver-1", "erp", `${ISSUE_15986_PREAMBLE}\nSELECT TOP 100 * FROM esoitem WHERE SO_NUM = @so_num`, undefined, expect.any(String), expect.any(Object));
     expect(tab().result?.rows).toEqual([[10, "07SO2608280001", "UPDATED_2"]]);
   });
 
@@ -265,7 +265,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
       }),
     );
     const sortedExecutedSql = mocks.executeMulti.mock.calls[1]?.[2] as string;
-    expect(sortedExecutedSql).toContain(`${ISSUE_15986_PREAMBLE}\nSELECT TOP (100) * FROM (SELECT * FROM einvoice WHERE LINK_SO_NUM = @so_num)`);
+    expect(sortedExecutedSql).toContain(`${ISSUE_15986_PREAMBLE}\nSELECT TOP 100 * FROM (SELECT * FROM einvoice WHERE LINK_SO_NUM = @so_num)`);
     expect(sortedExecutedSql).not.toContain("FROM (DECLARE");
     expect(tab().results).toHaveLength(4);
     expect(tab().activeResultIndex).toBe(2);
@@ -290,7 +290,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
     // 4. Clear sort re-runs DECLARE + einvoice SELECT
     await actions.onSort(tabId, "SO_NUM", 1, null, undefined, "database");
     const clearSortSql = mocks.executeMulti.mock.calls[4]?.[2] as string;
-    expect(clearSortSql).toBe(`${ISSUE_15986_PREAMBLE}\nSELECT TOP (100) * FROM einvoice WHERE LINK_SO_NUM = @so_num`);
+    expect(clearSortSql).toBe(`${ISSUE_15986_PREAMBLE}\nSELECT TOP 100 * FROM einvoice WHERE LINK_SO_NUM = @so_num`);
     expect(tab().results).toHaveLength(4);
 
     // 5. Toolbar full refresh re-runs the entire original multi-result batch
@@ -313,7 +313,7 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
 
     // Hidden PK projection must be injected into the SELECT while keeping DECLARE outside.
     const executed = mocks.executeMulti.mock.calls[0]?.[2] as string;
-    expect(executed.startsWith(`${ISSUE_15986_PREAMBLE}\nSELECT TOP (100)`)).toBe(true);
+    expect(executed.startsWith(`${ISSUE_15986_PREAMBLE}\nSELECT TOP 100`)).toBe(true);
     expect(executed).toContain("[__DBX_PK_0]");
     expect(tab().result?.sourceStatement).toBe("SELECT SO_NUM, STATUS FROM esomaster WHERE SO_NUM = @so_num");
     expect(tab().result?.sourcePreamble).toBe(ISSUE_15986_PREAMBLE);
@@ -322,8 +322,8 @@ describe("SQL Server DECLARE multi-result reload, database sort, and pagination 
     });
 
     // Tab result cache round-trip preserves sourcePreamble.
-    const snapshot = buildTabResultSnapshot(tab());
-    const restored = decodeTabResultSnapshot(encodeTabResultSnapshot(snapshot));
+    const snapshot = buildTabResultSnapshot(tab())!;
+    const restored = decodeTabResultSnapshot(encodeTabResultSnapshot(snapshot))!;
     expect(restored.result?.sourceStatement).toBe("SELECT SO_NUM, STATUS FROM esomaster WHERE SO_NUM = @so_num");
     expect(restored.result?.sourcePreamble).toBe(ISSUE_15986_PREAMBLE);
   });

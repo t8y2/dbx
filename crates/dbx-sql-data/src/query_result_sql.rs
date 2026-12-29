@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::models::connection::DatabaseType;
 use crate::sql::{
     find_block_comment_close, find_statement_at_cursor, find_statement_at_cursor_for_database,
-    find_statement_at_cursor_with_options, split_sql_batches, split_sql_statements_for_database, SqlParsingOptions,
+    find_statement_at_cursor_with_options, split_sql_batches, SqlParsingOptions,
 };
 use crate::sql_dialect::{
     firebird_rows_clause, pagination_strategy, quote_gaussdb_jdbc_identifier, quote_iris_identifier,
@@ -1185,11 +1185,10 @@ pub fn split_sql_server_variable_preamble(sql: &str) -> Option<(String, String)>
         return None;
     }
 
-    let query =
-        strip_leading_statement_comments(query_raw.trim().trim_end_matches(';').trim(), true)
-            .trim_start_matches(';')
-            .trim();
-    if query.is_empty() || !is_sql_server_selectable_query(query) {
+    let query = strip_leading_statement_comments(query_raw.trim().trim_end_matches(';').trim(), true)
+        .trim_start_matches(';')
+        .trim();
+    if query.is_empty() || !is_sql_server_selectable_query(query) || has_sql_server_implicit_multi_statement(query) {
         return None;
     }
 
@@ -1207,32 +1206,33 @@ pub fn split_sql_server_variable_preamble(sql: &str) -> Option<(String, String)>
     Some((preamble, query.to_string()))
 }
 
-fn split_sql_server_batch_statements_for_preamble(batch: &str) -> Vec<String> {
-    let semicolon_statements = split_sql_statements_for_database(batch, DatabaseType::SqlServer);
-    if semicolon_statements.len() >= 2 {
-        return semicolon_statements;
-    }
-    let Some(single) = semicolon_statements.first() else {
-        return Vec::new();
-    };
-    split_tsql_soft_line_statements(single)
-}
-
-fn split_tsql_soft_line_statements(sql: &str) -> Vec<String> {
+// 执行分词器按 GO 保留 DECLARE 作用域。重放时还要识别批次内部的分号和换行边界。
+fn split_sql_server_batch_statements_for_preamble(sql: &str) -> Vec<&str> {
     const SOFT_STARTERS: &[&str] = &[
         "DECLARE", "SET", "SELECT", "WITH", "USE", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "IF",
         "WHILE", "BEGIN", "PRINT", "CREATE", "ALTER", "DROP",
     ];
 
     let bytes = sql.as_bytes();
-    let mut boundaries: Vec<(usize, String)> = Vec::new();
-    let mut index = 0usize;
+    let mut statements = Vec::new();
+    let mut statement_start = skip_tsql_leading_semicolons_and_trivia(sql, 0);
+    let mut index = statement_start;
+    let mut starter = String::new();
     let mut depth = 0usize;
     let mut at_line_start = true;
     let mut last_top_level_keyword = String::new();
 
     while index < sql.len() {
         let ch = next_char(sql, index);
+        if depth == 0 && ch == ';' {
+            statements.push(sql[statement_start..index].trim());
+            statement_start = skip_tsql_leading_semicolons_and_trivia(sql, index + 1);
+            index = statement_start;
+            starter.clear();
+            last_top_level_keyword.clear();
+            at_line_start = true;
+            continue;
+        }
         if ch == '\n' || ch == '\r' {
             at_line_start = true;
             index += ch.len_utf8();
@@ -1288,13 +1288,16 @@ fn split_tsql_soft_line_statements(sql: &str) -> Vec<String> {
             }
             let word = sql[start..index].to_ascii_uppercase();
             if at_line_start && SOFT_STARTERS.contains(&word.as_str()) {
-                let current_starter = boundaries.last().map(|(_, kw)| kw.as_str());
-                let is_with_select = current_starter == Some("WITH") && word == "SELECT";
-                let is_update_set = current_starter == Some("UPDATE") && word == "SET";
+                let is_with_select = starter == "WITH" && word == "SELECT";
+                let is_update_set = starter == "UPDATE" && word == "SET";
                 let is_set_op_select = word == "SELECT"
                     && matches!(last_top_level_keyword.as_str(), "UNION" | "ALL" | "INTERSECT" | "EXCEPT");
                 if !is_with_select && !is_update_set && !is_set_op_select {
-                    boundaries.push((start, word.clone()));
+                    if start > statement_start {
+                        statements.push(sql[statement_start..start].trim());
+                    }
+                    statement_start = start;
+                    starter.clone_from(&word);
                 }
             }
             last_top_level_keyword = word;
@@ -1305,18 +1308,8 @@ fn split_tsql_soft_line_statements(sql: &str) -> Vec<String> {
         index += ch.len_utf8();
     }
 
-    if boundaries.len() <= 1 {
-        let trimmed = sql.trim();
-        return if trimmed.is_empty() { Vec::new() } else { vec![trimmed.to_string()] };
-    }
-
-    let mut statements = Vec::with_capacity(boundaries.len());
-    for (idx, (start, _)) in boundaries.iter().enumerate() {
-        let end = boundaries.get(idx + 1).map_or(sql.len(), |(next_start, _)| *next_start);
-        let segment = sql[*start..end].trim();
-        if !segment.is_empty() {
-            statements.push(segment.to_string());
-        }
+    if statement_start < sql.len() {
+        statements.push(sql[statement_start..].trim());
     }
     statements
 }
@@ -11091,13 +11084,14 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
         });
         assert_eq!(
             page1.sql_to_execute,
-            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP (100) * FROM esomaster WHERE SO_NUM = @so_num"
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP 100 * FROM esomaster WHERE SO_NUM = @so_num"
         );
         assert_eq!(page1.page_sql.as_deref(), Some(page1.sql_to_execute.as_str()));
         assert_eq!(
@@ -11115,6 +11109,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 100, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -11173,6 +11168,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -11187,6 +11183,7 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
@@ -11204,13 +11201,14 @@ WHERE u.id = picked.id;
             pagination: QueryPagination { limit: 100, offset: 0, session_id: None },
             use_agent_cursor: false,
             first_page_uses_actual_sql: false,
+            force_agent_cursor: false,
             execution_hint: None,
             server_version: None,
             server_comment: None,
         });
         assert_eq!(
             sorted_page.sql_to_execute,
-            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP (100) * FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) t([SO_NUM]) ORDER BY [SO_NUM] DESC"
+            "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSELECT TOP 100 * FROM (SELECT * FROM esomaster WHERE SO_NUM = @so_num) t([SO_NUM]) ORDER BY [SO_NUM] DESC"
         );
         assert_eq!(
             sorted_page.count_sql.as_deref(),

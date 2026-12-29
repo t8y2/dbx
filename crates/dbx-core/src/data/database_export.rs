@@ -640,6 +640,92 @@ async fn list_postgres_export_view_dependencies(
     Ok(rows.into_iter().map(|row| (row.get::<_, String>(0), row.get::<_, String>(1))).collect())
 }
 
+const POSTGRES_EXPORT_HAS_PARTITIONED_TABLE_SQL: &str = "SELECT EXISTS ( \
+       SELECT 1 FROM pg_catalog.pg_class c \
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+       WHERE n.nspname = $1 AND c.relkind = 'p' \
+     )";
+
+/// Every partitioned table of the schema with each partition that stores its rows.
+/// `readable` is false when the partition is in another schema, or when reading it
+/// directly returns less than reading the partitioned table: that read checks only
+/// the privileges and row-level security of the partitioned table itself.
+const POSTGRES_EXPORT_PARTITION_LEAVES_SQL: &str = "WITH RECURSIVE tree AS ( \
+       SELECT c.oid AS root, c.oid AS relid \
+       FROM pg_catalog.pg_class c \
+       JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+       WHERE n.nspname = $1 AND c.relkind = 'p' \
+       UNION ALL \
+       SELECT tree.root, i.inhrelid \
+       FROM tree \
+       JOIN pg_catalog.pg_inherits i ON i.inhparent = tree.relid \
+     ) \
+     SELECT root.relname::text, leaf.relname::text, \
+            leaf.relnamespace = root.relnamespace \
+              AND pg_catalog.has_table_privilege(leaf.oid, 'SELECT') \
+              AND NOT pg_catalog.row_security_active(leaf.oid) AS readable \
+     FROM tree \
+     JOIN pg_catalog.pg_class root ON root.oid = tree.root \
+     JOIN pg_catalog.pg_class leaf ON leaf.oid = tree.relid \
+     WHERE leaf.relkind <> 'p'";
+
+struct PostgresPartitionLeaf {
+    partitioned_table: String,
+    name: String,
+    readable: bool,
+}
+
+async fn list_postgres_partition_leaves(
+    state: &crate::connection::AppState,
+    pool_key: &str,
+    schema: &str,
+) -> Result<Vec<PostgresPartitionLeaf>, String> {
+    let pool = {
+        let pool_handle = state.pool_handle(pool_key).await;
+        match pool_handle.as_ref() {
+            Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
+            _ => return Ok(Vec::new()),
+        }
+    };
+    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let client = crate::db::postgres::PostgresTextClient::new(&client);
+    // Servers older than PostgreSQL 10, such as Greenplum 6, never have one, and
+    // may lack the functions that the next query calls.
+    let has_partitioned_table = client
+        .query(POSTGRES_EXPORT_HAS_PARTITIONED_TABLE_SQL, &[&schema])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?
+        .first()
+        .is_some_and(|row| row.get(0));
+    if !has_partitioned_table {
+        return Ok(Vec::new());
+    }
+    let rows = client
+        .query(POSTGRES_EXPORT_PARTITION_LEAVES_SQL, &[&schema])
+        .await
+        .map_err(crate::db::postgres::pg_error_to_string_plain)?;
+    Ok(rows
+        .into_iter()
+        .map(|row| PostgresPartitionLeaf { partitioned_table: row.get(0), name: row.get(1), readable: row.get(2) })
+        .collect())
+}
+
+/// Partitioned tables whose rows are all written by their own partitions.
+///
+/// Reading a partitioned table returns the rows of every partition, so exporting
+/// both would write each row twice, and the first copy would come before the
+/// partitions exist. The table keeps its rows when a partition is not exported or
+/// not fully readable: skipping them would then lose data without an error.
+fn partitioned_tables_covered_by_leaves(leaves: &[PostgresPartitionLeaf], exported: &HashSet<&str>) -> HashSet<String> {
+    let mut covered: HashSet<String> = leaves.iter().map(|leaf| leaf.partitioned_table.clone()).collect();
+    for leaf in leaves {
+        if !leaf.readable || !exported.contains(leaf.name.as_str()) {
+            covered.remove(&leaf.partitioned_table);
+        }
+    }
+    covered
+}
+
 fn sort_export_views_by_dependencies<'a>(
     views: &[&'a crate::types::TableInfo],
     dependencies: &[(String, String)],
@@ -6086,6 +6172,34 @@ async fn export_database_sql_core_inner_with_phases(
             }
         }
     }
+    let partitioned_tables_without_own_rows = if db_type == DatabaseType::Postgres
+        && request.include_data
+        && tables.iter().any(|table| table.parent_name.is_some())
+    {
+        match await_export_operation(
+            &request.export_id,
+            Box::pin(list_postgres_partition_leaves(state, &pool_key, &request.schema)),
+        )
+        .await
+        {
+            Ok(leaves) => {
+                let exported = tables.iter().map(|table| table.name.as_str()).collect();
+                partitioned_tables_covered_by_leaves(&leaves, &exported)
+            }
+            Err(e) if e == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
+            Err(e) => {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("reading table partitions: {e}"),
+                    &mut lenient_errors,
+                )?;
+                HashSet::new()
+            }
+        }
+    } else {
+        HashSet::new()
+    };
     // Table data also needs the positions of its owned sequences, but only
     // structure exports should create or alter the sequences themselves.
     let restores_data_only_sequences = request.include_data && !request.include_structure;
@@ -6724,6 +6838,7 @@ async fn export_database_sql_core_inner_with_phases(
         if request.include_data
             && !(db_type == DatabaseType::Tdengine
                 && crate::tdengine_export_sql::is_tdengine_stable_table_type(Some(table_info.table_type.as_str())))
+            && !partitioned_tables_without_own_rows.contains(table_name)
         {
             // Get columns
             let columns_result = match prefetched_table_metadata
@@ -6763,6 +6878,19 @@ async fn export_database_sql_core_inner_with_phases(
                     continue;
                 }
             };
+            // The partitioned table has left its rows to this partition. One that was
+            // renamed or dropped since then has no columns and must not vanish silently.
+            if columns.is_empty() && table_info.parent_name.is_some() && !partitioned_tables_without_own_rows.is_empty()
+            {
+                record_export_error(
+                    &mut file,
+                    request.fail_on_error,
+                    format!("exporting partition {table_name}: it no longer exists"),
+                    &mut lenient_errors,
+                )?;
+                object_index += 1;
+                continue;
+            }
             // TDengine keeps tags on the child table and restores them from the
             // `CREATE TABLE ... USING ... TAGS` DDL, so a tag column must not be part
             // of the INSERT column list (#14976).
@@ -12729,6 +12857,39 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             sql,
             r#"INSERT INTO "public"."users_role" ("id", "permissions", "tricky", "empty", "meta") VALUES (1, '{"add_issue","view_issues"}', '{"say \"hi\"","a,b",NULL,"C:\\tmp","it''s"}', '{}', '{"k": [1]}');"#
         );
+    }
+
+    #[test]
+    fn partitioned_table_skips_its_rows_only_when_every_partition_writes_them() {
+        use super::{partitioned_tables_covered_by_leaves, PostgresPartitionLeaf};
+
+        let leaf = |table: &str, name: &str, readable: bool| PostgresPartitionLeaf {
+            partitioned_table: table.to_string(),
+            name: name.to_string(),
+            readable,
+        };
+        let leaves = [
+            leaf("sales", "sales_2025", true),
+            leaf("sales", "sales_2026", true),
+            // `events_eu` is itself partitioned, so its leaf also counts for `events`.
+            leaf("events", "events_us", true),
+            leaf("events", "events_eu_1", true),
+            leaf("events_eu", "events_eu_1", true),
+            leaf("audit", "audit_open", true),
+            leaf("audit", "audit_restricted", false),
+        ];
+        let covered = |exported: &[&str]| {
+            let mut tables = partitioned_tables_covered_by_leaves(&leaves, &exported.iter().copied().collect())
+                .into_iter()
+                .collect::<Vec<_>>();
+            tables.sort();
+            tables
+        };
+
+        let all = leaves.iter().map(|leaf| leaf.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(covered(&all), ["events", "events_eu", "sales"]);
+        assert_eq!(covered(&["sales_2025", "events_eu_1"]), ["events_eu"]);
+        assert!(covered(&[]).is_empty());
     }
 
     #[test]

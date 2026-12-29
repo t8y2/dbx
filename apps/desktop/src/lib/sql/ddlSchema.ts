@@ -253,7 +253,8 @@ export function collectDdlStatementNameTargets(tokens: readonly SqlSemanticToken
     if (objectKind === "index") {
       const onIndex = findDdlKeyword(tokens, afterName, to, "on", baseDepth);
       if (onIndex < 0) return;
-      const tableParts = readDdlQualifiedName(tokens, onIndex + 1, to);
+      const tableStart = dialect === "postgres" ? skipDdlWords(tokens, onIndex + 1, to, ["only"]) : onIndex + 1;
+      const tableParts = readDdlQualifiedName(tokens, tableStart, to);
       if (tableParts) out.push({ parts: tableParts, keep: 1, qualifiable: true, kind: "table" });
       return;
     }

@@ -147,6 +147,18 @@ describe("applyDdlSchemaQualifier (#15020)", () => {
     expect(qualified).toBe(['CREATE TABLE "APP"."ORDERS" ("ID" NUMBER);', 'CREATE INDEX "APP"."IDX_ORDERS_ID" ON "APP"."ORDERS" ("ID");', 'ALTER TABLE "APP"."ORDERS" ADD CONSTRAINT "PK_ORDERS" PRIMARY KEY ("ID") USING INDEX "APP"."IDX_ORDERS_ID";'].join("\n"));
   });
 
+  it("qualifies the table after PostgreSQL ON ONLY and preserves the modifier in both directions", () => {
+    const options = { dialect: "postgres", databaseType: "postgres", schema: "sales", includeSchema: true } as const;
+    const bare = "CREATE INDEX ix ON ONLY orders (id);";
+    const qualified = 'CREATE INDEX ix ON ONLY "sales".orders (id);';
+    const explicit = "CREATE INDEX ix ON ONLY archive.orders (id);";
+    expect(applyDdlSchemaQualifier(bare, options)).toBe(qualified);
+    expect(applyDdlSchemaQualifier(explicit, options)).toBe(explicit);
+    expect(applyDdlSchemaQualifier(qualified, { ...options, includeSchema: false })).toBe(bare);
+    expect(applyDdlSchemaQualifier(bare, { ...options, includeSchema: false })).toBe(bare);
+    expect(applyDdlSchemaQualifier('CREATE INDEX ix ON "ONLY" (id);', options)).toBe('CREATE INDEX ix ON "sales"."ONLY" (id);');
+  });
+
   it("follows PostgreSQL rules: never prefixes CREATE INDEX or CREATE TRIGGER names, but qualifies ON table and ALTER TABLE ONLY", () => {
     const ddl = [
       'CREATE TABLE "orders" ("id" bigint);',

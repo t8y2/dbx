@@ -736,7 +736,7 @@ async fn execute_table_export_count(
         // COUNT(*) 跑完（否则点“停止”在 COUNT 阶段毫无反应）。取消时返回 Err，调用方
         // 会将其视作 total_rows=None 并继续，由后续 is_export_cancelled 收尾为已取消。
         return tokio::select! {
-            result = execute_read_on_pool(state, pool_key, sql) => result,
+            result = Box::pin(execute_read_on_pool(state, pool_key, sql)) => result,
             _ = cancel_token.cancelled() => Err("table export count cancelled".to_string()),
         };
     }
@@ -981,7 +981,7 @@ async fn fetch_table_export_batch(
         };
     }
 
-    fetch_paginated_table_export_batch(
+    Box::pin(fetch_paginated_table_export_batch(
         state,
         pool_key,
         request,
@@ -993,7 +993,7 @@ async fn fetch_table_export_batch(
         last_pk_values,
         offset,
         active_batch_size,
-    )
+    ))
     .await
 }
 
@@ -1051,14 +1051,14 @@ async fn close_table_export_cursor_if_open(
         }
         TableExportCursorSession::ExternalDriver(session_id) => {
             let client_session_id = table_export_client_session_id(&request.export_id);
-            close_query_session(
+            Box::pin(close_query_session(
                 state,
                 &request.connection_id,
                 &request.database,
                 &session_id,
                 Some(&client_session_id),
                 None,
-            )
+            ))
             .await
             .map(|_| ())
         }
@@ -1753,7 +1753,7 @@ pub async fn export_table_data_with_cleanup(
     };
     let cleanup_error = std::sync::Mutex::new(None);
     let mut duckdb_snapshot = None;
-    let result = export_table_data_core_inner(
+    let result = Box::pin(export_table_data_core_inner(
         state,
         request,
         output_path,
@@ -1762,7 +1762,7 @@ pub async fn export_table_data_with_cleanup(
         &cleanup_error,
         &mut duckdb_snapshot,
         xlsx_font_family,
-    )
+    ))
     .await;
     if let Some(cancel_watcher) = cancel_watcher {
         cancel_watcher.abort();
@@ -1926,13 +1926,13 @@ async fn export_table_data_core_inner(
         let needs_column_metadata =
             requested_sql_export_needs_column_metadata(db_type, &request.format) || xlsx_needs_types;
         let (mut column_types, mut column_extras) = if needs_column_metadata {
-            let table_columns = crate::schema::get_columns_core(
+            let table_columns = Box::pin(crate::schema::get_columns_core(
                 state,
                 &request.connection_id,
                 &request.database,
                 request.schema.as_deref().unwrap_or(""),
                 &request.table_name,
-            )
+            ))
             .await?;
             (
                 resolve_requested_export_column_types(db_type, &col_names, &requested_column_types, &table_columns),
@@ -1953,13 +1953,13 @@ async fn export_table_data_core_inner(
         }
         (col_names, column_types, column_extras, primary_keys)
     } else {
-        let columns = crate::schema::get_columns_core(
+        let columns = Box::pin(crate::schema::get_columns_core(
             state,
             &request.connection_id,
             &request.database,
             request.schema.as_deref().unwrap_or(""),
             &request.table_name,
-        )
+        ))
         .await?;
         let mut col_names: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
         let mut column_types: Vec<Option<String>> = columns.iter().map(|c| Some(c.data_type.clone())).collect();
@@ -1976,14 +1976,14 @@ async fn export_table_data_core_inner(
             .iter()
             .any(|extra| extra.as_deref().is_some_and(|e| e.to_ascii_lowercase().contains("identity")))
     {
-        if let Ok(ddl) = crate::schema::get_table_ddl_core(
+        if let Ok(ddl) = Box::pin(crate::schema::get_table_ddl_core(
             state,
             &request.connection_id,
             &request.database,
             request.schema.as_deref().unwrap_or(""),
             &request.table_name,
             None,
-        )
+        ))
         .await
         {
             if crate::data::database_export::is_dameng_auto_increment_ddl(&ddl) {
@@ -2145,7 +2145,7 @@ async fn export_table_data_core_inner(
         error_message: None,
     });
 
-    if try_export_native_table_stream(
+    if Box::pin(try_export_native_table_stream(
         state,
         &pool_key,
         request,
@@ -2164,7 +2164,7 @@ async fn export_table_data_core_inner(
         on_progress,
         cancellation,
         xlsx_font_family,
-    )
+    ))
     .await?
     {
         return Ok(());
@@ -2193,7 +2193,7 @@ async fn export_table_data_core_inner(
             },
         ));
         let sql = table_cursor_sql(request, &sql_context, query_col_names.as_ref(), &column_types, &primary_keys);
-        snapshot.materialize(state, &sql, row_limit, Some(cancel_token.clone())).await?;
+        Box::pin(snapshot.materialize(state, &sql, row_limit, Some(cancel_token.clone()))).await?;
     }
 
     cancellation.ensure_active()?;

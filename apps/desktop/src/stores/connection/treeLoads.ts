@@ -4,6 +4,8 @@ import { findSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
 import { TreeNodeLoadRegistry, type TreeNodeLoadHandle } from "@/lib/metadata/treeNodeLoadHandle";
 
 export interface LoadTreeOptions {
+  background?: boolean;
+  isCurrent?: () => boolean;
   force?: boolean;
   connectedOnly?: boolean;
   expectedSidebarSearchQuery?: string;
@@ -12,6 +14,7 @@ export interface LoadTreeOptions {
   // cannot be reached must not leave the raw driver error on the node (see
   // withSidebarSearchLoad).
   sidebarSearch?: boolean;
+  visibilityOnly?: boolean;
   // Explicit actions can load the unfiltered backing group while the global search
   // continues to control presentation; normal watcher refreshes still reject mismatches.
   allowGlobalSearchMismatch?: boolean;

@@ -325,6 +325,24 @@ Kafka 查看消息只需 **Read**（只读）权限，且不会提交消费位�
 - 每个批次在其完整执行期间都会使用独占连接，因此临时表和 `SET` 状态可在批内语句之间保留。若要跨多次 MCP 调用保留这些状态，先用 `dbx_open_session` 打开会话，再传入其 `session_id`。
 - Redis 和 MongoDB 连接不支持 `dbx_execute_batch`。
 
+### 执行本地 SQL 文件
+
+使用本机 stdio 服务时，将 `DBX_MCP_SQL_DIR` 设为存放已审核脚本的专用目录绝对路径，并重启服务。请只允许可信用户修改该目录。单个文件最大为 8 MiB。`sql` 和 `sql_file` 必须且只能填写一个。
+
+```json
+{
+  "name": "dbx_execute_batch",
+  "arguments": {
+    "connection_name": "Reporting",
+    "database": "analytics",
+    "sql_file": "daily report.sql",
+    "continue_on_error": false
+  }
+}
+```
+
+`sql_file` 只接受目录内的普通 `.sql` 文件名，不支持子目录、符号链接、网址或桌面端的 `-- @dbx` 和 `-- @include` 指令。文件沿用 DBX 的 SQL 编码识别规则。目标连接、数据库范围、审批、事务设置和历史记录均沿用内联 SQL 的处理方式，历史记录和结果中可能包含脚本内容。默认关闭本地文件访问，Streamable HTTP 下不可用。
+
 ## 有状态查询会话
 
 普通 `dbx_execute_query` 调用彼此独立。需要保持数据库 Session 状态时，先调用 `dbx_open_session`，再把返回的 `sessionId` 传给后续 `dbx_execute_query` 或 `dbx_execute_batch`：
@@ -561,6 +579,7 @@ MCP 设置页的三个页签使用界面中的名称：**接入方式**、**能�
 | `DBX_WEB_MCP_ALLOWED_ORIGINS` | 原生 Web MCP 的浏览器 Origin allowlist，逗号分隔 |
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` 强制本次运行只读，包括已配置的分组、连接和单库权限；`1`/`true` 不会扩大中央策略授权。适用于本地和 Web 后端。 |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | 兼容旧配置：限制为一个连接 ID |
+| `DBX_MCP_SQL_DIR` | `dbx_execute_batch.sql_file` 读取脚本的绝对目录，仅限本机 stdio，默认关闭 |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | 兼容旧配置：限制为多个连接 ID |
 | `DBX_MCP_SCOPE_GROUP_IDS` | 逗号分隔的分组 ID，包含子分组。推荐使用稳定 ID |
 | `DBX_MCP_SCOPE_GROUPS` | 从根分组开始的完整路径，区分大小写并保留首尾空格，例如 `开发/甲,开发/乙`。未设置时可用 `DBX_MCP_SCOPE_GROUP`。重名路径请改用 ID |

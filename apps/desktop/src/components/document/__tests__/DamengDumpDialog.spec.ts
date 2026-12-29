@@ -48,6 +48,11 @@ it("blocks conflicting dexp options, clears them on reopen and submits only expo
   await vi.waitFor(() => expect(options()?.value).toBe(""));
   const launch = [...document.querySelectorAll("button")].find((el) => el.textContent?.trim() === i18n.global.t("damengDump.startExport"))!;
   await input(document.querySelector<HTMLInputElement>('[role="dialog"] input')!, "/samples/test.dmp");
+  const help = document.querySelector("#dameng-options-help")?.textContent;
+  expect(help).toContain("PARALLEL (1–100)");
+  expect(help).toContain("TABLE_PARALLEL (1–50)");
+  await input(options()!, "TABLE_PARALLEL=51");
+  expect(launch.disabled).toBe(true);
   await input(options()!, "FILE=other");
   expect(launch.disabled).toBe(true);
   expect(start).not.toHaveBeenCalled();

@@ -135,9 +135,10 @@ impl DamengExportOptions {
                     matches!(value.as_str(), "Y" | "N")
                 }
                 "PARALLEL" | "TABLE_PARALLEL" => {
+                    let limit = if key == "PARALLEL" { 100 } else { 50 };
                     !value.starts_with('0')
                         && value.bytes().all(|b| b.is_ascii_digit())
-                        && value.parse::<u16>().is_ok_and(|v| (1..=128).contains(&v))
+                        && value.parse::<u16>().is_ok_and(|v| (1..=limit).contains(&v))
                 }
                 _ => false,
             };
@@ -341,6 +342,13 @@ mod tests {
     }
 
     #[test]
+    fn dexp_parallelism_uses_the_documented_limits_for_each_option() {
+        for line in ["PARALLEL=100\ntable_parallel=1", "parallel=1\nTABLE_PARALLEL=50"] {
+            assert!(DamengExportOptions::parse(DamengDumpKind::Export, line).is_ok());
+        }
+    }
+
+    #[test]
     fn dexp_options_reject_reserved_duplicate_and_invalid_values_without_echoing_them() {
         for line in [
             "\u{85}PARALLEL=2",
@@ -357,7 +365,10 @@ mod tests {
             "INDEXES=N\0",
             "COMPRESS=",
             "PARALLEL=0",
-            "PARALLEL=129",
+            "PARALLEL=101",
+            "TABLE_PARALLEL=0",
+            "TABLE_PARALLEL=51",
+            "TABLE_PARALLEL=128",
             "PARALLEL=02",
             "TABLE_PARALLEL=+1",
         ] {

@@ -12,7 +12,7 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
-import { dexpFlags, dexpParallelism, invalidDexpOptionLine } from "@/lib/backend/damengExportOptions";
+import { dexpFlags, dexpParallelismHelp, invalidDexpOptionLine } from "@/lib/backend/damengExportOptions";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
 import * as api from "@/lib/backend/api";
@@ -232,7 +232,7 @@ function close() {
               class="block w-full rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               :placeholder="'PARALLEL=4\nCOMPRESS=Y'"
             />
-            <p id="dameng-options-help" class="text-xs text-muted-foreground">{{ dexpFlags.join(", ") }} (Y/N) · {{ dexpParallelism.join(", ") }} (1–128)</p>
+            <p id="dameng-options-help" class="text-xs text-muted-foreground">{{ dexpFlags.join(", ") }} (Y/N) · {{ dexpParallelismHelp }}</p>
             <p v-if="invalidOptionLine" role="alert" class="text-xs text-destructive">{{ t("damengDump.invalidOption", { line: invalidOptionLine }) }}</p>
           </div>
           <div v-if="!exporting" class="grid grid-cols-1 gap-3 sm:grid-cols-2">

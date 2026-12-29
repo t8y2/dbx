@@ -5,7 +5,8 @@ import type InlineLayout from "sql-formatter/dist/esm/formatter/InlineLayout.js"
 import type Layout from "sql-formatter/dist/esm/formatter/Layout.js";
 import type { WS } from "sql-formatter/dist/esm/formatter/Layout.js";
 import type Params from "sql-formatter/dist/esm/formatter/Params.js";
-import type { AstNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
+import type { AstNode, CaseElseNode, CaseWhenNode, CommentNode, KeywordNode, StatementNode } from "sql-formatter/dist/esm/parser/ast.js";
+import type { SqlFormatterCaseWhenLayout } from "../sqlFormatterConfig";
 
 /**
  * Access to sql-formatter's bundled parser and layout machinery.
@@ -191,15 +192,104 @@ export function renderInline(engine: SqlFormatterEngine, nodes: AstNode[], diale
   }
 }
 
+function hasBreakComment(comments: readonly CommentNode[] | undefined): boolean {
+  return Boolean(comments?.some((comment) => comment.type !== "block_comment" || /[\r\n]/.test(comment.precedingWhitespace ?? "") || /[\r\n]/.test(comment.text)));
+}
+
+/**
+ * Decides whether a CASE branch's result expression must break onto an indented
+ * new line after `THEN` / `ELSE`.
+ *
+ * - `newLine` always breaks.
+ * - `inline` keeps scalar/expression results on the same line, while still
+ *   breaking safely for nested `CASE ... END` blocks or line/multiline comments
+ *   that would otherwise swallow the result expression.
+ */
+export function shouldBreakCaseBranchResult(caseWhenLayout: SqlFormatterCaseWhenLayout, branchKw: KeywordNode, result: readonly AstNode[]): boolean {
+  if (caseWhenLayout === "newLine") return true;
+  if (caseWhenLayout !== "inline") return false;
+  if (hasBreakComment(branchKw.trailingComments)) return true;
+  const first = result[0];
+  if (!first) return false;
+  if (first.type === "case_expression" || first.type === "line_comment" || first.type === "disable_comment") return true;
+  if (first.type === "block_comment" && (/[\r\n]/.test(first.precedingWhitespace ?? "") || /[\r\n]/.test(first.text))) return true;
+  return hasBreakComment(first.leadingComments);
+}
+
+interface CaseAwareExpressionFormatterBase {
+  cfg: Record<string, unknown>;
+  dialectCfg: Dialect["formatOptions"];
+  params: InstanceType<ParamsCtor>;
+  layout: Layout;
+  inline: boolean;
+  enclosingParenthesis?: string;
+  format(nodes: AstNode[]): Layout;
+  formatNode(node: AstNode): void;
+  formatNodeWithoutComments(node: AstNode): void;
+  formatComments(comments?: CommentNode[]): void;
+  formatSubExpression(nodes: AstNode[], enclosingParenthesis?: string): Layout;
+  formatCaseWhen(node: CaseWhenNode): void;
+  formatCaseElse(node: CaseElseNode): void;
+}
+
+type CaseAwareExpressionFormatterCtor = new (args: { cfg: Record<string, unknown>; dialectCfg: Dialect["formatOptions"]; params: InstanceType<ParamsCtor>; layout: Layout; inline?: boolean; enclosingParenthesis?: string }) => CaseAwareExpressionFormatterBase;
+
+export function createCaseWhenExpressionFormatterClass(engine: SqlFormatterEngine, caseWhenLayout: SqlFormatterCaseWhenLayout): CaseAwareExpressionFormatterCtor {
+  const Base = engine.ExpressionFormatter as unknown as CaseAwareExpressionFormatterCtor;
+  if (caseWhenLayout === "auto") return Base;
+
+  const ws: typeof WS = engine.WS;
+  return class CaseWhenExpressionFormatter extends Base {
+    override formatSubExpression(nodes: AstNode[], enclosingParenthesis = this.enclosingParenthesis): Layout {
+      return new CaseWhenExpressionFormatter({
+        cfg: this.cfg,
+        dialectCfg: this.dialectCfg,
+        params: this.params,
+        layout: this.layout,
+        inline: this.inline,
+        enclosingParenthesis,
+      }).format(nodes);
+    }
+
+    private formatCaseBranchResult(branchKw: KeywordNode, result: AstNode[]): void {
+      if (!shouldBreakCaseBranchResult(caseWhenLayout, branchKw, result)) {
+        this.formatNode(branchKw);
+        this.layout = this.formatSubExpression(result);
+        return;
+      }
+      this.formatComments(branchKw.leadingComments);
+      this.formatNodeWithoutComments(branchKw);
+      this.layout.indentation.increaseBlockLevel();
+      this.formatComments(branchKw.trailingComments);
+      this.layout.add(ws.NEWLINE, ws.INDENT);
+      this.layout = this.formatSubExpression(result);
+      this.layout.indentation.decreaseBlockLevel();
+    }
+
+    override formatCaseWhen(node: CaseWhenNode): void {
+      this.layout.add(ws.NEWLINE, ws.INDENT);
+      this.formatNode(node.whenKw);
+      this.layout = this.formatSubExpression(node.condition);
+      this.formatCaseBranchResult(node.thenKw, node.result);
+    }
+
+    override formatCaseElse(node: CaseElseNode): void {
+      this.layout.add(ws.NEWLINE, ws.INDENT);
+      this.formatCaseBranchResult(node.elseKw, node.result);
+    }
+  };
+}
+
 /** Creates the inline/block renderer pair for one dialect and configuration. */
-export function createRenderers(engine: SqlFormatterEngine, dialect: Dialect, cfg: Record<string, unknown>, params: InstanceType<ParamsCtor>, indentWidth: number): SqlLayoutRenderers {
+export function createRenderers(engine: SqlFormatterEngine, dialect: Dialect, cfg: Record<string, unknown>, params: InstanceType<ParamsCtor>, indentWidth: number, caseWhenLayout: SqlFormatterCaseWhenLayout = "auto"): SqlLayoutRenderers {
   const indent = " ".repeat(Math.max(1, indentWidth));
   const alwaysDenseOperators = dialect.formatOptions.alwaysDenseOperators ?? [];
+  const BlockFormatter = createCaseWhenExpressionFormatterClass(engine, caseWhenLayout);
   return {
     inline: (nodes, width) => renderInline(engine, nodes, dialect, cfg, params, width),
     block: (nodes) => {
       const layout = new engine.Layout(new engine.Indentation(indent));
-      const formatter = new engine.ExpressionFormatter({
+      const formatter = new BlockFormatter({
         cfg: cfg as never,
         dialectCfg: dialect.formatOptions,
         params: params as never,

@@ -10236,6 +10236,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "왼쪽 (기본값)",
     webLogoPositionRight: "오른쪽",
     webLogoPositionHidden: "숨김",
+    windowDragThreshold: "창 끌기 시작 거리",
     windowControlsStyle: "창 제어 버튼 스타일",
     windowControlsStyleDescription: "오른쪽 상단의 최소화, 최대화, 닫기 버튼 스타일을 선택합니다.",
     windowControlsStyleNative: "시스템 기본값",

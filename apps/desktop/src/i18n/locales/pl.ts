@@ -9917,6 +9917,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Po lewej (domyślnie)",
     webLogoPositionRight: "Prawo",
     webLogoPositionHidden: "Ukryte",
+    windowDragThreshold: "Próg przeciągania okna",
     windowControlsStyle: "Styl przycisków okna",
     windowControlsStyleDescription: "Wybierz styl przycisków minimalizacji, maksymalizacji i zamykania w prawym górnym rogu.",
     windowControlsStyleNative: "Domyślny systemowy",

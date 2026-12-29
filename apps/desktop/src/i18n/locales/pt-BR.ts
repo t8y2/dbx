@@ -10468,6 +10468,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Esquerda (padrão)",
     webLogoPositionRight: "Direita",
     webLogoPositionHidden: "Oculto",
+    windowDragThreshold: "Distância mínima para arrastar a janela",
     windowControlsStyle: "Estilo dos botões da janela",
     windowControlsStyleDescription: "Escolha o estilo dos botões minimizar, maximizar e fechar no canto superior direito.",
     windowControlsStyleNative: "Padrão do sistema",

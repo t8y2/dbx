@@ -1,3 +1,4 @@
+import { DEFAULT_WINDOW_DRAG_THRESHOLD, normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -1231,6 +1232,7 @@ export interface EditorSettings {
   tabGroupFollowsSidebar: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
+  windowDragThreshold: number;
   windowControlsStyle: WindowControlsStyle;
   pageSize: number;
   tableOpenPageSize: number;
@@ -1738,6 +1740,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabGroupFollowsSidebar: false,
   appLayout: "classic",
   webLogoPosition: "left",
+  windowDragThreshold: DEFAULT_WINDOW_DRAG_THRESHOLD,
   windowControlsStyle: "native",
   pageSize: 100,
   tableOpenPageSize: 100,
@@ -2614,6 +2617,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
+    windowDragThreshold: normalizeWindowDragThreshold(settings.windowDragThreshold),
     windowControlsStyle: normalizeWindowControlsStyle(settings.windowControlsStyle),
     pageSize: normalizeResultPageSize(settings.pageSize),
     tableOpenPageSize: normalizeResultPageSize(settings.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize),
@@ -3719,6 +3723,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);
+    if (partial.windowDragThreshold !== undefined) editorSettings.value.windowDragThreshold = normalizeWindowDragThreshold(partial.windowDragThreshold);
     if (partial.windowControlsStyle !== undefined) editorSettings.value.windowControlsStyle = normalizeWindowControlsStyle(partial.windowControlsStyle);
     if (partial.pageSize !== undefined) editorSettings.value.pageSize = normalizeResultPageSize(partial.pageSize);
     if (partial.tableOpenPageSize !== undefined) editorSettings.value.tableOpenPageSize = normalizeResultPageSize(partial.tableOpenPageSize, DEFAULT_EDITOR_SETTINGS.tableOpenPageSize);

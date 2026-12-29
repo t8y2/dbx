@@ -1,3 +1,4 @@
+import { normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
 import { HOVER_TOOLTIP_DELAY_MAX, HOVER_TOOLTIP_DELAY_MIN, SIDEBAR_HOVER_DELAY_MIN, SIDEBAR_HOVER_DELAY_MAX } from "@/lib/sidebar/sidebarHoverSettings";
 import { EDITOR_SETTINGS_DRAFT_KEYS, editorSettingsDraftFromSettings, type EditorSettingsDraftKey, type EditorSettingsImportPatch } from "./editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, type ToolbarItemKey } from "./toolbarCustomization";
@@ -182,6 +183,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "toolbarItemOrder",
     "welcomePageMode",
     "webLogoPosition",
+    "windowDragThreshold",
     "windowControlsStyle",
     "sidebarConnectionIconStyle",
     "disconnectConnectionsOnExit",
@@ -530,6 +532,7 @@ const PASS_THROUGH_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (val
   aiSqlApplyTargetMode: (value) => value === "current" || value === "first" || value === "new",
   appLayout: (value) => value === "separated" || value === "classic",
   webLogoPosition: (value) => value === "left" || value === "right" || value === "hidden",
+  windowDragThreshold: (value) => value === normalizeWindowDragThreshold(value),
   windowControlsStyle: (value) => value === "native" || value === "traffic-lights",
   resultTabNamingMode: (value) => value === "source" || value === "ordinal" || value === "comment",
   activeCustomThemeId: (value) => typeof value === "string" && value.trim().length > 0,

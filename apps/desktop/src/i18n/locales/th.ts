@@ -12068,6 +12068,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "ซ้าย (ค่าเริ่มต้น)",
     webLogoPositionRight: "ขวา",
     webLogoPositionHidden: "ซ่อนอยู่",
+    windowDragThreshold: "ระยะเริ่มลากหน้าต่าง",
     windowControlsStyle: "รูปแบบปุ่มควบคุมหน้าต่าง",
     windowControlsStyleDescription: "เลือกรูปแบบของปุ่มย่อ ขยาย และปิดที่มุมขวาบน",
     windowControlsStyleNative: "ค่าเริ่มต้นของระบบ",

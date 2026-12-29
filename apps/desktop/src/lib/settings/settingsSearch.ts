@@ -431,6 +431,13 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.webLogoPositionLeft", "settings.webLogoPositionRight", "settings.webLogoPositionHidden"],
   },
   {
+    id: "appearance-window-drag-threshold",
+    category: "appearance",
+    titleKey: "settings.windowDragThreshold",
+    targetId: "appearance-window-drag-threshold",
+    visible: (context) => !context.isWeb && getPlatform() === "windows",
+  },
+  {
     id: "appearance-window-controls-style",
     category: "appearance",
     titleKey: "settings.windowControlsStyle",

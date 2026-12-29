@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { windowDragThresholdReached } from "@/lib/settings/windowDragThreshold";
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -283,7 +284,6 @@ function cycleThemeMode() {
   toast(`${t("toolbar.theme")}: ${themeModeLabel(next)}`, 1600);
 }
 
-const toolbarDragThreshold = 4;
 let toolbarDragStart: { pointerId: number; x: number; y: number } | undefined;
 
 function toolbarDragTarget(e: MouseEvent): HTMLElement | undefined {
@@ -312,7 +312,7 @@ function onToolbarPointerMove(e: PointerEvent) {
     clearToolbarDrag(e);
     return;
   }
-  if (Math.max(Math.abs(e.clientX - start.x), Math.abs(e.clientY - start.y)) < toolbarDragThreshold) return;
+  if (!windowDragThresholdReached(start, e, settingsStore.editorSettings.windowDragThreshold)) return;
 
   // On Windows a quick activation click can end before Tauri enters its native move loop.
   clearToolbarDrag(e);

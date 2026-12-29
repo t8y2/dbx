@@ -9197,6 +9197,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "左側（預設）",
     webLogoPositionRight: "右側",
     webLogoPositionHidden: "隱藏",
+    windowDragThreshold: "視窗拖曳門檻",
     windowControlsStyle: "視窗控制按鈕樣式",
     windowControlsStyleDescription: "自訂右上角最小化、最大化與關閉按鈕的顯示樣式。",
     windowControlsStyleNative: "系統預設",

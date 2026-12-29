@@ -11693,6 +11693,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Слева (по умолчанию)",
     webLogoPositionRight: "Справа",
     webLogoPositionHidden: "Скрыть",
+    windowDragThreshold: "Порог перетаскивания окна",
     windowControlsStyle: "Стиль кнопок окна",
     windowControlsStyleDescription: "Выберите стиль кнопок сворачивания, разворачивания и закрытия в правом верхнем углу.",
     windowControlsStyleNative: "Системный по умолчанию",

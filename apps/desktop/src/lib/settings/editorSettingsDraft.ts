@@ -1,3 +1,4 @@
+import { normalizeWindowDragThreshold } from "@/lib/settings/windowDragThreshold";
 import { normalizeHoverTooltipDelayMs, normalizeSidebarHoverDelay } from "@/lib/sidebar/sidebarHoverSettings";
 import { normalizeCompletionAutoActivationDelay, normalizeConnectionTabTitleFormat, normalizeDuplicateTabTitleMode, normalizeTabDoubleClickAction, type EditorSettings } from "@/stores/settingsStore";
 import { normalizeBackgroundImageSettings } from "@/lib/app/appBackgroundImage";
@@ -73,6 +74,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "appLayout",
   "crossWindowTabDragPreviewEnabled",
   "webLogoPosition",
+  "windowDragThreshold",
   "windowControlsStyle",
   "tabLayout",
   "tabWrapMaxRows",
@@ -301,6 +303,7 @@ function normalizedDraftValue(key: EditorSettingsDraftKey, value: unknown): unkn
   if (key === "duplicateTabTitleMode") return normalizeDuplicateTabTitleMode(value);
   if (key === "connectionTabTitleFormat") return normalizeConnectionTabTitleFormat(value);
   if (key === "webLogoPosition") return value === "right" || value === "hidden" ? value : "left";
+  if (key === "windowDragThreshold") return normalizeWindowDragThreshold(value);
   if (key === "windowControlsStyle") return value === "traffic-lights" ? "traffic-lights" : "native";
   if (key === "aiSqlApplyTargetMode") return normalizeAiSqlApplyTargetMode(value);
   if (key === "colorizeConnectionTabsScope") return value === "active" ? "active" : "all";

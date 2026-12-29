@@ -8631,6 +8631,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Sol (Varsayılan)",
     webLogoPositionRight: "Sağ",
     webLogoPositionHidden: "Gizli",
+    windowDragThreshold: "Pencere sürükleme eşiği",
     windowControlsStyle: "Pencere kontrol düğmeleri stili",
     windowControlsStyleDescription: "Sağ üst köşedeki simge durumuna küçült, büyüt ve kapat düğmelerinin stilini seçin.",
     windowControlsStyleNative: "Sistem varsayılanı",

@@ -10611,6 +10611,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Gauche (par défaut)",
     webLogoPositionRight: "Droite",
     webLogoPositionHidden: "Masqué",
+    windowDragThreshold: "Seuil de déplacement de la fenêtre",
     windowControlsStyle: "Style des boutons de fenêtre",
     windowControlsStyleDescription: "Choisissez le style des boutons réduire, agrandir et fermer en haut à droite.",
     windowControlsStyleNative: "Par défaut du système",

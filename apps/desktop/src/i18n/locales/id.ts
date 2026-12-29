@@ -9495,6 +9495,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Kiri (Default)",
     webLogoPositionRight: "Kanan",
     webLogoPositionHidden: "Tersembunyi",
+    windowDragThreshold: "Ambang seret jendela",
     windowControlsStyle: "Gaya tombol kontrol jendela",
     windowControlsStyleDescription: "Pilih gaya tombol perkecil, perbesar, dan tutup di sudut kanan atas.",
     windowControlsStyleNative: "Bawaan sistem",

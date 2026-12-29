@@ -10495,6 +10495,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "左側（既定）",
     webLogoPositionRight: "右側",
     webLogoPositionHidden: "非表示",
+    windowDragThreshold: "ウィンドウのドラッグ開始距離",
     windowControlsStyle: "ウィンドウ操作ボタンのスタイル",
     windowControlsStyleDescription: "右上の最小化・最大化・閉じるボタンの表示スタイルを選択します。",
     windowControlsStyleNative: "システム既定",

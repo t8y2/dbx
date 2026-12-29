@@ -8745,6 +8745,7 @@ export default withEnglishFallback({
     webLogoPositionLeft: "Sol (Defolt)",
     webLogoPositionRight: "Sağ",
     webLogoPositionHidden: "Gizli",
+    windowDragThreshold: "Pəncərəni sürükləmə həddi",
     windowControlsStyle: "Pəncərə idarəetmə düymələri üslubu",
     windowControlsStyleDescription: "Yuxarı sağ küncdəki kiçilt, böyüt və bağla düymələrinin üslubunu seçin.",
     windowControlsStyleNative: "Sistem standartı",

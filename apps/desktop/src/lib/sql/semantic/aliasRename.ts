@@ -496,6 +496,7 @@ export function resolveSqlAliasRenameTarget(statementSql: string, cursorOrSelect
   }
 
   const cteScopes = parseCteScopes(stmtTokens, dialect);
+  const unqualifiedTables = new Map<number, string>();
   const blocks: QueryBlock[] = [];
   const sourceTokenStarts = new Set<number>();
   const allGroups: AliasSymbolGroup[] = [];
@@ -605,6 +606,8 @@ export function resolveSqlAliasRenameTarget(statementSql: string, cursorOrSelect
             }
             continue;
           }
+          // FROM orders AS o still resolves "orders" before introducing "o".
+          unqualifiedTables.set(singleEntry.index, refKey);
         }
 
         if (source.aliasSpan) continue;
@@ -742,6 +745,20 @@ export function resolveSqlAliasRenameTarget(statementSql: string, cursorOrSelect
     const activeOccurrence = occurrences.find((span) => spanMatchesSelection(span, selection));
     if (!activeOccurrence) continue;
 
+    const conflictingKeys = collectConflictingKeys(group);
+    if (group.kind === "cte") {
+      // The new CTE name can capture a physical table even in a different
+      // branch that never referenced this CTE. Respect its visibility range.
+      for (const scope of cteScopes) {
+        const definition = scope.definitions.get(group.key);
+        if (definition?.group !== group) continue;
+        for (const [index, key] of unqualifiedTables) {
+          if (index >= definition.visibleStart && index < definition.visibleEnd) conflictingKeys.add(key);
+        }
+        break;
+      }
+    }
+
     return {
       kind: group.kind,
       currentName: statementSql.slice(group.declaration.start, group.declaration.end),
@@ -749,7 +766,7 @@ export function resolveSqlAliasRenameTarget(statementSql: string, cursorOrSelect
       declaration: group.declaration,
       occurrences,
       activeOccurrence,
-      conflictingKeys: collectConflictingKeys(group),
+      conflictingKeys,
     };
   }
 

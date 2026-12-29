@@ -142,6 +142,19 @@ describe("sql semantic alias rename", () => {
     expect(renameAt(twoCtes, "a.id", "b").plan).toEqual({ ok: false, reason: "conflict", detail: "b" });
   });
 
+  it("blocks CTE names that would capture unqualified tables anywhere in scope, even when aliased", () => {
+    const sql = "WITH src AS (SELECT 1 AS id) SELECT * FROM src s JOIN orders o ON s.id = o.id";
+    const conflict = { ok: false, reason: "conflict", detail: "orders" };
+    expect(renameAt(sql, "src", "orders").plan).toEqual(conflict);
+    expect(renameAt("WITH src AS (SELECT 1 AS id) SELECT * FROM src UNION ALL SELECT * FROM orders", "src", "orders").plan).toEqual(conflict);
+    expect(renameAt("WITH src AS (SELECT 1 AS id), q AS (SELECT * FROM orders o) SELECT * FROM src", "src", "orders").plan).toEqual(conflict);
+
+    const qualified = sql.replace("JOIN orders", "JOIN public.orders");
+    expect(renameAt(qualified, "src", "orders").output).toBe(qualified.replaceAll("src", "orders"));
+    const body = "WITH src AS (SELECT * FROM orders o) SELECT * FROM src";
+    expect(renameAt(body, "src", "orders").output).toBe(body.replaceAll("src", "orders"));
+  });
+
   it("isolates UNION branches and multiple statements separated by semicolons", () => {
     const unionSql = "SELECT u.id FROM users u UNION ALL SELECT u.id FROM admins u";
     expect(renameAt(unionSql, "u.id", "usr", {}, 0).output).toBe("SELECT usr.id FROM users usr UNION ALL SELECT u.id FROM admins u");

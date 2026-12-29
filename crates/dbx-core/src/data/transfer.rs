@@ -14262,7 +14262,7 @@ fn rebuild_rename_table_sql(
         schema: if target_schema.is_empty() { None } else { Some(target_schema.to_string()) },
         old_name: old_name.to_string(),
         new_name: new_name.to_string(),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -14288,7 +14288,7 @@ fn rebuild_drop_table_sql(
         // been broken explicitly, so CASCADE is a narrow safety net for objects that
         // metadata could not see, not the mechanism the cleanup relies on.
         cascade: Some(true),
-        identifier_quote: None,
+        identifier_quote: target_quote.map(str::to_owned),
     })
 }
 
@@ -26494,6 +26494,17 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             rebuild_drop_table_sql(DatabaseType::OpenGauss, "public", "Order.Items", Some("\"")),
             r#"DROP TABLE "public"."Order.Items" CASCADE;"#
         );
+    }
+
+    #[test]
+    fn kingbase_rebuild_sql_uses_target_identifier_quote() {
+        let db = DatabaseType::Kingbase;
+        assert_eq!(
+            rebuild_rename_table_sql(db, "dst", "Order.Items", "bak`1", Some("`")).unwrap(),
+            "ALTER TABLE `dst`.`Order.Items` RENAME TO `bak``1`;"
+        );
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "bak`1", Some("`")), "DROP TABLE `dst`.`bak``1` CASCADE;");
+        assert_eq!(rebuild_drop_table_sql(db, "dst", "backup", None), r#"DROP TABLE "dst"."backup" CASCADE;"#);
     }
 
     #[test]

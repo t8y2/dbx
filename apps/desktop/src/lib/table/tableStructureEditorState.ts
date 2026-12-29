@@ -919,10 +919,14 @@ export function parseMysqlGeneratedColumnExtra(extra: string): { expression: str
   return { expression, storage };
 }
 
-export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: EditableStructureColumn[]): boolean {
+export function canEditKingbaseAutoIncrement(column: EditableStructureColumn, columns: EditableStructureColumn[], indexes: EditableStructureIndex[] = []): boolean {
   if (column.extra.autoIncrement) return true;
+  if (!column.isPrimaryKey || column.markedForDrop) return false;
+  // A persisted composite key can be ordered differently from the table columns.
+  const keyChanged = columns.some((item) => (!item.markedForDrop && item.isPrimaryKey) !== !!item.original?.is_primary_key);
+  const first = !keyChanged && indexes.find((index) => index.original?.is_primary)?.original?.columns[0];
   return (
-    column.isPrimaryKey &&
+    (first ? first === column.original?.name : columns.find((item) => !item.markedForDrop && item.isPrimaryKey)?.id === column.id) &&
     /^(?:tinyint|smallint|mediumint|int|integer|bigint|int2|int4|int8)(?:\s*\(\d+\))?(?:\s+unsigned)?$/i.test(column.dataType.trim()) &&
     !column.defaultValue.trim() &&
     !column.extra.identity &&

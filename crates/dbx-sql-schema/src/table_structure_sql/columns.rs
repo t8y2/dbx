@@ -352,12 +352,9 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
             StructureDialect::Postgres => {
-                let auto_increment = column.extra.as_ref().and_then(|extra| extra.auto_increment);
-                let original_auto_increment =
-                    original.extra.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("auto_increment"));
                 if coalesce_with_key {
                     mysql_primary_key_column_clauses.push(build_mysql_existing_column_clause(column, ""));
-                } else if kingbase_mysql && auto_increment.is_some_and(|enabled| enabled != original_auto_increment) {
+                } else if kingbase_mysql && super::column_alter::kingbase_auto_increment_changed(column) {
                     let clause = build_mysql_existing_column_clause(column, "");
                     statements.push(format!("ALTER TABLE {table} {clause};"));
                 } else {

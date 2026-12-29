@@ -10190,7 +10190,7 @@ watch(
                                 </template>
                               </template>
                               <label v-else-if="isKingbaseMysql && (column.isPrimaryKey || column.extra.autoIncrement) && !column.extra.identity" :class="structurePropertyLabelClass">
-                                <input v-model="column.extra.autoIncrement" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditKingbaseAutoIncrement(column, columns)" />
+                                <input v-model="column.extra.autoIncrement" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditKingbaseAutoIncrement(column, columns, indexes)" />
                                 <span>{{ t("structureEditor.autoIncrement") }}</span>
                               </label>
                               <!-- PostgreSQL: IDENTITY -->

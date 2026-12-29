@@ -285,9 +285,33 @@ pub(super) fn kingbase_auto_increment_error(options: &TableStructureSqlOptions) 
     if options.database_type != Some(DatabaseType::Kingbase) {
         return None;
     }
-    let mysql = kingbase_mysql(options.database_type, options.identifier_quote.as_deref());
+    // Existing primary key order comes from the index, new keys follow the draft.
+    let first = options
+        .indexes
+        .iter()
+        .filter_map(|i| i.original.as_ref())
+        .find(|i| i.is_primary)
+        .and_then(|i| i.columns.first())
+        .map(String::as_str);
+    kingbase_column_error(options.identifier_quote.as_deref(), &options.columns, first)
+}
+
+pub(super) fn kingbase_column_error(
+    identifier_quote: Option<&str>,
+    columns: &[EditableStructureColumn],
+    persisted_first: Option<&str>,
+) -> Option<String> {
+    let mysql = identifier_quote == Some("`");
     let mut found = false;
-    for column in options.columns.iter().filter(|c| !c.marked_for_drop) {
+    let key_changed = columns
+        .iter()
+        .any(|c| (!c.marked_for_drop && c.is_primary_key) != c.original.as_ref().is_some_and(|o| o.is_primary_key));
+    let persisted_first = if key_changed { None } else { persisted_first };
+    let mut seen_key = false;
+    for column in columns.iter().filter(|c| !c.marked_for_drop) {
+        let leads_key = column.is_primary_key
+            && persisted_first.map_or(!seen_key, |name| column.original.as_ref().is_some_and(|o| o.name == name));
+        seen_key |= column.is_primary_key;
         let original = column.original.as_ref().and_then(|c| c.extra.as_deref()).unwrap_or("").trim();
         let was_auto = original.eq_ignore_ascii_case("auto_increment");
         let auto = column.extra.as_ref().filter(|e| e.auto_increment == Some(true));
@@ -307,6 +331,9 @@ pub(super) fn kingbase_auto_increment_error(options: &TableStructureSqlOptions) 
             return Some("Kingbase MySQL mode supports only one AUTO_INCREMENT column.".to_string());
         }
         found = true;
+        if !leads_key && (!was_auto || (key_changed && column.is_primary_key)) {
+            return Some("Kingbase AUTO_INCREMENT must lead the primary key.".into());
+        }
         let existing_non_primary = was_auto && column.original.as_ref().is_some_and(|c| !c.is_primary_key);
         let base = column.data_type.trim().split(['(', ' ']).next().unwrap_or("").to_ascii_lowercase();
         if !matches!(

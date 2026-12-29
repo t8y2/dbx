@@ -812,7 +812,7 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
 		result, resultErr = s.executeReadQuery(opts, sqlText, start)
-		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) {
+		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) && canRetryKingbaseRead(sqlText) {
 			// gokb flags the physical connection as bad when Kingbase sends a
 			// response sequence it does not expect (`unexpected message 'C' in
 			// simple query execution`). database/sql will not hand that
@@ -847,7 +847,66 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
-// executeReadQuery runs one read-only statement and fully drains its result.
+// isQuerySQL identifies statements that return rows, including procedures
+// and DML RETURNING. Limit replay to simple reads and the functions used by
+// our sequence metadata queries. Skip anything we cannot classify.
+func canRetryKingbaseRead(sqlText string) bool {
+	keyword, i := sqlKeywordAt(sqlText, 0)
+	if keyword != "select" && keyword != "show" && keyword != "table" && keyword != "values" {
+		return false
+	}
+	// Keep a qualifier across whitespace and comments. An application can
+	// define a function named like a catalog builtin in another schema.
+	previous := ""
+	for i = skipSQLTrivia(sqlText, i); i < len(sqlText); i = skipSQLTrivia(sqlText, i) {
+		last := previous
+		previous = ""
+		switch sqlText[i] {
+		case '.':
+			previous = "."
+			if last == "pg_catalog" || last == "sys_catalog" {
+				previous = last + "."
+			}
+			i++
+		case ';', '(', '$', '`':
+			return false
+		case '\'', '"':
+			i = skipSQLQuoted(sqlText, i, sqlText[i])
+			if i < 0 {
+				return false
+			}
+		default:
+			if !isSQLWordStartByte(sqlText[i]) {
+				if sqlText[i] >= 0x80 {
+					return false
+				}
+				i++
+				continue
+			}
+			keyword, i = sqlKeywordAt(sqlText, i)
+			previous = keyword
+			if strings.HasSuffix(last, ".") {
+				previous = last + keyword
+			}
+			if keyword == "into" || keyword == "nextval" || keyword == "for" {
+				return false
+			}
+			i = skipSQLTrivia(sqlText, i)
+			if i < len(sqlText) && sqlText[i] == '(' {
+				switch previous {
+				case "concat_ws", "concat", "quote_ident", "coalesce", "upper", "format_type",
+					"pg_get_userbyid", "sys_get_userbyid", "pg_catalog.pg_sequence_last_value", "sys_catalog.sys_sequence_last_value":
+					i++
+				default:
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// executeReadQuery runs one row-returning statement and fully drains its result.
 func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
 	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -885,6 +944,10 @@ func isGokbProtocolDesync(err error) bool {
 	}
 	if errors.Is(err, driver.ErrBadConn) {
 		return true
+	}
+	var sqlErr *gokb.Error
+	if errors.As(err, &sqlErr) {
+		return false
 	}
 	message := strings.ToLower(err.Error())
 	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")

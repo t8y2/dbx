@@ -22,6 +22,7 @@ import com.dbx.agent.MetadataReadOptions;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.OracleTriggerReader;
+import com.dbx.agent.PartitionInfo;
 import com.dbx.agent.QueryPageOptions;
 import com.dbx.agent.QueryPageResult;
 import com.dbx.agent.QueryResult;
@@ -30,15 +31,11 @@ import com.dbx.agent.TriggerInfo;
 import com.dbx.agent.StandardJdbcMetadata;
 import java.io.PrintStream;
 import java.io.Reader;
-import java.net.URL;
-import java.net.URLClassLoader;
 import java.net.SocketTimeoutException;
-import java.nio.file.Paths;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
-import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -51,6 +48,7 @@ import java.sql.SQLTimeoutException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.SQLXML;
 import java.sql.Statement;
+import java.sql.Struct;
 import java.sql.Types;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -81,6 +79,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
     // declaredWithCharacterLength.
     private static final int CHARACTER_SCALE_VARIABLE = 7;
     private static final int CHARACTER_SCALE_FIXED = 8;
+    private static final Pattern VIEW_DECLARATION =
+        Pattern.compile("(?i)CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:FORCE\\s+)?VIEW\\s+");
     private static final Pattern DATABASE_VERSION_MAJOR_PATTERN = Pattern.compile("(\\d+)\\.");
     // Word-boundary match so a type or default merely containing the letters is not mistaken
     // for the IDENTITY keyword.
@@ -123,10 +123,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
         ) mv ON mv.OWNER = o.OWNER AND mv.MVIEW_NAME = o.OBJECT_NAME
         """.stripIndent().trim();
     private String connectedUsername;
-    private Driver externalDriver;
-    private URLClassLoader externalDriverLoader;
-    private List<URL> externalDriverUrls;
-    private String externalDriverClass;
+    private DamengDriverLoader.LoadedDriver externalDriver;
 
     @Override
     protected JdbcExecutor.ResultValueReader resultValueReader() {
@@ -166,53 +163,24 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     @Override
     protected java.sql.Driver connectionMetadataDriver(String jdbcUrl) throws Exception {
-        return externalDriver == null ? super.connectionMetadataDriver(jdbcUrl) : externalDriver;
+        return externalDriver == null ? super.connectionMetadataDriver(jdbcUrl) : externalDriver.driver();
     }
 
     @Override
     protected void loadDriver(ConnectParams params) throws Exception {
         withSuppressedStdout(() -> {
             if (params.getJdbc_driver_paths() == null || params.getJdbc_driver_paths().isEmpty()) {
-                // Keep an existing external loader open: pooled connections may
-                // still hold classes loaded from it. Only stop using it here.
                 externalDriver = null;
                 super.loadDriver(params);
                 return;
             }
-
-            List<URL> urls = new ArrayList<>();
-            for (String path : params.getJdbc_driver_paths()) {
-                urls.add(Paths.get(path).toUri().toURL());
-            }
-            String driverClass = params.getJdbc_driver_class();
-            if (driverClass == null || driverClass.trim().isEmpty()) {
-                driverClass = driverClass();
-            }
-            // Reuse the loader for unchanged paths and class: recreating it
-            // would strand classes that live pooled connections still need
-            // (lazy driver classes would fail with NoClassDefFoundError). A
-            // loader dropped for changed paths is never closed here for the
-            // same reason; disconnect() releases the active one.
-            if (externalDriverLoader != null
-                && urls.equals(externalDriverUrls)
-                && driverClass.equals(externalDriverClass)) {
-                if (externalDriver == null) {
-                    externalDriver = (Driver) Class.forName(driverClass, true, externalDriverLoader)
-                        .getDeclaredConstructor()
-                        .newInstance();
-                }
-                return;
-            }
-            externalDriverLoader = new URLClassLoader(
-                urls.toArray(new URL[0]),
-                ClassLoader.getPlatformClassLoader()
-            );
-            externalDriverUrls = urls;
-            externalDriverClass = driverClass;
-            externalDriver = (Driver) Class.forName(driverClass, true, externalDriverLoader)
-                .getDeclaredConstructor()
-                .newInstance();
+            externalDriver = DamengDriverLoader.loadExternal(params.getJdbc_driver_paths(), params.getJdbc_driver_class());
         });
+    }
+
+    @Override
+    protected String loadedDriverIdentity() {
+        return externalDriver == null ? null : externalDriver.identity();
     }
 
     @Override
@@ -228,7 +196,7 @@ public final class DamengAgent extends AbstractJdbcAgent {
             if (params.getPassword() != null) {
                 properties.setProperty("password", params.getPassword());
             }
-            Connection connection = externalDriver.connect(buildUrl(params), properties);
+            Connection connection = externalDriver.driver().connect(buildUrl(params), properties);
             if (connection == null) {
                 throw new SQLException("Selected Dameng JDBC driver does not accept URL: " + buildUrl(params));
             }
@@ -243,22 +211,11 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     @Override
     public synchronized void disconnect() {
+        // External drivers are process-scoped because pooled physical
+        // connections may still use classes loaded from their class loader.
+        // DamengDriverLoader owns their lifecycle; a logical session must not
+        // close or clear the shared driver here.
         super.disconnect();
-        try {
-            closeExternalDriverLoader();
-        } catch (Exception error) {
-            // Best-effort release during teardown.
-        }
-    }
-
-    private void closeExternalDriverLoader() throws Exception {
-        externalDriver = null;
-        externalDriverUrls = null;
-        externalDriverClass = null;
-        if (externalDriverLoader != null) {
-            externalDriverLoader.close();
-            externalDriverLoader = null;
-        }
     }
 
     @Override
@@ -358,13 +315,15 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     private Object physicalConnectionIdentity(Connection connection) {
         try {
-            String driverClassName = externalDriver == null ? driverClass() : externalDriver.getClass().getName();
+            String driverClassName = externalDriver == null ? driverClass() : externalDriver.driver().getClass().getName();
             int packageSeparator = driverClassName.lastIndexOf('.');
             if (packageSeparator < 0) {
                 return connection;
             }
             String connectionClassName = driverClassName.substring(0, packageSeparator + 1) + "DmdbConnection";
-            ClassLoader loader = externalDriverLoader == null ? getClass().getClassLoader() : externalDriverLoader;
+            ClassLoader loader = externalDriver == null
+                ? getClass().getClassLoader()
+                : externalDriver.classLoader();
             Class<?> connectionClass = Class.forName(connectionClassName, false, loader);
             return connection.unwrap(connectionClass);
         } catch (Exception | AbstractMethodError ignored) {
@@ -2214,7 +2173,8 @@ public final class DamengAgent extends AbstractJdbcAgent {
      * [‑2207] 无法解析的成员访问表达式，如 SF_DBMS_METADATA_RETURN_DDL），
      * 从系统字典视图重建对象源码：
      * <ul>
-     *   <li>VIEW/MATERIALIZED_VIEW → ALL_VIEWS.TEXT</li>
+     *   <li>VIEW → SYS.SYSTEXTS 中的原始建视图语句，再回退至 ALL_VIEWS.TEXT</li>
+     *   <li>MATERIALIZED_VIEW → ALL_VIEWS.TEXT</li>
      *   <li>TRIGGER → ALL_TRIGGERS.TRIGGER_BODY</li>
      *   <li>SEQUENCE → 由 ALL_SEQUENCES 元数据重建 CREATE SEQUENCE 语句</li>
      *   <li>PROCEDURE/FUNCTION/PACKAGE/PACKAGE_BODY/TYPE/TYPE_BODY → ALL_SOURCE 按 LINE 拼接，
@@ -2232,6 +2192,12 @@ public final class DamengAgent extends AbstractJdbcAgent {
         String type = normalizeObjectSourceType(objectType);
         switch (type) {
             case "VIEW", "MATERIALIZED_VIEW" -> {
+                if ("VIEW".equals(type)) {
+                    ObjectSource original = originalViewSource(schema, name, objectType);
+                    if (original != null) {
+                        return original;
+                    }
+                }
                 ObjectSource fromView = catalogTextSource(
                     schema,
                     name,
@@ -2295,6 +2261,20 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 return rs.next() ? coalesce(readTextColumn(rs, 1)) : "";
             }
         }
+    }
+
+    private ObjectSource originalViewSource(String schema, String name, String objectType) {
+        // Only SEQNO 0 holds the original declaration. SEQNO 1 repeats the normalized SELECT.
+        ObjectSource original = catalogTextSource(schema, name, objectType, """
+            SELECT t.TXT FROM SYS.SYSTEXTS t
+            JOIN ALL_OBJECTS o ON o.OBJECT_ID = t.ID
+            WHERE o.OWNER = ? AND o.OBJECT_NAME = ? AND o.OBJECT_TYPE = 'VIEW' AND t.SEQNO = 0
+            """, true);
+        if (original == null) {
+            return null;
+        }
+        String ddl = original.getSource();
+        return VIEW_DECLARATION.matcher(ddl).region(skipSqlTrivia(ddl, 0), ddl.length()).lookingAt() ? original : null;
     }
 
     private ObjectSource catalogTextSource(String schema, String name, String objectType, String sql, boolean editable) {
@@ -2726,6 +2706,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
         }
 
+        ObjectSource original = originalViewSource(schema, table, "VIEW");
+        if (original != null) {
+            return original.getSource();
+        }
         String viewText = readCatalogText(
             "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?",
             schema,
@@ -3412,6 +3396,205 @@ public final class DamengAgent extends AbstractJdbcAgent {
         return unchecked(() -> new OracleTriggerReader(requireConnected(), "dm").listTriggers(schema, table));
     }
 
+    @Override
+    public List<PartitionInfo> listPartitions(String rawSchema, String table) {
+        return queryPartitions(rawSchema, table, false);
+    }
+
+    @Override
+    public List<PartitionInfo> listSubpartitions(String rawSchema, String table) {
+        return queryPartitions(rawSchema, table, true);
+    }
+
+    private List<PartitionInfo> queryPartitions(String rawSchema, String table, boolean subpartition) {
+        if (legacyJdbcMetadata || !notBlank(table)) {
+            return List.of();
+        }
+        final String owner = normalizeSchema(rawSchema);
+        return unchecked(() -> {
+            try {
+                return readPartitionRows(owner, table, subpartition, false);
+            } catch (Exception allViewsError) {
+                if (isDamengConnectionError(allViewsError) || !isDamengPartitionMetadataUnavailableError(allViewsError)) {
+                    throw allViewsError;
+                }
+                if (!schemaMatchesConnectedUserOrCurrent(owner)) {
+                    LOGGER.log(Level.FINE, "Dameng partition dictionary unavailable for schema " + owner, allViewsError);
+                    return List.of();
+                }
+                try {
+                    return readPartitionRows(owner, table, subpartition, true);
+                } catch (Exception userViewsError) {
+                    if (isDamengConnectionError(userViewsError) || !isDamengPartitionMetadataUnavailableError(userViewsError)) {
+                        userViewsError.addSuppressed(allViewsError);
+                        throw userViewsError;
+                    }
+                    LOGGER.log(Level.FINE, "Dameng USER partition dictionary unavailable for table " + table, userViewsError);
+                    return List.of();
+                }
+            }
+        });
+    }
+
+    private List<PartitionInfo> readPartitionRows(
+        String owner,
+        String table,
+        boolean subpartition,
+        boolean useUserViews
+    ) throws Exception {
+        String partitionKey = readPartitionKeyColumns(owner, table, subpartition, useUserViews);
+        String prefix = subpartition ? "SUBPARTITION" : "PARTITION";
+        String scope = useUserViews ? "USER" : "ALL";
+        String partView = scope + (subpartition ? "_TAB_SUBPARTITIONS" : "_TAB_PARTITIONS");
+        String tableView = scope + "_PART_TABLES";
+        // HIGH_VALUE is a LONG column in DM8/Oracle; select and read it first to avoid JDBC truncation.
+        String sql = useUserViews
+            ? "SELECT /*+ PARALLEL(1) */ p.HIGH_VALUE, p." + prefix + "_NAME AS NAME, p."
+                + prefix + "_POSITION AS POSITION, t." + prefix + "ING_TYPE AS PARTITION_TYPE"
+                + " FROM " + partView + " p LEFT JOIN " + tableView + " t ON t.TABLE_NAME = p.TABLE_NAME"
+                + " WHERE p.TABLE_NAME = ? ORDER BY "
+                + (subpartition ? "p.PARTITION_NAME, " : "") + "p." + prefix + "_POSITION, p." + prefix + "_NAME"
+            : "SELECT /*+ PARALLEL(1) */ p.HIGH_VALUE, p." + prefix + "_NAME AS NAME, p."
+                + prefix + "_POSITION AS POSITION, t." + prefix + "ING_TYPE AS PARTITION_TYPE"
+                + " FROM " + partView + " p LEFT JOIN " + tableView + " t"
+                + " ON t.OWNER = p.TABLE_OWNER AND t.TABLE_NAME = p.TABLE_NAME"
+                + " WHERE p.TABLE_OWNER = ? AND p.TABLE_NAME = ? ORDER BY "
+                + (subpartition ? "p.PARTITION_NAME, " : "") + "p." + prefix + "_POSITION, p." + prefix + "_NAME";
+        List<PartitionInfo> result = new ArrayList<>();
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            if (useUserViews) {
+                stmt.setString(1, table);
+            } else {
+                stmt.setString(1, owner);
+                stmt.setString(2, table);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String highValue = readLongColumn(rs, "HIGH_VALUE");
+                    String name = rs.getString("NAME");
+                    if (!notBlank(name)) {
+                        continue;
+                    }
+                    int position = rs.getInt("POSITION");
+                    String partitionType = coalesce(rs.getString("PARTITION_TYPE")).trim();
+                    result.add(new PartitionInfo(
+                        name,
+                        position,
+                        highValue == null ? "" : highValue.trim(),
+                        partitionType,
+                        partitionKey
+                    ));
+                }
+            }
+        }
+        return result;
+    }
+
+    private String readPartitionKeyColumns(
+        String owner,
+        String table,
+        boolean subpartition,
+        boolean useUserViews
+    ) throws Exception {
+        String keyView = (useUserViews ? "USER" : "ALL") + (subpartition ? "_SUBPART_KEY_COLUMNS" : "_PART_KEY_COLUMNS");
+        String sql = useUserViews
+            ? "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + keyView
+                + " WHERE NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION"
+            : "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + keyView
+                + " WHERE OWNER = ? AND NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION";
+        try {
+            return queryPartitionKeyColumnList(sql, owner, table, useUserViews);
+        } catch (Exception error) {
+            if (isDamengConnectionError(error)) {
+                throw error;
+            }
+            if (!useUserViews && isDamengPartitionMetadataUnavailableError(error) && schemaMatchesConnectedUserOrCurrent(owner)) {
+                String userKeyView = "USER" + (subpartition ? "_SUBPART_KEY_COLUMNS" : "_PART_KEY_COLUMNS");
+                String userSql = "SELECT /*+ PARALLEL(1) */ COLUMN_NAME FROM " + userKeyView
+                    + " WHERE NAME = ? AND OBJECT_TYPE = 'TABLE' ORDER BY COLUMN_POSITION";
+                try {
+                    return queryPartitionKeyColumnList(userSql, owner, table, true);
+                } catch (Exception fallbackError) {
+                    if (isDamengConnectionError(fallbackError)) {
+                        throw fallbackError;
+                    }
+                    return "";
+                }
+            }
+            if (isDamengPartitionMetadataUnavailableError(error)) {
+                return "";
+            }
+            throw error;
+        }
+    }
+
+    private String queryPartitionKeyColumnList(
+        String sql,
+        String owner,
+        String table,
+        boolean useUserViews
+    ) throws Exception {
+        List<String> keys = new ArrayList<>();
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            if (useUserViews) {
+                stmt.setString(1, table);
+            } else {
+                stmt.setString(1, owner);
+                stmt.setString(2, table);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String columnName = rs.getString(1);
+                    if (notBlank(columnName)) {
+                        keys.add(JdbcIdentifiers.INSTANCE.doubleQuote(columnName));
+                    }
+                }
+            }
+        }
+        return String.join(", ", keys);
+    }
+
+    private static boolean isDamengPartitionMetadataUnavailableError(Throwable error) {
+        if (isDamengConnectionError(error)) {
+            return false;
+        }
+        for (Throwable current = error; current != null; current = current.getCause()) {
+            if (!(current instanceof SQLException sqlError)) {
+                continue;
+            }
+            for (SQLException candidate = sqlError; candidate != null; candidate = candidate.getNextException()) {
+                if (isDamengPermissionError(candidate)) {
+                    return true;
+                }
+                String message = candidate.getMessage();
+                if (message == null) {
+                    continue;
+                }
+                String normalized = message.toLowerCase(Locale.ROOT);
+                boolean partitionObject = normalized.contains("all_tab_partitions")
+                    || normalized.contains("all_tab_subpartitions")
+                    || normalized.contains("all_part_tables")
+                    || normalized.contains("all_part_key_columns")
+                    || normalized.contains("all_subpart_key_columns")
+                    || normalized.contains("user_tab_partitions")
+                    || normalized.contains("user_tab_subpartitions")
+                    || normalized.contains("user_part_tables")
+                    || normalized.contains("user_part_key_columns")
+                    || normalized.contains("user_subpart_key_columns");
+                boolean missingView = candidate.getErrorCode() == -2106
+                    || normalized.contains("无效的表或视图名")
+                    || normalized.contains("invalid table or view")
+                    || normalized.contains("does not exist")
+                    || normalized.contains("not exist")
+                    || normalized.contains("not found");
+                if (partitionObject && missingView) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /**
      * 读取表上触发器的完整字典信息，供表结构编辑器的触发器页签展示与编辑。
      *
@@ -3512,6 +3695,18 @@ public final class DamengAgent extends AbstractJdbcAgent {
             options.getTimeoutSecs(),
             this::resultValue,
             DamengAgent::statementPrintMessages
+        );
+    }
+
+    @Override
+    public List<QueryResult> executeQueryResults(String sql, String schema, ExecuteQueryOptions options) {
+        if (!isDbmsOutputStatement(sql)) {
+            return List.of(executeQuery(sql, schema, options));
+        }
+        uncheckedVoid(() -> initializeDbmsOutputIfNeeded(sql));
+        return JdbcExecutor.current().executeAll(
+            requireConnected(), sql, options.getMaxRows(), options.getFetchSize(), options.getTimeoutSecs(),
+            this::resultValue, schema, this::setSchemaSQL, DamengAgent::statementPrintMessages
         );
     }
 
@@ -3679,6 +3874,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
 
     private static Object normalizeResultValue(Object value) {
         if (value == null) return null;
+        if (value instanceof Struct struct) {
+            return unchecked(() -> geometryOrStructText(struct));
+        }
         if (value instanceof Clob) {
             Clob clob = (Clob) value;
             return unchecked(() -> clob.getSubString(1, Math.toIntExact(clob.length())));
@@ -3695,6 +3893,25 @@ public final class DamengAgent extends AbstractJdbcAgent {
             return bytesToHex((byte[]) value);
         }
         return value instanceof Number || value instanceof Boolean ? value : value.toString();
+    }
+
+    private static String geometryOrStructText(Struct struct) throws SQLException {
+        Object[] attributes;
+        try {
+            if (!"sysgeo.ST_GEOMETRY".equalsIgnoreCase(struct.getSQLTypeName())) {
+                return struct.toString();
+            }
+            attributes = struct.getAttributes();
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException | AbstractMethodError unsupported) {
+            return struct.toString();
+        }
+        // DmdbStruct.toString() renders the nested WKB as a DmdbBlob object identity.
+        if (attributes != null && attributes.length == 3 && attributes[0] instanceof Number srid
+            && (attributes[1] instanceof Blob || attributes[1] instanceof byte[])
+            && attributes[2] instanceof Number kind) {
+            return "sysgeo.ST_GEOMETRY(" + srid + "," + normalizeResultValue(attributes[1]) + "," + kind + ")";
+        }
+        return struct.toString();
     }
 
     private static String sqlXmlToString(SQLXML value) {

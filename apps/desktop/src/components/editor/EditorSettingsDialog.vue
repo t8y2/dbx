@@ -168,7 +168,7 @@ import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxA
 import type { DriverStoreTab } from "@/lib/connection/agentDriverInstallHint";
 import ThemeCustomizerDialog from "./ThemeCustomizerDialog.vue";
 import DataGridTypeColorSchemeDialog from "@/components/grid/DataGridTypeColorSchemeDialog.vue";
-import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridTypeColorScheme } from "@/lib/dataGrid/dataGridTypeColorScheme";
+import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, cloneDataGridTypeColorSchemes, type DataGridThemeTypeColorSchemeIds, type DataGridTypeColorScheme } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import TunnelProfileManager from "@/components/connection/TunnelProfileManager.vue";
 import CloudSyncSelectionDialog from "@/components/editor/CloudSyncSelectionDialog.vue";
 import DangerConfirmDialog from "./DangerConfirmDialog.vue";
@@ -402,7 +402,7 @@ import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
 import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
-import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
+import { buildMcpResourceTree, selectMcpConnections } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
@@ -853,6 +853,7 @@ const editCustomThemes = ref<CustomTheme[]>([...(settingsStore.editorSettings.cu
 const editActiveCustomThemeId = ref(settingsStore.editorSettings.activeCustomThemeId);
 const editDataGridTypeColorSchemes = ref<DataGridTypeColorScheme[]>(cloneDataGridTypeColorSchemes(settingsStore.editorSettings.dataGridTypeColorSchemes));
 const editActiveDataGridTypeColorSchemeId = ref(settingsStore.editorSettings.activeDataGridTypeColorSchemeId);
+const editDataGridThemeTypeColorSchemeIds = ref({ ...settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds });
 const showThemeCustomizer = ref(false);
 const showDataGridTypeColorScheme = ref(false);
 const editExecuteMode = ref(settingsStore.editorSettings.executeMode);
@@ -1014,6 +1015,7 @@ const editPinResultTabOnClick = ref(settingsStore.editorSettings.pinResultTabOnC
 const editMultiStatementDefaultView = ref<MultiStatementDefaultView>(settingsStore.editorSettings.multiStatementDefaultView);
 const editDefaultExplainView = ref<DefaultExplainView>(settingsStore.editorSettings.defaultExplainView);
 const editDataGridAutoTransposeSingleRow = ref(settingsStore.editorSettings.dataGridAutoTransposeSingleRow);
+const editDataGridAutoLoadTableText = ref(settingsStore.editorSettings.dataGridAutoLoadTableText);
 const editDataGridCellDetailButtonVisible = ref(settingsStore.editorSettings.dataGridCellDetailButtonVisible);
 const editDataGridCellDetailDialogDefault = ref(settingsStore.editorSettings.dataGridCellDetailDialogDefault);
 const editDataGridSqlPreviewDialogDefault = ref(settingsStore.editorSettings.dataGridSqlPreviewDialogDefault);
@@ -1575,6 +1577,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     colorizeDataGridCellTypes: editColorizeDataGridCellTypes.value,
     dataGridTypeColorSchemes: editDataGridTypeColorSchemes.value,
     activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId.value,
+    dataGridThemeTypeColorSchemeIds: editDataGridThemeTypeColorSchemeIds.value,
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
     queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
@@ -1591,6 +1594,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     multiStatementDefaultView: editMultiStatementDefaultView.value,
     defaultExplainView: editDefaultExplainView.value,
     dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow.value,
+    dataGridAutoLoadTableText: editDataGridAutoLoadTableText.value,
     dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible.value,
     dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault.value,
     dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault.value,
@@ -2473,6 +2477,7 @@ function syncEditorSettingsDraftFromStore() {
   editColorizeDataGridCellTypes.value = settingsStore.editorSettings.colorizeDataGridCellTypes;
   editDataGridTypeColorSchemes.value = cloneDataGridTypeColorSchemes(settingsStore.editorSettings.dataGridTypeColorSchemes);
   editActiveDataGridTypeColorSchemeId.value = settingsStore.editorSettings.activeDataGridTypeColorSchemeId;
+  editDataGridThemeTypeColorSchemeIds.value = { ...settingsStore.editorSettings.dataGridThemeTypeColorSchemeIds };
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
@@ -2489,6 +2494,7 @@ function syncEditorSettingsDraftFromStore() {
   editMultiStatementDefaultView.value = settingsStore.editorSettings.multiStatementDefaultView;
   editDefaultExplainView.value = settingsStore.editorSettings.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = settingsStore.editorSettings.dataGridAutoTransposeSingleRow;
+  editDataGridAutoLoadTableText.value = settingsStore.editorSettings.dataGridAutoLoadTableText;
   editDataGridCellDetailButtonVisible.value = settingsStore.editorSettings.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = settingsStore.editorSettings.dataGridCellDetailDialogDefault;
   editDataGridSqlPreviewDialogDefault.value = settingsStore.editorSettings.dataGridSqlPreviewDialogDefault;
@@ -2704,6 +2710,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   colorizeDataGridCellTypes: editColorizeDataGridCellTypes,
   dataGridTypeColorSchemes: editDataGridTypeColorSchemes,
   activeDataGridTypeColorSchemeId: editActiveDataGridTypeColorSchemeId,
+  dataGridThemeTypeColorSchemeIds: editDataGridThemeTypeColorSchemeIds,
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
   queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
@@ -2720,6 +2727,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   multiStatementDefaultView: editMultiStatementDefaultView,
   defaultExplainView: editDefaultExplainView,
   dataGridAutoTransposeSingleRow: editDataGridAutoTransposeSingleRow,
+  dataGridAutoLoadTableText: editDataGridAutoLoadTableText,
   dataGridCellDetailButtonVisible: editDataGridCellDetailButtonVisible,
   dataGridCellDetailDialogDefault: editDataGridCellDetailDialogDefault,
   dataGridSqlPreviewDialogDefault: editDataGridSqlPreviewDialogDefault,
@@ -3506,6 +3514,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editColorizeDataGridCellTypes.value = DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes;
     // Back to the built-in palette, but keep the user's saved schemes available.
     editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
+    editDataGridThemeTypeColorSchemeIds.value = { ...DEFAULT_EDITOR_SETTINGS.dataGridThemeTypeColorSchemeIds };
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
     editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
@@ -3522,6 +3531,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
     editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
     editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
+    editDataGridAutoLoadTableText.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoLoadTableText;
     editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
     editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
     editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
@@ -3682,6 +3692,7 @@ function resetAllDefaults() {
   editColorizeDataGridCellTypes.value = DEFAULT_EDITOR_SETTINGS.colorizeDataGridCellTypes;
   // Reset the selection only; saved schemes survive a full settings reset.
   editActiveDataGridTypeColorSchemeId.value = DEFAULT_EDITOR_SETTINGS.activeDataGridTypeColorSchemeId;
+  editDataGridThemeTypeColorSchemeIds.value = { ...DEFAULT_EDITOR_SETTINGS.dataGridThemeTypeColorSchemeIds };
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
@@ -3698,6 +3709,7 @@ function resetAllDefaults() {
   editMultiStatementDefaultView.value = DEFAULT_EDITOR_SETTINGS.multiStatementDefaultView;
   editDefaultExplainView.value = DEFAULT_EDITOR_SETTINGS.defaultExplainView;
   editDataGridAutoTransposeSingleRow.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoTransposeSingleRow;
+  editDataGridAutoLoadTableText.value = DEFAULT_EDITOR_SETTINGS.dataGridAutoLoadTableText;
   editDataGridCellDetailButtonVisible.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailButtonVisible;
   editDataGridCellDetailDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridCellDetailDialogDefault;
   editDataGridSqlPreviewDialogDefault.value = DEFAULT_EDITOR_SETTINGS.dataGridSqlPreviewDialogDefault;
@@ -4099,9 +4111,10 @@ function handleThemeSave(updatedThemes: CustomTheme[], activeId: string) {
   showThemeCustomizer.value = false;
 }
 
-function handleDataGridTypeColorSchemeChange(schemes: DataGridTypeColorScheme[], activeId: string) {
+function handleDataGridTypeColorSchemeChange(schemes: DataGridTypeColorScheme[], activeId: string, themeSchemeIds: DataGridThemeTypeColorSchemeIds) {
   editDataGridTypeColorSchemes.value = cloneDataGridTypeColorSchemes(schemes);
   editActiveDataGridTypeColorSchemeId.value = activeId;
+  editDataGridThemeTypeColorSchemeIds.value = themeSchemeIds;
 }
 
 const activeDataGridTypeColorSchemeName = computed(() => {
@@ -4815,8 +4828,7 @@ async function refreshAppSupportInfo() {
       ...new Set(
         settingsStore.aiConfigs
           .filter((config) => {
-            const preset = getAiProviderPreset(config.provider, config.endpoint);
-            return config.endpoint.trim() && config.model.trim() && (!preset.requiresApiKey || config.apiKey.trim());
+            return config.endpoint.trim() && config.model.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, getAiConfigRequiresApiKey(config.provider, config.endpoint));
           })
           .map((config) => getAiProviderPreset(config.provider, config.endpoint).label),
       ),
@@ -5114,7 +5126,7 @@ function stageMcpQueryTimeoutDraft() {
     queryTimeoutSecs: value,
   };
 }
-const mcpSelectableConnections = computed(() => connectionStore.connections);
+const mcpSelectableConnections = computed(() => selectMcpConnections(connectionStore.connections));
 const mcpGroupRows = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout));
 const mcpConnectionGroupIdPaths = computed(() => buildConnectionGroupIdPathMap(connectionStore.sidebarLayout));
 const mcpPolicyControlsDisabled = computed(() =>
@@ -8566,7 +8578,18 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
-  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) {
+    const raw = "[network] Endpoint is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "Endpoint is required", 4000);
+    return;
+  }
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
     toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
@@ -8790,7 +8813,14 @@ async function aiImportMagpieConfigs() {
 }
 
 async function aiTestConn() {
-  if ((aiRequiresApiKey.value && !aiEditApiKey.value.trim()) || (!aiIsCliProvider.value && !aiEditEndpoint.value.trim())) return;
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) return;
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
+    return;
+  }
   if (aiHeadersValidationError.value) {
     aiTestResult.value = "error";
     aiTestError.value = aiHeadersValidationError.value;
@@ -11508,6 +11538,7 @@ onUnmounted(() => {
                     <SelectItem value="comment-inline">{{ t("settings.sidebarObjectInfoModeCommentInline") }}</SelectItem>
                     <SelectItem value="comment-aligned">{{ t("settings.sidebarObjectInfoModeCommentAligned") }}</SelectItem>
                     <SelectItem value="comment-right">{{ t("settings.sidebarObjectInfoModeCommentRight") }}</SelectItem>
+                    <SelectItem value="comment-below">{{ t("settings.sidebarObjectInfoModeCommentBelow") }}</SelectItem>
                     <SelectItem value="size">{{ t("settings.sidebarObjectInfoModeSize") }}</SelectItem>
                     <SelectItem value="comment-and-size">{{ t("settings.sidebarObjectInfoModeCommentAndSize") }}</SelectItem>
                     <SelectItem value="hidden">{{ t("settings.sidebarObjectInfoModeHidden") }}</SelectItem>
@@ -12336,6 +12367,17 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="data-grid-auto-transpose-single-row" v-model="editDataGridAutoTransposeSingleRow" />
+                </div>
+                <div data-settings-search-id="data-grid-auto-load-table-text" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="data-grid-auto-load-table-text">
+                      {{ t("settings.dataGridAutoLoadTableText") }}
+                    </Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.dataGridAutoLoadTableTextDescription") }}
+                    </p>
+                  </div>
+                  <Switch id="data-grid-auto-load-table-text" v-model="editDataGridAutoLoadTableText" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -15248,6 +15290,7 @@ LIMIT 100;</pre>
                   </div>
                   <McpDefaultAccessPanel v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-overrides" :mode="mcpExecutionMode" :disabled="mcpPolicyControlsDisabled" @set:mode="onMcpExecutionModeChange" />
                   <section v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
+                    <p v-if="mcpSelectableConnections.length < connectionStore.connections.length" class="mb-3 text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeOneTimeHint") }}</p>
                     <McpAccessTree
                       :policy="mcpPolicyDraft"
                       :layout="connectionStore.sidebarLayout"
@@ -15913,7 +15956,7 @@ LIMIT 100;</pre>
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (aiRequiresApiKey && !aiEditApiKey?.trim()) || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
+              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
                 <Loader2 v-if="aiTesting" class="h-3 w-3 animate-spin mr-1" />
                 {{ t("connection.test") }}
               </Button>
@@ -16033,7 +16076,7 @@ LIMIT 100;</pre>
 
     <!-- Theme Customizer Dialog -->
     <ThemeCustomizerDialog v-model:open="showThemeCustomizer" :themes="editCustomThemes" :active-theme-id="editActiveCustomThemeId" @save="handleThemeSave" />
-    <DataGridTypeColorSchemeDialog v-model:open="showDataGridTypeColorScheme" :schemes="editDataGridTypeColorSchemes" :active-scheme-id="editActiveDataGridTypeColorSchemeId" @change="handleDataGridTypeColorSchemeChange" />
+    <DataGridTypeColorSchemeDialog v-model:open="showDataGridTypeColorScheme" :schemes="editDataGridTypeColorSchemes" :active-scheme-id="editActiveDataGridTypeColorSchemeId" :theme-scheme-ids="editDataGridThemeTypeColorSchemeIds" @change="handleDataGridTypeColorSchemeChange" />
 
     <!-- Snippet Add/Edit Dialog -->
     <Dialog :open="snippetDialogOpen" @update:open="snippetDialogOpen = $event">

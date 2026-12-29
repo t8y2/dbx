@@ -12,7 +12,7 @@ import {
   selectRetryFailedTargets,
   summarizeBatchRefreshItems,
   supportsBatchForceRefreshTableStructures,
-  tableTargetCachePrefixes,
+  tableTargetCacheScopes,
   type BatchStructureRefreshTableTarget,
 } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import type { ConnectionConfig, DatabaseType, QueryTab, TreeNode } from "@/types/database";
@@ -104,18 +104,13 @@ describe("batchForceRefreshTableStructures", () => {
       expect(targets.map((t) => t.displayName)).toEqual(["public.users", "sales.orders"]);
     });
 
-    it("builds exact per-table cache prefixes even when metadataSchema is empty", () => {
-      const prefixes = tableTargetCachePrefixes({
-        connectionId: "c1",
-        database: "app",
-        schema: "",
-        metadataSchema: "",
-        tableName: "orders",
-      });
-      expect(prefixes).toContain("object-meta:v1:c1:app::orders:");
-      expect(prefixes).toContain("object-ddl:v1:c1:app::orders:");
-      expect(prefixes).toContain("object-meta:v1:c1:app:app:orders:");
-      expect(prefixes).toContain("object-ddl:v1:c1:app:app:orders:");
+    it("includes both metadata and viewer scopes when metadataSchema is empty", () => {
+      const table = { connectionId: "c1", database: "app", tableName: "orders" };
+      expect(tableTargetCacheScopes({ ...table, schema: "", metadataSchema: "" })).toEqual([
+        { ...table, schema: "" },
+        { ...table, schema: "app" },
+      ]);
+      expect(tableTargetCacheScopes({ ...table, schema: "", metadataSchema: "app" })).toEqual([{ ...table, schema: "app" }]);
     });
 
     it("detects large scopes above the threshold", () => {

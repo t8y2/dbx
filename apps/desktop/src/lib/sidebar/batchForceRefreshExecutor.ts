@@ -4,12 +4,12 @@ import { isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
-import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
+import { invalidateObjectDdlCache, loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { loadObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
 import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
-import { buildBatchRefreshTableTargets, tableTargetCachePrefixes, type BatchStructureRefreshTableTarget } from "./batchForceRefreshTableStructures";
+import { buildBatchRefreshTableTargets, tableTargetCacheScopes, type BatchStructureRefreshTableTarget } from "./batchForceRefreshTableStructures";
 
 function createAbortError(): Error {
   const error = new Error("Aborted");
@@ -98,14 +98,15 @@ export async function forceRefreshSingleTableStructure(options: ForceRefreshSing
   const { connectionId, database, metadataSchema, tableName, catalog } = target;
   const queryTimeoutSecs = connection.query_timeout_secs;
 
-  // 1. Invalidate in-memory table metadata cache and persisted backend/frontend cache keys for this table only.
+  // Invalidate the entire table scope, including in-flight loads and viewer
+  // variants (e.g. Oracle separate indexes) before warming the default keys.
   invalidateTableMetadataCache({
     connectionId,
     database,
     schema: metadataSchema || undefined,
     tableName,
   });
-  await Promise.allSettled(tableTargetCachePrefixes(target).map((prefix) => api.deleteSchemaCachePrefix(prefix)));
+  await Promise.all(tableTargetCacheScopes(target).map((scope) => invalidateObjectDdlCache(scope, { exactTable: true })));
   throwIfAborted(signal);
 
   // 2. Force-refetch all supported table structure metadata facets & DDL.

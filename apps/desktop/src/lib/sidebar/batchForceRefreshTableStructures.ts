@@ -127,30 +127,11 @@ export function buildBatchRefreshTableTargets(input: { connectionId: string; dat
   return targets;
 }
 
-function encodeCacheSegment(value: string): string {
-  return encodeURIComponent(value);
-}
-
-/**
- * Exact per-table persisted `schema_cache` prefixes across both frontend object
- * caches (`object-meta:v1`, `object-ddl:v1`) and `dbx-web` backend metadata
- * caches (`object-meta:v1:...:backend-*`), without colliding with sibling tables
- * even when `metadataSchema` is empty.
- */
-export function tableTargetCachePrefixes(target: Pick<BatchStructureRefreshTableTarget, "connectionId" | "database" | "schema" | "metadataSchema" | "tableName">): string[] {
-  const schemas = new Set<string>([target.metadataSchema]);
-  const fallbackDdlSchema = target.schema || target.database;
-  if (fallbackDdlSchema !== target.metadataSchema) schemas.add(fallbackDdlSchema);
-  const conn = encodeCacheSegment(target.connectionId);
-  const db = encodeCacheSegment(target.database);
-  const table = encodeCacheSegment(target.tableName);
-  const prefixes: string[] = [];
-  for (const schema of schemas) {
-    const encodedSchema = encodeCacheSegment(schema);
-    prefixes.push(`object-meta:v1:${conn}:${db}:${encodedSchema}:${table}:`);
-    prefixes.push(`object-ddl:v1:${conn}:${db}:${encodedSchema}:${table}:`);
-  }
-  return prefixes;
+/** The DDL viewer falls back to the database when a flat tree has no schema. */
+export function tableTargetCacheScopes(target: Pick<BatchStructureRefreshTableTarget, "connectionId" | "database" | "schema" | "metadataSchema" | "tableName">) {
+  const { connectionId, database, tableName } = target;
+  const schemas = new Set([target.metadataSchema, target.schema || database]);
+  return [...schemas].map((schema) => ({ connectionId, database, schema, tableName }));
 }
 
 export function createInitialBatchRefreshItems(targets: readonly BatchStructureRefreshTableTarget[]): BatchStructureRefreshItemState[] {

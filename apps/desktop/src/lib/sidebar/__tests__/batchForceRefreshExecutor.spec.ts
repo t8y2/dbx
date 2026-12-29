@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/backend/api", () => mocks);
 
+import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { clearMetadataRuntimeCache } from "@/lib/metadata/metadataRuntimeCache";
 import { clearTableMetadataCache, getCachedTableMetadata, loadTableMetadata } from "@/lib/metadata/tableMetadataCache";
 import { discoverBatchRefreshTables, forceRefreshSingleTableStructure } from "@/lib/sidebar/batchForceRefreshExecutor";
@@ -132,6 +133,56 @@ describe("batchForceRefreshExecutor", () => {
     expect(mocks.listTriggers).toHaveBeenCalledWith("pg-1", "app", "public", "users", undefined, undefined);
     expect(mocks.getTableDisplayDdl).toHaveBeenCalledWith("pg-1", "app", "public", "users", undefined, undefined);
     expect(onTableRefreshed).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes cached and in-flight Oracle DDL viewers with separate indexes without evicting sibling tables", async () => {
+    const connection: ConnectionConfig = { ...pgConnection, id: "ora", db_type: "oracle", database: "ORCL" };
+    const request = { connectionId: "ora", database: "ORCL", schema: "HR", tableName: "STAFF", separateIndexes: true, explicitOwner: "HR" };
+    const sibling = { ...request, tableName: "STAFF_LOG" };
+    const pending = { ...request, explicitOwner: undefined };
+    const stale = "CREATE TABLE STAFF (ID NUMBER);";
+    const fresh = "CREATE TABLE STAFF (ID NUMBER, NAME VARCHAR2(40));";
+    mocks.getTableDisplayDdl.mockResolvedValueOnce(stale).mockResolvedValueOnce("CREATE TABLE STAFF_LOG (ID NUMBER);");
+    await loadObjectDdl(request);
+    await loadObjectDdl(sibling);
+    expect((await loadObjectDdl(request)).cacheStatus).toBe("memory");
+
+    let completeOldRequest!: (ddl: string) => void;
+    mocks.getTableDisplayDdl
+      .mockImplementationOnce(
+        () =>
+          new Promise<string>((resolve) => {
+            completeOldRequest = resolve;
+          }),
+      )
+      .mockResolvedValue(fresh);
+    const oldRequest = loadObjectDdl(pending);
+    await vi.waitFor(() => expect(mocks.getTableDisplayDdl).toHaveBeenCalledTimes(3));
+    await forceRefreshSingleTableStructure({
+      target: { key: "staff", connectionId: "ora", database: "ORCL", schema: "HR", metadataSchema: "HR", tableName: "STAFF", displayName: "STAFF" },
+      connection,
+    });
+    completeOldRequest(stale);
+    await oldRequest;
+
+    expect(await loadObjectDdl(request, { force: false })).toEqual({ ddl: fresh, cacheStatus: "remote" });
+    expect(await loadObjectDdl(pending, { force: false })).toEqual({ ddl: fresh, cacheStatus: "remote" });
+    expect((await loadObjectDdl(sibling)).cacheStatus).toBe("memory");
+  });
+
+  it("invalidates both flat metadata and DDL viewer schemas without deleting the whole database", async () => {
+    const request = { connectionId: "mysql-1", database: "shop", schema: "shop", tableName: "orders" };
+    await loadObjectDdl(request);
+    await forceRefreshSingleTableStructure({
+      target: { ...request, key: "orders", schema: "", metadataSchema: "", displayName: "orders" },
+      connection: mysqlConnection,
+    });
+    for (const namespace of ["object-meta", "object-ddl"]) {
+      expect(mocks.deleteSchemaCachePrefix).toHaveBeenCalledWith(`${namespace}:v1:mysql-1:shop::orders:`);
+      expect(mocks.deleteSchemaCachePrefix).toHaveBeenCalledWith(`${namespace}:v1:mysql-1:shop:shop:orders:`);
+      expect(mocks.deleteSchemaCachePrefix).not.toHaveBeenCalledWith(`${namespace}:v1:mysql-1:shop:`);
+    }
+    expect((await loadObjectDdl(request)).cacheStatus).toBe("remote");
   });
 
   it("skips unsupported constraints facet on MySQL and propagates core facet failures for retry", async () => {

@@ -2200,19 +2200,10 @@ pub(crate) fn apply_mysql_client_session_context<'a>(
         if !pool.is_client_session_pool() {
             return Ok(None);
         }
-        let is_logical_session = {
-            let configs = state.configs.read().await;
-            crate::connection::config_for_pool_key(pool_key, &configs).is_some_and(|config| {
-                config.db_type == DatabaseType::Mysql
-                    && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
-                    && pool_key.starts_with(&format!("{}:session:", config.id))
-                    && !pool_key.ends_with(":role:metadata")
-            })
-        };
-        let logical_database = is_logical_session.then_some(database.unwrap_or_default());
+        let logical_database = state.mysql_session_logical_database(pool_key, database).await;
         let (needs_context, transaction) =
             state.mysql_client_session_checkout(pool_key, pool, conn.id(), logical_database, allow_preserve).await?;
-        if is_logical_session {
+        if logical_database.is_some() {
             if let Some(database) = database.filter(|_| needs_context) {
                 if database.is_empty() {
                     let (current,): (Option<String>,) = conn
@@ -2228,12 +2219,12 @@ pub(crate) fn apply_mysql_client_session_context<'a>(
                 } else {
                     db::mysql::select_session_database(conn, database).await?;
                 }
-                state.record_mysql_client_session_database(pool_key, pool, Some(database)).await;
+                state.record_mysql_client_session_database(pool_key, &transaction, Some(database)).await;
             }
             if may_change_database {
                 // A submitted USE can change the physical session's database.
                 // Reapply the next request's database without resetting the session.
-                state.record_mysql_client_session_database(pool_key, pool, None).await;
+                state.record_mysql_client_session_database(pool_key, &transaction, None).await;
             }
         }
         Ok(Some(transaction))

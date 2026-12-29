@@ -227,6 +227,10 @@ impl PoolPublication {
         }
     }
 
+    fn owns_mysql_transaction(&self, marker: &MysqlTransactionMarker) -> bool {
+        self.mysql_transaction.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &marker.preserved))
+    }
+
     fn has_preserved_transaction(&self) -> bool {
         self.mysql_transaction.as_ref().is_some_and(|marker| marker.load(Ordering::Acquire))
     }
@@ -675,7 +679,7 @@ pub struct AppState {
     /// to each pool publication identity so transfer steps reuse one lookup per
     /// live pool while reconnects or replacements automatically re-probe.
     opengauss_pool_quotes: OpenGaussPoolQuoteCache,
-    /// Physical identity and last requested database of a logical MySQL tab.
+    /// Physical identity of each MySQL client session and its optional logical database.
     /// Survives automatic pool eviction so a replacement cannot silently run
     /// COMMIT or other SQL on behalf of a session whose state was lost.
     mysql_client_sessions: RwLock<HashMap<String, MysqlClientSession>>,
@@ -6710,8 +6714,7 @@ impl AppState {
             return false;
         }
         if let Some(marker) = marker {
-            if !snapshot.publication.mysql_transaction.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &marker.preserved))
-            {
+            if !snapshot.publication.owns_mysql_transaction(marker) {
                 return false;
             }
         }
@@ -7126,8 +7129,24 @@ impl AppState {
             .then_some((session.physical_connection_id, session.export_token))
     }
 
-    /// Bind transaction settlement to the exact publication used to check the
-    /// logical database. Non-logical session pools track only the transaction.
+    /// Only native workload tabs restore their current database with USE.
+    /// Some("") represents a logical session without a default database.
+    pub(crate) async fn mysql_session_logical_database<'a>(
+        &self,
+        pool_key: &str,
+        database: Option<&'a str>,
+    ) -> Option<&'a str> {
+        let configs = self.configs.read().await;
+        let config = config_for_pool_key(pool_key, &configs)?;
+        (config.db_type == DatabaseType::Mysql
+            && db::mysql::mysql_catalog_dialect(config.db_type, config.driver_profile.as_deref()).is_none()
+            && pool_key.starts_with(&format!("{}:session:", config.id))
+            && !pool_key.ends_with(":role:metadata"))
+        .then_some(database.unwrap_or_default())
+    }
+
+    /// Bind every client session to its pool generation, even when the driver
+    /// manages the catalog and no logical database needs to be restored.
     pub(crate) async fn mysql_client_session_checkout(
         &self,
         pool_key: &str,
@@ -7136,24 +7155,37 @@ impl AppState {
         logical_database: Option<&str>,
         allow_preserve: bool,
     ) -> Result<(bool, MysqlTransactionMarker), String> {
-        let mut sessions = self.mysql_client_sessions.write().await;
         let snapshot = self.pool_publication_snapshot(pool_key).await.ok_or("MYSQL_CLIENT_SESSION_LOST: The original MySQL session pool is no longer available. Session state and the transaction outcome cannot be assumed to have survived.")?;
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
+        // Never await the registry with the session lock held. A writer may
+        // have replaced even the same driver handle while we waited for the
+        // session, so pin the generation through the synchronous update.
+        let (mut sessions, connections) = loop {
+            let sessions = self.mysql_client_sessions.write().await;
+            if let Ok(connections) = self.connections.try_read() {
+                break (sessions, connections);
+            }
+            drop(sessions);
+            drop(self.connections.read().await);
+        };
+        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+            || !connections
+                .publications
+                .get(pool_key)
+                .is_some_and(|current| current.is_same_pool(&snapshot.publication))
+        {
             return Err("MYSQL_CLIENT_SESSION_LOST: The MySQL session pool was replaced. Session variables, temporary tables and the original transaction are no longer available on this connection.".to_string());
         }
         let transaction = MysqlTransactionMarker {
             preserved: snapshot.publication.mysql_transaction.clone().ok_or("Missing MySQL tab transaction state")?,
-            pending: (logical_database.is_some()
-                && (allow_preserve || snapshot.publication.has_preserved_transaction()))
-            .then(|| Arc::new(())),
+            pending: (allow_preserve || snapshot.publication.has_preserved_transaction()).then(|| Arc::new(())),
         };
-        let Some(database) = logical_database else { return Ok((false, transaction)) };
         let pending_preservation = transaction.pending.as_ref().map(Arc::downgrade).unwrap_or_default();
         if let Some(previous) = sessions.get_mut(pool_key) {
             let same_pool = previous.publication.is_same_pool(&snapshot.publication);
             if same_pool && previous.physical_connection_id == physical_connection_id {
                 previous.pending_preservation = pending_preservation;
-                return Ok((previous.database.as_deref() != Some(database), transaction));
+                let needs_context = logical_database.is_some_and(|db| previous.database.as_deref() != Some(db));
+                return Ok((needs_context, transaction));
             }
             if previous.pending_preservation.upgrade().is_some() {
                 return Err("MYSQL_CLIENT_SESSION_LOST: The previous MySQL session has not finished checking its transaction. This statement was not executed.".to_string());
@@ -7183,21 +7215,19 @@ impl AppState {
                 database: None,
             },
         );
-        Ok((true, transaction))
+        Ok((logical_database.is_some(), transaction))
     }
 
     pub(crate) async fn record_mysql_client_session_database(
         &self,
         pool_key: &str,
-        pool: &db::mysql::MySqlPool,
+        marker: &MysqlTransactionMarker,
         database: Option<&str>,
     ) {
-        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return };
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
-            return;
-        }
+        // Use the checkout's generation, not a fresh lookup that might
+        // already describe another session published under the same key.
         if let Some(session) = self.mysql_client_sessions.write().await.get_mut(pool_key) {
-            if session.publication.is_same_pool(&snapshot.publication) {
+            if session.publication.owns_mysql_transaction(marker) {
                 session.database = database.map(str::to_owned);
             }
         }
@@ -14316,8 +14346,10 @@ sleep 30
         let key = "conn:session:tab-1";
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/first", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &pool, Some("first")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("first")).await;
         let first_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap().0);
         // Adopting an existing pool changes its publication receipt, but keeps
@@ -14325,20 +14357,20 @@ sleep 30
         state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
         assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("first"), false).await.unwrap().0);
         assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
         // A script's USE leaves the database unknown but keeps the session.
-        state.record_mysql_client_session_database(key, &pool, None).await;
+        state.record_mysql_client_session_database(key, &marker, None).await;
         assert_eq!(state.mysql_client_session_identity(key, &pool).await, Some(first_identity));
         assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         assert!(!state.mysql_client_session_checkout(key, &pool, 10, Some("second"), false).await.unwrap().0);
         // Without a preserved transaction, a recycled connection is adopted
         // silently: the caller re-issues USE and the query succeeds.
         let (needs_database, marker) =
             state.mysql_client_session_checkout(key, &pool, 11, Some("second"), false).await.unwrap();
         assert!(needs_database);
-        state.record_mysql_client_session_database(key, &pool, Some("second")).await;
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         let recycled_identity = state.mysql_client_session_identity(key, &pool).await.unwrap();
         assert_ne!(recycled_identity.1, first_identity.1);
         marker.set_preserved(true);
@@ -14356,7 +14388,7 @@ sleep 30
         let (needs_database, marker) =
             state.mysql_client_session_checkout(key, &replacement, 11, Some("second"), false).await.unwrap();
         assert!(needs_database);
-        state.record_mysql_client_session_database(key, &replacement, Some("second")).await;
+        state.record_mysql_client_session_database(key, &marker, Some("second")).await;
         let replacement_identity = state.mysql_client_session_identity(key, &replacement).await.unwrap();
         assert_eq!(replacement_identity.0, recycled_identity.0);
         assert_ne!(replacement_identity.1, recycled_identity.1);
@@ -14372,6 +14404,75 @@ sleep 30
             .contains("MYSQL_CLIENT_SESSION_LOST"));
         // The failed gate cleared the preserved transaction; the next query re-records.
         assert!(state.mysql_client_session_checkout(key, &replacement_two, 12, Some("second"), false).await.unwrap().0);
+    }
+
+    #[tokio::test]
+    async fn mysql_checkout_rechecks_generation_without_waiting_under_the_session_lock() {
+        let (state, _dir) = test_app_state().await;
+        let key = "conn:session:tab";
+        let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        let checkout = || state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false);
+        let (_, original) = checkout().await.unwrap();
+
+        // Stop checkout between reading its snapshot and acquiring the session.
+        let sessions = state.mysql_client_sessions.write().await;
+        let mut waiting = Box::pin(checkout());
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        let mut registry = state.connections.try_write().expect("snapshot dropped the registry lock");
+        drop(sessions);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        assert!(state.mysql_client_sessions.try_write().is_ok(), "checkout must not block other tabs");
+
+        // A new generation can reuse both the driver handle and connection ID.
+        registry.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+        drop(registry);
+        assert!(waiting.await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+        let (needs_database, current) = checkout().await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &current, Some("app")).await;
+        state.record_mysql_client_session_database(key, &original, None).await;
+        assert!(!checkout().await.unwrap().0, "late USE from the old checkout must be ignored");
+    }
+
+    #[tokio::test]
+    async fn mysql_catalog_and_metadata_sessions_reject_a_lost_transaction_without_restoring_use() {
+        use crate::agent_connection::AgentSessionRole::{Metadata, Workload};
+
+        for (profile, role) in [(Some("doris"), Workload), (Some("starrocks"), Workload), (None, Metadata)] {
+            let (state, _dir) = test_app_state().await;
+            let mut config = mysql_config(None);
+            config.driver_profile = profile.map(str::to_owned);
+            let key = super::pool_key_for_session_role(Some(&config), config.id.clone(), Some("tab"), role);
+            state.configs.write().await.insert(config.id.clone(), config);
+            let database = state.mysql_session_logical_database(&key, Some("app")).await;
+            assert_eq!(database, None);
+            let pool = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state.connections.write().await.insert(key.clone(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
+            let (needs_database, transaction) =
+                state.mysql_client_session_checkout(&key, &pool, 10, database, true).await.unwrap();
+            assert!(!needs_database);
+            let original = state.mysql_client_session_identity(&key, &pool).await.unwrap();
+
+            let replacement = db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+            state
+                .connections
+                .write()
+                .await
+                .insert(key.clone(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+            let checkout = || state.mysql_client_session_checkout(&key, &replacement, 10, database, false);
+            assert!(checkout().await.unwrap_err().contains("not finished"));
+            transaction.set_preserved(true);
+            drop(transaction);
+            assert!(checkout().await.unwrap_err().contains("MYSQL_CLIENT_SESSION_LOST"));
+
+            // The next statement may adopt the idle pool without issuing USE.
+            let (needs_database, current) = checkout().await.unwrap();
+            assert!(!needs_database);
+            assert!(!current.is_preserved());
+            assert_ne!(state.mysql_client_session_identity(&key, &replacement).await.unwrap(), original);
+            assert!(!checkout().await.unwrap().0);
+        }
     }
 
     #[tokio::test]
@@ -14470,15 +14571,19 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // The network drops and the pool is replaced on the next use (new
         // publication, new physical connection). No transaction was open, so
         // the first query must adopt the replacement instead of erroring.
         let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
-        assert!(state.mysql_client_session_checkout(key, &replacement, 11, Some("app"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &replacement, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &replacement, 11, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // Steady state afterwards.
         assert!(!state.mysql_client_session_checkout(key, &replacement, 11, Some("app"), false).await.unwrap().0);
     }
@@ -14490,8 +14595,10 @@ sleep 30
         let pool = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         // First query: creates the tracking entry and USEs the database.
-        assert!(state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap().0);
-        state.record_mysql_client_session_database(key, &pool, Some("app")).await;
+        let (needs_database, marker) =
+            state.mysql_client_session_checkout(key, &pool, 10, Some("app"), false).await.unwrap();
+        assert!(needs_database);
+        state.record_mysql_client_session_database(key, &marker, Some("app")).await;
         // Tab goes idle, pool recycles the connection (physical id 10 → 11).
         // No transaction was open, so the next query must succeed silently.
         assert!(state.mysql_client_session_checkout(key, &pool, 11, Some("app"), false).await.unwrap().0);

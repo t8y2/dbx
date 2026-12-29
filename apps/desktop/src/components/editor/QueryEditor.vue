@@ -55,6 +55,8 @@ import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
+import EditorRenameAliasPanel from "./EditorRenameAliasPanel.vue";
+import { resolveSqlAliasRenameSession, type SqlAliasRenameSession } from "@/lib/editor/codemirrorSqlAliasRename";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
@@ -386,6 +388,7 @@ const resultSearchPeer = useQuerySearchScope(
   (text) => searchPanelRef.value?.openSearch(text) ?? false,
 );
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
+const renameAliasPanelRef = ref<InstanceType<typeof EditorRenameAliasPanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
 const selectedSql = ref("");
@@ -642,6 +645,7 @@ interface SelectStarExpansionTarget {
 }
 
 const selectStarExpansionTarget = ref<SelectStarExpansionTarget | null>(null);
+const renameAliasTarget = ref<SqlAliasRenameSession | null>(null);
 
 const canExecuteContextSql = computed(() => executableSql.value.trim().length > 0);
 
@@ -993,6 +997,17 @@ function syncContextMenuState(currentView: EditorViewType, starPosition?: number
   syncEditorSelectionState(currentView);
   previewContextSql.value = resolvePreviewDmlCandidate(previewPosition);
   selectStarExpansionTarget.value = selectStarExpansionTargetForView(currentView, starPosition);
+  renameAliasTarget.value = renameAliasSessionForView(currentView, starPosition);
+}
+
+function renameAliasSessionForView(currentView: EditorViewType, position?: number): SqlAliasRenameSession | null {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return null;
+  const dialectOptions = sqlCompletionDialectOptions();
+  return resolveSqlAliasRenameSession(currentView.state, position, {
+    databaseType: dialectOptions.databaseType,
+    dialect: dialectOptions.dialect,
+    parameterOptions: dialectOptions.parameterOptions,
+  });
 }
 
 function clearScheduledPreviewContextRefresh() {
@@ -1684,6 +1699,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
+  const renameTarget = renameAliasTarget.value;
   return {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
@@ -1698,6 +1714,7 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
+    renameAlias: renameTarget ? () => void openRenameAlias(renameTarget) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),
     hasContent: (view.value?.state.doc.length ?? 0) > 0,
     canUndo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorUndoDepth?.(view.value.state) ?? 0) > 0,
@@ -1905,6 +1922,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
+        ...binding(shortcuts.renameSqlAlias, (currentView) => openRenameAlias(renameAliasSessionForView(currentView))),
         // The indent commands handle the key in writable documents. When they
         // decline in a read-only view, let Tab/Shift-Tab move focus normally.
         ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
@@ -2134,6 +2152,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     if (target) void expandSelectStar(target);
     return true;
   },
+  renameSqlAlias: (currentView) => openRenameAlias(renameAliasSessionForView(currentView)),
   toggleLineComment: (currentView) => codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false,
   toggleBlockComment: (currentView) => (supportsQueryEditorBlockComments(props.databaseType) ? (codeMirrorRuntime.codeMirrorToggleBlockComment?.(currentView) ?? false) : true),
   selectCurrentStatement: selectCurrentStatementFromView,
@@ -2902,7 +2921,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 insertedLength += inserted.length;
                 removedLength += toA - fromA;
               });
-              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression();
+              const isRefactorRename = update.transactions.some((tr) => tr.isUserEvent("refactor.renameAlias"));
+              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression() || isRefactorRename;
               if (!suppressCompletionAutoStart && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
@@ -3609,6 +3629,18 @@ function openGotoLine(): boolean {
   return gotoLinePanelRef.value?.openGotoLine() ?? false;
 }
 
+function openRenameAlias(target?: SqlAliasRenameSession | null): boolean {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return false;
+  const currentView = view.value;
+  if (!currentView) return false;
+  const session = target === undefined ? renameAliasSessionForView(currentView) : target;
+  if (!session) {
+    toast(t("editor.renameAlias.unavailable"), 2500);
+    return true;
+  }
+  return renameAliasPanelRef.value?.openRenameAlias(session) ?? false;
+}
+
 function openReplace(): boolean {
   if (props.readOnly) return false;
   return searchPanelRef.value?.openReplace() ?? false;
@@ -3747,6 +3779,7 @@ defineExpose({
   focusEditor,
   openSearch,
   openReplace,
+  openRenameAlias,
   scrollCursorIntoView,
   beginExecutionViewportTracking,
   acceptGutterExecutionViewport,
@@ -3782,7 +3815,16 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel
+      ref="searchPanelRef"
+      :view="view"
+      :switch-to-results="resultSearchPeer"
+      docked
+      @open="
+        gotoLinePanelRef?.closeGotoLine();
+        renameAliasPanelRef?.closeRenameAlias(false);
+      "
+    />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div
@@ -3807,7 +3849,25 @@ defineExpose({
         />
       </QueryEditorContextMenu>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
-      <EditorGotoLinePanel ref="gotoLinePanelRef" :view="view" @open="searchPanelRef?.closeSearch()" />
+      <EditorGotoLinePanel
+        ref="gotoLinePanelRef"
+        :view="view"
+        @open="
+          searchPanelRef?.closeSearch();
+          renameAliasPanelRef?.closeRenameAlias(false);
+        "
+      />
+      <EditorRenameAliasPanel
+        ref="renameAliasPanelRef"
+        :view="view"
+        :database-type="props.databaseType"
+        :dialect="sqlBehaviorDialect()"
+        :parameter-options="sqlCompletionDialectOptions().parameterOptions"
+        @open="
+          searchPanelRef?.closeSearch();
+          gotoLinePanelRef?.closeGotoLine();
+        "
+      />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />

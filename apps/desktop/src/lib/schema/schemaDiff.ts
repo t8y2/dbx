@@ -275,6 +275,7 @@ export interface SchemaDiffPreparationOptions {
   compatibilityThreshold?: number;
   fieldMappings?: FieldMappingEntry[];
   tableMappings?: SchemaDiffTableMapping[];
+  targetServerVersion?: string;
 }
 
 export interface RenameCandidate {
@@ -367,6 +368,7 @@ export interface SchemaDiffPreparation {
   renameCandidates?: RenameCandidate[];
   rollbackGraph?: unknown;
   compatibilityWarnings?: CompatibilityWarning[];
+  versionCompatibilityWarnings?: CompatibilityWarning[];
   permissionDiffs?: PermissionDiff[];
   permissionSyncSql?: string;
   dependencyGraph?: DependencyGraph;
@@ -379,11 +381,13 @@ export interface SchemaSyncSqlPlan {
   missingRollbackObjects: MissingRollbackObject[];
   forwardCompleteness?: RollbackCompleteness;
   generationIssues?: Array<{ direction: "forward" | "rollback"; kind: string; name: string; table?: string; reason: string }>;
+  versionCompatibilityWarnings?: CompatibilityWarning[];
 }
 
 export interface GenerateSchemaSyncPlanOptions {
   databaseType: DatabaseType;
   compareCharset?: boolean;
+  targetServerVersion?: string;
   targetSchema?: string;
   cascadeDelete?: boolean;
   sourceDialect?: string;
@@ -438,6 +442,7 @@ export interface SchemaDiffObject {
   sourceName?: string;
   targetName?: string;
   selected: boolean;
+  comparisonOnly?: boolean;
   sourceDdl?: string;
   targetDdl?: string;
   deploySql?: string;
@@ -913,7 +918,7 @@ export interface SelectedSchemaDiffInput {
 export function selectSchemaDiffInput(result: SchemaDiffPreparation, objects: SchemaDiffObject[]): SelectedSchemaDiffInput {
   const selectedIds = new Set(
     flattenSchemaDiffObjects(objects)
-      .filter((object) => object.selected && object.operationType !== "none")
+      .filter((object) => !object.comparisonOnly && object.selected && object.operationType !== "none")
       .map((object) => object.id),
   );
 
@@ -1212,7 +1217,7 @@ export function findSchemaDiffObject(objects: SchemaDiffObject[], objectId: stri
 
 export function setSchemaDiffObjectSelected(objects: SchemaDiffObject[], objectId: string, selected: boolean): boolean {
   const object = findSchemaDiffObject(objects, objectId);
-  if (!object) return false;
+  if (!object || object.comparisonOnly) return false;
 
   const applySelection = (target: SchemaDiffObject) => {
     target.selected = selected;
@@ -1327,14 +1332,11 @@ export function setSchemaDiffObjectSelectedWithDependencies(objects: SchemaDiffO
 }
 
 export function selectedSchemaDiffObjects(objects: SchemaDiffObject[]): SchemaDiffObject[] {
-  return objects.flatMap((object) => {
-    const children = object.children?.filter((child) => child.operationType !== "none") ?? [];
-    if (children.length > 0) return children.filter((child) => child.selected);
-    return object.selected && object.operationType !== "none" ? [object] : [];
-  });
+  return objects.flatMap(schemaDiffSelectionTargets).filter((object) => object.selected && object.operationType !== "none");
 }
 
 export function schemaDiffSelectionTargets(object: SchemaDiffObject): SchemaDiffObject[] {
+  if (object.comparisonOnly) return [];
   const children = object.children?.filter((child) => child.operationType !== "none") ?? [];
   return children.length > 0 ? children : [object];
 }
@@ -1362,6 +1364,21 @@ export function schemaDiffReviewAlert(destructiveStatementCount: number, compati
   if (destructiveStatementCount > 0) return "destructive";
   if (compatibilityWarningCount > 0) return "compatibility";
   return null;
+}
+
+export function mergeSchemaDiffCompatibilityWarnings(...groups: ReadonlyArray<readonly CompatibilityWarning[] | undefined>): CompatibilityWarning[] {
+  const merged: CompatibilityWarning[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    if (!group) continue;
+    for (const warning of group) {
+      const key = `${warning.table}\u0000${warning.column}\u0000${warning.sourceType}\u0000${warning.targetType}\u0000${warning.message}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(warning);
+    }
+  }
+  return merged;
 }
 
 export function groupDiffObjects(objects: SchemaDiffObject[]): OperationGroup[] {

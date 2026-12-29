@@ -12,6 +12,7 @@ import {
   queryResultBaseSql,
   queryResultExecutionSql,
   queryResultHasAmbiguousSource,
+  queryResultSqlWithPreamble,
   resultGridCacheKey,
   resultGridColumnWidthCacheKey,
   resultGridInstanceKey,
@@ -118,6 +119,38 @@ describe("query result SQL selection", () => {
 
     expect(queryResultBaseSql(tab)).toBe("SELECT * FROM users");
     expect(queryResultExecutionSql(tab)).toBe("SELECT * FROM users");
+  });
+
+  it("prepends SQL Server DECLARE/SET sourcePreamble for grid base and execution SQL while keeping sourceStatement clean", () => {
+    const preamble = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num = LTRIM(@so_num);";
+    const statement = "SELECT * FROM esoitem WHERE SO_NUM = @so_num";
+    const tab = queryTab({
+      resultBaseSql: `${preamble}\nSELECT * FROM esomaster WHERE SO_NUM = @so_num;\n${statement};`,
+      result: {
+        columns: ["SO_NUM"],
+        rows: [["07SO2608280001"]],
+        affected_rows: 0,
+        execution_time_ms: 1,
+        sourceStatement: statement,
+        sourcePreamble: preamble,
+      },
+    });
+
+    expect(queryResultSqlWithPreamble(tab.result)).toBe(`${preamble}\n${statement}`);
+    expect(queryResultBaseSql(tab)).toBe(`${preamble}\n${statement}`);
+    expect(queryResultExecutionSql(tab)).toBe(`${preamble}\n${statement}`);
+  });
+
+  it.each(["DECLARE @id bigint = NEXT VALUE FOR dbo.ids;", "DECLARE @id int = 1\nDISABLE TRIGGER dbo.audit ON dbo.items;"])("旧快照含危险前置语句时禁止回退到排序 SQL 或整批 SQL（%s）", (sourcePreamble) => {
+    const sourceStatement = "SELECT id FROM items WHERE id = @id";
+    const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourcePreamble, sourceStatement, truncated: true };
+    const tab = queryTab({ result, resultBaseSql: `${sourcePreamble} ${sourceStatement}`, resultSortedSql: `${sourcePreamble} ${sourceStatement} ORDER BY id` });
+
+    expect(queryResultSqlWithPreamble(result)).toBeUndefined();
+    expect(queryResultHasAmbiguousSource(tab)).toBe(true);
+    expect(queryResultBaseSql(tab)).toBe("");
+    expect(queryResultExecutionSql(tab)).toBe("");
+    expect(queryResultAmbiguousIncompleteForFullExport(result)).toBe(true);
   });
 
   it("withholds replay SQL for an unattributed multi-statement batch result", () => {

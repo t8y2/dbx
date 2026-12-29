@@ -43,6 +43,8 @@ export interface SchemaDiffSessionConfig {
    */
   sourceEngineDbType?: DatabaseType;
   targetEngineDbType?: DatabaseType;
+  /** Detected target server version string (e.g. from connection metadata or `SELECT VERSION()`). */
+  targetServerVersion?: string;
   options: SchemaDiffCompareOptions;
   ignoreComments: boolean;
   label: string;
@@ -58,6 +60,7 @@ export interface SchemaDiffSession {
   progress: SchemaDiffSessionProgress | null;
   result: SchemaDiffPreparation | null;
   tableSearchText?: ReadonlyMap<string, string>;
+  targetServerVersion?: string;
   routineSnapshots?: { source?: OracleRoutineSnapshot; target?: OracleRoutineSnapshot };
   oracleRoutineContext?: OracleRoutineCompareContext;
   routineDeployment?: OracleRoutineDeployment;
@@ -132,6 +135,28 @@ function filterFunctionsByRoutineKinds(functions: FunctionInfo[], kinds: OracleR
 
 function isOracleRoutineEngine(databaseType: string): boolean {
   return databaseType === "oracle" || databaseType === "oceanbase-oracle";
+}
+
+function isMysqlVersionAwareEngine(databaseType: string): boolean {
+  return databaseType === "mysql" || databaseType === "goldendb";
+}
+
+async function resolveSessionTargetServerVersion(input: SchemaDiffSessionConfig, signal: AbortSignal): Promise<string | undefined> {
+  const provided = input.targetServerVersion?.trim();
+  if (provided) return provided;
+  const targetEngine = input.targetEngineDbType ?? input.targetDbType;
+  if (!isMysqlVersionAwareEngine(targetEngine)) return undefined;
+  try {
+    if (typeof api.executeQuery !== "function") return undefined;
+    const result = await api.executeQuery(input.targetConnectionId, input.targetDatabase, "SELECT VERSION()", input.targetSchema || undefined);
+    signal.throwIfAborted();
+    const raw = result?.rows?.[0]?.[0];
+    const text = raw === null || raw === undefined ? "" : String(raw).trim();
+    return text || undefined;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return undefined;
+  }
 }
 
 async function loadSessionRoutines(session: SchemaDiffSession, side: "source" | "target", signal: AbortSignal): Promise<FunctionInfo[]> {
@@ -342,6 +367,9 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
     }
 
     publishProgress(session, { phase: "comparing" });
+    const targetEngine = input.targetEngineDbType ?? input.targetDbType;
+    const targetServerVersion = await resolveSessionTargetServerVersion(input, signal);
+    session.targetServerVersion = targetServerVersion;
     const result = await api.prepareSchemaDiff({
       sourceTables,
       targetTables,
@@ -357,8 +385,9 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
       sourceOwners,
       targetOwners,
       tableMappings: sessionOptions.selectedTables === undefined ? undefined : sessionOptions.tableMappings,
-      databaseType: input.targetEngineDbType ?? input.targetDbType,
-      targetSchema: schemaDiffDeployTargetSchema(input.targetDbType, input.targetDatabase, input.targetSchema),
+      databaseType: targetEngine,
+      targetSchema: schemaDiffDeployTargetSchema(targetEngine, input.targetDatabase, input.targetSchema),
+      ...(targetServerVersion ? { targetServerVersion } : {}),
       ignoreComments: input.ignoreComments,
       cascadeDelete: sessionOptions.cascadeDelete ?? false,
       compareColumnOrder: sessionOptions.compareColumnOrder,
@@ -396,7 +425,7 @@ async function runSchemaDiffSession(session: SchemaDiffSession, dependencies: Sc
         if ((["connectionId", "database", "schema", "databaseType", "generation"] as const).some((key) => snapshots[side]!.endpoint[key] !== handoff[side][key])) throw new Error("The package comparison endpoint changed during handoff; retain the transfer draft and refresh its original identities");
       }
       const state = reactive(createOracleRoutineDeployment(snapshots.source, snapshots.target));
-      const objects = schemaDiffSessionObjects(result);
+      const objects = schemaDiffSessionObjects(result, undefined, targetEngine);
       for (const saved of handoff.drafts) {
         if ((saved.identity.kind !== "PACKAGE" && saved.identity.kind !== "PACKAGE_BODY") || saved.identity.owner !== snapshots.target.endpoint.schema) throw new Error("Transferred drafts must retain their exact package target identities");
         const object = objects.find((object) => object.name === saved.identity.name && object.routineType === saved.identity.kind);
@@ -538,10 +567,16 @@ export function schemaDiffSessionNextProgressStep(session: SchemaDiffSession): s
   return getSchemaDiffNextProgressStep(session.progress?.phase, shouldLoadSchemaDiffExtraObjectPhase(schemaDiffRoutineProductType(config.sourceDbType, config.sourceEngineDbType), schemaDiffRoutineProductType(config.targetDbType, config.targetEngineDbType), config.options));
 }
 
-export function schemaDiffSessionObjects(result: SchemaDiffPreparation | null, deployment?: OracleRoutineDeployment): SchemaDiffObject[] {
+export function schemaDiffSessionObjects(result: SchemaDiffPreparation | null, deployment?: OracleRoutineDeployment, targetEngine?: DatabaseType): SchemaDiffObject[] {
   if (!result) return [];
   const objects = convertToSchemaDiffObjects(result.diffs, result.functionDiffs, result.sequenceDiffs, result.ruleDiffs, result.ownerDiffs, result.renameCandidates);
   for (const object of objects) {
+    // GaussDB has no sequence_alter_template. Keep both definitions visible
+    // without offering a deployment that emits only a skip comment.
+    if (targetEngine === "gaussdb" && object.objectKind === "sequence" && object.operationType === "modify") {
+      object.comparisonOnly = true;
+      object.selected = false;
+    }
     // Keep target-only table drops out of the initial deployment plan.
     if (object.objectKind === "table" && object.operationType === "delete") object.selected = false;
 

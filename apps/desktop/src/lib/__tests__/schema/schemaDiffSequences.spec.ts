@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { removeSchemaDiffSession, startSchemaDiffSession, type SchemaDiffSessionConfig } from "@/composables/useSchemaDiffSession";
+import { removeSchemaDiffSession, schemaDiffSessionObjects, startSchemaDiffSession, type SchemaDiffSessionConfig } from "@/composables/useSchemaDiffSession";
 import * as api from "@/lib/backend/api";
 import { shouldLoadSchemaDiffExtraObjectPhase, usesSchemaDiffMysqlSequenceMode } from "@/lib/schema/schemaDiffProgress";
 import { getDefaultOptionsForDbType, type SchemaDiffCompareOptions } from "@/types/schemaDiff";
+import { groupDiffObjects, schemaDiffSelectionTargets, selectedSchemaDiffObjects, selectSchemaDiffInput, selectSchemaDiffInputForObject, setSchemaDiffObjectSelectedWithDependencies, type SchemaDiffPreparation } from "@/lib/schema/schemaDiff";
 import type { DatabaseType } from "@/types/database";
 
 vi.mock("@/lib/backend/api", () => ({
@@ -125,5 +126,41 @@ describe("Schema Diff sequence metadata", () => {
     const session = await compare("gaussdb", "kingbase");
     expect(session.error).toBe("sequence metadata denied");
     expect(api.prepareSchemaDiff).not.toHaveBeenCalled();
+  });
+});
+
+describe("sequence deployment selection", () => {
+  const source = { name: "events_id_seq", data_type: "bigint", start_value: "1", min_value: "1", max_value: "9999", increment: "1", cycle: false };
+  const result: SchemaDiffPreparation = {
+    diffs: [],
+    syncSql: "",
+    sequenceDiffs: [
+      { type: "modified", name: source.name, source, target: { ...source, increment: "2" }, changes: ["increment"] },
+      { type: "added", name: "new_seq", source: { ...source, name: "new_seq" } },
+      { type: "removed", name: "old_seq", target: { ...source, name: "old_seq" } },
+    ],
+  };
+
+  it("keeps unsupported GaussDB ALTER visible for comparison but out of bulk and individual deployment", () => {
+    const objects = schemaDiffSessionObjects(result, undefined, "gaussdb");
+    const changed = objects[0]!;
+    expect(changed).toMatchObject({ name: source.name, operationType: "modify", selected: false, changes: ["increment"] });
+    expect(changed.sourceDdl).toContain("INCREMENT BY 1");
+    expect(changed.targetDdl).toContain("INCREMENT BY 2");
+    expect(schemaDiffSelectionTargets(changed)).toEqual([]);
+    expect(groupDiffObjects(objects).find((group) => group.operationType === "modify")).toMatchObject({ count: 0, selectedCount: 0 });
+    expect(setSchemaDiffObjectSelectedWithDependencies(objects, result, changed.id, true)).toBe(false);
+    expect(selectSchemaDiffInputForObject(result, objects, changed.id).sequenceDiffs).toEqual([]);
+    expect(objects[2]!.selected).toBe(false);
+    expect(setSchemaDiffObjectSelectedWithDependencies(objects, result, objects[2]!.id, true)).toBe(true);
+    changed.selected = true; // A stale selection must not reintroduce a skipped action.
+    expect(selectedSchemaDiffObjects(objects).map((object) => object.name)).toEqual(["new_seq", "old_seq"]);
+    expect(selectSchemaDiffInput(result, objects).sequenceDiffs.map((diff) => diff.name)).toEqual(["new_seq", "old_seq"]);
+  });
+
+  it.each(["postgres", "kingbase", "sqlserver"] as const)("keeps ALTER selected for %s targets", (target) => {
+    const objects = schemaDiffSessionObjects(result, undefined, target);
+    expect(objects[0]!.selected).toBe(true);
+    expect(selectSchemaDiffInput(result, objects).sequenceDiffs.map((diff) => diff.name)).toEqual([source.name, "new_seq"]);
   });
 });

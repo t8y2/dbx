@@ -45,6 +45,7 @@ describe("Schema Diff sequence metadata", () => {
   it("keeps product-specific MySQL modes out of PostgreSQL sequence comparison", () => {
     expect(usesSchemaDiffMysqlSequenceMode({ db_type: "gaussdb", driver_profile: "GaussDB-M" })).toBe(true);
     expect(usesSchemaDiffMysqlSequenceMode({ db_type: "gaussdb", driver_profile: "gaussdb" })).toBe(false);
+    expect(usesSchemaDiffMysqlSequenceMode({ db_type: "gaussdb" }, "`")).toBe(true);
     expect(usesSchemaDiffMysqlSequenceMode({ db_type: "kingbase", database_info: { compatibilityMode: "PG" } }, "`")).toBe(true);
     expect(usesSchemaDiffMysqlSequenceMode({ db_type: "kingbase", database_info: { compatibilityMode: "MySQL" } }, '"')).toBe(false);
     expect(usesSchemaDiffMysqlSequenceMode({ db_type: "kingbase", database_info: { compatibilityMode: "MySQL" } })).toBe(false);

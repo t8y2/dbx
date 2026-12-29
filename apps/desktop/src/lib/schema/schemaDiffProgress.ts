@@ -14,7 +14,7 @@ export function isSchemaDiffPostgresLike(dbType: string | null | undefined): boo
 
 /** These compatibility modes share the product name but not the PG sequence path. */
 export function usesSchemaDiffMysqlSequenceMode(connection: JdbcDialectConnection | undefined, databaseQuote?: string): boolean {
-  return gaussdbConnectionMode(connection) === "m-jdbc" || (connection?.db_type === "kingbase" && databaseQuote === "`");
+  return gaussdbConnectionMode(connection) === "m-jdbc" || ((connection?.db_type === "kingbase" || connection?.db_type === "gaussdb") && databaseQuote === "`");
 }
 
 /** An unsupported source can return an empty catalog, making every target sequence look removed. */

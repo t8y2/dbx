@@ -146,16 +146,30 @@ watch([sourceDbType, targetDbType], ([src, tgt]) => {
     handleFieldMappingsUpdate([]);
   }
 });
-// A Kingbase connection's default database may use a different mode from the selected one.
+// Compatibility can differ across databases on one connection.
 const sequenceEndpoints = computed(() => [
   { id: sourceConnectionId.value, database: sourceDatabase.value },
   { id: targetConnectionId.value, database: targetDatabase.value },
 ]);
-watch(sequenceEndpoints, (endpoints) => {
-  for (const { id, database } of endpoints) {
-    if (database && store.getConfig(id)?.db_type === "kingbase") void store.ensureConnectionIdentifierQuote?.(id, database);
-  }
-});
+const checkingSequenceMode = ref(false);
+watch(
+  sequenceEndpoints,
+  async (endpoints, _, onCleanup) => {
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    const loads = endpoints.flatMap(({ id, database }) => {
+      const config = store.getConfig(id);
+      if (!database || (config?.db_type !== "kingbase" && config?.db_type !== "gaussdb") || usesSchemaDiffMysqlSequenceMode(config) || store.connectionIdentifierQuote?.(id, database) != null) return [];
+      return [store.ensureConnectionIdentifierQuote?.(id, database)];
+    });
+    checkingSequenceMode.value = loads.length > 0;
+    await Promise.allSettled(loads);
+    if (current) checkingSequenceMode.value = false;
+  },
+  { immediate: true },
+);
 const mysqlSequenceMode = computed(() => sequenceEndpoints.value.some(({ id, database }) => usesSchemaDiffMysqlSequenceMode(store.getConfig(id), database ? store.connectionIdentifierQuote?.(id, database) : undefined)));
 const optionTree = computed(() => {
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1124,6 +1138,7 @@ function handleRecompare(): void {
 }
 
 function handleCompare(): SchemaDiffSession | undefined {
+  if (checkingSequenceMode.value) return;
   if (!confirmDiscardDeployEdits()) return;
   const sourceConfig = store.getConfig(sourceConnectionId.value);
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1877,7 +1892,7 @@ const targetConnectionInfo = computed(() => {
           :selected-routines="schemaDiffPanelOptions.selectedRoutines"
           v-model:additional-schemas="additionalSchemas"
           :table-list-loader="schemaDiffTableListLoader"
-          :loading="loading || schemaSessionGroupRunning"
+          :loading="loading || schemaSessionGroupRunning || checkingSequenceMode"
           :recent-configs="recentConfigs"
           @compare="handleRecompare"
           @swap="handleSwap"
@@ -2137,7 +2152,7 @@ const targetConnectionInfo = computed(() => {
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}
           </Button>
-          <Button variant="outline" size="sm" :disabled="loading || schemaSessionGroupRunning" @click="handleRecompare">
+          <Button variant="outline" size="sm" :disabled="loading || schemaSessionGroupRunning || checkingSequenceMode" @click="handleRecompare">
             <GitCompareArrows class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.recompare") }}
           </Button>

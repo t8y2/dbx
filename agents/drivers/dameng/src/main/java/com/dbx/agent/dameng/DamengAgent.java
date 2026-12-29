@@ -2236,18 +2236,9 @@ public final class DamengAgent extends AbstractJdbcAgent {
         switch (type) {
             case "VIEW", "MATERIALIZED_VIEW" -> {
                 if ("VIEW".equals(type)) {
-                    // DM stores the original CREATE VIEW at SEQNO 0 and the normalized
-                    // query at SEQNO 1. Combining the two duplicates the SELECT.
-                    ObjectSource original = catalogTextSource(schema, name, objectType, """
-                        SELECT t.TXT FROM SYS.SYSTEXTS t
-                        JOIN ALL_OBJECTS o ON o.OBJECT_ID = t.ID
-                        WHERE o.OWNER = ? AND o.OBJECT_NAME = ? AND o.OBJECT_TYPE = 'VIEW' AND t.SEQNO = 0
-                        """, true);
+                    ObjectSource original = originalViewSource(schema, name, objectType);
                     if (original != null) {
-                        String ddl = original.getSource();
-                        if (VIEW_DECLARATION.matcher(ddl).region(skipSqlTrivia(ddl, 0), ddl.length()).lookingAt()) {
-                            return original;
-                        }
+                        return original;
                     }
                 }
                 ObjectSource fromView = catalogTextSource(
@@ -2313,6 +2304,20 @@ public final class DamengAgent extends AbstractJdbcAgent {
                 return rs.next() ? coalesce(readTextColumn(rs, 1)) : "";
             }
         }
+    }
+
+    private ObjectSource originalViewSource(String schema, String name, String objectType) {
+        // Only SEQNO 0 holds the original declaration. SEQNO 1 repeats the normalized SELECT.
+        ObjectSource original = catalogTextSource(schema, name, objectType, """
+            SELECT t.TXT FROM SYS.SYSTEXTS t
+            JOIN ALL_OBJECTS o ON o.OBJECT_ID = t.ID
+            WHERE o.OWNER = ? AND o.OBJECT_NAME = ? AND o.OBJECT_TYPE = 'VIEW' AND t.SEQNO = 0
+            """, true);
+        if (original == null) {
+            return null;
+        }
+        String ddl = original.getSource();
+        return VIEW_DECLARATION.matcher(ddl).region(skipSqlTrivia(ddl, 0), ddl.length()).lookingAt() ? original : null;
     }
 
     private ObjectSource catalogTextSource(String schema, String name, String objectType, String sql, boolean editable) {
@@ -2744,6 +2749,10 @@ public final class DamengAgent extends AbstractJdbcAgent {
             }
         }
 
+        ObjectSource original = originalViewSource(schema, table, "VIEW");
+        if (original != null) {
+            return original.getSource();
+        }
         String viewText = readCatalogText(
             "SELECT TEXT FROM ALL_VIEWS WHERE OWNER = ? AND VIEW_NAME = ?",
             schema,

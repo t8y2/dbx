@@ -1471,6 +1471,9 @@ class DamengAgentMetadataTest {
                         return defaultValue(statementMethod.getReturnType());
                     });
                 }
+                if (sql.contains("SYS.SYSTEXTS")) {
+                    return metadataStatement(List.of());
+                }
                 if (sql.contains("ALL_VIEWS")) {
                     return metadataStatement(List.of(List.of("SELECT 2 AS ID FROM DUAL")));
                 }
@@ -1827,6 +1830,8 @@ class DamengAgentMetadataTest {
         Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS"), params);
         String sql = sqls.stream().filter(q -> q.contains("SYS.SYSTEXTS")).findFirst().orElseThrow();
         Assertions.assertTrue(sql.contains("OBJECT_TYPE = 'VIEW'") && sql.contains("SEQNO = 0"), sql);
+        Assertions.assertEquals(ddl, agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS", "APP", "V_ACTIVE_USERS"), params);
         Assertions.assertTrue(sqls.stream().noneMatch(q -> q.contains("FROM ALL_VIEWS")));
     }
 
@@ -1839,6 +1844,8 @@ class DamengAgentMetadataTest {
                 List.of(List.of("CREATE TABLE APP.V_ACTIVE_USERS(ID INT)")), error));
             ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
             Assertions.assertTrue(source.getSource().contains("SELECT 1 AS ID FROM DUAL"));
+            Assertions.assertEquals("CREATE VIEW \"APP\".\"V_ACTIVE_USERS\" AS SELECT 1 AS ID FROM DUAL;",
+                agent.getTableDdl("APP", "V_ACTIVE_USERS"));
             Assertions.assertFalse(source.isEditable());
         }
     }

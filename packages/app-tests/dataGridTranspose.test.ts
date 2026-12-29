@@ -4,6 +4,7 @@ import {
   buildTransposeRows,
   buildVisibleTransposeRows,
   transposeRecordIndexesForMode,
+  transposeRecordWidthsForDensity,
   nextContextTransposeState,
   nextAppendedTransposeState,
   nextKeyboardTransposeState,
@@ -16,6 +17,16 @@ import {
   transposeScrollTopForField,
   visibleTransposeRecordWindow,
 } from "../../apps/desktop/src/lib/dataGrid/dataGridTranspose.ts";
+
+test("转置只扩展含标记的记录，保留普通记录和手动列宽", () => {
+  const records = [["PO-20\u200B26-002"], ["PO-2026-003"], ["\uFEFFPO-2026-004"]];
+  const options = { records, density: "standard" as const, manualWidthIndexes: new Set([2]), previousWidths: [100, 100, 123] };
+  const original = transposeRecordWidthsForDensity(options);
+  const marked = transposeRecordWidthsForDensity({ ...options, showZeroWidthChars: true });
+  assert.ok(marked[0]! > original[0]!);
+  assert.equal(marked[1], original[1]);
+  assert.equal(marked[2], 123);
+});
 
 test("row number double click opens transpose for a row", () => {
   assert.deepEqual(nextTransposeState(false, null, 2), {

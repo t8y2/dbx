@@ -104,6 +104,18 @@ pub(super) fn align_sql_rows(
     labels: &[String],
     rows: &mut [Vec<Value>],
 ) -> Result<(), String> {
+    align_rows(device, columns, labels, rows, true)
+}
+
+// For delimited files and spreadsheets, preserve exactly the requested
+// headers and the original timestamp representation, even if Time is omitted.
+pub(super) fn align_rows(
+    device: &str,
+    columns: &[String],
+    labels: &[String],
+    rows: &mut [Vec<Value>],
+    sql: bool,
+) -> Result<(), String> {
     let prefix = format!("{device}.");
     let mut indices = HashMap::with_capacity(labels.len());
     for (index, label) in labels.iter().enumerate() {
@@ -125,8 +137,10 @@ pub(super) fn align_sql_rows(
             return Err("IoTDB result width does not match its columns".to_owned());
         }
         // The agent transports i64 epochs as strings to preserve precision.
-        let epoch = row[time].as_i64().or_else(|| row[time].as_str()?.parse::<i64>().ok());
-        row[time] = Value::from(epoch.ok_or("Invalid IoTDB timestamp")?);
+        if sql {
+            let epoch = row[time].as_i64().or_else(|| row[time].as_str()?.parse::<i64>().ok());
+            row[time] = Value::from(epoch.ok_or("Invalid IoTDB timestamp")?);
+        }
         if !ordered {
             *row = order.iter().map(|&index| row[index].clone()).collect();
         }

@@ -2194,6 +2194,23 @@ async fn export_table_data_core_inner(
     let mut table_read_attempted = false;
     let mut table_read_completed = false;
 
+    // The tree agent returns Time even for measurement-only projections.
+    // Align every writer to its declared headers before formatting any cells.
+    let align_batch = |mut batch: QueryResult| -> Result<QueryResult, String> {
+        if let Some(device) = &tree_device {
+            if !batch.rows.is_empty() {
+                iotdb_export::align_rows(
+                    device,
+                    &col_names,
+                    &batch.columns,
+                    &mut batch.rows,
+                    sql_projection.is_some(),
+                )?;
+            }
+        }
+        Ok(batch)
+    };
+
     // Track last primary key values for keyset pagination
     let mut last_pk_values: Vec<Value> = Vec::new();
 
@@ -2246,7 +2263,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2349,7 +2367,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2467,7 +2486,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2566,7 +2586,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2654,7 +2675,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2740,7 +2762,7 @@ async fn export_table_data_core_inner(
                 let Some(active_batch_size) = next_export_batch_size(row_limit, rows_exported, batch_size) else {
                     break;
                 };
-                let mut result = fetch_table_export_batch(
+                let result = fetch_table_export_batch(
                     state,
                     &pool_key,
                     request,
@@ -2761,7 +2783,8 @@ async fn export_table_data_core_inner(
                     cancel_token.clone(),
                     cleanup_error,
                 )
-                .await?;
+                .await
+                .and_then(align_batch)?;
                 let row_count = result.rows.len();
                 if row_count == 0 {
                     break;
@@ -2769,7 +2792,6 @@ async fn export_table_data_core_inner(
 
                 let mut insert_columns = col_names.clone();
                 if let Some(device) = &tree_device {
-                    iotdb_export::align_sql_rows(device, &col_names, &result.columns, &mut result.rows)?;
                     let prefix = format!("{device}.");
                     for name in &mut insert_columns {
                         if let Some(relative) = name.strip_prefix(&prefix) {
@@ -3618,6 +3640,16 @@ mod tests {
         let sheet = read_zip_entry(&workbook, "xl/worksheets/sheet1.xml");
         assert!(sheet.contains("Time"));
         assert!(sheet.contains("root.test.device2.temperature"));
+    }
+
+    #[test]
+    fn iotdb_measurement_only_export_matches_requested_headers() {
+        let labels = vec!["Time".to_owned(), "root.db.d.temperature".to_owned(), "root.db.d.active".to_owned()];
+        let columns = vec!["active".to_owned(), "temperature".to_owned()];
+        let mut rows = vec![vec![json!("1747308643123456789"), json!(21.5), json!(true)]];
+        iotdb_export::align_rows("root.db.d", &columns, &labels, &mut rows, false).unwrap();
+        assert_eq!(format_tsv(&columns, &rows), "active\ttemperature\ntrue\t21.5");
+        assert_eq!(rows[0], [json!(true), json!(21.5)]);
     }
 
     #[test]

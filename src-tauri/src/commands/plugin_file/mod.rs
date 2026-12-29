@@ -478,7 +478,8 @@ pub async fn plugin_file_pick_folder(
     // Start the native picker in the folder behind the supplied recent id;
     // unknown ids or missing directories fall back to the OS default.
     if let Some(reference) = default_ref.as_deref() {
-        if let Some(record) = folder::find_recent_folder(&data_dir, reference) {
+        let state = app.state::<PluginFileState>();
+        if let Some(record) = folder::find_recent_folder_for_picker(state.inner(), &data_dir, reference) {
             let directory = PathBuf::from(&record.path);
             if directory.is_dir() {
                 dialog = dialog.set_directory(&directory);

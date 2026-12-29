@@ -342,8 +342,8 @@ export interface PluginHostBridgeApi {
   folderReadText?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
   /** Read raw base64 bytes (images) inside a granted folder handle. */
   folderReadBinary?(pluginId: string, folderHandleId: string, relativePath: string): Promise<string>;
-  /** Open a granted folder entry inside DBX: SQL/script files become an editor tab ("app"), read through the verified directory descriptor. "system" is rejected in this version — an external handler can only be given a name and would re-open it, which no anchored check covers. */
-  openFolderFile?(pluginId: string, folderHandleId: string, relativePath: string, target: "app" | "system"): Promise<void>;
+  /** Open a granted SQL/script entry inside DBX as an editor tab, read through the verified directory descriptor. */
+  openFolderFile?(pluginId: string, folderHandleId: string, relativePath: string, target: "app"): Promise<void>;
   /** Write a UTF-8 text file inside a granted folder handle; parent dirs created. Returns on success; absolute paths never leave the sandbox. */
   folderWriteText?(pluginId: string, folderHandleId: string, relativePath: string, content: string, options?: { create?: boolean }): Promise<void>;
   /**
@@ -1186,7 +1186,10 @@ export class PluginHostBridge {
     if (method === "host.openFolderFile") {
       const input = requireRecord(params, "host.openFolderFile params");
       if (!this.api.openFolderFile) throw new Error("Host file opening is unavailable");
-      return this.api.openFolderFile(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), input.target === "system" ? "system" : "app");
+      if (input.target !== undefined && input.target !== "app") {
+        throw new Error("Only host editor opening is supported for folder entries");
+      }
+      return this.api.openFolderFile(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), "app");
     }
     if (method === "host.folderWriteText") {
       const input = requireRecord(params, "host.folderWriteText params");

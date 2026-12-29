@@ -291,8 +291,8 @@ async function tauriFileApi() {
  * refused — such a hand-off can only carry a name, and the other process
  * re-opens it, which no descriptor-anchored check can cover.
  */
-async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: string, relativePath: string, target: "app" | "system"): Promise<void> {
-  if (target === "system" || !isSqlOrScriptFilePath(relativePath)) {
+async function openFolderEntryFromPlugin(pluginId: string, folderHandleId: string, relativePath: string, _target: "app"): Promise<void> {
+  if (!isSqlOrScriptFilePath(relativePath)) {
     throw new Error("Only SQL and script entries of a granted folder can be opened");
   }
   const fileApi = await tauriFileApi();

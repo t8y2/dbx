@@ -379,6 +379,18 @@ pub(super) fn find_recent_folder(data_dir: &Path, id: &str) -> Option<RecentFold
     load_recent_folders(data_dir).into_iter().find(|record| record.id == id)
 }
 
+/// Resolves a recent grant for the native picker while holding the same gate
+/// used by every other recent-folder read-modify-write operation. The lock is
+/// released before the picker dialog is shown.
+pub(super) fn find_recent_folder_for_picker(
+    state: &PluginFileState,
+    data_dir: &Path,
+    id: &str,
+) -> Option<RecentFolderRecord> {
+    let _gate = lock_grant_store(state);
+    find_recent_folder(data_dir, id)
+}
+
 /// Drops one persisted grant, which is how a user withdraws consent for a
 /// folder without uninstalling the plugin. Reports whether a record existed.
 ///
@@ -2065,7 +2077,8 @@ pub(crate) fn close_all_plugin_folders(state: &PluginFileState, plugin_id: &str)
 /// leaving it behind would let a reinstalled plugin with the same id regain
 /// access to the user's folders without asking again. Only that grant file is
 /// removed: unrelated plugin data (storage, settings) is preserved.
-pub(crate) fn forget_recent_folders(data_dir: &Path) {
+pub(crate) fn forget_recent_folders(state: &PluginFileState, data_dir: &Path) {
+    let _gate = lock_grant_store(state);
     let path = recent_folders_path(data_dir);
     match std::fs::remove_file(&path) {
         Ok(()) => log::info!("plugin folder: revoked persisted grants for an uninstalled plugin"),
@@ -3586,7 +3599,7 @@ mod tests {
         // Unrelated plugin data must survive the revocation.
         std::fs::write(data.join("storage.json"), b"{\"key\":1}").unwrap();
 
-        forget_recent_folders(&data);
+        forget_recent_folders(&PluginFileState::default(), &data);
 
         assert!(find_recent_folder(&data, &id).is_none(), "the grant must be gone after uninstall");
         assert_eq!(
@@ -3596,7 +3609,7 @@ mod tests {
         assert!(recent_folder_metas(&PluginFileState::default(), &data, current_token(&data).as_deref()).is_empty());
         assert!(data.join("storage.json").exists(), "unrelated plugin data must be preserved");
         // Revoking twice (or on a plugin that never had grants) is a no-op.
-        forget_recent_folders(&data);
+        forget_recent_folders(&PluginFileState::default(), &data);
 
         let _ = std::fs::remove_dir_all(&data);
         let _ = std::fs::remove_dir_all(&granted);

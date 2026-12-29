@@ -1,6 +1,8 @@
 import type { DataGridConditionColumnOption } from "@/composables/useDataGridConditionEditor";
+import type { DataGridConditionHistoryKind } from "@/lib/dataGrid/dataGridConditionHistory";
 import { codeMirrorSqlDialect } from "@/lib/database/jdbcDialect";
 import { ORACLE_COMPAT_IDENTIFIER_DATABASES, quoteSqlIdentifier } from "@/lib/sql/sqlCompletion";
+import { normalizeCompletionTriggerMode, shouldAllowSqlCompletionTrigger, type SqlCompletionTriggerMode, type SqlCompletionTriggerOrigin } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 
@@ -81,24 +83,49 @@ export function dataGridConditionIdentifierQuote(databaseType?: DatabaseType, ru
 export interface DataGridConditionCompletionPolicy {
   autoSuggestEnabled: boolean;
   manualTriggerAllowed: boolean;
+  triggerMode: SqlCompletionTriggerMode;
   debounceMs: number;
 }
 
 export interface DataGridConditionCompletionSettingsInput {
   sqlCompletionEnabled?: boolean;
-  completionTriggerMode?: "manual" | "require-prefix" | "positional";
+  completionTriggerMode?: SqlCompletionTriggerMode;
   completionAutoActivationDelayMs?: number;
+}
+
+export interface DataGridConditionTriggerFacts {
+  origin: SqlCompletionTriggerOrigin;
+  value: string;
+  token: string;
+  kind: DataGridConditionHistoryKind;
+  insideString?: boolean;
 }
 
 export function resolveDataGridConditionCompletionPolicy(settings?: DataGridConditionCompletionSettingsInput | null, explicitDebounceMs = 0): DataGridConditionCompletionPolicy {
   const baseDebounceMs = Number.isFinite(explicitDebounceMs) ? Math.max(0, Math.round(explicitDebounceMs)) : 0;
+  const triggerMode = normalizeCompletionTriggerMode(settings?.completionTriggerMode);
   if (settings?.sqlCompletionEnabled === false) {
-    return { autoSuggestEnabled: false, manualTriggerAllowed: false, debounceMs: baseDebounceMs };
+    return { autoSuggestEnabled: false, manualTriggerAllowed: false, triggerMode, debounceMs: baseDebounceMs };
   }
   const configuredDelay = typeof settings?.completionAutoActivationDelayMs === "number" && Number.isFinite(settings.completionAutoActivationDelayMs) ? Math.max(0, Math.round(settings.completionAutoActivationDelayMs)) : 0;
   const debounceMs = Math.max(baseDebounceMs, configuredDelay);
-  if (settings?.completionTriggerMode === "manual") {
-    return { autoSuggestEnabled: false, manualTriggerAllowed: true, debounceMs };
+  if (triggerMode === "manual") {
+    return { autoSuggestEnabled: false, manualTriggerAllowed: true, triggerMode, debounceMs };
   }
-  return { autoSuggestEnabled: true, manualTriggerAllowed: true, debounceMs };
+  return { autoSuggestEnabled: true, manualTriggerAllowed: true, triggerMode, debounceMs };
+}
+
+export function shouldTriggerDataGridConditionCompletion(policy: Pick<DataGridConditionCompletionPolicy, "autoSuggestEnabled" | "manualTriggerAllowed" | "triggerMode">, facts: DataGridConditionTriggerFacts): boolean {
+  if (facts.insideString) return false;
+  if (facts.origin === "explicit") return policy.manualTriggerAllowed;
+  if (!policy.autoSuggestEnabled || !facts.value.trim()) return false;
+  const hasIdentifierPrefix = facts.token.length > 0;
+  const positionalEligible = hasIdentifierPrefix || facts.kind === "where";
+  return shouldAllowSqlCompletionTrigger(policy.triggerMode, {
+    origin: "typing",
+    hasIdentifierPrefix,
+    qualifierTriggered: false,
+    useDatabasePrefix: null,
+    positionalEligible,
+  });
 }

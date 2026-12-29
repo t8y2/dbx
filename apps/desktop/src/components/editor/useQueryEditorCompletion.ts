@@ -187,6 +187,7 @@ function applySnippetWithAdditionalCursors(view: EditorViewType, originalApply: 
 export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) {
   const { props, view, connectionStore, settingsStore, sqlDriverProfile, t, runtime, isEditorComposing } = options;
   const completionMetadata = options.metadata;
+  const completionEnabled = () => settingsStore.editorSettings.sqlCompletionEnabled !== false;
   const {
     supportsDatabaseSchemaQualifierCompletion,
     sqlCompletionDialectOptions,
@@ -965,7 +966,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const currentState = context.state;
     const position = context.pos;
     const explicit = context.explicit;
-    if (settingsStore.editorSettings.sqlCompletionEnabled === false) return null;
+    if (!completionEnabled()) return null;
     if (!explicit && Date.now() < compositionCompletionNotBefore) return null;
     const typedActivation = isTypedCompletionActivation(explicit);
     if (runtime.imeCompositionActive || view.value?.compositionStarted || view.value?.composing) return null;
@@ -1299,6 +1300,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   // The shortcut starts a new explicit session even if an automatic trigger is pending.
   function triggerSqlCompletion(currentView: EditorViewType): boolean {
+    if (!completionEnabled()) return false;
     if (!runtime.codeMirrorStartCompletion || isEditorComposing(currentView)) return false;
     clearDeferredCompletionTrigger();
     typedCompletionActivationUntil = 0;
@@ -1307,6 +1309,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function startTypedSqlCompletion(currentView: EditorViewType) {
+    if (!completionEnabled()) return;
     if (!runtime.codeMirrorStartCompletion || isEditorComposing(currentView)) return;
     markTypedCompletionActivation();
     activeCompletionOrigin = originForTypedSqlCompletionStart(activeCompletionOrigin);
@@ -1314,7 +1317,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function scheduleSqlCompletionStart(currentView: EditorViewType, delayMs = 0) {
-    window.setTimeout(() => startTypedSqlCompletion(currentView), delayMs);
+    if (!completionEnabled()) return;
+    const version = deferredCompletionTriggerVersion;
+    window.setTimeout(() => {
+      if (version === deferredCompletionTriggerVersion && view.value === currentView) startTypedSqlCompletion(currentView);
+    }, delayMs);
   }
 
   let deferredCompletionTriggerVersion = 0;
@@ -1329,6 +1336,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function scheduleDeferredCompletionTrigger(currentView: EditorViewType, insertedText?: string, removedText = "", confirmedKeyword = false) {
     clearDeferredCompletionTrigger();
+    if (!completionEnabled()) return;
     const version = deferredCompletionTriggerVersion;
     const expectedDoc = currentView.state.doc;
     // Recasing uses an input.type transaction, which also invokes CodeMirror's implicit provider.
@@ -1347,6 +1355,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       view.value === currentView &&
       currentView.state.doc === expectedDoc &&
       currentView.state.selection.eq(expectedSelection) &&
+      completionEnabled() &&
       settingsStore.editorSettings.completionAutoActivationDelayMs === delay &&
       settingsStore.editorSettings.completionTriggerMode === mode &&
       !isEditorComposing(currentView);
@@ -1366,6 +1375,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   /** Returns whether the current SQL position should trigger automatic completion. */
   async function shouldTriggerSqlCompletionForPosition(fullDoc: string, position: number): Promise<boolean> {
+    if (!completionEnabled()) return false;
     const mode = settingsStore.editorSettings.completionTriggerMode;
     if (mode === "manual") return false;
     if (mode === "require-prefix" && whitespaceOnlyInputDoc === view.value?.state.doc) return false;
@@ -1377,7 +1387,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const currentView = view.value;
     const expectedDoc = currentView?.state.doc;
     const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentView?.state);
-    if (!analysis || view.value !== currentView || currentView?.state.doc !== expectedDoc || settingsStore.editorSettings.completionTriggerMode !== mode) return false;
+    if (!analysis || !completionEnabled() || view.value !== currentView || currentView?.state.doc !== expectedDoc || settingsStore.editorSettings.completionTriggerMode !== mode) return false;
     const sequenceLiteralContext = settingsStore.editorSettings.sequenceCompletionEnabled ? analysis.sequenceLiteralContext : null;
     if (props.databaseType !== "salesforce" && whitespaceOnlyInputDoc === expectedDoc && !analysis.whitespaceContext) return false;
     const { databaseLinkContext, useDatabaseCompletion } = analysis;
@@ -1398,6 +1408,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   async function shouldStartSqlCompletionAfterInput(insertedText: string, removedText: string, currentView: EditorViewType): Promise<boolean> {
+    if (!completionEnabled()) return false;
     const position = currentView.state.selection.main.head;
     const fullDoc = sqlDocumentText(currentView.state.doc);
 
@@ -1674,6 +1685,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   function scheduleCompletionMetadataRefresh(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {
+    if (!completionEnabled()) return;
     if (!props.connectionId || props.database == null) return;
     const localOnlyMetadata = usesLocalOnlyCompletionMetadata();
     const onDemandOnlyColumns = usesOnDemandOnlyCompletionColumns();
@@ -2337,11 +2349,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   }
 
   async function refreshActiveSqlCompletion(fullDoc: string, position: number, completionContext: ReturnType<typeof getSqlCompletionContext>, result?: TableResult) {
+    if (!completionEnabled()) return;
     const currentView = view.value;
     if (!currentView || !runtime.codeMirrorCompletionStatus?.(currentView.state)) return;
     const doc = currentView.state.doc;
     const epoch = completionEpoch;
-    const stillActive = () => epoch === completionEpoch && view.value === currentView && currentView.state.doc === doc && currentView.state.selection.main.head === position && runtime.codeMirrorCompletionStatus?.(currentView.state) === "active";
+    const stillActive = () => completionEnabled() && epoch === completionEpoch && view.value === currentView && currentView.state.doc === doc && currentView.state.selection.main.head === position && runtime.codeMirrorCompletionStatus?.(currentView.state) === "active";
     // Cached metadata can resolve before CodeMirror accepts the initial local
     // result. Let that result settle before checking whether the list is open.
     await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
@@ -2367,6 +2380,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     clearDeferredCompletionTrigger,
     invalidateRequests() {
       clearDeferredCompletionTrigger();
+      latestTableCompletionRefresh = null;
+      compositionCompletionNotBefore = 0;
       whitespaceOnlyInputDoc = null;
       confirmedKeywordDoc = null;
       readyTableResult = undefined;

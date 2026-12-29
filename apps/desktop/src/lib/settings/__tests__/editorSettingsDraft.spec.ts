@@ -262,6 +262,15 @@ describe("EDITOR_SETTINGS_DRAFT_KEYS", () => {
     expect(editorSettingsDraftChanged(draft, base)).toBe(true);
     expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ sequenceCompletionEnabled: false });
   });
+
+  it("includes sqlCompletionEnabled in draft keys, draft conversion, and patch", () => {
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("sqlCompletionEnabled");
+    const draft = editorSettingsDraftFromSettings(makeSettings({ sqlCompletionEnabled: false }));
+    const base = editorSettingsDraftFromSettings(makeSettings({ sqlCompletionEnabled: true }));
+    expect(draft.sqlCompletionEnabled).toBe(false);
+    expect(editorSettingsDraftChanged(draft, base)).toBe(true);
+    expect(editorSettingsPatchFromDraft(draft, base)).toEqual({ sqlCompletionEnabled: false });
+  });
 });
 
 describe("editorSettingsDraftFromSettings", () => {

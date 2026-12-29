@@ -35,7 +35,9 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
   const connectionStore = store as unknown as Options["connectionStore"];
   const view = shallowRef<EditorView | null>(null);
   const metadata = useQueryEditorCompletionMetadata({ props, view, connectionStore, sqlBehaviorDialect: () => props.dialect, semanticCompletionEnabled: true, maxCompletionTables: 200, onDemandMinPrefix: 2, remoteLatencyBudgetMs: 120 });
-  const settings = { completionTriggerMode: "positional", sqlFormatter: {}, excludedCompletionItems: [], snippets: [], tableCompletionSchemaQualification: "collision", generateSqlQuoteIdentifiers: true };
+  const analyze = vi.spyOn(metadata, "getEditorSqlCompletionAnalysis");
+  const cancelAnalysis = vi.spyOn(metadata, "cancelEditorSqlCompletionAnalysis");
+  const settings = { sqlCompletionEnabled: true, completionTriggerMode: "positional", completionAutoActivationDelayMs: 0, sqlFormatter: {}, excludedCompletionItems: [], snippets: [], tableCompletionSchemaQualification: "collision", generateSqlQuoteIdentifiers: true };
   const runtime: Options["runtime"] = { codeMirrorSnippetCompletion: snippetCompletion, codeMirrorCompletionStatus: null, codeMirrorInsertCompletionText: null, codeMirrorStartCompletion: null, imeCompositionActive: false };
   const completion = useQueryEditorCompletion({
     props,
@@ -74,7 +76,7 @@ function editor(databaseType: "mysql" | "postgres" | "sqlserver" | "sqlite", loc
     item.apply({ state, dispatch } as unknown as EditorView, item, result.from, sql.length);
     return state.update(dispatch.mock.calls[0]![0]).state.doc.toString();
   }
-  return { list, suggest, settings, accept, props, completion, view, runtime };
+  return { list, suggest, settings, accept, props, completion, analyze, cancelAnalysis, view, runtime };
 }
 
 describe("table name completion with partial metadata (#17168)", () => {
@@ -242,6 +244,64 @@ describe("unscoped and interactive table completion (#17168)", () => {
       await vi.advanceTimersByTimeAsync(300);
       expect(list).not.toHaveBeenCalled();
       expect(runtime.codeMirrorStartCompletion).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("sqlCompletionEnabled toggle (#16764)", () => {
+  it("short-circuits completion providers, deferred triggers, analysis, and manual triggers when disabled", async () => {
+    vi.useFakeTimers();
+    try {
+      const { list, settings, completion, analyze, view, runtime } = editor("mysql", [{ name: "orders", type: "table" }]);
+      const startCompletion = vi.fn(() => true);
+      runtime.codeMirrorStartCompletion = startCompletion;
+      settings.sqlCompletionEnabled = false;
+
+      const sql = "SELECT * FROM ord";
+      const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
+      view.value = { state, compositionStarted: false, composing: false } as unknown as EditorView;
+
+      expect(await completion.provideSqlCompletions(new CompletionContext(state, sql.length, false))).toBeNull();
+      expect(await completion.provideSqlCompletions(new CompletionContext(state, sql.length, true))).toBeNull();
+      expect(await completion.shouldTriggerSqlCompletionForPosition(sql, sql.length)).toBe(false);
+      expect(completion.triggerSqlCompletion(view.value)).toBe(false);
+
+      completion.scheduleDeferredCompletionTrigger(view.value, "d", "");
+      await vi.advanceTimersByTimeAsync(500);
+
+      expect(analyze).not.toHaveBeenCalled();
+      expect(list).not.toHaveBeenCalled();
+      expect(startCompletion).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("discards a scheduled trigger when completion is disabled and re-enabled before the delay", async () => {
+    vi.useFakeTimers();
+    try {
+      const { settings, completion, analyze, cancelAnalysis, view, runtime } = editor("mysql", [{ name: "orders", type: "table" }]);
+      settings.completionAutoActivationDelayMs = 100;
+      const startCompletion = vi.fn(() => true);
+      runtime.codeMirrorStartCompletion = startCompletion;
+
+      const sql = "SELECT * FROM ord";
+      const state = EditorState.create({ doc: sql, selection: { anchor: sql.length } });
+      view.value = { state, compositionStarted: false, composing: false } as unknown as EditorView;
+
+      completion.scheduleDeferredCompletionTrigger(view.value, "d", "");
+      await vi.advanceTimersByTimeAsync(50);
+
+      settings.sqlCompletionEnabled = false;
+      completion.invalidateRequests();
+      settings.sqlCompletionEnabled = true;
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(cancelAnalysis).toHaveBeenCalledOnce();
+      expect(analyze).not.toHaveBeenCalled();
+      expect(startCompletion).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

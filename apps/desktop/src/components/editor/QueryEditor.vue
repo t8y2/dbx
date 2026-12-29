@@ -2821,7 +2821,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 removedLength += toA - fromA;
               });
               const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression();
-              if (!suppressCompletionAutoStart && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
+              if (!suppressCompletionAutoStart && settingsStore.editorSettings.sqlCompletionEnabled !== false && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
                 update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
@@ -3027,11 +3027,13 @@ watch(
   () => settingsStore.editorSettings.sqlCompletionEnabled,
   (enabled) => {
     if (!enabled) {
-      if (view.value && codeMirrorRuntime.codeMirrorCompletionStatus && codeMirrorRuntime.codeMirrorCloseCompletion && codeMirrorRuntime.codeMirrorCompletionStatus(view.value.state)) {
-        codeMirrorRuntime.codeMirrorCloseCompletion(view.value);
-      }
+      clearPendingCompletionEnter();
+      clearPendingCompletionTab();
+      clearBatchColumnSelectionSession();
+      applyEditorCompletionExtension();
       return;
     }
+    applyEditorCompletionExtension();
     prefetchCompletionTablesIfEnabled();
   },
 );
@@ -3406,10 +3408,14 @@ watch(
 function applyEditorCompletionExtension() {
   completion.invalidateRequests();
   if (!view.value || !codeMirrorRuntime.completionComp || !codeMirrorRuntime.buildSqlCompletionExtension) return;
+  const completionEnabled = settingsStore.editorSettings.sqlCompletionEnabled !== false;
+  if (!completionEnabled && codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state)) {
+    codeMirrorRuntime.codeMirrorCloseCompletion?.(view.value);
+  }
   view.value.dispatch({
     effects: codeMirrorRuntime.completionComp.reconfigure(codeMirrorRuntime.buildSqlCompletionExtension()),
   });
-  if (codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state) === "active") {
+  if (completionEnabled && codeMirrorRuntime.codeMirrorCompletionStatus?.(view.value.state) === "active") {
     codeMirrorRuntime.codeMirrorStartCompletion?.(view.value);
   }
 }

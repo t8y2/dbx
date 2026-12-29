@@ -9,6 +9,11 @@ function matchesMacOptionSlash(event: ShortcutLikeEvent, shortcut: string, platf
   return event.code === "Slash";
 }
 
+export function matchesCompletionTriggerShortcut(event: ShortcutLikeEvent, shortcut: string, platform = globalThis.navigator?.platform || ""): boolean {
+  if (!shortcut || event.isComposing) return false;
+  return matchesShortcut(event, shortcut, platform) || matchesMacOptionSlash(event, shortcut, platform);
+}
+
 export function createQueryEditorCompletionShortcutBindings(shortcut: string, run: Command, platform = globalThis.navigator?.platform || ""): KeyBinding[] {
   if (!shortcut) return [];
   if (!isMacShortcutPlatform(platform) || shortcut !== "Alt+/") {
@@ -17,8 +22,7 @@ export function createQueryEditorCompletionShortcutBindings(shortcut: string, ru
   return [
     {
       any(view, event) {
-        if (event.isComposing) return false;
-        if (!matchesShortcut(event, shortcut, platform) && !matchesMacOptionSlash(event, shortcut, platform)) return false;
+        if (!matchesCompletionTriggerShortcut(event, shortcut, platform)) return false;
         return run(view);
       },
     },

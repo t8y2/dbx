@@ -474,6 +474,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "qualifyColumnCompletions",
   "functionCompletionIncludeParams",
   "sequenceCompletionEnabled",
+  "sqlCompletionEnabled",
   "snippetCompletionSingleLine",
   "fontSmoothing",
   "confirmDangerousSqlExecution",

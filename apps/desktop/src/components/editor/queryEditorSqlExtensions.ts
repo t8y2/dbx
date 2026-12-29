@@ -473,7 +473,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   });
 
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
-    if (!supportsQueryEditorSqlLanguage(props.databaseType)) return [];
+    if (!supportsQueryEditorSqlLanguage(props.databaseType) || settingsStore.editorSettings.sqlCompletionEnabled === false) return [];
     const completionExtension = autocompletion({
       activateOnTyping: true,
       // DBeaver-style auto-activation delay: typing bursts do not pop the list

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, type EditorSettings } from "@/stores/settingsStore";
+import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_EDITOR_SETTINGS, normalizeEditorSettings, type EditorSettings } from "@/stores/settingsStore";
 import { EDITOR_SETTINGS_DRAFT_KEYS } from "../editorSettingsDraft";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, mergeToolbarItemOrder, type ToolbarItemKey } from "../toolbarCustomization";
 import { buildSettingsTransferFilename, collectTransferCategories, parseSettingsTransferFile, pickTransferableDesktopSettings, serializeSettingsTransfer, SETTINGS_TRANSFER_FORMAT_VERSION, transferCategoryForKey } from "../settingsTransfer";
@@ -151,6 +151,24 @@ describe("settingsTransfer", () => {
     if (result.ok) expect(result.value.editorSettings.sequenceCompletionEnabled).toBe(false);
     expect(transferCategoryForKey("sequenceCompletionEnabled")).toBe("editor");
     expect(parseSettingsTransferFile(fileWith({ sequenceCompletionEnabled: "false" })).ok).toBe(false);
+  });
+
+  it("defaults, normalizes, and round-trips sqlCompletionEnabled while accepting legacy imports without it", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.sqlCompletionEnabled).toBe(true);
+    expect(normalizeEditorSettings({}).sqlCompletionEnabled).toBe(true);
+    expect(normalizeEditorSettings({ sqlCompletionEnabled: false }).sqlCompletionEnabled).toBe(false);
+    expect(normalizeEditorSettings({ sqlCompletionEnabled: "false" as unknown as boolean }).sqlCompletionEnabled).toBe(true);
+
+    const text = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sqlCompletionEnabled: false });
+    const result = parseSettingsTransferFile(text);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlCompletionEnabled).toBe(false);
+    expect(transferCategoryForKey("sqlCompletionEnabled")).toBe("editor");
+    expect(parseSettingsTransferFile(fileWith({ sqlCompletionEnabled: "false" })).ok).toBe(false);
+
+    const legacy = parseSettingsTransferFile(fileWith({ fontSize: 15 }));
+    expect(legacy.ok).toBe(true);
+    if (legacy.ok) expect(legacy.value.editorSettings).not.toHaveProperty("sqlCompletionEnabled");
   });
 
   it("round-trips the welcome page mode and rejects invalid values", () => {

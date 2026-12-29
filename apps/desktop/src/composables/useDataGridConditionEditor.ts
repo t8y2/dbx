@@ -1,8 +1,10 @@
 import { computed, getCurrentScope, onScopeDispose, ref, toValue, watch, type MaybeRefOrGetter, type Ref } from "vue";
+import { shouldTriggerDataGridConditionCompletion } from "@/lib/dataGrid/dataGridConditionCompletion";
 import { forgetDataGridConditionHistory, loadDataGridConditionHistory, rememberDataGridConditionHistory, type DataGridConditionHistoryKind, type DataGridConditionHistoryScope } from "@/lib/dataGrid/dataGridConditionHistory";
 import { dataGridConditionValueSnippets } from "@/lib/dataGrid/dataGridConditionValueSnippets";
 import { pinyinAwareMatchScore } from "@/lib/common/pinyin";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
+import type { SqlCompletionTriggerMode, SqlCompletionTriggerOrigin } from "@/lib/sql/sqlCompletionTriggerPolicy";
 import type { DatabaseType } from "@/types/database";
 
 export type DataGridConditionSuggestionKind = "column" | "keyword" | "history";
@@ -50,6 +52,8 @@ export interface UseDataGridConditionEditorOptions {
   suggestionDebounceMs?: MaybeRefOrGetter<number>;
   suggestionLimit?: number;
   suggestionsEnabled?: MaybeRefOrGetter<boolean>;
+  suggestionTriggerMode?: MaybeRefOrGetter<SqlCompletionTriggerMode>;
+  manualSuggestionsEnabled?: MaybeRefOrGetter<boolean>;
   databaseType?: MaybeRefOrGetter<DatabaseType | undefined>;
 }
 
@@ -556,7 +560,6 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
   }
 
   async function loadSuggestions(target: DataGridConditionCompletionTarget, requestId: number, controller: AbortController) {
-    if (!target.token && (options.kind !== "where" || !target.value.trim())) return;
     suggestionsLoading.value = true;
     try {
       const role = options.kind === "where" ? whereSuggestionRole(target, toValue(options.identifierQuote), toValue(options.columns) ?? []) : orderBySuggestionRole(target);
@@ -586,15 +589,23 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     }
   }
 
+  function allowsSuggestions(target: DataGridConditionCompletionTarget, origin: SqlCompletionTriggerOrigin) {
+    return shouldTriggerDataGridConditionCompletion(
+      {
+        autoSuggestEnabled: toValue(options.suggestionsEnabled) ?? true,
+        manualTriggerAllowed: toValue(options.manualSuggestionsEnabled) ?? true,
+        triggerMode: toValue(options.suggestionTriggerMode) ?? "positional",
+      },
+      { origin, value: target.value, token: target.token, kind: options.kind, insideString: target.insideString },
+    );
+  }
+
   function scheduleSuggestions(value: string, selectionStart = options.selectionStart?.value, selectionEnd = options.selectionEnd?.value) {
-    cancelSuggestionRequest();
-    suggestions.value = [];
-    highlightedIndex.value = -1;
-    historyOpen.value = false;
-    if (options.suggestionsEnabled !== undefined && !toValue(options.suggestionsEnabled)) return;
-    if (!value.trim()) return;
+    dismiss();
+    if (toValue(options.suggestionsEnabled) === false || !value.trim()) return;
 
     const target = conditionCompletionTarget(options.kind, value, selectionStart, selectionEnd, toValue(options.identifierQuote));
+    if (!allowsSuggestions(target, "typing")) return;
 
     const requestId = suggestionRequestId;
     const controller = new AbortController();
@@ -608,16 +619,14 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
   }
 
   function triggerSuggestions(value = options.value.value, selectionStart = options.selectionStart?.value, selectionEnd = options.selectionEnd?.value) {
-    cancelSuggestionRequest();
-    suggestions.value = [];
-    highlightedIndex.value = -1;
-    historyOpen.value = false;
-    if (!value.trim()) return;
     const target = conditionCompletionTarget(options.kind, value, selectionStart, selectionEnd, toValue(options.identifierQuote));
+    if (!allowsSuggestions(target, "explicit")) return false;
+    dismiss();
     const requestId = suggestionRequestId;
     const controller = new AbortController();
     suggestionAbortController = controller;
     void loadSuggestions(target, requestId, controller);
+    return true;
   }
 
   function openHistory() {

@@ -9,6 +9,8 @@ import { resolveDataGridConditionCompletionPolicy } from "@/lib/dataGrid/dataGri
 import { tokenizeDataGridCondition, type DataGridConditionTokenType } from "@/lib/dataGrid/dataGridConditionHighlight";
 import { CONDITION_SUGGESTION_MAX_WIDTH, getDataGridConditionSuggestionPosition, getDataGridConditionSuggestionPreferredWidth } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import type { DataGridConditionHistoryKind, DataGridConditionHistoryScope } from "@/lib/dataGrid/dataGridConditionHistory";
+import { matchesCompletionTriggerShortcut } from "@/lib/editor/queryEditorCompletionShortcut";
+import { readNormalizedShortcutSettings } from "@/lib/editor/shortcutRegistry";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { DatabaseType } from "@/types/database";
 
@@ -84,6 +86,7 @@ function closeConditionUndoGroup() {
 const settingsStore = getActivePinia() ? useSettingsStore() : undefined;
 const conditionCompletionPolicy = computed(() => resolveDataGridConditionCompletionPolicy(settingsStore?.editorSettings, props.suggestionDebounceMs));
 const autoSuggestionsEnabled = computed(() => editorFocused.value && conditionCompletionPolicy.value.autoSuggestEnabled);
+const triggerCompletionShortcut = computed(() => readNormalizedShortcutSettings(settingsStore?.editorSettings.shortcuts).triggerCompletion);
 
 const editor = useDataGridConditionEditor({
   kind: props.kind,
@@ -97,6 +100,8 @@ const editor = useDataGridConditionEditor({
   suggestionProvider: props.suggestionProvider,
   suggestionDebounceMs: () => conditionCompletionPolicy.value.debounceMs,
   suggestionsEnabled: autoSuggestionsEnabled,
+  suggestionTriggerMode: () => conditionCompletionPolicy.value.triggerMode,
+  manualSuggestionsEnabled: () => conditionCompletionPolicy.value.manualTriggerAllowed,
 });
 
 const activeEditor = computed(() => overlayRef.value ?? inputRef.value);
@@ -517,12 +522,9 @@ async function clearCondition() {
 
 function onKeydown(event: KeyboardEvent) {
   if (handleConditionUndoRedo(event)) return;
-  if (event.ctrlKey && !event.altKey && !event.metaKey && event.code === "Space" && !event.isComposing) {
+  if (conditionCompletionPolicy.value.manualTriggerAllowed && matchesCompletionTriggerShortcut(event, triggerCompletionShortcut.value) && editor.triggerSuggestions()) {
     event.preventDefault();
-    if (conditionCompletionPolicy.value.manualTriggerAllowed) {
-      editor.triggerSuggestions();
-      updateSuggestionPosition();
-    }
+    updateSuggestionPosition();
     return;
   }
   if (completeQuote(event)) return;
@@ -648,12 +650,9 @@ watch(
     pointerMovedSuggestionIndex.value = -1;
   },
 );
-watch(
-  () => conditionCompletionPolicy.value.autoSuggestEnabled,
-  (enabled) => {
-    if (!enabled && !editor.historyOpen.value) editor.dismiss();
-  },
-);
+watch([() => conditionCompletionPolicy.value.manualTriggerAllowed, () => conditionCompletionPolicy.value.triggerMode], () => {
+  if (!editor.historyOpen.value) editor.dismiss();
+});
 watch(
   () => editor.dropdownOpen.value,
   (open) => {

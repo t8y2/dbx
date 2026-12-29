@@ -287,6 +287,11 @@ export function quoteFoldingDatabaseTypeForConnection(connection?: JdbcDialectCo
   return kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
 }
 
+export function sqlParameterDatabaseTypeForConnection(connection?: JdbcDialectConnection): DatabaseType | undefined {
+  if (connection?.db_type === "jdbc" && isGbase8sProfile(connection.driver_profile)) return "informix";
+  return kingbaseSqlDatabaseType(connection) ?? effectiveDatabaseTypeForConnection(connection);
+}
+
 /** SQL syntax only: never use this mapping for transport, catalogs or capabilities. */
 export function kingbaseSqlDatabaseType(connection?: JdbcDialectConnection): "mysql" | "postgres" | "oracle" | "sqlserver" | undefined {
   if (connection?.db_type !== "kingbase") return undefined;

@@ -1794,6 +1794,18 @@ pub fn agent_close_query_session_params(session_id: &str) -> serde_json::Value {
     })
 }
 
+pub(crate) fn is_login_credential_error(lower: &str) -> bool {
+    lower.contains("password authentication failed")
+        || lower.contains("28p01")
+        || lower.contains("ora-01017")
+        || lower.contains("invalid username/password")
+        || lower.contains("login failed for user")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid credentials")
+        || lower.contains("wrongpass")
+        || lower.contains("access denied")
+}
+
 /// Returns `true` when `err` represents an authentication, account, access-denied,
 /// host-blocked, connection-limit, or TLS certificate rejection that must NOT trigger
 /// automatic reconnect/retry loops (which can trigger IDS brute-force alerts or
@@ -1803,20 +1815,12 @@ pub fn is_non_retryable_auth_or_access_error(err: &str) -> bool {
         return true;
     }
     let lower = err.to_ascii_lowercase();
-    lower.contains("password authentication failed")
-        || lower.contains("28p01")
+    is_login_credential_error(&lower)
         || lower.contains("no pg_hba.conf entry")
         || lower.contains("too many clients already")
         || (lower.contains("role ") && lower.contains("is not permitted to log in"))
-        || lower.contains("ora-01017")
         || lower.contains("ora-28000")
         || lower.contains("ora-28001")
-        || lower.contains("invalid username/password")
-        || lower.contains("login failed for user")
-        || lower.contains("authentication failed")
-        || lower.contains("invalid credentials")
-        || lower.contains("wrongpass")
-        || lower.contains("access denied")
         || lower.contains("host is blocked")
         || lower.contains("too many connections")
         || lower.contains("certificate verify failed")

@@ -2151,7 +2151,10 @@ impl AppState {
 
     pub fn record_connection_auth_failure(&self, connection_id: &str, error: &str) {
         let lifecycle = self.connection_lifecycle_snapshot(connection_id);
-        self.record_pool_auth_failure(connection_id, connection_id, &lifecycle, error);
+        // 同步入口遇到配置正在写入时，不能把可能来自临时密码的错误扩散到其他会话。
+        let save_password =
+            self.configs.try_read().is_ok_and(|configs| configs.get(connection_id).is_none_or(|c| c.save_password));
+        self.record_pool_auth_failure(connection_id, connection_id, &lifecycle, save_password, error);
     }
 
     #[doc(hidden)]
@@ -2163,11 +2166,12 @@ impl AppState {
         attempt: Option<u64>,
         error: &str,
     ) {
+        let save_password = self.configs.read().await.get(connection_id).is_none_or(|config| config.save_password);
         let attempts = self.connection_attempts.read().await;
         if attempt.is_some_and(|id| attempts.get(connection_id).map(|state| state.server_attempt) != Some(id)) {
             return;
         }
-        self.record_pool_auth_failure(connection_id, base_pool_key, lifecycle, error);
+        self.record_pool_auth_failure(connection_id, base_pool_key, lifecycle, save_password, error);
     }
 
     fn record_pool_auth_failure(
@@ -2175,17 +2179,26 @@ impl AppState {
         connection_id: &str,
         base_pool_key: &str,
         snapshot: &ConnectionLifecycleSnapshot,
+        save_password: bool,
         error: &str,
     ) {
         if runtime_config::is_transient_runtime_config_id(connection_id) {
             return;
         }
         let database_denied = db::mysql::is_mysql_database_access_denied(error);
-        let capacity = db::mysql::is_mysql_connection_capacity_error(error)
-            || error.to_ascii_lowercase().contains("too many clients already");
+        let lower = error.to_ascii_lowercase();
+        let capacity =
+            db::mysql::is_mysql_connection_capacity_error(error) || lower.contains("too many clients already");
         if !database_denied && !capacity && !crate::query::is_non_retryable_auth_or_access_error(error) {
             return;
         }
+        // 本地化的 MySQL 登录拒绝可能只保留错误码，主机封禁和证书错误仍按连接共享。
+        let credential_denied = !save_password
+            && !lower.contains("account is locked")
+            && (crate::query::is_login_credential_error(&lower)
+                || lower
+                    .split_ascii_whitespace()
+                    .any(|word| matches!(word.trim_matches(['(', ')', ':']), "1045" | "1698")));
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
         // 校验代次和写入共用生命周期锁，避免保存配置刚清空熔断后旧握手再写回。
         let Some(current) = lifecycles.get_mut(connection_id) else {
@@ -2199,6 +2212,8 @@ impl AppState {
             blocks.databases.insert(base_pool_key.to_string(), error.to_string());
         } else if capacity {
             blocks.capacity = Some((tokio::time::Instant::now() + CONNECTION_CAPACITY_COOLDOWN, error.to_string()));
+        } else if credential_denied {
+            self.session_credentials.record_auth_failure(connection_id, error);
         } else {
             blocks.connection = Some(error.to_string());
         }
@@ -2206,6 +2221,7 @@ impl AppState {
 
     pub fn clear_connection_auth_failure(&self, connection_id: &str) {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+        self.session_credentials.clear_auth_failure(connection_id);
         if let Some(lifecycle) = lifecycles.get_mut(connection_id) {
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
         }
@@ -2213,13 +2229,17 @@ impl AppState {
 
     pub fn blocked_connection_auth_error(&self, connection_id: &str) -> Option<String> {
         let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
-        lifecycles.get_mut(connection_id)?.auth_blocks.blocked_error(None)
+        self.session_credentials
+            .check_auth_failure(connection_id)
+            .err()
+            .or_else(|| lifecycles.get_mut(connection_id)?.auth_blocks.blocked_error(None))
     }
 
     pub fn invalidate_connection_lifecycle(&self, connection_id: &str) {
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
             let lifecycle = lifecycles.entry(connection_id.to_string()).or_default();
+            self.session_credentials.clear_auth_failure(connection_id);
             lifecycle.auth_blocks = AutoConnectAuthBlocks::default();
             lifecycle.in_flight_pool_creations.clear();
             lifecycle.oracle_metadata = None;
@@ -2233,6 +2253,7 @@ impl AppState {
     fn invalidate_all_connection_lifecycles(&self) {
         let previous = {
             let mut lifecycles = self.connection_lifecycles.lock().unwrap_or_else(|error| error.into_inner());
+            self.session_credentials.clear_all_auth_failures();
             lifecycles
                 .values_mut()
                 .map(|lifecycle| {
@@ -4261,6 +4282,9 @@ impl AppState {
                 if self.remove_pool_if_duckdb_isolation_mismatch(&pool_key).await {
                     // Recreate below using the current DuckDB isolation mode.
                 } else if self.pool_credential_owner_mismatch(&config, &pool_key).await {
+                    if connection_attempt.is_none() {
+                        self.session_credentials.check_auth_failure(connection_id)?;
+                    }
                     // 创建该 no-save 池的是另一个登录会话：销毁旧池，用当前会话的
                     // 凭据重建，避免跨会话复用他人输入的临时密码。
                     self.remove_stale_connection_pool(&pool_key).await;
@@ -4293,6 +4317,7 @@ impl AppState {
                     return Err(error);
                 }
                 if !config.save_password {
+                    self.session_credentials.check_auth_failure(connection_id)?;
                     break None;
                 }
                 let in_flight = &mut current.in_flight_pool_creations;
@@ -7084,6 +7109,10 @@ impl AppState {
         };
         let base_pool_key = base_pool_key_for_config(config.as_ref(), connection_id, pool_database, catalog, true);
         let pool_key = pool_key_for_session_role(config.as_ref(), base_pool_key, client_session_id, session_role);
+        if config.as_ref().is_some_and(|config| !config.save_password) {
+            // 被限流的会话不能在重建前拆掉其他凭据持有者的池或隧道。
+            self.session_credentials.check_auth_failure(connection_id)?;
+        }
         if self.uses_forwarded_transport(connection_id).await {
             self.remove_connection_pools_checked(connection_id).await?;
             self.reset_connection_transport_checked(connection_id).await?;

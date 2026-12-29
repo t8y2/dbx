@@ -2362,7 +2362,7 @@ async fn do_execute_typed(
                 Ok(conn) => conn,
                 Err(err) if err == QUERY_CANCELED => {
                     if !p.shared_across_tabs() {
-                        state.remove_pool_by_key(pool_key).await;
+                        state.remove_mysql_pool_if_current(pool_key, &p, None).await;
                     }
                     return Err(err.into());
                 }
@@ -5858,7 +5858,7 @@ async fn execute_multi_mysql(
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
                 || (err == QUERY_CANCELED && !pool.shared_across_tabs())
             {
-                state.remove_pool_by_key(pool_key).await;
+                state.remove_mysql_pool_if_current(pool_key, pool, None).await;
             }
             return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(err))]);
         }
@@ -5918,7 +5918,7 @@ async fn execute_multi_mysql(
                     Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
                     Err(error) => {
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
-                        state.remove_pool_by_key(pool_key).await;
+                        state.remove_mysql_pool_if_current(pool_key, pool, transaction_marker.as_ref()).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(error))]);
                     }
                 }

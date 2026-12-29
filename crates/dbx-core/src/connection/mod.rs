@@ -14751,6 +14751,54 @@ sleep 30
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[tokio::test]
+    async fn stale_mysql_session_cleanup_does_not_remove_replacement_generation() {
+        let (state, dir) = test_app_state().await;
+        let state = std::sync::Arc::new(state);
+        let pool_key = "conn:session:stale-cleanup";
+        let checked = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        let replacement = crate::db::mysql::MySqlPool::new("mysql://root@127.0.0.1:3306/app", 1);
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Mysql(checked, MysqlMode::Normal));
+        let checked_publication = state.pool_publication_snapshot(pool_key).await.unwrap().publication;
+        let cleanup_ready = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let continue_cleanup = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let cleanup_state = state.clone();
+        let cleanup_publication = checked_publication.clone();
+        let cleanup_ready_for_task = cleanup_ready.clone();
+        let continue_cleanup_for_task = continue_cleanup.clone();
+        let cleanup = tokio::spawn(async move {
+            cleanup_state
+                .remove_stale_pool_if_current_inner(
+                    pool_key,
+                    &cleanup_publication,
+                    Some(super::StalePoolCleanupBarriers {
+                        before_removal: Some((cleanup_ready_for_task, continue_cleanup_for_task)),
+                        after_removal: None,
+                        before_transport_reset: None,
+                    }),
+                )
+                .await
+        });
+        cleanup_ready.wait().await;
+
+        state
+            .connections
+            .write()
+            .await
+            .insert(pool_key.to_string(), PoolKind::Mysql(replacement.clone(), MysqlMode::Normal));
+        let replacement_publication = state.pool_publication_snapshot(pool_key).await.unwrap().publication;
+        assert!(!checked_publication.is_same(&replacement_publication));
+        continue_cleanup.wait().await;
+
+        assert!(!cleanup.await.unwrap());
+        let current = state.pool_publication_snapshot(pool_key).await.expect("replacement must remain routable");
+        assert!(matches!(current.pool, PoolKind::Mysql(ref pool, _) if replacement.is_same_pool(pool)));
+        assert!(current.publication.is_same(&replacement_publication));
+
+        state.shutdown(Duration::from_secs(1)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn metadata_concurrency_reserves_query_capacity() {
         assert_eq!(super::metadata_concurrency_limit(DatabaseType::Mysql, 10), 6);

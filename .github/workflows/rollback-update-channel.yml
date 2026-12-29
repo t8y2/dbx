@@ -21,6 +21,8 @@ jobs:
     name: Roll back stable update manifest
     runs-on: ubuntu-latest
     environment: release-promotion
+    env:
+      AWS_REGION: auto
     steps:
       - name: Validate stable release and manifest
         env:

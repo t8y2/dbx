@@ -1712,7 +1712,18 @@ export async function prepareSchemaDiff(options: SchemaDiffPreparationOptions): 
   return schemaDiffPreparationFromWire(await post<SchemaDiffPreparationWire>("/api/schema-diff/prepare", schemaDiffPreparationToWire(options)));
 }
 
-export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: DatabaseType, targetSchema?: string, functionDiffs?: FunctionDiff[], sequenceDiffs?: SequenceDiff[], ruleDiffs?: RuleDiff[], ownerDiffs?: OwnerDiff[], cascadeDelete?: boolean, compareCharset?: boolean): Promise<string> {
+export async function generateSchemaSyncSql(
+  diffs: TableDiff[],
+  databaseType: DatabaseType,
+  targetSchema?: string,
+  functionDiffs?: FunctionDiff[],
+  sequenceDiffs?: SequenceDiff[],
+  ruleDiffs?: RuleDiff[],
+  ownerDiffs?: OwnerDiff[],
+  cascadeDelete?: boolean,
+  compareCharset?: boolean,
+  targetServerVersion?: string,
+): Promise<string> {
   return post("/api/schema-diff/generate-sync-sql", {
     diffs,
     databaseType,
@@ -1723,6 +1734,7 @@ export async function generateSchemaSyncSql(diffs: TableDiff[], databaseType: Da
     ownerDiffs: ownerDiffs ?? [],
     cascadeDelete: cascadeDelete ?? false,
     compareCharset: compareCharset ?? true,
+    ...(targetServerVersion ? { targetServerVersion } : {}),
   });
 }
 
@@ -2534,7 +2546,8 @@ export async function analyzeEditableQueryEditability(sql: string): Promise<Quer
 }
 
 export async function prepareDataGridSave(options: DataGridSaveStatementOptions, driverProfile?: string): Promise<DataGridSavePreparation> {
-  return post("/api/query/prepare-data-grid-save", { options, driverProfile });
+  const { quoteIdentifiers = true, ...saveOptions } = options;
+  return post("/api/query/prepare-data-grid-save", { options: saveOptions, driverProfile, quoteIdentifiers });
 }
 
 export async function extractDataGridSelection(request: DataGridExtractRequest): Promise<DataGridExtractResult> {
@@ -2731,6 +2744,7 @@ export async function aiAgentStream(
   selectedDatabases?: string[],
   allowSkills = false,
   pluginConnectionIds: string[] = [],
+  webSearchEnabled = false,
 ): Promise<string> {
   const res = await fetch(apiUrl("/api/ai/agent-stream"), {
     method: "POST",
@@ -2753,6 +2767,7 @@ export async function aiAgentStream(
       // exposed to it (there is no request field on that route either).
       allowSkills,
       pluginConnectionIds,
+      webSearchEnabled,
     }),
     signal,
   });
@@ -2802,6 +2817,18 @@ export async function aiAgentStream(
 
 export async function saveAiConfig(config: AiConfig): Promise<void> {
   return post("/api/ai/config", { config });
+}
+
+export async function loadWebSearchConfig(): Promise<import("@/types/ai").WebSearchConfig> {
+  return get("/api/ai/web-search-config");
+}
+
+export async function loadWebSearchStatus(): Promise<import("@/types/ai").WebSearchStatus> {
+  return get("/api/ai/web-search-status");
+}
+
+export async function saveWebSearchConfig(config: import("@/types/ai").WebSearchConfig): Promise<void> {
+  return post("/api/ai/web-search-config", { config });
 }
 
 export async function saveAiProviderConfig(provider: string, config: AiConfig): Promise<void> {

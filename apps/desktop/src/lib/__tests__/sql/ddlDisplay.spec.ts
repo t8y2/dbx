@@ -80,7 +80,16 @@ describe("applyDdlDisplayPreferences quote folding (#17260)", () => {
 });
 
 describe("Oracle table DDL previews (#16982)", () => {
-  const preferences = { compactDdlSql: false, includeDdlStorage: true, separateDdlIndexes: true };
+  const preferences = { compactDdlSql: false, includeDdlStorage: true, separateDdlIndexes: true, includeDdlSchema: true };
+
+  it("applies a table drawer's explicit owner to cached table, index and constraint DDL (#15020)", () => {
+    const ddl = 'CREATE TABLE "First" ("ID" NUMBER);\nCREATE INDEX "IDX_1" ON "First" ("ID");\nALTER TABLE "First" ADD CONSTRAINT "PK_1" PRIMARY KEY ("ID") USING INDEX "IDX_1";';
+    const context = { dialect: "oracle" as const, schema: "Exact Owner", quoteIdentifiers: true };
+    const qualified = applyTableDdlPreviewPreferences(ddl, "oracle", preferences, context);
+    expect(qualified).toBe('CREATE TABLE "Exact Owner"."First" ("ID" NUMBER);\nCREATE INDEX "Exact Owner"."IDX_1" ON "Exact Owner"."First" ("ID");\nALTER TABLE "Exact Owner"."First" ADD CONSTRAINT "PK_1" PRIMARY KEY ("ID") USING INDEX "Exact Owner"."IDX_1";');
+    expect(applyTableDdlPreviewPreferences(qualified, "oracle", preferences, context)).toBe(qualified);
+    expect(applyTableDdlPreviewPreferences(qualified, "oracle", { ...preferences, includeDdlSchema: false }, context)).toBe(ddl);
+  });
 
   it("touches only top-level column whitespace, even with embedded commas, multiline literals and comments", () => {
     const ddl = `CREATE TABLE "A" ( "X" NUMBER(10, 2),\r\n "B,C" VARCHAR2(50) DEFAULT q'[a,\r\nkeep  this]',\r\n CHECK ("X" IN (1, 2))\r\n) TABLESPACE "DATA";\r\nCOMMENT ON TABLE "A" IS 'text  here';`;

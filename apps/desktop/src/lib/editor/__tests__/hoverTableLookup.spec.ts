@@ -68,6 +68,43 @@ describe("resolveHoverTableLookupTarget", () => {
     });
   });
 
+  it("resolves StarRocks 3-part catalog.db.table qualifiers into catalog and database", () => {
+    expect(
+      resolveHoverTableLookupTarget({
+        database: "app_db",
+        databaseType: "starrocks",
+        tableName: "users",
+        identifierParts: ["hive_catalog", "ods_db", "users"],
+        mode: "fallback",
+      }),
+    ).toMatchObject({
+      catalog: "hive_catalog",
+      catalogFromQualifier: true,
+      database: "ods_db",
+      schema: undefined,
+      schemaFromQualifier: true,
+    });
+
+    expect(
+      resolveHoverTableLookupTarget({
+        database: "ods_db",
+        catalog: "hive_catalog",
+        databaseType: "starrocks",
+        tableName: "orders",
+        identifierParts: ["default_catalog", "app_db", "orders"],
+        semanticDatabase: "default_catalog",
+        semanticSchema: "app_db",
+        mode: "fallback",
+      }),
+    ).toMatchObject({
+      catalog: undefined,
+      catalogFromQualifier: true,
+      database: "app_db",
+      schema: undefined,
+      schemaFromQualifier: true,
+    });
+  });
+
   it("prefers semantic schema over identifier parts", () => {
     const target = resolveHoverTableLookupTarget({
       database: "app",

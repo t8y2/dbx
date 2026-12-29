@@ -158,7 +158,7 @@ Ask the MCP client to:
 | `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with `max_rows`), with optional per-call `timeout_secs` (1–3600) |
 | `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH), with optional per-call `timeout_secs` (1–3600); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
 | `dbx_explain_query` | Return the dialect-aware estimated execution plan (structured summary and raw plan) for one read-only SQL query without executing it (no EXPLAIN ANALYZE), with optional `timeout_secs` (1–60) |
-| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600) |
+| `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script), with optional per-call `timeout_secs` (1–3600). Use either `sql` or `sql_file` (a .sql file name in `DBX_MCP_SQL_DIR`, up to 8 MiB, stdio only, without `-- @dbx` or `-- @include`). |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_close_session` | Close a session and release its pinned connection resources |
 | `dbx_execute_redis_command` | Execute a Redis command |
@@ -367,11 +367,16 @@ SQL text is not included in normal MCP errors or logged by default. Enable tempo
 | `DBX_MCP_HTTP_ALLOWED_ORIGINS` | Required browser Origin allowlist for a non-loopback native bind |
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` forces the current run to be read-only; `1`/`true` never widens DBX permissions |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | Compatibility scope for one connection ID |
+| `DBX_MCP_SQL_DIR` | Absolute directory for `dbx_execute_batch.sql_file` (local stdio only, disabled by default) |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | Compatibility scope for multiple connection IDs |
+| `DBX_MCP_SCOPE_GROUP_IDS` | Comma-separated stable group IDs including descendants. Prefer IDs over names |
+| `DBX_MCP_SCOPE_GROUPS` | Exact paths from the root (case and spaces matter), e.g. `Dev/A,Dev/B`. Falls back to `DBX_MCP_SCOPE_GROUP` if unset. Use IDs for ambiguous paths |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | Restrict tools to one connection name |
 | `DBX_MCP_SCOPE_DATABASE` | Restrict tools to one database |
 | `DBX_MCP_DEBUG_SQL` | Include SQL in temporary diagnostics |
 | `DBX_MCP_BINARY` | Override the native binary used by the npm launcher |
+
+Each request uses the current sidebar groups and their descendants. Group IDs, paths, connection filters and global permissions must all allow the connection. An empty or unmatched group restriction allows no connections. Group scope hides connection management and desktop tools. Use IDs for names containing commas or slashes.
 
 ## Troubleshooting
 
@@ -564,7 +569,7 @@ MCP 配置：
 | `dbx_describe_table` | 获取字段和表结构 |
 | `dbx_get_schema_context` | 获取适合 AI 使用的紧凑 Schema 上下文 |
 | `dbx_execute_query` | 执行 SQL 或支持的 MongoDB Shell 命令，默认返回 100 行，可用 `max_rows` 参数提高到最多 1000 行 |
-| `dbx_execute_batch` | 一次执行包含多条语句的 SQL 脚本，按语句返回结果（多语句脚本搭配 `use_transaction` 时返回单个合并结果） |
+| `dbx_execute_batch` | 一次执行包含多条语句的 SQL 脚本，按语句返回结果（多语句脚本搭配 `use_transaction` 时返回单个合并结果）。传入 `sql` 或 `sql_file` 二选一，后者为 `DBX_MCP_SQL_DIR` 内的 .sql 文件名，最大 8 MiB，仅限 stdio，不支持 `-- @dbx` 和 `-- @include`。 |
 | `dbx_open_session` | 为 SQL 连接打开固定后端连接的有状态查询会话 |
 | `dbx_close_session` | 关闭会话并释放固定连接资源 |
 | `dbx_execute_redis_command` | 执行 Redis 命令 |
@@ -738,11 +743,16 @@ MongoDB 更新和删除在未启用完全访问时必须提供可验证有效的
 | `DBX_MCP_HTTP_ALLOWED_ORIGINS` | 监听非回环地址时必填的浏览器 Origin 白名单 |
 | `DBX_MCP_ALLOW_WRITES` | `0`/`false` 强制本次运行只读；`1`/`true` 不会扩大 DBX 权限 |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | 兼容旧配置：限制到指定连接 ID |
+| `DBX_MCP_SQL_DIR` | `dbx_execute_batch.sql_file` 读取脚本的绝对目录，仅限本机 stdio，默认关闭 |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | 兼容旧配置：限制到多个连接 ID |
+| `DBX_MCP_SCOPE_GROUP_IDS` | 逗号分隔的分组 ID，包含子分组。推荐使用稳定 ID |
+| `DBX_MCP_SCOPE_GROUPS` | 从根分组开始的完整路径，区分大小写并保留首尾空格，例如 `开发/甲,开发/乙`。未设置时可用 `DBX_MCP_SCOPE_GROUP`。重名路径请改用 ID |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | 限制到指定连接名称 |
 | `DBX_MCP_SCOPE_DATABASE` | 限制到指定数据库 |
 | `DBX_MCP_DEBUG_SQL` | 临时输出 SQL 诊断信息 |
 | `DBX_MCP_BINARY` | 覆盖 npm 启动器使用的原生文件 |
+
+每次请求按当前侧栏分组及其子分组筛选连接。分组、连接和全局授权取交集。分组限制为空或没有匹配项时不允许任何连接，分组模式下隐藏连接管理和桌面工具。分组名称包含逗号或斜杠时请使用 ID。
 
 ### 常见问题
 

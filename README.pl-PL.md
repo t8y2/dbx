@@ -8,7 +8,7 @@ Aplikacja desktopowa, Docker, interfejs wiersza poleceń (CLI), wbudowany asyste
 
 ![Zrzut ekranu DBX](https://dl.dbxio.com/assets/readme-hero-20260925.png)
 
-[English](README.md) | **Polski** | [简体中文](README.zh-CN.md)
+[English](README.md) | **Polski** | [简体中文](README.zh-CN.md) | [العربية](README.ar-EG.md)
 
 [**Pobierz DBX**](https://github.com/t8y2/dbx/releases) · [**Kod źródłowy**](https://github.com/t8y2/dbx) · [**Zgłoś problem**](https://github.com/t8y2/dbx/issues)
 

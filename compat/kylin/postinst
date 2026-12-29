@@ -1,0 +1,15 @@
+#!/bin/sh
+# Best effort on first install only. Upgrades must respect deleted shortcuts.
+[ "$1" = configure ] && [ -z "${2:-}" ] || exit 0
+
+# Only the invoking account. Do not infer users from /home or active sessions.
+uid=${PKEXEC_UID:-${SUDO_UID:-}}
+if [ -z "$uid" ] && [ -r /proc/self/loginuid ]; then
+    uid=$(cat /proc/self/loginuid)
+fi
+case "$uid" in ''|*[!0-9]*|0|4294967295) exit 0 ;; esac
+user=$(id -nu "$uid") || exit 0
+# Drop root and discard the installer's environment before resolving XDG paths.
+timeout 5 runuser -u "$user" -- env -i HOME="$(getent passwd "$uid" | cut -d: -f6)" \
+    PATH=/usr/bin:/bin /usr/lib/dbx-kylin/libexec/desktop-shortcut || :
+exit 0

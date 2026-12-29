@@ -1,5 +1,5 @@
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
-import { executableStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { sqlServerResultStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import type { QueryResult } from "@/types/database";
 
 export interface SqlServerBatchStatementRange {
@@ -649,7 +649,7 @@ export function splitSqlServerBatchPreamble(sql: string, parameterOptions?: SqlP
   const batches = splitSqlServerGoBatches(sql);
   if (batches.length !== 1) return undefined;
   const [batch] = batches;
-  const ranges = executableStatementRanges(batch.sql, "sqlserver", parameterOptions);
+  const ranges = sqlServerResultStatementRanges(batch.sql, parameterOptions);
   if (ranges.length < 2) return undefined;
 
   const preambleStatements = ranges.slice(0, -1);
@@ -672,20 +672,14 @@ export function splitSqlServerBatchPreamble(sql: string, parameterOptions?: SqlP
   };
 }
 
-/**
- * Aligns SQL Server batch results (which lack explicit `statement_index` values
- * and omit silent `DECLARE`/`SET`/`SELECT @... = ...` statements) back to their
- * originating statements while attaching the in-scope `GO`-batch variable
- * preamble to each result.
- */
-export function alignSqlServerBatchResultsToStatements(results: readonly QueryResult[], sql: string, parameterOptions?: SqlParameterOptions): SqlServerBatchAlignment {
+function collectSqlServerBatchSources(sql: string, parameterOptions?: SqlParameterOptions) {
   const batches = splitSqlServerGoBatches(sql);
   const statements: SqlServerBatchStatementRange[] = [];
   const emittingEntries: SqlServerAlignedResultSource[] = [];
 
   const allStatementsWithPreamble: SqlServerAlignedResultSource[] = [];
   for (const [batchIndex, batch] of batches.entries()) {
-    const ranges = executableStatementRanges(batch.sql, "sqlserver", parameterOptions);
+    const ranges = sqlServerResultStatementRanges(batch.sql, parameterOptions);
     if (ranges.length === 0) continue;
 
     let previousEnd = batch.from;
@@ -738,6 +732,38 @@ export function alignSqlServerBatchResultsToStatements(results: readonly QueryRe
       emittingEntries.push({ statement: batchStatements[batchStatements.length - 1]! });
     }
   }
+
+  return { statements, emittingEntries, allStatementsWithPreamble };
+}
+
+// 只在批次包含变量时补充结果来源，普通批次沿用原有的结果和消息匹配规则。
+export function sqlServerVariableBatchSources(sql: string, parameterOptions?: SqlParameterOptions) {
+  if (!sql.includes("@")) return undefined;
+  const { allStatementsWithPreamble } = collectSqlServerBatchSources(sql, parameterOptions);
+  const sources: Array<SqlServerBatchStatementRange & { keyword: "SELECT" | "USE"; preamble?: string }> = [];
+  let hasVariables = false;
+  for (const { statement, preamble } of allStatementsWithPreamble) {
+    if (isSqlServerVariablePreambleStatement(statement.sql)) {
+      hasVariables = true;
+    } else if (isSqlServerSelectableQuery(statement.sql)) {
+      sources.push({ ...statement, keyword: "SELECT", preamble });
+    } else if (/^USE\b/i.test(statement.sql)) {
+      sources.push({ ...statement, keyword: "USE" });
+    } else if (!/^PRINT\b/i.test(statement.sql) && sqlServerSetNocountToggle(statement.sql) === undefined) {
+      return undefined;
+    }
+  }
+  return hasVariables && sources.length ? sources : undefined;
+}
+
+/**
+ * Aligns SQL Server batch results (which lack explicit `statement_index` values
+ * and omit silent `DECLARE`/`SET`/`SELECT @... = ...` statements) back to their
+ * originating statements while attaching the in-scope `GO`-batch variable
+ * preamble to each result.
+ */
+export function alignSqlServerBatchResultsToStatements(results: readonly QueryResult[], sql: string, parameterOptions?: SqlParameterOptions): SqlServerBatchAlignment {
+  const { statements, emittingEntries, allStatementsWithPreamble } = collectSqlServerBatchSources(sql, parameterOptions);
 
   // Some callers/drivers (or test mocks) return one empty status result per
   // statement even when statements share a GO batch. When result count matches

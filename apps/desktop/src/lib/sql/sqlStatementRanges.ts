@@ -1,8 +1,10 @@
 import { sqlBlockCommentEnd, sqlSupportsNestedBlockComments, sqlStartsSlashLineComment } from "./sqlBlockComments";
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
+import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
+import { isSqlIdentifierPart } from "@/lib/sql/sqlIdentifierCharacters";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
-import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { matchDollarQuoteTag, tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
@@ -78,10 +80,15 @@ export function hasMultipleExecutionTargets(sql: string, databaseType?: Database
   if (databaseType === "redis") {
     return redisExecutableCommandCount(sql) > 1;
   }
+  if (mayDeclareSqlServerVariables(sql, statementParsingDatabaseType(databaseType, parameterOptions))) {
+    return executableStatementRanges(sql, databaseType, parameterOptions).length > 1;
+  }
   return splitSqlStatementRanges(sql, databaseType, parameterOptions).length > 1;
 }
 
-interface RawStatement {
+export type SoftStatementRanges = Map<RawStatement, RawStatement[]>;
+
+export interface RawStatement {
   /** Start offset (inclusive) of whitespace that can still target this statement. */
   hitFrom: number;
   /** Start offset (inclusive) of the statement's first non-whitespace char. */
@@ -286,7 +293,9 @@ const DATABASE_SOFT_STATEMENT_KEYWORDS: Partial<Record<DatabaseType, readonly st
   sqlite: ["ATTACH", "DETACH", "REINDEX"],
   duckdb: ["ATTACH", "DETACH", "EXPORT", "IMPORT", "INSTALL", "LOAD"],
   clickhouse: ["ATTACH", "CHECK", "DETACH", "EXCHANGE", "KILL", "OPTIMIZE", "SYSTEM"],
-  sqlserver: ["BACKUP", "DBCC", "DENY", "KILL", "RESTORE"],
+  // IF/WHILE are line-oriented control-flow guards: their body is the following
+  // statement, so the guard line has to be able to open its own range (#15717).
+  sqlserver: ["BACKUP", "DBCC", "DENY", "IF", "KILL", "RESTORE", "WHILE"],
   saphana: ["DO"],
   oracle: ["FLASHBACK", "LOCK", "PURGE"],
   dameng: ["FLASHBACK", "LOCK", "PURGE"],
@@ -423,6 +432,11 @@ function isAsciiAlphanumeric(ch: string): boolean {
   return (ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9");
 }
 
+type SqlLineCommentOptions = SqlParameterOptions & {
+  hashLineComments?: boolean;
+  dashCommentAt?: (input: string, index: number) => boolean;
+};
+
 /**
  * Parse the SQL document into top-level statement ranges delimited by `;`.
  *
@@ -433,7 +447,12 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
+export function splitSqlStatementRanges(
+  sql: string,
+  databaseType?: DatabaseType,
+  parameterOptions?: SqlLineCommentOptions & { dollarQuoteTagAt?: typeof matchDollarQuoteTag; backslashEscapes?: boolean; bracketIdentifiers?: boolean },
+  mysqlDelimiterCommands?: MysqlDelimiterCommand[],
+): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -443,7 +462,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   const statements: RawStatement[] = [];
   const len = sql.length;
   const supportsDelimiterCommands = databaseType === "mysql";
-  const backslashEscapes = allowsBackslashStringEscape(databaseType);
+  const backslashEscapes = parameterOptions?.backslashEscapes ?? allowsBackslashStringEscape(databaseType);
 
   let statementStart = -1;
   let statementEnd = -1;
@@ -627,6 +646,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
 
     if (state === "double") {
       markContent(i);
+      if (parameterOptions?.backslashEscapes && ch === "\\" && next) {
+        i += 2;
+        continue;
+      }
       if (ch === '"') {
         if (next === '"') {
           i += 2;
@@ -654,6 +677,11 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     if (state === "bracket") {
       markContent(i);
       if (ch === "]") {
+        if (databaseType === "sqlserver" && next === "]") {
+          markContent(i + 1);
+          i += 2;
+          continue;
+        }
         state = "none";
       }
       i += 1;
@@ -689,18 +717,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
 
     // Line comments consume up to (and including) the newline.
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
-      const newline = sql.indexOf("\n", i);
-      i = newline === -1 ? len : newline + 1;
-      continue;
-    }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
-      pendingMysqlDirectiveStart = -1;
-      pendingMysqlDirectiveLineEnd = -1;
-      const newline = sql.indexOf("\n", i);
-      i = newline === -1 ? len : newline + 1;
+      i = nextLineStart(sql, findLineEnd(sql, i));
       continue;
     }
     // Consume the complete comment, including nested blocks in supporting dialects.
@@ -731,7 +751,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       continue;
     }
 
-    if (isOracleLikeDatabase(databaseType, parameterOptions) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
+    if ((databaseType === "firebird" || isOracleLikeDatabase(databaseType, parameterOptions)) && (ch === "q" || ch === "Q" || ch === "n" || ch === "N")) {
       const altEnd = readOracleAlternativeQuoteEnd(sql, i);
       if (altEnd !== undefined) {
         markContent(i);
@@ -759,7 +779,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       i += 1;
       continue;
     }
-    if (ch === "[" && usesBracketIdentifierQuotes(databaseType)) {
+    if (ch === "[" && parameterOptions?.bracketIdentifiers !== false && usesBracketIdentifierQuotes(databaseType)) {
       markContent(i);
       state = "bracket";
       i += 1;
@@ -767,14 +787,14 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     }
     // Postgres dollar quoting: $tag$ ... $tag$ (tag may be empty, i.e. $$)
     if (!customDelimiter && ch === "$") {
-      const tagMatch = /^\$[A-Za-z_0-9]*\$/.exec(sql.slice(i));
+      const tagMatch = (parameterOptions?.dollarQuoteTagAt ?? matchDollarQuoteTag)(sql, i);
       if (tagMatch) {
         markContent(i);
         if ((databaseType === "gaussdb" || isOpenGaussOracleCompatibility(databaseType, parameterOptions)) && statementStart !== -1 && startsWithPostgresDollarQuotedRoutinePrefix(sql.slice(statementStart, i), databaseType)) {
           postgresDollarQuotedRoutine = true;
         }
-        dollarTag = tagMatch[0].slice(1, -1);
-        i += tagMatch[0].length;
+        dollarTag = tagMatch.slice(1, -1);
+        i += tagMatch.length;
         state = "dollar";
         continue;
       }
@@ -813,8 +833,9 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i), databaseType);
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
+        const isSqliteTriggerBlock = isSqliteTriggerBlockDatabase(databaseType) && statementStart !== -1 && startsWithSqliteTriggerBlock(sql.slice(statementStart, i));
         const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && db2RoutineBlockStartsUpTo(i);
-        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
+        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isSqliteTriggerBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
             i += 1;
@@ -825,6 +846,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             continue;
           }
           if (isFirebirdRoutineBlock && !firebirdRoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+            i += 1;
+            continue;
+          }
+          if (isSqliteTriggerBlock && !sqliteTriggerBlockIsComplete(sql.slice(statementStart, i + 1))) {
             i += 1;
             continue;
           }
@@ -855,6 +880,18 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   return statements;
 }
 
+/** Upper bound in a list sorted by statement start. */
+export function firstStatementStartingAfter(ranges: readonly { from: number }[], pos: number): number {
+  let lo = 0,
+    hi = ranges.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (ranges[mid].from <= pos) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /**
  * Returns the statement that contains `cursorPos`, or `null` when the cursor
  * sits on a blank line or no statement can be resolved.
@@ -862,15 +899,21 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
  * The returned range covers only the statement's own text (no trailing `;`),
  * which lets the editor highlight a tight preview range.
  */
-export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
+export function statementRangeAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], cachedSoftRanges?: SoftStatementRanges): SqlTextRange | null {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   const pos = clampCursor(sql, cursorPos);
   if (isCursorOnBlankLine(sql, pos)) return null;
 
-  const statements = splitSqlStatementRanges(sql, databaseType, parameterOptions);
-  for (let index = 0; index < statements.length; index += 1) {
+  const statements = parsed ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
+  if (!cachedSoftRanges && mayDeclareSqlServerVariables(sql, databaseType)) {
+    cachedSoftRanges = new Map();
+    executableRangesFromStatements(sql, statements, databaseType, parameterOptions, cachedSoftRanges);
+  }
+  // Only the preceding statement and its successor can own a gap.
+  const start = Math.max(0, firstStatementStartingAfter(statements, pos) - 1);
+  for (let index = start; index < statements.length && index <= start + 1; index += 1) {
     const statement = statements[index];
-    const softRanges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
+    const softRanges = cachedSoftRanges?.get(statement) ?? splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
     // Cursor inside the statement body, including the exact start/end.
     if (pos >= statement.from && pos <= statement.to) {
       return rangeForCursorInSoftRanges(sql, softRanges, pos) ?? rangeFor(statement, sql);
@@ -888,7 +931,7 @@ export function statementRangeAtCursor(sql: string, cursorPos: number, databaseT
     if (pos >= statement.hitFrom && pos < statement.from && (sql.slice(pos, statement.from).trim() === "" || (isHttpJsonRestDatabaseType(databaseType) && isElasticsearchRequestPreamble(sql.slice(statement.hitFrom, statement.from))))) {
       const previous = statements[index - 1];
       if (previous && isCursorInTrailingDelimiterGap(sql, previous.to, pos)) {
-        const previousSoftRanges = splitStatementRangeAtSoftStarts(sql, previous, databaseType, parameterOptions);
+        const previousSoftRanges = cachedSoftRanges?.get(previous) ?? splitStatementRangeAtSoftStarts(sql, previous, databaseType, parameterOptions);
         return rangeForCursorInSoftRanges(sql, previousSoftRanges, pos) ?? rangeFor(previousSoftRanges[previousSoftRanges.length - 1] ?? previous, sql);
       }
       return rangeForCursorInSoftRanges(sql, softRanges, pos) ?? rangeFor(statement, sql);
@@ -955,10 +998,23 @@ function rangeForCursorInSoftRanges(sql: string, ranges: RawStatement[], pos: nu
   return null;
 }
 
-function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): RawStatement[] {
+interface SoftStatementStart {
+  hitFrom: number;
+  from: number;
+  keyword: string;
+  /** A guarded T-SQL statement starts at IF/WHILE, but its clauses belong to the inner DML. */
+  guardBody?: { from: number; keyword: string };
+}
+
+interface SoftStatementRangeOptions {
+  sqlServerImplicitBatch?: boolean;
+}
+
+function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, options?: SoftStatementRangeOptions): RawStatement[] {
   if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) return [statement];
   if (isSapHanaScriptBlockStatement(statement.sql, databaseType)) return [statement];
   if (isFirebirdRoutineBlockStatement(statement.sql, databaseType)) return [statement];
+  if (isSqliteTriggerBlockDatabase(databaseType) && startsWithSqliteTriggerBlock(statement.sql)) return [statement];
   if (isDb2RoutineBlockStatement(statement.sql, databaseType)) return [statement];
   // Routine bodies contain top-level-looking SET/INSERT/SELECT lines that are not independent statements.
   if (isMysqlRoutineBlockDatabase(databaseType) && startsWithMysqlRoutineBlock(statement.sql, parameterOptions, databaseType)) return [statement];
@@ -966,88 +1022,118 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   // SQL Server control-flow batches use line-oriented BEGIN/EXEC tokens inside one IF/ELSE statement.
   if (isSqlServerControlFlowBatch(sql, statement, databaseType, parameterOptions)) return [statement];
 
-  const lineStarts = topLevelSoftStatementLineStarts(sql, statement, databaseType, parameterOptions);
-  if (lineStarts.length <= 1) return [statement];
+  let candidates = topLevelSoftStatementStarts(sql, statement, databaseType, parameterOptions, options?.sqlServerImplicitBatch);
+  if (candidates.length <= 1) return [statement];
 
-  const boundaries: Array<{ hitFrom: number; from: number; keyword: string }> = [];
+  // Fold guards before applying continuation rules so an inline body such as
+  // IF ... UPDATE t owns its following SET. Result attribution needs the inner
+  // starts to detect conditional SELECTs and must keep them separate.
+  if (databaseType === "sqlserver" && !options?.sqlServerImplicitBatch) {
+    candidates = mergeSqlServerGuardBodies(statement, candidates, parameterOptions);
+  }
+  const boundaries: SoftStatementStart[] = [];
+  const first = candidates[0]?.from === statement.from ? candidates[0] : undefined;
   let currentKeyword = softStatementKeywordAt(sql, statement.from, databaseType, parameterOptions);
   let currentExplain = parseExplainLikePrefixAt(sql, statement.from, databaseType, parameterOptions);
   let currentExplainTargetKeyword = currentExplain.targetKeyword;
-  let currentBodyKeyword = currentExplainTargetKeyword ?? currentKeyword;
+  let currentBodyKeyword = first?.guardBody?.keyword ?? currentExplainTargetKeyword ?? currentKeyword;
   let consumedWithMainStatement = false;
   let consumedExplainStatement = currentExplainTargetKeyword !== null || (currentKeyword === "EXPLAIN" && !currentExplain.isPendingPrefix);
 
-  boundaries.push({ hitFrom: statement.hitFrom, from: statement.from, keyword: currentKeyword ?? "" });
+  boundaries.push({ hitFrom: statement.hitFrom, from: statement.from, keyword: currentKeyword ?? "", guardBody: first?.guardBody });
 
-  for (const lineStart of lineStarts) {
-    if (lineStart.from <= statement.from) continue;
+  let previousCandidateFrom = statement.from;
+  for (const candidate of candidates) {
+    if (candidate.from <= statement.from) continue;
 
-    if (currentBodyKeyword === "WITH" && !consumedWithMainStatement && WITH_MAIN_STATEMENT_KEYWORDS.has(lineStart.keyword)) {
+    // SQL Server SELECT batches only need the preceding interval. Keep the
+    // editor's full context for incomplete constructs such as EXPLAIN options.
+    const precedingFrom = options?.sqlServerImplicitBatch ? previousCandidateFrom : statement.from;
+    previousCandidateFrom = candidate.from;
+
+    if (currentBodyKeyword === "WITH" && !consumedWithMainStatement && WITH_MAIN_STATEMENT_KEYWORDS.has(candidate.keyword)) {
       consumedWithMainStatement = true;
       // The CTE main statement also satisfies a pending EXPLAIN target, and its
       // own body rules (e.g. UPDATE ... SET) must take over from here.
       consumedExplainStatement = true;
-      currentBodyKeyword = lineStart.keyword;
+      currentBodyKeyword = candidate.keyword;
       continue;
     }
 
-    if (isSetOperationQueryContinuation(sql, statement.from, lineStart.from, lineStart.keyword, databaseType, parameterOptions)) {
+    if (isSetOperationQueryContinuation(sql, precedingFrom, candidate.from, candidate.keyword, databaseType, parameterOptions, options)) {
       continue;
     }
 
-    if (!consumedExplainStatement && EXPLAIN_STATEMENT_KEYWORDS.has(lineStart.keyword) && (currentKeyword === "EXPLAIN" || currentExplainTargetKeyword !== null)) {
+    if (!consumedExplainStatement && EXPLAIN_STATEMENT_KEYWORDS.has(candidate.keyword) && (currentKeyword === "EXPLAIN" || currentExplainTargetKeyword !== null)) {
       consumedExplainStatement = true;
-      currentBodyKeyword = lineStart.keyword;
+      currentBodyKeyword = candidate.keyword;
       continue;
     }
 
-    if (currentBodyKeyword === "CREATE" && CREATE_BODY_KEYWORDS.has(lineStart.keyword)) {
+    const guardBody = boundaries[boundaries.length - 1]!.guardBody;
+    if (currentBodyKeyword === "CREATE" && !guardBody && CREATE_BODY_KEYWORDS.has(candidate.keyword)) {
       continue;
     }
 
-    if (currentBodyKeyword === "CREATE" && isStarRocksCreateMaterializedViewRefreshContinuation(sql, statement.from, lineStart.from, lineStart.keyword, databaseType, parameterOptions)) {
+    if (currentBodyKeyword === "CREATE" && isStarRocksCreateMaterializedViewRefreshContinuation(sql, statement.from, candidate.from, candidate.keyword, databaseType, parameterOptions)) {
       continue;
     }
 
-    if (currentBodyKeyword === "CREATE" && isMysqlCreateTableOptionContinuation(sql, statement.from, lineStart.from, lineStart.keyword, databaseType)) {
+    if (currentBodyKeyword === "CREATE" && isMysqlCreateTableOptionContinuation(sql, statement.from, candidate.from, candidate.keyword, databaseType)) {
       continue;
     }
 
-    if (currentBodyKeyword === "INSERT" && INSERT_BODY_KEYWORDS.has(lineStart.keyword)) {
-      // Hand over to the source query's own rules so only its continuations
-      // (CTE main statement, set operations) stay attached to the INSERT.
-      currentBodyKeyword = lineStart.keyword;
-      if (lineStart.keyword === "WITH") consumedWithMainStatement = false;
+    if (currentBodyKeyword === "INSERT" && INSERT_BODY_KEYWORDS.has(candidate.keyword)) {
+      // T-SQL can omit the terminator after an INSERT source. Only the
+      // first source belongs to this INSERT, including when it starts inline.
+      const hasSource = guardBody
+        ? topLevelWordsInRange(sql, guardBody.from, candidate.from, databaseType, parameterOptions).words.some((word) => word === "VALUES" || word === "SELECT" || word === "EXEC" || word === "EXECUTE")
+        : options?.sqlServerImplicitBatch && topLevelWordsInRange(sql, precedingFrom, candidate.from, databaseType, parameterOptions).words.includes("VALUES");
+      if (!hasSource) {
+        // Hand over to the source query's own rules so only its continuations
+        // (CTE main statement, set operations) stay attached to the INSERT.
+        currentBodyKeyword = candidate.keyword;
+        if (candidate.keyword === "WITH") consumedWithMainStatement = false;
+        continue;
+      }
+    }
+
+    if (currentBodyKeyword === "UPDATE" && candidate.keyword === "SET") {
+      // A second T-SQL SET starts an independent statement.
+      if (!guardBody || !topLevelWordsInRange(sql, guardBody.from, candidate.from, databaseType, parameterOptions).words.includes("SET")) continue;
+    }
+
+    if (currentBodyKeyword === "MERGE" && isMergeActionContinuation(sql, statement.from, candidate.from, candidate.keyword, databaseType, parameterOptions)) {
       continue;
     }
 
-    if (currentBodyKeyword === "UPDATE" && lineStart.keyword === "SET") {
+    if (isInsertUpsertActionContinuation(sql, boundaries[boundaries.length - 1].from, candidate.from, candidate.keyword, databaseType, parameterOptions)) {
       continue;
     }
 
-    if (currentBodyKeyword === "MERGE" && isMergeActionContinuation(sql, statement.from, lineStart.from, lineStart.keyword, databaseType, parameterOptions)) {
-      continue;
-    }
-
-    if (currentBodyKeyword === "ALTER" && isClickHouseAlterTableUpdateContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
+    if (currentBodyKeyword === "ALTER" && isClickHouseAlterTableUpdateContinuation(sql, boundaries[boundaries.length - 1].from, candidate.from, candidate.keyword, databaseType)) {
       // ClickHouse mutations use UPDATE as the first ALTER TABLE action, not as
       // a standalone statement. Keep this dialect-specific to preserve soft boundaries elsewhere.
       continue;
     }
 
-    if (currentBodyKeyword === "ALTER" && isMysqlAlterTableTruncatePartitionContinuation(sql, boundaries[boundaries.length - 1].from, lineStart.from, lineStart.keyword, databaseType)) {
+    if (currentBodyKeyword === "ALTER" && isMysqlAlterTableTruncatePartitionContinuation(sql, boundaries[boundaries.length - 1].from, candidate.from, candidate.keyword, databaseType)) {
       continue;
     }
 
-    if (currentBodyKeyword === "ALTER" && ALTER_BODY_KEYWORDS.has(lineStart.keyword)) {
+    if (currentBodyKeyword === "ALTER" && isAlterTableReplaceContinuation(sql, boundaries[boundaries.length - 1].from, candidate.from, candidate.keyword, databaseType)) {
       continue;
     }
 
-    boundaries.push(lineStart);
-    currentKeyword = lineStart.keyword;
-    currentExplain = parseExplainLikePrefixAt(sql, lineStart.from, databaseType, parameterOptions);
+    if (currentBodyKeyword === "ALTER" && ALTER_BODY_KEYWORDS.has(candidate.keyword)) {
+      continue;
+    }
+
+    boundaries.push(candidate);
+    currentKeyword = candidate.keyword;
+    currentExplain = parseExplainLikePrefixAt(sql, candidate.from, databaseType, parameterOptions);
     currentExplainTargetKeyword = currentExplain.targetKeyword;
-    currentBodyKeyword = currentExplainTargetKeyword ?? currentKeyword;
+    currentBodyKeyword = candidate.guardBody?.keyword ?? currentExplainTargetKeyword ?? currentKeyword;
     consumedWithMainStatement = false;
     consumedExplainStatement = currentExplainTargetKeyword !== null || (currentKeyword === "EXPLAIN" && !currentExplain.isPendingPrefix);
   }
@@ -1275,6 +1361,77 @@ function mergeSqlServerControlFlowBatches(sql: string, statements: RawStatement[
   return merged;
 }
 
+// Find the end of the search condition, not the beginning of a known statement.
+// At this boundary OPEN is just as valid a body as SELECT, and UPDATE(col)
+// is a predicate, not the first token of an UPDATE statement (#15717).
+const SQLSERVER_PREDICATE_CONNECTORS = new Set(["and", "or", "not", "between", "in", "is", "like", "escape", "collate"]);
+
+function sqlServerGuardBodyIndex(tokens: readonly SqlSemanticToken[], guard: number): number {
+  let i = guard + 1;
+  while (i < tokens.length) {
+    // Unary NOT, signs and the extra characters of multi-character operators.
+    while (tokens[i]?.normalized === "not" || tokens[i]?.kind === "operator") i++;
+    const term = tokens[i];
+    if (!term) break;
+
+    if (term.normalized === "case") {
+      let nesting = 1;
+      while (++i < tokens.length) {
+        if (tokens[i].normalized === "case") nesting++;
+        if (tokens[i].normalized === "end" && --nesting === 0) break;
+      }
+      i++;
+    } else if (term.text !== "(") {
+      i++;
+      // The shared lexer emits N'x', .5, 0xFF and 1e-3 as adjacent tokens.
+      const suffix = tokens[i];
+      if (suffix?.span.start === term.span.end && ((term.normalized === "n" && suffix.kind === "string") || (term.text === "." && suffix.kind === "number") || (term.kind === "number" && /^(?:x[0-9a-f]+|e[0-9]*)$/i.test(suffix.text)))) i++;
+    }
+    // Parenthesized expressions, function calls and subqueries are opaque here.
+    while (tokens[i]?.text === "(") {
+      const depth = tokens[i++].depth;
+      while (i < tokens.length && !(tokens[i].text === ")" && tokens[i].depth === depth)) i++;
+      if (i < tokens.length) i++;
+    }
+    const op = tokens[i];
+    if (!op) break;
+    if (op.normalized === "at" && tokens[i + 1]?.normalized === "time" && tokens[i + 2]?.normalized === "zone") i += 3;
+    else if (op.normalized === "is" && tokens[i + (tokens[i + 1]?.normalized === "not" ? 2 : 1)]?.normalized === "distinct") {
+      i += tokens[i + 1]?.normalized === "not" ? 3 : 2;
+      if (tokens[i]?.normalized === "from") i++;
+    } else if (op.kind === "operator" || op.text === "." || op.text === "*" || SQLSERVER_PREDICATE_CONNECTORS.has(op.normalized)) {
+      i++;
+      if (op.normalized === "not" && ["in", "like", "between"].includes(tokens[i]?.normalized)) i++;
+    } else break; // Adjacent terms with no operator: the second starts the body.
+  }
+  return i;
+}
+
+function mergeSqlServerGuardBodies(statement: RawStatement, starts: SoftStatementStart[], parameterOptions?: SqlParameterOptions): SoftStatementStart[] {
+  if (!starts.some(({ keyword }) => keyword === "IF" || keyword === "WHILE")) return starts;
+  const tokens = tokenizeSqlSemantic(statement.sql, "sqlserver", { parameterOptions }).filter((token) => token.kind !== "comment");
+  const merged: SoftStatementStart[] = [];
+  let token = 0;
+  for (let i = 0; i < starts.length; i++) {
+    const first = starts[i];
+    if (first.keyword !== "IF" && first.keyword !== "WHILE") {
+      merged.push(first);
+      continue;
+    }
+    while (token < tokens.length && statement.from + tokens[token].span.start < first.from) token++;
+    // Walk nested guards to the innermost statement. Skip soft starts in the
+    // condition itself, e.g. the UPDATE predicate of a trigger.
+    do {
+      token = sqlServerGuardBodyIndex(tokens, token);
+    } while (tokens[token]?.normalized === "if" || tokens[token]?.normalized === "while");
+    const body = tokens[token];
+    const bodyFrom = body ? statement.from + body.span.start : statement.to;
+    while (i + 1 < starts.length && starts[i + 1].from <= bodyFrom) i++;
+    merged.push(body ? { ...first, guardBody: { from: bodyFrom, keyword: body.normalized.toUpperCase() } } : first);
+  }
+  return merged;
+}
+
 /**
  * First offset in `sql[from, to)` that is neither whitespace nor a comment,
  * clamped to `to`. The `;`-split path keeps the comment between two statements
@@ -1300,8 +1457,65 @@ function skipSqlTrivia(sql: string, from: number, to: number, databaseType?: Dat
   }
 }
 
-function topLevelSoftStatementLineStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): Array<{ hitFrom: number; from: number; keyword: string }> {
-  const starts: Array<{ hitFrom: number; from: number; keyword: string }> = [];
+// Recognize T-SQL commands that can follow a SELECT without a semicolon.
+// WITH and FETCH also occur inside queries. THROW requires a preceding
+// semicolon and can appear as an unquoted alias within a SELECT.
+const SQLSERVER_INLINE_STATEMENT_KEYWORDS = new Set([
+  "SELECT",
+  "ALTER",
+  "BACKUP",
+  "BEGIN",
+  "COMMIT",
+  "CREATE",
+  "DBCC",
+  "DECLARE",
+  "DELETE",
+  "DROP",
+  "EXEC",
+  "EXECUTE",
+  "IF",
+  "INSERT",
+  "MERGE",
+  "PRINT",
+  "RAISERROR",
+  "RESTORE",
+  "RETURN",
+  "ROLLBACK",
+  "SET",
+  "TRUNCATE",
+  "UPDATE",
+  "USE",
+  "WAITFOR",
+  "WHILE",
+]);
+const SQLSERVER_LINE_STATEMENT_KEYWORDS = new Set(["DENY", "GRANT", "KILL", "REVOKE"]);
+const SQLSERVER_WITH_CONTINUATIONS = new Set(["CHECK", "CUBE", "ROLLUP", "TIES"]);
+const SQLSERVER_WORD = /[\p{ID_Start}_@$#][\p{ID_Continue}@$#]*/uy;
+
+function sqlServerWordAt(sql: string, pos: number): string | undefined {
+  SQLSERVER_WORD.lastIndex = pos;
+  return SQLSERVER_WORD.exec(sql)?.[0];
+}
+
+function sqlServerInlineStatementKeywordAt(sql: string, pos: number): string | undefined {
+  const previous = sql[pos - 1];
+  if (isSqlIdentifierPart(previous) || previous === "." || previous === ":") return;
+  const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
+  return keyword && SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) ? keyword : undefined;
+}
+
+function sqlServerLineStatementKeywordAt(sql: string, pos: number, end: number, parameterOptions?: SqlParameterOptions): string | undefined {
+  const keyword = sqlServerWordAt(sql, pos)?.toUpperCase();
+  if (!keyword) return;
+  if (SQLSERVER_INLINE_STATEMENT_KEYWORDS.has(keyword) || SQLSERVER_LINE_STATEMENT_KEYWORDS.has(keyword)) return keyword;
+  if (keyword !== "WITH") return;
+  const next = skipSqlTrivia(sql, pos + keyword.length, end, "sqlserver", parameterOptions);
+  const nextWord = sqlServerWordAt(sql, next)?.toUpperCase();
+  if (next < end && sql[next] !== "(" && (!nextWord || !SQLSERVER_WITH_CONTINUATIONS.has(nextWord))) return keyword;
+}
+
+function topLevelSoftStatementStarts(sql: string, statement: RawStatement, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, allowInlineSqlServerStatements = false): SoftStatementStart[] {
+  const starts: SoftStatementStart[] = [];
   const len = statement.to;
   const explainOptionsStart = explainOptionsParenAt(sql, statement.from);
   // Recover soft statement boundaries while the user is still typing an
@@ -1322,14 +1536,26 @@ function topLevelSoftStatementLineStarts(sql: string, statement: RawStatement, d
     const ch = sql[i];
     const next = sql[i + 1] ?? "";
 
+    if (allowInlineSqlServerStatements && state === "none" && (ch === "$" || ch === "#") && next === "{") {
+      const parameter = readSqlBracedParameterAt(sql, i, parameterOptions);
+      if (parameter) {
+        if (firstNonWhitespaceOnLine === -1) firstNonWhitespaceOnLine = i;
+        i = parameter.end;
+        continue;
+      }
+    }
+
     if (state === "none" && firstNonWhitespaceOnLine === -1 && ch !== "\n" && ch !== "\r" && !isSqlWhitespace(ch) && !startsLineComment(sql, i, databaseType, parameterOptions) && !startsBlockComment(sql, i)) {
       firstNonWhitespaceOnLine = i;
       if (parenDepth === 0) {
-        const keyword = softStatementKeywordAt(sql, i, databaseType, parameterOptions);
+        const keyword = allowInlineSqlServerStatements ? sqlServerLineStatementKeywordAt(sql, i, len, parameterOptions) : softStatementKeywordAt(sql, i, databaseType, parameterOptions);
         if (keyword) {
           starts.push({ hitFrom: lineStart, from: i, keyword });
         }
       }
+    } else if (allowInlineSqlServerStatements && state === "none" && parenDepth === 0 && /[A-Za-z_]/.test(ch)) {
+      const keyword = sqlServerInlineStatementKeywordAt(sql, i);
+      if (keyword) starts.push({ hitFrom: i, from: i, keyword });
     }
 
     if (ch === "\n") {
@@ -1417,7 +1643,13 @@ function topLevelSoftStatementLineStarts(sql: string, statement: RawStatement, d
     }
 
     if (state === "bracket") {
-      if (ch === "]") state = "none";
+      if (ch === "]") {
+        if (databaseType === "sqlserver" && next === "]") {
+          i += 2;
+          continue;
+        }
+        state = "none";
+      }
       i += 1;
       continue;
     }
@@ -1500,16 +1732,16 @@ function softStatementStartKeywords(databaseType?: DatabaseType): Set<string> {
   return new Set([...COMMON_SOFT_STATEMENT_START_KEYWORDS, ...(databaseType ? (DATABASE_SOFT_STATEMENT_KEYWORDS[databaseType] ?? []) : [])]);
 }
 
-function isSetOperationQueryContinuation(sql: string, from: number, to: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
+function isSetOperationQueryContinuation(sql: string, from: number, to: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, options?: SoftStatementRangeOptions): boolean {
   if (keyword !== "SELECT" && keyword !== "WITH") return false;
-  const words = topLevelWordsBefore(sql, from, to, 3, databaseType, parameterOptions);
+  const { words, ends } = topLevelWordsInRange(sql, from, to, databaseType, parameterOptions, 3);
   const last = words[words.length - 1];
-  if (last && SET_OPERATION_KEYWORDS.has(last)) return true;
-  if (last && SET_OPERATION_MODIFIER_KEYWORDS.has(last)) {
-    const previous = words[words.length - 2];
-    return !!previous && SET_OPERATION_KEYWORDS.has(previous);
-  }
-  return false;
+  if (!last) return false;
+  const previous = words[words.length - 2];
+  const followsSetOperator = SET_OPERATION_KEYWORDS.has(last) || (SET_OPERATION_MODIFIER_KEYWORDS.has(last) && previous !== undefined && SET_OPERATION_KEYWORDS.has(previous));
+  // A parenthesized operand is invisible to the word scan but still completes
+  // the operator. An unparenthesized continuation can only follow trivia.
+  return followsSetOperator && (!options?.sqlServerImplicitBatch || skipSqlTrivia(sql, ends[ends.length - 1]!, to, databaseType, parameterOptions) === to);
 }
 
 function isMysqlCreateTableOptionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType): boolean {
@@ -1540,15 +1772,103 @@ function isMysqlAlterTableTruncatePartitionContinuation(sql: string, statementFr
   return nextSqlWord(sql, lineStartFrom + keyword.length, databaseType) === "PARTITION";
 }
 
+function isAlterTableReplaceContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType): boolean {
+  if ((databaseType !== "doris" && databaseType !== "starrocks") || keyword !== "REPLACE") return false;
+  if (!startsWithSqlWords(sql, statementFrom, ["ALTER", "TABLE"], databaseType)) return false;
+  // `REPLACE INTO` stays a statement of its own. StarRocks swaps tables with `SWAP WITH`,
+  // so only Doris has `REPLACE WITH`.
+  const next = nextSqlWord(sql, lineStartFrom + keyword.length, databaseType);
+  return next === "PARTITION" || (next === "WITH" && databaseType === "doris");
+}
+
 function isMergeActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
   // Oracle (and friends) allow each MERGE action on its own line after
   // `WHEN ... MATCHED THEN`, e.g. `UPDATE SET ...` (#9516); only INSERT was
   // recognized, so UPDATE/DELETE action lines split the statement in two.
   if (keyword !== "INSERT" && keyword !== "UPDATE" && keyword !== "DELETE" && keyword !== "SET") return false;
   if (!startsWithSqlWords(sql, statementFrom, ["MERGE"], databaseType, parameterOptions)) return false;
-  const words = topLevelWordsBefore(sql, statementFrom, lineStartFrom, 5, databaseType, parameterOptions);
-  if (keyword === "SET") return words[words.length - 1] === "UPDATE" && words.includes("THEN") && words.includes("MATCHED");
-  return words[words.length - 1] === "THEN" && words.includes("WHEN") && words.includes("MATCHED");
+  const words = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions).words;
+  const actionWords = keyword === "SET" ? words.slice(0, -1) : words;
+  if (keyword === "SET" && words[words.length - 1] !== "UPDATE") return false;
+  if (actionWords[actionWords.length - 1] !== "THEN") return false;
+  // A `WHEN MATCHED AND <condition> THEN` line can put arbitrary words between
+  // MATCHED and THEN; find the WHEN clause that owns this THEN instead of
+  // looking only at a fixed-size word window (#18048).
+  for (let index = actionWords.length - 2; index >= 0; index -= 1) {
+    if (actionWords[index] !== "WHEN") continue;
+    if (actionWords[index + 1] === "MATCHED" || (actionWords[index + 1] === "NOT" && actionWords[index + 2] === "MATCHED")) return true;
+  }
+  return false;
+}
+
+function isInsertUpsertActionContinuation(sql: string, statementFrom: number, lineStartFrom: number, keyword: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
+  // INSERT ... ON CONFLICT / ON DUPLICATE KEY clauses may put SET/DO/UPDATE on
+  // its own line; those lines are part of the INSERT, not a new statement (#17195).
+  if (keyword !== "DO" && keyword !== "UPDATE" && keyword !== "SET") return false;
+  if (!/\b(?:CONFLICT|DUPLICATE)\b/i.test(sql.slice(statementFrom, lineStartFrom))) return false;
+  const { words, ends } = topLevelWordsInRange(sql, statementFrom, lineStartFrom, databaseType, parameterOptions);
+  if (!words.includes("INSERT")) return false;
+
+  let markerIndex = -1;
+  let duplicateKey = false;
+  for (let index = words.length - 1; index >= 0; index -= 1) {
+    if (words[index] === "CONFLICT" && words[index - 1] === "ON") {
+      // A JOIN predicate such as ON conflict.id = x.id has the same first
+      // two words. Check the original tokens before suppressing a boundary.
+      if (skipSqlTrivia(sql, ends[index - 1], ends[index], databaseType, parameterOptions) !== ends[index] - words[index].length) continue;
+      const target = skipSqlTrivia(sql, ends[index], sql.length, databaseType, parameterOptions);
+      if (sql[target] !== "(" && !startsWithSqlWords(sql, target, ["ON", "CONSTRAINT"], databaseType, parameterOptions) && !startsWithSqlWords(sql, target, ["DO", "NOTHING"], databaseType, parameterOptions) && !startsWithSqlWords(sql, target, ["DO", "UPDATE"], databaseType, parameterOptions))
+        continue;
+      markerIndex = index;
+      break;
+    }
+    if (words[index] === "KEY" && words[index - 1] === "DUPLICATE" && words[index - 2] === "ON") {
+      markerIndex = index;
+      duplicateKey = true;
+      break;
+    }
+  }
+  if (markerIndex === -1) return false;
+
+  const clauseWords = words.slice(markerIndex + 1);
+  if (duplicateKey) return keyword === "UPDATE" && !clauseWords.includes("UPDATE");
+
+  // Only the clause's own DO/UPDATE words advance the phase; identifiers in a
+  // conflict-target WHERE predicate (e.g. `WHERE set IS TRUE`) are ignored.
+  // A `DO` opens the action clause only when an action keyword follows it. The
+  // segment that ends at the line break is not where the token stream ends, so
+  // a bare trailing `DO` counts as the keyword only when the next line starts
+  // with `UPDATE`/`NOTHING` (`ON CONFLICT (id) DO\nUPDATE SET ...`); otherwise
+  // it is the last identifier of the predicate (`WHERE x = do\nDO NOTHING`, #17212).
+  let phase: "target" | "do" | "do_update" | "nothing" = "target";
+  let actionSetSeen = false;
+  // A `SET` in the conflict clause counts only when it opens an assignment
+  // (`SET col = ...`): the token scan crosses line breaks and comments, so a
+  // predicate identifier named `set` never qualifies, and a trailing `set` is
+  // judged by the next line's first token (#17212). A quoted or parenthesized
+  // target list stays classified as the clause keyword as before, because
+  // `identifier =` cannot be verified there without parsing the target.
+  const opensAssignment = (clauseIndex: number): boolean => {
+    const from = ends[markerIndex + 1 + clauseIndex];
+    const next = nextNonWhitespaceChar(sql, from);
+    if (next === "(" || next === '"' || next === "`" || next === "[") return true;
+    const target = nextSqlWordToken(sql, from, databaseType, parameterOptions);
+    return target !== null && nextNonWhitespaceChar(sql, target.end) === "=";
+  };
+  for (let index = 0; index < clauseWords.length; index += 1) {
+    const word = clauseWords[index];
+    if (phase === "target" && word === "DO") {
+      const next = clauseWords[index + 1] ?? keyword;
+      if (next === "UPDATE" || next === "NOTHING") phase = "do";
+    } else if (phase === "do" && word === "UPDATE") phase = "do_update";
+    else if (phase === "do" && word === "NOTHING") phase = "nothing";
+    else if (phase === "do_update" && word === "SET") actionSetSeen = true;
+    else if (phase === "target" && word === "SET" && opensAssignment(index)) actionSetSeen = true;
+  }
+  if (keyword === "DO") return phase === "target";
+  if (keyword === "UPDATE") return phase === "do";
+  if (phase === "do_update") return !actionSetSeen;
+  return phase === "target" && !actionSetSeen;
 }
 
 function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean {
@@ -1556,16 +1876,12 @@ function startsWithMysqlCreateTable(sql: string, statementFrom: number): boolean
   return /^CREATE\s+(?:TEMPORARY\s+)?TABLE\b/i.test(text);
 }
 
-function topLevelWordsBefore(sql: string, from: number, to: number, limit: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): string[] {
-  return topLevelWordsInRange(sql, from, to, databaseType, parameterOptions, limit).words;
-}
-
 /** Top-level (paren-depth 0) keywords of `sql[from, to)`, in order, each paired
  *  with the offset just after it.
  *
  * `tailLimit` keeps only the last N words (callers that only look at the words
- * right before a position, e.g. `MERGE ... THEN`), so scanning a long fragment
- * no longer allocates the whole word list. */
+ * right before a position), so scanning a long fragment no longer allocates the
+ * whole word list. */
 function topLevelWordsInRange(sql: string, from: number, to: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, tailLimit?: number): { words: string[]; ends: number[] } {
   const words: string[] = [];
   const ends: number[] = [];
@@ -1660,7 +1976,13 @@ function topLevelWordsInRange(sql: string, from: number, to: number, databaseTyp
     }
 
     if (state === "bracket") {
-      if (ch === "]") state = "none";
+      if (ch === "]") {
+        if (databaseType === "sqlserver" && next === "]") {
+          i += 2;
+          continue;
+        }
+        state = "none";
+      }
       i += 1;
       continue;
     }
@@ -1722,15 +2044,15 @@ function topLevelWordsInRange(sql: string, from: number, to: number, databaseTyp
       continue;
     }
     if (parenDepth === 0) {
-      const match = /^[A-Za-z_][\w$]*/.exec(sql.slice(i));
-      if (match) {
+      const word = databaseType === "sqlserver" ? sqlServerWordAt(sql, i) : /^[A-Za-z_][\w$]*/.exec(sql.slice(i))?.[0];
+      if (word) {
         if (tailLimit !== undefined && words.length >= tailLimit) {
           words.shift();
           ends.shift();
         }
-        words.push(match[0].toUpperCase());
-        ends.push(i + match[0].length);
-        i += match[0].length;
+        words.push(word.toUpperCase());
+        ends.push(i + word.length);
+        i += word.length;
         continue;
       }
     }
@@ -2000,8 +2322,12 @@ function skipBalancedParens(sql: string, pos: number, databaseType?: DatabaseTyp
   return null;
 }
 
-export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
-  return (sql[pos] === "-" && sql[pos + 1] === "-") || sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) || startsHashLineComment(sql, pos, databaseType, parameterOptions);
+export function startsLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlLineCommentOptions): boolean {
+  return (
+    (sql[pos] === "-" && sql[pos + 1] === "-" && (parameterOptions?.dashCommentAt?.(sql, pos) ?? true)) ||
+    sqlStartsSlashLineComment(sql, pos, databaseType, parameterOptions?.syntaxDialect) ||
+    (parameterOptions?.hashLineComments !== false && startsHashLineComment(sql, pos, databaseType, parameterOptions))
+  );
 }
 
 export function startsHashLineComment(sql: string, pos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): boolean {
@@ -2130,7 +2456,14 @@ function trimRangeEndBeforeNextBoundary(sql: string, from: number, nextBoundaryF
 
     if (state === "bracket") {
       lastContentEnd = i + 1;
-      if (ch === "]") state = "none";
+      if (ch === "]") {
+        if (databaseType === "sqlserver" && next === "]") {
+          lastContentEnd = i + 2;
+          i += 2;
+          continue;
+        }
+        state = "none";
+      }
       i += 1;
       continue;
     }
@@ -2209,6 +2542,7 @@ function isOpenGaussOracleCompatibility(databaseType?: DatabaseType, options?: S
 }
 
 export function statementParsingDatabaseType(databaseType?: DatabaseType, options?: SqlParameterOptions): DatabaseType | undefined {
+  if (options?.rangeDialect) return options.rangeDialect;
   if (databaseType === "jdbc") {
     switch (options?.syntaxDialect) {
       case "mysql":
@@ -2292,11 +2626,15 @@ function isFirebirdRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return databaseType === "firebird";
 }
 
+export function isSqliteTriggerBlockDatabase(databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlite" || databaseType === "rqlite" || databaseType === "turso" || databaseType === "cloudflare-d1";
+}
+
 function isFirebirdRoutineBlockStatement(sql: string, databaseType?: DatabaseType): boolean {
   return isFirebirdRoutineBlockDatabase(databaseType) && startsWithFirebirdRoutineBlock(sql);
 }
 
-function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
+export function isMysqlRoutineBlockDatabase(databaseType?: DatabaseType): boolean {
   return !!databaseType && MYSQL_ROUTINE_BLOCK_DATABASES.has(databaseType);
 }
 
@@ -2425,7 +2763,7 @@ const MYSQL_ROUTINE_WORD_RE = /[A-Za-z_][\w$]*/y;
  */
 function mysqlRoutineTokens(
   sql: string,
-  parameterOptions?: SqlParameterOptions,
+  parameterOptions?: SqlLineCommentOptions,
   fromIndex = 0,
   toIndex = sql.length,
   initialState: MysqlRoutineLexState = "none",
@@ -2499,12 +2837,8 @@ function mysqlRoutineTokens(
       continue;
     }
 
-    if ((ch === "-" && next === "-") || sqlStartsSlashLineComment(sql, i, databaseType, parameterOptions?.syntaxDialect)) {
-      state = "lineComment";
-      i += 2;
-      continue;
-    }
-    if (startsHashLineComment(sql, i, databaseType, parameterOptions)) {
+    // Use the outer scanner's comment policy so 1--1; cannot hide END.
+    if (startsLineComment(sql, i, databaseType, parameterOptions)) {
       state = "lineComment";
       i += 1;
       continue;
@@ -2745,8 +3079,25 @@ function startsWithFirebirdRoutineBlock(sql: string): boolean {
 }
 
 function firebirdRoutineBlockIsComplete(sql: string): boolean {
-  if (!startsWithFirebirdRoutineBlock(sql)) return false;
+  return startsWithFirebirdRoutineBlock(sql) && beginEndBlockIsClosed(sql);
+}
 
+/** SQLite `CREATE [TEMP | TEMPORARY] TRIGGER ...`; its body is `BEGIN ... END`. */
+function startsWithSqliteTriggerBlock(sql: string): boolean {
+  const [first, second, third] = oraclePlSqlWords(sql);
+  if (first !== "CREATE") return false;
+  return second === "TRIGGER" || ((second === "TEMP" || second === "TEMPORARY") && third === "TRIGGER");
+}
+
+function sqliteTriggerBlockIsComplete(sql: string): boolean {
+  // Match sqlite3_complete(): a WHEN expression may end with CASE ... END just before BEGIN.
+  const tokens = oraclePlSqlTokens(sql, undefined, true);
+  const n = tokens.length;
+  return tokens[n - 3]?.kind === "semicolon" && tokens[n - 2]?.value === "END" && tokens[n - 1]?.kind === "semicolon";
+}
+
+/** Whether a Firebird BEGIN ... END body (including CASE expressions) has closed. */
+function beginEndBlockIsClosed(sql: string): boolean {
   const tokens = oraclePlSqlTokens(sql);
   let blockDepth = 0;
   let caseDepth = 0;
@@ -2998,9 +3349,9 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
   if (!startsWithOraclePlSqlBlockWords(words)) return null;
   const withFunctionDeclaration = isOracleWithFunctionDeclaration(words);
 
-  // Package/type specifications have no BEGIN — only declarations closed by
-  // END [name];. Bodies also own an outer END beyond nested routine END pairs.
-  const objectKind = oraclePlSqlCreateObjectKind(words);
+  // These objects own an outer END beyond any nested routine or trigger
+  // timing section. Package specifications only have that outer END.
+  const objectKind = oraclePlSqlCreateObjectKind(sql, tokens, words);
   const stack: string[] = objectKind === "body" ? ["OBJECT_BODY"] : objectKind === "spec" ? ["OBJECT_SPEC"] : [];
   let sawBegin = false;
   let inMainQuery = false;
@@ -3082,11 +3433,11 @@ function oraclePlSqlBlockEnd(sql: string, databaseType?: DatabaseType): number |
 
 /**
  * Classify CREATE programmable objects:
- * - body: PACKAGE BODY / TYPE BODY (outer END beyond nested routines)
+ * - body: PACKAGE BODY, TYPE BODY, or a compound trigger
  * - spec: PACKAGE specification only (declarations + END, no BEGIN)
- * - null: ordinary SQL / other objects (including plain CREATE TYPE ... AS OBJECT)
+ * - null: ordinary SQL / other objects (including simple triggers)
  */
-function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" | null {
+function oraclePlSqlCreateObjectKind(sql: string, tokens: readonly OraclePlSqlToken[], words: readonly string[]): "body" | "spec" | null {
   if (words[0] !== "CREATE") return null;
 
   const index = skipOraclePlSqlCreateModifiers(words, 1);
@@ -3096,6 +3447,15 @@ function oraclePlSqlCreateObjectKind(words: readonly string[]): "body" | "spec" 
   // Only PACKAGE specs lack BEGIN; plain TYPE objects end with ");".
   if (words[index] === "PACKAGE") {
     return "spec";
+  }
+  if (words[index] === "TRIGGER") {
+    // The compound marker is part of the CREATE header. Do not scan into
+    // a simple trigger's body or across a statement boundary.
+    for (let headerIndex = index + 1; headerIndex < tokens.length; headerIndex += 1) {
+      const token = tokens[headerIndex];
+      if (token.kind !== "word" || token.value === "DECLARE" || token.value === "BEGIN" || token.value === "CALL") break;
+      if (token.value === "COMPOUND" && nextAdjacentWord(sql, tokens, headerIndex) === "TRIGGER") return "body";
+    }
   }
   return null;
 }
@@ -3115,7 +3475,7 @@ function oraclePlSqlWordValues(tokens: readonly OraclePlSqlToken[]): string[] {
   return tokens.filter((token) => token.kind === "word").map((token) => token.value);
 }
 
-function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSqlToken[] {
+function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType, sqliteQuotes = false): OraclePlSqlToken[] {
   const tokens: OraclePlSqlToken[] = [];
   let state: QuoteState | "lineComment" = "none";
   let i = 0;
@@ -3172,6 +3532,17 @@ function oraclePlSqlTokens(sql: string, databaseType?: DatabaseType): OraclePlSq
     }
     if (ch === '"') {
       state = "double";
+      i += 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "[") {
+      const close = sql.indexOf("]", i + 1);
+      i = close === -1 ? sql.length : close + 1;
+      continue;
+    }
+    if (sqliteQuotes && ch === "`") {
+      i += 1;
+      while (i < sql.length && (sql[i] !== "`" || sql[i + 1] === "`")) i += sql[i] === "`" ? 2 : 1;
       i += 1;
       continue;
     }
@@ -3384,7 +3755,186 @@ export function executableStatementRanges(sql: string, databaseType?: DatabaseTy
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (databaseType === "redis") return redisExecutableCommandRanges(sql);
   if (databaseType === "mongodb") return splitMongoCommandRanges(sql).map(({ from, to, text }) => ({ from, to, sql: text }));
-  return splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
+  return executableRangesFromStatements(sql, splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands), databaseType, parameterOptions);
+}
+
+export function executableRangesFromStatements(sql: string, statements: RawStatement[], databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, cache?: SoftStatementRanges): SqlTextRange[] {
+  const split = (statement: RawStatement) => {
+    const ranges = splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions);
+    cache?.set(statement, ranges);
+    return ranges;
+  };
+  if (!mayDeclareSqlServerVariables(sql, databaseType)) return statements.flatMap((statement) => split(statement).map((range) => rangeFor(range, sql)));
+  const soft = statements.flatMap(split);
+  const execution = mergeSqlServerVariableRanges(sql, soft, parameterOptions);
+  // A declaration and its uses can span several hard boundaries. The cached
+  // picker still indexes by the original statements used for result mapping.
+  if (cache && execution !== soft) {
+    let index = 0;
+    for (const statement of statements) {
+      while (index < execution.length && execution[index].to <= statement.from) index++;
+      let end = index;
+      while (end < execution.length && execution[end].from < statement.to) end++;
+      cache.set(statement, execution.slice(index, end));
+    }
+  }
+  return execution.map((range) => rangeFor(range, sql));
+}
+
+/** Diagnostics need the complete GO batch for control flow. Check both hard
+ * and line-based starts before DECLARE grouping can hide the guard. This is
+ * deliberately separate from the cursor and execution range policy. */
+export function sqlServerDiagnosticBatchRanges(sql: string): SqlTextRange[] {
+  const parts = splitSqlStatementRanges(sql, "sqlserver").flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver"));
+  if (parts.length > 1 && parts.some((part) => sqlServerStatementNeedsBatchContext(part.sql))) {
+    const from = parts[0].from;
+    const to = parts[parts.length - 1].to;
+    return [{ from, to, sql: sql.slice(from, to) }];
+  }
+  const ranges = mayDeclareSqlServerVariables(sql, "sqlserver") ? mergeSqlServerVariableRanges(sql, parts) : parts;
+  return ranges.map((range) => rangeFor(range, sql));
+}
+
+function sqlServerStatementNeedsBatchContext(sql: string): boolean {
+  return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
+}
+
+function mayDeclareSqlServerVariables(sql: string, databaseType?: DatabaseType): boolean {
+  return databaseType === "sqlserver" && /\bdeclare\b/i.test(sql);
+}
+
+// Execution needs a declaration through its final use, without selecting
+// unrelated statements after it. Keep the raw ranges for result attribution,
+// DDL checks and explicit selections. GO ends the scope, even between uses.
+function mergeSqlServerVariableRanges(sql: string, ranges: RawStatement[], parameterOptions?: SqlParameterOptions): RawStatement[] {
+  if (ranges.length < 2) return ranges;
+  const declarations = new Map<string, number>();
+  const lastUse = new Map<number, number>();
+  let index = 0;
+  let declaring = false;
+  let expectName = false;
+  for (const token of tokenizeSqlSemantic(sql, "sqlserver", { parameterOptions })) {
+    if (token.kind === "comment") continue;
+    const pos = token.span.start;
+    if (token.normalized === "go" && isAtLineStart(sql, pos) && isSqlServerGoLine(sql, pos)) {
+      declarations.clear();
+      continue;
+    }
+    while (index < ranges.length && ranges[index].to <= pos) {
+      index++;
+      declaring = expectName = false;
+    }
+    const range = ranges[index];
+    if (!range) break;
+    if (pos < range.from) continue;
+    if (token.depth === 0 && token.normalized === "declare") {
+      declaring = expectName = true;
+      continue;
+    }
+    if (token.text === ";") declaring = false;
+    if (declaring && token.depth === 0 && token.text === ",") {
+      expectName = true;
+      continue;
+    }
+    if (token.kind === "word" && /^@[^@]/.test(token.text)) {
+      if (expectName) declarations.set(token.normalized, index);
+      const owner = declarations.get(token.normalized);
+      if (owner !== undefined && owner < index) lastUse.set(owner, index);
+    }
+    expectName = false;
+  }
+  if (lastUse.size === 0) return ranges;
+
+  const merged: RawStatement[] = [];
+  for (let i = 0; i < ranges.length; i++) {
+    const first = ranges[i];
+    let end = lastUse.get(i) ?? i;
+    // Overlapping dependencies (DECLARE @y = @x) form a single execution.
+    while (i < end) {
+      i++;
+      end = Math.max(end, lastUse.get(i) ?? i);
+    }
+    const to = ranges[end].to;
+    merged.push(first.to === to ? first : { ...first, to, sql: sql.slice(first.from, to) });
+  }
+  return merged;
+}
+
+const SQLSERVER_RESULT_BATCH_KEYWORDS = ["SELECT", "PRINT", "SET", "USE"] as const;
+type SqlServerBatchStatement = RawStatement & { keyword: (typeof SQLSERVER_RESULT_BATCH_KEYWORDS)[number] };
+
+interface SqlServerResultBatch {
+  statements?: SqlServerBatchStatement[];
+  hasImplicitBoundary: boolean;
+  hasOnlyLeadingUse?: boolean;
+  leadingUse?: string;
+}
+
+function sqlServerResultBatchKeywordAt(sql: string, pos: number, parameterOptions?: SqlParameterOptions): SqlServerBatchStatement["keyword"] | undefined {
+  const word = nextSqlWordToken(sql, pos, "sqlserver", parameterOptions)?.word;
+  return SQLSERVER_RESULT_BATCH_KEYWORDS.find((keyword) => keyword === word);
+}
+
+/** Clearing a database sort executes the base SQL directly. A single range
+ * can still be a control-flow block or a write returning rows via OUTPUT. */
+export function isSqlServerSortableQuery(sql: string): boolean {
+  const statements = splitSqlStatementRanges(sql, "sqlserver");
+  if (statements.length !== 1) return false;
+  const statement = statements[0]!;
+  const keyword = nextSqlWord(sql, statement.from, "sqlserver");
+  if (keyword !== "SELECT" && keyword !== "WITH") return false;
+  if (splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", undefined, { sqlServerImplicitBatch: true }).length !== 1) return false;
+  const { words } = topLevelWordsInRange(sql, statement.from, statement.to, "sqlserver");
+  return !words.includes("INTO") && words.find((word) => WITH_MAIN_STATEMENT_KEYWORDS.has(word)) === "SELECT";
+}
+
+// 结果归属需要原始语句边界，执行范围会合并 DECLARE 和后续引用它的查询。
+export function sqlServerResultStatementRanges(sql: string, parameterOptions?: SqlParameterOptions): RawStatement[] {
+  return splitSqlStatementRanges(sql, "sqlserver", parameterOptions).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true }));
+}
+
+/** Detect implicit batches before rewriting and map sources when the statements allow it. */
+export function sqlServerResultBatchRanges(sql: string, parameterOptions?: SqlParameterOptions): SqlServerResultBatch | undefined {
+  const statements = splitSqlStatementRanges(sql, "sqlserver", parameterOptions);
+  const ranges: SqlServerBatchStatement[] = [];
+  let hasImplicitBoundary = false;
+  let canMapResults = true;
+  let selectCount = 0;
+  for (const statement of statements) {
+    const parts = splitStatementRangeAtSoftStarts(sql, statement, "sqlserver", parameterOptions, { sqlServerImplicitBatch: true });
+    hasImplicitBoundary ||= parts.length > 1;
+    for (const part of parts) {
+      const keyword = sqlServerResultBatchKeywordAt(sql, part.from, parameterOptions);
+      if (keyword === "SELECT") selectCount += 1;
+      if (!canMapResults) continue;
+      if (!keyword) {
+        canMapResults = false;
+        continue;
+      }
+      ranges.push({ ...part, keyword });
+    }
+  }
+  // Only a SELECT yields a grid DBX paginates, sorts or attributes. A script
+  // without any SELECT keeps the single-statement path it has always used.
+  if (selectCount === 0) return undefined;
+  if (canMapResults && selectCount > 1) return { statements: ranges, hasImplicitBoundary };
+  // Setup statements do not consume a result. Only a pure USE prefix can
+  // be separated from the SELECT for the existing pagination rewrite.
+  if (canMapResults && ranges.length > 1 && ranges[ranges.length - 1]?.keyword === "SELECT") {
+    const hasOnlyLeadingUse = ranges.slice(0, -1).every((range) => range.keyword === "USE");
+    return { statements: ranges, hasImplicitBoundary, hasOnlyLeadingUse };
+  }
+  if (hasImplicitBoundary) {
+    // Keep a known, unconditional USE prefix even when the rest of the
+    // batch (e.g. IF ... SELECT) cannot be aligned with returned grids.
+    let leadingUse: string | undefined;
+    for (const range of ranges) {
+      if (range.keyword !== "USE") break;
+      leadingUse = range.sql;
+    }
+    return { hasImplicitBoundary, leadingUse };
+  }
+  return undefined;
 }
 
 export function currentExecutableStatementRange(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
@@ -3411,6 +3961,10 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
   if (databaseType === "redis" || databaseType === "mongodb") return [];
   const statement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
   if (!statement) return [];
+  return nestedRangesInStatement(statement, cursorPos, databaseType);
+}
+
+function nestedRangesInStatement(statement: SqlTextRange, cursorPos: number, databaseType?: DatabaseType): SqlTextRange[] {
   // Oracle-style anonymous blocks mix procedural control flow with embedded
   // queries; a bracket peel there easily changes what actually runs, so the
   // whole class stays out of the picker.
@@ -3436,7 +3990,7 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
       // own SELECT counts) and before or on the closing paren.
       if (cursor >= open.openEnd && cursor <= closeStart && NESTED_QUERY_STARTERS.has(open.firstWordNormalized ?? "")) {
         const from = open.firstWordStart;
-        groups.push({ from, to: closeStart, sql: sql.slice(from, closeStart) });
+        groups.push({ from, to: closeStart, sql: statement.sql.slice(from - statement.from, closeStart - statement.from) });
       }
       continue;
     }
@@ -3453,20 +4007,22 @@ export function nestedQueryCandidateRanges(sql: string, cursorPos: number, datab
   return groups;
 }
 
-export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlExecutionCandidate[] {
+export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, parsed?: RawStatement[], includeNested = true, cachedSoftRanges?: SoftStatementRanges): SqlExecutionCandidate[] {
   const full = fullSqlRange(sql);
-  const cursorStatement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
+  const command = databaseType === "redis" || databaseType === "mongodb";
+  const cursorStatement = command ? currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions) : statementRangeAtCursor(sql, cursorPos, databaseType, parameterOptions, parsed, cachedSoftRanges);
 
   if (!full && !cursorStatement) return [];
   // Nested queries sort innermost-first so the picker reads like DataGrip's
   // "statement at cursor" list: peel the innermost query, then its parent,
   // then the statement itself, then the whole document.
-  const nestedCandidates = cursorStatement
-    ? nestedQueryCandidateRanges(sql, cursorPos, databaseType, parameterOptions)
-        .filter((range) => normalizeSql(range.sql) !== normalizeSql(cursorStatement.sql))
-        .sort((a, b) => a.to - a.from - (b.to - b.from))
-        .map((range, index) => ({ ...candidateFromRange(range, "nested", databaseType), level: index + 1 }))
-    : [];
+  const nestedCandidates =
+    cursorStatement && includeNested && !command
+      ? nestedRangesInStatement(cursorStatement, cursorPos, databaseType)
+          .filter((range) => normalizeSql(range.sql) !== normalizeSql(cursorStatement.sql))
+          .sort((a, b) => a.to - a.from - (b.to - b.from))
+          .map((range, index) => ({ ...candidateFromRange(range, "nested", databaseType), level: index + 1 }))
+      : [];
   if (!full) {
     return cursorStatement ? [...nestedCandidates, candidateFromRange(cursorStatement, "cursor", databaseType)] : [];
   }
@@ -3474,7 +4030,9 @@ export function buildExecutionCandidates(sql: string, cursorPos: number, databas
     return [candidateFromRange(full, "all", databaseType)];
   }
 
-  const sameContent = normalizeSql(cursorStatement.sql) === normalizeSql(full.sql);
+  // A proper SQL substring with other tokens before or after it cannot
+  // normalize to the whole script. Commands may synthesize their own text.
+  const sameContent = command ? normalizeSql(cursorStatement.sql) === normalizeSql(full.sql) : cursorStatement.from === full.from && (cursorStatement.to === full.to || (full.sql.endsWith(";") && !cursorStatement.sql.trimEnd().endsWith(";") && !sql.slice(cursorStatement.to, full.to - 1).trim()));
   if (sameContent) {
     return [...nestedCandidates, candidateFromRange(full, "all", databaseType, ["cursor", "all"])];
   }

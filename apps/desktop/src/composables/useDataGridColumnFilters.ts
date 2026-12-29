@@ -56,6 +56,7 @@ export interface UseDataGridColumnFiltersOptions {
   structuredFilterCount: ComputedRef<number>;
   hasStructuredFilters: ComputedRef<boolean>;
   whereFilterInput: Ref<string>;
+  canEditServerWhere?: () => boolean;
   getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
   getCompatibilityMode: () => string | undefined;
@@ -163,19 +164,22 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   const hasServerColumnFilters = computed(() => serverColumnFilterCount.value > 0);
   const filterButtonCount = computed(() => options.structuredFilterCount.value + localFilterCount.value + serverColumnFilterCount.value);
   const filterButtonActive = computed(() => options.hasStructuredFilters.value || hasLocalColumnFilters.value || hasServerColumnFilters.value);
-  const localFilterSummaries = computed(() =>
+  const columnConditions = computed(() =>
     [
       ...Object.entries(state.localColumnFilters.value)
         .filter(([, selected]) => selected.size > 0)
         .map(([columnIndexText, selected]) => {
           const columnIndex = Number(columnIndexText);
           const labelByKey = new Map(buildLocalFilterOptions(columnIndex).map((option) => [option.key, option.label]));
-          return { columnIndex, values: [...selected].map((key) => labelByKey.get(key) ?? key) };
+          return { columnIndex, mode: "local" as const, values: [...selected].map((key) => labelByKey.get(key) ?? key) };
         }),
-      ...Object.entries(state.serverColumnFilters.value).map(([columnIndexText, filter]) => ({ columnIndex: Number(columnIndexText), values: filter.labels })),
-    ].map(({ columnIndex, values }) => ({
+      ...Object.entries(state.serverColumnFilters.value).map(([columnIndexText, filter]) => ({ columnIndex: Number(columnIndexText), mode: "server" as const, values: filter.labels })),
+    ].map(({ columnIndex, mode, values }) => ({ mode, labels: values, paused: false, columnIndex, columnName: options.getResult().columns[columnIndex] ?? `#${columnIndex + 1}` })),
+  );
+  const localFilterSummaries = computed(() =>
+    columnConditions.value.map(({ columnIndex, columnName, labels: values }) => ({
       columnIndex,
-      columnName: options.getResult().columns[columnIndex] ?? `#${columnIndex + 1}`,
+      columnName,
       values: values.slice(0, 3),
       hiddenValueCount: Math.max(0, values.length - 3),
     })),
@@ -353,6 +357,23 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     return resultType ? { data_type: resultType } : tableColumn;
   }
 
+  function checkCurrentDraft(draft: DataGridLocalFilterDraft) {
+    const scope = options.scopeIdentity.value;
+    const result = options.getResult();
+    const search = state.localFilterSearch.value;
+    const where = options.whereFilterInput.value;
+    const keys = [...draft.values];
+    return () =>
+      options.canEditServerWhere?.() !== false &&
+      draft === state.localFilterDraft.value &&
+      where === options.whereFilterInput.value &&
+      scope === options.scopeIdentity.value &&
+      result === options.getResult() &&
+      search === state.localFilterSearch.value &&
+      keys.length === draft.values.size &&
+      keys.every((key) => draft.values.has(key));
+  }
+
   async function applyServerColumnFilter(draft: DataGridLocalFilterDraft) {
     if (!draft.touched && !state.localFilterSearch.value.trim()) {
       closeLocalFilter();
@@ -369,6 +390,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       closeLocalFilter();
       return;
     }
+    const stillCurrent = checkCurrentDraft(draft);
     const condition = await buildColumnValuesFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
@@ -377,7 +399,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       columnInfo: resolveFilterColumnInfo(draft.columnIndex, columnName),
       values,
     });
-    if (!condition) return;
+    if (!condition || !stillCurrent()) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
@@ -397,6 +419,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const columnName = options.getResult().columns[draft.columnIndex];
     if (!columnName) return;
     const columnInfo = resolveFilterColumnInfo(draft.columnIndex, columnName);
+    const stillCurrent = checkCurrentDraft(draft);
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
@@ -405,7 +428,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
       columnInfo,
       rawValue: localFilterTypedValue.value,
     });
-    if (!condition) return;
+    if (!condition || !stillCurrent()) return;
     const next = { ...state.localColumnFilters.value };
     delete next[draft.columnIndex];
     state.localColumnFilters.value = next;
@@ -465,6 +488,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     hasServerColumnFilters,
     filterButtonCount,
     filterButtonActive,
+    columnConditions,
     localFilterSummaries,
     localFilteredRows,
     rowMatchesLocalColumnFilters,

@@ -13,6 +13,7 @@ import type { DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColu
 
 const props = defineProps<{
   sqlPreview: string;
+  includeSort?: boolean;
   rules: DataGridStructuredFilterRule[];
   columns: string[];
   filteredColumns: string[];
@@ -82,7 +83,7 @@ watch(
   <section data-grid-filter-workbench class="shrink-0 border-b bg-muted/10 text-foreground">
     <slot name="filter-group-controls" />
     <div ref="rulesScrollerRef" data-filter-rules-scroll class="filter-rules-scroll min-h-11 overflow-auto px-3 py-2">
-      <DataGridLocalFilterSummary v-if="hasLocalColumnFilters" class="mb-1.5" :count="localFilterCount ?? 0" :summaries="localFilterSummaries ?? []" @clear-all="emit('clearLocalFilter')" @clear-column="(columnIndex) => emit('clearLocalFilter', columnIndex)" />
+      <slot name="column-conditions"><DataGridLocalFilterSummary v-if="hasLocalColumnFilters" class="mb-1.5" :count="localFilterCount ?? 0" :summaries="localFilterSummaries ?? []" @clear-all="emit('clearLocalFilter')" @clear-column="(columnIndex) => emit('clearLocalFilter', columnIndex)" /> </slot>
       <DataGridFilterBuilder
         ref="filterBuilderRef"
         class="min-w-[560px]"
@@ -125,19 +126,22 @@ watch(
       <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="disabled || !columns.length" @click="emit('addRule')"><Plus class="mr-1 h-3.5 w-3.5" />{{ t("grid.filterBuilderAddRule") }}</Button>
       <div class="flex min-w-0 flex-1 items-center gap-1.5 border-l pl-2">
         <span class="shrink-0 text-[11px] font-medium text-muted-foreground">{{ t("grid.filterSqlPreview") }}</span>
-        <code class="min-w-0 flex-1 truncate rounded bg-muted/35 px-1.5 py-0.5 text-[11px] [font-family:inherit]" :class="sqlPreview ? 'text-foreground' : 'text-muted-foreground'" :title="previewText">{{ previewText }}</code>
+        <code class="min-w-0 flex-1 whitespace-pre-wrap break-all max-h-20 overflow-auto rounded bg-muted/35 px-1.5 py-0.5 text-[11px] [font-family:inherit]" :class="sqlPreview ? 'text-foreground' : 'text-muted-foreground'" :title="previewText">{{ previewText }}</code>
         <Button variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="!sqlPreview" :aria-label="t('grid.copyFilterSql')" @click="emit('copySql')"><Copy class="h-3 w-3" /></Button>
       </div>
       <Button variant="outline" size="sm" class="h-7 shrink-0 px-2 text-xs" @click="emit('reset')"><RotateCcw class="mr-1 h-3.5 w-3.5" />{{ t("grid.resetFilterBuilder") }}</Button>
       <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs text-muted-foreground hover:text-destructive" @click="emit('clear')"><Trash2 class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearFilter") }}</Button>
-      <Button size="sm" class="h-7 shrink-0 px-3 text-xs" :disabled="disabled" @click="emit('apply')">{{ t("grid.applyFilter") }}</Button>
+      <Button size="sm" class="h-7 shrink-0 px-3 text-xs" :disabled="disabled" @click="emit('apply')"
+        >{{ t("grid.applyFilter") }}<span v-if="includeSort"> + {{ t("grid.sortBuilderTitle") }}</span></Button
+      >
     </footer>
   </section>
 </template>
 
 <style scoped>
 .filter-rules-scroll {
-  max-height: clamp(104px, 27vh, 160px);
+  max-height: 48vh;
+  resize: vertical;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }

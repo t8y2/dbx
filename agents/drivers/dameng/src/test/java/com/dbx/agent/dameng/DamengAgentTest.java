@@ -390,6 +390,78 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void procedureUsesOneExecutionForEveryResultIncludingEmptySetsAndUpdateCounts() throws Exception {
+        List<String> calls = new ArrayList<>();
+        DamengAgent agent = new DamengAgent();
+        int[] position = {0};
+        ResultSet first = procedureRows("A", 1, 2, 3);
+        ResultSet empty = procedureRows("B");
+        ResultSet last = procedureRows("C", 7);
+        Statement statement = (Statement) Proxy.newProxyInstance(
+            DamengAgentTest.class.getClassLoader(), new Class<?>[]{Statement.class, PrintMessageStatement.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "execute" -> {
+                    String sql = (String) args[0];
+                    calls.add(sql);
+                    yield sql.startsWith("CALL ");
+                }
+                case "getResultSet" -> switch (position[0]) {
+                    case 0 -> first;
+                    case 2 -> empty;
+                    case 3 -> last;
+                    default -> throw new AssertionError("Expected an update count");
+                };
+                case "getMoreResults" -> ++position[0] == 2 || position[0] == 3;
+                case "getUpdateCount" -> position[0] == 1 ? 4 : -1;
+                case "getPrintMsg" -> position[0] == 0 ? "done" : "";
+                default -> defaultValue(method.getReturnType());
+            });
+        Connection conn = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+            new Class<?>[]{Connection.class}, (p, m, a) ->
+                "createStatement".equals(m.getName()) ? statement : defaultValue(m.getReturnType()));
+        TestSupport.setPrivateConnection(agent, conn);
+        List<QueryResult> results = agent.executeQueryResults("CALL run_proc()", "APP", new ExecuteQueryOptions(1, null, 0));
+
+        assertEquals(List.of("BEGIN DBMS_OUTPUT.ENABLE(1000000); END;", "SET SCHEMA \"APP\"", "CALL run_proc()"), calls);
+        assertEquals(4, results.size());
+        assertEquals(List.of(List.of(1)), results.get(0).getRows());
+        assertTrue(results.get(0).getTruncated());
+        assertEquals("done", results.get(0).getMessages().get(0).get("message"));
+        assertEquals(4, results.get(1).getAffected_rows());
+        assertEquals(List.of("B"), results.get(2).getColumns());
+        assertTrue(results.get(2).getRows().isEmpty());
+        assertEquals(List.of(List.of(7)), results.get(3).getRows());
+    }
+
+    private static ResultSet procedureRows(String column, int... values) throws SQLException {
+        javax.sql.rowset.RowSetMetaDataImpl meta = new javax.sql.rowset.RowSetMetaDataImpl();
+        meta.setColumnCount(1);
+        meta.setColumnType(1, Types.INTEGER);
+        meta.setColumnName(1, column);
+        meta.setColumnLabel(1, column);
+        meta.setColumnTypeName(1, "INT");
+        javax.sql.rowset.CachedRowSet rows = javax.sql.rowset.RowSetProvider.newFactory().createCachedRowSet();
+        rows.setMetaData(meta);
+        for (int i = values.length - 1; i >= 0; i--) {
+            rows.moveToInsertRow();
+            rows.updateInt(1, values[i]);
+            rows.insertRow();
+            rows.moveToCurrentRow();
+        }
+        rows.beforeFirst();
+        return rows;
+    }
+
+    @Test
+    void procedureBatchPreservesPrintOnlyResults() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, printMessageConnection("first\nsecond", new ArrayList<>()));
+        List<QueryResult> results = agent.executeQueryResults("CALL logger()", null, new ExecuteQueryOptions());
+        assertEquals(1, results.size());
+        assertEquals(List.of(List.of("first"), List.of("second")), results.get(0).getRows());
+    }
+
+    @Test
     void executeQueryReturnsDamengPrintMessagesForLogOnlyProcedures() {
         List<String> executedSql = new ArrayList<>();
         DamengAgent agent = new DamengAgent();

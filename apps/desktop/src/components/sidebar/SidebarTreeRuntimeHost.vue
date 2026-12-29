@@ -276,6 +276,7 @@ import {
   connectionObjectTreeQuerySchema,
   connectionTableSqlSchema,
   connectionUsesDatabaseObjectTreeMode,
+  connectionUsesTreeSchemaMode,
   effectiveDatabaseTypeForConnection,
   quoteFoldingDatabaseTypeForConnection,
   tableStructureDatabaseTypeForConnection,
@@ -1419,10 +1420,9 @@ async function toggle(requestId = beginNavigationRequest()) {
         await connectionStore.loadDorisCatalogTables(node, treeLoadSearchOptions);
       } else {
         const config = connectionStore.getConfig(node.connectionId);
-        const effectiveDbType = effectiveDatabaseTypeForConnection(config);
         if (config?.db_type === "sqlserver") {
           await connectionStore.loadSqlServerDatabaseObjects(node.connectionId, node.database, treeLoadSearchOptions);
-        } else if (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) {
+        } else if (connectionUsesTreeSchemaMode(config)) {
           await connectionStore.loadSchemas(node.connectionId, node.database, treeLoadSearchOptions);
         } else {
           await connectionStore.loadTables(node.connectionId, node.database, undefined, treeLoadSearchOptions);

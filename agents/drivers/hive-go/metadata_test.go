@@ -130,24 +130,27 @@ func TestKyuubiTrinoUsesDoubleQuotesForMetadataFallbacksAndDDL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if info["schema"] != "" || info["compatibilityMode"] != "trino" || info["databaseInfo"].(map[string]string)["compatibilityMode"] != "trino" {
+		t.Fatalf("missing Trino catalog context: %#v", info)
+	}
 	if info["identifierQuote"] != trinoIdentifierQuote {
 		t.Fatalf("unexpected Trino identifier quote: %#v", info["identifierQuote"])
 	}
-	tables, err := server.listTables("analytics", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
+	tables, err := server.listTables("", "analytics", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(tables, []tableInfo{{Name: `event"log`, TableType: "TABLE"}}) {
 		t.Fatalf("unexpected fallback tables: %#v", tables)
 	}
-	columns, err := server.getColumns("analytics", `event"log`)
+	columns, err := server.getColumns("", "analytics", `event"log`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(columns) != 1 || columns[0].Name != "id" {
 		t.Fatalf("unexpected fallback columns: %#v", columns)
 	}
-	ddl, err := server.getTableDDL("analytics", `event"log`)
+	ddl, err := server.getTableDDL("", "analytics", `event"log`, "TABLE")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +223,7 @@ func TestListSchemasHonorsVisibleSchemaFilter(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	values, err := server.listSchemas([]string{"analytics", "missing"})
+	values, err := server.listSchemas("", []string{"analytics", "missing"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +231,7 @@ func TestListSchemasHonorsVisibleSchemaFilter(t *testing.T) {
 		t.Fatalf("unexpected visible schemas: %#v", values)
 	}
 
-	values, err = server.listSchemas([]string{})
+	values, err = server.listSchemas("", []string{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +256,7 @@ func TestListTablesPreservesViewTypeCommentAndWindow(t *testing.T) {
 	}
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
-	values, err := server.listTables("analytics", metadataListConstraints{Filter: "events", Offset: 1, Limit: 1})
+	values, err := server.listTables("", "analytics", metadataListConstraints{Filter: "events", Offset: 1, Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +282,7 @@ func TestGetColumnsUsesHiveServerMetadataFields(t *testing.T) {
 	}
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
-	values, err := server.getColumns("analytics", "events")
+	values, err := server.getColumns("", "analytics", "events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +315,7 @@ func TestGetColumnsPreservesChineseDescribeFallbackComments(t *testing.T) {
 		},
 	}
 	server := newScriptedServer(t, behavior)
-	values, err := server.getColumns("analytics", "events")
+	values, err := server.getColumns("", "analytics", "events")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +338,7 @@ func TestTableCommentAndTypeInfoUseHiveServerMetadata(t *testing.T) {
 	}
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
-	comment, err := server.getTableComment("analytics", "events")
+	comment, err := server.getTableComment("", "analytics", "events")
 	if err != nil || comment == nil || *comment != "table comment" {
 		t.Fatalf("unexpected table comment: %v, %v", comment, err)
 	}
@@ -377,7 +380,7 @@ func TestListTablesFallsBackToShowTablesAndViews(t *testing.T) {
 	}
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
-	values, err := server.listTables("analytics", metadataListConstraints{})
+	values, err := server.listTables("", "analytics", metadataListConstraints{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,7 +414,7 @@ func TestListTablesKeepsShowTablesResultsWhenShowViewsIsUnsupported(t *testing.T
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	values, err := server.listTables("analytics", metadataListConstraints{})
+	values, err := server.listTables("", "analytics", metadataListConstraints{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,7 +443,7 @@ func TestListTablesReturnsNonCapabilityShowViewsError(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	_, err := server.listTables("analytics", metadataListConstraints{})
+	_, err := server.listTables("", "analytics", metadataListConstraints{})
 	if err == nil || !strings.Contains(err.Error(), "SHOW VIEWS fallback failed: permission denied") {
 		t.Fatalf("unexpected mixed fallback error: %v", err)
 	}
@@ -487,7 +490,7 @@ func TestListTablesFallbackHonorsExplicitTableType(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	values, err := server.listTables("analytics", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
+	values, err := server.listTables("", "analytics", metadataListConstraints{ObjectTypes: []string{"TABLE"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -510,7 +513,7 @@ func TestListViewsFallsBackToShowViews(t *testing.T) {
 	}
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
-	values, err := server.listTables("analytics", metadataListConstraints{ObjectTypes: []string{"VIEW"}})
+	values, err := server.listTables("", "analytics", metadataListConstraints{ObjectTypes: []string{"VIEW"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,7 +537,7 @@ func TestListViewsReturnsFallbackErrorWhenShowViewsIsUnsupported(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	_, err := server.listTables("analytics", metadataListConstraints{ObjectTypes: []string{"VIEW"}})
+	_, err := server.listTables("", "analytics", metadataListConstraints{ObjectTypes: []string{"VIEW"}})
 	if err == nil || !strings.Contains(err.Error(), "SHOW VIEWS fallback failed") {
 		t.Fatalf("unexpected explicit view fallback error: %v", err)
 	}

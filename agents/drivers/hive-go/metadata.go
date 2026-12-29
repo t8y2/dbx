@@ -217,26 +217,35 @@ func (server *server) connectionInfo() (map[string]any, error) {
 		compatibilityMode = "impala"
 		driverName = "DBX Impala Go Agent"
 	}
+	databaseInfo := map[string]string{
+		"productName": productName, "productVersion": version,
+		"unquotedIdentifierCase": "mixed", "quotedIdentifierCase": "mixed",
+		"driverName": driverName, "driverVersion": "gohive-v2.1.0",
+	}
+	if server.config.isKyuubiTrino() {
+		compatibilityMode = "trino"
+		databaseInfo["compatibilityMode"] = compatibilityMode
+	}
 	return map[string]any{
 		"database":          server.config.Database,
-		"schema":            server.config.Database,
+		"schema":            server.config.initialSchema(),
 		"username":          username,
 		"version":           version,
 		"sqlDialect":        "HIVE",
 		"identifierQuote":   server.config.identifierQuote(),
 		"compatibilityMode": compatibilityMode,
-		"databaseInfo": map[string]string{
-			"productName":            productName,
-			"productVersion":         version,
-			"unquotedIdentifierCase": "mixed",
-			"quotedIdentifierCase":   "mixed",
-			"driverName":             driverName,
-			"driverVersion":          "gohive-v2.1.0",
-		},
+		"databaseInfo":      databaseInfo,
 	}, nil
 }
 
 func (server *server) listDatabases() ([]databaseInfo, error) {
+	if server.config.isKyuubiTrino() {
+		result, err := server.executeQuery(queryOptions{SQL: "SHOW CATALOGS", MaxRows: metadataQueryLimit})
+		if err != nil {
+			return nil, err
+		}
+		return databaseInfoFromQueryRows(result.Rows), nil
+	}
 	result, err := server.executeQuery(queryOptions{SQL: "SHOW DATABASES", MaxRows: metadataQueryLimit})
 	if err == nil {
 		return databaseInfoFromQueryRows(result.Rows), nil
@@ -277,13 +286,27 @@ func databaseInfoFromQueryRows(rows [][]any) []databaseInfo {
 	return values
 }
 
-func (server *server) listSchemas(visibleSchemas []string) ([]string, error) {
+func (server *server) listSchemas(database string, visibleSchemas []string) ([]string, error) {
 	if visibleSchemas != nil && len(visibleSchemas) == 0 {
 		return []string{}, nil
 	}
-	databases, err := server.listDatabases()
-	if err != nil {
-		return nil, err
+	var databases []databaseInfo
+	if server.config.isKyuubiTrino() {
+		statement := "SHOW SCHEMAS"
+		if database != "" {
+			statement += " FROM " + server.quoteIdentifier(database)
+		}
+		result, err := server.executeQuery(queryOptions{SQL: statement, MaxRows: metadataQueryLimit})
+		if err != nil {
+			return nil, err
+		}
+		databases = databaseInfoFromQueryRows(result.Rows)
+	} else {
+		var err error
+		databases, err = server.listDatabases()
+		if err != nil {
+			return nil, err
+		}
 	}
 	visible := map[string]bool{}
 	for _, schema := range visibleSchemas {
@@ -299,7 +322,10 @@ func (server *server) listSchemas(visibleSchemas []string) ([]string, error) {
 	return values, nil
 }
 
-func (server *server) listTables(schema string, constraints metadataListConstraints) ([]tableInfo, error) {
+func (server *server) listTables(database, schema string, constraints metadataListConstraints) ([]tableInfo, error) {
+	if server.config.isKyuubiTrino() && database != "" {
+		return server.trinoTables(database, schema, constraints)
+	}
 	schema = firstNonEmpty(schema, server.config.Database)
 	requestedTypes := hiveTableTypes(constraints.ObjectTypes)
 	if len(constraints.ObjectTypes) > 0 && len(requestedTypes) == 0 {
@@ -442,16 +468,23 @@ func (server *server) listObjects(database, schema string, constraints metadataL
 	if !acceptsHiveTable(constraints.ObjectTypes) && !(server.supportsRoutines() && acceptsHiveRoutine(constraints.ObjectTypes)) {
 		return []objectInfo{}, nil
 	}
-	schema = firstNonEmpty(schema, server.config.Database)
+	trino := server.config.isKyuubiTrino() && database != ""
+	if !trino {
+		schema = firstNonEmpty(schema, server.config.Database)
+	}
 	values := make([]objectInfo, 0)
 	if acceptsHiveTable(constraints.ObjectTypes) {
-		tables, err := server.listTables(schema, constraints)
+		tables, err := server.listTables(database, schema, constraints)
 		if err != nil {
 			return nil, err
 		}
 		for _, table := range tables {
 			values = append(values, objectInfo{Name: table.Name, ObjectType: table.TableType, Schema: schema, Comment: table.Comment})
 		}
+	}
+	// trinoTables has already applied the window, and there are no Hive routines.
+	if trino {
+		return values, nil
 	}
 	if server.supportsRoutines() && acceptsRoutineType(constraints.ObjectTypes, "PROCEDURE") {
 		procedures, err := server.listRoutines(database, schema, constraints, "PROCEDURE")
@@ -603,9 +636,12 @@ func acceptsRoutineType(objectTypes []string, routineType string) bool {
 	return false
 }
 
-func (server *server) getColumns(schema, table string) ([]columnInfo, error) {
+func (server *server) getColumns(database, schema, table string) ([]columnInfo, error) {
 	if strings.TrimSpace(table) == "" {
 		return nil, errors.New("table is required")
+	}
+	if server.config.isKyuubiTrino() && database != "" {
+		return server.trinoColumns(database, schema, table)
 	}
 	schema = firstNonEmpty(schema, server.config.Database)
 	metadataResult, metadataErr := server.hiveMetadata(func(ctx context.Context, provider gohive.MetadataProvider) (gohive.MetadataResult, error) {
@@ -657,16 +693,19 @@ func (server *server) getColumns(schema, table string) ([]columnInfo, error) {
 	return values, nil
 }
 
-func (server *server) getTableComment(schema, table string) (*string, error) {
+func (server *server) getTableComment(database, schema, table string) (*string, error) {
 	if strings.TrimSpace(table) == "" {
 		return nil, errors.New("table is required")
+	}
+	if server.config.isKyuubiTrino() && database != "" {
+		return server.trinoTableComment(database, schema, table)
 	}
 	schema = firstNonEmpty(schema, server.config.Database)
 	metadataResult, err := server.hiveMetadata(func(ctx context.Context, provider gohive.MetadataProvider) (gohive.MetadataResult, error) {
 		return provider.GetHiveTables(ctx, schema, table, nil)
 	})
 	if err != nil {
-		tables, listErr := server.listTables(schema, metadataListConstraints{Filter: table})
+		tables, listErr := server.listTables(database, schema, metadataListConstraints{Filter: table})
 		if listErr != nil {
 			return nil, fmt.Errorf("HiveServer2 table comment metadata failed (%v); table listing fallback failed: %w", err, listErr)
 		}
@@ -711,12 +750,24 @@ func (server *server) listDataTypes() ([]string, error) {
 	return values, nil
 }
 
-func (server *server) getTableDDL(schema, table string) (string, error) {
+func (server *server) getTableDDL(database, schema, table, objectType string) (string, error) {
 	if strings.TrimSpace(table) == "" {
 		return "", errors.New("table is required")
 	}
+	name := server.qualifiedName(schema, table)
+	kind := "TABLE"
+	if server.config.isKyuubiTrino() && database != "" {
+		var err error
+		name, err = server.trinoTableName(database, schema, table)
+		if err != nil {
+			return "", err
+		}
+		if strings.EqualFold(objectType, "VIEW") {
+			kind = "VIEW"
+		}
+	}
 	result, err := server.executeQuery(queryOptions{
-		SQL:     "SHOW CREATE TABLE " + server.qualifiedName(schema, table),
+		SQL:     "SHOW CREATE " + kind + " " + name,
 		MaxRows: metadataQueryLimit,
 	})
 	if err != nil {
@@ -735,7 +786,9 @@ func (server *server) getTableDDL(schema, table string) (string, error) {
 }
 
 func (server *server) getObjectSource(database, schema, name, objectType string) (objectSource, error) {
-	schema = firstNonEmpty(schema, database, server.config.Database)
+	if !server.config.isKyuubiTrino() || database == "" {
+		schema = firstNonEmpty(schema, database, server.config.Database)
+	}
 	var source string
 	var err error
 	switch strings.ToUpper(objectType) {
@@ -745,7 +798,7 @@ func (server *server) getObjectSource(database, schema, name, objectType string)
 		}
 		source, err = server.getRoutineSource(database, schema, name, strings.ToUpper(objectType))
 	default:
-		source, err = server.getTableDDL(schema, name)
+		source, err = server.getTableDDL(database, schema, name, objectType)
 	}
 	if err != nil {
 		return objectSource{}, err
@@ -828,8 +881,9 @@ func (server *server) completionAssistantSearch(input completionAssistantRequest
 		maxResults = 200
 	}
 	schemas := []string{firstNonEmpty(input.Schema, input.Database, server.config.Database)}
-	if input.GlobalSearch {
-		listed, err := server.listSchemas(nil)
+	trino := server.config.isKyuubiTrino() && input.Database != ""
+	if input.GlobalSearch || (trino && input.Schema == "") {
+		listed, err := server.listSchemas(input.Database, nil)
 		if err != nil {
 			return completionAssistantResponse{}, err
 		}
@@ -838,7 +892,7 @@ func (server *server) completionAssistantSearch(input completionAssistantRequest
 	values := make([]completionAssistantCandidate, 0, maxResults)
 	incomplete := false
 	for _, schema := range schemas {
-		tables, err := server.listTables(schema, metadataListConstraints{Limit: maxResults})
+		tables, err := server.listTables(input.Database, schema, metadataListConstraints{Limit: maxResults})
 		if err != nil {
 			return completionAssistantResponse{}, err
 		}
@@ -847,8 +901,12 @@ func (server *server) completionAssistantSearch(input completionAssistantRequest
 				continue
 			}
 			schemaCopy := schema
+			database := schema
+			if trino {
+				database = input.Database
+			}
 			values = append(values, completionAssistantCandidate{
-				Name: table.Name, Kind: "table", Database: &schemaCopy, Schema: &schemaCopy, Comment: table.Comment,
+				Name: table.Name, Kind: "table", Database: &database, Schema: &schemaCopy, Comment: table.Comment,
 			})
 			if len(values) >= maxResults {
 				incomplete = true

@@ -398,13 +398,13 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		result, err := server.listDatabases()
 		return result, false, err
 	case "list_schemas":
-		result, err := server.listSchemas(stringSliceParam(params, "visible_schemas"))
+		result, err := server.listSchemas(stringParam(params, "database"), stringSliceParam(params, "visible_schemas"))
 		return result, false, err
 	case "list_tables":
-		result, err := server.listTables(stringParam(params, "schema"), metadataListConstraintsFromParams(params))
+		result, err := server.listTables(stringParam(params, "database"), stringParam(params, "schema"), metadataListConstraintsFromParams(params))
 		return result, false, err
 	case "get_table_comment":
-		result, err := server.getTableComment(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getTableComment(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"))
 		return result, false, err
 	case "list_objects":
 		result, err := server.listObjects(
@@ -424,7 +424,7 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		result, err := server.completionAssistantSearch(input)
 		return result, false, err
 	case "get_columns":
-		result, err := server.getColumns(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getColumns(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"))
 		return result, false, err
 	case "list_indexes":
 		return []indexInfo{}, false, nil
@@ -443,7 +443,7 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		)
 		return result, false, err
 	case "get_table_ddl":
-		result, err := server.getTableDDL(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getTableDDL(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"), "TABLE")
 		return result, false, err
 	case "get_explain_info":
 		result, err := server.getExplainInfo(stringParam(params, "sql"))

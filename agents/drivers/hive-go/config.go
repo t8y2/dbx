@@ -745,11 +745,7 @@ func hiveAssignmentValue(values map[string]string, key string) string {
 }
 
 func (config connectionConfig) identifierQuote() string {
-	if !strings.EqualFold(config.DatabaseType, "kyuubi") {
-		return defaultHiveIdentifierQuote
-	}
-	engineType := openSessionConfigurationValue(config.HiveConfiguration, kyuubiEngineTypeSetting)
-	if strings.EqualFold(strings.TrimSpace(engineType), "TRINO") {
+	if config.isKyuubiTrino() {
 		return trinoIdentifierQuote
 	}
 	return defaultHiveIdentifierQuote

@@ -913,3 +913,22 @@ it.each([undefined, "", "  ", "jdbc:jtds:sybase://db", "__DBX_SAVED_CREDENTIAL__
   expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "phoenix" })).toBe("mysql");
   expect(codeMirrorSqlDialectForConnection({ ...config, driver_profile: "gbase8s" })).toBe("mysql");
 });
+
+it("keeps a Kyuubi Trino catalog separate from its execution and metadata schema", () => {
+  const config = { db_type: "kyuubi", connection_string: "jdbc:hive2://example.org/default?kyuubi.engine.type=TRINO" } as const;
+  expect(effectiveDatabaseTypeForConnection(config)).toBe("kyuubi");
+  expect(connectionQueryExecutionSchema(config, "iceberg", undefined, false)).toBeUndefined();
+  expect(connectionQueryExecutionSchema(config, "iceberg", "sales", true)).toBe("sales");
+  expect(connectionObjectTreeQuerySchema(config, "iceberg")).toBe("");
+  expect(connectionObjectTreeNodeSchema(config, "iceberg")).toBeUndefined();
+  expect(connectionDatabaseMetadataSchema(config, "iceberg")).toBe("");
+  expect(connectionDatabaseMetadataSchema(config, "iceberg", "sales")).toBe("sales");
+  expect(connectionObjectTreeQuerySchema({ ...config, host: "spark.example.org" }, "app")).toBe("app");
+  expect(connectionObjectTreeQuerySchema({ ...config, url_params: "#kyuubi.engine.type=SPARK" }, "app")).toBe("app");
+  expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", database_info: { compatibilityMode: "trino" } }, "app")).toBe("");
+  for (const db_type of ["hive", "kyuubi"] as const) {
+    const other = { db_type, url_params: db_type === "hive" ? "kyuubi.engine.type=TRINO" : "kyuubi.engine.type=SPARK" };
+    expect(connectionQueryExecutionSchema(other, "db", undefined, false)).toBe("db");
+    expect(connectionObjectTreeQuerySchema(other, "db")).toBe("db");
+  }
+});

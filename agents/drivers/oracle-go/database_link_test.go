@@ -21,7 +21,7 @@ func TestLinkedSTGeometryQueriesRemoteDictionary(t *testing.T) {
 			}
 			db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 				{queryContains: tc.query, args: []driver.Value{}, panicText: "cannot decode linked SDE type"},
-				{queryContains: tc.dictionary, args: tc.args, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER"}, rows: [][]driver.Value{{"ID", "NUMBER", nil}, {"G", "ST_GEOMETRY", "SDE"}}},
+				{queryContains: tc.dictionary, args: tc.args, columns: []string{"COLUMN_NAME", "DATA_TYPE", "DATA_TYPE_OWNER", "COLUMN_ID"}, rows: [][]driver.Value{{"ID", "NUMBER", nil, int64(1)}, {"G", "ST_GEOMETRY", "SDE", int64(2)}, {"SECRET", "VARCHAR2", nil, nil}}},
 				{queryContains: tc.projection, args: []driver.Value{}, columns: columns, rows: [][]driver.Value{row}},
 			})
 			s := newServer()

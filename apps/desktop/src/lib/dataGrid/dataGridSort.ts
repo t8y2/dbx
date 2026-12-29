@@ -144,12 +144,15 @@ export function compareDataGridValues(left: DataGridCellValue, right: DataGridCe
   return compareFallbackValues(left, right, typeof left === "string" ? dateSortValue(left) : null, typeof right === "string" ? dateSortValue(right) : null);
 }
 
-function compareFallbackValues(left: DataGridCellValue, right: DataGridCellValue, leftDate: number | null, rightDate: number | null): number {
+function compareFallbackValues(left: DataGridCellValue, right: DataGridCellValue, leftDate: DateSortValue | null, rightDate: DateSortValue | null): number {
   if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
   if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
   if (typeof left === "boolean" && typeof right === "boolean") return Number(left) - Number(right);
+  // Comparing two dates by instant but a date and a label by their displayed
+  // text creates cycles when the UTC offsets differ. Keep dates together.
+  if (leftDate !== null) return rightDate === null ? -1 : compareDateSortValues(leftDate, rightDate);
+  if (rightDate !== null) return 1;
   if (typeof left === "string" && typeof right === "string") {
-    if (leftDate !== null && rightDate !== null) return compareNumbers(leftDate, rightDate);
     return collator.compare(left, right);
   }
 
@@ -229,25 +232,42 @@ function compareNumbers(left: number, right: number): number {
   return left - right;
 }
 
-function dateSortValue(value: string): number | null {
+/** An instant in milliseconds, with the digits below a second kept as text: nanoseconds do not fit in a double. */
+interface DateSortValue {
+  milliseconds: number;
+  fraction: string;
+}
+
+function compareDateSortValues(left: DateSortValue, right: DateSortValue): number {
+  if (left.milliseconds !== right.milliseconds) return left.milliseconds < right.milliseconds ? -1 : 1;
+  if (left.fraction === right.fraction) return 0;
+  return left.fraction < right.fraction ? -1 : 1;
+}
+
+// The whole text must be a date: `2024-12-25-0002` or `2024-12-25 backup` is
+// ordinary text, and reading only its start would make all of a day's values equal.
+const DATE_SORT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?: ?(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?))?)?( BC)?$/;
+
+function dateSortValue(value: string): DateSortValue | null {
   const trimmed = value.trim();
   // PostgreSQL and KingbaseES render timestamps as `YYYY-MM-DD HH:MM:SS.ffffff`
   // (space separator, microsecond precision, optional numeric UTC offset) plus
   // the special values infinity/-infinity. Date.parse rejects several of those
   // shapes depending on the engine, silently degrading time columns to
   // lexicographic order (issue #7281), so parse them deterministically.
-  if (trimmed === "infinity") return Number.MAX_SAFE_INTEGER;
-  if (trimmed === "-infinity") return Number.MIN_SAFE_INTEGER;
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?/.exec(trimmed);
+  if (trimmed === "infinity") return { milliseconds: Infinity, fraction: "" };
+  if (trimmed === "-infinity") return { milliseconds: -Infinity, fraction: "" };
+  const match = DATE_SORT_PATTERN.exec(trimmed);
   if (!match) return null;
-  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction, zone] = match;
-  let sortValue = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) + (fraction ? Number(`0.${fraction}`) * 1000 : 0);
+  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "", zone, bc] = match;
+  // Date.UTC reads the years 0 to 99 as 1900 to 1999, so the year is set on its own.
+  const date = new Date(0);
+  date.setUTCFullYear(bc ? 1 - Number(year) : Number(year), Number(month) - 1, Number(day));
+  let milliseconds = date.setUTCHours(Number(hour), Number(minute), Number(second));
   if (zone && zone !== "Z") {
-    const zoneMatch = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone);
-    if (zoneMatch) {
-      const offsetMinutes = Number(zoneMatch[2]) * 60 + Number(zoneMatch[3] ?? 0);
-      sortValue -= (zoneMatch[1] === "-" ? -1 : 1) * offsetMinutes * 60_000;
-    }
+    const [, sign, hours, minutes = "0", seconds = "0"] = /^([+-])(\d{2}):?(\d{2})?:?(\d{2})?$/.exec(zone)!;
+    const offsetSeconds = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+    milliseconds -= (sign === "-" ? -1 : 1) * offsetSeconds * 1000;
   }
-  return Number.isFinite(sortValue) ? sortValue : null;
+  return Number.isFinite(milliseconds) ? { milliseconds, fraction: fraction.replace(/0+$/, "") } : null;
 }

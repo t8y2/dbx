@@ -771,12 +771,12 @@ function resultRunSourceLabel(run: QueryResultRun, options: ResultNamingOptions,
 }
 
 export function resultRunItems(
-  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun">,
+  tab: Pick<QueryTab, "resultRuns" | "activeResultRunId" | "pendingResultRun" | "parallelResultRuns">,
   options: ResultNamingOptions & { database?: string; databaseType?: DatabaseType } = {},
 ): { id: string; title: string; sequence: number; active: boolean; pinned: boolean; sourceLabel?: string; pending?: boolean }[] {
   const fallback = { database: options.database, databaseType: options.databaseType };
   const seenBySource = new Map<string, number>();
-  const runs = tab.resultRuns ?? [];
+  const runs = (tab.parallelResultRuns ?? []).reduce(insertResultRun, tab.resultRuns ?? []);
   const pending = tab.pendingResultRun;
   return (pending ? insertResultRun(runs, pending) : runs).map((run) => {
     const source = resultRunSourceLabel(run, options, fallback);
@@ -793,7 +793,7 @@ export function resultRunItems(
       title: run.customTitle ? run.title : "",
       sequence: run.sequence,
       active: run.id === (tab.activeResultRunId ?? pending?.id),
-      ...(run === pending ? { pending: true } : {}),
+      ...(run === pending || tab.parallelResultRuns?.includes(run) ? { pending: true } : {}),
       pinned: run.pinned === true,
       sourceLabel,
     };

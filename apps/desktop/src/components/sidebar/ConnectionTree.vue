@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
+import { Switch } from "@/components/ui/switch";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
+import { ScanSearch, Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useReadOnlyUnlockStore } from "@/stores/readOnlyUnlockStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -33,7 +34,7 @@ import {
   type SidebarRegexScopeIdentity,
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
-import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarHighlightMatcher, createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
@@ -104,6 +105,7 @@ import { resolvePlainStickyContainerIndex } from "@/lib/sidebar/sidebarStickyPro
 import ActiveConnectionFilterButton from "./ActiveConnectionFilterButton.vue";
 import SidebarListOptionsIcon from "./SidebarListOptionsIcon.vue";
 import SidebarLocateButton from "./SidebarLocateButton.vue";
+import { useObjectQuickLocate } from "@/composables/useObjectQuickLocate";
 import SidebarRegexToggleButton from "./SidebarRegexToggleButton.vue";
 import SidebarTreeRuntimeHost from "./SidebarTreeRuntimeHost.vue";
 import SidebarTreeItemDialogs from "./SidebarTreeItemDialogs.vue";
@@ -117,7 +119,6 @@ import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
 import { parseSidebarObjectNameFilterScopeKey } from "@/lib/sidebar/sidebarObjectNameFilter";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
-import { Switch } from "@/components/ui/switch";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { Button } from "@/components/ui/button";
@@ -205,8 +206,8 @@ const plainTreeScrollerRef = ref<HTMLElement | null>(null);
 const treeScrollShellRef = ref<HTMLElement | null>(null);
 const sidebarScrollbarTrackRef = ref<HTMLElement | null>(null);
 const sidebarHorizontalScrollbarTrackRef = ref<HTMLElement | null>(null);
-const sidebarContextMenuRef = ref<{ close: () => void } | null>(null);
-const sidebarContextMenuItems = ref<ContextMenuItem[]>([]);
+const sidebarContextMenuRef = ref<InstanceType<typeof CustomContextMenu> | null>(null);
+const sidebarContextMenuItems = shallowRef<ContextMenuItem[]>([]);
 const { presentMenu, SidebarMenuPreferencesDialog, sidebarMenuPreferencesOpen, sidebarMenuPreferences } = useSidebarMenuPresentation();
 const emit = defineEmits<{
   "open-settings": [initialTab: string];
@@ -215,7 +216,7 @@ const emit = defineEmits<{
   "open-dependency-object": [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
-const sidebarContextMenuTarget = ref<SidebarActionTarget | null>(null);
+const sidebarContextMenuTarget = shallowRef<SidebarActionTarget | null>(null);
 const sidebarTreeItemDialogController = ref<Record<string, any> | null>(null);
 const sidebarInstallExtensionTarget = ref<TreeNode | null>(null);
 const sidebarInstallExtensionDialogRef = ref<InstanceType<typeof InstallExtensionDialog> | null>(null);
@@ -444,11 +445,43 @@ const connectionListSortMenuItems = computed(() => [
 ]);
 
 const isConnectionListAlphabeticallySorted = computed(() => settingsStore.editorSettings.sidebarConnectionSortMode !== "manual");
-const sidebarListOptionsLabel = computed(() => t("sidebar.listOptions"));
+const sidebarListOptionsLabel = computed(() => [t("sidebar.listOptions"), settingsStore.editorSettings.sidebarGlobalSearchLocal ? t("sidebar.globalLocalSearch") : t("settings.searchSettings")].join(" · "));
 const sidebarListOptionItems = computed(() => [
+  {
+    value: "local-search",
+    label: t("sidebar.globalLocalSearch"),
+    tooltip: t("sidebar.globalLocalSearchTooltip"),
+    role: "menuitemcheckbox" as const,
+    groupLabel: t("settings.searchSettings"),
+    disabled: regexMode.value || searchOnlyExpandedBranches.value,
+  },
+  {
+    value: "opened-databases",
+    label: t("settings.sidebarSearchOpenedDatabasesOnly"),
+    role: "menuitemcheckbox" as const,
+    disabled: searchOnlyExpandedBranches.value || regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
+  },
+  {
+    value: "keep-inactive",
+    label: t("sidebar.keepInactiveVisible"),
+    role: "menuitemcheckbox" as const,
+    disabled: !!activeSearchDatabase.value,
+  },
+  {
+    value: "selected-database",
+    label: t("sidebar.searchSelectedDatabaseOnly"),
+    role: "menuitemcheckbox" as const,
+    disabled: !selectedSearchDatabase.value && !searchOnlySelectedDatabase.value,
+  },
+  {
+    value: "expanded-branches",
+    label: t("sidebar.searchExpandedBranchesOnly"),
+    role: "menuitemcheckbox" as const,
+  },
   ...(["fuzzy", "contains", "exact"] as const).map((mode, index) => ({
     value: `match:${mode}`,
     label: t(mode === "fuzzy" ? "sidebar.searchMatchModeFuzzy" : mode === "exact" ? "sidebar.searchMatchModeExact" : "sidebar.searchMatchModeContains"),
+    separatorBefore: index === 0,
     groupLabel: index === 0 ? t("sidebar.searchMatchMode") : undefined,
     tooltip: t(mode === "exact" ? "sidebar.searchMatchModeExact" : "sidebar.searchMatchModeTooltip"),
     role: "menuitemradio" as const,
@@ -479,40 +512,17 @@ const sidebarListOptionItems = computed(() => [
         },
       ]
     : []),
-  {
-    value: "opened-databases",
-    label: t("settings.sidebarSearchOpenedDatabasesOnly"),
-    role: "menuitemcheckbox" as const,
-    separatorBefore: true,
-    disabled: searchOnlyExpandedBranches.value || regexMode.value || settingsStore.editorSettings.sidebarGlobalSearchLocal,
-  },
-  {
-    value: "keep-inactive",
-    label: t("sidebar.keepInactiveVisible"),
-    role: "menuitemcheckbox" as const,
-    disabled: !!activeSearchDatabase.value,
-  },
-  {
-    value: "selected-database",
-    label: t("sidebar.searchSelectedDatabaseOnly"),
-    role: "menuitemcheckbox" as const,
-    disabled: !selectedSearchDatabase.value && !searchOnlySelectedDatabase.value,
-  },
-  {
-    value: "expanded-branches",
-    label: t("sidebar.searchExpandedBranchesOnly"),
-    role: "menuitemcheckbox" as const,
-  },
 ]);
 const selectedSidebarListOptions = computed(() => [
   `match:${searchMatchMode.value}`,
   `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`,
   ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
-  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value && !searchOnlyExpandedBranches.value ? ["opened-databases"] : []),
+  ...(settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["local-search"] : []),
+  ...(settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly && !activeSearchDatabase.value && !searchOnlyExpandedBranches.value && !settingsStore.editorSettings.sidebarGlobalSearchLocal ? ["opened-databases"] : []),
   ...(searchOnlySelectedDatabase.value ? ["selected-database"] : []),
   ...(searchOnlyExpandedBranches.value ? ["expanded-branches"] : []),
 ]);
-const hasCustomSidebarListOptions = computed(() => isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
+const hasCustomSidebarListOptions = computed(() => settingsStore.editorSettings.sidebarGlobalSearchLocal || isConnectionListAlphabeticallySorted.value || hasSearchScopeFilter.value || !!activeSearchDatabase.value || searchOnlyExpandedBranches.value);
 
 function updateConnectionListSortMode(mode: string) {
   if (mode === "manual" || mode === "asc" || mode === "desc") {
@@ -542,6 +552,10 @@ function toggleSearchScope(scope: SearchScope) {
 }
 
 function selectSidebarListOption(value: string) {
+  if (value === "local-search") {
+    if (!regexMode.value && !searchOnlyExpandedBranches.value) settingsStore.updateEditorSettings({ sidebarGlobalSearchLocal: !settingsStore.editorSettings.sidebarGlobalSearchLocal });
+    return;
+  }
   if (value === "expanded-branches") {
     searchOnlyExpandedBranches.value = !searchOnlyExpandedBranches.value;
     return;
@@ -908,7 +922,7 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
     .filter((scope) => !database || (scope.connectionId === database.connectionId && scope.database === database.database && scope.catalog === database.catalog))
     .map((scope) => ({
       ...scope,
-      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name) || (includeComment && !!matcher(entry.comment || "")))),
+      entries: scope.entries.filter((entry) => (!qualified || qualifiedTableQueryMatchesScope(qualified, { database: scope.database, schema: entry.schema ?? scope.schema, catalog: scope.catalog })) && (!!matcher(entry.name, "object") || (includeComment && !!matcher(entry.comment || "", "object")))),
     }))
     .filter((scope) => scope.entries.length > 0);
   // Keep the matched namespace and connections that match the literal query.
@@ -1088,7 +1102,7 @@ const sidebarSearchHighlightResolver = computed(() => {
     indexSearchConnectionIds: indexSearchConnectionIds.value,
     includeIndexSearch: !isTreeSearchFiltering.value,
   });
-  return createSidebarSearchHighlightResolver({
+  const resolveSearchHighlight = createSidebarSearchHighlightResolver({
     globalQuery: deferredSearchQuery.value,
     regexMode: regexMode.value,
     matchMode: searchMatchMode.value,
@@ -1097,6 +1111,19 @@ const sidebarSearchHighlightResolver = computed(() => {
     scopedTableQueries: scoped.scopedTableQueries,
     scopedIndexQueries: scoped.scopedIndexQueries,
   });
+  const query = quickLocate.query.value.trim();
+  if (!query) return resolveSearchHighlight;
+
+  const locateName = createSidebarHighlightMatcher(query, { matchMode: "fuzzy" });
+  return (node: TreeNode) => {
+    const previous = resolveSearchHighlight?.(node) ?? null;
+    if (!sidebarTableNameDisplayTypes.has(node.type)) return previous;
+    return {
+      matchLabel: (label: string) => [...locateName(label), ...(previous?.matchLabel(label) ?? [])],
+      matchComment: previous?.matchComment ?? null,
+      matchSecondary: previous?.matchSecondary ?? null,
+    };
+  };
 });
 
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
@@ -1179,6 +1206,20 @@ let sidebarCommentMeasureFrame = 0;
 const sidebarTreeContentWidth = ref(0);
 let sidebarTreeContentMeasureFrame = 0;
 const sidebarTableNameDisplayTypes = new Set<TreeNodeType>(["table", "view", "materialized_view", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);
+const quickLocateItems = computed(() => flatNodes.value.filter(({ node }) => sidebarTableNameDisplayTypes.has(node.type)).map(({ node }) => ({ id: node.id, name: node.tableName ?? node.label })));
+const quickLocate = useObjectQuickLocate(quickLocateItems, locateSidebarObject);
+const { active: quickLocateActive, query: quickLocateQuery, status: quickLocateStatus } = quickLocate;
+const visibleSearchInput = computed({
+  get: () => (quickLocateActive.value ? quickLocateQuery.value : searchQuery.value),
+  set: (value: string) => {
+    if (quickLocateActive.value) quickLocateQuery.value = value;
+    else searchQuery.value = value;
+  },
+});
+function toggleQuickLocate() {
+  quickLocate.toggle();
+  nextTick(() => searchInputRef.value?.focus());
+}
 const sidebarStorageDisplayTypes = new Set<TreeNodeType>(["database", "table", "materialized_view"]);
 
 function sidebarCommentLabel(node: TreeNode): string {
@@ -1798,8 +1839,7 @@ watch(flatNodes, (nodes, previousNodes) => {
     const visibleContextMenuTarget = nodes.find(({ node }) => matchesSidebarActionTarget(node, contextMenuTarget))?.node;
     if (!visibleContextMenuTarget || visibleContextMenuTarget.valid === false) {
       sidebarContextMenuRef.value?.close();
-      sidebarContextMenuItems.value = [];
-      sidebarContextMenuTarget.value = null;
+      clearSidebarContextMenu();
     }
   }
   stickyScrollTop.value = Math.min(stickyScrollTop.value, Math.max(0, nodes.length * sidebarTreeRowHeight.value - sidebarScrollMetrics.value.clientHeight));
@@ -2137,6 +2177,14 @@ async function scrollToSidebarNode(nodeId: string, options?: { align?: SidebarNo
   if (nextScrollTop !== scroller.scrollTop) {
     scroller.scrollTop = nextScrollTop;
   }
+}
+
+function locateSidebarObject(id: string) {
+  store.selectedTreeNodeId = id;
+  store.selectedTreeNodeIds = [id];
+  store.treeSelectionAnchorId = id;
+  store.connectionMultiSelectActive = false;
+  void scrollToSidebarNode(id, { align: "smart" });
 }
 
 // Arrow-key navigation moves the selection first; only after the row re-renders
@@ -2747,33 +2795,35 @@ function handleTreeNodeToggled(node: TreeNode, expanded: boolean) {
   if (restorePinnedFocus) void focusSidebarTreeNode(node.id);
 }
 
-let contextMenuRequest = 0;
+function clearSidebarContextMenu() {
+  sidebarContextMenuTarget.value = null;
+  sidebarContextMenuItems.value = [];
+}
+
 function openSidebarContextMenu(event: MouseEvent, node: TreeNode, openContextMenu: (event: MouseEvent, itemsOverride?: ContextMenuItem[]) => void) {
   event.preventDefault();
   event.stopPropagation();
-  const request = ++contextMenuRequest;
+  const target = createSidebarActionTarget(node);
   const items = sidebarTreeRuntime.buildContextMenu(node);
   const resolved = sidebarTreeRuntime.resolveContextMenu(node, items);
-  const show = (menuItems: ContextMenuItem[]) => {
-    if (request !== contextMenuRequest) return;
-    menuItems = presentMenu(menuItems, node.type);
-    sidebarContextMenuTarget.value = createSidebarActionTarget(node);
-    sidebarContextMenuItems.value = menuItems;
-    // Pass the current row's resolved menu atomically, including async plugin items.
-    openContextMenu(event, menuItems);
-  };
+  sidebarContextMenuTarget.value = target;
+  sidebarContextMenuItems.value = presentMenu(resolved instanceof Promise ? items : resolved, target.type);
+  openContextMenu(event, sidebarContextMenuItems.value);
+
+  // Each open owns a fresh snapshot, even when the same row is opened twice.
+  // A late plugin response must never reopen a dismissed menu or replace another one.
   if (resolved instanceof Promise) {
-    const cancelPending = () => {
-      contextMenuRequest += 1;
-    };
-    document.addEventListener("pointerdown", cancelPending, { capture: true, once: true });
-    void resolved
-      .then(show)
-      .catch(() => show(items))
-      .finally(() => {
-        document.removeEventListener("pointerdown", cancelPending, true);
-      });
-  } else show(resolved);
+    void resolved.then(
+      (result) => {
+        if (sidebarContextMenuTarget.value !== target || result === items) return;
+        sidebarContextMenuItems.value = presentMenu(result, target.type);
+        sidebarContextMenuRef.value?.updateItems(sidebarContextMenuItems.value);
+      },
+      () => {
+        // Keep the built-in actions when resolution fails.
+      },
+    );
+  }
 }
 
 function updateSidebarTreeItemDialogController(controller: Record<string, any> | null) {
@@ -3415,6 +3465,7 @@ function focusSearch(target: Element | null = null): boolean {
 }
 
 function recordSearch() {
+  if (quickLocateActive.value) return;
   if (!regexMode.value || !compileSearchRegex(searchQuery.value).invalid) searchHistory.value?.record(searchQuery.value);
 }
 
@@ -3424,7 +3475,8 @@ function selectSearchHistory(query: string) {
 }
 
 function onSearchKeydown(event: KeyboardEvent) {
-  if (event.key === "Enter" && !event.isComposing && !event.defaultPrevented) {
+  if (event.defaultPrevented || quickLocate.onKeydown(event)) return;
+  if (event.key === "Enter" && !event.isComposing) {
     recordSearch();
     const node = firstSidebarSearchMatchDataNode(visibleNodes.value, hasActiveSidebarSearch(searchQuery.value, store.sidebarTableSearchQueries));
     if (node) {
@@ -3724,8 +3776,7 @@ onUnmounted(() => {
   sidebarLayoutMonitor.dispose();
   sidebarTreeRuntime.dispose();
   sidebarActionGeneration += 1;
-  sidebarContextMenuTarget.value = null;
-  sidebarContextMenuItems.value = [];
+  clearSidebarContextMenu();
   sidebarDdlTarget.value = null;
   sidebarDatabaseDdlTarget.value = null;
   createIndexConnectionId.value = null;
@@ -3775,7 +3826,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="rootRef" class="h-full min-h-0 flex flex-col select-none" :style="sidebarRootStyle" @pointerenter="pointerInsideTree = true" @pointerleave="pointerInsideTree = false">
+  <div ref="rootRef" class="@container/sidebar h-full min-h-0 flex flex-col select-none" :style="sidebarRootStyle" @pointerenter="pointerInsideTree = true" @pointerleave="pointerInsideTree = false">
     <SidebarTreeRuntimeHost
       :ref="bindSidebarTreeRuntimeHost"
       :node="sidebarTreeRuntimeInitialNode"
@@ -3810,39 +3861,56 @@ defineExpose({
     />
     <div class="connection-tree-search sticky top-0 z-10 bg-background px-2 py-1">
       <div class="relative flex items-center gap-1">
-        <div class="relative min-w-0 flex-1">
+        <div class="@container relative min-w-0 flex-1">
           <Loader2 v-if="isSidebarSearchLoading" class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 animate-spin text-muted-foreground" />
-          <Search v-else class="absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
-          <input
-            ref="searchInputRef"
-            v-model="searchQuery"
-            autocapitalize="off"
-            autocorrect="off"
-            spellcheck="false"
-            class="w-full h-6 pl-7 pr-24 text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
-            :class="regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border'"
-            :aria-invalid="regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
-            :placeholder="activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
-            @change="recordSearch"
-            @keydown="onSearchKeydown"
-          />
-          <div class="absolute inset-y-0 right-0.5 flex items-center">
-            <ObjectSearchHistory ref="searchHistory" :scope="regexMode ? 'sidebar-regex' : 'sidebar'" @select="selectSearchHistory" />
-            <button v-if="searchQuery" type="button" class="flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @click="searchQuery = ''">
+          <button
+            v-else
+            type="button"
+            class="absolute left-0.5 top-1/2 hidden h-5 w-5 @min-[144px]:flex -translate-y-1/2 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent"
+            :title="t('common.quickLocateByName') + ' (' + quickLocate.title + ')'"
+            :aria-label="t('common.quickLocateByName')"
+            :aria-pressed="quickLocateActive"
+            @mousedown.prevent
+            @click="toggleQuickLocate"
+          >
+            <ScanSearch v-if="quickLocateActive" class="h-3 w-3 text-primary" />
+            <Search v-else class="h-3 w-3" />
+          </button>
+          <ObjectSearchHistory ref="searchHistory" :disabled="quickLocateActive" :scope="regexMode ? 'sidebar-regex' : 'sidebar'" @select="selectSearchHistory" v-slot="{ inputProps }">
+            <input
+              ref="searchInputRef"
+              v-bind="inputProps"
+              v-model="visibleSearchInput"
+              autocapitalize="off"
+              autocorrect="off"
+              spellcheck="false"
+              class="w-full h-6 text-xs rounded border bg-background focus:outline-none focus:ring-1 focus:ring-ring dark:selection:bg-foreground dark:selection:text-background"
+              :class="[
+                isSidebarSearchLoading ? 'pl-6' : 'pl-2 @min-[144px]:pl-6',
+                quickLocateActive ? 'pr-14 @min-[144px]:pr-[4.75rem]' : searchQuery ? 'pr-11 @min-[280px]/sidebar:pr-20' : 'pr-6 @min-[280px]/sidebar:pr-14',
+                !quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'border-destructive focus:ring-destructive' : 'border-border',
+              ]"
+              :aria-invalid="!quickLocateActive && regexMode && compileSearchRegex(searchQuery).invalid ? 'true' : 'false'"
+              :aria-label="quickLocateActive ? t('common.quickLocatePlaceholder') : t('grid.search')"
+              @blur="quickLocate.stop"
+              :placeholder="quickLocateActive ? t('common.quickLocatePlaceholder') : activeSearchDatabase ? t('sidebar.searchInSelectedDatabase', { name: activeSearchDatabase.label }) : t('grid.search')"
+              @change="recordSearch"
+              @keydown="onSearchKeydown"
+            />
+          </ObjectSearchHistory>
+          <span v-if="quickLocateActive" role="status" class="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs tabular-nums text-muted-foreground">{{ quickLocateStatus }}</span>
+          <div v-else class="absolute inset-y-0 right-0.5 flex items-center">
+            <button v-if="searchQuery" type="button" class="flex h-5 w-5 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @mousedown.prevent @click="searchQuery = ''">
               <X class="h-3 w-3" />
             </button>
             <LightTooltip :text="t('sidebar.regexSearchTooltip')" side="top" :delay="300">
               <SidebarRegexToggleButton :label="t('sidebar.regexSearch')" :pressed="regexMode" :invalid="regexMode && compileSearchRegex(searchQuery).invalid" @toggle="regexMode = !regexMode" />
             </LightTooltip>
-            <LightTooltip :text="t('sidebar.globalLocalSearchTooltip')" side="top" :delay="300">
-              <Switch
-                size="sm"
-                :model-value="settingsStore.editorSettings.sidebarGlobalSearchLocal"
-                :disabled="regexMode || searchOnlyExpandedBranches"
-                :aria-label="t('sidebar.globalLocalSearch')"
-                @update:model-value="settingsStore.updateEditorSettings({ sidebarGlobalSearchLocal: Boolean($event) })"
-              />
-            </LightTooltip>
+            <div class="hidden @min-[280px]/sidebar:flex">
+              <LightTooltip :text="t('sidebar.globalLocalSearchTooltip')" side="top" :delay="300">
+                <Switch size="sm" :model-value="settingsStore.editorSettings.sidebarGlobalSearchLocal" :disabled="regexMode || searchOnlyExpandedBranches" :aria-label="t('sidebar.globalLocalSearch')" @update:model-value="selectSidebarListOption('local-search')" />
+              </LightTooltip>
+            </div>
           </div>
         </div>
         <LightTooltip :text="t('sidebar.locateActiveTab')" side="top" :delay="300" nowrap>
@@ -3903,7 +3971,7 @@ defineExpose({
         </li>
       </ul>
     </section>
-    <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot">
+    <CustomContextMenu ref="sidebarContextMenuRef" :items="sidebarContextMenuItems" v-slot="contextMenuSlot" @close="clearSidebarContextMenu">
       <div v-if="flatNodes.length > 0 && useVirtualTree" ref="treeScrollShellRef" class="connection-tree-scroll-shell relative min-h-0 flex-1" :class="{ 'connection-tree-scroll-shell--horizontal-overflow': hasSidebarHorizontalOverflow }">
         <!-- NOTE: flow-mode is intentionally NOT used here. vue-virtual-scroller
              v3.0.4's flow-mode view-pool bookkeeping produces an internally

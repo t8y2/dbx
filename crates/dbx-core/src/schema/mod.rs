@@ -75,13 +75,13 @@ async fn clone_metadata_pool(state: &AppState, pool_key: &str) -> Option<PoolKin
     state.pool_handle(pool_key).await
 }
 
-struct EphemeralAgentMetadataSession {
+pub(crate) struct EphemeralAgentMetadataSession {
     client_session_id: Option<String>,
     cleanup_guard: Option<crate::connection::ClientSessionPoolCleanupGuard>,
 }
 
 impl EphemeralAgentMetadataSession {
-    async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
+    pub(crate) async fn open(state: &AppState, connection_id: &str, database: Option<&str>, task_kind: &str) -> Self {
         let db_config = connection_config(state, connection_id).await;
         Self::for_config(state, connection_id, database, task_kind, db_config.as_ref()).await
     }
@@ -103,11 +103,11 @@ impl EphemeralAgentMetadataSession {
         Self { client_session_id, cleanup_guard }
     }
 
-    fn client_session_id(&self) -> Option<&str> {
+    pub(crate) fn client_session_id(&self) -> Option<&str> {
         self.client_session_id.as_deref()
     }
 
-    async fn finish(mut self, state: &AppState, connection_id: &str, database: Option<&str>) {
+    pub(crate) async fn finish(mut self, state: &AppState, connection_id: &str, database: Option<&str>) {
         if close_ephemeral_agent_metadata_session(state, connection_id, database, self.client_session_id()).await {
             if let Some(cleanup_guard) = self.cleanup_guard.as_mut() {
                 cleanup_guard.disarm();
@@ -11164,7 +11164,7 @@ pub async fn get_schema_diff_metadata_batch_core(
     .await
 }
 
-async fn list_foreign_keys_core_for_session(
+pub(crate) async fn list_foreign_keys_core_for_session(
     state: &AppState,
     connection_id: &str,
     database: &str,
@@ -12347,6 +12347,17 @@ pub(crate) async fn get_table_transfer_ddl_core(
     schema: &str,
     table: &str,
 ) -> Result<String, String> {
+    get_table_transfer_ddl_for_session(state, connection_id, database, schema, table, None).await
+}
+
+pub(crate) async fn get_table_transfer_ddl_for_session(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    client_session_id: Option<&str>,
+) -> Result<String, String> {
     get_table_ddl_core_with_options(
         state,
         connection_id,
@@ -12355,7 +12366,7 @@ pub(crate) async fn get_table_transfer_ddl_core(
         table,
         None,
         TableDdlOptions::TRANSFER,
-        None,
+        client_session_id,
     )
     .await
 }

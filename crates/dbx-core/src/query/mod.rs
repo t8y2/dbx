@@ -8,7 +8,9 @@ pub mod mysql_data_charset_policy;
 mod mysql_data_charset_tests;
 pub mod object_cache;
 pub mod oracle_datapump;
+mod parameter_defaults;
 pub mod pl_debug;
+pub mod pl_routine;
 pub mod plugin_data;
 pub mod plugin_plan;
 pub mod query_cancel;
@@ -1049,6 +1051,10 @@ pub fn statement_split_database_type(config: &ConnectionConfig) -> DatabaseType 
         DatabaseType::ClickHouse
     } else if let Some(database_type) = crate::schema::jdbc_common_external_driver_database_type(config) {
         database_type
+    } else if config.db_type == DatabaseType::Jdbc
+        && crate::sql::sql_file_parsing_dialect(config, DatabaseType::Jdbc) == DatabaseType::Dameng
+    {
+        DatabaseType::Dameng
     } else {
         config.db_type
     }
@@ -2180,17 +2186,18 @@ async fn set_oceanbase_mysql_session_timeout(conn: &mut mysql_async::Conn, sql: 
 }
 
 // Keep do_execute_typed's future shallow, as with MySQL transaction settlement.
-fn apply_mysql_client_session_context<'a>(
+pub(crate) fn apply_mysql_client_session_context<'a>(
     state: &'a AppState,
     pool_key: &'a str,
     pool: &'a db::mysql::MySqlPool,
     conn: &'a mut mysql_async::Conn,
-    database: &'a str,
+    database: Option<&'a str>,
+    may_change_database: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         if pool.shared_across_tabs() || pool.is_stateless_http_tunnel() {
             // A shared checkout or stateless tunnel has no tab-specific current database.
-            if !database.is_empty() {
+            if let Some(database) = database.filter(|database| !database.is_empty()) {
                 db::mysql::select_session_database(conn, database).await?;
             }
             return Ok(());
@@ -2207,10 +2214,32 @@ fn apply_mysql_client_session_context<'a>(
                     && !pool_key.ends_with(":role:metadata")
             })
         };
-        if is_logical_session && state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await?
-        {
-            db::mysql::select_session_database(conn, database).await?;
-            state.record_mysql_client_session_database(pool_key, pool, database).await;
+        if is_logical_session {
+            let needs_context = state
+                .mysql_client_session_database_change(pool_key, pool, conn.id(), database.unwrap_or_default())
+                .await?;
+            if let Some(database) = database.filter(|_| needs_context) {
+                if database.is_empty() {
+                    let (current,): (Option<String>,) = conn
+                        .query_first("SELECT DATABASE()")
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .ok_or("MySQL did not return the current database")?;
+                    if let Some(current) = current {
+                        return Err(format!(
+                            "This query requires a session without a default database, but the current MySQL session uses '{current}'. Open a new query tab without a default database. The statement was not executed."
+                        ));
+                    }
+                } else {
+                    db::mysql::select_session_database(conn, database).await?;
+                }
+                state.record_mysql_client_session_database(pool_key, pool, Some(database)).await;
+            }
+            if may_change_database {
+                // A submitted USE can change the physical session's database.
+                // Reapply the next request's database without resetting the session.
+                state.record_mysql_client_session_database(pool_key, pool, None).await;
+            }
         }
         Ok(())
     })
@@ -2354,7 +2383,9 @@ async fn do_execute_typed(
                 Err(err) => return Err(err.into()),
             };
             let connection_id = conn.id();
-            apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database.unwrap_or_default()).await?;
+            let may_change_database =
+                starts_with_executable_sql_keyword_for_database(sql, &["USE"], DatabaseType::Mysql);
+            apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database, may_change_database).await?;
             if let Some(ref execution_id) = options.execution_id {
                 let kill_opts = conn.opts().clone();
                 // The interrupt runs after the user asked to cancel; give the
@@ -2433,7 +2464,7 @@ async fn do_execute_typed(
                 .await;
                 match transaction {
                     Ok(transaction) => {
-                        let source_token = mysql_export_token(state, pool_key, &p, database, connection_id).await;
+                        let source_token = mysql_export_token(state, pool_key, &p, connection_id).await;
                         *transaction_outcome = Some(MysqlAutoCommitOutcome { transaction, source_token });
                     }
                     Err(error) => {
@@ -5602,11 +5633,10 @@ async fn mysql_export_token(
     state: &AppState,
     pool_key: &str,
     pool: &db::mysql::MySqlPool,
-    database: Option<&str>,
     connection_id: u32,
 ) -> Option<uuid::Uuid> {
     state
-        .mysql_client_session_identity(pool_key, pool, database.unwrap_or_default())
+        .mysql_client_session_identity(pool_key, pool)
         .await
         .and_then(|(physical_id, token)| (physical_id == connection_id).then_some(token))
 }
@@ -5844,7 +5874,10 @@ async fn execute_multi_mysql(
         }
     };
     let checkout_ms = checkout_started_at.elapsed().as_millis();
-    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, database).await?;
+    let may_change_database = statements
+        .iter()
+        .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
+    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, Some(database), may_change_database).await?;
     let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
@@ -5992,11 +6025,8 @@ async fn execute_multi_mysql(
                         transaction == MysqlAutoCommitTransaction::Preserved
                     );
                 }
-                let source_token = if tab_scoped {
-                    mysql_export_token(state, pool_key, pool, Some(database), conn.id()).await
-                } else {
-                    None
-                };
+                let source_token =
+                    if tab_scoped { mysql_export_token(state, pool_key, pool, conn.id()).await } else { None };
                 let outcome = MysqlAutoCommitOutcome { transaction, source_token };
                 for result in &mut results {
                     outcome.mark(result);
@@ -7593,7 +7623,30 @@ pub async fn begin_manual_transaction(
     schema: Option<&str>,
     catalog: Option<&str>,
 ) -> Result<String, String> {
-    begin_transaction_session(state, connection_id, database, schema, catalog, false).await
+    begin_transaction_session(state, connection_id, database, schema, catalog, false, None).await
+}
+
+/// Begin the ordinary Oracle-family transaction on its own Agent session and
+/// bind it to the originating editor workspace.
+pub async fn begin_manual_transaction_for_workspace(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: Option<&str>,
+    catalog: Option<&str>,
+    workspace_client_session_id: &str,
+) -> Result<String, String> {
+    if workspace_client_session_id.is_empty() || workspace_client_session_id.len() > 128 {
+        return Err("A valid routine workspace is required".into());
+    }
+    if !matches!(
+        connection_database_type(state, connection_id).await,
+        Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)
+    ) {
+        return Err("Workspace transactions require an Oracle-family connection".into());
+    }
+    begin_transaction_session(state, connection_id, database, schema, catalog, false, Some(workspace_client_session_id))
+        .await
 }
 
 /// Start a read-only, repeatable snapshot for a database backup.
@@ -7602,7 +7655,7 @@ pub async fn begin_database_backup_snapshot(
     connection_id: &str,
     database: &str,
 ) -> Result<String, String> {
-    begin_transaction_session(state, connection_id, database, None, None, true).await
+    begin_transaction_session(state, connection_id, database, None, None, true, None).await
 }
 
 /// Schema discovery runs before a PostgreSQL snapshot is handed to its caller.
@@ -7783,6 +7836,7 @@ async fn begin_transaction_session(
     schema: Option<&str>,
     catalog: Option<&str>,
     consistent_snapshot: bool,
+    workspace_client_session_id: Option<&str>,
 ) -> Result<String, String> {
     let schema = normalize_execution_schema(schema);
     if !consistent_snapshot && connection_database_type(state, connection_id).await == Some(DatabaseType::SqlServer) {
@@ -7956,6 +8010,7 @@ async fn begin_transaction_session(
     let txn_session_id = uuid::Uuid::new_v4().to_string();
     let session = TransactionSession {
         mysql_data_charset,
+        workspace_client_session_id: workspace_client_session_id.map(str::to_owned),
         sqlserver: None,
         connection: Arc::new(tokio::sync::Mutex::new(txn_conn)),
         pool_key: pool_key.clone(),
@@ -8111,16 +8166,37 @@ pub async fn keep_manual_transaction_alive(
 struct ManualTransactionBusyGuard<'a> {
     state: &'a AppState,
     txn_session_id: &'a str,
+    armed: bool,
 }
 
 impl<'a> ManualTransactionBusyGuard<'a> {
     fn new(state: &'a AppState, txn_session_id: &'a str) -> Self {
-        Self { state, txn_session_id }
+        Self { state, txn_session_id, armed: true }
+    }
+
+    async fn complete(&mut self) {
+        let mut sessions = self.state.transaction_sessions.write().await;
+        let should_watch = if let Some(session) = sessions.get_mut(self.txn_session_id) {
+            session.busy = false;
+            session.last_activity = std::time::Instant::now();
+            true
+        } else {
+            false
+        };
+        // Disarm while the map is locked so Drop cannot clear a later operation's busy flag.
+        self.armed = false;
+        drop(sessions);
+        if should_watch {
+            spawn_txn_idle_watcher(self.state, self.txn_session_id.to_string());
+        }
     }
 }
 
 impl Drop for ManualTransactionBusyGuard<'_> {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         // A dropped future cannot await, so retry the non-blocking lock briefly
         // instead of leaving the session wedged when a poller happens to hold it.
         for _ in 0..100 {
@@ -9324,6 +9400,24 @@ mod tests {
     use tokio::time::timeout;
 
     #[test]
+    fn jdbc_file_grammar_applies_editor_priority_after_driver_resolution() {
+        for (url, profile, driver, grammar) in [
+            ("jdbc:h2:mem:test", "postgres", DatabaseType::Jdbc, DatabaseType::Postgres),
+            ("jdbc:postgresql://db", "mysql", DatabaseType::Postgres, DatabaseType::Mysql),
+            ("jdbc:sqlserver://db", "postgres", DatabaseType::SqlServer, DatabaseType::Postgres),
+        ] {
+            let config = serde_json::from_value(serde_json::json!({
+                "id": "c", "name": "test", "db_type": "jdbc", "host": "localhost", "port": 0,
+                "username": "", "password": "", "driver_profile": profile, "connection_string": url,
+            }))
+            .unwrap();
+            let resolved = crate::query::statement_split_database_type(&config);
+            assert_eq!(resolved, driver, "{url}");
+            assert_eq!(crate::sql::sql_file_parsing_dialect(&config, resolved), grammar, "{url}");
+        }
+    }
+
+    #[test]
     fn mysql_session_lost_message_keeps_the_statement_error() {
         let message = mysql_session_lost_message(
             Some("Input/output error: Driver error: Connection to the server is closed."),
@@ -9543,6 +9637,47 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires DBX_NAVICAT_MYSQL_SOCKET for an isolated MySQL instance"]
+    async fn mysql_no_database_replay_preserves_physical_session() {
+        let socket = std::env::var("DBX_NAVICAT_MYSQL_SOCKET").unwrap();
+        let opts = mysql_async::OptsBuilder::default().socket(Some(socket)).user(Some("root"));
+        let pool = db::mysql::MySqlPool::new(opts, 1);
+        let mut conn = db::mysql::get_conn_with_health_check(&pool).await.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let state =
+            AppState::new(crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap());
+        let key = "conn:session:no-default";
+        let mut config = test_connection_config(DatabaseType::Mysql);
+        config.id = "conn".into();
+        state.configs.write().await.insert(config.id.clone(), config);
+        state
+            .update_connection_pools(|pools| {
+                pools.insert(key.into(), PoolKind::Mysql(pool.clone(), crate::connection::MysqlMode::Normal))
+            })
+            .await;
+
+        let probe = "SELECT CONNECTION_ID(), DATABASE()";
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(""), true).await.unwrap();
+        let (id, initial): (u32, Option<String>) = conn.query_first(probe).await.unwrap().unwrap();
+        assert_eq!(initial, None);
+        conn.query_drop("USE information_schema").await.unwrap();
+        let expected = Some((id, Some("information_schema".to_owned())));
+        assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+
+        // Replaying the first result and refreshing the entire batch both require no default database.
+        for batch in [false, true] {
+            let error =
+                apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(""), batch).await.unwrap_err();
+            assert!(error.contains("without a default database"), "{error}");
+            assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+        }
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some("information_schema"), false)
+            .await
+            .unwrap();
+        assert_eq!(conn.query_first(probe).await.unwrap(), expected);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_NAVICAT_MYSQL_SOCKET for an isolated MySQL instance"]
     async fn stateless_mysql_context_survives_pool_replacement_on_first_execution() {
         use mysql_async::prelude::Queryable;
         let socket = std::env::var("DBX_NAVICAT_MYSQL_SOCKET").unwrap();
@@ -9573,9 +9708,11 @@ mod tests {
             .await;
         // First execution after replacement must apply database context, not
         // consume the query with a false persistent-session-loss error.
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, &database).await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some(&database), false).await.unwrap();
         assert_eq!(conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(), Some(database.clone()));
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, "information_schema").await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, Some("information_schema"), false)
+            .await
+            .unwrap();
         assert_eq!(
             conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(),
             Some("information_schema".into())
@@ -9743,6 +9880,7 @@ mod tests {
                 "snapshot".to_string(),
                 TransactionSession {
                     mysql_data_charset: None,
+                    workspace_client_session_id: None,
                     sqlserver: None,
                     connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Postgres(Box::new(connection)))),
                     pool_key: "conn-1".to_string(),
@@ -10921,6 +11059,7 @@ for line in sys.stdin:
     pub(super) fn idle_test_session(idle_timeout: Duration) -> TransactionSession {
         TransactionSession {
             mysql_data_charset: None,
+            workspace_client_session_id: None,
             sqlserver: None,
             connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
             pool_key: "conn-1".to_string(),
@@ -13181,6 +13320,44 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn jdbc_dameng_execution_plan_keeps_anonymous_blocks_whole() {
+        let block = "BEGIN x := 1; y := 2; END;";
+        for (profile, url) in [
+            ("dm", ""),
+            ("dm6-custom", "__DBX_SAVED_CREDENTIAL__:jdbc"),
+            ("dameng", "jdbc:proxy:test"),
+            ("dm8", "jdbc:dm://localhost:5236"),
+            ("", "jdbc:DM8://localhost:5236"),
+        ] {
+            let mut config = test_connection_config(DatabaseType::Jdbc);
+            config.driver_profile = Some(profile.to_string());
+            config.connection_string = Some(url.to_string());
+            let grammar = statement_split_database_type(&config);
+            assert_eq!(grammar, DatabaseType::Dameng, "{profile}");
+            for separator in ["\n", "\n/\n"] {
+                let sql = format!("{block}{separator}SELECT 2;");
+                let plan = query_execution_plan(&sql, Some(grammar), false);
+                assert_eq!(plan.statements, vec![block, "SELECT 2"], "{profile}");
+                let manual = crate::sql::split_sql_statements_for_database_with_compatibility(&sql, grammar, None);
+                assert_eq!(manual, plan.statements);
+            }
+        }
+
+        let mut proxied = test_connection_config(DatabaseType::Jdbc);
+        proxied.connection_string = Some("jdbc:proxy:test".into());
+        proxied.jdbc_driver_class = Some("dm.jdbc.driver.DmDriver".into());
+        assert_eq!(statement_split_database_type(&proxied), DatabaseType::Dameng);
+
+        let mut other = test_connection_config(DatabaseType::Jdbc);
+        other.driver_profile = Some("dm".to_string());
+        for url in ["jdbc:h2:mem:test", "jdbc:h2:mem:dameng", "jdbc:dml://localhost/db"] {
+            other.connection_string = Some(url.to_string());
+            assert_eq!(statement_split_database_type(&other), DatabaseType::Jdbc, "{url}");
+            assert_ne!(crate::sql::sql_file_parsing_dialect(&other, DatabaseType::Jdbc), DatabaseType::Dameng);
+        }
+    }
+
+    #[test]
     fn jdbc_oracle_execution_plan_keeps_plsql_units_whole() {
         let mut oracle = test_connection_config(DatabaseType::Jdbc);
         oracle.connection_string = Some("jdbc:oracle:thin:@//127.0.0.1:1521/FREEPDB1".to_string());
@@ -13955,6 +14132,7 @@ done
             "txn-test".to_string(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::ExternalDriver {
                     session,
@@ -15893,6 +16071,7 @@ for line in sys.stdin:
             txn_session_id.clone(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
                     client: Arc::new(crate::db::agent_driver::PooledAgentClient::new(client)),
@@ -15958,6 +16137,7 @@ for line in sys.stdin:
             mysql_txn_id.clone(),
             TransactionSession {
                 mysql_data_charset: None,
+                workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
                 pool_key: "mysql-conn".to_string(),

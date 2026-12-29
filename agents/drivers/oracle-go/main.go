@@ -6004,10 +6004,10 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	var builder strings.Builder
 	builder.WriteString(sqlText[:selectStart])
 	// SELECT* has no separator; after expansion the first token can be CASE.
-	if selectListPrefix == "" {
+	builder.WriteString(selectListPrefix)
+	if selectListPrefix == "" || !isSQLWhitespace(selectListPrefix[len(selectListPrefix)-1]) {
 		builder.WriteByte(' ')
 	}
-	builder.WriteString(selectListPrefix)
 	builder.WriteString(strings.Join(rewrittenItems, ", "))
 	builder.WriteByte(' ')
 	builder.WriteString(sqlText[fromIdx:])
@@ -6054,7 +6054,7 @@ func parseSingleOracleTableRef(fromSQL string) (oracleTableRef, bool) {
 			return oracleTableRef{}, false
 		}
 		ref.Link = fromSQL[pos:end]
-		pos = skipSQLWhitespace(fromSQL, end)
+		pos = len(fromSQL) - len(trimLeadingSQLComments(fromSQL[end:]))
 	}
 	if pos < len(fromSQL) {
 		if strings.HasPrefix(strings.TrimLeft(fromSQL[pos:], " \t\r\n"), ",") {
@@ -6140,14 +6140,24 @@ func parseOracleDatabaseLinkSuffix(fromSQL string, pos int) int {
 		// the link itself is resolved.
 		linkStart++
 	}
+	qualified := false
 	for {
 		token, end, ok := readOracleIdentifierToken(fromSQL, linkStart)
 		if !ok || token.Name == "" {
 			return pos
 		}
-		if end < len(fromSQL) && fromSQL[end] == '.' {
+		// Oracle permits one @connection_qualifier after the database domain.
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '@' {
+			qualified = true
 			linkStart = end + 1
 			continue
+		}
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '.' {
+			linkStart = end + 1
+			continue
+		}
+		if strings.HasPrefix(fromSQL[end:], "/*") || strings.HasPrefix(fromSQL[end:], "--") {
+			return end
 		}
 		if end < len(fromSQL) && !isSQLWhitespace(fromSQL[end]) && !strings.ContainsRune(";,)", rune(fromSQL[end])) {
 			return pos

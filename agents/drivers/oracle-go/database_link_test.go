@@ -34,7 +34,7 @@ func TestLinkedSTGeometryQueriesRemoteDictionary(t *testing.T) {
 }
 
 func TestOracleLinkedTableRejectsIncompleteLink(t *testing.T) {
-	for _, suffix := range []string{"@", "@!", "@db.", "@db..com", "@db@local", `@"unfinished`} {
+	for _, suffix := range []string{"@", "@!", "@db.", "@db..com", "@db@", "@db@@name", "@db@local@extra", `@"unfinished`} {
 		if _, ok := parseSingleOracleTableRef("t" + suffix); ok {
 			t.Fatalf("accepted incomplete link %q", suffix)
 		}
@@ -65,5 +65,19 @@ func TestLinkedSTGeometryMustNotCollapseDistinctRows(t *testing.T) {
 	query := `SELECT g AS "DISTINCT" FROM test_lobs@db WHERE label = 'UNION' /* MINUS */`
 	if got, err := rewriteOracleSelectSQL(query, columns, false); err != nil || got == query {
 		t.Errorf("quoted text must not suppress the rewrite: %q, err=%v", got, err)
+	}
+}
+
+func TestOracleQualifiedLinkAndStarModifier(t *testing.T) {
+	for _, tail := range []string{"", " t", "/* comment */ t", " WHERE 1=1"} {
+		ref, ok := parseSingleOracleTableRef("emp@hq.example.com@hq_1" + tail)
+		if !ok || ref.Link != "@hq.example.com@hq_1" {
+			t.Fatalf("incorrect link for tail %q: %+v", tail, ref)
+		}
+	}
+	columns := fakeOracleColumnLoader([]oracleColumnMeta{{Name: "G", DataType: "ST_GEOMETRY", DataTypeOwner: "SDE", GeometryPlaceholder: true}})
+	got, err := rewriteOracleSelectSQL("SELECT ALL* FROM test_lobs@db", columns, false)
+	if err != nil || got != `SELECT ALL CASE WHEN "G" IS NULL THEN NULL ELSE '<ST_GEOMETRY>' END AS "G" FROM test_lobs@db` {
+		t.Fatalf("unexpected projection: %s (%v)", got, err)
 	}
 }

@@ -6289,6 +6289,7 @@ export default withEnglishFallback({
     partitionsDefault: "Partisi default",
     partitionsRowEstimate: "Perkiraan baris: {count}",
     partitionsSize: "Ukuran: {size}",
+    partitionsTablespace: "Tablespace: {tablespace}",
     partitionChildCount: "{count} sub-partisi | {count} sub-partisi",
     partitionExpand: "Perluas",
     partitionCollapse: "Ciutkan",

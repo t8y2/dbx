@@ -7228,6 +7228,7 @@ export default withEnglishFallback({
     partitionsDefault: "Partition par défaut",
     partitionsRowEstimate: "Lignes estimées : {count}",
     partitionsSize: "Taille : {size}",
+    partitionsTablespace: "Espace de table : {tablespace}",
     partitionChildCount: "{count} sous-partition | {count} sous-partitions",
     partitionExpand: "Développer",
     partitionCollapse: "Réduire",

@@ -8005,6 +8005,7 @@ export default {
     partitionsDefault: "Default partition",
     partitionsRowEstimate: "Estimated rows: {count}",
     partitionsSize: "Size: {size}",
+    partitionsTablespace: "Tablespace: {tablespace}",
     partitionChildCount: "{count} sub-partition | {count} sub-partitions",
     partitionExpand: "Expand",
     partitionCollapse: "Collapse",

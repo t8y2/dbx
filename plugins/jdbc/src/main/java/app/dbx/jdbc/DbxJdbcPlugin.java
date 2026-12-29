@@ -3312,6 +3312,19 @@ public final class DbxJdbcPlugin {
                 while (rs.next()) {
                     addSchema(result, rs.getString(1), false);
                 }
+                return result;
+            } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
+                result.removeAll();
+            }
+            // 驱动可能忽略目录参数，只保留明确属于所选目录的 schema，不回退到全局或会话默认值。
+            try (ResultSet rs = conn.getMetaData().getSchemas(catalog, null)) {
+                while (rs.next()) {
+                    if (catalog.equals(rs.getString("TABLE_CATALOG"))) {
+                        addSchema(result, rs.getString("TABLE_SCHEM"), false);
+                    }
+                }
+            } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
+                result.removeAll();
             }
             return result;
         }

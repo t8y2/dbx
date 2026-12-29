@@ -539,3 +539,51 @@ test("plain legacy dbx config still imports a selected subset", async () => {
     backend.restore();
   }
 });
+
+test("export/import preserves same-named connections in different folders without losing entries (#18119)", async () => {
+  const exportBackend = installBackend([], null);
+  const capture = installExportCapture();
+  const exportStorage = installMemoryStorage();
+  let exported: string;
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    await store.initFromDisk();
+
+    const folderA = store.createConnectionGroup("Folder A");
+    const folderB = store.createConnectionGroup("Folder B");
+    await store.addConnection(conn("a-shared", "Shared DB", 3306), folderA);
+    await store.addConnection(conn("a-only", "Only A", 3307), folderA);
+    await store.addConnection(conn("b-shared", "Shared DB", 3306), folderB);
+    await store.addConnection(conn("b-only", "Only B", 3308), folderB);
+
+    await store.exportConnectionsToFile({ mode: "encrypted", passphrase: PASSPHRASE });
+    exported = await capture.content();
+  } finally {
+    exportStorage.restore();
+    capture.restore();
+    exportBackend.restore();
+  }
+
+  const importBackend = installBackend([], null);
+  const importStorage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    await store.initFromDisk();
+
+    const first = await store.importConnectionsFromFile(exported, PASSPHRASE);
+    assert.equal(first.count, 4);
+    if (hasSidebarLayoutEntries(first.layout)) store.applySidebarLayout(first.layout);
+    assert.equal(store.connections.length, 4);
+    assert.deepEqual(outline(store.treeNodes), ["[Folder A]", "Folder A/Shared DB", "Folder A/Only A", "[Folder B]", "Folder B/Shared DB", "Folder B/Only B"]);
+
+    // Re-importing the exact same bundle should still deduplicate per folder.
+    const second = await store.importConnectionsFromFile(exported, PASSPHRASE);
+    assert.equal(second.count, 0);
+    assert.equal(store.connections.length, 4);
+  } finally {
+    importStorage.restore();
+    importBackend.restore();
+  }
+});

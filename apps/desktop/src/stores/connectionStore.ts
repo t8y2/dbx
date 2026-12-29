@@ -9291,6 +9291,7 @@ export const useConnectionStore = defineStore("connection", () => {
       connections.value,
       importedTunnelProfileStore.profiles.map((profile) => profile.id),
       uuid,
+      sidebarLayout.value,
     );
     if (imported.tunnelProfiles?.length) {
       await importedTunnelProfileStore.saveProfiles([...importedTunnelProfileStore.profiles, ...imported.tunnelProfiles]);

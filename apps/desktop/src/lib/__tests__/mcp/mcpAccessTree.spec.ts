@@ -51,6 +51,11 @@ describe("MCP access tree", () => {
     expect(rows.map((row) => row.key)).toEqual(["group:prod", "group:eu", "connection:c2", "connection:c3"]);
     expect(rows[0]).toMatchObject({ connectionCount: 1, visibleConnectionCount: 1 });
     expect(selectMcpConnections([all[0]])).toEqual([]);
+    const previous = policy({
+      connectionPolicies: [rule({ connectionId: "c1", executionModeConfigured: true, databasePolicies: [{ databaseName: "demo", readOnly: true, allowDangerousSql: false }] }), rule({ connectionId: "c2", executionModeConfigured: true })],
+    });
+    expect(countMcpTreeExceptions(previous, selectable)).toEqual({ groups: 0, connections: 1, databases: 0 });
+    expect(previous.connectionPolicies).toHaveLength(2);
   });
 
   it("lists sidebar order with orphans at the root and respects collapsed groups", () => {
@@ -161,7 +166,7 @@ describe("MCP access tree", () => {
       groupPolicies: [{ groupId: "prod", readOnly: true, allowDangerousSql: false }],
       connectionPolicies: [rule({ connectionId: "c1", databaseScope: "selected", allowedDatabases: ["a"], databasePolicies: [{ databaseName: "a", readOnly: true, allowDangerousSql: false }] }), rule({ connectionId: "c2" })],
     });
-    expect(countMcpTreeExceptions(fields)).toEqual({ groups: 1, connections: 1, databases: 1 });
+    expect(countMcpTreeExceptions(fields, connections)).toEqual({ groups: 1, connections: 1, databases: 1 });
     const rows = rowsBy(buildMcpAccessTreeRows(fields, layout, connections, expandAll));
     expect(mcpTreeRowHasException(rows["connection:c1"])).toBe(true);
     expect(mcpTreeRowHasException(rows["connection:c2"])).toBe(false);

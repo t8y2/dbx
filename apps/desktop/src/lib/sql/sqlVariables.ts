@@ -11,6 +11,7 @@
 // reference is only expanded when a matching `@set` declaration exists; any
 // unresolved `${name}` or `@name` remains available to the parameter dialog.
 
+import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 
@@ -90,7 +91,7 @@ function collectDeclarations(sql: string, databaseType?: DatabaseType): Declarat
     }
     if (ch === "'" || ch === '"' || ch === "`") {
       statementStart = false;
-      i = skipQuoted(sql, i, ch);
+      i = skipQuoted(sql, i, ch, databaseType);
       continue;
     }
     if (ch === "[") {
@@ -182,7 +183,7 @@ function readValueEnd(sql: string, start: number, databaseType?: DatabaseType, i
     const ch = sql[i];
     const next = sql[i + 1];
     if (ch === "'" || ch === '"' || ch === "`") {
-      i = skipQuoted(sql, i, ch);
+      i = skipQuoted(sql, i, ch, databaseType);
       continue;
     }
     if (ch === "[") {
@@ -265,7 +266,7 @@ function replaceReferences(sql: string, values: Map<string, string>, databaseTyp
     const next = sql[i + 1];
 
     if (ch === "'" || ch === '"' || ch === "`") {
-      const end = skipQuoted(sql, i, ch);
+      const end = skipQuoted(sql, i, ch, databaseType);
       result += sql.slice(i, end);
       i = end;
       continue;
@@ -396,10 +397,11 @@ function skipInlineWhitespace(sql: string, start: number): number {
   return i;
 }
 
-function skipQuoted(sql: string, start: number, quote: string): number {
+function skipQuoted(sql: string, start: number, quote: string, databaseType?: DatabaseType): number {
+  const escapes = quote === "'" || (quote === '"' && !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType));
   let i = start + 1;
   while (i < sql.length) {
-    if (sql[i] === "\\" && quote === "'" && i + 1 < sql.length) {
+    if (sql[i] === "\\" && escapes && i + 1 < sql.length) {
       i += 2;
       continue;
     }

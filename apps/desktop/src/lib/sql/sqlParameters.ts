@@ -1,4 +1,4 @@
-import { BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
+import { statementParsingDatabaseType, BACKSLASH_ESCAPE_STRING_DIALECTS } from "./sqlStringEscapes";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
@@ -69,6 +69,7 @@ export interface SqlParameterOptions {
   syntaxDialect?: SqlStatementSyntaxDialect;
   /** Resolved statement grammar when the editor highlighter is only a fallback. */
   rangeDialect?: DatabaseType;
+  backslashEscapes?: boolean;
   // Which placeholder syntaxes are recognized. Undefined enables all of them.
   enabledSyntaxes?: readonly SqlParameterSyntax[];
   preserveQuotedBracedParameters?: boolean;
@@ -553,7 +554,7 @@ function findSqlParameterOccurrences(sql: string, options?: SqlParameterOptions)
           continue;
         }
       }
-      const quotedEnd = skipQuoted(sql, i, ch, databaseType);
+      const quotedEnd = skipQuoted(sql, i, ch, ch === '"' ? statementParsingDatabaseType(databaseType, options) : databaseType, options?.backslashEscapes);
       // Double quotes can delimit identifiers, so only ordinary single-quoted
       // values opt into embedded interpolation.
       if (ch === "'" && !preserveBraces && !hasSqlStringLiteralPrefix(sql, i)) {
@@ -2081,12 +2082,12 @@ function skipOracleAlternativeQuoted(sql: string, quoteStart: number): number | 
   return end === -1 ? sql.length : end + closer.length + 1;
 }
 
-function skipQuoted(sql: string, start: number, quote: string, databaseType?: DatabaseType): number {
+function skipQuoted(sql: string, start: number, quote: string, databaseType?: DatabaseType, backslashEscapes?: boolean): number {
   if (quote === "'" && (databaseType === "oracle" || databaseType === "oceanbase-oracle")) {
     const end = skipOracleAlternativeQuoted(sql, start);
     if (end !== null) return end;
   }
-  const escapeBackslashes = quote === "'" ? databaseType !== "oracle" && databaseType !== "oceanbase-oracle" : quote === '"' && !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType);
+  const escapeBackslashes = backslashEscapes ?? (quote === "'" ? databaseType !== "oracle" && databaseType !== "oceanbase-oracle" : quote === '"' && !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType));
   let i = start + 1;
   while (i < sql.length) {
     if (sql[i] === "\\" && escapeBackslashes && i + 1 < sql.length) {

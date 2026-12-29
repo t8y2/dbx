@@ -476,10 +476,11 @@ test("copying partition and subpartition rows uses raw partition name and builds
   };
   assert.equal(copyNameForTreeNode(partitionNode), "P2025");
   assert.equal(copyNameForTreeNode(subpartitionNode), "P2025_EAST");
-  assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "dameng"), true);
-  assert.equal(sidebarNodeSupportsStructureEdit(subpartitionNode, "dameng"), true);
-  assert.equal(sidebarNodeSupportsStructureEdit(partitionNode, "oceanbase-oracle"), false);
   for (const node of [partitionNode, subpartitionNode]) {
+    for (const dbType of ["dameng", "oceanbase-oracle"] as const) {
+      assert.equal(sidebarNodeSupportsStructureEdit(node, dbType), true);
+      assert.equal(sidebarNodeSupportsStructureEdit({ ...node, tableName: undefined }, dbType), false);
+    }
     assert.equal(sidebarNodeSupportsStructureEdit({ ...node, database: "" }, "dameng"), true);
     assert.equal(sidebarNodeSupportsStructureEdit({ ...node, database: "", tableName: undefined }, "dameng"), false);
     assert.equal(sidebarNodeSupportsStructureEdit(node, "sqlite"), false);

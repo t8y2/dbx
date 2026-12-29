@@ -1,4 +1,6 @@
 // @vitest-environment happy-dom
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
@@ -59,6 +61,7 @@ interface TestEditorConfig {
   tableName?: string;
   confirmRevertSavedChange?: (request: DataGridRevertConfirmationRequest) => Promise<boolean>;
   onSaveConflict?: (message: string) => void;
+  manualSession?: () => string | undefined;
 }
 
 function createTestEditor(config: TestEditorConfig = {}) {
@@ -95,6 +98,7 @@ function createTestEditor(config: TestEditorConfig = {}) {
     })),
     onExecuteSql: computed(() => undefined),
     onSaveConflict,
+    manualTransactionSessionId: computed(() => config.manualSession?.()),
     confirmRevertSavedChange: computed(() => config.confirmRevertSavedChange),
     sql: computed(() => `SELECT * FROM ${tableName.value}`),
     searchText: ref(""),
@@ -135,6 +139,27 @@ function createTestEditor(config: TestEditorConfig = {}) {
   });
 
   return { editor, result, emit, onSaveConflict, tabId, cacheKey, generation, tableName };
+}
+
+async function saveTwoInserts(editor: ReturnType<typeof useDataGridEditor>, table = "ledger") {
+  const predicates = ["id = 1 AND BINARY note = 'first'", "id = 2 AND BINARY note = 'saved '"];
+  mocks.prepareDataGridSave.mockResolvedValue({
+    statements: [`INSERT INTO ${table} VALUES (1, 'first')`, `INSERT INTO ${table} VALUES (2, 'saved ')`],
+    rollbackStatements: predicates.map((predicate) => `DELETE FROM ${table} WHERE ${predicate}`),
+    rollbackGuards: predicates.map((predicate) => ({ sql: `SELECT COUNT(*) FROM ${table} WHERE (${predicate})`, minMatchedRows: 1, maxMatchedRows: 1, message: "conflict" })),
+    rollbackExpectedAffectedRows: 2,
+  });
+  for (const [id, note] of [
+    ["1", "first"],
+    ["2", "saved "],
+  ] as const) {
+    editor.addRow();
+    const rowId = -editor.newRowMeta.value[editor.newRowMeta.value.length - 1]!.token;
+    editor.applyCellValue(rowId, 0, id);
+    editor.applyCellValue(rowId, 1, note);
+  }
+  await editor.saveChanges();
+  expect(editor.canRevertSavedChange.value).toBe(true);
 }
 
 beforeEach(() => {
@@ -336,6 +361,142 @@ describe("useDataGridEditor saved-change revert (#15818)", () => {
     expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
     expect(onSaveConflict).toHaveBeenCalledTimes(2);
     expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
+  it.each([0, 2, undefined])("rolls back the whole MySQL revert on a per-statement count of %s", async (count) => {
+    const { editor } = createTestEditor();
+    await saveTwoInserts(editor);
+    mocks.executeInManualTransaction.mockResolvedValueOnce([{ affected_rows: count }]).mockResolvedValueOnce([{ affected_rows: count === 2 ? 0 : 2 }]);
+    expect((await editor.revertSavedChange()).status).toBe("conflict");
+    expect(mocks.executeInManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+    expect(mocks.addHistory).toHaveBeenLastCalledWith(expect.objectContaining({ success: false }));
+  });
+
+  it("rolls back when the result changes between the first and second MySQL DELETE", async () => {
+    const { editor, generation } = createTestEditor();
+    await saveTwoInserts(editor);
+    mocks.executeInManualTransaction.mockImplementationOnce(async () => {
+      generation.value = "gen-2";
+      return [{ affected_rows: 1 }];
+    });
+    expect(await editor.revertSavedChange()).toEqual({ status: "cancelled" });
+    expect(mocks.executeInManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.rollbackManualTransaction).toHaveBeenCalledWith("revert-txn");
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(editor.savedRevertHistory.value).toHaveLength(1);
+  });
+
+  it("counts merged INSERT tuples and rolls back only the revert savepoint in a manual MySQL transaction", async () => {
+    const insert = "INSERT INTO ledger (id, note) VALUES (1, 'a), (b'), (2, 'c');";
+    const update = "UPDATE ledger SET note = NULL WHERE id = 3 AND BINARY note = 'saved';";
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["UPDATE ledger SET note = 'saved' WHERE id = 3;", "DELETE FROM ledger WHERE id IN (1, 2);"],
+      rollbackStatements: [insert, update],
+      rollbackExpectedAffectedRows: 3,
+    });
+    const session = ref<string>();
+    const { editor } = createTestEditor({ manualSession: () => session.value });
+    editor.applyCellValue(0, 1, "saved");
+    await editor.saveChanges();
+    session.value = "user-txn";
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce([{ affected_rows: 0 }])
+      .mockResolvedValueOnce([{ affected_rows: 2 }])
+      .mockResolvedValueOnce([{ affected_rows: 0 }]);
+    expect((await editor.revertSavedChange()).status).toBe("conflict");
+    const commands = mocks.executeInManualTransaction.mock.calls.map((call) => call[1]);
+    const name = commands[0].split(" ")[1];
+    expect(commands).toEqual([`SAVEPOINT ${name}`, insert, update, `ROLLBACK TO SAVEPOINT ${name}`, `RELEASE SAVEPOINT ${name}`]);
+    expect(mocks.beginManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.rollbackManualTransaction).not.toHaveBeenCalled();
+  });
+
+  // 用本地 mysql 客户端连接指定的临时测试库，两个会话在预检与 DELETE 之间交错执行。
+  it.runIf(process.env.DBX_TEST_MYSQL_REVERT).each([false, true])("preserves a concurrent MySQL update after preflight and rolls back the first DELETE (manual=%s)", async (manual) => {
+    const args = ["--batch", "--skip-column-names", "--unbuffered", `--database=${process.env.DBX_TEST_MYSQL_REVERT}`];
+    const table = `dbx_revert_${process.pid}_${Date.now()}`;
+    const other = (input: string) => execFileSync("mysql", args, { input, encoding: "utf8" }).trim();
+    other(`CREATE TABLE ${table} (id INT PRIMARY KEY, note VARCHAR(32)) ENGINE=InnoDB;`);
+    const client = spawn("mysql", args);
+    const lines = createInterface({ input: client.stdout })[Symbol.asyncIterator]();
+    const query = async (sql: string) => {
+      client.stdin.write(`${sql}\n`);
+      const line = await lines.next();
+      if (line.done) throw new Error("MySQL session ended before returning a result");
+      return line.value;
+    };
+    const write = async (sql: string) => {
+      client.stdin.write(`${sql};\n`);
+      return { affected_rows: Number(await query("SELECT ROW_COUNT();")) };
+    };
+    const readRows = `SELECT GROUP_CONCAT(note ORDER BY id) FROM ${table};`;
+    const session = ref<string>();
+    try {
+      mocks.executeInTransaction.mockImplementation(async (_conn, _db, statements) => {
+        await write("START TRANSACTION");
+        for (const sql of statements) await write(sql);
+        await write("COMMIT");
+        return { affected_rows: statements.length };
+      });
+      const matches: number[] = [];
+      const guard = async (sql: string) => {
+        const count = Number(await query(`${sql};`));
+        matches.push(count);
+        if (matches.length === 2) other(`UPDATE ${table} SET note = 'SAVED' WHERE id = 2;`);
+        return { columns: ["dbx_keyless_row_matches"], rows: [[count]] };
+      };
+      mocks.executeQuery.mockImplementation((_conn, _db, sql) => guard(sql));
+      mocks.beginManualTransaction.mockImplementation(async () => {
+        await write("START TRANSACTION");
+        return "revert-txn";
+      });
+      const counts: number[] = [];
+      mocks.executeInManualTransaction.mockImplementation(async (id, sql) => {
+        expect(id).toBe(manual ? "user-txn" : "revert-txn");
+        expect(sql).not.toContain(";");
+        if (sql.startsWith("SELECT")) return [await guard(sql)];
+        const result = await write(sql);
+        if (sql.startsWith("DELETE")) counts.push(result.affected_rows);
+        return [result];
+      });
+      mocks.rollbackManualTransaction.mockImplementation(() => write("ROLLBACK"));
+      mocks.commitManualTransaction.mockImplementation(() => write("COMMIT"));
+      const { editor } = createTestEditor({ tableName: table, manualSession: () => session.value });
+      await saveTwoInserts(editor, table);
+      if (manual) {
+        session.value = "user-txn";
+        await write("START TRANSACTION");
+        await write(`INSERT INTO ${table} VALUES (3, 'pending')`);
+      }
+      expect((await editor.revertSavedChange()).status).toBe("conflict");
+      expect(matches).toEqual([1, 1]);
+      expect(counts).toEqual([1, 0]);
+      expect(mocks.rollbackManualTransaction).toHaveBeenCalledTimes(manual ? 0 : 1);
+      expect(mocks.commitManualTransaction).not.toHaveBeenCalled();
+      const committed = other(readRows);
+      expect(committed).toBe("first,SAVED");
+      if (manual) {
+        expect(await query(`SELECT GROUP_CONCAT(note ORDER BY id) FROM ${table} WHERE id IN (1, 3);`)).toBe("first,pending");
+        await write("ROLLBACK");
+      }
+      console.info({ manual, matches, counts, committed });
+
+      await write(`UPDATE ${table} SET note = 'saved ' WHERE id = 2`);
+      if (manual) await write("START TRANSACTION");
+      expect((await editor.revertSavedChange()).status).toBe("reverted");
+      expect(await query(`SELECT COUNT(*) FROM ${table};`)).toBe("0");
+      expect(mocks.commitManualTransaction).toHaveBeenCalledTimes(manual ? 0 : 1);
+      const visible = other(`SELECT COUNT(*) FROM ${table};`);
+      expect(visible).toBe(manual ? "2" : "0");
+      console.info({ manual, visible, commits: mocks.commitManualTransaction.mock.calls.length });
+    } finally {
+      client.stdin.end("ROLLBACK;\n");
+      other(`DROP TABLE IF EXISTS ${table};`);
+    }
   });
 
   it("does not attach a completed save to a result that replaced its owner", async () => {

@@ -3899,6 +3899,27 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        identity_seed: row
+            .try_get::<&str, _>(17)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_increment: row
+            .try_get::<&str, _>(18)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_current: row
+            .try_get::<&str, _>(19)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     SqlServerColumnMetadata {
@@ -3998,7 +4019,7 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, c.scale) AS DATETIME_PRECISION, \
          CASE \
            WHEN c.is_computed = 1 THEN 'computed' \
-           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(38), ic.seed_value) + ',' + CONVERT(VARCHAR(38), ic.increment_value) + ')' \
+           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(40), ic.seed_value) + ',' + CONVERT(VARCHAR(40), ic.increment_value) + ')' \
            ELSE NULL \
          END AS COLUMN_EXTRA, \
          ep.value AS COLUMN_COMMENT, \
@@ -4007,7 +4028,10 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -7477,6 +7501,19 @@ mod tests {
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsComputed')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_reads_identity_seed_increment_and_last_value() {
+        let sql = sqlserver_columns_sql("dbo", "orders");
+
+        assert!(sql.contains(
+            "LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id"
+        ));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT"));
+        assert!(!sql.contains("TRY_CAST"));
     }
 
     #[test]

@@ -7187,6 +7187,7 @@ async fn decode_table_columns<P: MySqlPoolAccess + ?Sized>(
                 character_set: get_opt_str(row, "CHARACTER_SET_NAME").filter(|s| !s.is_empty()),
                 collation: get_opt_str(row, "COLLATION_NAME").filter(|s| !s.is_empty()),
                 metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
+                ..Default::default()
             })
         })
         .collect();
@@ -7279,6 +7280,7 @@ async fn fetch_columns_show(
                     .filter(|s| !s.is_empty()),
                 collation,
                 metadata_capabilities: Some(ColumnMetadataCapabilities::default_only()),
+                ..Default::default()
             })
         })
         .collect();
@@ -12533,6 +12535,7 @@ mod tests {
             character_set: Some("utf8mb4".to_string()),
             collation: Some("utf8mb4_bin".to_string()),
             metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
+            ..Default::default()
         }];
         let original = columns[0].clone();
         let show_columns = vec![ColumnInfo {

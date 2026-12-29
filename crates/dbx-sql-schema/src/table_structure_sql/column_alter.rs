@@ -235,7 +235,8 @@ fn is_column_identity_empty(identity: &Option<ColumnIdentity>) -> bool {
     let Some(id) = identity.as_ref() else { return true };
     let generation_empty =
         id.generation.as_deref().map(|g| g.trim().is_empty() || g.eq_ignore_ascii_case("none")).unwrap_or(true);
-    generation_empty && id.seed.is_none() && id.increment.is_none()
+    let current_empty = id.current_value.as_deref().map(str::trim).is_none_or(str::is_empty);
+    generation_empty && id.seed.is_none() && id.increment.is_none() && current_empty
 }
 
 fn postgres_identity_from_column(column: &EditableStructureColumn) -> Option<&ColumnIdentity> {
@@ -294,7 +295,7 @@ fn original_has_identity(extra: &str) -> bool {
     extra.to_lowercase().contains("identity")
 }
 
-fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> {
+fn sqlserver_identity_values(extra: &str) -> Option<(Option<&str>, Option<&str>)> {
     let lower = extra.to_lowercase();
     let identity_index = lower.find("identity")?;
     let after_identity = extra.get(identity_index + "identity".len()..)?.trim_start();
@@ -303,16 +304,16 @@ fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> 
     }
     let close_index = after_identity.find(')')?;
     let args = &after_identity[1..close_index];
-    let mut parts = args.split(',').map(|part| part.trim().parse::<i64>().ok());
-    Some((parts.next().flatten(), parts.next().flatten()))
+    let mut parts = args.split(',').map(str::trim);
+    Some((parts.next(), parts.next()))
 }
 
 fn sqlserver_identity_matches_original(identity: &super::types::ColumnIdentity, original_extra: &str) -> bool {
     let Some((original_seed, original_increment)) = sqlserver_identity_values(original_extra) else {
         return false;
     };
-    identity.seed.unwrap_or(1) == original_seed.unwrap_or(1)
-        && identity.increment.unwrap_or(1) == original_increment.unwrap_or(1)
+    identity.seed.unwrap_or(1) == original_seed.and_then(|s| s.parse().ok()).unwrap_or(1)
+        && identity.increment.unwrap_or(1) == original_increment.and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 fn parse_i64_after_phrase(value: &str, lower: &str, phrase: &str) -> Option<i64> {
@@ -427,11 +428,12 @@ pub(super) fn validate_dameng_existing_identity_change(
 pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &EditableStructureColumn) -> bool {
     let Some(original) = &column.original else { return false };
     let current_extra = column.extra.as_ref();
-    let is_mysql = dialect == StructureDialect::Mysql;
-    let is_sqlserver = dialect == StructureDialect::SqlServer;
-    if is_sqlserver && sqlserver_computed_changed(current_extra, original.extra.as_deref()) {
-        return true;
+    if dialect == StructureDialect::SqlServer {
+        return sqlserver_computed_changed(current_extra, original.extra.as_deref())
+            || has_sqlserver_identity_change(column)
+            || sqlserver_identity_reseed_change(column).is_some();
     }
+    let is_mysql = dialect == StructureDialect::Mysql;
     match (current_extra, original.extra.as_deref()) {
         // Neither has extra → no change
         (None, None | Some("")) => false,
@@ -456,7 +458,7 @@ pub(super) fn has_column_extra_change(dialect: StructureDialect, column: &Editab
         }
         // Extra added or removed
         (Some(_), None | Some("")) => true,
-        (None, Some(orig)) => !(is_sqlserver && original_is_sqlserver_computed_column_extra(orig)),
+        (None, Some(_)) => true,
         // Both have extra → check auto_increment and on_update_current_timestamp flags
         (Some(curr), Some(orig)) => {
             let orig_lower = orig.to_lowercase();
@@ -1308,6 +1310,13 @@ pub(super) fn build_sqlserver_existing_column_sql(
         ));
     }
 
+    if let Some(reseed) = sqlserver_identity_reseed_change(column) {
+        match reseed {
+            Ok(value) => statements.push(build_sqlserver_identity_reseed_sql(table, &value)),
+            Err(warning) => warnings.push(warning),
+        }
+    }
+
     statements
 }
 
@@ -1362,12 +1371,96 @@ fn sqlserver_default_constraint_sql_var(table: &str, column_name: &str) -> Strin
     format!("@dbx_default_sql_{hash:08x}")
 }
 
+fn sqlserver_original_has_identity(original: &super::types::ColumnInfo) -> bool {
+    original.identity_seed.is_some()
+        || original.identity_increment.is_some()
+        || original.identity_current.is_some()
+        || (!original_is_sqlserver_computed_column_extra(original.extra.as_deref().unwrap_or_default())
+            && original.extra.as_deref().is_some_and(original_has_identity))
+}
+
+fn sqlserver_identity_matches_original_column(
+    identity: &super::types::ColumnIdentity,
+    original: &super::types::ColumnInfo,
+) -> bool {
+    // The editor omits read-only parameters outside JavaScript's safe integer range.
+    // Only an explicit draft value can change the definition of an existing column.
+    let matches = |draft: Option<i64>, structured: Option<&str>, legacy: Option<&str>| {
+        let Some(value) = draft else {
+            return true;
+        };
+        let raw = structured.map(str::trim).filter(|s| !s.is_empty()).or(legacy);
+        raw.unwrap_or("1").parse::<i64>() == Ok(value)
+    };
+    let (seed, increment) = original.extra.as_deref().and_then(sqlserver_identity_values).unwrap_or_default();
+    matches(identity.seed, original.identity_seed.as_deref(), seed)
+        && matches(identity.increment, original.identity_increment.as_deref(), increment)
+}
+
+fn normalize_sqlserver_identity_reseed_value(raw: &str) -> Result<String, ()> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(());
+    }
+    let (negative, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed),
+    };
+    if digits.is_empty() || digits.len() > 38 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(());
+    }
+    let stripped = digits.trim_start_matches('0');
+    if stripped.is_empty() {
+        return Ok("0".to_string());
+    }
+    if negative {
+        Ok(format!("-{stripped}"))
+    } else {
+        Ok(stripped.to_string())
+    }
+}
+
+fn sqlserver_identity_reseed_change(column: &EditableStructureColumn) -> Option<Result<String, String>> {
+    let original = column.original.as_ref()?;
+    if column.marked_for_drop || !sqlserver_original_has_identity(original) {
+        return None;
+    }
+    let current_extra = column.extra.as_ref()?;
+    if !(current_extra.auto_increment.unwrap_or(false) || current_extra.identity.is_some()) {
+        return None;
+    }
+    let raw_current = current_extra.identity.as_ref()?.current_value.as_deref()?;
+    let original_current =
+        original.identity_current.as_deref().and_then(|value| normalize_sqlserver_identity_reseed_value(value).ok());
+    let trimmed = raw_current.trim();
+    if trimmed.is_empty() {
+        original_current.as_ref()?;
+        return Some(Err(format!("SQL Server identity column \"{}\" reseed value must be an integer.", original.name)));
+    }
+    match normalize_sqlserver_identity_reseed_value(trimmed) {
+        Ok(normalized) => {
+            if original_current.as_deref() == Some(normalized.as_str()) {
+                None
+            } else {
+                Some(Ok(normalized))
+            }
+        }
+        Err(()) => {
+            Some(Err(format!("SQL Server identity column \"{}\" reseed value must be an integer.", original.name)))
+        }
+    }
+}
+
+fn build_sqlserver_identity_reseed_sql(table: &str, value: &str) -> String {
+    let table_literal = table.replace('\'', "''");
+    format!("DBCC CHECKIDENT (N'{table_literal}', RESEED, {value});")
+}
+
 fn has_sqlserver_identity_change(column: &EditableStructureColumn) -> bool {
     let Some(original) = &column.original else {
         return false;
     };
-    let original_extra = original.extra.as_deref().unwrap_or("");
-    let original_identity = original_has_identity(original_extra);
+    let original_identity = sqlserver_original_has_identity(original);
     let current_extra = column.extra.as_ref();
     let current_identity =
         current_extra.is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some());
@@ -1381,7 +1474,7 @@ fn has_sqlserver_identity_change(column: &EditableStructureColumn) -> bool {
 
     current_extra
         .and_then(|extra| extra.identity.as_ref())
-        .is_some_and(|identity| !sqlserver_identity_matches_original(identity, original_extra))
+        .is_some_and(|identity| !sqlserver_identity_matches_original_column(identity, original))
 }
 
 pub(super) fn build_h2_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {

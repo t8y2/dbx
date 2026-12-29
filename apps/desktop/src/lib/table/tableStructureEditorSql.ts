@@ -4,6 +4,7 @@ export interface ColumnIdentity {
   generation?: "BY DEFAULT" | "ALWAYS";
   seed?: number;
   increment?: number;
+  currentValue?: string;
 }
 
 export interface ColumnGenerated {

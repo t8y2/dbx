@@ -2,6 +2,7 @@ use super::column_format::mysql_temporal_precision;
 use super::dialect::StructureDialect;
 use super::types::EditableStructureColumn;
 use crate::models::connection::DatabaseType;
+use dbx_sql_dialect::sql_dialect::is_sundb_reserved_identifier;
 
 /// Dialects whose qualified names use `schema.table` when a non-empty schema is present.
 fn is_schema_qualifying_dialect(dialect: StructureDialect) -> bool {
@@ -116,130 +117,6 @@ fn is_simple_informix_identifier(name: &str) -> bool {
     };
     (first.is_ascii_alphabetic() || first == '_')
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-}
-
-/// SUNDB keeps its reserved-word list server-side (the driver's `getSQLKeywords()` reads
-/// `DICTIONARY_SCHEMA.IMPLEMENTATION_INFO@LOCAL`), so it cannot be enumerated offline. This
-/// subset follows the Oracle reserved words SUNDB's DDL surface is patterned on (`DUAL`,
-/// `COMMENT ON`, `SET SCHEMA`, sequence DDL) and covers the words the structure editor can
-/// actually emit as bare identifiers. Quoting a non-reserved name is always safe (a quoted
-/// name exact-matches its stored spelling), so the list errs toward inclusion; baring a
-/// missed word only risks the pre-#18156 quoted form, which was the previous behavior.
-/// Notably *excluded* are names the editor legitimately meets that sqlparser would flag:
-/// `STATUS` (#18156's own column), `YEAR` (#12002), `NAME`, `TYPE`, `LEVEL`, `DATA`, `COUNT`.
-const SUNDB_RESERVED_IDENTIFIERS: &[&str] = &[
-    "ACCESS",
-    "ADD",
-    "ALL",
-    "ALTER",
-    "AND",
-    "ANY",
-    "AS",
-    "ASC",
-    "AUDIT",
-    "BETWEEN",
-    "BY",
-    "CHAR",
-    "CHECK",
-    "CLUSTER",
-    "COLUMN",
-    "COMMENT",
-    "COMPRESS",
-    "CONNECT",
-    "CREATE",
-    "CURRENT",
-    "DATE",
-    "DECIMAL",
-    "DEFAULT",
-    "DELETE",
-    "DESC",
-    "DISTINCT",
-    "DROP",
-    "ELSE",
-    "EXCLUSIVE",
-    "EXISTS",
-    "FILE",
-    "FLOAT",
-    "FOR",
-    "FROM",
-    "GRANT",
-    "GROUP",
-    "HAVING",
-    "IDENTIFIED",
-    "IMMEDIATE",
-    "IN",
-    "INCREMENT",
-    "INDEX",
-    "INITIAL",
-    "INSERT",
-    "INTEGER",
-    "INTERSECT",
-    "INTO",
-    "IS",
-    "LEVEL",
-    "LIKE",
-    "LOCK",
-    "LONG",
-    "MAXEXTENTS",
-    "MINUS",
-    "MLSLABEL",
-    "MODE",
-    "MODIFY",
-    "NOAUDIT",
-    "NOCOMPRESS",
-    "NOT",
-    "NOWAIT",
-    "NULL",
-    "NUMBER",
-    "OF",
-    "OFFLINE",
-    "ON",
-    "ONLINE",
-    "OPTION",
-    "OR",
-    "ORDER",
-    "PCTFREE",
-    "PRIOR",
-    "PUBLIC",
-    "RAW",
-    "RENAME",
-    "RESOURCE",
-    "REVOKE",
-    "ROW",
-    "ROWID",
-    "ROWNUM",
-    "ROWS",
-    "SELECT",
-    "SESSION",
-    "SET",
-    "SHARE",
-    "SIZE",
-    "SMALLINT",
-    "START",
-    "SUCCESSFUL",
-    "SYNONYM",
-    "SYSDATE",
-    "TABLE",
-    "THEN",
-    "TO",
-    "TRIGGER",
-    "UID",
-    "UNION",
-    "UNIQUE",
-    "UPDATE",
-    "USER",
-    "VALIDATE",
-    "VALUES",
-    "VARCHAR",
-    "VARCHAR2",
-    "VIEW",
-    "WHENEVER",
-    "WHERE",
-    "WITH",
-];
-
-fn is_sundb_reserved_identifier(name: &str) -> bool {
-    SUNDB_RESERVED_IDENTIFIERS.iter().any(|keyword| keyword.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]

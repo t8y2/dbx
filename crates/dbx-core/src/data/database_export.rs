@@ -6716,13 +6716,14 @@ async fn export_database_sql_core_inner_with_phases(
                         deferred_type_bodies.insert(type_obj.name.clone(), body.to_string());
                     }
                 }
-                let source = build_database_export_object_source_sql(
+                let source = build_database_export_object_source_sql_with_quote(
                     db_type,
                     &ObjectSourceKind::Type,
                     &type_obj.name,
                     spec,
                     &request.schema,
                     request.drop_table_if_exists,
+                    identifier_quote,
                 );
                 if !source.is_empty() {
                     writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
@@ -7716,13 +7717,14 @@ async fn export_database_sql_core_inner_with_phases(
             };
             match body_source {
                 Ok(body_source) => {
-                    let source = build_database_export_object_source_sql(
+                    let source = build_database_export_object_source_sql_with_quote(
                         db_type,
                         &ObjectSourceKind::TypeBody,
                         type_name,
                         &body_source,
                         &request.schema,
                         request.drop_table_if_exists,
+                        identifier_quote,
                     );
                     if !source.is_empty() {
                         writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;
@@ -7742,13 +7744,14 @@ async fn export_database_sql_core_inner_with_phases(
         let mut unlisted_type_bodies: Vec<_> = deferred_type_bodies.into_iter().collect();
         unlisted_type_bodies.sort();
         for (name, body) in unlisted_type_bodies {
-            let source = build_database_export_object_source_sql(
+            let source = build_database_export_object_source_sql_with_quote(
                 db_type,
                 &ObjectSourceKind::TypeBody,
                 &name,
                 &body,
                 &request.schema,
                 request.drop_table_if_exists,
+                identifier_quote,
             );
             if !source.is_empty() {
                 writeln!(file, "{source}\n").map_err(|e| format!("Failed to write file: {e}"))?;

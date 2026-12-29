@@ -3,7 +3,7 @@ import { getStarRocksCapabilities } from "./starrocksCapabilities";
 import type { DatabaseType } from "@/types/database";
 import type { EditableStructureIndex } from "@/lib/table/tableStructureEditorSql";
 
-export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "spark" | "unsupported";
+export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "db2" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "spark" | "unsupported";
 export type TableStructureAlterStrategy = "none" | "direct" | "sqlite-rebuild";
 
 export interface TableStructureCapabilities {
@@ -416,6 +416,13 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   sqlite: sqliteCapabilities,
   rqlite: sqliteCapabilities,
   turso: sqliteCapabilities,
+  db2: capabilities({
+    dialect: "db2",
+    addColumn: true,
+    renameColumn: true,
+    alterExistingColumn: true,
+    comment: true,
+  }),
   duckdb: duckdbCapabilities,
   sqlserver: sqlserverCapabilities,
   oracle: oracleCapabilities,

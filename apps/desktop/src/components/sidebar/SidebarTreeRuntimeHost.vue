@@ -6018,7 +6018,7 @@ const canCreateTable = computed(() => {
     (node.type === "database" || node.type === "schema" || node.type === "group-tables") &&
     !isSqlServerLinkedNode(node) &&
     (hasTableStructureDatabaseContext(databaseType, node.database, node.schema) || isSundbDefaultDatabaseForCreate(node, databaseType)) &&
-    (supportsHBaseTableCreation || supportsTableStructureEditing(databaseType))
+    (supportsHBaseTableCreation || (supportsTableStructureEditing(databaseType) && getTableStructureCapabilities(databaseType).createTable))
   );
 });
 

@@ -232,6 +232,12 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             && simulated_column_position_changed(&simulated_column_order, &column.id, desired_previous_column_id);
 
         if column.original.is_none() {
+            if dialect == StructureDialect::Db2 {
+                if let Some(error) = super::column_alter::db2_add_column_error(column) {
+                    warnings.push(error);
+                    continue;
+                }
+            }
             if !capabilities.add_column {
                 warnings.push(format!("Adding columns is not supported for {database_label} from this editor."));
                 continue;
@@ -437,6 +443,9 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             #[cfg(feature = "duckdb-sidecar")]
             StructureDialect::DuckDb => statements.extend(build_duckdb_existing_column_sql(&table, column)),
             StructureDialect::Questdb => statements.extend(build_questdb_existing_column_sql(&table, column)),
+            StructureDialect::Db2 => {
+                statements.extend(super::column_alter::build_db2_existing_column_sql(&table, column, warnings))
+            }
             StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, column, true)),
             _ => warnings.push(format!("Editing existing columns is not supported for {database_label} yet.")),
         }
@@ -1065,6 +1074,7 @@ pub(super) fn build_add_column_sql(
                 | StructureDialect::Oracle
                 | StructureDialect::Dameng
                 | StructureDialect::Oscar
+                | StructureDialect::Db2
                 | StructureDialect::SapHana
         )
         && !clean(&column.comment).is_empty()

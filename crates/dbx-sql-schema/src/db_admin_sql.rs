@@ -1199,7 +1199,7 @@ pub fn supports_object_rename(database_type: Option<DatabaseType>, object_type: 
     if matches!(database_type, DatabaseType::Transwarp | DatabaseType::StarRocks | DatabaseType::Spark) {
         return object_type == DatabaseObjectType::Table;
     }
-    if database_type == DatabaseType::SapHana {
+    if matches!(database_type, DatabaseType::Db2 | DatabaseType::SapHana) {
         return object_type == DatabaseObjectType::Table;
     }
     if matches!(object_type, DatabaseObjectType::Procedure | DatabaseObjectType::Function) {
@@ -1248,6 +1248,19 @@ pub fn build_rename_object_sql(options: RenameObjectSqlOptions) -> Result<String
     if database_type == Some(DatabaseType::StarRocks) {
         return Ok(format!(
             "ALTER TABLE {} RENAME {};",
+            qualified_name(database_type, options.schema.as_deref(), &options.old_name),
+            quote_rename_identifier(database_type, &options.new_name)
+        ));
+    }
+
+    if database_type == Some(DatabaseType::Db2) {
+        if [&options.old_name, &options.new_name].into_iter().any(|name| name.trim().is_empty() || name.contains('\0'))
+        {
+            return Err("Db2 table names cannot be empty or contain a null character.".into());
+        }
+        // Db2 only accepts an unqualified identifier after TO. The table keeps its schema.
+        return Ok(format!(
+            "RENAME TABLE {} TO {};",
             qualified_name(database_type, options.schema.as_deref(), &options.old_name),
             quote_rename_identifier(database_type, &options.new_name)
         ));
@@ -4127,6 +4140,21 @@ mod tests {
             build_rename_object_sql(options).unwrap(),
             "RENAME TABLE \"APP\".\"orders\" TO \"APP\".\"orders_copy\";"
         );
+    }
+
+    #[test]
+    fn db2_renames_tables_with_unqualified_new_identifier() {
+        let options = RenameObjectSqlOptions {
+            database_type: Some(DatabaseType::Db2),
+            object_type: DatabaseObjectType::Table,
+            schema: Some("A\"pp".to_string()),
+            old_name: "Old.Table".to_string(),
+            new_name: "New \"name\"".to_string(),
+            identifier_quote: None,
+        };
+        assert!(supports_object_rename(options.database_type, options.object_type));
+        assert!(!supports_object_rename(options.database_type, DatabaseObjectType::View));
+        assert_eq!(build_rename_object_sql(options).unwrap(), r#"RENAME TABLE "A""pp"."Old.Table" TO "New ""name""";"#);
     }
 
     #[test]

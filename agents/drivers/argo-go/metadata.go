@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -383,36 +384,36 @@ func (server *server) listTables(schema string, constraints metadataListConstrai
 // comments unless they come from system.tables_v, which carries commentstring.
 // Best effort: any failure keeps the comments that are already known.
 func (server *server) fillTableComments(schema string, tables []tableInfo) []tableInfo {
-	missing := false
+	escape := strings.NewReplacer(`\`, `\\`, "'", "''")
+	var missing []string
 	for _, table := range tables {
 		if table.Comment == nil || strings.TrimSpace(*table.Comment) == "" {
-			missing = true
+			missing = append(missing, "'"+escape.Replace(table.Name)+"'")
+		}
+	}
+	if len(missing) == 0 {
+		return tables
+	}
+	// Limit the lookup to missing names on this page. A schema-wide result
+	// can hit metadataQueryLimit before it reaches any of them.
+	query := "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = '" +
+		escape.Replace(schema) + "' AND table_name "
+	comments := make(map[string]string, len(missing))
+	for names := range slices.Chunk(missing, 500) {
+		filter := "= " + names[0]
+		if len(names) > 1 {
+			filter = "IN (" + strings.Join(names, ", ") + ")"
+		}
+		result, err := server.executeQuery(queryOptions{SQL: query + filter, MaxRows: metadataQueryLimit})
+		if err != nil {
 			break
 		}
-	}
-	if !missing {
-		return tables
-	}
-	escape := strings.NewReplacer(`\`, `\\`, "'", "''")
-	statement := "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = '" +
-		escape.Replace(schema) + "'"
-	// A detail request should not scan a whole schema or miss its table when
-	// the schema has more than metadataQueryLimit entries.
-	if len(tables) == 1 {
-		statement += " AND table_name = '" + escape.Replace(tables[0].Name) + "'"
-	}
-	result, err := server.executeQuery(queryOptions{SQL: statement, MaxRows: metadataQueryLimit})
-	if err != nil {
-		return tables
-	}
-	comments := make(map[string]string, len(result.Rows))
-	for _, row := range result.Rows {
-		name := rowString(row, 0)
-		comment := rowString(row, 1)
-		if name == "" || comment == "" {
-			continue
+		for _, row := range result.Rows {
+			name, comment := rowString(row, 0), rowString(row, 1)
+			if name != "" && comment != "" {
+				comments[name] = comment
+			}
 		}
-		comments[name] = comment
 	}
 	for index := range tables {
 		if tables[index].Comment != nil && strings.TrimSpace(*tables[index].Comment) != "" {

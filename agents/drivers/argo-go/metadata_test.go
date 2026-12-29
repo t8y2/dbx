@@ -202,19 +202,21 @@ func TestListTablesPreservesViewTypeCommentAndWindow(t *testing.T) {
 }
 
 func TestListTablesFillsMissingCommentsFromSystemTablesView(t *testing.T) {
-	const viewQuery = "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics'"
+	const viewQuery = "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name IN ('events', 'events_view')"
 	behavior := &scriptedBehavior{
 		getTables: func(context.Context, string, string, []string) (gohive.MetadataResult, error) {
-			// ArgoDB answers GetTables without REMARKS.
+			// The catalog query should only include the visible page.
 			return metadataResult(
 				[]string{"TABLE_NAME", "TABLE_TYPE", "REMARKS"},
+				[]driver.Value{"archive", "TABLE", nil},
 				[]driver.Value{"events", "TABLE", ""},
 				[]driver.Value{"events_view", "VIEW", nil},
 			), nil
 		},
 		query: func(ctx context.Context, sql string) (driver.Rows, error) {
 			if sql != viewQuery {
-				t.Fatalf("unexpected query: %q", sql)
+				t.Errorf("unexpected query: %q", sql)
+				return nil, errors.New("unexpected catalog query")
 			}
 			return newScriptedRows(
 				ctx,
@@ -227,7 +229,7 @@ func TestListTablesFillsMissingCommentsFromSystemTablesView(t *testing.T) {
 	server := newScriptedServer(t, behavior)
 	defer server.disconnect()
 
-	values, err := server.listTables("analytics", metadataListConstraints{})
+	values, err := server.listTables("analytics", metadataListConstraints{Offset: 1, Limit: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +335,7 @@ func TestListTablesFallsBackToShowTablesAndViews(t *testing.T) {
 		},
 		query: func(ctx context.Context, query string) (driver.Rows, error) {
 			switch query {
-			case "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics'":
+			case "SELECT table_name, commentstring FROM system.tables_v WHERE database_name = 'analytics' AND table_name IN ('events', 'events_view', 'shared_name')":
 				return newScriptedRows(ctx, []string{"table_name", "commentstring"}, []string{"STRING", "STRING"}, [][]driver.Value{{"events", "事件表"}, {"shared_name", "共享视图"}}), nil
 			case "SHOW TABLES IN `analytics`":
 				return newScriptedRows(
@@ -350,7 +352,7 @@ func TestListTablesFallsBackToShowTablesAndViews(t *testing.T) {
 					[][]driver.Value{{"events_view"}, {"shared_name"}},
 				), nil
 			default:
-				t.Fatalf("unexpected fallback query: %q", query)
+				t.Errorf("unexpected fallback query: %q", query)
 				return nil, errors.New("unexpected fallback query")
 			}
 		},

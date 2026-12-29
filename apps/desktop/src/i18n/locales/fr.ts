@@ -3387,6 +3387,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Impossible de vérifier l'unicité de la colonne correspondante : {error}",
     formatterForeignKeyReferenceInvalid: "Cette colonne est absente ou son unicité n'est pas garantie par une clé unique et le filtre d'égalité actuel. Sélectionnez une autre colonne.",
     formatterForeignKeyReferenceUnavailable: "La table cible n'a aucune clé unique exploitable. Pour une clé unique composite, fixez l'autre colonne avec un filtre d'égalité.",
+    pickForeignKey: "Choisir une ligne référencée",
     formatterForeignKeyDisplayColumn: "Colonne d'affichage",
     formatterForeignKeyDisplayColumnPlaceholder: "Sélectionner une colonne d'affichage",
     formatterForeignKeyFilter: "Limiter les lignes référencées",

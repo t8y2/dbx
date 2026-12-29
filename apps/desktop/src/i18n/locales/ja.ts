@@ -3599,6 +3599,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "対応列の一意性を確認できませんでした: {error}",
     formatterForeignKeyReferenceInvalid: "この列は存在しないか、一意キーと現在の等価条件によって一意性を保証できません。別の列を選択してください。",
     formatterForeignKeyReferenceUnavailable: "対象テーブルに利用可能な一意キーがありません。複合一意キーでは、等価条件で別の列を固定してください。",
+    pickForeignKey: "参照先の行を選択",
     formatterForeignKeyDisplayColumn: "表示列",
     formatterForeignKeyDisplayColumnPlaceholder: "表示列を選択",
     formatterForeignKeyFilter: "参照行を絞り込む",

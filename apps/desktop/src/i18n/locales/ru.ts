@@ -3572,6 +3572,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Не удалось проверить уникальность соответствующего столбца: {error}",
     formatterForeignKeyReferenceInvalid: "Этот столбец отсутствует или его уникальность не гарантируется уникальным ключом и текущим фильтром равенства. Выберите другой столбец.",
     formatterForeignKeyReferenceUnavailable: "У целевой таблицы нет пригодного уникального ключа. Для составного уникального ключа зафиксируйте другой столбец фильтром равенства.",
+    pickForeignKey: "Выбрать связанную строку",
     formatterForeignKeyDisplayColumn: "Отображаемый столбец",
     formatterForeignKeyDisplayColumnPlaceholder: "Выберите отображаемый столбец",
     formatterForeignKeyFilter: "Ограничить ссылочные строки",

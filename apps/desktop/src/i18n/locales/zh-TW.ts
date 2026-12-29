@@ -3330,6 +3330,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "無法驗證關聯欄位的唯一性：{error}",
     formatterForeignKeyReferenceInvalid: "此欄位不存在，或無法由唯一鍵和目前的等值條件保證唯一。請重新選擇。",
     formatterForeignKeyReferenceUnavailable: "目標資料表沒有可用的唯一鍵。複合唯一鍵需使用等值條件固定另一個欄位。",
+    pickForeignKey: "搜尋並選取關聯記錄",
     formatterForeignKeyDisplayColumn: "顯示欄位",
     formatterForeignKeyDisplayColumnPlaceholder: "選擇用於顯示的欄位",
     formatterForeignKeyFilter: "限定引用資料",

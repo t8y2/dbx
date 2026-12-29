@@ -2728,6 +2728,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Eşleşen sütunun benzersizliği doğrulanamadı: {error}",
     formatterForeignKeyReferenceInvalid: "Bu sütun eksik ya da benzersiz bir anahtar ve geçerli eşitlik filtresiyle benzersizliği garanti edilmiyor. Başka bir sütun seçin.",
     formatterForeignKeyReferenceUnavailable: "Hedef tablonun kullanılabilir benzersiz anahtarı yok. Bileşik benzersiz anahtar için diğer sütunu bir eşitlik filtresiyle sabitleyin.",
+    pickForeignKey: "Başvurulan satırı seçin",
     formatterForeignKeyDisplayColumn: "Görüntülenecek sütun",
     formatterForeignKeyDisplayColumnPlaceholder: "Görüntülenecek bir sütun seçin",
     formatterForeignKeyFilter: "Başvurulan satırları sınırla",

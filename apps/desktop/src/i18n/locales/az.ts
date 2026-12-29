@@ -2735,6 +2735,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Uyğun sütunun unikallığını yoxlamaq mümkün olmadı: {error}",
     formatterForeignKeyReferenceInvalid: "Bu sütun yoxdur və ya unikal açar və cari bərabərlik süzgəci onun unikallığına zəmanət vermir. Başqa sütun seçin.",
     formatterForeignKeyReferenceUnavailable: "Hədəf cədvəldə istifadə edilə bilən unikal açar yoxdur. Mürəkkəb unikal açar üçün digər sütunu bərabərlik süzgəci ilə sabitləyin.",
+    pickForeignKey: "İstinad edilən sətri seçin",
     formatterForeignKeyDisplayColumn: "Göstərilən sütun",
     formatterForeignKeyDisplayColumnPlaceholder: "Göstəriləcək sütunu seçin",
     formatterForeignKeyFilter: "İstinad edilən sətirləri məhdudlaşdır",

@@ -3722,6 +3722,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "ตรวจสอบความไม่ซ้ำของคอลัมน์ที่ตรงกันไม่สำเร็จ: {error}",
     formatterForeignKeyReferenceInvalid: "คอลัมน์นี้หายไปหรือไม่ได้รับประกันว่าไม่ซ้ำด้วยคีย์ Unique และตัวกรองความเท่ากันปัจจุบัน เลือกคอลัมน์อื่น",
     formatterForeignKeyReferenceUnavailable: "ตารางเป้าหมายไม่มี Unique key ที่ใช้ได้ หากใช้ Composite unique key ให้กำหนดค่าคงที่ของคอลัมน์อื่นด้วยเงื่อนไขเท่ากับ",
+    pickForeignKey: "เลือกแถวที่อ้างอิง",
     formatterForeignKeyDisplayColumn: "คอลัมน์แสดงผล",
     formatterForeignKeyDisplayColumnPlaceholder: "เลือกคอลัมน์แสดงผล",
     formatterForeignKeyFilter: "จำกัดแถวที่อ้างอิง",

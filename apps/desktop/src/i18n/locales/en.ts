@@ -3917,6 +3917,7 @@ export default {
     formatterForeignKeyReferenceMetadataUnavailable: "Could not verify matching-column uniqueness: {error}",
     formatterForeignKeyReferenceInvalid: "This column is missing or is not guaranteed unique by a unique key and the current equality filter. Select another column.",
     formatterForeignKeyReferenceUnavailable: "The target table has no usable unique key. For a composite unique key, fix the other column with an equality filter.",
+    pickForeignKey: "Choose a referenced row",
     formatterForeignKeyDisplayColumn: "Display column",
     formatterForeignKeyDisplayColumnPlaceholder: "Select a display column",
     formatterForeignKeyFilter: "Limit referenced rows",

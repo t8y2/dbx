@@ -2981,6 +2981,7 @@ export default withEnglishFallback({
   },
   grid: {
     formatterEnumMapping: "열거 값 매핑",
+    pickForeignKey: "참조할 행 선택",
     formatterEnumMappingInvalid: "비어 있지 않은 텍스트 레이블을 가진 JSON 객체를 입력하세요.",
     duplicateColumnTitle: "중복된 열 이름",
     duplicateColumnHideToday: "오늘 하루 보지 않기",

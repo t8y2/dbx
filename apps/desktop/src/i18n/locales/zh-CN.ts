@@ -3841,6 +3841,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "无法验证关联字段唯一性：{error}",
     formatterForeignKeyReferenceInvalid: "该字段不存在，或无法由唯一键和当前等值条件保证唯一。请重新选择。",
     formatterForeignKeyReferenceUnavailable: "目标表没有可用的唯一键。联合唯一键需使用等值条件固定另一个字段。",
+    pickForeignKey: "搜索并选择关联记录",
     formatterForeignKeyDisplayColumn: "显示字段",
     formatterForeignKeyDisplayColumnPlaceholder: "选择用于显示的字段",
     formatterForeignKeyFilter: "限定引用数据",

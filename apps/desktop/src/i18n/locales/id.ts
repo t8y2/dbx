@@ -3027,6 +3027,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Tidak dapat memverifikasi keunikan kolom yang cocok: {error}",
     formatterForeignKeyReferenceInvalid: "Kolom ini tidak ada atau tidak dijamin unik oleh kunci unik dan filter kesetaraan saat ini. Pilih kolom lain.",
     formatterForeignKeyReferenceUnavailable: "Tabel target tidak memiliki kunci unik yang dapat digunakan. Untuk kunci unik komposit, perbaiki kolom lain dengan filter kesetaraan.",
+    pickForeignKey: "Pilih baris yang dirujuk",
     formatterForeignKeyDisplayColumn: "Kolom tampilan",
     formatterForeignKeyDisplayColumnPlaceholder: "Pilih kolom tampilan",
     formatterForeignKeyFilter: "Batasi baris yang direferensikan",

@@ -3093,6 +3093,7 @@ export default withEnglishFallback({
     formatterForeignKeyReferenceMetadataUnavailable: "Nie można sprawdzić unikatowości wskazanej kolumny: {error}",
     formatterForeignKeyReferenceInvalid: "Ta kolumna nie istnieje lub bieżący filtr równości nie gwarantuje jej unikatowości na podstawie klucza unikatowego. Wybierz inną kolumnę.",
     formatterForeignKeyReferenceUnavailable: "Tabela docelowa nie ma użytecznego klucza unikatowego. W przypadku złożonego klucza unikatowego ogranicz inną kolumnę filtrem równości.",
+    pickForeignKey: "Wybierz powiązany wiersz",
     formatterForeignKeyDisplayColumn: "Kolumna wyświetlana",
     formatterForeignKeyDisplayColumnPlaceholder: "Wybierz kolumnę wyświetlaną",
     formatterForeignKeyFilter: "Ogranicz wiersze referencyjne",

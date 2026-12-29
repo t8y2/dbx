@@ -48,6 +48,7 @@ export const MAX_SETTINGS_TRANSFER_FILE_BYTES = 5 * 1024 * 1024;
  */
 export const TRANSFERABLE_DESKTOP_SETTINGS_KEYS = [
   "show_tray_icon",
+  "minimize_to_tray_on_start",
   "icon_theme",
   "quit_on_close",
   "debug_logging_enabled",
@@ -253,6 +254,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "queryResultsOnRight",
     "crossWindowTabDragPreviewEnabled",
     "tabGroupMode",
+    "colorizeConnectionSidebar",
     "colorizeConnectionTabs",
     "colorizeConnectionTabsScope",
     "tabSortMode",
@@ -319,6 +321,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showIndexIndicatorsInHeader",
     "compactColumnHeaderActions",
     "queryResultHeaderClickOpensFilter",
+    "hideColumnHeaderActions",
     "dataGridQuickEntry",
     "dataGridFilterEditorView",
     "dataGridKeepFilterEditorExpanded",
@@ -390,7 +393,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
   ],
   shortcuts: ["shortcuts", "sqlShortcuts"],
   snippets: ["snippets", "snippetTriggerKey"],
-  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
+  other: ["updateDownloadSource", "updateChannel", "updateNotificationsEnabled", "autoDownloadUpdates", "autoUpdateApp", "driverUpdateNotificationsEnabled", "autoUpdateDrivers", "autoUpdateJdbc", "autoUpdateMcp", "autoUpdatePlugins"],
 };
 
 const KEY_TO_CATEGORY = new Map<string, SettingsTransferCategoryId>();
@@ -491,6 +494,7 @@ const PASS_THROUGH_BOOLEAN_KEYS = [
   "showIndexIndicatorsInHeader",
   "compactColumnHeaderActions",
   "queryResultHeaderClickOpensFilter",
+  "hideColumnHeaderActions",
   "dataGridQuickEntry",
   "dataGridConnectionColors",
   "dataGridStripedRows",
@@ -701,7 +705,7 @@ const SQL_VARIABLE_SYNTAX_KEY_SET = new Set<string>(SQL_VARIABLE_SYNTAX_KEYS);
  * because the version boundary is known; nothing is inferred about which
  * style the user meant. Every future formatter option must be added here.
  */
-const SQL_FORMATTER_KEYS_ADDED_AFTER_TRANSFER_FORMAT = new Set<keyof SqlFormatterOptionSettings>(["commaPosition", "layoutStyle", "autoCaseKeywordsOnSpace", ...(Object.keys(DEFAULT_SQL_FORMATTER_RULE_SETTINGS) as (keyof SqlFormatterRuleSettings)[])]);
+const SQL_FORMATTER_KEYS_ADDED_AFTER_TRANSFER_FORMAT = new Set<keyof SqlFormatterOptionSettings>(["commaPosition", "layoutStyle", "autoCaseKeywordsOnSpace", "caseWhenLayout", ...(Object.keys(DEFAULT_SQL_FORMATTER_RULE_SETTINGS) as (keyof SqlFormatterRuleSettings)[])]);
 
 /**
  * Complete-schema check that tolerates the absence of the post-transfer

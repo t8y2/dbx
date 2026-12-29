@@ -1,5 +1,11 @@
 package com.dbx.agent.dameng;
 
+import java.util.jar.JarOutputStream;
+import java.util.jar.JarEntry;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import org.junit.jupiter.api.io.TempDir;
+import com.dbx.agent.ConnectParams;
 import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.ExecuteQueryOptions;
 import com.dbx.agent.IndexInfo;
@@ -17,6 +23,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.net.URL;
+import java.net.URLClassLoader;
 import java.net.SocketTimeoutException;
 import java.sql.Connection;
 import java.sql.ResultSet;
@@ -24,10 +32,13 @@ import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.SQLTransientConnectionException;
 import java.sql.Statement;
+import java.sql.Struct;
 import java.sql.Types;
+import javax.sql.rowset.serial.SerialBlob;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -82,6 +93,39 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
     }
 
     @Test
+    void geometryReadsWkbFromNestedBlobAndKeepsNonSpatialStructsOpaque() throws Exception {
+        DamengAgent agent = new DamengAgent();
+        byte[] wkb = java.util.HexFormat.of().parseHex("0101000000000000000000f03f0000000000000040");
+        String literal = "sysgeo.ST_GEOMETRY(4326,0x0101000000000000000000f03f0000000000000040,1)";
+        ResultSet geometry = structCell("sysgeo.ST_GEOMETRY", 4326, new SerialBlob(wkb), 1);
+        assertEquals(literal, agent.resultValue(geometry, 1, Types.STRUCT));
+        assertEquals(literal, agent.resultValue(structCell("SYSGEO.ST_GEOMETRY", 4326, wkb, 1), 1, Types.OTHER));
+        assertEquals("opaque", agent.resultValue(structCell("CUSTOM.ST_GEOMETRY", 4326, wkb, 1), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell(null), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell("sysgeo.ST_GEOMETRY", 4326, null, 1), 1, Types.STRUCT));
+        assertEquals("opaque", agent.resultValue(structCell("sysgeo.ST_GEOMETRY", 4326, wkb), 1, Types.STRUCT));
+    }
+
+    private static ResultSet structCell(String name, Object... attributes) {
+        Struct value = (Struct) Proxy.newProxyInstance(Struct.class.getClassLoader(), new Class<?>[] {Struct.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getSQLTypeName" -> {
+                    if (name == null) throw new SQLFeatureNotSupportedException();
+                    yield name;
+                }
+                case "getAttributes" -> attributes;
+                case "toString" -> "opaque";
+                default -> throw new AssertionError(method.getName());
+            });
+        return (ResultSet) Proxy.newProxyInstance(ResultSet.class.getClassLoader(), new Class<?>[] {ResultSet.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "getObject" -> value;
+                case "wasNull" -> false;
+                default -> throw new AssertionError(method.getName());
+            });
+    }
+
+    @Test
     void readsFloatColumnsWithDoublePrecision() throws Exception {
         DamengAgent agent = new DamengAgent();
         JdbcExecutor.ColumnAwareResultValueReader reader = (JdbcExecutor.ColumnAwareResultValueReader) agent.resultValueReader();
@@ -105,6 +149,81 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
             }
         );
     }
+
+    @Test
+    void disconnectKeepsExternalDriverLoaderAliveForPooledConnections() throws Exception {
+        DamengAgent agent = new DamengAgent();
+        URL testClasses = DamengAgentTest.class.getProtectionDomain().getCodeSource().getLocation();
+        URLClassLoader loader = new URLClassLoader(
+            new URL[] {testClasses},
+            ClassLoader.getPlatformClassLoader()
+        );
+        DamengDriverLoader.LoadedDriver loaded = new DamengDriverLoader.LoadedDriver("test", null, loader);
+        Field externalDriver = DamengAgent.class.getDeclaredField("externalDriver");
+        externalDriver.setAccessible(true);
+        externalDriver.set(agent, loaded);
+
+        try {
+            agent.disconnect();
+            assertSame(loaded, externalDriver.get(agent));
+            assertEquals(
+                LoaderOnlyFixture.class.getName(),
+                loader.loadClass(LoaderOnlyFixture.class.getName()).getName()
+            );
+            loader.close();
+            assertThrows(
+                ClassNotFoundException.class,
+                () -> loader.loadClass(SecondLoaderOnlyFixture.class.getName())
+            );
+        } finally {
+            loader.close();
+        }
+    }
+
+    private static final class LoaderOnlyFixture {
+    }
+
+    private static final class SecondLoaderOnlyFixture {
+    }
+
+    @Test
+    void poolIdentityTracksLoadedDriverContents(@TempDir Path dir) throws Exception {
+        Path driverJar = Path.of(dm.jdbc.driver.DmDriver.class.getProtectionDomain().getCodeSource().getLocation().toURI());
+        Path helperJar = dir.resolve("helper.jar");
+        ConnectParams params = new ConnectParams();
+        params.setJdbc_driver_paths(List.of(driverJar.toString(), helperJar.toString()));
+        String originalIdentity = null;
+        for (int version : List.of(1, 2)) {
+            try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(helperJar))) {
+                String resource = LazyDriverHelper.class.getName().replace('.', '/') + ".class";
+                jar.putNextEntry(new JarEntry(resource));
+                try (var input = getClass().getClassLoader().getResourceAsStream(resource)) {
+                    input.transferTo(jar);
+                }
+                jar.putNextEntry(new JarEntry("version"));
+                jar.write(version);
+            }
+
+            DamengAgent first = new DamengAgent();
+            first.loadDriver(params);
+            var driver = first.connectionMetadataDriver("jdbc:dm://localhost");
+            try (URLClassLoader loader = (URLClassLoader) driver.getClass().getClassLoader()) {
+                first.disconnect();
+                DamengAgent second = new DamengAgent();
+                second.loadDriver(params);
+                assertSame(driver, first.connectionMetadataDriver("jdbc:dm://localhost"));
+                assertSame(driver, second.connectionMetadataDriver("jdbc:dm://localhost"));
+                // The helper is absent from the platform parent and has not been loaded before disconnect.
+                assertSame(loader, loader.loadClass(LazyDriverHelper.class.getName()).getClassLoader());
+                assertEquals(first.loadedDriverIdentity(), second.loadedDriverIdentity());
+                assertNotEquals(originalIdentity, second.loadedDriverIdentity());
+                originalIdentity = second.loadedDriverIdentity();
+                second.disconnect();
+            }
+        }
+    }
+
+    public static final class LazyDriverHelper { }
 
     @Test
     void physicalConnectionsDoNotEnableDbmsOutput() throws Exception {
@@ -268,6 +387,78 @@ class DamengAgentTest extends JdbcFakeExecutionBehaviorTest {
         SQLException failure = new SQLException("resource busy", "HY000");
 
         assertDbmsOutputFailurePropagates(failure);
+    }
+
+    @Test
+    void procedureUsesOneExecutionForEveryResultIncludingEmptySetsAndUpdateCounts() throws Exception {
+        List<String> calls = new ArrayList<>();
+        DamengAgent agent = new DamengAgent();
+        int[] position = {0};
+        ResultSet first = procedureRows("A", 1, 2, 3);
+        ResultSet empty = procedureRows("B");
+        ResultSet last = procedureRows("C", 7);
+        Statement statement = (Statement) Proxy.newProxyInstance(
+            DamengAgentTest.class.getClassLoader(), new Class<?>[]{Statement.class, PrintMessageStatement.class},
+            (proxy, method, args) -> switch (method.getName()) {
+                case "execute" -> {
+                    String sql = (String) args[0];
+                    calls.add(sql);
+                    yield sql.startsWith("CALL ");
+                }
+                case "getResultSet" -> switch (position[0]) {
+                    case 0 -> first;
+                    case 2 -> empty;
+                    case 3 -> last;
+                    default -> throw new AssertionError("Expected an update count");
+                };
+                case "getMoreResults" -> ++position[0] == 2 || position[0] == 3;
+                case "getUpdateCount" -> position[0] == 1 ? 4 : -1;
+                case "getPrintMsg" -> position[0] == 0 ? "done" : "";
+                default -> defaultValue(method.getReturnType());
+            });
+        Connection conn = (Connection) Proxy.newProxyInstance(Connection.class.getClassLoader(),
+            new Class<?>[]{Connection.class}, (p, m, a) ->
+                "createStatement".equals(m.getName()) ? statement : defaultValue(m.getReturnType()));
+        TestSupport.setPrivateConnection(agent, conn);
+        List<QueryResult> results = agent.executeQueryResults("CALL run_proc()", "APP", new ExecuteQueryOptions(1, null, 0));
+
+        assertEquals(List.of("BEGIN DBMS_OUTPUT.ENABLE(1000000); END;", "SET SCHEMA \"APP\"", "CALL run_proc()"), calls);
+        assertEquals(4, results.size());
+        assertEquals(List.of(List.of(1)), results.get(0).getRows());
+        assertTrue(results.get(0).getTruncated());
+        assertEquals("done", results.get(0).getMessages().get(0).get("message"));
+        assertEquals(4, results.get(1).getAffected_rows());
+        assertEquals(List.of("B"), results.get(2).getColumns());
+        assertTrue(results.get(2).getRows().isEmpty());
+        assertEquals(List.of(List.of(7)), results.get(3).getRows());
+    }
+
+    private static ResultSet procedureRows(String column, int... values) throws SQLException {
+        javax.sql.rowset.RowSetMetaDataImpl meta = new javax.sql.rowset.RowSetMetaDataImpl();
+        meta.setColumnCount(1);
+        meta.setColumnType(1, Types.INTEGER);
+        meta.setColumnName(1, column);
+        meta.setColumnLabel(1, column);
+        meta.setColumnTypeName(1, "INT");
+        javax.sql.rowset.CachedRowSet rows = javax.sql.rowset.RowSetProvider.newFactory().createCachedRowSet();
+        rows.setMetaData(meta);
+        for (int i = values.length - 1; i >= 0; i--) {
+            rows.moveToInsertRow();
+            rows.updateInt(1, values[i]);
+            rows.insertRow();
+            rows.moveToCurrentRow();
+        }
+        rows.beforeFirst();
+        return rows;
+    }
+
+    @Test
+    void procedureBatchPreservesPrintOnlyResults() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, printMessageConnection("first\nsecond", new ArrayList<>()));
+        List<QueryResult> results = agent.executeQueryResults("CALL logger()", null, new ExecuteQueryOptions());
+        assertEquals(1, results.size());
+        assertEquals(List.of(List.of("first"), List.of("second")), results.get(0).getRows());
     }
 
     @Test

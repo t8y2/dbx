@@ -1547,6 +1547,7 @@ async fn serve() -> Result<(), String> {
             "/export/query-result/progress/{exportId}",
             get(routes::query_result_export::query_result_export_progress),
         )
+        .route("/export/query-result/status/{exportId}", get(routes::query_result_export::query_result_export_status))
         .route(
             "/export/query-result/download/{exportId}",
             get(routes::query_result_export::query_result_export_download)
@@ -1684,6 +1685,7 @@ async fn serve() -> Result<(), String> {
         .route("/cloud-sync/snippet/forget-passphrase", post(routes::cloud_sync::forget_snippet_saved_passphrase))
         .route("/cloud-sync/snippet/settings", post(routes::cloud_sync::snippet_sync_settings))
         .route("/cloud-sync/snippet/save-id", post(routes::cloud_sync::save_snippet_sync_id))
+        .route("/cloud-sync/snippet/initialize-id", post(routes::cloud_sync::initialize_snippet_sync_id))
         .route("/cloud-sync/snippet/retry-legacy-cleanup", post(routes::cloud_sync::retry_snippet_legacy_cleanup))
         .route("/cloud-sync/snippet/upload", post(routes::cloud_sync::snippet_sync_upload))
         .route("/cloud-sync/snippet/inspect", post(routes::cloud_sync::snippet_sync_inspect))

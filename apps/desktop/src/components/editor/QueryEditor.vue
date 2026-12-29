@@ -55,6 +55,8 @@ import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
+import EditorRenameAliasPanel from "./EditorRenameAliasPanel.vue";
+import { resolveSqlAliasRenameSession, type SqlAliasRenameSession } from "@/lib/editor/codemirrorSqlAliasRename";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
@@ -76,7 +78,10 @@ import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/
 
 import { isSqlExecutionSnapshot, resolveExecutableSql, type SqlExecutionOverride } from "@/lib/sql/sqlExecutionTarget";
 import { resolveContextMenuExportSql, splitContextMenuExportStatements } from "@/lib/sql/contextMenuExportSql";
-import { supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { splitSqlStatementRanges, supportsExecutionTargetPicker, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
+import { classifySqlRisk } from "@/lib/sql/sqlRisk";
+import { extractSqlParameters } from "@/lib/sql/sqlParameters";
+import { qualifiedTableName } from "@/lib/table/tableSelectSql";
 import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
 
@@ -99,6 +104,7 @@ import { resolveSqlSingleQuoteKeyAction } from "@/lib/sql/sqlQuoteCaret";
 import { formatMongoShellText } from "@/lib/mongo/mongoFormatter";
 import { detectAndFormatElasticsearchRequests } from "@/lib/elasticsearch/elasticsearchFormatter";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { DEFAULT_EDITOR_SETTINGS, useSettingsStore } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { useToast } from "@/composables/useToast";
@@ -118,6 +124,8 @@ import { createQueryEditorReplaceShortcutBindings, createQueryEditorReplaceShort
 import { createQueryEditorEscapeHandler } from "@/lib/editor/queryEditorEscape";
 import { buildQueryEditorLineNumbersExtension, createQueryEditorLineNumberAlignmentExtension } from "@/lib/editor/queryEditorLineNumbers";
 import { createQueryEditorBookmarks, type QueryEditorBookmarks } from "@/lib/editor/codemirrorBookmarks";
+import { createObjectSourceDiffExtension, type ObjectSourceDiffExtensionHandle } from "@/lib/editor/codemirrorObjectSourceDiff";
+import { computeObjectSourceLineDiff } from "@/lib/editor/objectSourceDiff";
 import { createQueryEditorLastEditLocations, type QueryEditorLastEditLocations } from "@/lib/editor/codemirrorLastEditLocation";
 import { keepGuttersAttachedDuringSync } from "@/lib/editor/codemirrorGutterSync";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
@@ -130,10 +138,11 @@ import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight
 import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShortcutForDatabase, uniqueSqlShortcutBindings } from "@/lib/sql/sqlShortcutActions";
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
-import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { isExecuteSqlInNewResultTabShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createCapsLockShiftShortcutHandler, needsCapsLockGuard, type CapsLockShiftShortcutBinding } from "@/lib/editor/capsLockShiftShortcut";
 import { trimmedSelectionLayer } from "@/lib/editor/codemirrorTrimmedSelectionLayer";
 import { highlightActiveCursorLineGutter } from "@/lib/editor/codemirrorActiveLineGutter";
+import { compilerErrorGutter, setCompilerErrorLines } from "@/lib/editor/codemirrorCompilerErrors";
 import { editorClipboardLineEndingsExtension } from "@/lib/editor/editorClipboardLineEndings";
 import { applyVimConfig, isVimMappingCommand, loadVimConfig } from "@/lib/editor/vimConfig";
 import { createVimImeGuard } from "@/lib/editor/vimImeGuard";
@@ -172,8 +181,8 @@ import { createQueryEditorExecutionShortcutBindings, createQueryEditorExecutionS
 import { createQueryEditorImeSyllableSpaceGuard } from "@/lib/editor/queryEditorImeSyllableSpaceGuard";
 import { isSchemaAware, isSingleDatabase, supportsPlDebugRoutine, supportsQueryEditorBlockComments, supportsSqlInListPaste, supportsTableImport } from "@/lib/database/databaseFeatureSupport";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
-import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { launchPlDebug, launchPlDebugAnonymous } from "@/components/debug/plDebugLaunch";
+import { effectiveDatabaseTypeForConnection, jdbcStatementRangeDialect } from "@/lib/database/jdbcDialect";
+import { launchPlDebugFromEditor } from "@/components/debug/plDebugLaunch";
 import {
   extractQualifiedIdentifierPartsAt,
   normalizeLocateCandidate,
@@ -271,6 +280,13 @@ const editorRef = ref<HTMLDivElement>();
 useQueryEditorLayout(editorRef);
 
 const view = shallowRef<EditorViewType | null>(null);
+watch(
+  [view, () => props.compilerErrorLines],
+  ([editor, lines], [, previous]) => {
+    if (editor && (lines?.length || previous?.length)) editor.dispatch({ effects: setCompilerErrorLines.of(lines ?? []) });
+  },
+  { flush: "post" },
+);
 const contextMenuOpen = ref(false);
 let contextMenuPointerCleanup: (() => void) | null = null;
 
@@ -319,6 +335,7 @@ function sqlStatementParameterOptions() {
     databaseType: kingbaseSqlType.value ?? props.databaseType,
     compatibilityMode,
     syntaxDialect: props.databaseType === "jdbc" ? sqlSyntaxDialect() : undefined,
+    rangeDialect: props.connectionId ? jdbcStatementRangeDialect(connectionStore.getConfig(props.connectionId)) : undefined,
     enabledSyntaxes: enabledSqlParameterSyntaxes(toggles),
   };
 }
@@ -371,6 +388,7 @@ const resultSearchPeer = useQuerySearchScope(
   (text) => searchPanelRef.value?.openSearch(text) ?? false,
 );
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
+const renameAliasPanelRef = ref<InstanceType<typeof EditorRenameAliasPanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
 const selectedSql = ref("");
@@ -627,6 +645,7 @@ interface SelectStarExpansionTarget {
 }
 
 const selectStarExpansionTarget = ref<SelectStarExpansionTarget | null>(null);
+const renameAliasTarget = ref<SqlAliasRenameSession | null>(null);
 
 const canExecuteContextSql = computed(() => executableSql.value.trim().length > 0);
 
@@ -738,7 +757,7 @@ const objectNavigation = useQueryEditorObjectNavigation({
   endNativeSelectionDrag,
   emit,
 });
-const { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown } = objectNavigation;
+const { clearTableNavigationHover, updateTableNavigationHover, isObjectNavigationContextMenu, onEditorMouseDown, goToObjectDefinition } = objectNavigation;
 
 const zoomCommitScheduler = createEditorZoomCommitScheduler((fontSize) => {
   if (settingsStore.editorSettings.fontSize === fontSize) return;
@@ -978,6 +997,17 @@ function syncContextMenuState(currentView: EditorViewType, starPosition?: number
   syncEditorSelectionState(currentView);
   previewContextSql.value = resolvePreviewDmlCandidate(previewPosition);
   selectStarExpansionTarget.value = selectStarExpansionTargetForView(currentView, starPosition);
+  renameAliasTarget.value = renameAliasSessionForView(currentView, starPosition);
+}
+
+function renameAliasSessionForView(currentView: EditorViewType, position?: number): SqlAliasRenameSession | null {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return null;
+  const dialectOptions = sqlCompletionDialectOptions();
+  return resolveSqlAliasRenameSession(currentView.state, position, {
+    databaseType: dialectOptions.databaseType,
+    dialect: dialectOptions.dialect,
+    parameterOptions: dialectOptions.parameterOptions,
+  });
 }
 
 function clearScheduledPreviewContextRefresh() {
@@ -1563,24 +1593,51 @@ function navigateStatementFromView(currentView: EditorViewType, direction: State
   return true;
 }
 
+function contextMenuViewDraftSql(): string | undefined {
+  const currentView = view.value;
+  if (!currentView || !props.tabId || !props.connectionId || !props.database || props.readOnly || props.hideExecutionControls) return;
+  const connection = connectionStore.getConfig(props.connectionId);
+  if (!connection || connectionIsEffectivelyReadOnly(connection)) return;
+  const dialect = connection.db_type;
+  if (dialect !== "sqlite" && dialect !== "mysql" && dialect !== "postgres") return;
+  const position = contextMenuPosition.value ?? currentView.state.selection.main.head;
+  const source = selectedSql.value.trim() || executableStatementRangeAtPosition(currentView, position)?.sql;
+  if (!source) return;
+  const parameters = sqlStatementParameterOptions();
+  const statements = splitSqlStatementRanges(source, dialect, parameters);
+  if (statements.length !== 1) return;
+  const sql = statements[0]!.sql.trim().replace(/;$/, "");
+  const [assessment] = classifySqlRisk(sql, { dialect }).statements;
+  if (assessment?.risk !== "read" || (assessment.firstKeyword !== "select" && assessment.firstKeyword !== "with") || extractSqlParameters(sql, parameters).length) return;
+  const name = props.schema
+    ? qualifiedTableName({
+        databaseType: dialect,
+        identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+        schema: props.schema,
+        tableName: "new_view",
+        includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+        quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      })
+    : "new_view";
+  return `CREATE VIEW ${name} AS
+${sql}
+;`;
+}
+
 const contextMenuActions: QueryEditorContextMenuActions = {
   debugPlSqlFromContextMenu: () => {
     const currentView = view.value;
     if (!currentView || !props.connectionId || !props.database) return;
     const selection = currentView.state.selection.main;
-    const selectedText = currentView.state.doc.sliceString(selection.from, selection.to);
-    const connectionTarget = {
+    void launchPlDebugFromEditor({
       connectionId: props.connectionId,
       database: props.database,
       databaseType: effectiveDatabaseTypeForConnection(connectionStore.getConfig(props.connectionId)) ?? props.databaseType,
       schema: props.schema,
-    };
-    if (!selectedText.trim() && props.debugRoutine) {
-      const { schema, name, objectType } = props.debugRoutine;
-      void launchPlDebug({ ...connectionTarget, schema: schema ?? props.schema, objectName: name, objectType });
-      return;
-    }
-    void launchPlDebugAnonymous({ ...connectionTarget, selectedText, documentText: sqlDocumentText(currentView.state.doc) });
+      tabId: props.tabId,
+      selection,
+      documentText: sqlDocumentText(currentView.state.doc),
+    });
   },
   executeFromContextMenu,
   executeAllFromContextMenu,
@@ -1590,6 +1647,14 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   explainFromContextMenu,
   requestPreviewChanges,
   exportQueryFromContextMenu,
+  createViewDraft: (sql) => {
+    if (!props.connectionId || !props.database) return;
+    const id = useQueryStore().createTab(props.connectionId, props.database, t("editor.contextMenu.createViewDraft"), "query", props.schema, sql, props.catalog, {
+      forceNew: true,
+      insertAfterActive: true,
+    });
+    console.debug("[DBX][query:view-draft]", { connectionId: props.connectionId, tabId: id });
+  },
   toggleCommentFromContextMenu,
   toggleBlockCommentFromContextMenu,
   formatCurrentSql,
@@ -1634,6 +1699,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
+  const renameTarget = renameAliasTarget.value;
   return {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
@@ -1643,10 +1709,12 @@ function getContextMenuState(): QueryEditorContextMenuState {
     executableSql: executableSql.value,
     hasExecutionSelection: !!view.value && hasManualExecutionSelection(view.value),
     previewContextSql: previewContextSql.value,
+    viewDraftSql: contextMenuViewDraftSql(),
     contextObjectTarget: contextObjectTarget.value,
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
+    renameAlias: renameTarget ? () => void openRenameAlias(renameTarget) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),
     hasContent: (view.value?.state.doc.length ?? 0) > 0,
     canUndo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorUndoDepth?.(view.value.state) ?? 0) > 0,
@@ -1679,6 +1747,39 @@ function runSqlShortcutAction(action: ReturnType<typeof enabledSqlShortcutAction
 
 let bookmarkShortcuts: QueryEditorBookmarks | null = null;
 let lastEditLocations: QueryEditorLastEditLocations | null = null;
+let objectSourceDiffHandle: ObjectSourceDiffExtensionHandle | null = null;
+let objectSourceDiffTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearObjectSourceDiffTimer() {
+  if (objectSourceDiffTimer) {
+    clearTimeout(objectSourceDiffTimer);
+    objectSourceDiffTimer = undefined;
+  }
+}
+
+function applyObjectSourceDiffMarkersNow() {
+  clearObjectSourceDiffTimer();
+  const currentView = view.value;
+  if (!currentView || !objectSourceDiffHandle) return;
+  if (props.diffBaseline === undefined) {
+    objectSourceDiffHandle.setMarkers(currentView, undefined);
+    return;
+  }
+  const result = computeObjectSourceLineDiff(props.diffBaseline, sqlDocumentText(currentView.state.doc));
+  objectSourceDiffHandle.setMarkers(currentView, result.skipped ? new Map() : result.markers);
+}
+
+function scheduleObjectSourceDiffMarkers() {
+  clearObjectSourceDiffTimer();
+  if (props.diffBaseline === undefined) {
+    applyObjectSourceDiffMarkersNow();
+    return;
+  }
+  objectSourceDiffTimer = setTimeout(() => {
+    objectSourceDiffTimer = undefined;
+    applyObjectSourceDiffMarkersNow();
+  }, 120);
+}
 
 function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view"))["keymap"]) {
   const shortcuts = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
@@ -1715,14 +1816,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
         () => !props.isExecuting,
       );
-  const executeInNewResultTabBindings = props.hideExecutionControls
-    ? []
-    : createQueryEditorExecutionShortcutBindings(
-        shortcuts.executeSqlInNewResultTab,
-        requestExecuteInNewResultTab,
-        (currentView) => shouldBlockExecutionShortcut(undefined, currentView),
-        () => !props.isExecuting,
-      );
+  const executeInNewResultTabBindings = props.hideExecutionControls ? [] : createQueryEditorExecutionShortcutBindings(shortcuts.executeSqlInNewResultTab, requestExecuteInNewResultTab, (currentView) => shouldBlockExecutionShortcut(undefined, currentView, true));
   const explainBindings = props.enableExplainShortcut
     ? createQueryEditorExecutionShortcutBindings(
         shortcuts.explainSql,
@@ -1807,6 +1901,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
         ...createQueryEditorCompletionShortcutBindings(shortcuts.acceptCompletion, (view) => acceptCompletionOrNextSnippetField(view, true)),
         ...binding(shortcuts.find, openSearch),
         ...binding(shortcuts.gotoLine, openGotoLine),
+        ...binding(shortcuts.goToObjectDefinition, goToObjectDefinition),
         ...binding(shortcuts.goToLastEditLocation, (currentView) => lastEditLocations?.goBack(currentView) ?? false),
         ...replaceShortcutBindings,
         ...executeInNewResultTabBindings,
@@ -1827,6 +1922,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
+        ...binding(shortcuts.renameSqlAlias, (currentView) => openRenameAlias(renameAliasSessionForView(currentView))),
         // The indent commands handle the key in writable documents. When they
         // decline in a read-only view, let Tab/Shift-Tab move focus normally.
         ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
@@ -2034,7 +2130,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     return true;
   },
   executeSqlInNewResultTab: (currentView) => {
-    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView)) return true;
+    if (props.hideExecutionControls || shouldBlockExecutionShortcut(undefined, currentView, true)) return true;
     requestExecuteInNewResultTab();
     return true;
   },
@@ -2056,6 +2152,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     if (target) void expandSelectStar(target);
     return true;
   },
+  renameSqlAlias: (currentView) => openRenameAlias(renameAliasSessionForView(currentView)),
   toggleLineComment: (currentView) => codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false,
   toggleBlockComment: (currentView) => (supportsQueryEditorBlockComments(props.databaseType) ? (codeMirrorRuntime.codeMirrorToggleBlockComment?.(currentView) ?? false) : true),
   selectCurrentStatement: selectCurrentStatementFromView,
@@ -2582,6 +2679,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       toggleLabel: () => t("settings.shortcutToggleBookmark"),
     });
     bookmarkShortcuts = bookmarks;
+    const objectSourceDiff = createObjectSourceDiffExtension(modules);
+    objectSourceDiffHandle = objectSourceDiff;
     const lastEditLocationRuntime = createQueryEditorLastEditLocations({
       modules: { StateField: modules.StateField, StateEffect: modules.StateEffect },
     });
@@ -2647,12 +2746,14 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         createQueryEditorMultilineImeExtension({ EditorView, ViewPlugin, Prec, Transaction }),
         createQueryEditorImeSyllableSpaceGuard(ViewPlugin),
         initializedRuntime.runGutterComp.of(runStatementGutterExtension()),
+        objectSourceDiff.extension,
         bookmarks.extension,
         lastEditLocationRuntime.extension,
         initializedRuntime.lineNumbersComp.of(lineNumbersExtension(initialSettings.showLineNumbers)),
         createQueryEditorLineNumberAlignmentExtension(ViewPlugin),
         currentStatementFrameExtension,
         highlightActiveCursorLineGutter(),
+        compilerErrorGutter,
         keepGuttersAttachedDuringSync(ViewPlugin),
         highlightSpecialChars(),
         initializedRuntime.historyResetComp.of(history()),
@@ -2820,7 +2921,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 insertedLength += inserted.length;
                 removedLength += toA - fromA;
               });
-              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression();
+              const isRefactorRename = update.transactions.some((tr) => tr.isUserEvent("refactor.renameAlias"));
+              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression() || isRefactorRename;
               if (!suppressCompletionAutoStart && settingsStore.editorSettings.sqlCompletionEnabled !== false && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
@@ -3501,7 +3603,23 @@ onMounted(() => {
   warmActiveTabConnection();
 });
 
+watch(
+  () => [view.value, props.diffBaseline] as const,
+  () => {
+    applyObjectSourceDiffMarkersNow();
+  },
+  { flush: "post" },
+);
+
+watch(
+  () => props.modelValue,
+  () => {
+    if (props.diffBaseline !== undefined) scheduleObjectSourceDiffMarkers();
+  },
+);
+
 onBeforeUnmount(() => {
+  clearObjectSourceDiffTimer();
   window.removeEventListener("keydown", wheelZoom.recordModifiers, true);
   window.removeEventListener("keyup", wheelZoom.recordModifiers, true);
   window.removeEventListener("blur", wheelZoom.reset);
@@ -3528,6 +3646,18 @@ function openSearch(): boolean {
 
 function openGotoLine(): boolean {
   return gotoLinePanelRef.value?.openGotoLine() ?? false;
+}
+
+function openRenameAlias(target?: SqlAliasRenameSession | null): boolean {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return false;
+  const currentView = view.value;
+  if (!currentView) return false;
+  const session = target === undefined ? renameAliasSessionForView(currentView) : target;
+  if (!session) {
+    toast(t("editor.renameAlias.unavailable"), 2500);
+    return true;
+  }
+  return renameAliasPanelRef.value?.openRenameAlias(session) ?? false;
 }
 
 function openReplace(): boolean {
@@ -3653,8 +3783,8 @@ function unfoldAll(): boolean {
   return codeMirrorRuntime.codeMirrorUnfoldAll?.(view.value) ?? false;
 }
 
-function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value): boolean {
-  if (props.isExecuting) return true;
+function shouldBlockExecutionShortcut(event?: KeyboardEvent, currentView: EditorViewType | null = view.value, newResult = false): boolean {
+  if (props.isExecuting && !newResult && !(event && isExecuteSqlInNewResultTabShortcut(event, settingsStore.editorSettings.shortcuts))) return true;
   if (event?.repeat) return true;
   if (event && !event.isComposing && event.keyCode !== 229 && event.key !== "Process") {
     // A stalled IME can drop compositionend; a real key proves it is over.
@@ -3668,6 +3798,7 @@ defineExpose({
   focusEditor,
   openSearch,
   openReplace,
+  openRenameAlias,
   scrollCursorIntoView,
   beginExecutionViewportTracking,
   acceptGutterExecutionViewport,
@@ -3703,7 +3834,16 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel
+      ref="searchPanelRef"
+      :view="view"
+      :switch-to-results="resultSearchPeer"
+      docked
+      @open="
+        gotoLinePanelRef?.closeGotoLine();
+        renameAliasPanelRef?.closeRenameAlias(false);
+      "
+    />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div
@@ -3728,7 +3868,25 @@ defineExpose({
         />
       </QueryEditorContextMenu>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
-      <EditorGotoLinePanel ref="gotoLinePanelRef" :view="view" @open="searchPanelRef?.closeSearch()" />
+      <EditorGotoLinePanel
+        ref="gotoLinePanelRef"
+        :view="view"
+        @open="
+          searchPanelRef?.closeSearch();
+          renameAliasPanelRef?.closeRenameAlias(false);
+        "
+      />
+      <EditorRenameAliasPanel
+        ref="renameAliasPanelRef"
+        :view="view"
+        :database-type="props.databaseType"
+        :dialect="sqlBehaviorDialect()"
+        :parameter-options="sqlCompletionDialectOptions().parameterOptions"
+        @open="
+          searchPanelRef?.closeSearch();
+          gotoLinePanelRef?.closeGotoLine();
+        "
+      />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />
@@ -3857,6 +4015,70 @@ defineExpose({
 
 :deep(.cm-run-statement-gutter) {
   min-width: 28px;
+}
+
+:deep(.cm-object-source-diff-gutter) {
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-gutter .cm-gutterElement) {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  padding: 0 1px;
+  min-width: 5px;
+}
+
+:deep(.cm-object-source-diff-marker) {
+  position: relative;
+  display: block;
+  width: 3px;
+  min-height: 100%;
+  border-radius: 1px;
+}
+
+:deep(.cm-object-source-diff-marker--added) {
+  background-color: rgb(34 197 94 / 0.85);
+}
+
+:deep(.cm-object-source-diff-marker--modified) {
+  background-color: rgb(217 119 6 / 0.9);
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before,
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  content: "";
+  position: absolute;
+  left: -1px;
+  width: 0;
+  height: 0;
+  border-left: 5px solid rgb(239 68 68 / 0.9);
+  border-top: 3px solid transparent;
+  border-bottom: 3px solid transparent;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-above)::before {
+  top: -2px;
+}
+
+:deep(.cm-object-source-diff-marker--deleted-below)::after {
+  bottom: -2px;
+}
+
+:deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.1);
+}
+
+:deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.11);
+}
+
+:global(.dark) :deep(.cm-object-source-line-added) {
+  background-color: rgb(34 197 94 / 0.14);
+}
+
+:global(.dark) :deep(.cm-object-source-line-modified) {
+  background-color: rgb(245 158 11 / 0.15);
 }
 
 :deep(.cm-run-statement-gutter .cm-gutterElement) {

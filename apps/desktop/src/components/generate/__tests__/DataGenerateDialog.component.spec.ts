@@ -153,3 +153,17 @@ it("does not let a saved profile put generated columns back in the INSERT", asyn
   await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("2"));
   await expectOnlyCodeInPreview();
 });
+
+it("names a saved profile in local time", async () => {
+  // The suite runs in Asia/Shanghai, where this instant is already 02:47 on the next day.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-27T18:47:09Z") });
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  onTestFinished(() => {
+    vi.useRealTimers();
+    click.mockRestore();
+  });
+  mountDialog();
+  await expandTable();
+  button(en.dataGenerate.saveProfile)!.click();
+  expect(click.mock.contexts.map((anchor) => (anchor as HTMLAnchorElement).download)).toEqual(["items-2026-12-28T02-47-09.json"]);
+});

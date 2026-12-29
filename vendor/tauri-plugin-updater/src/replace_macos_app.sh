@@ -13,6 +13,7 @@ move_app_exclusively() {
     /usr/bin/osascript -l JavaScript -e '
         ObjC.import("Foundation");
         ObjC.import("string");
+        ObjC.bindFunction("__error", ["int *", []]);
         ObjC.bindFunction("renamex_np", ["int", ["char *", "char *", "unsigned int"]]);
         function run(args) {
             const RENAME_EXCL = 0x00000004;

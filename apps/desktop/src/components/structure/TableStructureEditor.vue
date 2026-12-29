@@ -22,7 +22,17 @@ import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
 import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { executeOceanbasePrimaryKeyPlan, readOceanbasePrimaryKeySnapshot, prepareOraclePrimaryKeyChange, OceanbasePrimaryKeyValidationError, type ExistingPrimaryKeyChange, type OceanbasePrimaryKeyPlan, type PrimaryKeyTarget } from "@/lib/database/oceanbasePrimaryKey";
+import {
+  canQuickDropExistingPrimaryKey,
+  executeOceanbasePrimaryKeyPlan,
+  findExistingPrimaryKeyConstraint,
+  readOceanbasePrimaryKeySnapshot,
+  prepareOraclePrimaryKeyChange,
+  OceanbasePrimaryKeyValidationError,
+  type ExistingPrimaryKeyChange,
+  type OceanbasePrimaryKeyPlan,
+  type PrimaryKeyTarget,
+} from "@/lib/database/oceanbasePrimaryKey";
 import {
   executeOracleForeignKeyCreatePlan,
   executeOracleForeignKeyPlan,
@@ -2772,8 +2782,10 @@ watch(
   () => invalidateOracleIndexReady(),
 );
 const canEditExistingPrimaryKey = computed(() => !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle"));
+const hasExistingOraclePrimaryKey = computed(() => canQuickDropExistingPrimaryKey(canEditExistingPrimaryKey.value, columns.value));
 const isOracleConstraintEditor = canEditExistingPrimaryKey;
 const existingPrimaryKeyChanged = computed(() => !!existingPrimaryKeyDraft.value && JSON.stringify(existingPrimaryKeyDraft.value.columns) !== JSON.stringify(existingPrimaryKeyDraft.value.originalColumns));
+const canStartExistingPrimaryKeyEdit = computed(() => canEditExistingPrimaryKey.value && !loading.value && !secondaryMetadataLoading.value && !saving.value && !primaryKeyBusy.value && !ddlDirty.value && !hasPendingStructureChanges());
 const primaryKeyAvailableColumns = computed(() => columns.value.filter((column) => column.original && !column.markedForDrop && !existingPrimaryKeyDraft.value?.columns.includes(column.name)));
 const currentPrimaryKeyIndex = computed(() => {
   const plan = existingPrimaryKeyPlan.value;
@@ -2923,19 +2935,27 @@ function primaryKeyError(error: unknown): string {
   return error instanceof OceanbasePrimaryKeyValidationError ? t(`oceanbasePrimaryKey.${error.key}`, error.values) : error instanceof Error ? error.message : String(error);
 }
 
-async function editExistingPrimaryKey(constraint: ConstraintInfo, remove = false) {
-  if (!canEditExistingPrimaryKey.value || saving.value || primaryKeyBusy.value) return;
-  const target = JSON.stringify(primaryKeyTarget());
-  await loadStructure(true, { columns: true, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true });
-  if (primaryKeyUnmounted || target !== JSON.stringify(primaryKeyTarget())) return;
-  const current = constraints.value.find((item) => item.name === constraint.name && item.constraint_type === "PRIMARY KEY");
-  if (!current || !current.columns.length) {
-    errorMessage.value = t("oceanbasePrimaryKey.incompleteMetadata");
+async function editExistingPrimaryKey(constraint: ConstraintInfo | undefined, remove = false) {
+  if (!canStartExistingPrimaryKeyEdit.value) return;
+  const target = JSON.stringify(oracleConstraintTarget());
+  const requestId = structureLoadRequestId + 1;
+  // The Oracle index baseline also reads columns. Keep edits made while that request is in flight.
+  const refresh = await loadStructure(true, { columns: false, indexes: true, constraints: true, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true, preserveIndexEdits: true });
+  if (primaryKeyUnmounted || requestId !== structureLoadRequestId || target !== JSON.stringify(oracleConstraintTarget()) || !canStartExistingPrimaryKeyEdit.value || refresh?.error) return;
+  const current = findExistingPrimaryKeyConstraint(constraints.value);
+  if (secondaryMetadataErrors.value.constraints || !current?.columns.length || (constraint && current.name !== constraint.name)) {
+    errorMessage.value = secondaryMetadataErrors.value.constraints || t("oceanbasePrimaryKey.incompleteMetadata");
     return;
   }
+  activeTab.value = "constraints";
   existingPrimaryKeyDraft.value = { name: current.name, originalColumns: [...current.columns], columns: remove ? [] : [...current.columns] };
   if (databaseType.value === "oracle") existingPrimaryKeyDraft.value.oracleIndex = { policy: "keep", owner: metadataSchema.value, name: "" };
   primaryKeyNewColumn.value = "";
+}
+
+async function startDropExistingPrimaryKey() {
+  if (!hasExistingOraclePrimaryKey.value) return;
+  await editExistingPrimaryKey(findExistingPrimaryKeyConstraint(constraints.value), true);
 }
 
 function moveExistingPrimaryKeyColumn(index: number, direction: number) {
@@ -5335,12 +5355,14 @@ function normalizedColumnSearch(value: string): string {
 
 const copyableSourceColumns = computed(() => {
   const databaseInfo = connection.value?.database_info;
-  const existingNames = new Set(columns.value.filter((column) => !column.markedForDrop).map((column) => tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo)));
-  return copySourceColumns.value.map((column) => ({
-    column,
-    details: copySourceColumnDetails(column, databaseType.value),
-    alreadyExists: existingNames.has(tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo)),
-  }));
+  const existingColumns = new Map(columns.value.filter((column) => !column.markedForDrop).map((column) => [tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo), column]));
+  const sourceDrafts = createColumnDrafts(copySourceColumns.value, databaseType.value);
+  return copySourceColumns.value.map((column, index) => {
+    const target = existingColumns.get(tableStructureIdentifierComparisonKey(column.name, databaseType.value, databaseInfo));
+    const source = sourceDrafts[index];
+    const canSyncType = !!target && !!source.dataType.trim() && source.dataType !== target.dataType && !isColumnTypeDisabled(target);
+    return { column, details: copySourceColumnDetails(column, databaseType.value), alreadyExists: !!target, source, target, canSyncType };
+  });
 });
 
 const filteredCopyableSourceColumns = computed(() => {
@@ -5352,6 +5374,10 @@ const copyableSourceColumnNames = computed(() => copyableSourceColumns.value.fil
 const selectedCopySourceColumns = computed(() => {
   const selected = new Set(selectedCopySourceColumnNames.value);
   return copyableSourceColumns.value.filter(({ column, alreadyExists }) => !alreadyExists && selected.has(column.name)).map(({ column }) => column);
+});
+const selectedCopySourceTypes = computed(() => {
+  const selected = new Set(selectedCopySourceColumnNames.value);
+  return copyableSourceColumns.value.filter(({ column, canSyncType }) => canSyncType && selected.has(column.name));
 });
 const allCopyableSourceColumnsSelected = computed(() => copyableSourceColumnNames.value.length > 0 && copyableSourceColumnNames.value.every((name) => selectedCopySourceColumnNames.value.includes(name)));
 const copySourceTablesHasPreviousPage = computed(() => copySourceTablesOffset.value > 0);
@@ -5462,7 +5488,8 @@ async function loadCopySourceColumns(tableName: string) {
 }
 
 function toggleCopySourceColumns() {
-  selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? [] : [...copyableSourceColumnNames.value];
+  const selectedTypes = selectedCopySourceTypes.value.map(({ column }) => column.name);
+  selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? selectedTypes : [...copyableSourceColumnNames.value, ...selectedTypes];
 }
 
 function applyColumnDefinitions(text: string, reportDiagnostics = false): boolean {
@@ -5507,12 +5534,18 @@ function applyCopiedColumns() {
     return true;
   });
   const copiedColumns = createCopiedColumnDrafts(sourceColumns, databaseType.value, uuid);
-  if (!copiedColumns.length) return;
-  const insertAt = resolveInsertColumnIndex(columns.value, selectedColumnId.value);
-  columns.value.splice(insertAt, 0, ...copiedColumns);
-  const lastCopiedColumn = copiedColumns[copiedColumns.length - 1];
-  if (lastCopiedColumn) selectSingleColumn(lastCopiedColumn);
-  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  if (!copiedColumns.length && !selectedCopySourceTypes.value.length) return;
+  for (const { source, target } of selectedCopySourceTypes.value) {
+    if (!target) continue;
+    target.enumValues = source.enumValues ? [...source.enumValues] : undefined;
+    setColumnDataType(target, source.dataType);
+  }
+  if (copiedColumns.length) {
+    const insertAt = resolveInsertColumnIndex(columns.value, selectedColumnId.value);
+    columns.value.splice(insertAt, 0, ...copiedColumns);
+    selectSingleColumn(copiedColumns[copiedColumns.length - 1]);
+    if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  }
   copyColumnsDialogOpen.value = false;
 }
 
@@ -5809,10 +5842,14 @@ function updateDamengIdentityIncrement(column: EditableStructureColumn, value: s
 function updateColumnDataType(column: EditableStructureColumn, baseType: string) {
   if (isMysqlEnumDataType(databaseType.value, baseType)) {
     if (!column.enumValues?.length) column.enumValues = [""];
-    column.dataType = mysqlEnumDataType(column.enumValues);
+    setColumnDataType(column, mysqlEnumDataType(column.enumValues));
   } else {
-    column.dataType = combineDataTypeForDatabase(databaseType.value, baseType, getDefaultLengthForType(databaseType.value, baseType, { omitMysqlDeprecatedDefaults: usesMysql8SafeDefaults.value }));
+    setColumnDataType(column, combineDataTypeForDatabase(databaseType.value, baseType, getDefaultLengthForType(databaseType.value, baseType, { omitMysqlDeprecatedDefaults: usesMysql8SafeDefaults.value })));
   }
+}
+
+function setColumnDataType(column: EditableStructureColumn, dataType: string) {
+  column.dataType = dataType;
   syncSqlServerIdentityForDataType(column);
   syncDamengIdentityForDataType(column);
   // Clear charset/collation when switching to a non-character MySQL type
@@ -9500,6 +9537,20 @@ watch(
                 <span class="structure-toolbar-label">{{ t("grid.copyColumnNames") }}</span>
               </Button>
               <Button
+                v-if="activeTab === 'columns' && hasExistingOraclePrimaryKey"
+                size="sm"
+                variant="outline"
+                :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary text-destructive hover:text-destructive']"
+                :disabled="!canStartExistingPrimaryKeyEdit"
+                :title="t('structureEditor.dropPrimaryKey')"
+                :aria-label="t('structureEditor.dropPrimaryKey')"
+                data-test="structure-drop-primary-key"
+                @click="startDropExistingPrimaryKey"
+              >
+                <KeyRound :class="structureIconClass" />
+                <span class="structure-toolbar-label">{{ t("structureEditor.dropPrimaryKey") }}</span>
+              </Button>
+              <Button
                 v-if="activeTab === 'columns'"
                 size="sm"
                 variant="outline"
@@ -9908,6 +9959,7 @@ watch(
                               type="checkbox"
                               :class="structureCheckboxClass"
                               :disabled="isPrimaryKeyDisabled(column)"
+                              :title="isPrimaryKeyDisabled(column) && hasExistingOraclePrimaryKey ? t('structureEditor.oraclePrimaryKeyManagedInConstraintsHint') : undefined"
                               :aria-label="t('structureEditor.primaryKey')"
                               @change="
                                 () => {
@@ -10559,8 +10611,8 @@ watch(
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.enabled === true ? "grid.tableInfoConstraintEnabled" : constraint.enabled === false ? "structureEditor.constraintDisabled" : "grid.tableInfoConstraintEnabledUnknown") }}</Badge>
                   <Badge variant="outline" class="shrink-0 text-muted-foreground">{{ t(constraint.valid === true ? "grid.tableInfoConstraintValidated" : constraint.valid === false ? "structureEditor.constraintNotValidated" : "grid.tableInfoConstraintValidationUnknown") }}</Badge>
                   <template v-if="canEditExistingPrimaryKey && constraint.constraint_type === 'PRIMARY KEY'">
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
-                    <Button variant="ghost" size="sm" :disabled="loading || saving || primaryKeyBusy" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint)">{{ t("common.edit") }}</Button>
+                    <Button variant="ghost" size="sm" :disabled="!canStartExistingPrimaryKeyEdit" @click="editExistingPrimaryKey(constraint, true)">{{ t("common.delete") }}</Button>
                   </template>
                   <template v-if="isOracleConstraintEditor && ['CHECK', 'UNIQUE'].includes(constraint.constraint_type)">
                     <Button variant="ghost" size="sm" :disabled="loading || saving || oracleConstraintBusy || !!oracleConstraintDraft" :aria-label="`Edit constraint ${constraint.name}`" :data-constraint-edit="constraint.name" @click="editOracleConstraint(constraint)">{{ t("common.edit") }}</Button>
@@ -10635,6 +10687,10 @@ watch(
                       >
                     </Select>
                     <Button variant="outline" size="sm" :disabled="primaryKeyBusy || !primaryKeyNewColumn" @click="addExistingPrimaryKeyColumn">{{ t("structureEditor.addColumn") }}</Button>
+                    <Button v-if="existingPrimaryKeyChanged" size="sm" :variant="!existingPrimaryKeyDraft.columns.length ? 'destructive' : 'default'" :disabled="!canApply" data-test="existing-primary-key-apply" @click="applyChanges">
+                      <Check class="h-3.5 w-3.5" />
+                      {{ !existingPrimaryKeyDraft.columns.length ? t("structureEditor.dropPrimaryKey") : t("structureEditor.apply") }}
+                    </Button>
                     <Button variant="ghost" size="sm" :disabled="primaryKeyBusy" @click="existingPrimaryKeyDraft = undefined">{{ t("common.cancel") }}</Button>
                   </div>
                   <div v-if="existingPrimaryKeyDraft.oracleIndex" class="space-y-1">
@@ -11297,7 +11353,12 @@ watch(
             <div class="flex items-center justify-between gap-2">
               <span class="text-sm font-medium">{{ t("structureEditor.copyColumnsSelectFields") }}</span>
               <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="copySourceColumnsLoading || copyableSourceColumnNames.length === 0" @click="toggleCopySourceColumns">
-                {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearSelection") : t("structureEditor.copyColumnsSelectAll") }}
+                <template v-if="copyableSourceColumns.some(({ canSyncType }) => canSyncType)">
+                  {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearNewSelection") : t("structureEditor.copyColumnsSelectAllNew") }}
+                </template>
+                <template v-else>
+                  {{ allCopyableSourceColumnsSelected ? t("structureEditor.copyColumnsClearSelection") : t("structureEditor.copyColumnsSelectAll") }}
+                </template>
               </Button>
             </div>
             <Input v-model="copySourceColumnSearch" :placeholder="t('structureEditor.copyColumnsSearchFields')" />
@@ -11312,19 +11373,27 @@ watch(
               {{ t("structureEditor.copyColumnsNoMatchingFields") }}
             </div>
             <div v-else class="max-h-72 overflow-y-auto rounded-md border">
-              <label v-for="{ column, details, alreadyExists } in filteredCopyableSourceColumns" :key="column.name" class="flex cursor-pointer items-start gap-2 border-b px-3 py-2 last:border-b-0 hover:bg-muted/50" :class="alreadyExists ? 'cursor-not-allowed opacity-60' : ''">
-                <input v-model="selectedCopySourceColumnNames" type="checkbox" :value="column.name" :disabled="alreadyExists" class="mt-0.5 size-4 shrink-0 rounded border-input" />
+              <label
+                v-for="{ column, details, alreadyExists, source, target, canSyncType } in filteredCopyableSourceColumns"
+                :key="column.name"
+                class="flex cursor-pointer items-start gap-2 border-b px-3 py-2 last:border-b-0 hover:bg-muted/50"
+                :class="alreadyExists && !canSyncType ? 'cursor-not-allowed opacity-60' : ''"
+              >
+                <input v-model="selectedCopySourceColumnNames" type="checkbox" :value="column.name" :disabled="alreadyExists && !canSyncType" class="mt-0.5 size-4 shrink-0 rounded border-input" />
                 <span class="min-w-0 flex-1">
                   <span class="flex min-w-0 items-center gap-2">
                     <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ column.name }}</span>
-                    <span class="shrink-0 text-xs text-muted-foreground">{{ displayColumnDataType(databaseType, column.data_type) }}</span>
+                    <span class="min-w-0 truncate text-xs text-muted-foreground" :title="displayColumnDataType(databaseType, source.dataType)">{{ displayColumnDataType(databaseType, source.dataType) }}</span>
+                  </span>
+                  <span v-if="target" class="mt-0.5 block truncate text-xs text-muted-foreground" :title="displayColumnDataType(databaseType, target.dataType)">
+                    {{ t("structureEditor.copyColumnsCurrentType", { type: displayColumnDataType(databaseType, target.dataType) }) }}
                   </span>
                   <span v-if="(columnEditorControls.defaultValue && details.defaultValue) || (columnEditorControls.comment && details.comment)" class="mt-0.5 flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
                     <span v-if="columnEditorControls.defaultValue && details.defaultValue" class="min-w-0 truncate" :title="`${t('structureEditor.defaultValue')}: ${details.defaultValue}`">{{ t("structureEditor.defaultValue") }}: {{ details.defaultValue }}</span>
                     <span v-if="columnEditorControls.comment && details.comment" class="min-w-0 truncate" :title="`${t('structureEditor.comment')}: ${details.comment}`">{{ t("structureEditor.comment") }}: {{ details.comment }}</span>
                   </span>
                 </span>
-                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-[10px]">{{ t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
+                <Badge v-if="alreadyExists" variant="secondary" class="shrink-0 text-[10px]">{{ canSyncType ? t("structureEditor.copyColumnsSyncType") : t("structureEditor.copyColumnsAlreadyExists") }}</Badge>
               </label>
             </div>
           </template>
@@ -11332,8 +11401,8 @@ watch(
 
         <DialogFooter>
           <Button variant="outline" @click="copyColumnsDialogOpen = false">{{ t("structureEditor.copyColumnsCancel") }}</Button>
-          <Button :disabled="!canAddColumn || !copySourceCompatible || !copySourceScopeReady || copySourceScopeLoading || copySourceTablesLoading || copySourceColumnsLoading || !!copySourceError || selectedCopySourceColumns.length === 0" @click="applyCopiedColumns">
-            {{ t("structureEditor.copyColumnsApply", { count: selectedCopySourceColumns.length }) }}
+          <Button :disabled="!canAddColumn || !copySourceCompatible || !copySourceScopeReady || copySourceScopeLoading || copySourceTablesLoading || copySourceColumnsLoading || !!copySourceError || selectedCopySourceColumns.length + selectedCopySourceTypes.length === 0" @click="applyCopiedColumns">
+            {{ selectedCopySourceTypes.length ? t("structureEditor.copyColumnsApplyWithTypes", { add: selectedCopySourceColumns.length, sync: selectedCopySourceTypes.length }) : t("structureEditor.copyColumnsApply", { count: selectedCopySourceColumns.length }) }}
           </Button>
         </DialogFooter>
       </DialogContent>

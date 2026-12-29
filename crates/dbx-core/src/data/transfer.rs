@@ -31,12 +31,15 @@ mod db2;
 mod ddl_plan;
 mod mysql_batch;
 mod mysql_binary;
+mod mysql_dameng;
+mod mysql_doris;
 use mysql_remote_read::CompressedSession;
 mod mysql_load;
 mod mysql_local_copy;
 mod mysql_remote_read;
 mod mysql_table_transaction;
 pub(crate) mod mysql_xugu;
+mod oceanbase_indexes;
 pub(crate) mod opengauss;
 pub(crate) mod oracle_table_contract;
 pub(crate) mod oracle_xugu;
@@ -79,8 +82,15 @@ tokio::task_local! {
     static TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
 }
 
-const MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES: &[&str] =
+// A MySQL transport can also front engines with a different DDL and
+// session model, e.g. Doris or StarRocks. Keep unknown profiles out.
+const MYSQL_COMPATIBLE_TRANSFER_PROFILES: &[&str] =
     &["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql"];
+
+fn is_mysql_compatible_transfer_profile(profile: Option<&str>) -> bool {
+    let profile = profile.unwrap_or_default().trim();
+    profile.is_empty() || MYSQL_COMPATIBLE_TRANSFER_PROFILES.iter().any(|name| name.eq_ignore_ascii_case(profile))
+}
 
 pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
     target_pool_key: Option<String>,
@@ -100,10 +110,7 @@ pub(super) fn target_foreign_key_checks_disabled_for_pool(pool_key: &str) -> boo
 pub fn supports_transfer_target_foreign_key_checks(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Mysql => {
-            let profile_supported = config.driver_profile.as_deref().is_none_or(|profile| {
-                let normalized = profile.trim().to_ascii_lowercase();
-                normalized.is_empty() || MYSQL_FOREIGN_KEY_CHECKS_TRANSFER_PROFILES.contains(&normalized.as_str())
-            });
+            let profile_supported = is_mysql_compatible_transfer_profile(config.driver_profile.as_deref());
             let stateless_http_tunnel = config.effective_transport_layers().iter().any(|layer| {
                 matches!(
                     layer,
@@ -8021,8 +8028,20 @@ fn max_transfer_write_rows(db_type: &DatabaseType, mode: &TransferMode) -> usize
 }
 
 fn contains_oceanbase_mysql_table_options(sql: &str) -> bool {
-    let (sql_without_literals_or_comments, _) = protect_sql_literals(sql, true);
-    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&sql_without_literals_or_comments)
+    // Engine options follow the table body. An index name can itself
+    // contain an option, a quote or a MySQL comment marker such as '#'.
+    let Some(body) = split_create_table_definition_items(sql, &DatabaseType::Mysql) else {
+        return false;
+    };
+    let options = &sql[body.close_paren + 1..];
+    let mut previous = 0;
+    for (start, end) in sql_non_code_spans_with_mysql_identifiers(options, true, true) {
+        if OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..start]) {
+            return true;
+        }
+        previous = end;
+    }
+    OCEANBASE_MYSQL_TABLE_OPTION_RE.is_match(&options[previous..])
 }
 
 fn mysql_ddl_collation_names(sql: &str) -> Vec<String> {
@@ -8109,6 +8128,10 @@ fn can_reuse_source_table_ddl(
     target_driver_profile: Option<&str>,
     preserves_target_table_name: bool,
 ) -> bool {
+    // Doris accepts MySQL connections but needs a different table model.
+    if mysql_doris::is_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile) {
+        return false;
+    }
     let same_dialect_pair =
         is_same_ddl_dialect_pair(source_db_type, target_db_type, source_driver_profile, target_driver_profile);
     // MySQL-family reuse rewrites the CREATE TABLE header to the target name, so a
@@ -14374,6 +14397,57 @@ fn rebuild_drop_table_sql(
     })
 }
 
+async fn is_mysql_doris_transfer(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<bool, String> {
+    if *target != DatabaseType::Mysql {
+        return Ok(false);
+    }
+    let configs = state.configs.read().await;
+    let Some(source) = configs.get(&request.source_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.source_connection_id));
+    };
+    let Some(destination) = configs.get(&request.target_connection_id) else {
+        return Err(format!("Connection config not found: {}", request.target_connection_id));
+    };
+    Ok(mysql_doris::is_pair(
+        &effective_transfer_database_type(source),
+        target,
+        source.driver_profile.as_deref(),
+        destination.driver_profile.as_deref(),
+    ))
+}
+
+async fn check_mysql_doris_rebuild(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if is_mysql_doris_transfer(state, request, target).await? {
+        return Err(mysql_doris::rebuild_error());
+    }
+    Ok(())
+}
+
+// Existing tables and data-only writes never enter the DDL planner. Check
+// before table lookup or a linked-table overwrite can clear the wrong database.
+pub(super) async fn check_mysql_doris_target(
+    state: &AppState,
+    request: &TransferRequest,
+    target: &DatabaseType,
+) -> Result<(), String> {
+    if *target != DatabaseType::Mysql {
+        return Ok(());
+    }
+    let Err(error) = mysql_doris::validate_database(request) else { return Ok(()) };
+    if is_mysql_doris_transfer(state, request, target).await? {
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// Build the SQL plan preview for a `drop_target_before_create` transfer.
 ///
 /// Pure planning and deliberately lightweight: it resolves target names, derives backup
@@ -14387,6 +14461,7 @@ async fn build_rebuild_preview(
     target_db_type: &DatabaseType,
     target_pool_key: &str,
 ) -> Result<TransferRebuildPreview, String> {
+    check_mysql_doris_rebuild(state, request, target_db_type).await?;
     // Resolve target names first, exactly like the rename pre-pass, so the preview cannot
     // disagree with execution about which table exists or what it will be renamed to.
     let mut resolved: Vec<(String, String, bool)> = Vec::with_capacity(request.tables.len());
@@ -14515,6 +14590,7 @@ pub async fn preview_transfer_ownership(
         validate_transfer_request(request)?;
     }
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     // PostgreSQL-compatible transfers report role ownership gaps for the confirmation flow.
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         mysql_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
@@ -15785,6 +15861,7 @@ pub async fn rename_tables_to_backup<F>(
 where
     F: FnMut(TransferProgress),
 {
+    check_mysql_doris_rebuild(state, request, &target_db_type).await?;
     check_data_charset_transfer(state, request).await?;
     let source_pool_key = ensure_transfer_pool(
         state,
@@ -16185,10 +16262,8 @@ async fn create_transfer_target_table(
         target_quote,
     )
     .await?;
-    // Shared DDL planning: the same helper the ownership preview uses, so the
-    // confirmation dialog and the actual creation can never disagree on the DDL
-    // or the names inside it. Rebuild mode additionally fails closed here when
-    // source metadata cannot be trusted.
+    // Plan the same target structure as the ownership preview. Rebuild mode
+    // additionally fails closed here when source metadata cannot be trusted.
     let mut prepared = ddl_plan::prepare_table_ddl(
         state,
         request,
@@ -16227,7 +16302,12 @@ async fn create_transfer_target_table(
     };
     let deferred_fk_alters = prepared.deferred_fk_alters;
     log::info!("[transfer] creating target table: {}", ddl.chars().take(200).collect::<String>());
-    let target_table_created = if *target_db_type == DatabaseType::Postgres {
+    let target_table_created = if let Some(stage) = prepared.staged_table {
+        // An index or rename collision must fail this attempt, never enter
+        // the existing-table path and proceed to write data.
+        stage.create(state, request, target_pool_key, &ddl).await?;
+        true
+    } else if *target_db_type == DatabaseType::Postgres {
         execute_postgres_transfer_create_table(
             state,
             target_pool_key,
@@ -16885,7 +16965,16 @@ where
     // When drop_target_before_create is true, the target table was just created
     // and is already empty, so TRUNCATE is unnecessary. `target_cleared` means
     // `clear_foreign_key_linked_overwrite_targets` already emptied it children first.
-    if request.mode == TransferMode::Overwrite && !request.drop_target_before_create && !target_cleared {
+    // A freshly published Dameng table started empty. Another transfer may
+    // already have written to it since the rename.
+    let new_dameng_target = request.create_table
+        && !target_table_preexisting
+        && matches!((source_db_type, target_db_type), (DatabaseType::Mysql, DatabaseType::Dameng));
+    if request.mode == TransferMode::Overwrite
+        && !request.drop_target_before_create
+        && !target_cleared
+        && !new_dameng_target
+    {
         if is_cancelled(&request.transfer_id).await {
             return Err("Cancelled".to_string());
         }
@@ -18167,6 +18256,7 @@ where
 {
     check_data_charset_transfer(state, request).await?;
     validate_transfer_database_pair(request, source_db_type, target_db_type)?;
+    check_mysql_doris_target(state, request, target_db_type).await?;
     if request.transaction_per_table && source_pool_key == target_pool_key {
         return Err("Per-table transactions require separate source and target pools".into());
     }
@@ -24517,6 +24607,8 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // dialects without a name rewrite keep requiring a preserved name.
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, None, false,));
         assert!(can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Doris, None, None, false,));
+        // The Doris driver profile needs a new table model even for an unchanged name.
+        assert!(!can_reuse_source_table_ddl(&DatabaseType::Mysql, &DatabaseType::Mysql, None, Some("doris"), true));
         assert!(!can_reuse_source_table_ddl(&DatabaseType::Dameng, &DatabaseType::Dameng, None, None, false,));
         assert!(!can_reuse_source_table_ddl(
             &DatabaseType::Mysql,

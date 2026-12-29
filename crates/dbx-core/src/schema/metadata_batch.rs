@@ -16,6 +16,10 @@ pub struct Request {
     pub connection_id: String,
     pub database: String,
     pub tables: Vec<Table>,
+    /// Only for the first page of a native MySQL table. Diagram and documentation
+    /// callers require foreign keys, so partial batches are always opt-in.
+    #[serde(default)]
+    pub columns_and_indexes_only: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,9 +40,40 @@ pub(crate) async fn load_with_concurrency(
     request: Request,
     concurrency: usize,
 ) -> Result<Vec<Metadata>, String> {
-    let Request { connection_id, database, tables } = request;
+    let Request { connection_id, database, tables, columns_and_indexes_only } = request;
     if tables.len() > MAX_TABLES {
         return Err(format!("Metadata batch exceeds {MAX_TABLES} tables"));
+    }
+    if columns_and_indexes_only {
+        let [table] = tables.as_slice() else { return Ok(Vec::new()) };
+        if database.is_empty() || table.name.is_empty() || (!table.schema.is_empty() && table.schema != database) {
+            return Ok(Vec::new());
+        }
+        let config = connection_config(state, &connection_id).await;
+        if !config.as_ref().is_some_and(|c| {
+            is_native_mysql_browser_config(c)
+                && c.mysql_connection_limit == 0
+                && !c
+                    .transport_layers
+                    .iter()
+                    .any(|layer| matches!(layer, crate::models::connection::TransportLayerConfig::HttpTunnel(_)))
+        }) {
+            return Ok(Vec::new());
+        }
+        return retry_metadata_connection(state, &connection_id, Some(&database), || async {
+            let key = state.mysql_table_read_pool(&connection_id).await?;
+            let Some(PoolKind::Mysql(pool, MysqlMode::Normal)) = clone_metadata_pool(state, &key).await else {
+                return Ok(Vec::new());
+            };
+            let (columns, indexes) = db::mysql::table_open_metadata(&pool, &database, &table.name).await?;
+            Ok(vec![Metadata {
+                table: table.clone(),
+                columns: deduplicate_column_infos(columns),
+                indexes,
+                foreign_keys: Vec::new(),
+            }])
+        })
+        .await;
     }
     if tables.is_empty()
         || !connection_config(state, &connection_id).await.as_ref().is_some_and(is_native_postgres_config)

@@ -2318,6 +2318,7 @@ export async function getColumns(connectionId: string, database: string, schema:
 }
 
 export interface TableMetadataBatchRequest {
+  columnsAndIndexesOnly?: boolean;
   connectionId: string;
   database: string;
   tables: { schema: string; name: string }[];

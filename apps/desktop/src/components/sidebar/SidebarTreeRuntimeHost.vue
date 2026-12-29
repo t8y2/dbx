@@ -102,7 +102,6 @@ import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
 import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "@/lib/history/tableMutationHistory";
 import { useQueryStore } from "@/stores/queryStore";
-import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -1100,14 +1099,6 @@ async function toggle(requestId = beginNavigationRequest()) {
   // already-loaded children and therefore performs no connection request.
   if (node.connectionId && connectionStore.connectedIds.has(node.connectionId)) {
     connectionStore.activeConnectionId = node.connectionId;
-  }
-  // Start one database-scoped pool during explicit table-list expansion.
-  // Background tree hydration and cross-database searches should not open pools.
-  if (!node.isExpanded && node.connectionId && node.database && (node.type === "group-tables" || (node.type === "database" && settingsStore.editorSettings.sidebarObjectDisplay === "simple")) && settingsStore.editorSettings.tableOpenSortMode === "none") {
-    const config = connectionStore.getConfig(node.connectionId);
-    if (!config?.mysql_connection_limit && isNativeMysqlTableConnection(config, effectiveDatabaseTypeForConnection(config))) {
-      connectionStore.warmConnection(node.connectionId, { database: node.database, catalog: node.catalog });
-    }
   }
   const treeLoadSearchOptions = sidebarTreeContext?.getTreeLoadSearchOptions?.(node);
   if (node.type === "redis-db" || isDirectNavigationTreeNode(node.type)) {

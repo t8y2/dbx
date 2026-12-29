@@ -16842,6 +16842,16 @@ fn dameng_edit_and_drop_foreign_key_preserve_the_catalog_target_and_actions() {
     );
     options.foreign_keys[0].marked_for_drop = true;
     assert_eq!(build_table_structure_change_sql(options.clone()).statements, [drop]);
+    let mut replacement = options.foreign_keys[0].clone();
+    replacement.original = None;
+    replacement.marked_for_drop = false;
+    replacement.name = "Old".into();
+    let mut rebuild = options.clone();
+    rebuild.foreign_keys[0].original.as_mut().unwrap().on_update = None;
+    rebuild.foreign_keys.push(replacement);
+    let rebuilt = build_table_structure_change_sql(rebuild);
+    assert!(rebuilt.warnings.is_empty(), "{rebuilt:?}");
+    assert_eq!(rebuilt.statements, [drop, &sql.statements[1].replace("New", "Old")]);
     options.foreign_keys[0].marked_for_drop = false;
     for (local, target, action) in [
         ("Account", "", ""),

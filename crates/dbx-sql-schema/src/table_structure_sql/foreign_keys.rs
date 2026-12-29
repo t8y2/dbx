@@ -257,6 +257,11 @@ pub(super) fn dameng_foreign_key_error(options: &TableStructureSqlOptions) -> Op
     let mut names = std::collections::HashSet::new();
     for fk in &options.foreign_keys {
         if fk.marked_for_drop {
+            // The builder emits statements in input order. Only an earlier
+            // explicit DROP frees a name for a subsequent replacement.
+            if let Some(old) = &fk.original {
+                originals.remove(old.name.as_str());
+            }
             continue;
         }
         let name = fk.name.trim();

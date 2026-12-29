@@ -417,6 +417,9 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
 
     // Once one column has IDENTITY, other columns cannot also check IDENTITY.
     expect(checkboxes[1].disabled).toBe(true);
+    const computed = root.querySelectorAll<HTMLInputElement>("[data-sqlserver-computed-checkbox]");
+    expect(computed[0].disabled).toBe(true);
+    expect(computed[1].disabled).toBe(false);
     const seedInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!;
     const incrementInput = root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!;
     expect(seedInput.disabled).toBe(false);

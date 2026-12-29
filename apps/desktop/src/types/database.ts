@@ -2721,6 +2721,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
@@ -3093,6 +3094,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {

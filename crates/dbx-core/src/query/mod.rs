@@ -1794,12 +1794,52 @@ pub fn agent_close_query_session_params(session_id: &str) -> serde_json::Value {
     })
 }
 
+pub(crate) fn is_login_credential_error(lower: &str) -> bool {
+    lower.contains("password authentication failed")
+        || lower.contains("28p01")
+        || lower.contains("ora-01017")
+        || lower.contains("invalid username/password")
+        || lower.contains("login failed for user")
+        || lower.contains("authentication failed")
+        || lower.contains("invalid credentials")
+        || lower.contains("wrongpass")
+        || lower.contains("access denied")
+}
+
+/// Returns `true` when `err` represents an authentication, account, access-denied,
+/// host-blocked, connection-limit, or TLS certificate rejection that must NOT trigger
+/// automatic reconnect/retry loops (which can trigger IDS brute-force alerts or
+/// MySQL `max_connect_errors` host blocking, #14824).
+pub fn is_non_retryable_auth_or_access_error(err: &str) -> bool {
+    if crate::db::mysql::is_mysql_non_retryable_auth_or_access_error(err) {
+        return true;
+    }
+    let lower = err.to_ascii_lowercase();
+    is_login_credential_error(&lower)
+        || lower.contains("no pg_hba.conf entry")
+        || lower.contains("too many clients already")
+        || (lower.contains("role ") && lower.contains("is not permitted to log in"))
+        || lower.contains("ora-28000")
+        || lower.contains("ora-28001")
+        || lower.contains("host is blocked")
+        || lower.contains("too many connections")
+        || lower.contains("certificate verify failed")
+        || lower.contains("invalid peer certificate")
+        || lower.contains("self signed certificate")
+        || lower.contains("self-signed certificate")
+        || lower.contains("unknown ca")
+        || lower.contains("bad certificate")
+        || lower.contains("certificate has expired")
+        || lower.contains("unknown issuer")
+}
+
 pub fn is_connection_error(err: &str) -> bool {
     let lower = err.to_lowercase();
     if is_dbx_query_timeout_error(&lower)
         || is_mysql_browser_metadata_timeout_error(&lower)
         || is_agent_rpc_timeout_error(&lower)
         || is_pool_saturation_error(err)
+        || is_non_retryable_auth_or_access_error(err)
     {
         return false;
     }
@@ -4730,6 +4770,35 @@ fn batch_terminal_status(
     }
 }
 
+/// Accept only the dialect builder's bounded first page. Qualifying the
+/// identifier leaves the connection's selected database untouched. Anything
+/// else (expressions, defaults, other catalogs) keeps the normal pool route.
+fn mysql_browser_page(database: &str, sql: &str, options: &QueryExecutionOptions) -> Option<String> {
+    if options.client_session_id.is_some()
+        || options.result_session_id.is_some()
+        || options.catalog.is_some()
+        || options.use_transaction == Some(true)
+        || options.max_result_bytes.unwrap_or_default() == 0
+        || database.is_empty()
+        || database.contains('\0')
+    {
+        return None;
+    }
+    let body = sql.strip_prefix("SELECT * FROM ")?;
+    let (name, limit) = body.rsplit_once(" LIMIT ")?;
+    let digits = limit.strip_suffix(';').unwrap_or(limit);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let prefix = format!("`{}`.", database.replace('`', "``"));
+    let table = name.strip_prefix(&prefix).unwrap_or(name);
+    let identifier = table.strip_prefix('`')?.strip_suffix('`')?;
+    if identifier.is_empty() || identifier.contains('\0') || identifier.replace("``", "").contains('`') {
+        return None;
+    }
+    Some(format!("SELECT * FROM {prefix}{table} LIMIT {limit}"))
+}
+
 async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
     state: &AppState,
     connection_id: &str,
@@ -4755,10 +4824,33 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
         return Ok(vec![result.into()]);
     }
 
-    let pool_key = state
-        .get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
-        .await
-        .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+    let browser_page = if db_type == Some(DatabaseType::Mysql) && schema.is_none_or(str::is_empty) {
+        mysql_browser_page(database, sql, &options)
+    } else {
+        None
+    };
+    let browser_page = if browser_page.is_some() {
+        let configs = state.configs.read().await;
+        browser_page.filter(|_| {
+            configs.get(connection_id).is_some_and(|config| {
+                crate::schema::is_native_mysql_browser_config(config)
+                    && config.mysql_connection_limit == 0
+                    && !config
+                        .transport_layers
+                        .iter()
+                        .any(|layer| matches!(layer, crate::models::connection::TransportLayerConfig::HttpTunnel(_)))
+            })
+        })
+    } else {
+        None
+    };
+    let sql = browser_page.as_deref().unwrap_or(sql);
+    let pool_key = if browser_page.is_some() {
+        state.mysql_table_read_pool(connection_id).await
+    } else {
+        state.get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref()).await
+    }
+    .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
     if let Some(execution_id) = options.execution_id.as_deref() {
         state.running_queries.set_pool_key(execution_id, pool_key.clone());
     }
@@ -4958,7 +5050,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                         // read-only batch once on a fresh pool. Progress is not
                         // re-reported: the first attempt already published its
                         // terminal.
-                        let pool_database = query_pool_database(database, options.catalog.as_deref());
+                        let pool_database = if browser_page.is_some() { None } else { pool_database };
                         let reconnected = state
                             .reconnect_pool_for_session(
                                 connection_id,
@@ -11103,6 +11195,45 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn mysql_browser_page_qualifies_only_plain_table_pages() {
+        let options = QueryExecutionOptions { max_result_bytes: Some(1024), ..Default::default() };
+        let expected = "SELECT * FROM `app``main`.`order``lines` LIMIT 100;";
+        for sql in ["SELECT * FROM `order``lines` LIMIT 100;", expected] {
+            assert_eq!(mysql_browser_page("app`main", sql, &options).as_deref(), Some(expected));
+        }
+        for sql in [
+            "SELECT * FROM `other`.`users` LIMIT 1",
+            "SELECT * FROM `users` WHERE x = @session LIMIT 1",
+            "SELECT * FROM `users` ORDER BY id LIMIT 1",
+            "SELECT * FROM `users` LIMIT 1 OFFSET 1",
+            "SELECT * FROM `users` LIMIT 1; SELECT * FROM `other` LIMIT 1",
+            "SELECT * FROM `a` JOIN `b` LIMIT 1",
+            "SELECT * FROM `users` LIMIT 1 FOR UPDATE",
+            "SELECT * FROM `users` LIMIT ",
+            "SELECT * FROM `users`",
+            "SELECT name FROM `users` LIMIT 1",
+        ] {
+            assert_eq!(mysql_browser_page("app", sql, &options), None, "{sql}");
+        }
+    }
+
+    #[test]
+    fn mysql_browser_page_preserves_transaction_and_session_routing() {
+        let sql = "SELECT * FROM `items` LIMIT 10";
+        let page = QueryExecutionOptions { max_result_bytes: Some(1024), ..Default::default() };
+        assert!(mysql_browser_page("", sql, &page).is_none());
+        for options in [
+            QueryExecutionOptions::default(),
+            QueryExecutionOptions { client_session_id: Some("tab".into()), ..page.clone() },
+            QueryExecutionOptions { result_session_id: Some("cursor".into()), ..page.clone() },
+            QueryExecutionOptions { use_transaction: Some(true), ..page.clone() },
+            QueryExecutionOptions { catalog: Some("catalog".into()), ..page.clone() },
+        ] {
+            assert!(mysql_browser_page("app", sql, &options).is_none());
+        }
+    }
+
+    #[test]
     fn external_catalog_queries_do_not_bind_database_during_pool_creation() {
         assert_eq!(query_pool_database("bi", Some("paimon_catalog")), None);
         assert_eq!(query_pool_database("bi", None), Some("bi"));
@@ -15008,6 +15139,24 @@ done
         assert!(!is_connection_error("ORA-00942: table or view does not exist"));
         assert!(!is_connection_error("syntax error at position 5"));
         assert!(!is_connection_error("os error 13"));
+    }
+
+    #[test]
+    fn is_connection_error_rejects_auth_host_blocked_limit_and_tls_cert_errors() {
+        for error in [
+            "MySQL connection failed: Server error: ERROR 1045 (28000): Access denied for user 'root'@'10.0.0.1' (using password: YES)",
+            "MySQL connection failed: Server error: ERROR 1044 (42000): Access denied for user 'app'@'%' to database 'prod'",
+            "MySQL connection failed: Server error: ERROR 1129 (HY000): Host '10.0.0.1' is blocked because of many connection errors",
+            "MySQL connection failed: Server error: ERROR 1040 (08004): Too many connections",
+            "MySQL connection failed: Server error: ERROR 1698 (28000): Access denied for user 'root'@'localhost'",
+            "MySQL connection failed: Server error: ERROR 1862 (HY000): Your password has expired",
+            "MySQL connection failed: invalid peer certificate: UnknownIssuer",
+            "PostgreSQL connection failed: password authentication failed for user \"app\"",
+        ] {
+            assert!(is_non_retryable_auth_or_access_error(error), "expected non-retryable: {error}");
+            assert!(!is_connection_error(error), "auth/access/cert error must not trigger reconnect: {error}");
+            assert_eq!(pool_error_action(Some(DatabaseType::Mysql), error), PoolErrorAction::Keep, "{error}");
+        }
     }
 
     #[test]

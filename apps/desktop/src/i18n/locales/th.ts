@@ -10819,6 +10819,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "คัดลอก SQL",
     openImportWriteSql: "เปิดในคิวรีใหม่",
     importWriteSqlSample: "ใช้ตัวอย่างเพียง {rows} แถวแรก ค่าของฟิลด์ที่สร้างขึ้นอาจแตกต่างจากการนำเข้าจริง คำสั่งล้างข้อมูลจะแสดงเป็นคอมเมนต์",
+    taskTemplates: "เทมเพลตงานนำเข้า",
+    taskRename: "เปลี่ยนชื่อ",
+    taskStorageError: "บันทึกไม่สำเร็จ ตรวจสอบชื่อซ้ำหรือที่เก็บข้อมูลในเครื่อง",
+    taskMismatch: "ไฟล์ คอลัมน์ หรือตารางปลายทางไม่ตรงกับเทมเพลต",
+    taskPickFiles: "เลือกไฟล์ {count} ไฟล์อีกครั้งตามลำดับเทมเพลต",
   },
   dataGenerate: {
     title: "การสร้างข้อมูล",

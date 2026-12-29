@@ -7560,6 +7560,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "SQL'i Kopyala",
     openImportWriteSql: "Yeni Sorguda Aç",
     importWriteSqlSample: "Yalnızca ilk {rows} satır örnek olarak gösterilir. Oluşturulan alanların değerleri gerçek içe aktarmadan farklı olabilir. Temizleme ifadeleri yorum olarak gösterilir.",
+    taskTemplates: "İçe aktarma görev şablonları",
+    taskRename: "Yeniden adlandır",
+    taskStorageError: "Kaydedilemedi. Yinelenen adı ve yerel depolamayı denetleyin.",
+    taskMismatch: "Dosyalar, sütunlar veya hedef tablo şablonla eşleşmiyor.",
+    taskPickFiles: "Şablon sırasına göre {count} dosyayı yeniden seçin.",
   },
   dataGenerate: {
     title: "Veri Üretimi",

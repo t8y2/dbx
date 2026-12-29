@@ -10307,6 +10307,11 @@ export default {
     editorTargetReadOnly: "This connection is read-only. Unlock write access before importing data.",
     editorTargetUnsupported: "Data import is not supported for this connection.",
     editorTargetVerifyFailed: "Failed to verify target table: {message}",
+    taskTemplates: "Import task templates",
+    taskRename: "Rename",
+    taskStorageError: "Could not save. Check for a duplicate name or unavailable local storage.",
+    taskMismatch: "The files, columns or target table do not match the template.",
+    taskPickFiles: "Select {count} file(s) again in template order.",
   },
   dataGenerate: {
     title: "Data Generation",

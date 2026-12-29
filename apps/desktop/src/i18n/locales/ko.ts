@@ -9033,6 +9033,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "SQL 복사",
     openImportWriteSql: "새 쿼리에서 열기",
     importWriteSqlSample: "앞의 {rows}개 행만 예시로 표시합니다. 생성된 필드의 값은 실제 가져오기와 다를 수 있습니다. 지우기 문은 주석으로 표시됩니다.",
+    taskTemplates: "가져오기 작업 템플릿",
+    taskRename: "이름 바꾸기",
+    taskStorageError: "저장하지 못했습니다. 중복 이름이나 로컬 저장소를 확인하세요.",
+    taskMismatch: "파일, 열 또는 대상 테이블이 템플릿과 일치하지 않습니다.",
+    taskPickFiles: "템플릿 순서대로 파일 {count}개를 다시 선택하세요.",
   },
   dataGenerate: {
     title: "데이터 생성",

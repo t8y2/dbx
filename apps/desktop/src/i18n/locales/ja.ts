@@ -9380,6 +9380,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "SQL をコピー",
     openImportWriteSql: "新しいクエリで開く",
     importWriteSqlSample: "最初の {rows} 行のみを例示しています。生成されたフィールドの値は実際のインポートと異なる場合があります。クリアされたステートメントはコメントとして表示されます。",
+    taskTemplates: "インポートタスクのテンプレート",
+    taskRename: "名前を変更",
+    taskStorageError: "保存できません。名前の重複とローカルストレージを確認してください。",
+    taskMismatch: "ファイル、列、または対象テーブルがテンプレートと一致しません。",
+    taskPickFiles: "テンプレート順に {count} 個のファイルを再選択してください。",
   },
   dataGenerate: {
     title: "データ生成",

@@ -9235,6 +9235,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "Copiar SQL",
     openImportWriteSql: "Abrir en una nueva consulta",
     importWriteSqlSample: "Solo se muestran como ejemplo las primeras {rows} filas. Los valores de los campos generados pueden ser distintos de los de la importación real. Las sentencias de vaciado se muestran como comentarios.",
+    taskTemplates: "Plantillas de tareas de importación",
+    taskRename: "Cambiar nombre",
+    taskStorageError: "No se pudo guardar. Compruebe el nombre y el almacenamiento local.",
+    taskMismatch: "Los archivos, columnas o tabla de destino no coinciden con la plantilla.",
+    taskPickFiles: "Vuelva a seleccionar {count} archivo(s) en el orden de la plantilla.",
   },
   dataGenerate: {
     title: "Generación de datos",

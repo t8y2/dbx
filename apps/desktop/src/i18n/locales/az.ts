@@ -7676,6 +7676,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "SQL-i kopyala",
     openImportWriteSql: "Yeni sorğuda aç",
     importWriteSqlSample: "Yalnız ilk {rows} sətir nümunə kimi göstərilir. Yaradılan sahələrin dəyərləri faktiki idxaldan fərqli ola bilər. TRUNCATE ifadəsi şərh kimi göstərilir.",
+    taskTemplates: "İdxal tapşırığı şablonları",
+    taskRename: "Adını dəyiş",
+    taskStorageError: "Yadda saxlamaq olmadı. Təkrarlanan adı və yerli yaddaşı yoxlayın.",
+    taskMismatch: "Fayllar, sütunlar və ya hədəf cədvəl şablona uyğun deyil.",
+    taskPickFiles: "Şablon sırası ilə {count} faylı yenidən seçin.",
   },
   dataGenerate: {
     title: "Məlumatların yaradılması",

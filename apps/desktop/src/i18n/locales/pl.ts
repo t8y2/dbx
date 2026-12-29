@@ -8400,6 +8400,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "Kopiuj SQL",
     openImportWriteSql: "Otwórz w nowym zapytaniu",
     importWriteSqlSample: "Tylko przykładowe pierwsze {rows} wierszy. Wygenerowane wartości pól mogą różnić się od rzeczywistego importu. Puste instrukcje są wyświetlane jako komentarze.",
+    taskTemplates: "Szablony zadań importu",
+    taskRename: "Zmień nazwę",
+    taskStorageError: "Nie zapisano. Sprawdź nazwę i pamięć lokalną.",
+    taskMismatch: "Pliki, kolumny lub tabela docelowa nie pasują do szablonu.",
+    taskPickFiles: "Wybierz ponownie pliki w kolejności szablonu. Liczba plików {count}.",
   },
   dataGenerate: {
     title: "Aktualizacja zabezpieczeń danych",

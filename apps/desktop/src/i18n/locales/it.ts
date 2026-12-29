@@ -9000,6 +9000,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "Copia SQL",
     openImportWriteSql: "Apri in una nuova query",
     importWriteSqlSample: "Solo le prime {rows} righe come esempio. I valori dei campi generati potrebbero differire dall'importazione effettiva. Le istruzioni di svuotamento vengono mostrate come commenti.",
+    taskTemplates: "Modelli di importazione",
+    taskRename: "Rinomina",
+    taskStorageError: "Salvataggio non riuscito. Controlla nome e archivio locale.",
+    taskMismatch: "I file, le colonne o la tabella di destinazione non corrispondono al modello.",
+    taskPickFiles: "Seleziona di nuovo {count} file nell’ordine del modello.",
   },
   dataGenerate: {
     title: "Generazione dati",

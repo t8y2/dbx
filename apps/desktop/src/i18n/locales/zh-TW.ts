@@ -8093,6 +8093,11 @@ export default withEnglishFallback({
     templateApplied: "已套用範本「{name}」：{total} 欄中對應了 {matched} 欄",
     templateInUse: "範本：{name}",
     templateDelete: "刪除範本",
+    taskTemplates: "匯入工作範本",
+    taskRename: "重新命名",
+    taskStorageError: "儲存失敗，請檢查範本名稱是否重複及本機儲存是否可用。",
+    taskMismatch: "檔案、欄位或目標資料表與範本不一致，請檢查後重試。",
+    taskPickFiles: "請依範本順序重新選擇 {count} 個檔案。",
   },
   dataGenerate: {
     title: "資料生成",

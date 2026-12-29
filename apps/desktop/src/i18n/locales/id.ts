@@ -8364,6 +8364,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "Salin SQL",
     openImportWriteSql: "Buka di kueri baru",
     importWriteSqlSample: "Hanya contoh {rows} baris pertama. Nilai kolom yang dihasilkan mungkin berbeda dari impor sebenarnya. Pernyataan kosong ditampilkan sebagai komentar.",
+    taskTemplates: "Templat tugas impor",
+    taskRename: "Ganti nama",
+    taskStorageError: "Gagal menyimpan. Periksa duplikasi nama atau penyimpanan lokal.",
+    taskMismatch: "Berkas, kolom, atau tabel tujuan tidak sesuai dengan templat.",
+    taskPickFiles: "Pilih lagi {count} berkas sesuai urutan templat.",
   },
   dataGenerate: {
     title: "Pembuatan Data",

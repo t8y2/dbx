@@ -10263,6 +10263,11 @@ export default withEnglishFallback({
     editorTargetReadOnly: "当前连接处于只读模式，请先解锁写入权限后再导入数据。",
     editorTargetUnsupported: "当前连接不支持数据导入。",
     editorTargetVerifyFailed: "核实目标表失败：{message}",
+    taskTemplates: "导入任务模板",
+    taskRename: "重命名",
+    taskStorageError: "保存失败，请检查模板名称是否重复及本地存储是否可用。",
+    taskMismatch: "文件、列或目标表与模板不一致，请检查后重试。",
+    taskPickFiles: "请按模板顺序重新选择 {count} 个文件。",
   },
   dataGenerate: {
     title: "数据生成",

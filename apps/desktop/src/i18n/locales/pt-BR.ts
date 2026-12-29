@@ -9323,6 +9323,11 @@ export default withEnglishFallback({
     copyImportWriteSql: "Copiar SQL",
     openImportWriteSql: "Abrir em nova consulta",
     importWriteSqlSample: "Apenas as primeiras {rows} linhas são usadas como exemplo. Os valores das colunas geradas podem diferir da importação real. As instruções de limpeza são exibidas como comentários.",
+    taskTemplates: "Modelos de tarefas de importação",
+    taskRename: "Renomear",
+    taskStorageError: "Falha ao salvar. Verifique o nome e o armazenamento local.",
+    taskMismatch: "Os arquivos, colunas ou tabela de destino não correspondem ao modelo.",
+    taskPickFiles: "Selecione novamente {count} arquivo(s) na ordem do modelo.",
   },
   dataGenerate: {
     title: "Geração de dados",

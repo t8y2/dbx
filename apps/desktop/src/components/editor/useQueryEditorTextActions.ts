@@ -51,7 +51,13 @@ function previousContent(state: EditorState, end: number) {
 
 function inListPasteContext(state: EditorState) {
   const { from, to } = state.selection.main;
-  if (!syntaxTreeAvailable(state, to)) return null;
+  if (!syntaxTreeAvailable(state, to)) {
+    // Do not force a parse of the whole document. Reuse an explicit IN
+    // on this line only, without inferring a surrounding list.
+    const line = state.sliceDoc(state.doc.lineAt(from).from, from);
+    if (sqlInConditionNeedsListOnly(line) && !/--|\/\*|#/.test(line)) return { from, to, prefix: line, wrapped: false };
+    return null;
+  }
   const before = previousContent(state, from);
   if (before && sqlInConditionNeedsListOnly(before)) return { from, to, prefix: before, wrapped: false };
   if (!before || !/[,(]$/.test(before)) return null;
@@ -70,7 +76,7 @@ function inListPasteContext(state: EditorState) {
   const start = group.from + 1;
   const end = group.lastChild.from;
   const whole = !state.sliceDoc(start, from).trim() && !state.sliceDoc(to, end).trim();
-  return { from: whole ? start : from, to: whole ? end : to, prefix: keyword, wrapped: true };
+  return { from: whole ? start : from, to: whole ? end : to, prefix: keyword, wrapped: true, partial: !whole };
 }
 
 export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions) {
@@ -318,7 +324,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     const layout = multilineInListPaste
       ? {
           baseIndent: /^[ \t]*/.exec(prefix)?.[0] ?? "",
-          indentUnit: sqlFormatter.useTabs ? "\t" : " ".repeat(sqlFormatter.tabWidth),
+          indentUnit: context?.partial && !prefix.trim() ? "" : sqlFormatter.useTabs ? "\t" : " ".repeat(sqlFormatter.tabWidth),
         }
       : undefined;
     const result = buildSqlInConditionFromPasteSource(source, sqlFormatter.keywordCase, layout);
@@ -330,7 +336,8 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     }
 
     // Without a confirmed IN token only the spacing before the insertion matters.
-    const insertText = state.toText(insertTextForSqlInCondition(result.sql, context?.prefix ?? prefix.slice(-1), context?.wrapped));
+    const values = insertTextForSqlInCondition(result.sql, context?.prefix ?? prefix.slice(-1), context?.wrapped);
+    const insertText = state.toText(context?.partial && layout ? values.trim() : values);
 
     currentView.dispatch({
       changes: { from, to, insert: insertText },

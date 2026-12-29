@@ -162,3 +162,16 @@ it.each(["WHERE id IN (SELECT a, ", "WHERE id IN (coalesce(1, "])("does not trea
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
 });
+
+it("reuses an IN keyword even before the parser reaches the cursor", async () => {
+  const prefix = "SELECT 1;\n".repeat(10000) + "WHERE id IN ";
+  const e = editor(prefix, "x,y", false);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("('x', 'y')");
+});
+
+it("preserves item indentation and keeps trailing commas attached on partial paste", async () => {
+  const e = editor("WHERE id IN (1,\n  ", "x,y", true, ",\n  4\n)");
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe("WHERE id IN (1,\n  'x',\n  'y',\n  4\n)");
+});

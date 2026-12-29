@@ -42,6 +42,9 @@ vi.mock("../../apps/desktop/src/lib/backend/api", async (importOriginal) => {
   };
 });
 
+import * as api from "../../apps/desktop/src/lib/backend/api";
+import { saveSidebarDatabaseAlias, sidebarDatabaseAliasKey } from "../../apps/desktop/src/lib/sidebar/sidebarDatabaseAlias.ts";
+import { filterSidebarTree } from "../../apps/desktop/src/lib/sidebar/sidebarSearchTree.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import { useSettingsStore } from "../../apps/desktop/src/stores/settingsStore.ts";
 import type { ObjectInfo } from "../../apps/desktop/src/types/database.ts";
@@ -59,6 +62,29 @@ async function withRemoteSearchFixture(run: (store: ReturnType<typeof useConnect
     restoreStorage();
   }
 }
+
+test("paged database names and aliases match literal text but not pinyin initials", async () => {
+  await withRemoteSearchFixture(async (store) => {
+    const listDatabases = vi.spyOn(api, "listDatabases").mockResolvedValue([{ name: "archive" }, { name: "demo" }, { name: "local" }, { name: "test_本地库" }]);
+    const aliasKey = sidebarDatabaseAliasKey(connectionNodeWithDatabases("local").children![0])!;
+    saveSidebarDatabaseAlias(aliasKey, "本地库");
+    try {
+      store.treeNodes = [connectionNodeWithDatabases()];
+      await store.loadTreeNodeChildren(store.treeNodes[0], { force: true });
+      const databases = () => store.treeNodes[0].children!.filter((node) => node.type === "database");
+      expect(databases().map((node) => node.label)).toEqual(["archive", "demo"]);
+      await store.revealSidebarPagedSearchMatches("本地库", {});
+      expect(filterSidebarTree(databases(), "本地库", new Set()).map((node) => node.label)).toEqual(["local", "test_本地库"]);
+      expect(filterSidebarTree(databases(), "本地库", new Set(), undefined, { matchMode: "exact" })).toEqual([]);
+      expect(filterSidebarTree(databases(), "bdk", new Set())).toEqual([]);
+      await store.revealSidebarPagedSearchMatches("bdk", {});
+      expect(databases().map((node) => node.label)).toEqual(["archive", "demo"]);
+    } finally {
+      saveSidebarDatabaseAlias(aliasKey, "");
+      listDatabases.mockRestore();
+    }
+  });
+});
 
 test.each(["PROCEDURE", "FUNCTION"])("remote fallback finds an unexpanded %s without replacing live children", async (kind) => {
   await withRemoteSearchFixture(async (store, group, controller) => {

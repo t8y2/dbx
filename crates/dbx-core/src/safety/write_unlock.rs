@@ -142,6 +142,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_duckdb_read_only_ignores_stale_unlocks() {
+        let mut config = mysql_config("analytics", "orders", true);
+        config.db_type = crate::models::connection::DatabaseType::DuckDb;
+        let (state, _dir) = test_state(&[config]).await;
+        crate::query::unlock_connection_writes_core(&state, "analytics", 60).await.unwrap_err();
+        assert_eq!(state.write_unlock_windows.remaining_ms("analytics").await, 0);
+        state.write_unlock_windows.unlock("analytics", 60).await.unwrap();
+        assert_eq!(connection_readonly_name(&state, "analytics").await.as_deref(), Some("orders"));
+        check_read_only_for_connection(&state, "analytics", "FROM orders").await.unwrap();
+        check_read_only_for_connection(&state, "analytics", "DELETE FROM orders").await.unwrap_err();
+        crate::query::check_read_only_for_connection_multi(&state, "analytics", &["SELECT 1", "DELETE FROM orders"])
+            .await
+            .unwrap_err();
+    }
+
+    #[tokio::test]
     async fn read_only_gate_blocks_until_unlock_and_after_expiry() {
         let readonly = mysql_config("prod", "prod-db", true);
         let other = mysql_config("other", "other-db", true);

@@ -78,6 +78,7 @@ import {
   createTableReferenceDragEndEvent,
   createTableReferenceDropEvent,
   createTableReferenceHoverEvent,
+  isDraggableSchemaName,
   createTableReferencePayload,
   setActiveTableReferencePayload,
   type QueryEditorTableReferencePayload,
@@ -98,12 +99,14 @@ import { hexToRgba } from "@/lib/common/color";
 import { sidebarDisplayTableName, sidebarHiddenTablePrefixLength } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { buildHighlightSegments, matchJoinedAliasHighlightRanges, projectHiddenPrefixHighlightRanges, type SidebarNodeHighlightMatcher, type SidebarSearchHighlightSegment } from "@/lib/sidebar/sidebarSearchHighlight";
 import { shouldMeasureSidebarLabelOverflow } from "@/lib/sidebar/sidebarLabelTooltip";
+import { SIDEBAR_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as orderSelectedTreeNodes, supportsSidebarModifierSelection, treeSelectionRangeIdsByIndex, treeSelectionRangeIds } from "@/lib/sidebar/sidebarTreeSelection";
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
 import { connectionGroupConnectionCounts, sidebarGroupConnectionCountLabel } from "@/lib/sidebar/connectionGroupCounts";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
+import { isUnavailableSqlServerDatabase, sqlServerDatabaseStatusText } from "@/lib/sidebar/sqlServerDatabaseStatus";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -489,6 +492,10 @@ function treeNodeSecondaryValue(node: TreeNode): string | undefined {
   return sidebarTreeSecondaryValue(node, t, node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined);
 }
 
+function databaseStatusText(node: TreeNode): string {
+  return sqlServerDatabaseStatusText(node, t);
+}
+
 function isTableNameDisplayNode(node: TreeNode): boolean {
   return node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" || node.type === "vector-collection" || node.type === "elasticsearch-index";
 }
@@ -688,6 +695,8 @@ const detailTooltip = computed(() => {
   ].filter((row) => row.value);
   return { rows };
 });
+
+const sidebarHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, SIDEBAR_HOVER_TOOLTIP_DEFAULT_DELAY_MS));
 
 function isTooltipDisabled(): boolean {
   if (!settingsStore.editorSettings.sidebarShowTooltips) return true;
@@ -1039,7 +1048,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 
@@ -1381,6 +1390,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1405,6 +1415,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
   if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
+  if (payload.referenceType === "schema") return payload.schema || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1430,6 +1441,18 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
       referenceType: "database",
+      databaseType: currentDatabaseType(),
+      driverProfile: currentDriverProfile(),
+    });
+  }
+  if (activeNode.value.type === "schema") {
+    const schemaName = activeNode.value.schema;
+    if (!isDraggableSchemaName(schemaName)) return null;
+    return createTableReferencePayload({
+      connectionId: activeNode.value.connectionId,
+      database: activeNode.value.database ?? schemaName,
+      schema: schemaName,
+      referenceType: "schema",
       databaseType: currentDatabaseType(),
       driverProfile: currentDriverProfile(),
     });
@@ -1669,6 +1692,7 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
+  if (isUnavailableSqlServerDatabase(props.node)) return;
   if (settingsStore.editorSettings.tabGroupFollowsSidebar && props.node.type === "connection" && props.node.connectionId && event.detail > 0 && !event.altKey) {
     window.dispatchEvent(new CustomEvent(QUERY_TAB_GROUP_SELECT_EVENT, { detail: props.node.connectionId }));
   }
@@ -1686,6 +1710,7 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
+  if (isUnavailableSqlServerDatabase(props.node)) return;
   if (props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default" && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1707,6 +1732,7 @@ function onTreeItemContextMenu(event: MouseEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if ((event.key === "Enter" || event.key === "ArrowRight") && isUnavailableSqlServerDatabase(props.node)) return;
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1757,7 +1783,7 @@ function onKeydown(event: KeyboardEvent) {
   </div>
 
   <div v-else @contextmenu="onTreeItemContextMenu">
-    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="0" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
+    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="sidebarHoverTooltipDelayMs" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
       <div
         ref="rowRef"
         class="group flex cursor-default items-center gap-2 px-2 relative outline-none"
@@ -1878,6 +1904,15 @@ function onKeydown(event: KeyboardEvent) {
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span
+              v-if="databaseStatusText(node)"
+              data-sqlserver-database-status
+              class="max-w-[55%] shrink-0 truncate rounded px-1 text-[10px] leading-4"
+              :class="isUnavailableSqlServerDatabase(node) || node.sqlServerStatus?.state === 5 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-muted/50 text-muted-foreground'"
+              :title="`${node.label} (${databaseStatusText(node)})`"
+            >
+              {{ databaseStatusText(node) }}
+            </span>
+            <span
               v-if="node.type === 'column' && node.meta"
               class="shrink-0 rounded px-1 text-[10px] leading-4"
               :class="(node.meta as ColumnInfo).is_nullable ? 'text-muted-foreground bg-muted/50' : 'text-amber-700 bg-amber-500/10 dark:text-amber-300'"
@@ -1978,7 +2013,7 @@ function onKeydown(event: KeyboardEvent) {
         <span v-if="node.type === 'connection' && node.connectionId && connectionStore.connectedIds.has(node.connectionId)" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
         <span v-if="databaseOpenVisual.showsIndicator" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
         <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type === 'connection'" class="ml-auto shrink-0" compact />
-        <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" show-label />
+        <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" compact />
         <ConnectionErrorIndicator v-if="node.type === 'connection'" :connection-id="node.connectionId" trigger-class="h-4 w-4" />
         <span v-if="formattedObjectStorage()" class="ml-auto shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ formattedObjectStorage() }}</span>
         <span v-if="showProductionRowMarker" class="flex w-4 shrink-0 items-center justify-center" :class="{ 'ml-auto': !formattedObjectStorage() }">
@@ -2186,6 +2221,12 @@ function onKeydown(event: KeyboardEvent) {
 
 .tree-item-active :is(.tree-object-label, .tree-connection-label) {
   color: var(--sidebar-accent-foreground);
+}
+
+/* Keep the active lead row emphasized, but do not make every row in a
+   multi-selection (Shift/Ctrl/Cmd) switch to the heavier 600 weight: that
+   reads as the font growing when a range is selected (#15576). */
+.tree-item-active:not(.tree-item-active--selection-set) :is(.tree-object-label, .tree-connection-label) {
   font-weight: 600;
   font-variation-settings: "wght" 600;
 }

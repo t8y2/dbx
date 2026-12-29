@@ -904,7 +904,9 @@ jobs:
       - name: Build DBX for Windows 7 ${{ matrix.arch }}
         shell: pwsh
         run: |
-          cargo build --locked --package dbx-web --release --no-default-features --features embed-static,duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled --target ${{ matrix.target }} -Z build-std=std,panic_abort
+          # An overflowing Send proof can exhaust memory later in codegen.
+          # Fail at the original diagnostic, scoped to dbx-web on this nightly.
+          cargo rustc --locked --package dbx-web --bin dbx-web --release --no-default-features --features embed-static,duckdb-sidecar,dynamodb,mq-admin,dbx-core/sqlite-bundled --target ${{ matrix.target }} -Z build-std=std,panic_abort -- -Drecursion-depth-exceeding-limit
 
       - name: Audit Windows 7 PE imports
         shell: pwsh
@@ -1263,6 +1265,8 @@ jobs:
     needs: publish
     if: startsWith(inputs.release_tag || github.ref_name, 'v') && contains(inputs.release_tag || github.ref_name, '-beta.')
     runs-on: ubuntu-latest
+    env:
+      AWS_REGION: auto
     steps:
       - uses: actions/checkout@v7
         with:

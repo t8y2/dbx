@@ -960,7 +960,7 @@ it("preserves edits and cell drafts entered after a tab refresh SELECT has alrea
   expect(draftTab.result?.rows).toEqual([[1]]);
   expect(draftTab.resultViewGeneration).toBe("gen-draft");
   expect(draftTab.hasPendingDataEditorDraft).toBe(true);
-  expect(closeQuerySession).toHaveBeenCalledWith("pg", "test", "sess-discarded", "tab-draft-mid", undefined);
+  expect(closeQuerySession).toHaveBeenCalledWith("pg", "test", "sess-discarded", "tab-draft-mid", undefined, undefined);
 
   // While the third tab's SELECT is already in flight, user stages a grid edit and the SELECT fails.
   await vi.waitFor(() => expect(executeMulti).toHaveBeenCalledTimes(3));

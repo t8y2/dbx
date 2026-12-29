@@ -260,6 +260,8 @@ import { useOceanbaseCloneDialog } from "@/composables/useOceanbaseCloneDialog";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { redisFlushDbPreview } from "@/lib/redis/redisCommandPreview";
 import { buildRenameObjectSql, buildRenameDatabaseSql, buildRenameDatabasePreflightSql, databaseRenameMaintenanceDatabase, isMysqlDatabaseRename, supportsDatabaseRename, supportsObjectRename, type RenameableObjectType } from "@/lib/table/objectRenameSql";
+import { oracleViewCommentQuery, oracleViewCommentSnapshot, oracleViewCommentSql, oracleViewCommentTarget, sameOracleViewComment, type OracleViewCommentSnapshot, type OracleViewCommentTarget } from "@/lib/database/oracleViewComment";
+import { invalidateObjectDdlCache } from "@/lib/metadata/objectDdlCache";
 import { prepareOracleViewRename, executeOracleViewRename, OracleViewRenameFailure, type OracleViewRenamePlan } from "@/lib/table/oracleViewRename";
 import { prepareOracleRoutineRename, executeOracleRoutineRename, OracleRoutineRenameFailure, type OracleRoutineRenamePlan } from "@/lib/table/oracleRoutineRename";
 import { prepareOracleTableRename, executeOracleTableRename, OracleTableRenameFailure, type OracleTableRenamePlan } from "@/lib/table/oracleTableRename";
@@ -567,6 +569,8 @@ const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./Si
 const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
+const OracleViewCommentDialog = defineAsyncComponent(() => import("@/components/objects/OracleViewCommentDialog.vue"));
+const viewCommentTarget = shallowRef<OracleViewCommentTarget>();
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
 const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
@@ -3848,6 +3852,52 @@ async function compileXuguObject() {
   } catch (e: any) {
     toast(t("contextMenu.tableOperationFailed", { message: e?.message || String(e) }), { persistent: true });
   }
+}
+
+function assertViewCommentTarget(target: OracleViewCommentTarget, revision?: number) {
+  const config = connectionStore.getConfig(target.connectionId);
+  if (viewCommentTarget.value !== target || effectiveDatabaseTypeForConnection(config) !== "oracle" || connectionIsEffectivelyReadOnly(config) || (revision !== undefined && !connectionStore.isCurrentConnectionStateRevision(target.connectionId, revision))) {
+    throw new Error(t("sidebarMenu.viewCommentChanged"));
+  }
+}
+
+async function loadOracleViewComment(target: OracleViewCommentTarget) {
+  const { connectionId, database, schema } = target;
+  assertViewCommentTarget(target);
+  await connectionStore.ensureConnected(connectionId);
+  const revision = connectionStore.connectionStateRevision(connectionId);
+  assertViewCommentTarget(target, revision);
+  const result = await api.executeQuery(connectionId, database, oracleViewCommentQuery(target), schema, undefined, { maxRows: 2 });
+  assertViewCommentTarget(target, revision);
+  const snapshot = oracleViewCommentSnapshot(result, revision);
+  if (!snapshot) throw new Error(t("sidebarMenu.viewCommentChanged"));
+  return snapshot;
+}
+
+async function saveOracleViewComment(target: OracleViewCommentTarget, previous: OracleViewCommentSnapshot, comment: string) {
+  const sql = oracleViewCommentSql(target, comment);
+  if (!sql || previous.comment === comment) return false;
+  assertViewCommentTarget(target, previous.revision);
+  const executed = await executeTreeNodeSqlWithProductionGuard(target, sql, {
+    beforeExecute: async () => {
+      // Confirmation can remain open while another user edits or recreates the view.
+      const current = await loadOracleViewComment(target);
+      if (!sameOracleViewComment(previous, current)) throw new Error(t("sidebarMenu.viewCommentChanged"));
+      assertViewCommentTarget(target, previous.revision);
+    },
+  });
+  if (!executed) return false;
+  if (executed.execution_error) throw new Error(translateBackendError(t, executed.error ?? t("sidebarMenu.viewCommentChanged")));
+  const { connectionId, database, schema, name, catalog } = target;
+  try {
+    await invalidateObjectDdlCache({ connectionId, database, schema, tableName: name });
+    await connectionStore.refreshObjectListTreeNode(connectionId, database, schema, catalog);
+    toast(t("grid.saveCompleted"), 3000);
+  } catch (cause) {
+    toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, cause) }), { persistent: true });
+  }
+  window.dispatchEvent(new CustomEvent("dbx-refresh-object-browser", { detail: { connectionId, database, schema, catalog } }));
+  return true;
 }
 
 async function compileDamengView() {
@@ -9420,6 +9470,17 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (node.type === "view" || node.type === "materialized_view") {
       items.push({ sidebarActionId: "contextMenu.editView", label: t("contextMenu.editView"), action: () => openObjectSourceDialog(true), icon: Pencil });
       items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+      const commentTarget = currentDatabaseType() === "oracle" ? oracleViewCommentTarget(node) : undefined;
+      if (commentTarget && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(commentTarget.connectionId))) {
+        items.push({
+          sidebarActionId: "structureEditor.editComment",
+          label: t("structureEditor.editComment"),
+          action: () => {
+            viewCommentTarget.value = commentTarget;
+          },
+          icon: Pencil,
+        });
+      }
       if (node.type === "view" && currentDatabaseType() === "dameng" && buildDamengCompileViewSql({ schema: node.schema, name: node.objectName || node.label })) {
         items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileDamengView, icon: Wrench });
       }
@@ -10523,6 +10584,7 @@ defineExpose({
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />
+  <OracleViewCommentDialog v-if="viewCommentTarget" :key="JSON.stringify(viewCommentTarget)" :target="viewCommentTarget" :load="loadOracleViewComment" :save="saveOracleViewComment" @close="viewCommentTarget = undefined" />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog
     :open="!!aliasDialog"

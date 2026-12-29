@@ -101,6 +101,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   structure: [
     "contextMenu.forceRefreshTableStructures",
     "contextMenu.editObject",
+    "structureEditor.editComment",
     "contextMenu.viewDdl",
     "contextMenu.peekStructure",
     "contextMenu.viewSource",

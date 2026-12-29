@@ -1,4 +1,5 @@
 export const sidebarMenuEn = {
+  viewCommentChanged: "The view or comment changed or could not be verified. Refresh and reopen the dialog.",
   customize: "Customize grouped menu…",
   customizeTitle: "Customize {scope} menu",
   scopedDescription: "Choose primary actions and arrange groups in the {scope} grouped menu. Changes apply only to {scope} menus.",
@@ -42,6 +43,7 @@ export const sidebarMenuEn = {
 };
 
 export const sidebarMenuZhCN = {
+  viewCommentChanged: "视图或注释已变化，或无法核实。请刷新后重新打开对话框。",
   customize: "自定义分组菜单…",
   customizeTitle: "自定义{scope}菜单",
   scopedDescription: "选择{scope}分组菜单的一级操作，并调整操作和分组顺序。仅影响{scope}菜单。",
@@ -85,6 +87,7 @@ export const sidebarMenuZhCN = {
 };
 
 export const sidebarMenuZhTW = {
+  viewCommentChanged: "檢視表或註解已變更，或無法驗證。請重新整理後再開啟對話方塊。",
   customize: "自訂分組選單…",
   customizeTitle: "自訂{scope}選單",
   scopedDescription: "選擇{scope}分組選單的一級操作，並調整操作和分組順序。僅影響{scope}選單。",
@@ -128,6 +131,7 @@ export const sidebarMenuZhTW = {
 };
 
 export const sidebarMenuJa = {
+  viewCommentChanged: "ビューまたはコメントが変更されたか、確認できません。更新してダイアログを開き直してください。",
   customize: "グループメニューをカスタマイズ…",
   customizeTitle: "{scope} メニューをカスタマイズ",
   scopedDescription: "{scope} のグループメニューの主要な操作と順序を設定します。変更は {scope} メニューにのみ適用されます。",
@@ -171,6 +175,7 @@ export const sidebarMenuJa = {
 };
 
 export const sidebarMenuKo = {
+  viewCommentChanged: "뷰 또는 주석이 변경되었거나 확인할 수 없습니다. 새로 고친 후 대화 상자를 다시 여세요.",
   customize: "그룹 메뉴 사용자 지정…",
   customizeTitle: "{scope} 메뉴 사용자 지정",
   scopedDescription: "{scope} 그룹 메뉴의 주요 작업과 그룹 순서를 설정하세요. 변경 사항은 {scope} 메뉴에만 적용됩니다.",
@@ -214,6 +219,7 @@ export const sidebarMenuKo = {
 };
 
 export const sidebarMenuEs = {
+  viewCommentChanged: "La vista o el comentario cambió o no se pudo verificar. Actualice y vuelva a abrir el diálogo.",
   customize: "Personalizar menú agrupado…",
   customizeTitle: "Personalizar menú de {scope}",
   scopedDescription: "Elige acciones principales y ordena los grupos del menú agrupado de {scope}. Los cambios se aplican solo a los menús de {scope}.",
@@ -257,6 +263,7 @@ export const sidebarMenuEs = {
 };
 
 export const sidebarMenuIt = {
+  viewCommentChanged: "La vista o il commento è cambiato o non è verificabile. Aggiorna e riapri la finestra.",
   customize: "Personalizza menu raggruppato…",
   customizeTitle: "Personalizza menu {scope}",
   scopedDescription: "Scegli le azioni principali e ordina i gruppi nel menu raggruppato {scope}. Le modifiche si applicano solo ai menu {scope}.",
@@ -300,6 +307,7 @@ export const sidebarMenuIt = {
 };
 
 export const sidebarMenuPtBR = {
+  viewCommentChanged: "A visualização ou o comentário mudou ou não pôde ser confirmado. Atualize e reabra a janela.",
   customize: "Personalizar menu agrupado…",
   customizeTitle: "Personalizar menu de {scope}",
   scopedDescription: "Escolha as ações principais e organize os grupos do menu agrupado de {scope}. As alterações se aplicam apenas aos menus de {scope}.",
@@ -343,6 +351,7 @@ export const sidebarMenuPtBR = {
 };
 
 export const sidebarMenuRu = {
+  viewCommentChanged: "Представление или комментарий изменились либо их не удалось проверить. Обновите данные и откройте окно заново.",
   customize: "Настроить группированное меню…",
   customizeTitle: "Настроить меню: {scope}",
   scopedDescription: "Выберите основные действия и порядок групп в группированном меню {scope}. Изменения применяются только к меню {scope}.",
@@ -386,6 +395,7 @@ export const sidebarMenuRu = {
 };
 
 export const sidebarMenuTr = {
+  viewCommentChanged: "Görünüm veya açıklama değişti ya da doğrulanamadı. Yenileyip iletişim kutusunu tekrar açın.",
   customize: "Gruplu menüyü özelleştir…",
   customizeTitle: "{scope} menüsünü özelleştir",
   scopedDescription: "{scope} gruplu menüsündeki birincil işlemleri ve grup sırasını seçin. Değişiklikler yalnızca {scope} menülerine uygulanır.",
@@ -429,6 +439,7 @@ export const sidebarMenuTr = {
 };
 
 export const sidebarMenuId = {
+  viewCommentChanged: "Tampilan atau komentar berubah atau tidak dapat diverifikasi. Segarkan lalu buka kembali dialog.",
   customize: "Sesuaikan menu berkelompok…",
   customizeTitle: "Sesuaikan menu {scope}",
   scopedDescription: "Pilih tindakan utama dan urutan kelompok pada menu berkelompok {scope}. Perubahan hanya berlaku untuk menu {scope}.",
@@ -472,6 +483,7 @@ export const sidebarMenuId = {
 };
 
 export const sidebarMenuAz = {
+  viewCommentChanged: "Görünüş və ya şərh dəyişib və ya yoxlanıla bilmir. Yeniləyib dialoqu yenidən açın.",
   customize: "Qruplaşdırılmış menyunu fərdiləşdir…",
   customizeTitle: "{scope} menyusunu fərdiləşdir",
   scopedDescription: "{scope} qruplaşdırılmış menyusunda əsas əməliyyatları və qrup sırasını seçin. Dəyişikliklər yalnız {scope} menyularına tətbiq edilir.",
@@ -515,6 +527,7 @@ export const sidebarMenuAz = {
 };
 
 export const sidebarMenuFr = {
+  viewCommentChanged: "La vue ou le commentaire a changé ou ne peut pas être vérifié. Actualisez puis rouvrez la boîte de dialogue.",
   customize: "Personnaliser le menu groupé…",
   customizeTitle: "Personnaliser le menu {scope}",
   scopedDescription: "Choisissez les actions principales et organisez les groupes du menu groupé {scope}. Les modifications ne s'appliquent qu'aux menus {scope}.",

@@ -4857,14 +4857,29 @@ pub async fn list_tables_filtered(
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
 ) -> Result<Vec<TableInfo>, String> {
-    let sql = list_tables_sql(database, filter, limit, offset, object_types, table_name_filter);
+    let mut compatibility = pool.metadata_capabilities.completion_compatibility();
     let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    let rows = match conn.query_iter(&sql).await {
-        Ok(result) => result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?,
-        Err(err) if err.is_fatal() => return Err(err.to_string()),
-        Err(err) => {
-            log::debug!("information_schema.TABLES failed for database `{database}`: {err}");
-            Vec::new()
+    let rows: Vec<mysql_async::Row> = loop {
+        let sql = list_tables_sql_with_compatibility(
+            database,
+            filter,
+            limit,
+            offset,
+            object_types,
+            table_name_filter,
+            compatibility,
+        );
+        match conn.query_iter(&sql).await {
+            Ok(result) => break result.collect_and_drop().await.map_err(|e| e.to_string())?,
+            Err(err) if err.is_fatal() => return Err(err.to_string()),
+            Err(err) if compatibility.retry_after(&err, false) => {
+                pool.metadata_capabilities.record_completion_compatibility(compatibility);
+                log::debug!("Retrying information_schema.TABLES for database `{database}` without LIKE ESCAPE: {err}");
+            }
+            Err(err) => {
+                log::debug!("information_schema.TABLES failed for database `{database}`: {err}");
+                break Vec::new();
+            }
         }
     };
 
@@ -4932,6 +4947,7 @@ fn filter_list_tables_fallback(
         .collect()
 }
 
+#[cfg(test)]
 fn list_tables_sql(
     database: &str,
     filter: Option<&str>,
@@ -4940,6 +4956,27 @@ fn list_tables_sql(
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
 ) -> String {
+    list_tables_sql_with_compatibility(
+        database,
+        filter,
+        limit,
+        offset,
+        object_types,
+        table_name_filter,
+        MysqlCompletionCompatibility::default(),
+    )
+}
+
+fn list_tables_sql_with_compatibility(
+    database: &str,
+    filter: Option<&str>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    object_types: Option<&[String]>,
+    table_name_filter: Option<&TableNameFilter>,
+    policy: MysqlCompletionCompatibility,
+) -> String {
+    let escape = policy.escape_clause();
     let mut sql = format!(
         "SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA = {}",
         quote_value(database),
@@ -4968,21 +5005,20 @@ fn list_tables_sql(
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
             });
             sql.push_str(&format!(
-                " AND (LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\')",
-                quote_value(&pattern),
-                quote_value(&pattern),
-                quote_value(&fuzzy_pattern),
-                quote_value(&fuzzy_pattern)
+                " AND (LOWER(TABLE_NAME) LIKE {p}{escape} OR LOWER(TABLE_COMMENT) LIKE {p}{escape} OR LOWER(TABLE_NAME) LIKE {fp}{escape} OR LOWER(TABLE_COMMENT) LIKE {fp}{escape})",
+                p = quote_value(&pattern),
+                fp = quote_value(&fuzzy_pattern),
+                escape = escape,
             ));
         } else {
             sql.push_str(&format!(
-                " AND (LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\' OR LOWER(TABLE_COMMENT) LIKE {} ESCAPE '\\\\')",
-                quote_value(&pattern),
-                quote_value(&pattern)
+                " AND (LOWER(TABLE_NAME) LIKE {p}{escape} OR LOWER(TABLE_COMMENT) LIKE {p}{escape})",
+                p = quote_value(&pattern),
+                escape = escape,
             ));
         }
     }
-    append_table_name_filter_sql(&mut sql, table_name_filter);
+    append_table_name_filter_sql(&mut sql, table_name_filter, policy);
     sql.push_str(" ORDER BY TABLE_NAME");
     if let Some(limit) = limit {
         sql.push_str(&format!(" LIMIT {}", limit));
@@ -4997,10 +5033,15 @@ fn quote_table_name_like_pattern(pattern: &str) -> String {
     quote_value(&pattern.trim().to_ascii_lowercase())
 }
 
-fn append_table_name_filter_sql(sql: &mut String, filter: Option<&TableNameFilter>) {
+fn append_table_name_filter_sql(
+    sql: &mut String,
+    filter: Option<&TableNameFilter>,
+    policy: MysqlCompletionCompatibility,
+) {
     let Some(filter) = filter.filter(|filter| !filter.is_empty()) else {
         return;
     };
+    let escape = policy.escape_clause();
     let include_patterns: Vec<&str> =
         filter.include_patterns.iter().map(|pattern| pattern.trim()).filter(|pattern| !pattern.is_empty()).collect();
     let exclude_patterns: Vec<&str> =
@@ -5008,16 +5049,13 @@ fn append_table_name_filter_sql(sql: &mut String, filter: Option<&TableNameFilte
     if !include_patterns.is_empty() {
         let clauses = include_patterns
             .iter()
-            .map(|pattern| format!("LOWER(TABLE_NAME) LIKE {} ESCAPE '\\\\'", quote_table_name_like_pattern(pattern)))
+            .map(|pattern| format!("LOWER(TABLE_NAME) LIKE {}{escape}", quote_table_name_like_pattern(pattern)))
             .collect::<Vec<_>>()
             .join(" OR ");
         sql.push_str(&format!(" AND ({clauses})"));
     }
     for pattern in exclude_patterns {
-        sql.push_str(&format!(
-            " AND LOWER(TABLE_NAME) NOT LIKE {} ESCAPE '\\\\'",
-            quote_table_name_like_pattern(pattern)
-        ));
+        sql.push_str(&format!(" AND LOWER(TABLE_NAME) NOT LIKE {}{escape}", quote_table_name_like_pattern(pattern)));
     }
 }
 
@@ -5198,10 +5236,26 @@ fn mysql_completion_escape_is_unsupported(error: &mysql_async::Error) -> bool {
         return false;
     };
     let message = error.message.to_ascii_lowercase();
-    let diagnostic = message.trim().strip_prefix("errcode = 2, detailmessage =").unwrap_or(message.trim()).trim_start();
-    error.code == 1105
+    let trimmed = message.trim();
+    let diagnostic = trimmed.strip_prefix("errcode = 2, detailmessage =").unwrap_or(trimmed).trim_start();
+    if error.code == 1105
         && error.state.eq_ignore_ascii_case("HY000")
         && diagnostic.starts_with("mismatched input 'escape' expecting ")
+    {
+        return true;
+    }
+    // StarRocks (2.5+/3.x) rejects `LIKE ... ESCAPE` with error 1064 and its
+    // ANTLR parser diagnostic `Getting syntax error ... Detail message: Unexpected input 'ESCAPE'`.
+    error.code == 1064
+        && (error.state.eq_ignore_ascii_case("HY000") || error.state.eq_ignore_ascii_case("42000"))
+        && trimmed.starts_with("getting syntax error")
+        && trimmed.split_once("detail message:").is_some_and(|(_, detail)| {
+            let detail = detail.trim_start();
+            detail == "unexpected input 'escape'"
+                || detail.starts_with("unexpected input 'escape',")
+                || detail.starts_with("unexpected input 'escape'.")
+                || detail.starts_with("unexpected input 'escape' ")
+        })
 }
 
 async fn mysql_completion_rows(
@@ -6072,100 +6126,6 @@ fn list_events_objects_sql(database: &str) -> String {
 pub struct PagedObjectList {
     pub objects: Vec<ObjectInfo>,
     pub paging_applied: bool,
-}
-
-fn list_objects_page_sql(
-    database: &str,
-    object_types: &[String],
-    limit: usize,
-    offset: usize,
-    routine_query: RoutineMetadataQuery,
-) -> String {
-    let types = Some(object_types);
-    let mut parts = Vec::new();
-    if wants_table_objects(types) {
-        parts.push(list_tables_objects_sql(database, types, None, None));
-    }
-    if wants_routine_objects(types) {
-        parts.push(list_routines_sql_for_query(database, types, None, None, routine_query));
-    }
-    if wants_trigger_objects(types) {
-        parts.push(list_triggers_objects_sql(database));
-    }
-    if wants_event_objects(types) {
-        parts.push(list_events_objects_sql(database));
-    }
-    let union = parts
-        .iter()
-        .map(|sql| sql.rsplit_once(" ORDER BY ").map_or(sql.as_str(), |(query, _)| query))
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ");
-    format!(
-        "SELECT object_name, object_type, object_comment, created_at, updated_at, parent_schema, parent_name \
-         FROM ({union}) directory \
-         ORDER BY sort_order, BINARY object_name, BINARY object_type, BINARY parent_schema, BINARY parent_name \
-         LIMIT {limit} OFFSET {offset}"
-    )
-}
-
-pub async fn list_objects_page(
-    pool: &MySqlPool,
-    database: &str,
-    object_types: &[String],
-    limit: usize,
-    offset: usize,
-) -> Result<Vec<ObjectInfo>, String> {
-    if object_types.iter().any(|kind| {
-        !["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"]
-            .iter()
-            .any(|supported| kind.eq_ignore_ascii_case(supported))
-    }) {
-        return Err("Unsupported MySQL object directory type".to_string());
-    }
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-    let routine_queries = routine_metadata_queries();
-    let attempts = if wants_routine_objects(Some(object_types)) { &routine_queries[..] } else { &routine_queries[..1] };
-    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
-    let mut last_error = None;
-    for &routine_query in attempts {
-        let sql = list_objects_page_sql(database, object_types, limit, offset, routine_query);
-        let result = match conn.query_iter(&sql).await {
-            Ok(result) => result.collect_and_drop::<mysql_async::Row>().await,
-            Err(error) => Err(error),
-        };
-        match result {
-            Ok(rows) => return Ok(rows.iter().map(|row| row_to_object(row, database)).collect()),
-            Err(error) => last_error = Some(error.to_string()),
-        }
-    }
-    // The compatibility reader checks out its own connection, including for SHOW TABLES.
-    drop(conn);
-    log::debug!(
-        "Retrying object directory sources separately for database `{database}`: {}",
-        last_error.as_deref().unwrap_or("Object directory returned no result")
-    );
-    let result = list_objects(pool, database, Some(object_types), None, None).await?;
-    Ok(directory_fallback_page(result.objects, limit, offset))
-}
-
-fn directory_fallback_page(mut objects: Vec<ObjectInfo>, limit: usize, offset: usize) -> Vec<ObjectInfo> {
-    // Match the UNION's binary order before applying one window across all surviving sources.
-    fn key(object: &ObjectInfo) -> (u8, &str, &str, Option<&str>, Option<&str>) {
-        let rank = match object.object_type.as_str() {
-            "TABLE" => 0,
-            "VIEW" => 1,
-            "PROCEDURE" => 2,
-            "FUNCTION" => 3,
-            "TRIGGER" => 5,
-            "EVENT" => 6,
-            _ => 7,
-        };
-        (rank, &object.name, &object.object_type, object.parent_schema.as_deref(), object.parent_name.as_deref())
-    }
-    objects.sort_by(|left, right| key(left).cmp(&key(right)));
-    objects.into_iter().skip(offset).take(limit).collect()
 }
 
 fn object_query_supports_paging(object_types: Option<&[String]>) -> bool {
@@ -11850,71 +11810,6 @@ mod tests {
     }
 
     #[test]
-    fn mysql_directory_page_filters_sources_before_one_global_window() {
-        let types = vec!["TABLE".to_string(), "FUNCTION".to_string(), "TRIGGER".to_string()];
-        let sql = list_objects_page_sql("Sales'Ops", &types, 1000, 2000, RoutineMetadataQuery::Timestamps);
-
-        assert!(Parser::parse_sql(&MySqlDialect {}, &sql).is_ok());
-        assert!(sql.contains("information_schema.TABLES"));
-        assert!(sql.contains("information_schema.ROUTINES"));
-        assert!(sql.contains("information_schema.TRIGGERS"));
-        assert!(!sql.contains("information_schema.EVENTS"));
-        assert!(sql.contains(r"TABLE_SCHEMA = 'Sales\'Ops'"));
-        assert!(sql.contains(r"ROUTINE_SCHEMA = 'Sales\'Ops'"));
-        assert!(sql.contains(r"TRIGGER_SCHEMA = 'Sales\'Ops'"));
-        assert!(sql.contains("TABLE_TYPE NOT IN ('VIEW', 'SYSTEM VIEW')"));
-        assert!(sql.contains("ROUTINE_TYPE IN ('FUNCTION')"));
-        assert!(sql.contains("EVENT_OBJECT_TABLE AS parent_name"));
-        assert_eq!(sql.matches(" ORDER BY ").count(), 1);
-        assert_eq!(sql.matches(" LIMIT ").count(), 1);
-        assert!(sql.ends_with("LIMIT 1000 OFFSET 2000"));
-        assert!(sql.contains("ORDER BY sort_order, BINARY object_name, BINARY object_type"));
-    }
-
-    #[test]
-    fn mysql_directory_page_supports_complete_and_empty_type_selection() {
-        let sql = list_objects_page_sql("app", &[], 1000, 0, RoutineMetadataQuery::Timestamps);
-        for source in ["TABLES", "ROUTINES", "TRIGGERS", "EVENTS"] {
-            assert!(sql.contains(&format!("information_schema.{source}")));
-        }
-        assert_eq!(sql.matches(" UNION ALL ").count(), 3);
-        let sql = list_objects_page_sql("app", &["EVENT".to_string()], 1000, 1000, RoutineMetadataQuery::Timestamps);
-        assert!(sql.contains("information_schema.EVENTS"));
-        assert!(!sql.contains("information_schema.TABLES"));
-        assert!(!sql.contains("information_schema.ROUTINES"));
-        assert!(sql.ends_with("LIMIT 1000 OFFSET 1000"));
-    }
-
-    #[test]
-    fn mysql_directory_fallback_pages_surviving_sources_in_binary_order() {
-        // SHOW TABLES may mix views with tables, while unsupported routines may be absent.
-        let objects = vec![
-            mysql_test_object("a", "VIEW"),
-            mysql_test_object("b", "TABLE"),
-            mysql_test_object("Z", "TABLE"),
-            mysql_test_object("a", "TRIGGER"),
-            mysql_test_object("a", "EVENT"),
-        ];
-        let page = directory_fallback_page(objects, 3, 1);
-        let names: Vec<_> = page.iter().map(|object| (object.object_type.as_str(), object.name.as_str())).collect();
-        assert_eq!(names, [("TABLE", "b"), ("VIEW", "a"), ("TRIGGER", "a")]);
-        assert!(directory_fallback_page(Vec::new(), 10, 0).is_empty());
-    }
-
-    #[test]
-    fn mysql_directory_routine_fallback_keeps_the_same_page_and_order() {
-        let kinds = ["PROCEDURE".to_string()];
-        let current = list_objects_page_sql("app", &kinds, 1000, 2000, RoutineMetadataQuery::Timestamps);
-        let legacy = list_objects_page_sql("app", &kinds, 1000, 2000, RoutineMetadataQuery::Legacy);
-        assert!(current.contains("CREATED AS created_at, LAST_ALTERED AS updated_at"));
-        assert_eq!(
-            current
-                .replace("CREATED AS created_at, LAST_ALTERED AS updated_at", "NULL AS created_at, NULL AS updated_at"),
-            legacy
-        );
-    }
-
-    #[test]
     fn logical_table_objects_keep_only_requested_non_table_sources() {
         assert_eq!(logical_table_supplemental_types(None), ["PROCEDURE", "FUNCTION", "TRIGGER", "EVENT"]);
         assert!(logical_table_supplemental_types(Some(&["TABLE".to_string(), "VIEW".to_string()])).is_empty());
@@ -12061,7 +11956,37 @@ mod tests {
                 true,
             ),
             (1105, "hy000", "mismatched input 'escape' expecting <EOF>", true),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE', the most similar input is {<EOF>}.",
+                true,
+            ),
+            (
+                1064,
+                "42000",
+                "Getting syntax error from line 1, column 120 to line 1, column 125. Detail message: Unexpected input 'ESCAPE'.",
+                true,
+            ),
             (1064, "HY000", "mismatched input 'ESCAPE' expecting <EOF>", false),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPED', the most similar input is {<EOF>}.",
+                false,
+            ),
+            (
+                1064,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'LIMIT', the most similar input is {'ESCAPE'}.",
+                false,
+            ),
+            (
+                1105,
+                "HY000",
+                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE'.",
+                false,
+            ),
             (1105, "42000", "mismatched input 'ESCAPE' expecting <EOF>", false),
             (1105, "HY000", "mismatched input 'ESCAPED' expecting <EOF>", false),
             (1105, "HY000", "mismatched input 'LIMIT' expecting ESCAPE", false),
@@ -15032,6 +14957,162 @@ mod tests {
         let queries = server.await.unwrap();
         let escape_probes = queries.iter().filter(|sql| sql.contains("ESCAPE")).count();
         assert_eq!(escape_probes, 1, "LIKE ESCAPE must be probed at most once per pool: {queries:?}");
+    }
+
+    async fn mysql_test_write_result_set(
+        socket: &mut tokio::net::TcpStream,
+        deprecate_eof: bool,
+        columns: &[&str],
+        rows: &[&[Option<&str>]],
+    ) {
+        let mut seq = 1u8;
+        mysql_tls_test_write(socket, seq, &[columns.len() as u8]).await;
+        seq += 1;
+        for column in columns {
+            mysql_tls_test_write(socket, seq, &mysql_test_column_def(column)).await;
+            seq += 1;
+        }
+        if !deprecate_eof {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0]).await;
+            seq += 1;
+        }
+        for row in rows {
+            mysql_tls_test_write(socket, seq, &mysql_test_text_row(row)).await;
+            seq += 1;
+        }
+        if deprecate_eof {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0, 0, 0]).await;
+        } else {
+            mysql_tls_test_write(socket, seq, &[0xfe, 0, 0, 2, 0]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn starrocks_list_tables_and_completion_cache_escape_fallback_and_release_conn_on_show_fallback() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut recorded_queries = Vec::new();
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let greeting = mysql_common::packets::HandshakePacket::new(
+                10,
+                &b"5.1.0-StarRocks-2.5.22"[..],
+                1,
+                *b"12345678",
+                Some(&b"abcdefghijkl\0"[..]),
+                Caps::CLIENT_PROTOCOL_41
+                    | Caps::CLIENT_SECURE_CONNECTION
+                    | Caps::CLIENT_PLUGIN_AUTH
+                    | Caps::CLIENT_DEPRECATE_EOF,
+                33,
+                StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+                Some(&b"mysql_native_password"[..]),
+            );
+            let mut payload = Vec::new();
+            greeting.serialize(&mut payload);
+            mysql_tls_test_write(&mut socket, 0, &payload).await;
+            let auth = mysql_tls_test_packet(&mut socket).await;
+            let caps = Caps::from_bits_truncate(u32::from_le_bytes(auth[..4].try_into().unwrap()));
+            let deprecate_eof = caps.contains(Caps::CLIENT_DEPRECATE_EOF);
+            mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+            loop {
+                let command = mysql_tls_test_packet(&mut socket).await;
+                match command.as_slice().first().copied() {
+                    None | Some(0x01) => break,
+                    Some(0x03) => {
+                        let sql = String::from_utf8_lossy(&command[1..]).to_string();
+                        recorded_queries.push(sql.clone());
+                        if sql.contains("ESCAPE") {
+                            let err = mysql_test_err_packet(
+                                1064,
+                                "HY000",
+                                "Getting syntax error at line 1, column 142. Detail message: Unexpected input 'ESCAPE', the most similar input is {<EOF>}.",
+                            );
+                            mysql_tls_test_write(&mut socket, 1, &err).await;
+                        } else if sql.contains("TABLE_SCHEMA = 'fallback_db'") {
+                            let err = mysql_test_err_packet(1142, "42000", "SELECT command denied");
+                            mysql_tls_test_write(&mut socket, 1, &err).await;
+                        } else if sql.starts_with("SELECT TABLE_NAME, TABLE_TYPE, TABLE_COMMENT") {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["TABLE_NAME", "TABLE_TYPE", "TABLE_COMMENT"],
+                                &[&[Some("ads_orders"), Some("BASE TABLE"), Some("order facts")]],
+                            )
+                            .await;
+                        } else if sql.starts_with("SELECT TABLE_NAME AS object_name") {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["object_name", "table_type", "object_comment"],
+                                &[&[Some("ads_orders"), Some("BASE TABLE"), Some("order facts")]],
+                            )
+                            .await;
+                        } else if sql == "SHOW FULL TABLES FROM `fallback_db`" {
+                            mysql_test_write_result_set(
+                                &mut socket,
+                                deprecate_eof,
+                                &["Tables_in_fallback_db", "Table_type"],
+                                &[&[Some("ads_fallback"), Some("BASE TABLE")]],
+                            )
+                            .await;
+                        } else if sql.starts_with("SHOW TABLE STATUS FROM `fallback_db`") && !sql.contains("WHERE") {
+                            mysql_test_write_result_set(&mut socket, deprecate_eof, &["Name", "Comment"], &[]).await;
+                        } else {
+                            mysql_test_write_result_set(&mut socket, deprecate_eof, &["dummy"], &[]).await;
+                        }
+                    }
+                    _ => {
+                        mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                    }
+                }
+            }
+            recorded_queries
+        });
+
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+
+        let first = list_tables_filtered(&pool, "dw", Some("a"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].name, "ads_orders");
+
+        let second = list_tables_filtered(&pool, "dw", Some("ad"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(second.len(), 1);
+
+        let req: CompletionAssistantRequest = serde_json::from_value(serde_json::json!({
+            "connection_id": "starrocks-plain-mysql",
+            "database": "dw",
+            "schema": "dw",
+            "object_kinds": ["table"],
+            "mask": "a",
+            "max_results": 50,
+            "match_mode": "prefix"
+        }))
+        .unwrap();
+        let completion = completion_assistant_search(&pool, &req).await.unwrap();
+        assert!(completion.fallback_used);
+        assert_eq!(completion.candidates.len(), 1);
+        assert_eq!(completion.candidates[0].name, "ads_orders");
+
+        // A 1-connection pool must release `conn` before falling back to SHOW TABLES.
+        let fallback =
+            list_tables_filtered(&pool, "fallback_db", Some("a"), Some(200), None, None, None).await.unwrap();
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].name, "ads_fallback");
+
+        pool.disconnect().await.unwrap();
+        let queries = server.await.unwrap();
+        let info_schema_escape_probes =
+            queries.iter().filter(|sql| sql.contains("information_schema.TABLES") && sql.contains("ESCAPE")).count();
+        assert_eq!(
+            info_schema_escape_probes, 1,
+            "StarRocks information_schema LIKE ESCAPE must be probed at most once per pool: {queries:?}"
+        );
     }
 
     #[test]

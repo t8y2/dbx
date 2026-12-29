@@ -82,6 +82,19 @@ final class InterSystemsNumericTest {
     }
 
     @Test
+    void returnsExactDecimalsAsTextSoEveryDigitSurvivesTheUi() throws Exception {
+        // 17 位有效数字的 NUMBER：double 最近的可表示值是 ...773，末位的 4 直接没了（#18049）
+        String[] values = { "2569784.9056603774", "123456789012345678901234567890.123456789", "1.5", "0", null };
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, values, null);
+        JsonNode response = fixture.query("executeQuery");
+        assertFalse(response.has("error"), response.toString());
+        assertEquals(0, fixture.decimalReads);
+        for (int rowIndex = 0; rowIndex < values.length; rowIndex++) {
+            assertValue(values[rowIndex], response.path("result").path("rows").path(rowIndex).path(0));
+        }
+    }
+
+    @Test
     void preservesDriverFailuresAndClosesFailedQueryStatements() throws Exception {
         for (String method : new String[] { "executeQuery", "executeQueryPage" }) {
             Fixture fixture = new Fixture("jdbc:Cache://localhost/USER", Types.INTEGER,
@@ -111,12 +124,46 @@ final class InterSystemsNumericTest {
         }
     }
 
+    @Test
+    void reportsColumnTypesSoDecimalTextIsStillReadAsANumber() throws Exception {
+        // 光把精确十进制改成字符串还不够：没有 column_types，结果网格的大小比较会退化成
+        // localeCompare（"10" 排在 "9" 前），XLSX 导出也会写成文本单元格。
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, new String[] { "1.5", "10" }, null);
+        JsonNode direct = fixture.query("executeQuery").path("result").path("column_types");
+        assertTrue(direct.isArray() && direct.size() == 1, direct.toString());
+        assertEquals("NUMBER", direct.get(0).asText());
+
+        // 分页走的是另一条出口，类型名在建会话时就取好，每页都要带上。
+        JsonNode paged = fixture.query("executeQueryPage").path("result").path("column_types");
+        assertTrue(paged.isArray() && paged.size() == 1, paged.toString());
+        assertEquals("NUMBER", paged.get(0).asText());
+    }
+
+    @Test
+    void unsupportedTypeNamesDoNotFailDirectOrPagedReads() throws Exception {
+        Fixture fixture = new Fixture("jdbc:custom:local", Types.DECIMAL, new String[] { "1.5", "10", "12" }, null);
+        fixture.typeNamesUnsupported = true;
+        for (String method : new String[] { "executeQuery", "executeQueryPage" }) {
+            JsonNode response = fixture.query(method);
+            assertFalse(response.has("error"), response.toString());
+            JsonNode result = response.path("result");
+            assertEquals("", result.path("column_types").get(0).textValue());
+            assertValue("1.5", result.path("rows").get(0).get(0));
+            if ("executeQueryPage".equals(method)) {
+                ObjectNode params = fixture.params().put("sessionId", result.path("session_id").asText());
+                JsonNode tail = call("fetchQueryPage", params).path("result");
+                assertEquals("", tail.path("column_types").get(0).textValue());
+                assertValue("12", tail.path("rows").get(0).get(0));
+            }
+        }
+    }
+
     private static void assertValue(String expected, JsonNode actual) {
         if (expected == null) assertTrue(actual.isNull());
         else {
-            assertTrue(actual.isNumber(), actual.toString());
-            assertEquals(0, new BigDecimal(expected).compareTo(actual.decimalValue()));
-            assertEquals(expected, actual.toString());
+            // 必须是 JSON 字符串：写成 number 前端 JSON.parse 会按 double 收，末位就被改掉（#18049）
+            assertTrue(actual.isTextual(), actual.toString());
+            assertEquals(expected, actual.asText());
         }
     }
 
@@ -125,6 +172,7 @@ final class InterSystemsNumericTest {
         final int type;
         final String[] values;
         final SQLException failure;
+        boolean typeNamesUnsupported;
         int decimalReads;
         int closedStatements;
 
@@ -179,6 +227,10 @@ final class InterSystemsNumericTest {
             ResultSetMetaData meta = proxy(ResultSetMetaData.class, (proxyInstance, invokedMethod, arguments) -> switch (invokedMethod.getName()) {
                 case "getColumnCount" -> 1;
                 case "getColumnType" -> type;
+                case "getColumnTypeName" -> {
+                    if (typeNamesUnsupported) throw new UnsupportedOperationException();
+                    yield type == Types.DECIMAL || type == Types.NUMERIC ? "NUMBER" : "VARCHAR2";
+                }
                 case "getColumnLabel", "getColumnName" -> "value";
                 default -> defaultValue(invokedMethod.getReturnType());
             });

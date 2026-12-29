@@ -6,11 +6,11 @@ import { keymap as codeMirrorKeymap } from "@codemirror/view";
 import { getStarRocksCapabilities } from "@/lib/table/starrocksCapabilities";
 import { starRocksAlterOptionsFromDdl, starRocksColumnDefinitionLocked, type StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import { getColumnDefaultValuePresets } from "@/lib/table/columnDefaultPresets";
-import { applyDdlStoragePreference } from "@/lib/sql/ddlStorage";
-import { compactDdlSql } from "@/lib/sql/ddlCompact";
+import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { applyDdlSchemaQualifier, supportsDdlSchemaPreference } from "@/lib/sql/ddlSchema";
 import { matchesIdentifierSearch } from "@/lib/sql/identifierSearch";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
-import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
+import { DEFAULT_DDL_TEXT_PREFERENCES, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
@@ -121,6 +121,7 @@ import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
+import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
 import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
@@ -390,10 +391,25 @@ const rawDdlContent = ref("");
 const ddlStorageIncluded = ref(settingsStore.editorSettings.includeDdlStorage);
 const ddlCompacted = ref(settingsStore.editorSettings.compactDdlSql);
 const ddlIndexesSeparated = ref(settingsStore.editorSettings.separateDdlIndexes);
-const ddlContent = computed(() => {
-  const sql = applyDdlStoragePreference(rawDdlContent.value, databaseType.value, !ddlStorageIncluded.value);
-  return ddlCompacted.value ? compactDdlSql(sql, databaseType.value) : sql;
-});
+const ddlSchemaIncluded = ref(settingsStore.editorSettings.includeDdlSchema ?? DEFAULT_DDL_TEXT_PREFERENCES.includeDdlSchema);
+const ddlContent = computed(() =>
+  applyDdlTextPreferences(
+    rawDdlContent.value,
+    databaseType.value,
+    {
+      includeDdlStorage: ddlStorageIncluded.value,
+      compactDdlSql: ddlCompacted.value,
+      // Kingbase's editable DDL tab must always retain its schema qualifier (#15579).
+      includeDdlSchema: databaseType.value === "kingbase" ? true : ddlSchemaIncluded.value,
+    },
+    {
+      dialect: sqlFormatDialectForDbType(databaseType.value),
+      schema: props.schema || undefined,
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
+    },
+  ),
+);
 const ddlLoading = ref(false);
 const ddlLoadError = ref("");
 let ddlLoadRequestId = 0;
@@ -424,13 +440,14 @@ const ddlDirty = computed(() => ddlDraft.value !== null && ddlDraft.value.trim()
 // editor settings, so flipping a switch in another DDL surface (dialog, sidebar
 // panel, data grid) silently changed this tab, and the other way round.
 const ddlPreferences = computed<DdlTextPreferences>({
-  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value }),
+  get: () => ({ compactDdlSql: ddlCompacted.value, includeDdlStorage: ddlStorageIncluded.value, separateDdlIndexes: ddlIndexesSeparated.value, includeDdlSchema: ddlSchemaIncluded.value }),
   set: (next) => {
     const indexesChanged = ddlIndexesSeparated.value !== next.separateDdlIndexes;
     if (!ddlDirty.value) ddlDraft.value = null;
     ddlStorageIncluded.value = next.includeDdlStorage;
     ddlCompacted.value = next.compactDdlSql;
     ddlIndexesSeparated.value = next.separateDdlIndexes;
+    ddlSchemaIncluded.value = next.includeDdlSchema;
     if (indexesChanged && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) {
       destroyDdlEditor();
       ddlLoadRequestId++;
@@ -461,12 +478,13 @@ function formatStructureDdl(ddl: string): Promise<string> {
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
+      schema: props.schema || undefined,
+      identifierQuote: store.connectionIdentifierQuote?.(props.connectionId),
       // Kingbase can resolve an unqualified DDL target to a system table with
-      // the same name (#15579), so the editable DDL tab must keep the backend's
-      // schema qualifier. `ddlQualifiedPartCount` has no kingbase entry, so
-      // forcing the flag on only skips the stripping pass — no database segment
-      // is ever inserted.
-      includeDatabaseName: databaseType.value === "kingbase" ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      // the same name (#15579), and schema-aware engines keep their schema
+      // qualifier in the formatted baseline so the DDL tab's local "Include
+      // schema" switch can toggle it without reloading (#15020).
+      includeDatabaseName: databaseType.value === "kingbase" || supportsDdlSchemaPreference(databaseType.value) ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
     },
     settingsStore.editorSettings.sqlFormatter,
@@ -1519,6 +1537,9 @@ const STRUCTURE_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-column-widths
 const STRUCTURE_INDEX_COLUMNS_WIDTHS_STORAGE_KEY = "dbx-structure-editor-index-column-widths";
 const STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY = "dbx-structure-editor-sql-preview-collapsed";
 const FIELD_SHORTCUT_TOOLTIP_DELAY_MS = 500;
+const addColumnShortcutLabel = computed(() => formatShortcutDisplay("Shift+Enter"));
+const copyColumnsShortcutLabel = computed(() => formatShortcutDisplay("Mod+Shift+C"));
+const COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR = "input, textarea, select, [contenteditable='true'], [role='textbox'], [role='combobox']";
 // WebKitGTK pays for every mounted control, including off-screen rows. Let
 // the scroller measure tall viewports instead of always constructing 24 rows.
 const STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX = embeddedShell ? 144 : 320;
@@ -1553,7 +1574,7 @@ const structureDensityMetrics: Record<
     columns: [28, 168, 136, 82, 60, 52, 108, 220, 80, 120, 144, 108],
     indexes: [280, 180, 60, 88, 124, 144, 120, 84, 70],
     minColumnWidth: 24,
-    minLengthColumnWidth: 140,
+    minLengthColumnWidth: 160,
     minIndexColumnWidth: 48,
     actionButtonWidth: 24,
     fontSize: 11,
@@ -1571,7 +1592,7 @@ const structureDensityMetrics: Record<
     columns: [32, 200, 160, 104, 72, 64, 128, 260, 90, 140, 160, 136],
     indexes: [320, 224, 72, 108, 148, 180, 148, 100, 84],
     minColumnWidth: 28,
-    minLengthColumnWidth: 156,
+    minLengthColumnWidth: 176,
     minIndexColumnWidth: 60,
     actionButtonWidth: 28,
     fontSize: 12,
@@ -1589,7 +1610,7 @@ const structureDensityMetrics: Record<
     columns: [36, 232, 188, 116, 84, 76, 152, 300, 100, 160, 188, 148],
     indexes: [360, 260, 84, 124, 176, 216, 176, 116, 104],
     minColumnWidth: 32,
-    minLengthColumnWidth: 176,
+    minLengthColumnWidth: 192,
     minIndexColumnWidth: 64,
     actionButtonWidth: 32,
     fontSize: 13,
@@ -2633,6 +2654,10 @@ const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
 const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
+const forceSyncVersion = computed(() => {
+  const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
+  return tab?.structureForceSyncVersion ?? 0;
+});
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
@@ -3364,6 +3389,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     includeDdlStorage: ddlStorageIncluded.value,
     compactDdlSql: ddlCompacted.value,
     separateDdlIndexes: ddlIndexesSeparated.value,
+    includeDdlSchema: ddlSchemaIncluded.value,
     newTableName: newTableName.value,
     tableComment: tableComment.value,
     originalTableComment: originalTableComment.value,
@@ -3465,6 +3491,14 @@ function restoreDraft(draft: TableStructureEditorDraft) {
     ddlStorageIncluded.value = draft.includeDdlStorage ?? !(draft.excludeDdlStorage ?? false);
     ddlCompacted.value = draft.compactDdlSql ?? false;
     ddlIndexesSeparated.value = draft.separateDdlIndexes ?? false;
+    ddlSchemaIncluded.value =
+      draft.includeDdlSchema ??
+      (databaseType.value === "kingbase" ||
+        applyDdlSchemaQualifier(rawDdlContent.value, {
+          dialect: sqlFormatDialectForDbType(databaseType.value),
+          databaseType: databaseType.value,
+          includeSchema: false,
+        }) !== rawDdlContent.value);
     ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
@@ -5331,9 +5365,9 @@ async function changeCopySourceScope(level: "connection" | "catalog" | "database
       copySourceSchema.value = copySourceDatabase.value;
     } else if (copySourceHasSchema.value && level !== "schema") {
       const database = copySourceDatabase.value;
-      const selection = await store.readVisibleSchemaSelection(config.id, database);
+      const schemas = await api.listSchemas(config.id, database);
       if (!current()) return;
-      copySourceSchemas.value = schemaOptionsForConnection(selection.names, store.getConfig(config.id), database, selection.oracleMaintainedSchemas);
+      copySourceSchemas.value = schemaOptionsForConnection(schemas, config, database);
       const preferred = prefill ? metadataSchema.value : "";
       copySourceSchema.value = copySourceSchemas.value.includes(preferred) ? preferred : (copySourceSchemas.value[0] ?? "");
     }
@@ -8340,7 +8374,7 @@ async function onStarRocksAlterCompleted() {
   }
 }
 
-defineExpose({ applyChanges, focusSearch, saving });
+defineExpose({ applyChanges, focusSearch });
 
 function addItemForActiveTab(): boolean {
   if (activeTab.value === "columns" && canAddColumn.value) {
@@ -8374,6 +8408,18 @@ function isShiftEnterShortcut(event: KeyboardEvent): boolean {
   return !event.isComposing && event.key === "Enter" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
 }
 
+function isColumnGridShortcutTarget(target: Element): boolean {
+  // Text fields, selects and combobox triggers keep their native key handling;
+  // column field inputs are handled separately via focusedEditableColumn().
+  if (target.closest(COLUMN_GRID_SHORTCUT_NATIVE_TEXT_SELECTOR)) return false;
+  if (target.closest("[data-column-shortcut-surface]")) return true;
+  // Inside the column grid only the scroller itself is the shortcut surface:
+  // focused row controls (type picker, dropdown/popover triggers, row buttons)
+  // must keep their own keyboard behavior.
+  const grid = target.closest("[data-column-shortcut-grid]");
+  return !!grid && target === grid;
+}
+
 function isPlainStructureRefreshShortcut(event: KeyboardEvent): boolean {
   return !event.isComposing && !event.repeat && event.key === "F5" && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey;
 }
@@ -8405,6 +8451,18 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
     return;
   }
   if (event.defaultPrevented) return;
+  if (activeTab.value === "columns" && canAddColumn.value && isModShiftShortcut(event, "c") && !event.repeat) {
+    // Open the "copy fields from another table" picker (#13719, #17001). Kept outside
+    // the native-clipboard guard below so it still works while a column field input
+    // has focus, but still only inside this editor instance and outside dialogs/popovers.
+    const target = event.target;
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
+      event.preventDefault();
+      event.stopPropagation();
+      void openCopyColumnsDialog();
+      return;
+    }
+  }
   if (activeTab.value === "columns" && !eventTargetUsesNativeClipboard(event)) {
     if (isPlainClipboardShortcut(event, "a")) {
       event.preventDefault();
@@ -8418,25 +8476,19 @@ function onStructureEditorKeydown(event: KeyboardEvent) {
       void copySelectedStructureColumns();
       return;
     }
-    // Open the "copy fields from another table" picker (#13719). Guarded like the
-    // clipboard shortcuts above so it never fires while typing into a native input,
-    // and only when the event originates inside this editor instance.
-    if (isModShiftShortcut(event, "c") && canAddColumn.value) {
-      const target = event.target;
-      if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]')) {
-        event.preventDefault();
-        event.stopPropagation();
-        void openCopyColumnsDialog();
-        return;
-      }
-    }
   }
   const focusedColumn = activeTab.value === "columns" ? focusedEditableColumn(event.target) : undefined;
-  if (focusedColumn && isShiftEnterShortcut(event) && canAddColumn.value) {
-    event.preventDefault();
-    event.stopPropagation();
-    void addColumn(focusedColumn);
-    return;
+  if (activeTab.value === "columns" && canAddColumn.value && isShiftEnterShortcut(event) && !event.repeat) {
+    // Shift+Enter inserts below the focused field input (#9870) and also accepts
+    // the column grid surface and its toolbar buttons so the hint works when focus
+    // is on the table itself rather than an input.
+    const target = event.target;
+    if (target instanceof Element && rootRef.value?.contains(target) && !target.closest('[role="dialog"], [role="alertdialog"]') && (focusedColumn || isColumnGridShortcutTarget(target))) {
+      event.preventDefault();
+      event.stopPropagation();
+      void addColumn(focusedColumn);
+      return;
+    }
   }
   if (focusedColumn && isPlainModShortcut(event, "d") && canAddColumn.value) {
     event.preventDefault();
@@ -8841,7 +8893,6 @@ watch(
     () => props.database,
     databaseType,
     () => props.schema,
-    () => props.catalog,
     () => props.tableName,
     newTableName,
     tableComment,
@@ -8980,6 +9031,38 @@ watch(refreshVersion, (version, previous) => {
     return;
   }
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
+});
+
+async function syncStructureFromRefreshedCache() {
+  if (isCreateMode.value || saving.value || !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value) return;
+  invalidateDraftHydration();
+  draftHydrated = false;
+  loadedMetadataFacets.clear();
+  triggers.value = [];
+  triggersLoaded.value = false;
+  constraints.value = [];
+  constraintsLoaded.value = false;
+  partitioning.value = null;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  ddlFetched.value = false;
+  ddlDraft.value = null;
+  ddlNeedsRefresh.value = false;
+  if (activeTab.value === "ddl") {
+    await Promise.all([fetchDdl(false), loadVisibleTableComment(false), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (activeTab.value === "layout") {
+    await Promise.all([fetchDorisLayout(false), loadVisibleTableComment(false)]);
+    markDraftHydratedAndSync();
+  } else {
+    await Promise.all([loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: false, forceMetadata: false, preserveDraft: false }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+  }
+}
+
+watch(forceSyncVersion, (version, previous) => {
+  if (version === previous || !version || isCreateMode.value) return;
+  void syncStructureFromRefreshedCache();
 });
 
 function pendingIndexRefreshToken() {
@@ -9473,12 +9556,17 @@ watch(
               </Popover>
               <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS" data-add-column-shortcut-tooltip>
                 <TooltipTrigger as-child>
-                  <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddColumn" :title="t('structureEditor.addColumn')" :aria-label="t('structureEditor.addColumn')" @click="addColumn">
+                  <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddColumn" :aria-label="t('structureEditor.addColumn')" aria-keyshortcuts="Shift+Enter" data-column-shortcut-surface @click="addColumn">
                     <Plus :class="structureIconClass" />
                     <span class="structure-toolbar-label">{{ t("structureEditor.addColumn") }}</span>
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="bottom" class="font-mono font-medium" data-add-column-shortcut-content>Shift+Enter</TooltipContent>
+                <TooltipContent side="bottom" data-add-column-shortcut-content>
+                  <div class="flex items-center gap-2">
+                    <span>{{ t("structureEditor.addColumn") }}</span>
+                    <kbd class="font-mono font-medium">{{ addColumnShortcutLabel }}</kbd>
+                  </div>
+                </TooltipContent>
               </Tooltip>
               <Button
                 v-if="activeTab === 'columns' && !isCreateMode && (databaseType === 'starrocks' || databaseType === 'spark')"
@@ -9493,22 +9581,28 @@ watch(
               >
                 <SlidersHorizontal :class="structureIconClass" /><span class="structure-toolbar-label">{{ t("starrocksLayout.copyButton") }}</span>
               </Button>
-              <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS">
+              <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS" data-copy-columns-shortcut-tooltip>
                 <TooltipTrigger as-child>
                   <Button
                     size="sm"
                     variant="outline"
                     :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
                     :disabled="!canAddColumn"
-                    :title="t('structureEditor.copyColumns') + ' ⌘/Ctrl+Shift+C'"
                     :aria-label="t('structureEditor.copyColumns')"
+                    aria-keyshortcuts="Control+Shift+C Meta+Shift+C"
+                    data-column-shortcut-surface
                     @click="openCopyColumnsDialog"
                   >
                     <Copy :class="structureIconClass" />
                     <span class="structure-toolbar-label">{{ t("structureEditor.copyColumns") }}</span>
                   </Button>
                 </TooltipTrigger>
-                <TooltipContent side="bottom" class="font-mono font-medium">⌘/Ctrl+Shift+C</TooltipContent>
+                <TooltipContent side="bottom" data-copy-columns-shortcut-content>
+                  <div class="flex items-center gap-2">
+                    <span>{{ t("structureEditor.copyColumns") }}</span>
+                    <kbd class="font-mono font-medium">{{ copyColumnsShortcutLabel }}</kbd>
+                  </div>
+                </TooltipContent>
               </Tooltip>
               <Button
                 v-if="activeTab === 'columns' && databaseType === 'mysql'"
@@ -9651,6 +9745,7 @@ watch(
                   item-class="structure-column-virtual-row"
                   list-class="structure-column-virtual-list"
                   tabindex="-1"
+                  data-column-shortcut-grid
                   @keydown="onColumnGridKeydown"
                   @paste="onColumnGridPaste"
                   @contextmenu="openColumnWorkspaceContextMenu($event, columnContextMenuSlot.onContextMenu)"
@@ -9941,7 +10036,7 @@ watch(
                             <div v-else class="flex min-w-0 items-center gap-1">
                               <Input :model-value="dataTypeLengthInputValue(databaseType, column.dataType)" :class="[structureControlClass, 'min-w-0 flex-1']" :disabled="isColumnLengthDisabled(column)" @update:model-value="updateColumnDataTypeLength(column, $event)" />
                               <Select v-if="columnLengthUnitOptions(column).length" :model-value="dataTypeLengthUnitValue(databaseType, column.dataType) || '__default'" :disabled="isColumnLengthUnitDisabled(column)" @update:model-value="updateColumnDataTypeLengthUnit(column, $event)">
-                                <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-16 shrink-0']">
+                                <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-auto min-w-20 shrink-0 gap-1 px-2']">
                                   <SelectValue :placeholder="t('structureEditor.unitPlaceholder')" />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -11106,7 +11201,7 @@ watch(
             </div>
             <template v-else>
               <div v-if="(ddlContent || ddlLoadError) && !ddlSearchOpen" class="absolute right-2 top-2 z-10 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-end gap-1.5 rounded-md border bg-background-solid p-1 shadow-sm">
-                <DdlStorageToggle :database-type="databaseType" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
+                <DdlStorageToggle :database-type="databaseType" :show-schema-toggle="databaseType !== 'kingbase'" :disabled="ddlDirty" :preferences="ddlPreferences" @update:preferences="ddlPreferences = $event" />
                 <Button v-if="ddlDirty" variant="outline" size="sm" class="h-7 gap-1 px-2" :title="t('structureEditor.resetDdl')" @click="resetDdlDraft">
                   <RotateCcw class="h-3.5 w-3.5" />
                   {{ t("structureEditor.resetDdl") }}

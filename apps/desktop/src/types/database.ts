@@ -8,7 +8,6 @@ import type { DatabaseType } from "@/types/generated/databaseTypes";
 import type { SavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
-import type { NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
 import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
 
 export type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -150,8 +149,6 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
-  /** Server-issued identity for a saved PostgreSQL target whose URL may be masked in Web. */
-  readonly postgres_schema_rename_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -167,16 +164,11 @@ export interface ConnectionConfig {
   visible_databases?: string[];
   visible_database_patterns?: string[];
   visible_schemas?: Record<string, string[]>;
-  schema_visibility?: {
-    migrate_legacy: boolean;
-    databases: Record<string, Record<string, boolean>>;
-  };
   show_system_schemas?: boolean;
-  /** Legacy sidebar preferences accepted on import and omitted from effective writes. */
+  /** Connection-level sidebar display preferences. Absent means shown. */
   show_database_links?: boolean;
   show_native_jobs?: boolean;
   show_user_admin?: boolean;
-  show_extensions?: boolean;
   /** Load every page when the sidebar's Tables group is opened for this connection. */
   sidebar_auto_load_all_tables?: boolean;
   attached_databases?: AttachedDatabaseConfig[];
@@ -295,22 +287,6 @@ export interface DatabaseConnectionInfo {
   driverName?: string;
   driverVersion?: string;
   jdbcVersion?: string;
-}
-
-export interface PostgresSchemaRenameEndpoint {
-  host: string;
-  port: number;
-  username: string;
-  database: string;
-  urlAuthority: string | null;
-  transport: { kind: TransportLayerConfig["type"]; profileId: string; host: string; port: number | null; username: string }[];
-}
-
-export interface PostgresSchemaRenamePreferences {
-  defaultSchema: string | null;
-  visibleSchemas: string[] | null;
-  schemaVisibility: Record<string, boolean> | null;
-  migrateLegacy: boolean | null;
 }
 
 export interface ConnectionConnectResult {
@@ -1701,7 +1677,6 @@ export interface TriggerInfo {
 /** Missing metadata means a provider has not established exact identity. */
 export interface MetadataReadOptions {
   lightweight?: boolean;
-  directoryPage?: boolean;
   identityMode?: "exact";
   catalog?: string;
 }
@@ -2023,6 +1998,12 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * Leading T-SQL batch variable declarations/assignments (`DECLARE`/`SET`/`SELECT @... = ...`)
+   * from the same `GO` batch that must stay outside the query when re-executing `sourceStatement`
+   * independently (post-edit reload, database sort, pagination, export).
+   */
+  sourcePreamble?: string;
   /** Execution target of this statement, independent of the editor's current database. */
   sourceExecutionTarget?: MultiDbExecutionTarget;
   /** Original execution target of the whole batch, stored on its first result. */
@@ -2380,7 +2361,6 @@ export interface SqlReferenceAnalysis {
 }
 
 export type TreeNodeType =
-  | "relational-scope"
   | "connection"
   | "connection-group"
   | "database"
@@ -2434,15 +2414,8 @@ export type TreeNodeType =
   | "group-package-bodies"
   | "group-partitions"
   | "group-extensions"
-  | "connection-extensions"
-  | "process-list"
-  | "server-dashboard"
   | "group-event-triggers"
   | "group-tablespaces"
-  | "oracle-shared-objects"
-  | "native-job-group"
-  | "native-job-scheduler"
-  | "native-job"
   | "group-datafiles"
   | "extension"
   | "event-trigger"
@@ -2553,9 +2526,6 @@ export interface TreeNode {
   signature?: string;
   customTypeKind?: CustomTypeKind;
   hasMembers?: boolean;
-  databaseLinkScope?: { kind: "schema"; schema: string } | { kind: "public" } | { kind: "tenant" };
-  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
-  nativeJobSelection?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string };
   /** Owning programmable object for a nested metadata member. */
   parentName?: string;
   parentSchema?: string;
@@ -2574,13 +2544,6 @@ export interface TreeNode {
   xuguDatafile?: XuguDatafileInfo;
   xuguDatafilePath?: string;
   objectCount?: number;
-  relationalNavigationSources?: string[];
-  relationalNavigationOwner?: string;
-  relationalNavigationContainer?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationContainer;
-  relationalNavigationSelection?: import("@/lib/sidebar/relationalNavigationScope").RelationalNavigationSelection;
-  relationalNavigationOptions?: string[];
-  relationalNavigationRanges?: TreeNode[];
-  oracleNavigationStatus?: { kind: "denied" | "error" | "unknown" | "unsupported" | "truncated"; reason: string };
   loadedKeyCount?: number;
   totalKeyCount?: number;
   partitionParentSchema?: string;
@@ -2755,6 +2718,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
@@ -3109,14 +3073,7 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
-  /** Stable page scope, separate from the selected object and backend context. */
-  nativeJobPage?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" };
-  nativeJobCreationTargets?: { database: string; schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }[];
-  /** One-shot category creation intent; not persisted. */
-  nativeJobCreateRequest?: number;
-  /** Session-only inputs and verified draft anchors; excluded from tab persistence. */
-  nativeJobWorkspace?: import("vue").Raw<NativeJobWorkspaceState>;
-  /** Native Job selection; bodies and backend context IDs are not persisted. */
+  /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
   nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;
   mqInitialTab?: "topics";
@@ -3129,14 +3086,13 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   nacosTargetRequestId?: number;
   nacosConfigEditorViewport?: NacosConfigEditorViewport;
   structureTableName?: string;
-  structureCreationTargets?: { database: string; schema?: string; catalog?: string }[];
-  structureCreationTargetIndex?: number;
-  queryCreation?: { targets: { database: string; schema?: string; catalog?: string; nodeType: TreeNodeType }[]; selected?: number };
   structureExactIdentity?: boolean;
   /** Navigation type of the opened structure object; views matter for "view data" routing. */
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {

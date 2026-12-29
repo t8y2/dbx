@@ -37,7 +37,7 @@ async function mountCodeBlockEditor(sql: string, opts: { layout?: "full" | "grou
   setActivePinia(pinia);
   const settings = useSettingsStore(pinia);
   settings.editorSettings.showStatementRunButtons = true;
-  settings.editorSettings.sqlEditorMenuCustomization = { hidden: [], order: {}, ...((opts.layout ?? "full") === "full" ? { fullLayout: true as const } : {}) };
+  settings.editorSettings.sidebarMenuLayout = opts.layout ?? "full";
   if (opts.locateCursorOnGutterExecute !== undefined) {
     settings.editorSettings.locateCursorOnGutterExecute = opts.locateCursorOnGutterExecute;
   }
@@ -108,10 +108,10 @@ async function openContextMenuAndClick(hostEl: HTMLElement, rightClickPos: numbe
   vi.spyOn(EditorView.prototype, "posAtCoords").mockReturnValue(rightClickPos);
   hostEl.querySelector("[data-query-editor-root]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 12 }));
   await nextTick();
-  if (labelSubstring.startsWith("Execute Code Block")) {
-    const parent = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="menu.editor.execute"]');
+  if (![...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((item) => item.textContent?.includes(labelSubstring))) {
+    const parent = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="common.more"]');
     if (parent) {
-      parent.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      parent.click();
       await nextTick();
       await nextTick();
     }

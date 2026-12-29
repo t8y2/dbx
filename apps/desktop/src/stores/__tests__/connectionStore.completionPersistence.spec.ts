@@ -94,21 +94,37 @@ describe("connectionStore completion persistence", () => {
     return { store, config, fingerprint: quickOpenMetadataConnectionFingerprint(config) };
   }
 
-  it.each(["full", "prefix"])("does not reconnect when a %s column snapshot finishes loading after disconnect", async (mode) => {
-    const { store, config } = await storeWithConnection();
-    const { connectDb } = await import("@/lib/backend/api");
-    let release!: (payload: unknown) => void;
-    loadSchemaCache.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
-    const pending = mode === "prefix" ? store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em") : store.listCompletionColumns(config.id, "app", "users");
-    await vi.waitFor(() => expect(loadSchemaCache).toHaveBeenCalled());
-    store.connectedIds.delete(config.id);
-    store.invalidateCompletionCache(config.id, undefined, { preservePersisted: true });
-    release(null);
+  it.each([
+    ["native StarRocks", { id: "starrocks-1", db_type: "starrocks" as const, driver_profile: undefined }],
+    ["MySQL StarRocks profile", { id: "mysql-starrocks-1", db_type: "mysql" as const, driver_profile: "starrocks" }],
+    ["MySQL SelectDB profile", { id: "mysql-selectdb-1", db_type: "mysql" as const, driver_profile: "selectdb" }],
+  ])("shares a full table and view list across typed prefixes for %s", async (_label, profile) => {
+    const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
+    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables }));
 
-    await expect(pending).resolves.toEqual([]);
-    expect(connectDb).not.toHaveBeenCalled();
-    expect(completionAssistantSearch).not.toHaveBeenCalled();
-    expect(getColumns).not.toHaveBeenCalled();
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const initial = await store.listCompletionTables(config.id, "dw", "", 200);
+    expect(initial).toHaveLength(200);
+    expect(initial.some((table) => table.name === "z_ads_orders")).toBe(false);
+
+    const typed = await store.listCompletionTables(config.id, "dw", "z", 200);
+    expect(typed.map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(store.lookupLocalCompletionTables(config.id, "dw", "z", 200).map((table) => table.name)).toEqual(["z_mv_daily", "z_ads_orders"]);
+    expect(await store.refreshCompletionTables(config.id, "dw", "no_match", 200)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(listTables).toHaveBeenCalledWith(config.id, "dw", "dw", undefined, undefined);
+
+    listTables.mockResolvedValueOnce([{ name: "z_after_ddl", table_type: "BASE TABLE", comment: null }]);
+    store.invalidateCompletionCache(config.id, "dw");
+    expect((await store.listCompletionTables(config.id, "dw", "z", 200)).map((table) => table.name)).toEqual(["z_after_ddl"]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("serves persisted columns immediately and revalidates that table once", async () => {
@@ -352,7 +368,7 @@ describe("connectionStore completion persistence", () => {
     expect(snapshot).toEqual([{ name: "email", table: "users", dataType: "varchar" }]);
     await vi.waitFor(() => expect(getColumns).toHaveBeenCalledTimes(1));
     // Prefix slices derived from the full snapshot are refreshed in place too.
-    await vi.waitFor(() => expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"])));
+    expect(snapshot.map((column) => column.name)).toEqual(expect.arrayContaining(["email", "email_verified"]));
     await expect(store.listCompletionColumnsByPrefix(config.id, "app", "users", undefined, "em")).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ name: "email" })]));
     expect(getColumns).toHaveBeenCalledTimes(1);
   });

@@ -82,7 +82,7 @@ function mountMenu(layout: "full" | "grouped" = "full") {
   const pinia = createPinia();
   app.use(pinia);
   const settings = useSettingsStore(pinia);
-  settings.editorSettings.sqlEditorMenuCustomization = { hidden: [], order: {}, ...(layout === "full" ? { fullLayout: true as const } : {}) };
+  settings.editorSettings.sidebarMenuLayout = layout;
   app.mount(host);
   cleanups.push(() => {
     app.unmount();
@@ -105,11 +105,11 @@ function button(label: string) {
 describe("QueryEditor named-region context menu", () => {
   it.each(["full", "grouped"] as const)("keeps the clicked block offset and disables execution for partial statements in the %s menu", async (layout) => {
     const { state, actions, open, onClose } = mountMenu(layout);
-    const expandExecution = async () => {
+    const openMore = async () => {
       if (layout === "full") return;
-      const parent = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="menu.editor.execute"]');
+      const parent = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="common.more"]');
       expect(parent).not.toBeNull();
-      parent!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      parent!.click();
       await nextTick();
       await nextTick();
     };
@@ -127,25 +127,31 @@ describe("QueryEditor named-region context menu", () => {
 
     state.activeCodeBlock = { name: "Init Params", executable: true, headerFrom: 42 };
     await open();
-    await expandExecution();
     button("editor.contextMenu.executeCodeBlockNamed").click();
     expect(actions.executeCodeBlockFromContextMenu).toHaveBeenCalledExactlyOnceWith(42);
 
     state.activeCodeBlock = { name: "", executable: false, headerFrom: 80 };
     await open();
-    await expandExecution();
     expect(button("editor.contextMenu.executeCodeBlock").disabled).toBe(true);
+    await openMore();
     button("editor.contextMenu.removeCodeBlock").click();
     expect(actions.removeCodeBlockFromContextMenu).toHaveBeenCalledExactlyOnceWith(80);
   });
-  it("honors the upstream execution and folding menu customization", async () => {
+  it("honors the upstream hidden code-block menu actions", async () => {
     const { state, open, settings } = mountMenu("grouped");
     state.canDefineCodeBlock = true;
     state.activeCodeBlock = { name: "A", executable: true, headerFrom: 42 };
-    settings.editorSettings.sqlEditorMenuCustomization = { hidden: ["execute", "fold"], order: {} };
+    const ids = ["editor.contextMenu.executeCodeBlock", "editor.contextMenu.defineCodeBlock", "editor.contextMenu.removeCodeBlock"];
+    settings.editorSettings.sidebarMenuHiddenPrimaryActions = { "sql-editor": ids };
     await open();
-    for (const id of ["menu.editor.execute", "editor.contextMenu.executeCodeBlock", "editor.contextMenu.defineCodeBlock", "editor.contextMenu.removeCodeBlock"]) {
+    const more = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="common.more"]');
+    expect(more).not.toBeNull();
+    more!.click();
+    await nextTick();
+    await nextTick();
+    for (const id of ids) {
       expect(document.querySelector(`[data-dbx-context-menu] [data-menu-action="${id}"]`)).toBeNull();
+      expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((item) => item.textContent?.includes(id))).toBe(false);
     }
   });
 });

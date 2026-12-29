@@ -217,6 +217,8 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
     }
 
+    private static final String SPECIFIC_PREFIX = "SPECIFIC:";
+
     private List<ObjectInfo> queryConstrainedObjects(String schema, MetadataListConstraints constraints) {
         return unchecked(() -> {
             List<ObjectInfo> result = new ArrayList<>();
@@ -241,8 +243,13 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 branches.add(procedureSql.toString());
             }
             if (constraints.objectTypeAllowed("FUNCTION")) {
+                // 同名函数可能分布在不同页，必须在 OFFSET/FETCH 之前判定重载。
+                String identity = constraints.hasLimit() || constraints.hasOffset()
+                    ? "CASE WHEN COUNT(*) OVER (PARTITION BY ROUTINENAME) > 1 THEN SPECIFICNAME END"
+                    : "SPECIFICNAME";
                 StringBuilder functionSql = new StringBuilder(
-                    "SELECT ROUTINENAME AS OBJECT_NAME, 'FUNCTION' AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT, SPECIFICNAME AS SPECIFIC_NAME FROM SYSCAT.ROUTINES WHERE "
+                    "SELECT ROUTINENAME AS OBJECT_NAME, 'FUNCTION' AS OBJECT_TYPE, REMARKS AS OBJECT_COMMENT, "
+                        + identity + " AS SPECIFIC_NAME FROM SYSCAT.ROUTINES WHERE "
                         + USER_FUNCTION_PREDICATE
                 );
                 args.add(schema);
@@ -265,7 +272,14 @@ public final class Db2Agent extends AbstractJdbcAgent {
                         ObjectInfo object = new ObjectInfo(objectName, objectType, schema, metadataString(rs, 3));
                         result.add(object);
                         if ("FUNCTION".equals(objectType)) {
-                            functions.add(new FunctionListingRow(object, trimNullable(rs.getString(4))));
+                            String specificName = trimNullable(rs.getString(4));
+                            if (constraints.hasLimit() || constraints.hasOffset()) {
+                                if (specificName != null && !specificName.isEmpty()) {
+                                    object.setSignature(SPECIFIC_PREFIX + specificName);
+                                }
+                            } else {
+                                functions.add(new FunctionListingRow(object, specificName));
+                            }
                         }
                     }
                 }
@@ -791,7 +805,7 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 if (unique) {
                     row.object().setSignature(signaturesBySpecificName.get(row.specificName()));
                 } else if (row.specificName() != null && !row.specificName().isEmpty()) {
-                    row.object().setSignature(row.specificName());
+                    row.object().setSignature(SPECIFIC_PREFIX + row.specificName());
                 }
             }
         }
@@ -859,6 +873,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
             return "";
         }
         String trimmed = trimToEmpty(requestedSignature);
+        if (trimmed.startsWith(SPECIFIC_PREFIX)) {
+            return textBySpecificName.getOrDefault(trimmed.substring(SPECIFIC_PREFIX.length()), "");
+        }
         if (!trimmed.isEmpty() && textBySpecificName.containsKey(trimmed)) {
             return textBySpecificName.get(trimmed);
         }

@@ -540,6 +540,18 @@ pub fn build_create_user_sql(username: &str, password: &str, tablespace: &str) -
 }
 
 pub fn build_drop_object_sql(options: DropObjectSqlOptions) -> String {
+    // Db2 的特定名称是独立的例程标识符，不能拼入参数类型列表。
+    if options.database_type == Some(DatabaseType::Db2) && options.object_type == DatabaseObjectType::Function {
+        if let Some(specific) = options.signature.as_deref().and_then(|s| s.strip_prefix("SPECIFIC:")) {
+            let name = qualified_name_with_quote(
+                options.database_type,
+                options.schema.as_deref(),
+                specific,
+                options.identifier_quote.as_deref(),
+            );
+            return format!("DROP SPECIFIC FUNCTION {name};");
+        }
+    }
     let signature =
         if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase | DatabaseType::Db2))
             && matches!(options.object_type, DatabaseObjectType::Function | DatabaseObjectType::Procedure)
@@ -2848,6 +2860,8 @@ mod tests {
             "DROP FUNCTION \"APP\".\"CALC_BONUS\";"
         );
         for (signature, expected) in [
+            ("SPECIFIC:CALC_TAX_INT", "DROP SPECIFIC FUNCTION \"APP\".\"CALC_TAX_INT\";"),
+            ("SPECIFIC:A\"B", "DROP SPECIFIC FUNCTION \"APP\".\"A\"\"B\";"),
             ("", "DROP FUNCTION \"APP\".\"CALC_TAX\"();"),
             ("INTEGER, VARCHAR", "DROP FUNCTION \"APP\".\"CALC_TAX\"(INTEGER, VARCHAR);"),
         ] {

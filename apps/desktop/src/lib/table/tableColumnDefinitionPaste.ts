@@ -400,3 +400,58 @@ export function parseTableColumnDefinitions(text: string, existingNames: readonl
 export function createPastedColumnDrafts(columns: readonly PastedColumnDefinition[], createId: () => string): EditableStructureColumn[] {
   return columns.map((column) => ({ ...column, id: `new:${createId()}`, extra: { ...column.extra }, enumValues: column.enumValues ? [...column.enumValues] : undefined }));
 }
+
+function pasteNameKey(name: string) {
+  return tableStructureIdentifierComparisonKey(name, "mysql");
+}
+
+/** Only a unique, editable target may be replaced. A pending rename also
+ * reserves its old name so paste cannot accidentally reuse it before Save. */
+export function planTableColumnPaste(text: string, existing: readonly EditableStructureColumn[]) {
+  const byName = new Map<string, EditableStructureColumn>();
+  const blocked: string[] = [];
+  for (const column of existing) {
+    const key = pasteNameKey(column.name);
+    if (column.original && pasteNameKey(column.original.name) !== key) blocked.push(column.original.name);
+    if (byName.has(key) || column.markedForDrop || column.extra.generated !== undefined || /\b(?:(?:VIRTUAL|STORED) GENERATED|GENERATED ALWAYS AS)\b/i.test(column.original?.extra ?? "")) blocked.push(column.name);
+    byName.set(key, column);
+  }
+  const parsed = parseTableColumnDefinitions(text, blocked);
+  const replacements = new Map<string, EditableStructureColumn>();
+  for (const column of parsed.columns) {
+    const target = byName.get(pasteNameKey(column.name));
+    if (!target) continue;
+    // Primary keys cannot be made nullable or assigned a NULL default.
+    if (target.isPrimaryKey && column.isNullable) {
+      return { ...parseTableColumnDefinitions(text, [column.name]), replacements: new Map<string, EditableStructureColumn>(), confirmation: "" };
+    }
+    replacements.set(column.name, target);
+  }
+  // The approval applies to this input and these exact drafts, not to new
+  // matches after a metadata refresh or concurrent edit.
+  const confirmation = replacements.size ? JSON.stringify([text, ...replacements.values()]) : "";
+  return { ...parsed, replacements, confirmation };
+}
+
+export function prepareTableColumnPaste(text: string, existing: readonly EditableStructureColumn[], confirmation: string, createId: () => string) {
+  const plan = planTableColumnPaste(text, existing);
+  if (plan.diagnostics.length || !plan.columns.length || plan.confirmation !== confirmation) return undefined;
+  const additions: EditableStructureColumn[] = [];
+  const replacements = new Map<string, EditableStructureColumn>();
+  for (const definition of plan.columns) {
+    const target = plan.replacements.get(definition.name);
+    if (target) {
+      replacements.set(target.id, {
+        ...definition,
+        id: target.id,
+        name: target.name,
+        original: target.original,
+        originalPosition: target.originalPosition,
+        isPrimaryKey: target.isPrimaryKey,
+      });
+    } else {
+      additions.push(...createPastedColumnDrafts([definition], createId));
+    }
+  }
+  return { additions, replacements };
+}

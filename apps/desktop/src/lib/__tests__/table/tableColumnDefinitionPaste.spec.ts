@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
+import { createPastedColumnDrafts, parseTableColumnDefinitions, planTableColumnPaste, prepareTableColumnPaste } from "@/lib/table/tableColumnDefinitionPaste";
 
 describe("table column paste default literals", () => {
   it.each([
@@ -45,5 +45,43 @@ describe("table column paste default literals", () => {
     expect(result.columns).toHaveLength(5);
     expect(result.columns[1].extra.onUpdateCurrentTimestamp).toBe(true);
     expect(parseTableColumnDefinitions(sql, ["CREATE_TIME"])).toMatchObject({ columns: [], diagnostics: [{ code: "duplicate" }] });
+  });
+});
+
+describe("clipboard replacement", () => {
+  const draft = {
+    ...createPastedColumnDrafts(parseTableColumnDefinitions("UserId int NOT NULL COMMENT 'old'").columns, () => "1")[0]!,
+    id: "existing:UserId",
+    original: { name: "UserId", data_type: "int", is_nullable: false, is_primary_key: true, column_default: null, comment: "old", extra: null },
+    originalPosition: 2,
+    isPrimaryKey: true,
+  };
+  const text = "ALTER TABLE `source` ADD COLUMN `userid` BIGINT NOT NULL COMMENT 'new'; ALTER TABLE `source` ADD COLUMN title VARCHAR(120);";
+
+  it("requires exact confirmation and preserves identity, primary key and original position", () => {
+    const plan = planTableColumnPaste(text, [draft]);
+    expect(plan.replacements.get("userid")).toBe(draft);
+    expect(prepareTableColumnPaste(text, [draft], "", () => "unexpected")).toBeUndefined();
+    const changes = prepareTableColumnPaste(text, [draft], plan.confirmation, () => "2");
+    expect(changes?.replacements.get(draft.id)).toEqual({ ...draft, dataType: "BIGINT", comment: "new" });
+    expect(changes?.additions).toMatchObject([{ name: "title", id: "new:2", dataType: "VARCHAR(120)" }]);
+    expect(draft.comment).toBe("old");
+  });
+
+  it("does not reuse consent after source or target changes", () => {
+    const { confirmation } = planTableColumnPaste(text, [draft]);
+    expect(prepareTableColumnPaste(text.replace("BIGINT", "INT"), [draft], confirmation, () => "2")).toBeUndefined();
+    expect(prepareTableColumnPaste(text, [{ ...draft, comment: "edited" }], confirmation, () => "2")).toBeUndefined();
+    expect(prepareTableColumnPaste(text, [], confirmation, () => "2")).toBeUndefined();
+  });
+
+  it("keeps new-only paste immediate and rejects ambiguous, dropped, generated and nullable primary targets atomically", () => {
+    expect(prepareTableColumnPaste("title VARCHAR(20)", [draft], "", () => "3")?.additions).toMatchObject([{ id: "new:3", name: "title" }]);
+    for (const existing of [[draft, draft], [{ ...draft, markedForDrop: true }], [{ ...draft, name: "renamed" }], [{ ...draft, extra: { generated: { expression: "2+2" } } }]]) {
+      expect(planTableColumnPaste(text, existing).columns).toHaveLength(0);
+    }
+    for (const invalid of ["userid INT NULL, title TEXT", "userid INT NOT NULL, UserId INT NOT NULL", "userid INT NOT NULL, title TEXT; DROP TABLE users"]) {
+      expect(planTableColumnPaste(invalid, [draft]).columns).toHaveLength(0);
+    }
   });
 });

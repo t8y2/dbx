@@ -19,7 +19,7 @@ import StructureCellPopup from "./StructureCellPopup.vue";
 import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
-import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
+import { planTableColumnPaste, prepareTableColumnPaste } from "@/lib/table/tableColumnDefinitionPaste";
 import { resolveNextEditorToolbarTier, type EditorToolbarTier } from "@/lib/tabs/editorToolbarLayout";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import {
@@ -766,6 +766,7 @@ async function authorizeStarRocksLayoutCopy(sql: string): Promise<boolean> {
 }
 const copyColumnsDialogOpen = ref(false);
 const pasteColumnsDialogOpen = ref(false);
+const pasteColumnsInitialText = ref("");
 const copySourceConnectionId = ref("");
 const copySourceDatabase = ref("");
 const copySourceSchema = ref("");
@@ -5755,36 +5756,39 @@ function toggleCopySourceColumns() {
   selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? selectedTypes : [...copyableSourceColumnNames.value, ...selectedTypes];
 }
 
-function applyColumnDefinitions(text: string, reportDiagnostics = false): boolean {
+function openPasteColumns(text = "") {
+  pasteColumnsInitialText.value = text;
+  pasteColumnsDialogOpen.value = true;
+}
+
+function applyColumnDefinitions(text: string, confirmation: string): boolean {
   if (!canPasteColumns.value || activeTab.value !== "columns") return false;
-  // Revalidate at commit time, including names of drop-marked columns. Import
-  // must never implicitly replace a field or use a stale dialog preview.
-  const result = parseTableColumnDefinitions(
-    text,
-    columns.value.map((column) => column.name),
-  );
-  const diagnostic = result.diagnostics[0];
-  if (diagnostic || !result.columns.length) {
-    if (diagnostic && reportDiagnostics) toast(t(`tableColumnPaste.${diagnostic.code}`), 5000);
-    return false;
-  }
-  const drafts = createPastedColumnDrafts(result.columns, uuid);
-  columns.value.splice(resolveInsertColumnIndex(columns.value, selectedColumnId.value), 0, ...drafts);
-  selectSingleColumn(drafts[drafts.length - 1]);
-  if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
+  const changes = prepareTableColumnPaste(text, columns.value, confirmation, uuid);
+  if (!changes) return false;
+  const { additions, replacements } = changes;
+  const next = columns.value.map((column) => replacements.get(column.id) ?? column);
+  next.splice(resolveInsertColumnIndex(next, selectedColumnId.value), 0, ...additions);
+  columns.value = next;
+  const selected = additions[additions.length - 1] ?? [...replacements.values()][replacements.size - 1];
+  if (selected) selectSingleColumn(selected);
+  if (additions.length && usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
   return true;
 }
 
-function applyPastedColumns(text: string) {
-  if (pasteColumnsDialogOpen.value && applyColumnDefinitions(text)) pasteColumnsDialogOpen.value = false;
+function applyPastedColumns(text: string, confirmation: string) {
+  if (pasteColumnsDialogOpen.value && applyColumnDefinitions(text, confirmation)) pasteColumnsDialogOpen.value = false;
 }
 
 function onColumnGridPaste(event: ClipboardEvent) {
-  if (event.defaultPrevented || !canPasteColumns.value || eventTargetUsesNativeClipboard(event)) return;
+  if (event.defaultPrevented || !canPasteColumns.value || pasteColumnsDialogOpen.value || activeTab.value !== "columns" || eventTargetUsesNativeClipboard(event)) return;
   const text = event.clipboardData?.getData("text/plain");
   if (!text?.trim()) return;
   event.preventDefault();
-  applyColumnDefinitions(text, true);
+  const plan = planTableColumnPaste(text, columns.value);
+  const diagnostic = plan.diagnostics[0];
+  if (diagnostic) toast(t(`tableColumnPaste.${diagnostic.code}`), 5000);
+  else if (plan.replacements.size) openPasteColumns(text);
+  else applyColumnDefinitions(text, "");
 }
 
 function applyCopiedColumns() {
@@ -10049,7 +10053,7 @@ watch(
                 :title="t('tableColumnPaste.title')"
                 :aria-label="t('tableColumnPaste.title')"
                 data-column-paste-button
-                @click="pasteColumnsDialogOpen = true"
+                @click="openPasteColumns()"
               >
                 <ClipboardList :class="structureIconClass" />
                 <span class="structure-toolbar-label">{{ t("tableColumnPaste.title") }}</span>
@@ -11924,7 +11928,7 @@ watch(
     </div>
 
     <DataGridCopyColumnNamesDialog v-model:open="copyColumnNamesDialogOpen" :column-names="copyableStructureColumnNames" :database-type="databaseType" :column-comments="copyableStructureColumnComments" @copy="copyColumnNamesText" />
-    <TableColumnPasteDialog v-model:open="pasteColumnsDialogOpen" :disabled="!canPasteColumns" :existing-names="columns.map((column) => column.name)" @import="applyPastedColumns" />
+    <TableColumnPasteDialog v-model:open="pasteColumnsDialogOpen" :disabled="!canPasteColumns" :existing-columns="columns" :initial-text="pasteColumnsInitialText" @import="applyPastedColumns" />
     <Dialog v-model:open="copyColumnsDialogOpen">
       <DialogContent class="max-w-xl">
         <DialogHeader>

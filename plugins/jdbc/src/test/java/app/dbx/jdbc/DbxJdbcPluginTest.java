@@ -2135,7 +2135,7 @@ final class DbxJdbcPluginTest {
                 metadataProps.putAll(info);
                 DriverPropertyInfo secret = new DriverPropertyInfo("keyStorePwd", info.getProperty("keyStorePwd"));
                 secret.choices = new String[] {secret.value};
-                return new DriverPropertyInfo[] {secret};
+                return new DriverPropertyInfo[] {secret, new DriverPropertyInfo("passcode", info.getProperty("passcode"))};
             }
             @Override public int getMajorVersion() { return 1; }
             @Override public int getMinorVersion() { return 0; }
@@ -2199,6 +2199,7 @@ final class DbxJdbcPluginTest {
               "jdbc_driver_properties": {
                 "jdbcx.extension.whitelist": "shell,script,web,mcp",
                 "keyStorePwd": "metadata-secret",
+                "passcode": "driver-passcode",
                 "sm4Mode": "CBC"
               }
             }
@@ -2238,8 +2239,11 @@ final class DbxJdbcPluginTest {
             assertEquals("help,var,version", metadataProps.getProperty("jdbcx.extension.whitelist"));
             assertEquals("CBC", metadataProps.getProperty("sm4Mode"));
             assertEquals("metadata-secret", metadataProps.getProperty("keyStorePwd"));
+            assertEquals("driver-passcode", metadataProps.getProperty("passcode"));
             assertTrue(metadata.path("result").path(0).path("secret").asBoolean());
+            assertTrue(metadata.path("result").path(1).path("secret").asBoolean());
             assertFalse(metadata.toString().contains("metadata-secret"));
+            assertFalse(metadata.toString().contains("driver-passcode"));
             assertEquals(3, capturedProps.size());
 
             JsonNode resJdbcx = request("testConnection", "{\"connection\":" + connJdbcxAttempt + "}");

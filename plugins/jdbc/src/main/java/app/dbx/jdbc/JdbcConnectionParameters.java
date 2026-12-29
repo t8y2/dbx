@@ -21,10 +21,10 @@ public final class JdbcConnectionParameters {
         if (information == null) return result;
         for (DriverPropertyInfo property : information) {
             if (property == null || property.name == null || property.name.isBlank()) continue;
-            String name = property.name.toLowerCase(Locale.ROOT);
+            String name = property.name.trim().toLowerCase(Locale.ROOT);
             // Authentication already has dedicated fields in the connection form.
             if (name.equals("user") || name.equals("username") || name.equals("password")) continue;
-            boolean secret = name.matches(".*(password|passwd|pwd|token|secret|credential|private.?key|pvt.?key|access.?key|api.?key).*");
+            boolean secret = name.matches("pass|passcode|key|logdata|.*(password|passwd|passphrase|pwd|token|secret|credential|private.?key|pvt.?key|access.?key|api.?key).*");
             Map<String, Object> definition = new LinkedHashMap<>();
             definition.put("name", property.name);
             definition.put("description", property.description == null ? "" : property.description);

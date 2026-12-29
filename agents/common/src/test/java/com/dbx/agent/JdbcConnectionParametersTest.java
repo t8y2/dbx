@@ -47,6 +47,20 @@ class JdbcConnectionParametersTest {
         assertFalse(result.get(0).containsKey("defaultValue")); assertFalse(result.get(0).containsKey("choices"));
         assertFalse(result.toString().contains("echoed-secret"));
     }
+    @Test void hidesDriverCredentialAliasesWithoutHidingKeyStorePaths() throws SQLException {
+        for (String name : List.of("pass", "PassCode", "key", "LOGDATA", "keyStorePassphrase")) {
+            DriverPropertyInfo secret = new DriverPropertyInfo(name, "driver-secret");
+            secret.choices = new String[] {"driver-secret"};
+            DriverPropertyInfo path = new DriverPropertyInfo("keyStorePath", "/opt/keystore");
+            List<Map<String, Object>> result = JdbcConnectionParameters.describe(
+                driver(new DriverPropertyInfo[] {secret, path}), "jdbc:test://unreachable/db", context()
+            );
+            assertEquals(true, result.get(0).get("secret"));
+            assertFalse(result.get(0).containsKey("defaultValue"));
+            assertFalse(result.get(0).containsKey("choices"));
+            assertEquals("/opt/keystore", result.get(1).get("defaultValue"));
+        }
+    }
     @Test void toleratesMissingOrIncompleteDriverMetadata() throws SQLException {
         assertTrue(JdbcConnectionParameters.describe(driver(null), "jdbc:test://unreachable/db", context()).isEmpty());
         DriverPropertyInfo empty = new DriverPropertyInfo("", null);

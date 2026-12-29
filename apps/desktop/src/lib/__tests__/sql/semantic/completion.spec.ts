@@ -529,6 +529,21 @@ WHERE a.id = b.fk_kpi_set_score_id`,
     expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["id", "label"]);
   });
 
+  it.each(["EXEC dbo.MyProc", "EXECUTE dbo.MyProc @id = 1", "EXEC dbo.MyProc\nGO"])("completes columns in the SELECT after %s without a semicolon", (call) => {
+    const columnsByTable = new Map([["Orders", [{ name: "CustomerId", table: "Orders" }]]]);
+    const { context, items } = semanticCompletion(`${call}\nSELECT * FROM Orders o WHERE o.cust|`, { columnsByTable }, { databaseType: "sqlserver" });
+
+    expect(context.contextKind).toBe("alias_column");
+    expect(items.filter((item) => item.type === "column").map((item) => item.label)).toEqual(["CustomerId"]);
+  });
+
+  it("keeps procedure completion inside EXEC before a following SELECT", () => {
+    const { context } = semanticCompletion("EXEC dbo.MyP|\nSELECT * FROM Orders", {}, { databaseType: "sqlserver" });
+
+    expect(context.contextKind).toBe("exec");
+    expect(context.exclusiveRoutineSuggestions).toBe(true);
+  });
+
   it("loads real SQL Server columns after aliased table hints", () => {
     const columnsByTable = new Map<string, SqlCompletionColumn[]>([["users", ["id", "name", "email"].map((name) => ({ name, table: "users" }))]]);
 

@@ -507,6 +507,12 @@ pub fn prepare_data_grid_save_for_driver_profile(
     if crate::sql_dialect::is_tdengine_jdbc(options.database_type, driver_profile) {
         options.database_type = Some(DatabaseType::Tdengine);
     }
+    // The desktop uses the Informix dialect for GBase 8s connections.
+    if options.database_type == Some(DatabaseType::Informix)
+        && driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case("gbase8s"))
+    {
+        options.database_type = Some(DatabaseType::Gbase8s);
+    }
     let validation_error =
         prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
@@ -3102,6 +3108,28 @@ fn is_json_document_column(column_info: Option<&DataGridColumnInfo>) -> bool {
     })
 }
 
+// The DM JDBC agent renders SYSGEO.ST_GEOMETRY as a constructor. Rebuild it from
+// typed fields so neither unrelated text columns nor arbitrary SQL are replayed.
+pub fn format_dameng_geometry_literal(value: &Value, column_type: Option<&str>) -> Option<String> {
+    let ty = column_type?.trim();
+    if !["ST_GEOMETRY", "SYSGEO.ST_GEOMETRY", r#""SYSGEO"."ST_GEOMETRY""#]
+        .iter()
+        .any(|name| ty.eq_ignore_ascii_case(name))
+    {
+        return None;
+    }
+    let args = value.as_str()?.strip_prefix("sysgeo.ST_GEOMETRY(")?.strip_suffix(')')?;
+    let (srid, rest) = args.split_once(',')?;
+    let (wkb, kind) = rest.split_once(',')?;
+    let srid = srid.parse::<i32>().ok()?;
+    let kind = kind.parse::<i32>().ok()?;
+    let hex = wkb.strip_prefix("0x")?;
+    if hex.is_empty() || hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("sysgeo.ST_GEOMETRY({srid},0x{hex},{kind})"))
+}
+
 pub fn format_grid_sql_literal(
     value: &Value,
     database_type: Option<DatabaseType>,
@@ -3194,6 +3222,18 @@ pub(crate) fn format_grid_sql_literal_with_context(
         return format_pg_array_sql_literal(arr);
     }
     let text = value.as_str().map_or_else(|| value.to_string(), ToString::to_string);
+    // GBase 8s parses character literals according to the session's DBDATE.
+    // Construct a DATE from unambiguous components for both writes and predicates.
+    if database_type == Some(DatabaseType::Gbase8s)
+        && column_info.is_some_and(|column| column.data_type.trim().eq_ignore_ascii_case("date"))
+        && text.len() == 10
+    {
+        if let Ok(date) = NaiveDate::parse_from_str(&text, "%Y-%m-%d") {
+            if date.year() >= 1000 && text == date.to_string() {
+                return format!("MDY({}, {}, {})", date.month(), date.day(), date.year());
+            }
+        }
+    }
     if database_type == Some(DatabaseType::Iotdb)
         && column_info.is_some_and(|column| {
             column.data_type.trim().split(['(', ' ']).next().is_some_and(|base| base.eq_ignore_ascii_case("timestamp"))
@@ -3260,6 +3300,11 @@ pub(crate) fn format_grid_sql_literal_with_context(
     }
     if text.is_empty() {
         return if database_type == Some(DatabaseType::SqlServer) { "N''" } else { "''" }.to_string();
+    }
+    if database_type == Some(DatabaseType::Dameng) {
+        if let Some(literal) = format_dameng_geometry_literal(value, column_info.map(|c| c.data_type.as_str())) {
+            return literal;
+        }
     }
     // MySQL geometry columns: wrap WKT text with ST_GeomFromText()
     if is_mysql_geometry_literal_database(database_type)
@@ -7283,6 +7328,19 @@ mod tests {
             build_data_grid_copy_update_statements(options),
             vec!["UPDATE [dbx].[dbo].[player states] SET [state] = N'ready' WHERE [role id] = 42;"]
         );
+    }
+
+    #[test]
+    fn dameng_geometry_grid_copy_and_save_require_typed_wkb() {
+        let shape = "sysgeo.ST_GEOMETRY(4326,0x01020000,3)";
+        let db = Some(DatabaseType::Dameng);
+        let geometry = column("shape", "SYSGEO.ST_GEOMETRY", true, None);
+        let text = column("shape", "VARCHAR", true, None);
+        assert_eq!(super::format_grid_copy_insert_sql_literal(&json!(shape), db, Some(&geometry), None), shape);
+        assert_eq!(super::format_grid_sql_literal(&json!(shape), db, Some(&geometry)), shape);
+        assert_eq!(super::format_grid_sql_literal(&json!(shape), db, Some(&text)), format!("'{shape}'"));
+        let invalid = "sysgeo.ST_GEOMETRY(4326,0x01 + 1,3)";
+        assert_eq!(super::format_grid_sql_literal(&json!(invalid), db, Some(&geometry)), format!("'{invalid}'"));
     }
 
     #[test]
@@ -12101,6 +12159,67 @@ mod tests {
                 "INSERT INTO \"tenant_b\".\"TBLCUSPOSTMATERIALLOG\" (\"MONO\", \"ID\") VALUES ('dbx-insert-check', 461936049002043);",
             ]
         );
+    }
+
+    #[test]
+    fn gbase8s_date_edits_do_not_depend_on_session_dbdate() {
+        let save = |db, profile| {
+            prepare_data_grid_save_for_driver_profile(
+                DataGridSaveStatementOptions {
+                    database_type: Some(db),
+                    identifier_quote: Some(String::new()),
+                    compatibility_mode: None,
+                    server_version: None,
+                    table_meta: DataGridTableMeta {
+                        catalog: None,
+                        database: None,
+                        schema: None,
+                        table_name: "activity_vote_record".to_string(),
+                        primary_keys: vec!["id".to_string()],
+                        columns: Some(vec![
+                            column("id", "integer", false, None),
+                            column("created_date", "DATE", true, None),
+                        ]),
+                    },
+                    columns: vec!["id".to_string(), "created_date".to_string()],
+                    source_columns: None,
+                    rows: vec![vec![json!(1), Value::Null]],
+                    dirty_rows: vec![(0, vec![(1, json!("2026-11-09"))])],
+                    deleted_rows: vec![],
+                    new_rows: vec![vec![json!(2), json!("2024-02-29")]],
+                    include_database_name: false,
+                },
+                profile,
+            )
+        };
+        for result in [save(DatabaseType::Gbase8s, None), save(DatabaseType::Informix, Some("GBASE8S"))] {
+            assert_eq!(result.validation_error, None);
+            assert_eq!(
+                result.statements,
+                vec![
+                    "UPDATE activity_vote_record SET created_date = MDY(11, 9, 2026) WHERE id = 1;",
+                    "INSERT INTO activity_vote_record (id, created_date) VALUES (2, MDY(2, 29, 2024));"
+                ]
+            );
+            assert_eq!(
+                result.rollback_statements[1],
+                "UPDATE activity_vote_record SET created_date = NULL WHERE id = 1 AND created_date = MDY(11, 9, 2026);"
+            );
+        }
+        assert!(save(DatabaseType::Informix, None).statements[0].contains("created_date = '2026-11-09'"));
+        for (ty, value) in [
+            ("DATETIME", "2026-11-09"),
+            ("VARCHAR", "2026-11-09"),
+            ("DATE", "2026-02-29"),
+            ("DATE", "2026-11-09 15:32:00"),
+            ("DATE", "2026-11-09; DROP"),
+        ] {
+            let column = column("created_date", ty, true, None);
+            assert_eq!(
+                super::format_grid_sql_literal(&json!(value), Some(DatabaseType::Gbase8s), Some(&column)),
+                format!("'{value}'")
+            );
+        }
     }
 
     #[test]

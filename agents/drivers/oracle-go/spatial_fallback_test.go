@@ -52,7 +52,7 @@ ORA-06512: at "MDSYS.SDO_UTIL", line 318`), want: false},
 }
 
 func TestOracleGeometryFunctionFallbackSQLKeepsOtherValueRewrites(t *testing.T) {
-	loadColumns := func(schema, table string) ([]oracleColumnMeta, error) {
+	loadColumns := func(schema, table, link string) ([]oracleColumnMeta, error) {
 		return []oracleColumnMeta{
 			{Name: "ID", DataType: "NUMBER"},
 			{Name: "GEOM", DataType: "SDO_GEOMETRY", DataTypeOwner: "MDSYS"},

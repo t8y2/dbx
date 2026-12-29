@@ -535,7 +535,7 @@ type oracleColumnMeta struct {
 	GeometryPlaceholder bool
 }
 
-type oracleColumnMetaLoader func(schema, table string) ([]oracleColumnMeta, error)
+type oracleColumnMetaLoader func(schema, table, link string) ([]oracleColumnMeta, error)
 
 type databaseInfo struct {
 	Name string `json:"name"`
@@ -3422,25 +3422,42 @@ func (s *server) getTableCommentByName(schema, table string) (*string, bool, err
 	return &comment.String, true, nil
 }
 
-func (s *server) loadOracleColumnMeta(schema, table string) ([]oracleColumnMeta, error) {
+func (s *server) loadOracleColumnMeta(schema, table, link string) ([]oracleColumnMeta, error) {
+	// The remote user can differ from both the local user and current schema.
+	// Never expand a remote star from the columns of a local namesake.
+	if link != "" {
+		return s.loadOracleColumnMetaByName(schema, table, link)
+	}
 	schema, err := s.normalizeSchema(schema)
 	if err != nil {
 		return nil, err
 	}
 	exact, uppercase, hasUppercaseFallback := oracleObjectNameCandidates(table)
-	result, err := s.loadOracleColumnMetaByName(schema, exact)
+	result, err := s.loadOracleColumnMetaByName(schema, exact, "")
 	if err != nil || len(result) > 0 || !hasUppercaseFallback {
 		return result, err
 	}
-	return s.loadOracleColumnMetaByName(schema, uppercase)
+	return s.loadOracleColumnMetaByName(schema, uppercase, "")
 }
 
-func (s *server) loadOracleColumnMetaByName(schema, table string) ([]oracleColumnMeta, error) {
-	rows, err := s.queryRows(`
+func (s *server) loadOracleColumnMetaByName(schema, table, link string) ([]oracleColumnMeta, error) {
+	// Only the identifier tokens returned by parseOracleDatabaseLinkSuffix
+	// may enter the dictionary view name. Table and owner remain bind values.
+	query := `
 SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER, COLUMN_ID
-FROM ALL_TAB_COLUMNS
+FROM ALL_TAB_COLUMNS` + link + `
 WHERE OWNER = :1 AND TABLE_NAME = :2
-ORDER BY COLUMN_ID`, []any{schema, table})
+ORDER BY COLUMN_ID`
+	args := []any{schema, table}
+	if link != "" && schema == "" {
+		query = `
+SELECT COLUMN_NAME, DATA_TYPE, DATA_TYPE_OWNER, COLUMN_ID
+FROM USER_TAB_COLUMNS` + link + `
+WHERE TABLE_NAME = :1
+ORDER BY COLUMN_ID`
+		args = []any{table}
+	}
+	rows, err := s.queryRows(query, args)
 	if err != nil {
 		return nil, err
 	}
@@ -3458,6 +3475,9 @@ ORDER BY COLUMN_ID`, []any{schema, table})
 		if dataTypeOwner.Valid {
 			item.DataTypeOwner = dataTypeOwner.String
 		}
+		// A remote SDE object cannot be passed to a local ST_AsText
+		// function over a database link. Keep scalar columns readable.
+		item.GeometryPlaceholder = link != "" && isOracleSTGeometry(item)
 		result = append(result, item)
 	}
 	return result, rows.Err()
@@ -5790,8 +5810,8 @@ func oracleGeometryFunctionFallbackSQL(sqlText string, loadColumns oracleColumnM
 }
 
 func oracleGeometryPlaceholderLoader(loadColumns oracleColumnMetaLoader) oracleColumnMetaLoader {
-	return func(schema, table string) ([]oracleColumnMeta, error) {
-		columns, err := loadColumns(schema, table)
+	return func(schema, table, link string) ([]oracleColumnMeta, error) {
+		columns, err := loadColumns(schema, table, link)
 		if err != nil {
 			return nil, err
 		}
@@ -5866,7 +5886,7 @@ func rewriteOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLoader, 
 }
 
 func rewriteOracleSelectSQLDepth(sqlText string, loadColumns oracleColumnMetaLoader, deferLOBs bool, depth int) (string, bool, error) {
-	if depth > 8 {
+	if depth > 8 || (depth == 0 && oracleUnsafeLinkedProjection(sqlText)) {
 		return sqlText, false, nil
 	}
 	if rewritten, changed, handled, err := rewriteDirectOracleSelectSQL(sqlText, loadColumns, deferLOBs, false); handled || err != nil {
@@ -6059,7 +6079,7 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 		(formatDates && (strings.TrimSpace(selectListPrefix) != "" || !oraclePlainColumnList(items, tableRef))) {
 		return sqlText, false, true, nil
 	}
-	columns, err := loadColumns(tableRef.Schema, tableRef.Table)
+	columns, err := loadColumns(tableRef.Schema, tableRef.Table, tableRef.Link)
 	if err != nil {
 		return "", false, true, err
 	}
@@ -6076,10 +6096,10 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 	var builder strings.Builder
 	builder.WriteString(sqlText[:selectStart])
 	// SELECT* has no separator; after expansion the first token can be CASE.
-	if selectListPrefix == "" {
+	builder.WriteString(selectListPrefix)
+	if selectListPrefix == "" || !isSQLWhitespace(selectListPrefix[len(selectListPrefix)-1]) {
 		builder.WriteByte(' ')
 	}
-	builder.WriteString(selectListPrefix)
 	if gridRowID {
 		builder.WriteString(oracleGridRowID + ", ")
 	}
@@ -6090,6 +6110,7 @@ func rewriteDirectOracleSelectSQL(sqlText string, loadColumns oracleColumnMetaLo
 }
 
 type oracleTableRef struct {
+	Link      string
 	Schema    string
 	Table     string
 	Alias     string
@@ -6149,7 +6170,15 @@ func parseOracleTableRef(fromSQL string, bare bool) (oracleTableRef, bool) {
 		ref.Table = second.Name
 		pos = skipSQLWhitespace(fromSQL, afterSecond)
 	}
-	pos = parseOracleDatabaseLinkSuffix(fromSQL, pos)
+	if pos < len(fromSQL) && fromSQL[pos] == '@' {
+		end := parseOracleDatabaseLinkSuffix(fromSQL, pos)
+		if end == pos {
+			return oracleTableRef{}, false
+		}
+		ref.Link = fromSQL[pos:end]
+		fromSQL = trimLeadingSQLComments(fromSQL[end:])
+		pos = 0
+	}
 	if pos < len(fromSQL) {
 		if strings.HasPrefix(strings.TrimLeft(fromSQL[pos:], " \t\r\n"), ",") {
 			return oracleTableRef{}, false
@@ -6184,6 +6213,37 @@ func parseOracleTableRef(fromSQL string, bare bool) (oracleTableRef, bool) {
 	return ref, !bare || oracleSelectEnd(fromSQL[pos:])
 }
 
+// A remote object placeholder keeps NULLs distinct, but not two different
+// non-NULL values. Check the entire query before descending into wrappers:
+// DISTINCT, grouping or set operators outside the linked SELECT could
+// otherwise merge rows. A retry must not advance a sequence either.
+func oracleUnsafeLinkedProjection(sqlText string) bool {
+	if !strings.Contains(sqlText, "@") {
+		return false
+	}
+	source := plDebugNativeSource{}
+	for i, line := range strings.Split(sqlText, "\n") {
+		source.Lines = append(source.Lines, plDebugNativeSourceLine{Number: int64(i + 1), Text: line})
+	}
+	tokens, err := plDebugNativeSourceTokens(source)
+	if err != nil {
+		return true
+	}
+	linked, unsafe := false, false
+	for _, token := range tokens {
+		if token.Quoted || token.Literal {
+			continue
+		}
+		switch token.Text {
+		case "@":
+			linked = true
+		case "DISTINCT", "UNIQUE", "GROUP", "UNION", "INTERSECT", "MINUS", "EXCEPT", "NEXTVAL", "CURRVAL":
+			unsafe = true
+		}
+	}
+	return linked && unsafe
+}
+
 // parseOracleDatabaseLinkSuffix consumes the `@link` (or `@!link`) suffix of a
 // remote table reference so that the alias written after the link is still
 // recognized (issues #9171 / #9344). Without it `schema.table@link t` parsed as
@@ -6191,8 +6251,8 @@ func parseOracleTableRef(fromSQL string, bare bool) (oracleTableRef, bool) {
 // the table and go-ora panicked on the user-defined type columns the value
 // rewrite is meant to substitute.
 //
-// A suffix that cannot be read as a link name is left in place, which keeps the
-// previous shape for connect-string links and other unparsable spellings.
+// Only accept complete identifier paths here. The suffix is also used after
+// the dictionary view name, so never include aliases, clauses or comments.
 func parseOracleDatabaseLinkSuffix(fromSQL string, pos int) int {
 	if pos >= len(fromSQL) || fromSQL[pos] != '@' {
 		return pos
@@ -6203,10 +6263,30 @@ func parseOracleDatabaseLinkSuffix(fromSQL string, pos int) int {
 		// the link itself is resolved.
 		linkStart++
 	}
-	if _, afterLink, ok := readOracleIdentifierToken(fromSQL, linkStart); ok {
-		return skipSQLWhitespace(fromSQL, afterLink)
+	qualified := false
+	for {
+		token, end, ok := readOracleIdentifierToken(fromSQL, linkStart)
+		if !ok || token.Name == "" {
+			return pos
+		}
+		// Oracle permits one @connection_qualifier after the database domain.
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '@' {
+			qualified = true
+			linkStart = end + 1
+			continue
+		}
+		if !qualified && end < len(fromSQL) && fromSQL[end] == '.' {
+			linkStart = end + 1
+			continue
+		}
+		if strings.HasPrefix(fromSQL[end:], "/*") || strings.HasPrefix(fromSQL[end:], "--") {
+			return end
+		}
+		if end < len(fromSQL) && !isSQLWhitespace(fromSQL[end]) && !strings.ContainsRune(";,)", rune(fromSQL[end])) {
+			return pos
+		}
+		return end
 	}
-	return pos
 }
 
 func splitOracleSelectListModifier(selectList string) (string, string) {

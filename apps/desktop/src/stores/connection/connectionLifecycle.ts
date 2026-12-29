@@ -133,7 +133,7 @@ export function createConnectionLifecycle({
   const userClosedConnectionIds = ref<Set<string>>(new Set());
   const lastConnectionHealthCheckAt = ref<Record<string, number>>({});
   const connectionHealthChecks = new Map<string, { revision: number; promise: Promise<boolean> }>();
-  const { warmConnection, clearPoolWarmup } = createPoolWarmup((id) => connectedIds.value.has(id));
+  const { warmConnection, pendingConnectionWarmup, clearPoolWarmup } = createPoolWarmup((id) => connectedIds.value.has(id));
   const connectingIds = ref<Set<string>>(new Set());
   const connectInFlight = new Map<string, Promise<void>>();
   // 自动重连冷却：连接 id -> 冷却截止时间（Unix 毫秒）与最近一次失败。
@@ -1306,6 +1306,7 @@ export function createConnectionLifecycle({
     disconnectAndForgetConnectionPassword,
     retirePasswordAfterChange,
     warmConnection,
+    pendingConnectionWarmup,
     clearPoolWarmup,
     setBeforeConnectHandler,
   };

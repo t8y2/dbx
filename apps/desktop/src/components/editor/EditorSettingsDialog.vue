@@ -402,7 +402,7 @@ import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
 import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
-import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
+import { buildMcpResourceTree, selectMcpConnections } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
 import { APP_CUSTOM_UI_COLOR_DEFS, APP_THEME_PALETTES, type AppCornerStyle, type AppCustomUiColors, type AppThemeAppearance, type AppThemeMode, type AppThemePalette } from "@/lib/app/appTheme";
@@ -4815,8 +4815,7 @@ async function refreshAppSupportInfo() {
       ...new Set(
         settingsStore.aiConfigs
           .filter((config) => {
-            const preset = getAiProviderPreset(config.provider, config.endpoint);
-            return config.endpoint.trim() && config.model.trim() && (!preset.requiresApiKey || config.apiKey.trim());
+            return config.endpoint.trim() && config.model.trim() && !isAiConfigMissingRequiredApiKey(config.apiKey, getAiConfigRequiresApiKey(config.provider, config.endpoint));
           })
           .map((config) => getAiProviderPreset(config.provider, config.endpoint).label),
       ),
@@ -5114,7 +5113,7 @@ function stageMcpQueryTimeoutDraft() {
     queryTimeoutSecs: value,
   };
 }
-const mcpSelectableConnections = computed(() => connectionStore.connections);
+const mcpSelectableConnections = computed(() => selectMcpConnections(connectionStore.connections));
 const mcpGroupRows = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout));
 const mcpConnectionGroupIdPaths = computed(() => buildConnectionGroupIdPathMap(connectionStore.sidebarLayout));
 const mcpPolicyControlsDisabled = computed(() =>
@@ -8566,7 +8565,18 @@ async function aiSaveConfig() {
     toast(aiHeadersValidationError.value, 3000);
     return;
   }
-  if (isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) {
+    const raw = "[network] Endpoint is required";
+    aiTestResult.value = "error";
+    aiTestError.value = aiTestErrorText(raw);
+    toast(aiTestErrorPresentationOf(raw, (key) => t(key)).summary || "Endpoint is required", 4000);
+    return;
+  }
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
     toast(t("ai.apiKeyRequired"), 3000);
     return;
   }
@@ -8790,7 +8800,14 @@ async function aiImportMagpieConfigs() {
 }
 
 async function aiTestConn() {
-  if ((aiRequiresApiKey.value && !aiEditApiKey.value.trim()) || (!aiIsCliProvider.value && !aiEditEndpoint.value.trim())) return;
+  if (!aiIsCliProvider.value && !aiEditEndpoint.value.trim()) return;
+  if (!aiIsCliProvider.value && isAiConfigMissingRequiredApiKey(aiEditApiKey.value, aiRequiresApiKey.value)) {
+    aiTestLatency.value = null;
+    aiTestErrorCopied.value = false;
+    aiTestResult.value = "error";
+    aiTestError.value = t("ai.apiKeyRequired");
+    return;
+  }
   if (aiHeadersValidationError.value) {
     aiTestResult.value = "error";
     aiTestError.value = aiHeadersValidationError.value;
@@ -11508,6 +11525,7 @@ onUnmounted(() => {
                     <SelectItem value="comment-inline">{{ t("settings.sidebarObjectInfoModeCommentInline") }}</SelectItem>
                     <SelectItem value="comment-aligned">{{ t("settings.sidebarObjectInfoModeCommentAligned") }}</SelectItem>
                     <SelectItem value="comment-right">{{ t("settings.sidebarObjectInfoModeCommentRight") }}</SelectItem>
+                    <SelectItem value="comment-below">{{ t("settings.sidebarObjectInfoModeCommentBelow") }}</SelectItem>
                     <SelectItem value="size">{{ t("settings.sidebarObjectInfoModeSize") }}</SelectItem>
                     <SelectItem value="comment-and-size">{{ t("settings.sidebarObjectInfoModeCommentAndSize") }}</SelectItem>
                     <SelectItem value="hidden">{{ t("settings.sidebarObjectInfoModeHidden") }}</SelectItem>
@@ -15248,6 +15266,7 @@ LIMIT 100;</pre>
                   </div>
                   <McpDefaultAccessPanel v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-overrides" :mode="mcpExecutionMode" :disabled="mcpPolicyControlsDisabled" @set:mode="onMcpExecutionModeChange" />
                   <section v-if="!mcpAccessPolicyError" data-settings-search-id="mcp-connections" class="rounded-md border bg-background p-3 sm:p-4">
+                    <p v-if="mcpSelectableConnections.length < connectionStore.connections.length" class="mb-3 text-xs text-muted-foreground">{{ t("settings.mcpAccessTreeOneTimeHint") }}</p>
                     <McpAccessTree
                       :policy="mcpPolicyDraft"
                       :layout="connectionStore.sidebarLayout"
@@ -15913,7 +15932,7 @@ LIMIT 100;</pre>
           </template>
           <template v-else>
             <div class="flex min-w-0 flex-1 items-center gap-2">
-              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (aiRequiresApiKey && !aiEditApiKey?.trim()) || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
+              <Button size="sm" variant="outline" :disabled="aiTesting || !!aiCliValidationError || !!aiHeadersValidationError || (!aiIsCliProvider && !aiEditEndpoint?.trim())" @click="aiTestConn">
                 <Loader2 v-if="aiTesting" class="h-3 w-3 animate-spin mr-1" />
                 {{ t("connection.test") }}
               </Button>

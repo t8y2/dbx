@@ -1220,6 +1220,12 @@ mod tests {
                 assert_eq!(buf, expected_req);
                 socket.write_all(resp).await.unwrap();
             }
+            // 最后一段响应只在目标收到 FIN 后才开始，首块和后续块之间均跨过多轮空读。
+            assert_eq!(socket.read(&mut [0]).await.unwrap(), 0);
+            for chunk in [b"END-", b"ACK!"] {
+                tokio::time::sleep(Duration::from_millis(180)).await;
+                socket.write_all(chunk).await.unwrap();
+            }
         });
 
         // Mock HTTP tunnel script relaying open/write/read/close to the real TCP target.
@@ -1269,6 +1275,13 @@ mod tests {
                             let mut buf = [0_u8; 4096];
                             let mut guard = target_stream.lock().await;
                             match guard.as_mut() {
+                                Some(target) if request_line.contains("dbx_write_eof=1") => {
+                                    target.shutdown().await.unwrap();
+                                    stream
+                                        .write_all(b"HTTP/1.1 204 No Content\r\nX-DBX-Tunnel-Write-EOF: 1\r\nConnection: close\r\n\r\n")
+                                        .await
+                                        .unwrap();
+                                }
                                 Some(target) => match timeout(Duration::from_millis(50), target.read(&mut buf)).await {
                                     Ok(Ok(0)) => {
                                         *guard = None;
@@ -1318,6 +1331,10 @@ mod tests {
         .await
         .expect("TDS-like handshake timed out");
 
+        client.shutdown().await.unwrap();
+        let mut tail = Vec::new();
+        timeout(Duration::from_secs(3), client.read_to_end(&mut tail)).await.unwrap().unwrap();
+        assert_eq!(tail, b"END-ACK!");
         drop(client);
         timeout(Duration::from_secs(2), target_task).await.unwrap().unwrap();
         manager.stop_tunnel("tds").await;

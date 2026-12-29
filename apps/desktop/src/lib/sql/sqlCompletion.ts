@@ -4954,10 +4954,11 @@ function isExpressionTailComplete(sql: string, databaseType?: DatabaseType, para
   // a trailing question mark may instead be an operator (e.g. PostgreSQL JSON).
   if (databaseType === "mysql") {
     if (lastChar === "?") return parameterOptions?.enabledSyntaxes?.includes("positional") ?? true;
-    const start = trimmed.lastIndexOf("{") - 1;
-    if (start >= 0 && (trimmed[start] === "$" || trimmed[start] === "#")) {
-      if (!trimmed.includes("}", start)) return false;
-      if (lastChar === "}") return readSqlBracedParameterAt(trimmed, start, parameterOptions)?.end === trimmed.length;
+    if (trimmed.includes("${") || trimmed.includes("#{")) {
+      // A brace inside a quoted identifier is not an unfinished binding.
+      const tokens = tokenizeSqlSemantic(trimmed, "mysql", { mysqlDashCommentRequiresWhitespace: true, parameterOptions: parameterOptions?.enabledSyntaxes ? parameterOptions : { enabledSyntaxes: ["shell"] } });
+      if (lastChar === "}") return tokens[tokens.length - 1]?.kind === "parameter";
+      if (tokens.some((token) => token.text === "{" && trimmed[token.span.start - 1] === "$")) return false;
     }
   }
   if (/[,.(+\-*/%<>=!&|]$/.test(lastChar)) return false;

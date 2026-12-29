@@ -13,6 +13,9 @@ describe.each([false, true])("clause keywords after MySQL placeholders, semantic
     expect(items.slice(0, 2).map((i) => i.label)).toEqual(["ORDER", "ORDER BY"]);
     expect(items.some((i) => i.label === "order_id")).toBe(true);
   });
+  it("ignores placeholder openings inside quoted identifiers", () => {
+    for (const name of ["foo#{bar", "foo${bar"]) expect(complete("SELECT `" + name + "` FROM users WHERE id = 1 ord").items[0]?.label).toBe("ORDER");
+  });
   it("also recognizes a finished join predicate and HAVING clause", () => {
     expect(complete("SELECT * FROM users u JOIN users v ON u.id = ? ord").completionContext.afterJoinCondition).toBe(true);
     expect(complete("SELECT id FROM users GROUP BY id HAVING COUNT(*) > #{min} ord").items[0]?.label).toBe("ORDER");

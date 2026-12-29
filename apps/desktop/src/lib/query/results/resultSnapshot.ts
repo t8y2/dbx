@@ -96,6 +96,7 @@ export function snapshotMetadata(result: SnapshotMetadata): SnapshotMetadata {
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourcePreamble: result.sourcePreamble,
     sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
     batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
     sourceStatementAmbiguous: result.sourceStatementAmbiguous,

@@ -16,6 +16,7 @@ import {
   getSqlCompletionResultValidFor,
   getSqlProcedureCall,
   isSqlLikeCompletionStatement,
+  matchesTableSearch,
   normalizeIdentifierPart,
   postgresCompletionQualifierMatches,
   postgresCompletionSchema,
@@ -60,7 +61,7 @@ import { completionLabelPresentation } from "@/lib/editor/sqlCompletionPresentat
 import { loadRoutineParameters } from "@/lib/table/routineParameters";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { currentExecutableStatementRange } from "@/lib/sql/sqlStatementRanges";
-import { supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
+import { isSchemaAware, supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
 import { isOracleCompletionDatabase, isSequenceCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
@@ -77,6 +78,8 @@ import type { useSettingsStore } from "@/stores/settingsStore";
 import type { useQueryEditorBatchSelection } from "./useQueryEditorBatchSelection";
 import type { useQueryEditorCompletionMetadata } from "./useQueryEditorCompletionMetadata";
 import type { QueryEditorProps } from "./queryEditorTypes";
+
+export type SqlCompletionAsyncLoadingKind = "tables" | "columns" | "metadata";
 
 interface QueryEditorCompletionRuntime {
   codeMirrorCompletionStatus: typeof import("@codemirror/autocomplete").completionStatus | null;
@@ -320,27 +323,87 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   let deferredCompletionTriggerTimer: ReturnType<typeof setTimeout> | null = null;
 
   let completionEpoch = 0;
+  type TableResult = NonNullable<ReturnType<typeof buildCompletionResult>>;
+  let readyTableResult: { doc: Text; position: number; epoch: number; result: TableResult } | undefined;
+
+  type PendingCompletionLoad = { epoch: number; kind: SqlCompletionAsyncLoadingKind };
+  const pendingCompletionLoads = new Set<PendingCompletionLoad>();
+  const asyncLoadingListeners = new Set<() => void>();
+  let lastNotifiedAsyncLoadingKind: SqlCompletionAsyncLoadingKind | null = null;
+
+  function computeAsyncLoadingKind(): SqlCompletionAsyncLoadingKind | null {
+    let hasTables = false;
+    let hasColumns = false;
+    let hasOther = false;
+    for (const load of pendingCompletionLoads) {
+      if (load.epoch !== completionEpoch) continue;
+      if (load.kind === "tables") hasTables = true;
+      else if (load.kind === "columns") hasColumns = true;
+      else hasOther = true;
+    }
+    if (hasTables && !hasColumns) return "tables";
+    if (hasColumns && !hasTables) return "columns";
+    if (hasTables || hasColumns || hasOther) return "metadata";
+    return null;
+  }
+
+  function notifyAsyncLoadingChange(): void {
+    for (const load of pendingCompletionLoads) {
+      if (load.epoch !== completionEpoch) pendingCompletionLoads.delete(load);
+    }
+    const nextKind = computeAsyncLoadingKind();
+    if (nextKind === lastNotifiedAsyncLoadingKind) return;
+    lastNotifiedAsyncLoadingKind = nextKind;
+    for (const listener of asyncLoadingListeners) {
+      listener();
+    }
+  }
+
+  function advanceCompletionEpoch(): number {
+    completionEpoch++;
+    notifyAsyncLoadingChange();
+    return completionEpoch;
+  }
+
+  function beginPendingCompletionLoad(epoch: number, kind: SqlCompletionAsyncLoadingKind): () => void {
+    if (epoch !== completionEpoch) return () => {};
+    const entry: PendingCompletionLoad = { epoch, kind };
+    pendingCompletionLoads.add(entry);
+    notifyAsyncLoadingChange();
+    let finished = false;
+    return () => {
+      if (finished) return;
+      finished = true;
+      pendingCompletionLoads.delete(entry);
+      notifyAsyncLoadingChange();
+    };
+  }
 
   let tableCompletionRefreshActive = false;
 
-  let latestTableCompletionRefresh: (() => Promise<void>) | null = null;
+  let latestTableCompletionRefresh: { run: () => Promise<void>; finish: () => void } | null = null;
 
-  function queueTableCompletionRefresh(task: () => Promise<void>): void {
-    latestTableCompletionRefresh = task;
+  function queueTableCompletionRefresh(run: () => Promise<void>): void {
+    const finish = beginPendingCompletionLoad(completionEpoch, "tables");
+    latestTableCompletionRefresh?.finish();
+    latestTableCompletionRefresh = { run, finish };
     if (tableCompletionRefreshActive) return;
     tableCompletionRefreshActive = true;
     void (async () => {
-      while (latestTableCompletionRefresh) {
-        const next = latestTableCompletionRefresh;
-        latestTableCompletionRefresh = null;
-        await next();
+      try {
+        while (latestTableCompletionRefresh) {
+          const next = latestTableCompletionRefresh;
+          latestTableCompletionRefresh = null;
+          await next.run().finally(next.finish);
+        }
+      } finally {
+        tableCompletionRefreshActive = false;
       }
-    })().finally(() => {
-      tableCompletionRefreshActive = false;
-    });
+    })();
   }
 
   let typedCompletionActivationUntil = 0;
+  let typedCompletionSession = false;
 
   let suppressNextSqlCompletionAutoStartUntil = 0;
 
@@ -350,17 +413,18 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
+    typedCompletionSession = true;
   }
 
   function isTypedCompletionActivation(explicit: boolean) {
-    return explicit && typedCompletionActivationUntil >= Date.now();
+    return explicit && (typedCompletionActivationUntil >= Date.now() || (typedCompletionSession && activeCompletionOrigin === "typing"));
   }
 
   function markCompletionAccepted(item: QueryCompletionItem | BatchColumnSelectionActionItem) {
     clearBatchColumnSelectionSession();
     const shouldContinueCompletion = shouldChainSqlCompletionAfterAccept(item) || (props.databaseType === "sqlserver" && item.type === "keyword" && item.label.toUpperCase() === "USE");
     suppressNextSqlCompletionAutoStartUntil = shouldContinueCompletion ? 0 : Date.now() + 750;
-    completionEpoch++;
+    advanceCompletionEpoch();
   }
 
   function consumeSqlCompletionAutoStartSuppression() {
@@ -384,6 +448,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const quotedBypassPrefix = prefix && queryText ? quotedCompletionFilterPrefix(queryText, prefix) : undefined;
     const bypassFilter = matcherBypass || !!quotedBypassPrefix;
     const resultItems = matcherBypass && prefix ? completionItemsForBypassedFilter(prefix, items) : items;
+    if (resultItems.length === 0) return null;
     return {
       from,
       // Keep CodeMirror's live filtering enabled so an already-open menu follows the typed prefix.
@@ -514,7 +579,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return mergeSqlCompletionQualifierNames(currentSchema ? [currentSchema] : [], connectionStore.lookupLocalCompletionSchemas(props.connectionId, currentDatabase, completionContext.qualifier, MAX_COMPLETION_TABLES));
   }
 
-  function shouldInsertSqlCompletionSpace(item: QueryCompletionItem): boolean {
+  function shouldInsertSqlCompletionSpace(item: QueryCompletionItem, nextCharacter: string): boolean {
+    if (props.databaseType === "neo4j" && nextCharacter === ">" && item.label.toUpperCase() === "RELATIONSHIP") return false;
     if (isGraphQueryDatabase(props.databaseType)) return item.type === "keyword";
     return (
       props.databaseType !== "mongodb" &&
@@ -637,10 +703,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           replaceClosingQuote: "replaceClosingQuote" in item ? item.replaceClosingQuote : undefined,
           replaceSelectWildcard: "replaceSelectWildcard" in item ? item.replaceSelectWildcard : undefined,
         });
+        const nextCharacter = view.state.sliceDoc(replaceTo, replaceTo + 1);
         let insert = appendSqlCompletionSpace(item.apply ?? item.label, {
-          enabled: ("appendSpace" in item && item.appendSpace === true) || (shouldInsertSqlCompletionSpace(item) && settingsStore.editorSettings.insertSpaceAfterCompletion),
+          enabled: ("appendSpace" in item && item.appendSpace === true) || (shouldInsertSqlCompletionSpace(item, nextCharacter) && settingsStore.editorSettings.insertSpaceAfterCompletion),
           itemType: item.type,
-          nextCharacter: view.state.sliceDoc(replaceTo, replaceTo + 1),
+          nextCharacter,
         });
         if (props.databaseType === "mongodb") {
           // A key completion writes its own `: `; re-picking a key in front of an existing one must not double it.
@@ -984,12 +1051,14 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       return provideSoqlCompletions(currentState, position, explicit);
     }
     const hasDatabase = props.database != null;
-    const epoch = ++completionEpoch;
+    const ready = readyTableResult;
+    readyTableResult = undefined;
+    const epoch = advanceCompletionEpoch();
     context.addEventListener(
       "abort",
       () => {
         if (epoch !== completionEpoch) return;
-        completionEpoch++;
+        advanceCompletionEpoch();
         cancelEditorSqlCompletionAnalysis();
       },
       { onDocChange: true },
@@ -1209,23 +1278,29 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
 
       const tableNameCompletion = isTableNameCompletionContext(completionContext);
-      const shouldResolveColumnCompletion = shouldResolveSqlColumnCompletion({
-        suggestColumns: completionContext.suggestColumns,
-        hasReferencedTables: completionContext.referencedTables.length > 0,
-        prefix: completionContext.prefix,
-        typedActivation,
-        selectListColumnContext: completionContext.selectListColumnContext,
-        // The cursor sits right after `alias.` with nothing typed yet: columns for the
-        // referenced table are exactly what the user is asking for, so cold metadata
-        // must still be fetched instead of silently yielding no candidates (#12227).
-        // Table-name dots (`FROM myschema.`) share this shape but must keep their
-        // instant local path, hence the tableNameCompletion exclusion.
-        qualifierDot: !tableNameCompletion && !!completionContext.qualifier && !completionContext.prefix,
-      });
+      const shouldResolveColumnCompletion =
+        !tableNameCompletion &&
+        shouldResolveSqlColumnCompletion({
+          suggestColumns: completionContext.suggestColumns,
+          hasReferencedTables: completionContext.referencedTables.length > 0,
+          prefix: completionContext.prefix,
+          typedActivation,
+          selectListColumnContext: completionContext.selectListColumnContext,
+          // The cursor sits right after `alias.` with nothing typed yet: columns for the
+          // referenced table are exactly what the user is asking for, so cold metadata
+          // must still be fetched instead of silently yielding no candidates (#12227).
+          // Table-name dots (`FROM myschema.`) share this shape but must keep their
+          // instant local path, hence the tableNameCompletion exclusion.
+          qualifierDot: !!completionContext.qualifier && !completionContext.prefix,
+        });
       const onDemandJoin = !!completionContext.joinContinuation && usesOnDemandOnlyCompletionColumns();
       const shouldResolveAsyncCompletion = tableNameCompletion || shouldResolveColumnCompletion || onDemandJoin;
+      // 后台刷新同一文档的候选菜单时直接使用已完成的结果，避免重复查询
+      if (typedActivation && ready && ready.epoch === epoch - 1 && ready.doc === currentState.doc && ready.position === position) return ready.result;
       const localResult = buildLocalSqlCompletionResult(completionContext, fullDoc, position, completionScope, localSchema);
-      if (localResult) {
+      // 预加载只包含部分表，即使本地有候选也要按当前前缀查询，避免同时启动两次刷新
+      const searchTablePrefix = tableNameCompletion && !!completionContext.prefix && !usesLocalOnlyCompletionMetadata();
+      if (localResult && !searchTablePrefix) {
         scheduleCompletionMetadataRefresh(completionContext, fullDoc, position, completionScope, localSchema);
         const hasLocalColumnResult = localResult.options.some((option) => option.type === "column");
         // A local snippet hit may skip the async column fetch, but not for on-demand-only
@@ -1240,23 +1315,49 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         return null;
       }
 
+      const loadCompletion = () => performAsyncCompletionWithResult(epoch, completionContext, fullDoc, position, completionScope, localSchema, !tableNameCompletion || (!!localResult && !searchTablePrefix));
+      // 已打开的编辑器可以先显示本地候选，再在输入停顿后刷新。没有可刷新的菜单时直接等待完整结果
+      if (searchTablePrefix && localResult && view.value && runtime.codeMirrorStartCompletion && runtime.codeMirrorCompletionStatus) {
+        const isCurrent = () => epoch === completionEpoch && view.value?.state.doc === currentState.doc && view.value.state.selection.main.head === position;
+        const timer = setTimeout(() => {
+          if (!isCurrent()) return;
+          queueTableCompletionRefresh(async () => {
+            if (!isCurrent()) return;
+            try {
+              const remote = await loadCompletion();
+              if (remote && isCurrent()) await refreshActiveSqlCompletion(fullDoc, position, completionContext, remote);
+            } catch {
+              // 远端查询失败时保留已展示的本地候选
+            }
+          });
+        }, COMPLETION_DEBOUNCE_DELAY_MS);
+        context.addEventListener("abort", () => clearTimeout(timer));
+        return localResult;
+      }
+
       // Give each request its own timer and resolver. Clearing a shared timer
       // without resolving its request leaves CodeMirror waiting for stale results.
+      const providerLoadingKind: SqlCompletionAsyncLoadingKind = tableNameCompletion ? "tables" : shouldResolveColumnCompletion || completionContext.suggestColumns || completionContext.exclusiveColumnSuggestions || !!completionContext.insertTable ? "columns" : "metadata";
+      const finishProviderLoad = beginPendingCompletionLoad(epoch, providerLoadingKind);
       return new Promise<ReturnType<typeof buildCompletionResult>>((resolve) => {
         const timer = setTimeout(async () => {
           if (epoch !== completionEpoch) {
+            finishProviderLoad();
             resolve(null);
             return;
           }
           try {
-            const result = await performAsyncCompletionWithResult(epoch, completionContext, fullDoc, position, completionScope, localSchema, !tableNameCompletion || !!localResult);
+            const result = await loadCompletion();
             resolve(epoch === completionEpoch ? (result ?? localResult) : null);
           } catch {
             resolve(epoch === completionEpoch ? localResult : null);
+          } finally {
+            finishProviderLoad();
           }
         }, COMPLETION_DEBOUNCE_DELAY_MS);
         context.addEventListener("abort", () => {
           clearTimeout(timer);
+          finishProviderLoad();
           resolve(null);
         });
       });
@@ -1270,6 +1371,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!runtime.codeMirrorStartCompletion || isEditorComposing(currentView)) return false;
     clearDeferredCompletionTrigger();
     typedCompletionActivationUntil = 0;
+    typedCompletionSession = false;
     activeCompletionOrigin = "explicit";
     return runtime.codeMirrorStartCompletion(currentView);
   }
@@ -1441,7 +1543,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return JSON.stringify([part(table.catalog, false), part(table.database, false), schemaKey, props.databaseType === "postgres" ? postgresCompletionTableName(table) : part(table.name, table.nameQuoted)]);
   }
 
-  function mergeLocalSchemaTables(tables: SqlCompletionTable[], overlay: SqlLocalSchemaOverlay): SqlCompletionTable[] {
+  function mergeLocalSchemaTables(tables: SqlCompletionTable[], overlay: SqlLocalSchemaOverlay, context?: SqlCompletionContext, schema?: string): SqlCompletionTable[] {
     const merged = [...tables];
     const indexes = new Map(merged.map((table, index) => [localSchemaTableKey(table), index]));
     for (const table of overlay.tables) {
@@ -1454,7 +1556,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         merged[index] = { ...merged[index], ...table };
       }
     }
-    return merged;
+    // 本地 DDL 和缓存可能同时包含多个 schema，显式限定后只展示对应的表
+    if (!schema || !context?.suggestTables || !context.qualifier) return merged;
+    const quoted = context.qualifierQuoted;
+    return merged.filter((table) => !table.schema || localSchemaNameMatches(table.schema, false, schema, quoted?.[quoted.length - 1]));
   }
 
   function localSchemaIncludesReference(overlay: SqlLocalSchemaOverlay, reference: SqlCompletionContext["referencedTables"][number], scope: CompletionMetadataScope): boolean {
@@ -1465,10 +1570,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return props.databaseType === "postgres" && !scope.schema && completionContext.suggestTables && !completionContext.qualifier;
   }
 
-  function tableSchemaQualification(completionContext: SqlCompletionContext, scope: CompletionMetadataScope) {
+  function tableSchemaQualification(completionContext: SqlCompletionContext, scope: CompletionMetadataScope, crossSchemaFallback = false) {
     const mode = settingsStore.editorSettings.tableCompletionSchemaQualification;
-    // In an unscoped PostgreSQL lookup, even a unique name may be outside search_path.
-    return searchesAcrossPostgresSchemas(completionContext, scope) && mode !== "never" ? "always" : mode;
+    // 未选择 schema 时唯一表名也可能不在默认搜索路径中。Oracle 仍按当前用户和 PUBLIC 同义词的规则处理
+    const unscoped = completionContext.suggestTables && !completionContext.qualifier && !scope.schema && isSchemaAware(props.databaseType) && !isOracleCompletionDatabase(props.databaseType);
+    return (crossSchemaFallback || unscoped) && mode !== "never" ? "always" : mode;
   }
 
   function buildLocalSqlCompletionResult(completionContext: ReturnType<typeof getSqlCompletionContext>, fullDoc: string, position: number, scope: CompletionMetadataScope, localSchema: SqlLocalSchemaOverlay) {
@@ -1596,7 +1702,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     }
 
     mergeLocalSchemaColumns(columnsByTable, localSchema, completionContext, scope);
-    const tablesWithLocalSchema = mergeLocalSchemaTables(tables, localSchema);
+    const tablesWithLocalSchema = mergeLocalSchemaTables(tables, localSchema, completionContext, tableLookupTarget.schema);
     if (
       tablesWithLocalSchema.length === 0 &&
       completionObjects.length === 0 &&
@@ -1690,6 +1796,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!localOnlyMetadata && shouldLoadCompletionObjects(completionContext)) {
       const completionObjectScope = routineCompletionScopeForContext(completionContext, scope);
       const refreshEpoch = completionEpoch;
+      const finishObjectRefresh = beginPendingCompletionLoad(refreshEpoch, "metadata");
       void listCompletionObjectsForContext(completionContext, scope)
         .then((objects) => {
           if (refreshEpoch !== completionEpoch) return;
@@ -1699,7 +1806,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           completionMetadata.cachedCompletionObjectsByScope.set(completionObjectScopeKey(completionObjectScope), merged);
           if (changed) refreshActiveSqlCompletion(fullDoc, position, completionContext);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(finishObjectRefresh);
     }
     if (!localOnlyMetadata && completionContext.suggestTables && !completionContext.insertTable) {
       if (schemaLookupDatabase) {
@@ -1717,6 +1825,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const insertCacheKey = completionCacheKey(insertTable, scope);
       const hadCachedColumns = !!getCachedColumnsForTable(insertTable, scope);
       const refreshEpoch = completionEpoch;
+      const finishColumnRefresh = beginPendingCompletionLoad(refreshEpoch, "columns");
       void refreshCompletionColumnsForEditor(connectionId, target.database, insertTable.name, target.schema, target.catalog, insertTable)
         .then((columns) => {
           if (refreshEpoch !== completionEpoch || !columns.length) return;
@@ -1725,7 +1834,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
             void refreshActiveSqlCompletion(fullDoc, position, completionContext);
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(finishColumnRefresh);
     }
     const qualifiedColumnTarget = completionQualifiedTableTarget(completionContext);
     const qualifiedColumnReference = qualifiedColumnTarget ? completionContext.referencedTables.find((table) => completionTablesMatch(table, qualifiedColumnTarget)) : undefined;
@@ -1737,6 +1847,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const target = completionMetadataTarget(qualifiedCacheTable, scope);
       if (target) {
         const refreshEpoch = completionEpoch;
+        const finishColumnRefresh = beginPendingCompletionLoad(refreshEpoch, "columns");
         void refreshCompletionColumnsForEditor(connectionId, target.database, qualifiedCacheTable.name, target.schema, target.catalog, qualifiedCacheTable)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
@@ -1744,7 +1855,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(finishColumnRefresh);
       }
     }
     if (!onDemandOnlyColumns && !tableNameCompletion) {
@@ -1768,6 +1880,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const target = completionMetadataTarget(resolvedRef, scope);
         if (!target) continue;
         const rawCacheKey = completionCacheKey(refTable, scope);
+        const finishColumnRefresh = beginPendingCompletionLoad(refreshEpoch, "columns");
         void refreshCompletionColumnsForEditor(connectionId, target.database, resolvedRef.name, target.schema, target.catalog, resolvedRef)
           .then((columns) => {
             if (refreshEpoch === completionEpoch && columns.length > 0) {
@@ -1776,7 +1889,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
               void refreshActiveSqlCompletion(fullDoc, position, completionContext);
             }
           })
-          .catch(() => {});
+          .catch(() => {})
+          .finally(finishColumnRefresh);
       }
     }
     if (!tableNameCompletion && completionContext.suggestJoinConditions && completionContext.referencedTables.length > 0) {
@@ -2011,6 +2125,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     });
     const globalOracleTableSearch = isOracleCompletionDatabase(props.databaseType) && completionContext.suggestTables && !completionContext.qualifier;
     const globalTableSearch = globalOracleTableSearch || searchesAcrossPostgresSchemas(completionContext, scope);
+    const tableNameCompletion = isTableNameCompletionContext(completionContext);
     let tables = schemaLookupDatabase
       ? []
       : shouldLoadTables
@@ -2018,6 +2133,21 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
           ? connectionStore.lookupLocalCompletionTables(props.connectionId!, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, globalOracleTableSearch ? undefined : tableLookupTarget.schema, props.catalog)
           : await listCompletionTablesWithLatencyBudget(props.connectionId!, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, tableLookupTarget.schema, globalTableSearch, props.catalog, scope.schema, allowLocalTableFallback)
         : completionMetadata.cachedTables;
+    if (epoch !== completionEpoch) return null;
+    let crossSchemaFallback = false;
+    if (tableNameCompletion && shouldLoadTables && !localOnlyMetadata && tableLookupTarget.filter) {
+      const { database, filter, schema } = tableLookupTarget;
+      const cached = connectionStore.lookupLocalCompletionTables(props.connectionId!, database, filter, MAX_COMPLETION_TABLES, globalTableSearch ? undefined : schema, props.catalog);
+      tables = mergeCompletionTables(
+        cached.map((table) => ({ ...table, database: table.database ?? database, catalog: table.catalog ?? props.catalog })),
+        tables,
+      );
+      // 已明确指定 schema 时不能放宽范围；跨 schema 兜底必须等到当前前缀的远端结果
+      if (schema && !globalTableSearch && !completionContext.qualifier && !props.catalog && isSchemaAware(props.databaseType) && !tables.some((table) => matchesTableSearch(table, filter, settingsStore.editorSettings.completionMatchMode))) {
+        tables = await listCompletionTablesWithLatencyBudget(props.connectionId!, database, filter, MAX_COMPLETION_TABLES, undefined, true, props.catalog, scope.schema, false);
+        crossSchemaFallback = true;
+      }
+    }
     if (localOnlyMetadata && tables.length === 0 && supportsDatabaseSchemaQualifierCompletion() && (completionContext.qualifierParts?.length ?? 0) >= 2 && allowsOnDemandQualifiedTableCompletion(completionContext.prefix)) {
       tables = await listCompletionTablesWithLatencyBudget(props.connectionId!, tableLookupTarget.database, tableLookupTarget.filter, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, tableLookupTarget.schema, false, props.catalog, scope.schema);
     }
@@ -2074,13 +2204,32 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
 
     // If qualifier didn't match any table names, try it as a schema name
     let qualifierIsSchema = false;
-    if (completionContext.qualifier && !schemaLookupDatabase && !tableLookupTarget.qualifierDatabase && !isReferencedTableQualifier(completionContext) && tables.length === 0 && (completionContext.suggestTables || completionContext.exclusiveColumnSuggestions)) {
-      const schema = props.databaseType === "postgres" && !completionContext.qualifierQuoted?.[0] ? completionContext.qualifier.toLowerCase() : completionContext.qualifier;
-      let schemaTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, schema, props.catalog);
+    if (
+      completionContext.qualifier &&
+      (!tableNameCompletion || localOnlyMetadata) &&
+      !schemaLookupDatabase &&
+      !tableLookupTarget.qualifierDatabase &&
+      !isReferencedTableQualifier(completionContext) &&
+      tables.length === 0 &&
+      (completionContext.suggestTables || completionContext.exclusiveColumnSuggestions)
+    ) {
+      const schemaFallbackTarget = resolveSqlCompletionTableLookupTarget({
+        databaseType: props.databaseType,
+        currentDatabase: scope.database,
+        currentSchema: scope.schema,
+        supportsDatabaseQualifier: false,
+        supportsDatabaseSchemaQualifier: supportsDatabaseSchemaQualifierCompletion(),
+        completionContext: { ...completionContext, suggestTables: true },
+        knownDatabases: databaseNames,
+      });
+      const alreadyQueriedTarget = shouldLoadTables && !globalTableSearch && tableLookupTarget.database === schemaFallbackTarget.database && tableLookupTarget.schema === schemaFallbackTarget.schema && tableLookupTarget.filter === schemaFallbackTarget.filter;
+      let schemaTables = connectionStore.lookupLocalCompletionTables(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, MAX_COMPLETION_TABLES, schemaFallbackTarget.schema, props.catalog);
       if (!localOnlyMetadata) {
-        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, scope.database, completionContext.prefix, MAX_COMPLETION_TABLES, schema, false, props.catalog, scope.schema, allowLocalTableFallback);
+        if (!alreadyQueriedTarget) {
+          schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, MAX_COMPLETION_TABLES, schemaFallbackTarget.schema, false, props.catalog, scope.schema, allowLocalTableFallback);
+        }
       } else if (schemaTables.length === 0 && allowsOnDemandQualifiedTableCompletion(completionContext.prefix)) {
-        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, scope.database, completionContext.prefix, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, schema, false, props.catalog, scope.schema);
+        schemaTables = await listCompletionTablesWithLatencyBudget(props.connectionId!, schemaFallbackTarget.database, schemaFallbackTarget.filter, PRESTO_ON_DEMAND_TABLE_COMPLETION_LIMIT, schemaFallbackTarget.schema, false, props.catalog, scope.schema);
       }
       if (schemaTables.length > 0) {
         tables = schemaTables;
@@ -2101,7 +2250,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       return rt;
     });
     const unresolvedRefs = refs.filter((rt) => !usesOracleSessionCompletionColumns(rt.schema) && !rt.schema && !rt.columns && !isVirtualCompletionTableReference(rt));
-    if (!localOnlyMetadata && unresolvedRefs.length > 0) {
+    if (!localOnlyMetadata && !tableNameCompletion && unresolvedRefs.length > 0) {
       const lookupGroups = await Promise.all(
         unresolvedRefs.map((rt) => {
           const target = completionMetadataTarget(rt, scope);
@@ -2142,7 +2291,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       }
     }
 
-    const tableNameCompletion = isTableNameCompletionContext(completionContext);
     const shouldFetchColumnsForCompletion = !tableNameCompletion && (!onDemandOnlyColumns || completionContext.joinContinuation || completionContext.suggestColumns || completionContext.exclusiveColumnSuggestions || !!completionContext.insertTable);
     const hasQualifiedColumnPrefix = (props.databaseType === "postgres" || props.databaseType === "mysql") && completionContext.qualifier && completionContext.prefix.length >= 2 && isReferencedTableQualifier(completionContext);
     const columnRefs = hasQualifiedColumnPrefix ? refs.filter((refTable) => matchesTableQualifier(refTable, completionContext) || (!!qualifiedColumnTarget && completionTablesMatch(refTable, qualifiedColumnTarget))) : refs.slice(0, 4);
@@ -2229,7 +2377,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         }
       : { ...completionContext, referencedTables: resolvedReferences };
 
-    tables = mergeLocalSchemaTables(tables, localSchema);
+    tables = mergeLocalSchemaTables(tables, localSchema, completionContext, tableLookupTarget.schema);
     mergeLocalSchemaColumns(columnsByTable, localSchema, effectiveContext, scope);
     const items = buildSqlCompletionItemsFromContext(effectiveContext, {
       tables,
@@ -2249,7 +2397,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       autoAliasTables: settingsStore.editorSettings.autoAliasTables,
       preferredTableAlias: settingsStore.editorSettings.preferredTableAlias,
       qualifyColumnCompletions: settingsStore.editorSettings.qualifyColumnCompletions,
-      tableCompletionSchemaQualification: tableSchemaQualification(completionContext, scope),
+      tableCompletionSchemaQualification: tableSchemaQualification(completionContext, scope, crossSchemaFallback),
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
       functionCompletionIncludeParams: settingsStore.editorSettings.functionCompletionIncludeParams,
       sequenceCompletionEnabled: settingsStore.editorSettings.sequenceCompletionEnabled,
@@ -2277,7 +2425,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return completionContext.suggestTables || completionContext.exclusiveTableSuggestions;
   }
 
-  async function refreshActiveSqlCompletion(fullDoc: string, position: number, completionContext: ReturnType<typeof getSqlCompletionContext>) {
+  async function refreshActiveSqlCompletion(fullDoc: string, position: number, completionContext: ReturnType<typeof getSqlCompletionContext>, result?: TableResult) {
     const currentView = view.value;
     if (!currentView || !runtime.codeMirrorCompletionStatus?.(currentView.state)) return;
     const doc = currentView.state.doc;
@@ -2291,6 +2439,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (!analysis || !stillActive()) return;
     const currentContext = analysis.completionContext;
     if (currentContext.prefix !== completionContext.prefix || currentContext.contextKind !== completionContext.contextKind) return;
+    if (result) readyTableResult = { doc, position, epoch, result };
     startTypedSqlCompletion(currentView);
   }
 
@@ -2309,14 +2458,25 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       clearDeferredCompletionTrigger();
       whitespaceOnlyInputDoc = null;
       confirmedKeywordDoc = null;
-      completionEpoch++;
+      readyTableResult = undefined;
+      advanceCompletionEpoch();
       cancelEditorSqlCompletionAnalysis();
+    },
+    getAsyncLoadingKind(): SqlCompletionAsyncLoadingKind | null {
+      return computeAsyncLoadingKind();
+    },
+    onAsyncLoadingChange(listener: () => void): () => void {
+      asyncLoadingListeners.add(listener);
+      return () => {
+        asyncLoadingListeners.delete(listener);
+      };
     },
     get activeOrigin() {
       return activeCompletionOrigin;
     },
     set activeOrigin(origin: SqlCompletionTriggerOrigin | null) {
       activeCompletionOrigin = origin;
+      if (origin !== "typing") typedCompletionSession = false;
     },
     get suppressAutoStartUntil() {
       return suppressNextSqlCompletionAutoStartUntil;

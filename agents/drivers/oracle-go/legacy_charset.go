@@ -199,6 +199,10 @@ func newOracleThinConnector(params connectParams, fallback converters.IStringCon
 	if err != nil {
 		return nil, err
 	}
+	dsn, err = oraclePasswordChangeDSN(dsn, "")
+	if err != nil {
+		return nil, err
+	}
 	connector := go_ora.NewConnector(dsn)
 	if legacy != nil {
 		go_ora.SetStringConverter(connector, *legacy, nil)

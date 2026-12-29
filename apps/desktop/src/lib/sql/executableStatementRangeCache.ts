@@ -82,7 +82,7 @@ function rangeSetHasPointAt(ranges: RangeSet<StatementGutterStartMarker>, positi
 export type ExecutableStatementRangeParser = (sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions) => SqlTextRange[];
 
 function syntaxKey(options?: SqlParameterOptions): string {
-  return JSON.stringify([options?.enabledSyntaxes, options?.compatibilityMode?.trim().toUpperCase(), options?.syntaxDialect, options?.databaseType, options?.preserveQuotedBracedParameters]);
+  return JSON.stringify([options?.enabledSyntaxes, options?.compatibilityMode?.trim().toUpperCase(), options?.syntaxDialect, options?.rangeDialect, options?.databaseType, options?.preserveQuotedBracedParameters]);
 }
 
 export function matchingStatementCache(cache: ExecutableStatementRangeCache | null, doc: Text, databaseType?: DatabaseType, options?: SqlParameterOptions) {

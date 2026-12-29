@@ -46,6 +46,9 @@ def handle(request):
         if session in cancelled:
             cancelled[session].set()
         sessions.pop(session, None)
+    elif method == 'connection_info' and (root / 'connection-info.json').exists():
+        result = json.loads((root / 'connection-info.json').read_text())
+        result['databaseInfo']['currentDatabase'] = sessions[session]['database']
     elif method == 'list_databases':
         failure = root / 'list-error'
         if failure.exists():

@@ -4893,7 +4893,7 @@ function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType 
 
 const SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "group", "order", "by", "on", "is", "in", "like", "between", ...JOIN_MODIFIERS]);
 const CONDITION_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "on", "is", "in", "like", "between", "exists"]);
-const INCOMPLETE_SQL_TAIL_KEYWORDS = new Set([...SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS, ...CONDITION_INCOMPLETE_TAIL_KEYWORDS, "case", "from", "join", "set", "union"]);
+const INCOMPLETE_SQL_TAIL_KEYWORDS = new Set([...SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS, ...CONDITION_INCOMPLETE_TAIL_KEYWORDS, "case", "distinct", "from", "join", "select", "set", "then", "union"]);
 
 function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
   const cleaned = maskSqlLiteralsAndComments(beforeToken, databaseType, parameterOptions).trimEnd();

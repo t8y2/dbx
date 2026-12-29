@@ -35,6 +35,9 @@ describe("SQL completion after a semicolon-free statement line (#18063)", () => 
     }
     expect(getSqlCompletionContext("select a, -- comment\ndr", "select a, -- comment\ndr".length, options()).selectListColumnContext).toBe(true);
     expect(getSqlCompletionContext("select case\nwhen dr", "select case\nwhen dr".length, options()).selectListColumnContext).toBe(true);
+    for (const sql of ["select\ns", "select\ndr", "select distinct\ns", "select distinct\ndr", "select\nselected_at", "select distinct\nselected_at", "select case\nthen dr"]) {
+      expect(getSqlCompletionContext(sql, sql.length, options()).selectListColumnContext, sql).toBe(true);
+    }
 
     const longerColumnSql = "select a,\ndriver_id";
     expect(getSqlCompletionContext(longerColumnSql, longerColumnSql.length, options()).selectListColumnContext).toBe(true);

@@ -412,7 +412,7 @@ const continueOnError = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
 
-const canRefreshDatabaseName = computed(
+const canRefreshTargetPlan = computed(
   () =>
     !!lastDiffResult.value &&
     !isOracleRoutineDeploy.value &&
@@ -423,14 +423,13 @@ const canRefreshDatabaseName = computed(
     }),
 );
 
-watch(
-  () => settingsStore.editorSettings.generateSqlIncludeDatabaseName,
-  () => {
-    if (!canRefreshDatabaseName.value) return;
-    void regenerateSelectedDeploySql({ preferenceOnly: true });
-    void regenerateFocusedDeploySql();
-  },
-);
+function refreshTargetPlan() {
+  if (!canRefreshTargetPlan.value) return;
+  void regenerateSelectedDeploySql({ preferenceOnly: true });
+  void regenerateFocusedDeploySql();
+}
+
+watch(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName, refreshTargetPlan);
 
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
@@ -1016,11 +1015,9 @@ watch(
 );
 
 watch(targetDbVersion, (nextVersion, previousVersion) => {
-  if (!nextVersion || nextVersion === previousVersion || !lastDiffResult.value) return;
+  if (!nextVersion || nextVersion === previousVersion || comparisonSession.value?.targetServerVersion) return;
   if (step.value !== "result" && step.value !== "deploy-review") return;
-  if (step.value === "deploy-review" && deploySqlDirty.value) return;
-  void regenerateSelectedDeploySql();
-  void regenerateFocusedDeploySql();
+  refreshTargetPlan();
 });
 
 function getDbType(): DatabaseType {
@@ -1308,7 +1305,7 @@ async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
-  if (preferenceOnly && !canRefreshDatabaseName.value) return;
+  if (preferenceOnly && !canRefreshTargetPlan.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";

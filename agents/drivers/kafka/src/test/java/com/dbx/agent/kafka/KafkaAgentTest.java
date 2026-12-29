@@ -2512,6 +2512,95 @@ class KafkaAgentTest {
         assertEquals(List.of(120L), messages.stream().map(m -> m.get("offset")).toList());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {1, 2})
+    void latestKeywordScanFindsKeyAtTheEdgeOfEachPartitionsBudget(int partitionCount) {
+        int scanLimit = KafkaAgent.peekScanLimit(20, partitionCount, KafkaAgent.PeekStartPosition.LATEST, true);
+        long end = 10_000L;
+        long matchOffset = end - scanLimit / partitionCount;
+        List<TopicPartition> partitions = new ArrayList<>();
+        Map<TopicPartition, Long> beginnings = new HashMap<>();
+        Map<TopicPartition, Long> ends = new HashMap<>();
+        Map<TopicPartition, Long> positions = new HashMap<>();
+        for (int i = 0; i < partitionCount; i++) {
+            TopicPartition tp = new TopicPartition("orders", i);
+            partitions.add(tp);
+            beginnings.put(tp, 0L);
+            ends.put(tp, end);
+            positions.put(tp, end - 500);
+        }
+
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                for (TopicPartition tp : partitions) {
+                    long start = positions.get(tp);
+                    if (start >= end) {
+                        continue;
+                    }
+                    List<ConsumerRecord<String, byte[]>> records = new ArrayList<>();
+                    long stop = Math.min(end, start + 500);
+                    for (long offset = start; offset < stop; offset++) {
+                        String key = tp.partition() == partitionCount - 1 && offset == matchOffset ? "Order-42" : null;
+                        records.add(new ConsumerRecord<>(tp.topic(), tp.partition(), offset, key, null));
+                    }
+                    positions.put(tp, stop);
+                    return new ConsumerRecords<>(Map.of(tp, records));
+                }
+                return ConsumerRecords.empty();
+            },
+            positions::get,
+            positions::put,
+            ignored -> { },
+            record -> KafkaAgent.recordMatchesKeyword(record, "order-42"),
+            partitions,
+            beginnings,
+            new HashMap<>(positions),
+            ends,
+            20,
+            scanLimit,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertEquals(List.of(matchOffset), state.messages.stream().map(m -> m.get("offset")).toList());
+        assertEquals(scanLimit, state.scannedRecords);
+        assertTrue(state.incomplete);
+    }
+
+    @Test
+    void latestKeywordScanStillCrossesCompactedGapsWhenTheBudgetIsSmall() {
+        TopicPartition tp = new TopicPartition("orders", 0);
+        AtomicLong position = new AtomicLong(999_999L);
+        AtomicInteger polls = new AtomicInteger();
+
+        KafkaAgent.PeekCollectionState state = KafkaAgent.collectLatestPeekedMessages(
+            timeout -> {
+                assertTrue(polls.incrementAndGet() < 30, "empty ranges should keep widening");
+                long offset = position.getAndSet(1_000_000L) == 0 ? 0L : 999_999L;
+                String key = offset == 0L ? "target" : "noise";
+                return new ConsumerRecords<>(Map.of(tp, List.of(
+                    new ConsumerRecord<>(tp.topic(), tp.partition(), offset, key, null)
+                )));
+            },
+            partition -> position.get(),
+            (partition, offset) -> position.set(offset),
+            ignored -> { },
+            record -> KafkaAgent.recordMatchesKeyword(record, "target"),
+            List.of(tp),
+            Map.of(tp, 0L),
+            Map.of(tp, position.get()),
+            Map.of(tp, 1_000_000L),
+            2,
+            2,
+            System.nanoTime() + Duration.ofSeconds(5).toNanos(),
+            Duration.ofMillis(1)
+        );
+
+        assertEquals(List.of(0L), state.messages.stream().map(m -> m.get("offset")).toList());
+        assertEquals(2, state.scannedRecords);
+        assertFalse(state.incomplete);
+    }
+
     @Test
     void collectLatestPeekedMessagesMarksIncompleteWhenKeywordScanLimitIsReached() {
         TopicPartition tp = new TopicPartition("orders", 0);

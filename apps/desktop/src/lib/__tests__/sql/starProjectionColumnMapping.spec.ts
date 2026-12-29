@@ -10,6 +10,16 @@ import { allEditableColumnsWriteable, analyzeEditableQueryEditability, resolveSo
  * `sourceKey`, misaligning every result column from that point on.
  */
 describe("single-source star projection column mapping", () => {
+  it("keeps explicit aliases bound to the projection when result labels are available", () => {
+    const result = analyzeEditableQueryEditability("SELECT amount AS id, id AS amount FROM orders");
+    expect(result.editable).toBe(true);
+    if (!result.editable) return;
+
+    const source = { key: "orders:0", tableName: "orders" };
+    const resolved = resolveSourceColumnsByOrdinal("mysql", result.analysis, [{ source, columns: [{ name: "id" }, { name: "amount" }] }], ["id", "amount"]);
+    expect(resolved.map((ref) => ref?.sourceColumn)).toEqual(["amount", "id"]);
+  });
+
   it("expands a bare unqualified star mixed with an explicit column", () => {
     const result = analyzeEditableQueryEditability("SELECT *, amount FROM orders");
     expect(result.editable).toBe(true);

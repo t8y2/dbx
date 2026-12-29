@@ -55,6 +55,8 @@ import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
 import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
+import EditorRenameAliasPanel from "./EditorRenameAliasPanel.vue";
+import { resolveSqlAliasRenameSession, type SqlAliasRenameSession } from "@/lib/editor/codemirrorSqlAliasRename";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
 import TableStructurePeekDialog from "./TableStructurePeekDialog.vue";
@@ -80,7 +82,16 @@ import { splitSqlStatementRanges, supportsExecutionTargetPicker, type SqlTextRan
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
 import { extractSqlParameters } from "@/lib/sql/sqlParameters";
 import { qualifiedTableName } from "@/lib/table/tableSelectSql";
-import { executableScriptFromStatement, executableStatementRangeAtCursor, executableStatementRangeCacheForDoc, executableStatementRangeStartingAt as executableStatementRangeStartingAtLine, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import {
+  executableCodeBlockRangeStartingAt as executableCodeBlockRangeStartingAtLine,
+  executableScriptFromStatement,
+  executableStatementRangeAtCursor,
+  executableStatementRangeCacheForDoc,
+  executableStatementRangeStartingAt as executableStatementRangeStartingAtLine,
+  type ExecutableStatementRangeCache,
+} from "@/lib/sql/executableStatementRangeCache";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
+import { buildUnwrapCodeBlockEdit, executableCodeBlockRange, findEnclosingCodeBlock, nextDefaultCodeBlockName, parseSqlCodeBlocksInDoc, supportsSqlCodeBlocks, validatedWrapCodeBlockEdit } from "@/lib/sql/sqlCodeBlocks";
 import { statementNavigationTarget, type StatementNavigationDirection } from "@/lib/sql/statementNavigation";
 
 import { looksLikeDmlStatement } from "@/lib/sql/dmlChangePreview";
@@ -186,6 +197,7 @@ import {
   normalizeLocateCandidate,
   queryContextObjectRoute,
   queryTableCandidateAtSqlPosition,
+  queryColumnDdlTarget,
   resolveQueryContextCandidateDatabase,
   resolveQueryContextObjectTarget,
   type QueryContextObjectAction,
@@ -386,6 +398,7 @@ const resultSearchPeer = useQuerySearchScope(
   (text) => searchPanelRef.value?.openSearch(text) ?? false,
 );
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
+const renameAliasPanelRef = ref<InstanceType<typeof EditorRenameAliasPanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
 const selectedSql = ref("");
@@ -642,6 +655,7 @@ interface SelectStarExpansionTarget {
 }
 
 const selectStarExpansionTarget = ref<SelectStarExpansionTarget | null>(null);
+const renameAliasTarget = ref<SqlAliasRenameSession | null>(null);
 
 const canExecuteContextSql = computed(() => executableSql.value.trim().length > 0);
 
@@ -672,6 +686,7 @@ function runStatementGutterExtension(): import("@codemirror/state").Extension {
 }
 
 let executableStatementRangeCache: ExecutableStatementRangeCache | null = null;
+const codeBlockMenuStateRevision = ref(0);
 
 const statementBoundaries = useQueryEditorStatementBoundaries({
   props,
@@ -680,6 +695,9 @@ const statementBoundaries = useQueryEditorStatementBoundaries({
   syntaxDialect: sqlSyntaxDialect,
   runtime: codeMirrorRuntime,
   driverProfile: () => sqlDriverProfile.value,
+  onAnalysisInstalled: () => {
+    codeBlockMenuStateRevision.value += 1;
+  },
   cache: {
     get value() {
       return executableStatementRangeCache;
@@ -711,6 +729,7 @@ const completionMetadata = useQueryEditorCompletionMetadata({
 const {
   sqlCompletionDialectOptions,
   getEditorSqlCompletionContext,
+  getEditorSemanticModel,
   ensureColumnsForTable,
   completionCacheKey,
   usesOracleSessionCompletionColumns,
@@ -993,6 +1012,17 @@ function syncContextMenuState(currentView: EditorViewType, starPosition?: number
   syncEditorSelectionState(currentView);
   previewContextSql.value = resolvePreviewDmlCandidate(previewPosition);
   selectStarExpansionTarget.value = selectStarExpansionTargetForView(currentView, starPosition);
+  renameAliasTarget.value = renameAliasSessionForView(currentView, starPosition);
+}
+
+function renameAliasSessionForView(currentView: EditorViewType, position?: number): SqlAliasRenameSession | null {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return null;
+  const dialectOptions = sqlCompletionDialectOptions();
+  return resolveSqlAliasRenameSession(currentView.state, position, {
+    databaseType: dialectOptions.databaseType,
+    dialect: dialectOptions.dialect,
+    parameterOptions: dialectOptions.parameterOptions,
+  });
 }
 
 function clearScheduledPreviewContextRefresh() {
@@ -1096,6 +1126,12 @@ function selectStarExpansionTargetForView(currentView: EditorViewType, position?
   };
 }
 
+function resolveContextColumnDdlTarget(currentView: EditorViewType, sql: string, position: number): SqlObjectNavigationTarget | null {
+  if (!props.connectionId || props.database == null || queryEditorSelectionLanguage() !== "sql" || contextObjectIsRoutineCall.value) return null;
+  const model = getEditorSemanticModel(sql, position, currentView.state);
+  return model ? queryColumnDdlTarget({ connectionId: props.connectionId, database: props.database, schema: props.schema, databaseType: props.databaseType }, model) : null;
+}
+
 function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEvent) {
   const pos = currentView.posAtCoords({ x: event.clientX, y: event.clientY });
   contextMenuPosition.value = pos ?? currentView.state.selection.main.head;
@@ -1154,9 +1190,9 @@ function syncContextMenuStateAtEvent(currentView: EditorViewType, event: MouseEv
   // Right-click must stay instant: resolve from completion/tree caches and keep the legacy table fallback when metadata is unavailable.
   // Connection-root-schema engines (Oracle) key those caches by schema while the tab carries the
   // service name as its database, so align the candidate first or views resolve as tables (#15752).
-  const databaseCandidate = exactContextIdentifiers.value ? parsedCandidate : resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
+  const databaseCandidate = exactContextIdentifiers.value || parsedCandidate.catalogFromQualifier ? parsedCandidate : resolveQueryContextCandidateDatabase(parsedCandidate, connectionStore.lookupLocalCompletionDatabases(parsedCandidate.connectionId, parsedCandidate.database, MAX_COMPLETION_TABLES));
   const candidate = normalizeLocateCandidate(databaseCandidate, connectionStore.treeNodes, connectionStore.getConfig(props.connectionId));
-  const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, props.catalog);
+  const tables = connectionStore.lookupLocalCompletionTables(candidate.connectionId, candidate.database, candidate.tableName, MAX_COMPLETION_TABLES, candidate.schema, candidate.catalogFromQualifier ? candidate.catalog : props.catalog);
   const preferredSchema = props.schema ?? connectionStore.getConfig(props.connectionId)?.default_schema;
   const resolved = resolveQueryContextObjectTarget(candidate, tables, preferredSchema, exactContextIdentifiers.value);
   contextObjectTarget.value = {
@@ -1202,7 +1238,7 @@ function executeScriptFromContextPosition() {
   if (!currentView || props.isExecuting) return;
   const doc = currentView.state.doc;
   const position = contextMenuPosition.value ?? currentView.state.selection.main.head;
-  const cache = executableStatementRangeCacheForDoc(executableStatementRangeCache, doc, statementDatabaseType(), sqlStatementParameterOptions());
+  const cache = executableStatementRangeCacheForDoc(executableStatementRangeCache, doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
   executableStatementRangeCache = cache;
   const currentStatement = executableStatementRangeAtCursor(cache, position);
   const start = currentStatement ? cache.ranges.indexOf(currentStatement) : cache.ranges.findIndex((range) => range.to >= position);
@@ -1469,21 +1505,32 @@ function emitContextObjectAction(action: QueryContextObjectAction) {
     case "openObjectSource":
       emit("openObjectSource", route.payload[0], route.payload[1]);
       break;
-    case "viewTableDdl":
-      emit("viewTableDdl", route.payload[0]);
+    case "viewTableDdl": {
+      const currentView = view.value;
+      const position = contextMenuPosition.value;
+      const column = currentView && position !== null ? resolveContextColumnDdlTarget(currentView, currentEditorDocText(currentView), position) : null;
+      emit("viewTableDdl", column ?? route.payload[0]);
       break;
+    }
   }
   focusEditor();
 }
 
+function ensureExecutableStatementRangeCache(currentView: EditorViewType): ExecutableStatementRangeCache {
+  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
+  return executableStatementRangeCache;
+}
+
 function executableStatementRangeStartingAt(currentView: EditorViewType, lineFrom: number) {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions());
-  return executableStatementRangeStartingAtLine(executableStatementRangeCache, lineFrom);
+  return executableStatementRangeStartingAtLine(ensureExecutableStatementRangeCache(currentView), lineFrom);
+}
+
+function executableCodeBlockRangeStartingAt(currentView: EditorViewType, lineFrom: number) {
+  return executableCodeBlockRangeStartingAtLine(ensureExecutableStatementRangeCache(currentView), lineFrom);
 }
 
 function executableStatementRangeAtPosition(currentView: EditorViewType, position: number): SqlTextRange | null {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions());
-  return executableStatementRangeAtCursor(executableStatementRangeCache, position);
+  return executableStatementRangeAtCursor(ensureExecutableStatementRangeCache(currentView), position);
 }
 
 function currentExecutableStatementRange(currentView: EditorViewType): SqlTextRange | null {
@@ -1494,6 +1541,24 @@ function currentExecutableStatementRange(currentView: EditorViewType): SqlTextRa
 
 function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
   if (!(event instanceof MouseEvent) || event.button !== 0) return false;
+  const codeBlockExecution = executableCodeBlockRangeStartingAt(currentView, line.from);
+  if (codeBlockExecution) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (props.isExecuting) return true;
+    const editorViewportRequestId = executionViewportOwnership.beginRequest();
+    if (settingsStore.editorSettings.locateCursorOnGutterExecute) {
+      currentView.dispatch({
+        selection: { anchor: codeBlockExecution.cursorFrom, head: codeBlockExecution.cursorFrom },
+        scrollIntoView: false,
+        userEvent: "select.pointer",
+      });
+      currentView.focus();
+    }
+    const executionSnapshot = sqlExecutionSnapshotForRange(currentView, codeBlockExecution.range);
+    emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
+    return true;
+  }
   const statementRange = executableStatementRangeStartingAt(currentView, line.from);
   if (!statementRange) return false;
   event.preventDefault();
@@ -1507,6 +1572,89 @@ function executeSqlStatementFromGutter(currentView: EditorViewType, line: { from
   const executionSnapshot = selectionOverlapsStatement ? sqlExecutionSnapshotFromView(currentView, false) : sqlExecutionSnapshotForRange(currentView, statementRange);
   emitExecutionRequest({ ...executionSnapshot, editorViewportRequestId });
   return true;
+}
+
+function defineCodeBlockFromContextMenu() {
+  const currentView = view.value;
+  if (!currentView || props.readOnly || !supportsSqlCodeBlocks(statementDatabaseType())) return;
+  const selection = currentView.state.selection.main;
+  const position = contextMenuPosition.value ?? selection.head;
+  const targetRange = !selection.empty ? { from: selection.from, to: selection.to } : executableStatementRangeAtPosition(currentView, position);
+  if (!targetRange) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const name = nextDefaultCodeBlockName(cache.codeBlocks, t("editor.codeBlock.defaultName"));
+  const edit = validatedWrapCodeBlockEdit(currentView.state, targetRange, {
+    databaseType: statementDatabaseType(),
+    name,
+  });
+  if (!edit) {
+    toast(t("editor.codeBlock.invalidSelection"), 3000);
+    return;
+  }
+  currentView.dispatch({
+    changes: edit.changes,
+    selection: edit.selection,
+    scrollIntoView: true,
+    userEvent: "input",
+  });
+  statementBoundaries.refreshNow(currentView);
+  focusEditor();
+}
+
+function executeCodeBlockFromContextMenu(headerFrom: number) {
+  const currentView = view.value;
+  if (!currentView || props.isExecuting) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const block = cache.codeBlockByHeaderFrom.get(headerFrom) ?? findEnclosingCodeBlock(cache.codeBlocks, contextMenuPosition.value ?? currentView.state.selection.main.head);
+  if (!block) return;
+  const execution = executableCodeBlockRange(cache.doc, block, cache.ranges, cache.mysqlDelimiterCommands, cache.databaseType);
+  if (!execution) {
+    toast(t("editor.noExecutableStatementAtCursor"), 3000);
+    return;
+  }
+  emitExecutionRequest(sqlExecutionSnapshotForRange(currentView, execution.range));
+  focusEditor();
+}
+
+function removeCodeBlockFromContextMenu(headerFrom: number) {
+  const currentView = view.value;
+  if (!currentView || props.readOnly) return;
+  const cache = ensureExecutableStatementRangeCache(currentView);
+  const block = cache.codeBlockByHeaderFrom.get(headerFrom) ?? findEnclosingCodeBlock(cache.codeBlocks, contextMenuPosition.value ?? currentView.state.selection.main.head);
+  if (!block) return;
+  const edit = buildUnwrapCodeBlockEdit(currentView.state.doc, block);
+  currentView.dispatch({
+    changes: edit.changes,
+    selection: edit.selection,
+    scrollIntoView: true,
+    userEvent: "delete",
+  });
+  statementBoundaries.refreshNow(currentView);
+  focusEditor();
+}
+
+function resolveContextMenuCodeBlockState(currentView: EditorViewType | null) {
+  if (!currentView) return { canDefineCodeBlock: false, activeCodeBlock: null };
+  // Worker results are stored outside Vue's reactive state. Keep an explicit
+  // dependency so an already-open context menu refreshes after analysis lands.
+  void codeBlockMenuStateRevision.value;
+  const selection = currentView.state.selection.main;
+  const position = contextMenuPosition.value ?? selection.head;
+  const hasFreshCache = !boundedEditorAnalysisEnabled() || executableStatementRangeCache?.doc === currentView.state.doc;
+  const cache = hasFreshCache ? ensureExecutableStatementRangeCache(currentView) : null;
+  const canDefineCodeBlock = !props.readOnly && supportsSqlCodeBlocks(statementDatabaseType()) && (!selection.empty || !!(cache ? executableStatementRangeAtCursor(cache, position) : null));
+  const blocks = cache ? cache.codeBlocks : supportsSqlCodeBlocks(statementDatabaseType()) ? parseSqlCodeBlocksInDoc(currentView.state.doc, currentView.state.facet(sqlRegionDialect)) : [];
+  const enclosing = findEnclosingCodeBlock(blocks, position);
+  if (!enclosing) return { canDefineCodeBlock, activeCodeBlock: null };
+  const executable = cache ? cache.executableCodeBlockByHeaderFrom.has(enclosing.headerFrom) : false;
+  return {
+    canDefineCodeBlock,
+    activeCodeBlock: {
+      name: enclosing.name,
+      executable,
+      headerFrom: enclosing.headerFrom,
+    },
+  };
 }
 
 function selectSqlLineFromGutter(currentView: EditorViewType, line: { from: number; to: number }, event: Event): boolean {
@@ -1566,7 +1714,7 @@ async function copyCurrentStatementFromContextMenu(): Promise<void> {
  * navigation boundaries always match what execution would run.
  */
 function navigateStatementFromView(currentView: EditorViewType, direction: StatementNavigationDirection): boolean {
-  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, props.databaseType, sqlStatementParameterOptions());
+  executableStatementRangeCache = executableStatementRangeCacheForDoc(executableStatementRangeCache, currentView.state.doc, statementDatabaseType(), sqlStatementParameterOptions(), undefined, currentView.state.facet(sqlRegionDialect));
   const target = statementNavigationTarget(executableStatementRangeCache.ranges, currentView.state.selection.main.head, direction);
   if (target === null) return false;
   currentView.dispatch({
@@ -1628,6 +1776,9 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   executeAllFromContextMenu,
   executeAllWithoutClientTimeout,
   executeScriptFromContextPosition,
+  executeCodeBlockFromContextMenu,
+  defineCodeBlockFromContextMenu,
+  removeCodeBlockFromContextMenu,
   executeInNewResultTabFromContextMenu,
   explainFromContextMenu,
   requestPreviewChanges,
@@ -1684,6 +1835,8 @@ const contextMenuActions: QueryEditorContextMenuActions = {
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
+  const codeBlockState = resolveContextMenuCodeBlockState(view.value);
+  const renameTarget = renameAliasTarget.value;
   return {
     readOnly: props.readOnly,
     hideExecutionControls: props.hideExecutionControls,
@@ -1698,12 +1851,15 @@ function getContextMenuState(): QueryEditorContextMenuState {
     canImportTableData: canImportTableDataForContextMenu(),
     shortcuts: settingsStore.editorSettings.shortcuts,
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
+    renameAlias: renameTarget ? () => void openRenameAlias(renameTarget) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),
     hasContent: (view.value?.state.doc.length ?? 0) > 0,
     canUndo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorUndoDepth?.(view.value.state) ?? 0) > 0,
     canRedo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorRedoDepth?.(view.value.state) ?? 0) > 0,
     showExecuteScriptFromHere: queryEditorSelectionLanguage() === "sql" && supportsExecutionTargetPicker(statementDatabaseType()),
     canExecuteScriptFromHere: !props.isExecuting && (view.value?.state.doc.length ?? 0) > 0,
+    canDefineCodeBlock: codeBlockState.canDefineCodeBlock,
+    activeCodeBlock: codeBlockState.activeCodeBlock,
   };
 }
 
@@ -1905,6 +2061,7 @@ function runKeymapExtension(codeMirrorKeymap: (typeof import("@codemirror/view")
           void expandSelectStar(target);
           return true;
         }),
+        ...binding(shortcuts.renameSqlAlias, (currentView) => openRenameAlias(renameAliasSessionForView(currentView))),
         // The indent commands handle the key in writable documents. When they
         // decline in a read-only view, let Tab/Shift-Tab move focus normally.
         ...binding(shortcuts.indentMore, (view) => codeMirrorRuntime.codeMirrorIndentMore?.(view) ?? false, false),
@@ -2134,6 +2291,7 @@ const vimDbxActionHandlers: Partial<Record<ShortcutActionId, (currentView: Edito
     if (target) void expandSelectStar(target);
     return true;
   },
+  renameSqlAlias: (currentView) => openRenameAlias(renameAliasSessionForView(currentView)),
   toggleLineComment: (currentView) => codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false,
   toggleBlockComment: (currentView) => (supportsQueryEditorBlockComments(props.databaseType) ? (codeMirrorRuntime.codeMirrorToggleBlockComment?.(currentView) ?? false) : true),
   selectCurrentStatement: selectCurrentStatementFromView,
@@ -2673,7 +2831,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       await ensureCodeMirrorVim();
     }
     const vimCommands = initialSettings.vimModeEnabled ? await loadVimConfig() : [];
-    const { currentStatementFrameExtension, activeLineHighlighter } = sqlExtensions.createViewDecorations();
+    const { currentStatementFrameExtension, activeLineHighlighter, codeBlockDecorationsExtension } = sqlExtensions.createViewDecorations();
     function updateLargeDocumentMode(currentView: EditorViewType) {
       largeDocumentMode.value = shouldUseQueryEditorLargeDocumentModeForSize(currentView.state.doc.length, currentView.state.doc.lines);
       const parseSyntax = shouldParseQueryEditorSyntax(currentView.state.doc.length);
@@ -2734,6 +2892,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         initializedRuntime.lineNumbersComp.of(lineNumbersExtension(initialSettings.showLineNumbers)),
         createQueryEditorLineNumberAlignmentExtension(ViewPlugin),
         currentStatementFrameExtension,
+        codeBlockDecorationsExtension,
         highlightActiveCursorLineGutter(),
         compilerErrorGutter,
         keepGuttersAttachedDuringSync(ViewPlugin),
@@ -2903,7 +3062,8 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                 insertedLength += inserted.length;
                 removedLength += toA - fromA;
               });
-              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression();
+              const isRefactorRename = update.transactions.some((tr) => tr.isUserEvent("refactor.renameAlias"));
+              const suppressCompletionAutoStart = consumeSqlCompletionAutoStartSuppression() || isRefactorRename;
               if (!suppressCompletionAutoStart && insertedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS && removedLength <= QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS) {
                 let insertedText = "";
                 let removedText = "";
@@ -3610,6 +3770,18 @@ function openGotoLine(): boolean {
   return gotoLinePanelRef.value?.openGotoLine() ?? false;
 }
 
+function openRenameAlias(target?: SqlAliasRenameSession | null): boolean {
+  if (props.readOnly || queryEditorSelectionLanguage() !== "sql") return false;
+  const currentView = view.value;
+  if (!currentView) return false;
+  const session = target === undefined ? renameAliasSessionForView(currentView) : target;
+  if (!session) {
+    toast(t("editor.renameAlias.unavailable"), 2500);
+    return true;
+  }
+  return renameAliasPanelRef.value?.openRenameAlias(session) ?? false;
+}
+
 function openReplace(): boolean {
   if (props.readOnly) return false;
   return searchPanelRef.value?.openReplace() ?? false;
@@ -3748,6 +3920,7 @@ defineExpose({
   focusEditor,
   openSearch,
   openReplace,
+  openRenameAlias,
   scrollCursorIntoView,
   beginExecutionViewportTracking,
   acceptGutterExecutionViewport,
@@ -3783,7 +3956,16 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel
+      ref="searchPanelRef"
+      :view="view"
+      :switch-to-results="resultSearchPeer"
+      docked
+      @open="
+        gotoLinePanelRef?.closeGotoLine();
+        renameAliasPanelRef?.closeRenameAlias(false);
+      "
+    />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div
@@ -3808,7 +3990,25 @@ defineExpose({
         />
       </QueryEditorContextMenu>
       <div v-show="queryEditorDropCaret" data-query-editor-drop-caret class="pointer-events-none absolute z-20 w-0.5 rounded-full bg-primary/70" :style="queryEditorDropCaretStyle" />
-      <EditorGotoLinePanel ref="gotoLinePanelRef" :view="view" @open="searchPanelRef?.closeSearch()" />
+      <EditorGotoLinePanel
+        ref="gotoLinePanelRef"
+        :view="view"
+        @open="
+          searchPanelRef?.closeSearch();
+          renameAliasPanelRef?.closeRenameAlias(false);
+        "
+      />
+      <EditorRenameAliasPanel
+        ref="renameAliasPanelRef"
+        :view="view"
+        :database-type="props.databaseType"
+        :dialect="sqlBehaviorDialect()"
+        :parameter-options="sqlCompletionDialectOptions().parameterOptions"
+        @open="
+          searchPanelRef?.closeSearch();
+          gotoLinePanelRef?.closeGotoLine();
+        "
+      />
     </div>
     <SqlExecutionTargetPicker v-if="pickerVisible" :candidates="pickerCandidates" :active-index="pickerActiveIndex" :anchor="pickerAnchor" @update:active-index="onPickerActiveIndexChange" @confirm="onPickerConfirm" @cancel="closePicker" />
     <DelimitedListDialog v-model:open="delimitedListOpen" :selected-text="delimitedListSelectedText" @confirm="applyDelimitedListResult" />
@@ -4104,6 +4304,27 @@ defineExpose({
 
 :deep(.dark .cm-run-statement-marker--active:hover) {
   color: rgb(167 243 208);
+}
+
+:deep(.cm-run-statement-marker--code-block) {
+  background: rgb(59 130 246 / 0.12);
+  color: rgb(29 78 216);
+  cursor: pointer;
+}
+
+:deep(.cm-run-statement-marker--code-block:hover) {
+  background: rgb(59 130 246 / 0.22);
+  color: rgb(30 64 175);
+}
+
+:deep(.dark .cm-run-statement-marker--code-block) {
+  background: rgb(59 130 246 / 0.18);
+  color: rgb(147 197 253);
+}
+
+:deep(.dark .cm-run-statement-marker--code-block:hover) {
+  background: rgb(59 130 246 / 0.28);
+  color: rgb(191 219 254);
 }
 
 :deep(.cm-run-statement-marker > svg) {

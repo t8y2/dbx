@@ -4,12 +4,13 @@ export interface ColumnIdentity {
   generation?: "BY DEFAULT" | "ALWAYS";
   seed?: number;
   increment?: number;
+  currentValue?: string;
 }
 
 export interface ColumnGenerated {
   /** Generation expression without the surrounding parentheses; empty means "not generated". */
   expression: string;
-  storage?: "VIRTUAL" | "STORED";
+  storage?: "VIRTUAL" | "STORED" | "PERSISTED";
 }
 
 export interface ColumnExtra {
@@ -40,6 +41,14 @@ export interface EditableStructureColumn {
   markedForDrop: boolean;
 }
 
+export type MysqlIndexDirection = "ASC" | "DESC";
+
+export interface MysqlOrderContext {
+  version: string;
+  engine: string;
+  serverComment?: string;
+}
+
 export interface EditableStructureIndex {
   id: string;
   name: string;
@@ -57,6 +66,10 @@ export interface EditableStructureIndex {
   concurrently?: boolean;
   /** Parallel to `columns`: operator class for each key column (PostgreSQL). `null` means default. */
   columnOpclasses?: (string | null)[];
+  /** MySQL key order follows the selected columns, not their display positions. */
+  keyDirections?: MysqlIndexDirection[];
+  /** Added at preview time, never used to request an ENGINE change. */
+  mysqlOrderContext?: MysqlOrderContext;
   original?: IndexInfo;
   /** Oracle-family recovery only: the original definition remains the metadata source, but its DROP already committed. */
   oracleOriginalMissing?: boolean;
@@ -235,6 +248,7 @@ export interface TableStructureChangeSql {
   warnings: string[];
   triggerOperations?: OracleTriggerStructureOperation[];
   oracleTriggerContract?: 1;
+  mysqlIndexOrderContract?: 1;
 }
 
 export interface OracleTriggerStructureOperation {
@@ -315,6 +329,11 @@ export interface BuildTableOwnerChangeSqlOptions {
 
 export interface SqliteTableStructureChangePreview extends TableStructureChangeSql {
   schemaRevision: string;
+}
+
+/** Request an ADD preview while retaining the original metadata for generated expressions. */
+export function columnAddDdlPreviewDraft(draft: EditableStructureColumn): EditableStructureColumn {
+  return { ...draft, id: `ddl-preview:${draft.id}`, markedForDrop: false };
 }
 
 export interface BuildSingleColumnAlterSqlOptions {

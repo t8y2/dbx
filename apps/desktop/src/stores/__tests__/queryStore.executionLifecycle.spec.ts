@@ -1,3 +1,4 @@
+import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import { buildExplainSql } from "@/lib/diagram/explainPlan";
@@ -100,6 +101,26 @@ describe("query execution ownership", () => {
     expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, two!.id]);
     return { store, id, tab, a, b, first, second, result, one: one!, two: two! };
   }
+
+  it("matches ByteHouse MySQL SELECT * comments and types by returned name even when metadata is reordered", async () => {
+    clearTableMetadataCache();
+    const { store, id, tab } = setupSql();
+    vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+    const column = { is_nullable: false, is_primary_key: false, column_default: null, extra: null };
+    vi.mocked(api.getColumns).mockResolvedValue([
+      { ...column, name: "active_count", data_type: "INT", comment: "活跃会员数" },
+      { ...column, name: "bizkey", data_type: "TEXT", comment: "业务标识" },
+      { ...column, name: "shop_id", data_type: "BIGINT", comment: "店铺编号" },
+    ]);
+    vi.mocked(api.listIndexes).mockResolvedValue([]);
+    vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["bizkey", "shop_id", "unknown"], rows: [["a", 1, 2]] }]);
+
+    await store.executeCurrentSql("SELECT * FROM shop_stats", { tabId: id });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.resultColumnComments).toEqual(["业务标识", "店铺编号", undefined]);
+    expect(tab.resultColumnTypeLabels).toEqual(["TEXT", "BIGINT", undefined]);
+    expect(tab.queryDisplaySourceColumns?.map((ref) => ref?.sourceColumn)).toEqual(["bizkey", "shop_id", undefined]);
+  });
 
   async function startParallelMetadata() {
     clearTableMetadataCache();
@@ -838,6 +859,137 @@ describe("query execution ownership", () => {
     expect(sent).toBeDefined();
     if (relkind === "f") expect(sent?.trim().replace(/;$/, "")).toBe(sql);
     else expect(sent).toContain("ctid");
+  });
+
+  it.each([true, false])("keeps a manual MySQL EXECUTE active until its database response (cancel accepted: %s)", async (accepted) => {
+    const { store, id, tab } = setupSql("mysql");
+    tab.autoCommit = false;
+    useConnectionStore().connections[0]!.write_timeout_secs = 30;
+    useConnectionStore().connections[0]!.query_timeout_secs = 30;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("mysql-transaction");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(accepted);
+    const running = store.executeTabSql(id, "EXECUTE archive");
+    await vi.advanceTimersByTimeAsync(0);
+    const executionId = tab.executionId;
+    expect(executionId).toBeTruthy();
+    expect(vi.mocked(api.executeInManualTransaction).mock.calls[0]?.[9]).toBe(executionId);
+    vi.stubGlobal("window", { setTimeout });
+    try {
+      expect(await store.cancelTabExecution(id)).toBe(accepted);
+      expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(useToast().message.value).toBe(i18n.global.t("contextMenu.tableOperationOutcomeUnknown", { name: tab.title || tab.database }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.executionId).toBe(executionId);
+    expect(tab.isCancelling).toBe(false);
+    pending.resolve([{ ...emptyResult(), affected_rows: 4 }]);
+    await running;
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.affected_rows).toBe(4);
+  });
+
+  it.each([true, false])("publishes a fast MySQL response after accepting a cancel request (success: %s)", async (success) => {
+    const { store, id, tab } = setupSql("mysql");
+    tab.autoCommit = false;
+    vi.mocked(api.beginManualTransaction).mockResolvedValue("mysql-transaction");
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([{ ...emptyResult(), affected_rows: 2 }]);
+    await store.executeTabSql(id, "UPDATE t SET n = 1");
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const running = store.executeTabSql(id, "EXECUTE archive");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await store.cancelTabExecution(id)).toBe(true);
+    expect(tab.isCancelling).toBe(true);
+    if (success) pending.resolve([{ ...emptyResult(), affected_rows: 7 }]);
+    else pending.reject(new Error("MySQL statement failed while cancelling"));
+    await running;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(tab.isExecuting).toBe(false);
+    if (success) expect(tab.result?.affected_rows).toBe(7);
+    else expect(JSON.stringify(tab.result)).toContain("MySQL statement failed while cancelling");
+  });
+
+  function mysqlRollbackResult(transactionOutcome: "rolled_back" | "unknown" = "rolled_back") {
+    const error: BackendError = {
+      version: 1,
+      code: "DBX-TXN-1010",
+      messageKey: "backendErrors.transaction.executionFailed",
+      messageParams: {},
+      source: "legacy_backend",
+      operationOutcome: "unknown",
+      transactionOutcome,
+    };
+    return {
+      ...emptyResult(),
+      columns: ["Error"],
+      rows: [["Statement 1 failed: Query execution was interrupted."]],
+      error,
+      execution_error: true as const,
+      manual_transaction_session_ended: true as const,
+    };
+  }
+
+  it.each([true, false])("preserves the previous MySQL page while reconciling a cancelled offset fetch (transaction ended: %s)", async (ended) => {
+    const { store, id, tab } = setupSql("mysql");
+    tab.autoCommit = false;
+    tab.txnSessionId = "mysql-transaction";
+    const sql = "SELECT id FROM archive";
+    vi.mocked(api.prepareQueryPaginationExecutionPlan).mockImplementation(async ({ pagination }) => {
+      const pageSql = `${sql} LIMIT ${pagination.limit} OFFSET ${pagination.offset}`;
+      return { sqlToExecute: pageSql, pageSql, pageLimit: pagination.limit, pageOffset: pagination.offset, useAgentResultSession: false };
+    });
+    const firstPage = { ...emptyResult(), columns: ["id"], rows: [[1], [2]], has_more: true };
+    vi.mocked(api.executeInManualTransaction).mockResolvedValueOnce([firstPage]);
+    await store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 0 } });
+    const displayed = tab.result;
+    expect(displayed?.rows).toEqual([[1], [2]]);
+    tab.txnPossiblyDirty = true;
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const running = store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 2 }, preservePageOnFailure: true, preserveResultDuringExecution: true });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.mocked(api.executeInManualTransaction).mock.calls[1]?.[9]).toBe(tab.executionId);
+    expect(await store.cancelTabExecution(id)).toBe(true);
+    pending.resolve([ended ? mysqlRollbackResult() : { ...firstPage, rows: [[3], [4]] }]);
+    expect(await running).toBe(false);
+    expect(tab.result).toBe(displayed);
+    expect(tab.result?.rows).toEqual([[1], [2]]);
+    expect(tab.txnSessionId).toBe(ended ? undefined : "mysql-transaction");
+    expect(!!tab.txnPossiblyDirty).toBe(!ended);
+    if (ended) expect(tab.txnNotice).toContain(i18n.global.t("toolbar.txnRollbackConfirmed"));
+    else expect(tab.txnNotice).toBeUndefined();
+  });
+
+  it.each([true, false])("clears only the timed-out MySQL session after a late rollback (replaced: %s)", async (replaced) => {
+    const { store, id, tab } = setupSql("mysql");
+    tab.autoCommit = false;
+    tab.txnSessionId = "mysql-transaction";
+    tab.txnPossiblyDirty = true;
+    const pending = deferred<Awaited<ReturnType<typeof api.executeInManualTransaction>>>();
+    vi.mocked(api.executeInManualTransaction).mockReturnValueOnce(pending.promise);
+    vi.mocked(api.cancelQuery).mockResolvedValueOnce(true);
+    const running = store.executeTabSql(id, "SELECT id FROM archive");
+    await vi.advanceTimersByTimeAsync(0);
+    const executionId = tab.executionId;
+    await vi.advanceTimersByTimeAsync(1200);
+    await running;
+    expect(api.cancelQuery).toHaveBeenCalledWith(executionId);
+    expect(tab.txnSessionId).toBe("mysql-transaction");
+    const displayed = tab.result;
+    if (replaced) tab.txnSessionId = "replacement";
+    pending.resolve([{ ...emptyResult(), affected_rows: 1, manual_transaction_session_ended: true }, mysqlRollbackResult("unknown")]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tab.result).toBe(displayed);
+    expect(tab.txnSessionId).toBe(replaced ? "replacement" : undefined);
+    expect(!!tab.txnPossiblyDirty).toBe(replaced);
+    expect(tab.txnNotice).toBe(replaced ? undefined : i18n.global.t("backendErrors.transaction.rollbackFailed"));
   });
 
   it("ignores an old cancellation failure after a connection switch", async () => {

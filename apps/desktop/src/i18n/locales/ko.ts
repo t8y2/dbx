@@ -11966,6 +11966,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "현재 DBX 서버에 암호화되어 저장됩니다",
     syncSnippetRememberPassphraseWeb: "현재 DBX 서버에 암호화된 비밀번호 저장",
     syncSnippetRememberPassphraseDescriptionWeb: "비밀번호는 서버에 암호화되어 저장되며, 스냅샷에 기록되지 않습니다.",
+    sidebarObjectInfoModeCommentBelow: "주석(이름 아래에 표시)",
     sidebarEmacsNavigation: "사이드바 Emacs 내비게이션",
     sidebarEmacsNavigationDescription: "사이드바 개체 트리 행에 포커스가 있을 때 Ctrl+N을 누르면 다음에 보이는 항목을 선택하고, Ctrl+P를 누르면 이전 항목을 선택합니다.",
     mcpWindowsNative: "데스크톱에서 직접 설치하며 PowerShell이나 CMD가 필요 없습니다.",

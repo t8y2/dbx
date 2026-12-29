@@ -11257,6 +11257,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Zapisane w postaci zaszyfrowanej na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseWeb: "Zapisz zaszyfrowane hasło na bieżącym serwerze DBX",
     syncSnippetRememberPassphraseDescriptionWeb: "Hasło będzie przechowywane na serwerze w postaci zaszyfrowanej i nie zostanie zapisane w migawce.",
+    sidebarObjectInfoModeCommentBelow: "Komentarz (wyświetlany pod nazwą)",
     sidebarEmacsNavigation: "Nawigacja Emacs w pasku bocznym",
     sidebarEmacsNavigationDescription: "Gdy wiersz drzewa obiektów w pasku bocznym ma fokus, naciśnij Ctrl+N, aby wybrać następny widoczny element, lub Ctrl+P, aby wybrać poprzedni.",
     mcpWindowsNative: "Instalacja bezpośrednio w aplikacji desktopowej, bez PowerShell lub CMD.",

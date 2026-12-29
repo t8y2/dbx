@@ -11859,6 +11859,7 @@ export default withEnglishFallback({
     syncSnippetRememberTokenWeb: "Salvato in modo cifrato sul server DBX corrente",
     syncSnippetRememberPassphraseWeb: "Salva la password cifrata sul server DBX corrente",
     syncSnippetRememberPassphraseDescriptionWeb: "La password verrà salvata in modo cifrato sul server e non verrà scritta nello snapshot.",
+    sidebarObjectInfoModeCommentBelow: "Commento (visualizzato sotto il nome)",
     sidebarEmacsNavigation: "Navigazione Emacs nella barra laterale",
     sidebarEmacsNavigationDescription: "Quando una riga dell'albero degli oggetti nella barra laterale ha il focus, premi Ctrl+N per selezionare l'elemento visibile successivo e Ctrl+P per selezionare quello precedente.",
     mcpWindowsNative: "Installazione diretta dall'app desktop, senza PowerShell o CMD.",

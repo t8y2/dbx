@@ -4,14 +4,14 @@ use reqwest::{Client, StatusCode, Url};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::Ipv4Addr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration, Instant};
-use tokio_util::task::AbortOnDropHandle;
+use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -22,23 +22,6 @@ const MAX_ERROR_BODY_BYTES: usize = 1024;
 const MAX_SUCCESS_BODY_BYTES: usize = 16 * 1024;
 const LOCAL_CLOSE_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
-static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
-
-type ErrorObservers = Arc<std::sync::Mutex<Vec<(u64, mpsc::Sender<String>)>>>;
-
-struct ObserverGuard {
-    id: u64,
-    observers: ErrorObservers,
-}
-
-impl Drop for ObserverGuard {
-    fn drop(&mut self) {
-        if let Ok(mut observers) = self.observers.lock() {
-            observers.retain(|(id, _)| *id != self.id);
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct HttpTunnelManager {
     tunnels: Mutex<HashMap<String, HttpTunnel>>,
@@ -48,7 +31,14 @@ struct HttpTunnel {
     handle: JoinHandle<()>,
     local_port: u16,
     script_endpoint: Option<Arc<HttpTunnelEndpoint>>,
-    error_observers: Option<ErrorObservers>,
+}
+
+impl Drop for HttpTunnel {
+    fn drop(&mut self) {
+        if let Some(endpoint) = &self.script_endpoint {
+            endpoint.stopped.cancel();
+        }
+    }
 }
 
 impl HttpTunnelManager {
@@ -86,9 +76,7 @@ impl HttpTunnelManager {
         );
         let endpoint =
             Arc::new(HttpTunnelEndpoint::new(tunnel_url, token, connect_timeout_secs, remote_host, remote_port)?);
-        let error_observers = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let handle =
-            tokio::spawn(http_tunnel_forward_loop(listener, endpoint.clone(), None, Some(error_observers.clone())));
+        let handle = tokio::spawn(http_tunnel_forward_loop(listener, endpoint.clone(), None, endpoint.stopped.clone()));
 
         let mut tunnels = self.tunnels.lock().await;
         if let Some(existing) = tunnels.get(connection_id) {
@@ -96,10 +84,7 @@ impl HttpTunnelManager {
             return Ok(existing.local_port);
         }
 
-        tunnels.insert(
-            connection_id.to_string(),
-            HttpTunnel { handle, local_port, script_endpoint: Some(endpoint), error_observers: Some(error_observers) },
-        );
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: Some(endpoint) });
         Ok(local_port)
     }
 
@@ -144,10 +129,7 @@ impl HttpTunnelManager {
             handle.abort();
             return Ok(existing.local_port);
         }
-        tunnels.insert(
-            connection_id.to_string(),
-            HttpTunnel { handle, local_port, script_endpoint: None, error_observers: None },
-        );
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
         Ok(local_port)
     }
 
@@ -192,10 +174,7 @@ impl HttpTunnelManager {
             handle.abort();
             return Ok(existing.local_port);
         }
-        tunnels.insert(
-            connection_id.to_string(),
-            HttpTunnel { handle, local_port, script_endpoint: None, error_observers: None },
-        );
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
         Ok(local_port)
     }
 
@@ -213,8 +192,26 @@ impl HttpTunnelManager {
     where
         F: Future<Output = Result<T, String>>,
     {
+        let (value, _listener) = self.with_persistent_connection_errors(host, port, connect).await?;
+        Ok(value)
+    }
+
+    /// Report the first HTTP script failure observed on an existing persistent tunnel port.
+    ///
+    /// Use this instead of [`Self::with_connection_errors`] when the client caches the dialed port
+    /// for later automatic reconnects and therefore must stay on the persistent listener.
+    #[doc(hidden)]
+    pub async fn with_persistent_connection_errors<T, F>(
+        &self,
+        host: &str,
+        port: u16,
+        connect: impl FnOnce(u16) -> F,
+    ) -> Result<(T, Option<DropGuard>), String>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
         if host != "127.0.0.1" {
-            return connect(port).await;
+            return connect(port).await.map(|value| (value, None));
         }
         let endpoint = self
             .tunnels
@@ -224,66 +221,25 @@ impl HttpTunnelManager {
             .find(|tunnel| tunnel.local_port == port)
             .and_then(|tunnel| tunnel.script_endpoint.clone());
         let Some(endpoint) = endpoint else {
-            return connect(port).await;
+            return connect(port).await.map(|value| (value, None));
         };
 
         // A shared listener cannot tell which caller owns an accepted TCP stream.
         // Use an attempt-local listener so failures cannot cross connection attempts.
-        let listener = TcpListener::bind(("127.0.0.1", 0))
+        let (listener, attempt_port) = crate::bind_ipv4_tunnel_listener(Ipv4Addr::LOCALHOST, 0)
             .await
             .map_err(|error| format!("Failed to bind HTTP tunnel connection listener: {error}"))?;
-        let attempt_port = listener
-            .local_addr()
-            .map_err(|error| format!("Failed to read HTTP tunnel connection listener address: {error}"))?
-            .port();
         let (errors, mut first_error) = mpsc::channel(1);
-        let _listener =
-            AbortOnDropHandle::new(tokio::spawn(http_tunnel_forward_loop(listener, endpoint, Some(errors), None)));
+        // 每个池独占监听端口。拨号失败、池释放或父隧道停止时，自动停止接受重连。
+        let stop = endpoint.stopped.child_token();
+        let guard = stop.clone().drop_guard();
+        tokio::spawn(http_tunnel_forward_loop(listener, endpoint, Some(errors), stop));
 
-        connect(attempt_port).await.map_err(|driver_error| match first_error.try_recv() {
+        let value = connect(attempt_port).await.map_err(|driver_error| match first_error.try_recv() {
             Ok(tunnel_error) => format!("{tunnel_error}\n{driver_error}"),
             Err(_) => driver_error,
-        })
-    }
-
-    /// Report the first HTTP script failure observed on an existing persistent tunnel port.
-    ///
-    /// Use this instead of [`Self::with_connection_errors`] when the client caches the dialed port
-    /// for later automatic reconnects and therefore must stay on the persistent listener.
-    pub async fn with_observed_connection_errors<T, F>(
-        &self,
-        host: &str,
-        port: u16,
-        connect: impl FnOnce() -> F,
-    ) -> Result<T, String>
-    where
-        F: Future<Output = Result<T, String>>,
-    {
-        if host != "127.0.0.1" {
-            return connect().await;
-        }
-        let observers = self
-            .tunnels
-            .lock()
-            .await
-            .values()
-            .find(|tunnel| tunnel.local_port == port)
-            .and_then(|tunnel| tunnel.error_observers.clone());
-        let Some(observers) = observers else {
-            return connect().await;
-        };
-
-        let (errors, mut first_error) = mpsc::channel(1);
-        let observer_id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
-        if let Ok(mut list) = observers.lock() {
-            list.push((observer_id, errors));
-        }
-        let _guard = ObserverGuard { id: observer_id, observers };
-
-        connect().await.map_err(|driver_error| match first_error.try_recv() {
-            Ok(tunnel_error) => format!("{tunnel_error}\n{driver_error}"),
-            Err(_) => driver_error,
-        })
+        })?;
+        Ok((value, Some(guard)))
     }
 
     pub async fn stop_tunnel(&self, connection_id: &str) {
@@ -329,6 +285,7 @@ struct HttpTunnelEndpoint {
     target_host: String,
     target_port: u16,
     client: Client,
+    stopped: CancellationToken,
 }
 
 impl HttpTunnelEndpoint {
@@ -351,6 +308,7 @@ impl HttpTunnelEndpoint {
             target_host: remote_host.to_string(),
             target_port: remote_port,
             client,
+            stopped: CancellationToken::new(),
         })
     }
 }
@@ -367,15 +325,19 @@ async fn http_tunnel_forward_loop(
     listener: TcpListener,
     endpoint: Arc<HttpTunnelEndpoint>,
     errors: Option<mpsc::Sender<String>>,
-    observers: Option<ErrorObservers>,
+    stop: CancellationToken,
 ) {
     loop {
-        let (inbound, _) = match listener.accept().await {
-            Ok(pair) => pair,
-            Err(_) => break,
+        let (inbound, _) = tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok(pair) => pair,
+                Err(_) => break,
+            },
         };
         let _ = inbound.set_nodelay(true);
-        tokio::spawn(bridge_tcp_to_http_script(inbound, endpoint.clone(), errors.clone(), observers.clone()));
+        tokio::spawn(bridge_tcp_to_http_script(inbound, endpoint.clone(), errors.clone()));
     }
 }
 
@@ -383,11 +345,10 @@ async fn bridge_tcp_to_http_script(
     mut inbound: TcpStream,
     endpoint: Arc<HttpTunnelEndpoint>,
     errors: Option<mpsc::Sender<String>>,
-    observers: Option<ErrorObservers>,
 ) {
     let session = Uuid::new_v4().simple().to_string();
     if let Err(error) = open_session(&endpoint, &session).await {
-        report_script_error(&endpoint, &session, errors.as_ref(), observers.as_ref(), error);
+        report_script_error(&endpoint, &session, errors.as_ref(), error);
         return;
     }
 
@@ -482,7 +443,7 @@ async fn bridge_tcp_to_http_script(
             }
         }
         BridgeExit::ScriptError(error) => {
-            report_script_error(&endpoint, &session, errors.as_ref(), observers.as_ref(), error);
+            report_script_error(&endpoint, &session, errors.as_ref(), error);
         }
         BridgeExit::TcpReadEof | BridgeExit::TcpReadEnded | BridgeExit::TcpWriteEnded => {}
     }
@@ -495,20 +456,11 @@ fn report_script_error(
     endpoint: &HttpTunnelEndpoint,
     session: &str,
     errors: Option<&mpsc::Sender<String>>,
-    observers: Option<&ErrorObservers>,
     error: String,
 ) {
     log::warn!("[http-tunnel] dbx_tcp session={} url={} {error}", session, redacted_tunnel_url(&endpoint.url));
     if let Some(errors) = errors {
-        let _ = errors.try_send(error.clone());
-    }
-    if let Some(observers) = observers {
-        if let Ok(mut list) = observers.lock() {
-            list.retain(|(_, sender)| !sender.is_closed());
-            for (_, sender) in list.iter() {
-                let _ = sender.try_send(error.clone());
-            }
-        }
+        let _ = errors.try_send(error);
     }
 }
 
@@ -1176,7 +1128,7 @@ mod tests {
         let port = manager.start_tunnel("legacy", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
 
         let error = manager
-            .with_observed_connection_errors("127.0.0.1", port, || async move {
+            .with_persistent_connection_errors("127.0.0.1", port, |port| async move {
                 let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
                 let _ = stream.write_all(b"prelogin").await;
                 assert!(timeout(Duration::from_secs(2), stream.read_exact(&mut [0])).await.unwrap().is_err());
@@ -1190,13 +1142,101 @@ mod tests {
         assert!(error.contains("Connection reset"), "{error}");
 
         let unrelated = manager
-            .with_observed_connection_errors("127.0.0.1", port, || async {
+            .with_persistent_connection_errors("127.0.0.1", port, |_| async {
                 Err::<(), _>("Login failed for user 'sa'".to_owned())
             })
             .await;
-        assert_eq!(unrelated, Err("Login failed for user 'sa'".to_owned()));
+        assert_eq!(unrelated.unwrap_err(), "Login failed for user 'sa'");
 
         manager.stop_tunnel("legacy").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn interleaved_legacy_pool_dials_report_only_their_own_failure() {
+        let opens = AtomicUsize::new(0);
+        let script = MockScript::start_with_responses(move |request| {
+            if request.contains("dbx_action=open&") && opens.fetch_add(1, Ordering::Relaxed) > 0 {
+                return Some(("502 Bad Gateway", "workload target refused"));
+            }
+            None
+        })
+        .await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("legacy", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let metadata_ready = Notify::new();
+        let workload_failed = Notify::new();
+        let metadata = manager.with_persistent_connection_errors("127.0.0.1", port, |dial_port| {
+            let metadata_ready = &metadata_ready;
+            let workload_failed = &workload_failed;
+            async move {
+                let mut client = TcpStream::connect(("127.0.0.1", dial_port)).await.unwrap();
+                client.write_all(b"prelogin").await.unwrap();
+                let mut reply = [0; 8];
+                client.read_exact(&mut reply).await.unwrap();
+                assert_eq!(&reply, b"prelogin");
+                metadata_ready.notify_one();
+                workload_failed.notified().await;
+                Err::<(), _>("metadata login rejected".to_owned())
+            }
+        });
+        let workload = manager.with_persistent_connection_errors("127.0.0.1", port, |dial_port| {
+            let metadata_ready = &metadata_ready;
+            let workload_failed = &workload_failed;
+            async move {
+                metadata_ready.notified().await;
+                let mut client = TcpStream::connect(("127.0.0.1", dial_port)).await.unwrap();
+                assert!(client.read_exact(&mut [0]).await.is_err());
+                workload_failed.notify_one();
+                Err::<(), _>("workload connection reset".to_owned())
+            }
+        });
+        let (metadata, workload) =
+            timeout(Duration::from_secs(3), async { tokio::join!(metadata, workload) }).await.unwrap();
+        assert_eq!(metadata.unwrap_err(), "metadata login rejected");
+        assert_eq!(
+            workload.unwrap_err(),
+            "Failed to open HTTP tunnel script session: HTTP 502 Bad Gateway: workload target refused\nworkload connection reset"
+        );
+        manager.stop_tunnel("legacy").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
+    async fn legacy_pool_reconnects_until_its_guard_or_parent_tunnel_is_dropped() {
+        async fn round_trip(port: u16) -> Result<u16, String> {
+            let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            client.write_all(b"login").await.unwrap();
+            let mut reply = [0; 5];
+            timeout(Duration::from_secs(2), client.read_exact(&mut reply)).await.unwrap().unwrap();
+            assert_eq!(&reply, b"login");
+            Ok(port)
+        }
+
+        async fn wait_for_shutdown(port: u16) {
+            timeout(Duration::from_secs(2), async {
+                while TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("pool listener still accepted reconnects");
+        }
+
+        let script = MockScript::start().await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("legacy", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let (first, guard) = manager.with_persistent_connection_errors("127.0.0.1", port, round_trip).await.unwrap();
+        let (second, _other) = manager.with_persistent_connection_errors("127.0.0.1", port, round_trip).await.unwrap();
+        assert_ne!(first, second);
+        assert_ne!(first, port);
+        assert_ne!(second, port);
+        round_trip(first).await.unwrap();
+        drop(guard);
+        wait_for_shutdown(first).await;
+        round_trip(second).await.unwrap();
+        manager.stop_tunnel("legacy").await;
+        wait_for_shutdown(second).await;
         script.handle.abort();
     }
 

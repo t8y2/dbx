@@ -103,9 +103,7 @@ describe("connectionStore completion persistence", () => {
     ["MySQL SelectDB profile", { id: "mysql-selectdb-1", db_type: "mysql" as const, driver_profile: "selectdb" }],
   ])("shares a full table and view list across typed prefixes for %s", async (_label, profile) => {
     const objects = [...Array.from({ length: 240 }, (_, i) => ({ name: `base_${String(i).padStart(3, "0")}`, table_type: "BASE TABLE", comment: null })), { name: "z_ads_orders", table_type: "BASE TABLE", comment: "订单明细" }, { name: "z_mv_daily", table_type: "MATERIALIZED_VIEW", comment: null }];
-    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
-    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
-    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables }));
+    listTables.mockImplementation(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
 
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();

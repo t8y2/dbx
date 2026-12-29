@@ -34,6 +34,19 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class Gbase8sAgent extends ConfiguredJdbcAgent {
+    // The system-generated " VERSION" row has a leading space. A user table
+    // called VERSION must never hide an ordinary gbasedbt-owned view.
+    private static final String SYSTEM_BOUNDARY = """
+        (SELECT MAX(v.tabid) FROM systables v
+            WHERE v.tabname = ' VERSION' AND LOWER(TRIM(v.owner)) = 'gbasedbt')
+        """.trim();
+    private static final String USER_TABLE_OR_VIEW = """
+        t.tabid >= 100 AND NOT (t.tabtype = 'V' AND LOWER(TRIM(t.owner)) = 'gbasedbt'
+            AND t.tabid <= COALESCE(%s, 99))
+        """.formatted(SYSTEM_BOUNDARY).trim();
+    // Skip protected routines and trigger-only entry points.
+    private static final String USER_ROUTINE = "p.isproc IN ('t', 'f') AND p.mode NOT IN ('P', 'p', 'd', 'o', 'T', 't')";
+
     private static final long METADATA_CACHE_TTL_MILLIS = 10_000L;
 
     // Whitelist for a JDBC locale value (language_territory.codeset). The value is concatenated
@@ -434,7 +447,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             }
             Set<String> schemas = new LinkedHashSet<>();
             try (PreparedStatement stmt = connection.prepareStatement(
-                "SELECT DISTINCT owner FROM systables WHERE tabid >= 100 AND tabtype IN ('T', 'V') ORDER BY owner"
+                "SELECT t.owner FROM systables t WHERE " + USER_TABLE_OR_VIEW + " AND t.tabtype IN ('T', 'V')"
+                    + " UNION SELECT p.owner FROM sysprocedures p WHERE " + USER_ROUTINE + " ORDER BY 1"
             ); ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
                     String owner = trim(rs.getString("owner"));
@@ -466,8 +480,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
                 SELECT t.tabname, t.tabtype, c.comments
                 FROM systables t
                 LEFT JOIN syscomms c ON c.tabid = t.tabid
-                WHERE t.tabid >= 100 AND t.tabtype IN ('T', 'V')
-                """.stripIndent().trim();
+                WHERE t.tabtype IN ('T', 'V') AND
+                """ + USER_TABLE_OR_VIEW;
             if (!owner.isEmpty()) {
                 sql += " AND t.owner = ?";
             }
@@ -512,8 +526,29 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     public List<ObjectInfo> listObjects(String schema, MetadataListConstraints constraints) {
         MetadataListConstraints normalized = MetadataListConstraints.orNone(constraints);
         String resolved = schema == null ? "" : schema.trim();
-        List<TableInfo> tables = listTables(resolved, normalized);
-        return normalized.filterObjects(StandardJdbcMetadata.INSTANCE.listObjects(tables, resolved));
+        boolean routines = normalized.objectTypeAllowed("PROCEDURE") || normalized.objectTypeAllowed("FUNCTION");
+        // Apply offsets just once, after combining table-like objects and routines.
+        List<TableInfo> tables = listTables(resolved, routines ? normalized.withoutPaging() : normalized);
+        List<ObjectInfo> objects = StandardJdbcMetadata.INSTANCE.listObjects(tables, resolved);
+        if (!routines) {
+            return objects;
+        }
+        String sql = "SELECT DISTINCT p.procname, p.isproc, p.owner FROM sysprocedures p WHERE " + USER_ROUTINE
+            + (resolved.isEmpty() ? "" : " AND p.owner = ?") + " ORDER BY p.isproc, p.procname, p.owner";
+        try (PreparedStatement stmt = requireConnection().prepareStatement(sql)) {
+            if (!resolved.isEmpty()) {
+                stmt.setString(1, resolved);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String kind = "t".equalsIgnoreCase(trim(rs.getString("isproc"))) ? "PROCEDURE" : "FUNCTION";
+                    objects.add(new ObjectInfo(trim(rs.getString("procname")), kind, trim(rs.getString("owner")), null));
+                }
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+        return normalized.filterObjects(objects);
     }
 
     @Override
@@ -876,6 +911,9 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
     @Override
     public ObjectSource getObjectSource(String schema, String name, String objectType) {
         String normalizedType = objectType == null ? "" : objectType.trim().toUpperCase(Locale.ROOT);
+        if ("FUNCTION".equals(normalizedType) || "PROCEDURE".equals(normalizedType)) {
+            return routineSource(trim(schema), name, normalizedType);
+        }
         if (!"VIEW".equals(normalizedType)) {
             throw new UnsupportedOperationException("Object source is not supported");
         }
@@ -911,7 +949,8 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             if (constraints.hasLimit()) {
                 sql.append("FIRST ").append(constraints.getLimit()).append(' ');
             }
-            sql.append("t.tabname, t.tabtype, c.comments FROM systables t LEFT JOIN syscomms c ON c.tabid = t.tabid WHERE t.tabid >= 100");
+            sql.append("t.tabname, t.tabtype, c.comments FROM systables t LEFT JOIN syscomms c ON c.tabid = t.tabid WHERE ")
+                .append(USER_TABLE_OR_VIEW);
             appendGbase8sTableTypePredicate(sql, constraints);
             if (!owner.isEmpty()) {
                 sql.append(" AND t.owner = ?");
@@ -1094,6 +1133,43 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
         }
     }
 
+    private ObjectSource routineSource(String owner, String name, String kind) {
+        String sql = """
+            SELECT p.procid, b.data FROM sysprocedures p
+            JOIN sysprocbody b ON b.procid = p.procid
+            WHERE p.procname = ? AND p.isproc = ? AND b.datakey = 'T' AND
+            """ + USER_ROUTINE + (owner.isEmpty() ? "" : " AND p.owner = ?") + " ORDER BY p.procid, b.seqno";
+        StringBuilder source = new StringBuilder();
+        try (PreparedStatement stmt = requireConnection().prepareStatement(sql)) {
+            stmt.setString(1, name);
+            stmt.setString(2, "PROCEDURE".equals(kind) ? "t" : "f");
+            if (!owner.isEmpty()) {
+                stmt.setString(3, owner);
+            }
+            try (ResultSet rs = stmt.executeQuery()) {
+                String previous = null;
+                while (rs.next()) {
+                    String procid = rs.getString("procid");
+                    if (previous != null && !previous.equals(procid)) {
+                        source.append("\n\n");
+                    }
+                    previous = procid;
+                    String chunk = rs.getString("data");
+                    if (chunk != null) {
+                        source.append(chunk);
+                    }
+                }
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+        if (source.isEmpty()) {
+            throw new IllegalArgumentException("Routine source not found: " + name);
+        }
+        // The object browser addresses routines by name, which may denote multiple overloads.
+        return new ObjectSource(name, kind, emptyToNull(owner), source.toString(), false);
+    }
+
     private String viewSource(String schema, String name) {
         try {
             String owner = trim(schema);
@@ -1143,11 +1219,10 @@ public final class Gbase8sAgent extends ConfiguredJdbcAgent {
             List<Object> args = new ArrayList<>();
             args.add(name);
             StringBuilder sql = new StringBuilder("""
-                SELECT t.tabid, t.owner,
-                       (SELECT v.tabid FROM systables v WHERE UPPER(TRIM(v.tabname)) = 'VERSION') AS system_boundary_tabid
+                SELECT t.tabid, t.owner, %s AS system_boundary_tabid
                 FROM systables t
                 WHERE t.tabtype = 'V' AND t.tabname = ?
-                """.stripIndent().trim());
+                """.formatted(SYSTEM_BOUNDARY).trim());
             if (!owner.isEmpty()) {
                 sql.append(" AND t.owner = ?");
                 args.add(owner);

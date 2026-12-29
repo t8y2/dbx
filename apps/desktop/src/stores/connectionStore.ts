@@ -2141,6 +2141,8 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function ownerAwareMetadataCacheVersion(config: ConnectionConfig | undefined, version: string, schema?: string): string {
+    // Reload trees that predate GBase 8s routine discovery and single-owner flattening.
+    if (config?.db_type === "gbase8s") return `${version}-gbase8s-routines-v1`;
     // Older SunDB snapshots omit sequences or trim their identifiers. Reload exact edit targets.
     if (config?.db_type === "sundb" && (version === "objects-grouped-v9" || version === "objects-simple-v9" || version === "objects-v9")) return `${version}-sundb-sequences-v2`;
     if (schema && config?.db_type === "jdbc" && connectionShouldDiscoverJdbcSchemas(config)) {
@@ -6082,7 +6084,9 @@ export const useConnectionStore = defineStore("connection", () => {
                 children: [],
               };
             });
-          if (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(getConfig(connectionId))) {
+          // Keep multi-owner databases and explicit schema visibility filters intact.
+          const soleGbaseOwner = config?.db_type === "gbase8s" && !showSystemSchemas && schemas.length === 1 && schemaNodes.length === 1 && schemaNodes[0]?.schema?.toLowerCase() === "gbasedbt";
+          if (soleGbaseOwner || (schemas.length === 0 && connectionShouldDiscoverJdbcSchemas(config))) {
             // Generic JDBC drivers vary widely: prefer schema navigation when the
             // driver reports schemas, but keep the legacy flat object tree when it
             // reports none so non-schema engines do not expand into an empty node.

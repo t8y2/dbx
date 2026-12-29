@@ -377,22 +377,12 @@ impl NacosOpenApiAdmin {
             if !is_expected_root_probe_response(probe_path, &root_resp) {
                 continue;
             }
-            if !configured_context.trim().is_empty() {
-                if let Ok(configured_resp) =
-                    self.send_once(reqwest::Method::GET, probe_path, configured_context, &[], None, None, None).await
-                {
-                    let status = configured_resp.status();
-                    if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
-                        return false;
-                    }
-                    if let Ok(configured_resp) = NacosHttpResponse::from_reqwest(configured_resp, probe_path).await {
-                        if is_expected_root_probe_response(probe_path, &configured_resp) {
-                            return false;
-                        }
-                    }
-                }
-            }
-            return true;
+            // Only a missing route is evidence against the configured context.
+            // An unavailable upstream must never redirect a mutation elsewhere.
+            return matches!(
+                self.send_once(reqwest::Method::GET, probe_path, configured_context, &[], None, None, None).await,
+                Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND
+            );
         }
         false
     }
@@ -432,12 +422,14 @@ impl NacosOpenApiAdmin {
         let context_path = self.effective_context_path();
         let resp = self.send_once(method.clone(), path, context_path, query, form, body, auth_token).await?;
         let resp = NacosHttpResponse::from_reqwest(resp, path).await?;
+        // Reads can change the target of future writes through root_context_detected.
+        // Apply the same prefix policy before either path can fall back.
+        if context_path != "/nacos" {
+            return Ok(resp);
+        }
         let is_read = method == reqwest::Method::GET || method == reqwest::Method::HEAD;
         if !is_read {
-            if resp.status() != reqwest::StatusCode::NOT_FOUND
-                || context_path.trim().is_empty()
-                || !(self.cfg.context_path_implied || context_path == "/nacos")
-            {
+            if resp.status() != reqwest::StatusCode::NOT_FOUND {
                 return Ok(resp);
             }
             let detail = resp.text();
@@ -465,9 +457,7 @@ impl NacosOpenApiAdmin {
         // An implied default context may simply be wrong for a deployment served
         // at the root, whose 404 page carries no recognizable context hint.
         let implied_context_not_found = self.cfg.context_path_implied && status == reqwest::StatusCode::NOT_FOUND;
-        if context_path.trim().is_empty()
-            || !(implied_context_not_found || looks_like_wrong_context_path(&detail, context_path))
-        {
+        if !(implied_context_not_found || looks_like_wrong_context_path(&detail, context_path)) {
             return Err(format!("Nacos admin {path} returned {status}: {}", detail.trim()));
         }
         let retry_resp = self.send_once(method.clone(), path, "", query, form, body, auth_token).await?;
@@ -9593,6 +9583,54 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.contains("group name is required"));
+    }
+
+    #[tokio::test]
+    async fn custom_context_read_never_changes_write_target() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for method in ["GET", "POST"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_http_request(&mut socket).await;
+                assert!(request.starts_with(&format!("{method} /gateway/nacos/v3/console/cs/config ")));
+                write_not_found_json_response(&mut socket, r#"{"path":"/gateway/nacos/v3/console/cs/config"}"#).await;
+            }
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.context_path = "/gateway/nacos".to_string();
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        for method in [reqwest::Method::GET, reqwest::Method::POST] {
+            let response =
+                admin.send_with_context_fallback(method, "/v3/console/cs/config", &[], None, None, None).await.unwrap();
+            assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+            assert_eq!(admin.effective_context_path(), "/gateway/nacos");
+        }
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_configured_probe_cannot_authorize_write_replay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/v3/console/server/state");
+            write_json_response(&mut socket, r#"{"version":"3.2.1"}"#).await;
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert_eq!(read_request_target(&mut socket).await, "/nacos/v3/console/server/state");
+            write_service_unavailable_response(&mut socket).await;
+        });
+        let mut config = test_admin_config(format!("http://{address}"));
+        config.implementation = Some(NacosImplementation::Nacos);
+        config.version_mode = Some(NacosVersionMode::V3);
+        config.api_plane = Some(NacosApiPlane::Console);
+        config.context_path = "/nacos".to_string();
+        let admin = NacosOpenApiAdmin::new(config).unwrap();
+        assert!(!admin.confirm_root_context_served("/nacos").await);
+        server.await.unwrap();
     }
 
     #[tokio::test]

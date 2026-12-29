@@ -5810,6 +5810,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "기존 필터 규칙 복사",
     reconnectConnection: "다시 연결",
     reconnectConnectionConfirm: "「{name}」에 다시 연결하시겠습니까? 현재 데이터베이스 세션을 대체하고 커밋되지 않은 트랜잭션을 롤백합니다. 열려 있는 쿼리 탭과 SQL 초안은 유지됩니다.",
+    tableNameFilterChoosePreset: "필터 프리셋 선택",
+    tableNameFilterPresetName: "프리셋 이름",
+    tableNameFilterSavePreset: "프리셋 저장",
+    tableNameFilterUpdatePreset: "프리셋 업데이트",
+    tableNameFilterRemovePreset: "프리셋 삭제",
   },
   visibleDatabases: {
     title: "표시할 데이터베이스",

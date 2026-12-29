@@ -5875,6 +5875,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Copia regole di filtro esistenti",
     reconnectConnection: "Riconnetti",
     reconnectConnectionConfirm: "Riconnettersi a «{name}»? Questa operazione sostituirà la sessione del database corrente ed eseguirà il rollback delle transazioni non commitate; le schede di query aperte e le bozze SQL verranno mantenute.",
+    tableNameFilterChoosePreset: "Seleziona preset filtro",
+    tableNameFilterPresetName: "Nome preset",
+    tableNameFilterSavePreset: "Salva preset",
+    tableNameFilterUpdatePreset: "Aggiorna preset",
+    tableNameFilterRemovePreset: "Rimuovi preset",
   },
   visibleDatabases: {
     title: "Database Visibili",

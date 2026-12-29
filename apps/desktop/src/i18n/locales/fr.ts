@@ -5953,6 +5953,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Copier les règles de filtrage existantes",
     reconnectConnection: "Reconnecter",
     reconnectConnectionConfirm: "Reconnecter « {name} » ? Cela remplacera la session de base de données actuelle et annulera les transactions non validées ; les onglets de requête ouverts et les brouillons SQL seront conservés.",
+    tableNameFilterChoosePreset: "Choisir un préréglage de filtre",
+    tableNameFilterPresetName: "Nom du préréglage",
+    tableNameFilterSavePreset: "Enregistrer le préréglage",
+    tableNameFilterUpdatePreset: "Mettre à jour le préréglage",
+    tableNameFilterRemovePreset: "Supprimer le préréglage",
   },
   visibleDatabases: {
     title: "Bases de données visibles",

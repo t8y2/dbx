@@ -6174,6 +6174,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "คัดลอกกฎการกรองที่มีอยู่",
     reconnectConnection: "เชื่อมต่อใหม่",
     reconnectConnectionConfirm: "เชื่อมต่อ '{name}' ใหม่? การดำเนินการนี้จะแทนที่เซสชันฐานข้อมูลปัจจุบันและย้อนกลับธุรกรรมที่ยังไม่ได้ยืนยัน แท็บคิวรีที่เปิดอยู่และแบบร่าง SQL จะถูกเก็บไว้",
+    tableNameFilterChoosePreset: "เลือกพรีเซ็ตตัวกรอง",
+    tableNameFilterPresetName: "ชื่อพรีเซ็ต",
+    tableNameFilterSavePreset: "บันทึกพรีเซ็ต",
+    tableNameFilterUpdatePreset: "อัปเดตพรีเซ็ต",
+    tableNameFilterRemovePreset: "ลบพรีเซ็ต",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

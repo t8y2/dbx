@@ -5230,6 +5230,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Salin aturan filter yang ada",
     reconnectConnection: "Hubungkan ulang",
     reconnectConnectionConfirm: 'Hubungkan ulang "{name}"? Ini akan mengganti sesi database saat ini dan membatalkan transaksi yang belum di-commit; tab kueri yang terbuka dan draf SQL akan tetap dipertahankan.',
+    tableNameFilterChoosePreset: "Pilih preset filter",
+    tableNameFilterPresetName: "Nama preset",
+    tableNameFilterSavePreset: "Simpan preset",
+    tableNameFilterUpdatePreset: "Perbarui preset",
+    tableNameFilterRemovePreset: "Hapus preset",
   },
   visibleDatabases: {
     title: "Database yang Terlihat",

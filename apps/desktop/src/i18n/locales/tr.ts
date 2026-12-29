@@ -4881,6 +4881,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Mevcut filtre kurallarından kopyala",
     reconnectConnection: "Yeniden bağlan",
     reconnectConnectionConfirm: "{name} yeniden bağlansın mı? Bu, geçerli veritabanı oturumunu değiştirir ve işlenmemiş işlemleri geri alır; açık sorgu sekmeleri ve SQL taslakları korunur.",
+    tableNameFilterChoosePreset: "Filtre ön ayarını seç",
+    tableNameFilterPresetName: "Ön ayar adı",
+    tableNameFilterSavePreset: "Ön ayarı kaydet",
+    tableNameFilterUpdatePreset: "Ön ayarı güncelle",
+    tableNameFilterRemovePreset: "Ön ayarı sil",
   },
   visibleDatabases: {
     title: "Görünür Veritabanları",

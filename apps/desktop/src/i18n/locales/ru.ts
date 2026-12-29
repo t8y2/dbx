@@ -6000,6 +6000,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "Копировать существующие правила фильтрации",
     reconnectConnection: "Переподключиться",
     reconnectConnectionConfirm: "Переподключиться к «{name}»? Это заменит текущий сеанс базы данных и откатит незафиксированные транзакции; открытые вкладки запросов и черновики SQL будут сохранены.",
+    tableNameFilterChoosePreset: "Выбрать пресет фильтра",
+    tableNameFilterPresetName: "Название пресета",
+    tableNameFilterSavePreset: "Сохранить пресет",
+    tableNameFilterUpdatePreset: "Обновить пресет",
+    tableNameFilterRemovePreset: "Удалить пресет",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

@@ -6238,6 +6238,11 @@ export default withEnglishFallback({
     tableNameFilterCopyFrom: "既存のフィルタールールをコピー",
     reconnectConnection: "再接続",
     reconnectConnectionConfirm: "「{name}」に再接続しますか？現在のデータベースセッションが置き換えられ、未コミットのトランザクションはロールバックされます。開いているクエリタブと SQL ドラフトは保持されます。",
+    tableNameFilterChoosePreset: "フィルタープリセットを選択",
+    tableNameFilterPresetName: "プリセット名",
+    tableNameFilterSavePreset: "プリセットを保存",
+    tableNameFilterUpdatePreset: "プリセットを更新",
+    tableNameFilterRemovePreset: "プリセットを削除",
   },
   visibleDatabases: {
     title: "表示するデータベース",

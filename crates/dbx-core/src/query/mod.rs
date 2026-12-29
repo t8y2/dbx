@@ -8285,6 +8285,23 @@ pub async fn execute_in_manual_transaction_with_options(
     };
 
     let db_type = connection_database_type(state, &connection_id).await;
+    // Keep the registration alive across PREPARE, EXECUTE and the rest of
+    // this batch. The transaction itself owns the connection until cleanup.
+    let mysql_registration =
+        options.execution_id.as_ref().filter(|id| !id.is_empty() && db_type == Some(DatabaseType::Mysql)).map(|id| {
+            let query = state.running_queries.register_task(
+                id.clone(),
+                crate::query_cancel::RunningTaskMetadata::query(connection_id.clone(), database, None),
+            );
+            state.running_queries.set_pool_key(id, pool_key.clone());
+            query
+        });
+    let mysql_cancel = if let Some(query) = mysql_registration.as_ref() {
+        let timeout = configured_operation_budget_for_pool_key(state, &pool_key).await.checkout_timeout;
+        Some((query.token(), timeout))
+    } else {
+        None
+    };
     let compatibility_mode = connection_sql_compatibility_mode(state, &pool_key, db_type).await;
     // Split with the connection's statement-splitting dialect, not its routing
     // `db_type`: a JDBC SQL Server connection keeps control-flow batches whole
@@ -8412,7 +8429,7 @@ pub async fn execute_in_manual_transaction_with_options(
     // session would stay busy forever ("Transaction session is already
     // executing" until a new window). The guard clears the flag on every exit
     // path, including cancellation and unwinding (#14184).
-    let _busy_guard = ManualTransactionBusyGuard::new(state, txn_session_id);
+    let mut busy_guard = ManualTransactionBusyGuard::new(state, txn_session_id);
 
     let connection = {
         let sessions = state.transaction_sessions.read().await;
@@ -8426,6 +8443,8 @@ pub async fn execute_in_manual_transaction_with_options(
 
     let mut conn = connection.lock().await;
     let mut bound_failure_can_keep = false;
+    let mut mysql_rollback_unverified = false;
+    let mut unsent_error = None;
     for (i, statement) in statements.iter().enumerate() {
         if options.bound_statements.is_some() && i > 0 {
             break;
@@ -8442,13 +8461,46 @@ pub async fn execute_in_manual_transaction_with_options(
                 execute_manual_txn_postgres_statement(conn.as_ref(), statement, row_limit).await
             }
             TxnConnection::Mysql(conn) => {
-                execute_manual_txn_mysql_statement(
-                    conn.as_mut().ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?,
-                    statement,
-                    row_limit,
-                    mysql_data_charset,
-                )
-                .await
+                let conn = conn.as_mut().ok_or_else(|| MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string())?;
+                if let Some((token, timeout)) = mysql_cancel.as_ref() {
+                    let id = conn.id();
+                    let opts = conn.opts().clone();
+                    let dispatched = await_mysql_manual_statement(
+                        execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset),
+                        token,
+                        db::mysql::kill_query_with_opts(opts, id, *timeout),
+                    )
+                    .await;
+                    let Some(result) = dispatched else {
+                        // No SQL was sent. In particular, do not roll back prior
+                        // edits on this session just because the next statement
+                        // was cancelled before dispatch.
+                        let message = format!("Statement {} canceled before execution", i + 1);
+                        if !options.preserve_partial_results || options.result_session_id.is_some() {
+                            unsent_error = Some(message);
+                            break;
+                        }
+                        let error = crate::backend_error::BackendError::from_legacy_string(&message);
+                        results.push(
+                            ExecuteMultiResult::execution_error_with_backend(
+                                error_query_result(message),
+                                Some(i),
+                                error,
+                            )
+                            .with_manual_transaction_no_statement(),
+                        );
+                        break;
+                    };
+                    if result.is_err() && token.is_cancelled() {
+                        // MySQL acknowledges ROLLBACK even when a transaction
+                        // has already ended (for example after implicit DDL).
+                        mysql_rollback_unverified =
+                            !matches!(db::mysql::ping_transaction_status_on_conn(conn).await, Ok(true));
+                    }
+                    result
+                } else {
+                    execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset).await
+                }
             }
             TxnConnection::Agent { client, .. } => {
                 if let Some(bound) = options.bound_statements.as_ref() {
@@ -8528,7 +8580,11 @@ pub async fn execute_in_manual_transaction_with_options(
                 } else {
                     Ok(TransactionOutcome::Unknown)
                 };
-                let outcome = rollback.as_ref().copied().unwrap_or(TransactionOutcome::Unknown);
+                let outcome = if mysql_rollback_unverified {
+                    TransactionOutcome::Unknown
+                } else {
+                    rollback.as_ref().copied().unwrap_or(TransactionOutcome::Unknown)
+                };
                 let message = if options.bound_statements.is_some() {
                     format!("Bound BLOB save failed: {e}. The transaction session was discarded; the operation outcome may be unknown.")
                 } else if outcome == TransactionOutcome::RolledBack {
@@ -8568,6 +8624,12 @@ pub async fn execute_in_manual_transaction_with_options(
         }
     }
 
+    if let Some(message) = unsent_error {
+        drop(conn);
+        busy_guard.complete().await;
+        return Err(message);
+    }
+
     // Snapshot rotation for fully proven read-only batches (native MySQL/PG
     // connections only): see rotate_clean_read_only_snapshot. Runs while the
     // session is still marked busy so no concurrent execution can observe the
@@ -8592,20 +8654,7 @@ pub async fn execute_in_manual_transaction_with_options(
     }
     drop(conn);
 
-    let should_watch = {
-        let mut sessions = state.transaction_sessions.write().await;
-        if let Some(session) = sessions.get_mut(txn_session_id) {
-            session.busy = false;
-            session.last_activity = std::time::Instant::now();
-            true
-        } else {
-            false
-        }
-    };
-    if should_watch {
-        spawn_txn_idle_watcher(state, txn_session_id.to_string());
-    }
-
+    busy_guard.complete().await;
     Ok(results)
 }
 
@@ -9175,6 +9224,31 @@ async fn execute_manual_txn_postgres_statement(
     db::postgres::execute_query_on_client_unnamed(conn, sql, row_limit).await
 }
 
+// Do not drop an in-flight request or let a late KILL QUERY hit a later
+// statement on this transaction. Drain the original response while waiting
+// for the dedicated cancellation connection and preserve the actual outcome.
+async fn await_mysql_manual_statement<T>(
+    statement: impl std::future::Future<Output = Result<T, String>>,
+    token: &CancellationToken,
+    kill: impl std::future::Future<Output = Result<(), String>>,
+) -> Option<Result<T, String>> {
+    if token.is_cancelled() {
+        return None;
+    }
+    tokio::pin!(statement);
+    Some(tokio::select! {
+        biased;
+        result = &mut statement => result,
+        _ = token.cancelled() => {
+            let (result, interrupt) = tokio::join!(statement, kill);
+            if let Err(error) = interrupt {
+                log::warn!("MySQL transaction cancellation was not confirmed: {error}");
+            }
+            result
+        }
+    })
+}
+
 async fn execute_manual_txn_mysql_statement(
     conn: &mut mysql_async::Conn,
     sql: &str,
@@ -9440,6 +9514,57 @@ mod tests {
         assert_eq!(
             message,
             "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_mysql_cancel_waits_for_server_and_prevents_following_statements() {
+        let token = CancellationToken::new();
+        let (interrupted, response) = tokio::sync::oneshot::channel();
+        let query = async {
+            token.cancel();
+            response.await.unwrap();
+            Err::<(), _>("Query execution was interrupted".to_owned())
+        };
+        let kill = async {
+            interrupted.send(()).unwrap();
+            Ok(())
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), await_mysql_manual_statement(query, &token, kill))
+            .await
+            .unwrap();
+        assert_eq!(result.unwrap().unwrap_err(), "Query execution was interrupted");
+        let next = await_mysql_manual_statement::<()>(async { panic!("ran next statement") }, &token, async {
+            panic!("late kill")
+        })
+        .await;
+        assert!(next.is_none(), "an unsent statement must not enter the rollback path");
+    }
+
+    #[tokio::test]
+    async fn manual_mysql_cancel_race_preserves_a_completed_write() {
+        let token = CancellationToken::new();
+        let (finished, response) = tokio::sync::oneshot::channel();
+        let result = await_mysql_manual_statement(
+            async {
+                token.cancel();
+                response.await.unwrap();
+                Ok(4)
+            },
+            &token,
+            async {
+                finished.send(()).unwrap();
+                Err("KILL QUERY denied".to_owned())
+            },
+        )
+        .await;
+        assert_eq!(result, Some(Ok(4)));
+        assert_eq!(
+            await_mysql_manual_statement(async { Ok(1) }, &CancellationToken::new(), async {
+                panic!("unnecessary kill")
+            })
+            .await,
+            Some(Ok(1))
         );
     }
 

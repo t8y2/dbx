@@ -4931,6 +4931,7 @@ export default withEnglishFallback({
     selectGroup: "เลือกกลุ่ม",
     deselectGroup: "ยกเลิกการเลือกกลุ่ม",
     connectionCount: "เชื่อมต่อแล้ว {connected} / ทั้งหมด {total}",
+    groupByDatabaseType: "จัดกลุ่มตามประเภทฐานข้อมูล",
   },
   databaseSearch: {
     chooseObjects: "เลือกตารางหรือมุมมอง",

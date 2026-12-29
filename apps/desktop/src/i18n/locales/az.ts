@@ -3784,6 +3784,7 @@ export default withEnglishFallback({
     selectGroup: "Qrup seç",
     deselectGroup: "Qrupun seçimini ləğv et",
     connectionCount: "Bağlı: {connected} / Cəmi: {total}",
+    groupByDatabaseType: "Verilənlər bazası növünə görə qruplaşdır",
   },
   databaseSearch: {
     title: "Verilənlər bazasında axtar",

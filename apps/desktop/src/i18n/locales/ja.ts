@@ -4973,6 +4973,7 @@ export default withEnglishFallback({
     selectedConnections: "{count}件選択",
     exitMultiSelect: "複数選択を終了",
     connectionCount: "接続済み {connected} / 合計 {total}",
+    groupByDatabaseType: "データベースの種類でグループ化",
   },
   databaseSearch: {
     chooseObjects: "テーブルまたはビューを選択",

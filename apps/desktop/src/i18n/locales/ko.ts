@@ -4598,6 +4598,7 @@ export default withEnglishFallback({
     selectGroup: "그룹 선택",
     deselectGroup: "그룹 선택 해제",
     connectionCount: "연결됨 {connected} / 전체 {total}",
+    groupByDatabaseType: "데이터베이스 유형별 그룹화",
   },
   databaseSearch: {
     chooseObjects: "테이블 또는 뷰 선택",

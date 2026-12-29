@@ -4746,6 +4746,7 @@ export default withEnglishFallback({
     selectGroup: "Выбрать группу",
     deselectGroup: "Снять выбор с группы",
     connectionCount: "Подключено {connected} / всего {total}",
+    groupByDatabaseType: "Группировать по типу базы данных",
   },
   databaseSearch: {
     chooseObjects: "Выбрать таблицы или представления",

@@ -4157,6 +4157,7 @@ export default withEnglishFallback({
     selectGroup: "Wybierz grupę",
     deselectGroup: "Odznacz grupę",
     connectionCount: "Połączono {connected} / łącznie {total}",
+    groupByDatabaseType: "Grupuj według typu bazy danych",
   },
   databaseSearch: {
     title: "Szukaj w bazie danych",

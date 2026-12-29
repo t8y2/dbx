@@ -4106,6 +4106,7 @@ export default withEnglishFallback({
     selectGroup: "Pilih grup",
     deselectGroup: "Batalkan pilihan grup",
     connectionCount: "Terhubung {connected} / total {total}",
+    groupByDatabaseType: "Kelompokkan berdasarkan jenis database",
   },
   databaseSearch: {
     title: "Cari Database",

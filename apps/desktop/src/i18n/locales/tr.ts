@@ -3760,6 +3760,7 @@ export default withEnglishFallback({
     selectGroup: "Grubu seç",
     deselectGroup: "Grup seçimini kaldır",
     connectionCount: "Bağlı {connected} / Toplam {total}",
+    groupByDatabaseType: "Veritabanı türüne göre grupla",
   },
   databaseSearch: {
     chooseObjects: "Tabloları veya görünümleri seç",

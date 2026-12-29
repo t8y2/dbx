@@ -4805,6 +4805,7 @@ export default withEnglishFallback({
     selectedConnections: "{count} seleccionadas",
     exitMultiSelect: "Salir de selección múltiple",
     connectionCount: "Conectado {connected} / {total} en total",
+    groupByDatabaseType: "Agrupar por tipo de base de datos",
   },
   databaseSearch: {
     chooseObjects: "Elegir tablas o vistas",

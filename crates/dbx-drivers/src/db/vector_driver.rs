@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use std::error::Error;
 use std::time::{Duration, Instant};
 
-use super::{http_client_builder, with_connection_timeout};
+use super::{apply_tls_certificates_for_driver, http_client_builder, with_connection_timeout};
 use crate::types::QueryResult;
 
 const PATH_SEGMENT_ENCODE_SET: &AsciiSet = &CONTROLS
@@ -109,9 +109,9 @@ impl VectorClient {
         url: &str,
         username: Option<&str>,
         password: Option<&str>,
-        accept_invalid_certs: bool,
+        ca_cert_path: Option<&str>,
         timeout: Duration,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let base_url = url.trim_end_matches('/').to_string();
         let auth = vector_auth(kind, username, password);
         let tenant = if kind == VectorDbKind::ChromaDb {
@@ -119,9 +119,12 @@ impl VectorClient {
         } else {
             None
         };
-        let builder = http_client_builder(timeout).danger_accept_invalid_certs(accept_invalid_certs);
-        let http = builder.build().unwrap_or_else(|_| HttpClient::new());
-        Self { kind, http, base_url, auth, tenant, database: None }
+        let mut builder = http_client_builder(timeout);
+        if url.starts_with("https://") {
+            builder = apply_tls_certificates_for_driver(builder, ca_cert_path, None, None, kind.label())?;
+        }
+        let http = builder.build().map_err(|error| format!("Failed to build {} client: {error}", kind.label()))?;
+        Ok(Self { kind, http, base_url, auth, tenant, database: None })
     }
 
     pub fn with_database(mut self, database: Option<&str>) -> Self {
@@ -1238,7 +1241,8 @@ mod tests {
     #[test]
     fn source_routes_match_complete_segments_after_query_and_trailing_slash() {
         let qdrant =
-            VectorClient::new(VectorDbKind::Qdrant, "http://localhost:6333", None, None, false, Duration::from_secs(1));
+            VectorClient::new(VectorDbKind::Qdrant, "http://localhost:6333", None, None, None, Duration::from_secs(1))
+                .unwrap();
         for (query, expected) in [
             ("POST /collections/name%2Fpart/points/scroll/?limit=1", ResponseOrigin::QdrantPointsObject),
             ("POST /collections/name/points/search/?limit=1", ResponseOrigin::QdrantPointsList),
@@ -1267,9 +1271,10 @@ mod tests {
                 "http://localhost:6333/proxy/vector/",
                 None,
                 None,
-                false,
+                None,
                 Duration::from_secs(1),
-            );
+            )
+            .unwrap();
             let request = parse_rest_query(&client, query).unwrap().build().unwrap();
             assert!(request.url().path().starts_with("/proxy/vector/"));
             assert_eq!(response_origin(&client, &request), expected);
@@ -1283,7 +1288,8 @@ mod tests {
         }))
         .await;
         let client =
-            VectorClient::new(VectorDbKind::Qdrant, &format!("{url}/proxy"), None, None, false, Duration::from_secs(1));
+            VectorClient::new(VectorDbKind::Qdrant, &format!("{url}/proxy"), None, None, None, Duration::from_secs(1))
+                .unwrap();
         let result = execute_rest_query(&client, "docs").await.unwrap();
         assert_eq!(first_row(&result), json!({"id":1,"title":"proxied"}).as_object().unwrap().clone());
         assert!(request_rx.await.unwrap().starts_with("POST /proxy/collections/docs/points/scroll HTTP/1.1\r\n"));
@@ -1353,7 +1359,8 @@ mod tests {
             ),
         ] {
             let (url, request_rx, server) = spawn_recording_json_response_server(body).await;
-            let client = VectorClient::new(VectorDbKind::Qdrant, &url, None, None, false, Duration::from_secs(1));
+            let client =
+                VectorClient::new(VectorDbKind::Qdrant, &url, None, None, None, Duration::from_secs(1)).unwrap();
             let result = execute_rest_query(&client, query).await.unwrap();
             let request = request_rx.await.unwrap();
             assert!(request.starts_with(&format!("POST {expected_path} HTTP/1.1\r\n")));
@@ -1370,7 +1377,7 @@ mod tests {
             "objects":[{"id":"a","properties":{"title":"REST"}}]
         }))
         .await;
-        let client = VectorClient::new(VectorDbKind::Weaviate, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::Weaviate, &url, None, None, None, Duration::from_secs(1)).unwrap();
         let rest = execute_rest_query(&client, "GET /v1/objects?class=Article&limit=1").await.unwrap();
         assert_eq!(first_row(&rest), json!({"id":"a","title":"REST"}).as_object().unwrap().clone());
         assert!(request_rx.await.unwrap().starts_with("GET /v1/objects?class=Article&limit=1 HTTP/1.1\r\n"));
@@ -1380,7 +1387,7 @@ mod tests {
             "data":{"Get":{"Article":[{"properties":{"title":"business"},"_additional":{"id":"system"}}]}}
         }))
         .await;
-        let client = VectorClient::new(VectorDbKind::Weaviate, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::Weaviate, &url, None, None, None, Duration::from_secs(1)).unwrap();
         let graphql = execute_rest_query(
             &client,
             "POST /v1/graphql\n{\"query\":\"{ Get { Article { properties _additional { id } } } }\"}",
@@ -1404,7 +1411,7 @@ mod tests {
     async fn chroma_query_and_direct_documents_preserve_metadata_conflicts() {
         let body = json!({"ids":["a"],"documents":["body"],"metadatas":[{"id":"business","payload":{"x":1}}]});
         let (url, request_rx, server) = spawn_recording_json_response_server(body.clone()).await;
-        let client = VectorClient::new(VectorDbKind::ChromaDb, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::ChromaDb, &url, None, None, None, Duration::from_secs(1)).unwrap();
         let result = execute_rest_query(&client, "docs").await.unwrap();
         assert_eq!(
             first_row(&result),
@@ -1419,7 +1426,7 @@ mod tests {
         server.await.unwrap();
 
         let (url, request_rx, server) = spawn_recording_json_response_server(body).await;
-        let client = VectorClient::new(VectorDbKind::ChromaDb, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::ChromaDb, &url, None, None, None, Duration::from_secs(1)).unwrap();
         let docs = find_documents(&client, "", "docs", 0, 10).await.unwrap();
         assert_eq!(
             docs.documents,
@@ -1592,7 +1599,7 @@ mod tests {
             "data": ["kb_vectors"]
         }))
         .await;
-        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, None, Duration::from_secs(1)).unwrap();
 
         test_connection(&client, Duration::from_secs(1)).await.unwrap();
 
@@ -1606,13 +1613,88 @@ mod tests {
             "message": "database not found[database=resume_test]"
         }))
         .await;
-        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, false, Duration::from_secs(1))
+        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, None, Duration::from_secs(1))
+            .unwrap()
             .with_database(Some("resume_test"));
 
         let error = test_connection(&client, Duration::from_secs(1)).await.unwrap_err();
 
         assert_eq!(error, "Milvus error (code 800): database not found[database=resume_test]");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn vector_https_reports_an_unreadable_ca_but_http_ignores_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.crt");
+        let build =
+            |url| VectorClient::new(VectorDbKind::Milvus, url, None, None, path.to_str(), Duration::from_secs(1));
+        let error = build("https://localhost:19530").err().unwrap();
+        assert!(error.contains("Failed to read Milvus CA certificate"), "{error}");
+        assert!(build("http://localhost:19530").is_ok());
+    }
+
+    #[tokio::test]
+    async fn vector_https_requires_a_trusted_server_before_sending_credentials() {
+        use openssl::asn1::Asn1Time;
+        use openssl::bn::BigNum;
+        use openssl::ec::{EcGroup, EcKey};
+        use openssl::hash::MessageDigest;
+        use openssl::nid::Nid;
+        use openssl::pkey::PKey;
+        use openssl::ssl::{Ssl, SslAcceptor, SslMethod};
+        use openssl::x509::extension::SubjectAlternativeName;
+        use openssl::x509::{X509NameBuilder, X509};
+        use std::pin::Pin;
+
+        let group = EcGroup::from_curve_name(Nid::X9_62_PRIME256V1).unwrap();
+        let key = PKey::from_ec_key(EcKey::generate(&group).unwrap()).unwrap();
+        let mut name = X509NameBuilder::new().unwrap();
+        name.append_entry_by_text("CN", "DBX vector test").unwrap();
+        let name = name.build();
+        let mut cert = X509::builder().unwrap();
+        cert.set_version(2).unwrap();
+        cert.set_serial_number(&BigNum::from_u32(1).unwrap().to_asn1_integer().unwrap()).unwrap();
+        cert.set_subject_name(&name).unwrap();
+        cert.set_issuer_name(&name).unwrap();
+        cert.set_pubkey(&key).unwrap();
+        cert.set_not_before(&Asn1Time::days_from_now(0).unwrap()).unwrap();
+        cert.set_not_after(&Asn1Time::days_from_now(1).unwrap()).unwrap();
+        let san = SubjectAlternativeName::new().ip("127.0.0.1").build(&cert.x509v3_context(None, None)).unwrap();
+        cert.append_extension(san).unwrap();
+        cert.sign(&key, MessageDigest::sha256()).unwrap();
+        let cert = cert.build();
+        let trusted = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(trusted.path(), cert.to_pem().unwrap()).unwrap();
+        let mut acceptor = SslAcceptor::mozilla_intermediate(SslMethod::tls_server()).unwrap();
+        acceptor.set_certificate(&cert).unwrap();
+        acceptor.set_private_key(&key).unwrap();
+        let acceptor = acceptor.build();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        let timeout = Duration::from_secs(5);
+        for kind in [VectorDbKind::Milvus, VectorDbKind::Qdrant, VectorDbKind::Weaviate, VectorDbKind::ChromaDb] {
+            for ca in [None, Some(trusted.path().to_str().unwrap())] {
+                let client = VectorClient::new(kind, &url, None, Some("test-key"), ca, timeout).unwrap();
+                let serve = async {
+                    let (socket, _) = listener.accept().await.unwrap();
+                    let ssl = Ssl::new(acceptor.context()).unwrap();
+                    let mut stream = tokio_openssl::SslStream::new(ssl, socket).unwrap();
+                    if Pin::new(&mut stream).accept().await.is_err() {
+                        return false;
+                    }
+                    let mut request = [0; 2048];
+                    assert!(stream.read(&mut request).await.unwrap() > 0);
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}").await.unwrap();
+                    true
+                };
+                let (received, result) =
+                    tokio::join!(tokio::time::timeout(timeout, serve), test_connection(&client, timeout));
+                assert_eq!(received.unwrap(), ca.is_some(), "{kind:?}: {result:?}");
+                assert_eq!(result.is_ok(), ca.is_some(), "{kind:?}: {result:?}");
+            }
+        }
     }
 
     #[test]
@@ -1627,9 +1709,10 @@ mod tests {
                 "https://cluster.example.com:443",
                 Some(user),
                 Some(password),
-                false,
+                None,
                 Duration::from_secs(1),
-            );
+            )
+            .unwrap();
             let request = test_connection_request(&client).build().unwrap();
             assert_eq!(request.url().as_str(), "https://cluster.example.com/v2/vectordb/collections/list");
             assert_eq!(request.headers().get("authorization").map(|h| h.to_str().unwrap()), expected);
@@ -1638,15 +1721,10 @@ mod tests {
 
     #[test]
     fn milvus_connection_test_uses_configured_database() {
-        let client = VectorClient::new(
-            VectorDbKind::Milvus,
-            "http://localhost:19530",
-            None,
-            None,
-            false,
-            Duration::from_secs(1),
-        )
-        .with_database(Some(" resume_test "));
+        let client =
+            VectorClient::new(VectorDbKind::Milvus, "http://localhost:19530", None, None, None, Duration::from_secs(1))
+                .unwrap()
+                .with_database(Some(" resume_test "));
         let request = test_connection_request(&client).build().unwrap();
         let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
 
@@ -1655,15 +1733,10 @@ mod tests {
 
     #[test]
     fn milvus_connection_test_defaults_empty_database() {
-        let client = VectorClient::new(
-            VectorDbKind::Milvus,
-            "http://localhost:19530",
-            None,
-            None,
-            false,
-            Duration::from_secs(1),
-        )
-        .with_database(Some("  "));
+        let client =
+            VectorClient::new(VectorDbKind::Milvus, "http://localhost:19530", None, None, None, Duration::from_secs(1))
+                .unwrap()
+                .with_database(Some("  "));
         let request = test_connection_request(&client).build().unwrap();
         let body = request.body().and_then(reqwest::Body::as_bytes).unwrap();
 
@@ -1872,9 +1945,10 @@ mod tests {
             &url,
             Some("tenant /eu"),
             Some("cloud-api-key"),
-            false,
+            None,
             Duration::from_secs(1),
         )
+        .unwrap()
         .with_database(Some("support/kb"));
 
         test_connection(&client, Duration::from_secs(1)).await.unwrap();
@@ -1894,9 +1968,10 @@ mod tests {
             "http://localhost:8000",
             None,
             None,
-            false,
+            None,
             Duration::from_secs(1),
-        );
+        )
+        .unwrap();
 
         let request = test_connection_request(&client).build().unwrap();
 
@@ -1910,7 +1985,7 @@ mod tests {
     #[tokio::test]
     async fn milvus_rename_collection_uses_v2_api_and_expected_names() {
         let (url, request_rx, server) = spawn_recording_json_response_server(json!({ "code": 0 })).await;
-        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, false, Duration::from_secs(1));
+        let client = VectorClient::new(VectorDbKind::Milvus, &url, None, None, None, Duration::from_secs(1)).unwrap();
 
         rename_collection(&client, "analytics", "events", "events_archive").await.unwrap();
         let request = request_rx.await.unwrap();
@@ -1931,7 +2006,8 @@ mod tests {
     #[tokio::test]
     async fn milvus_collection_rename_rejects_invalid_targets_before_sending() {
         let client =
-            VectorClient::new(VectorDbKind::Milvus, "http://127.0.0.1:1", None, None, false, Duration::from_secs(1));
+            VectorClient::new(VectorDbKind::Milvus, "http://127.0.0.1:1", None, None, None, Duration::from_secs(1))
+                .unwrap();
 
         assert!(rename_collection(&client, "default", "events", "events").await.unwrap_err().contains("differ"));
         assert!(rename_collection(&client, "default", "events", "").await.unwrap_err().contains("must not be empty"));
@@ -1944,9 +2020,10 @@ mod tests {
             "https://api.trychroma.com",
             Some("tenant /eu"),
             None,
-            false,
+            None,
             Duration::from_secs(1),
         )
+        .unwrap()
         .with_database(Some("support/kb"));
 
         assert_eq!(

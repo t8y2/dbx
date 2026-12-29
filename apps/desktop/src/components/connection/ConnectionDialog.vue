@@ -4298,6 +4298,7 @@ const sqliteExtensionPaths = computed({
     form.value.url_params = setSqliteExtensionPaths(form.value.url_params, value);
   },
 });
+const vectorDatabaseTypes = new Set<DatabaseType>(["qdrant", "milvus", "weaviate", "chromadb"]);
 const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "mysql",
   "starrocks",
@@ -4317,10 +4318,7 @@ const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "meilisearch",
   "solr",
   "hbase",
-  "qdrant",
-  "milvus",
-  "weaviate",
-  "chromadb",
+  ...vectorDatabaseTypes,
   "influxdb",
   "victoriametrics",
   "cassandra",
@@ -4329,7 +4327,7 @@ const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "tdengine",
 ]);
 const supportsTlsToggle = computed(() => tlsCapableDatabaseTypes.has(form.value.db_type) || supportsMysqlTlsTab(form.value.db_type, selectedType.value));
-const supportsCaCertificatePath = computed(() => form.value.db_type === "clickhouse" || form.value.db_type === "victoriametrics" || form.value.db_type === "tdengine");
+const supportsCaCertificatePath = computed(() => vectorDatabaseTypes.has(form.value.db_type) || form.value.db_type === "clickhouse" || form.value.db_type === "victoriametrics" || form.value.db_type === "tdengine");
 const supportsGenericUrlParams = computed(() => form.value.db_type !== "manticoresearch" && form.value.db_type !== "hbase" && form.value.db_type !== "nebula");
 const bareMysqlProfiles = new Set(["doris", "selectdb", "oceanbase"]);
 const supportsMysqlTlsOptions = computed(() => mysqlTlsOptionsSupported(form.value.db_type, selectedType.value));
@@ -5971,7 +5969,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.db_type !== "zookeeper" &&
     config.db_type !== "elasticsearch" &&
     config.db_type !== "easysearch" &&
-    config.db_type !== "solr"
+    config.db_type !== "solr" &&
+    !vectorDatabaseTypes.has(config.db_type)
   ) {
     config.ca_cert_path = undefined;
   } else {

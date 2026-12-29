@@ -179,6 +179,21 @@ it("keeps a manually entered default port until cleared or overridden by a URL p
   await vi.waitFor(() => expect(mocks.api.testConnectionWithInfo).toHaveBeenCalledWith(expect.objectContaining({ host: serverless, port: 19530, ssl: true })));
 });
 
+it.each(["milvus", "qdrant", "weaviate", "chromadb"] as const)("keeps the custom CA for %s when testing and saving HTTPS", async (dbType) => {
+  mountEditor({ ...config, db_type: dbType, driver_profile: dbType, ssl: true, ca_cert_path: "/old.pem" }, "tls");
+  const ca = await vi.waitFor(() => {
+    const field = document.querySelector<HTMLInputElement>(`input[placeholder="${en.connection.caCertPathPlaceholder}"]`);
+    expect(field?.value).toBe("/old.pem");
+    return field!;
+  });
+  await input(ca, " /private-ca.pem ");
+  const expected = expect.objectContaining({ db_type: dbType, ssl: true, ca_cert_path: "/private-ca.pem" });
+  button("Test").click();
+  await vi.waitFor(() => expect(mocks.api.testConnectionWithInfo).toHaveBeenCalledWith(expected));
+  button("Save").click();
+  await vi.waitFor(() => expect(mocks.connection.updateConnection).toHaveBeenCalledWith(expected));
+});
+
 it("preserves an existing Milvus port when editing a saved connection", async () => {
   mountEditor({ ...milvus, host: serverless, ssl: true });
   await nextTick();

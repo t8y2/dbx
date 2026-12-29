@@ -2336,9 +2336,9 @@ async fn test_connection_with_info_impl(
                         &url,
                         Some(&config.username),
                         Some(&config.password),
-                        config.ssl,
+                        Some(&config.ca_cert_path),
                         connect_timeout,
-                    )
+                    )?
                     .with_database(config.database.as_deref());
                     db::vector_driver::test_connection(&client, connect_timeout)
                         .await
@@ -2969,9 +2969,9 @@ async fn connect_db_inner(
                     &url,
                     Some(&db_config.username),
                     Some(&db_config.password),
-                    db_config.ssl,
+                    Some(&db_config.ca_cert_path),
                     connect_timeout,
-                )
+                )?
                 .with_database(db_config.database.as_deref());
                 db::vector_driver::test_connection(&client, connect_timeout).await?;
                 PoolKind::VectorDb(client)

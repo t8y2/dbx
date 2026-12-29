@@ -908,6 +908,7 @@ export default withEnglishFallback({
       revoke: "디렉터리 접근 철회",
       revokeFailed: "디렉터리 접근 철회 실패: {message}",
       needsConfirmation: "재확인 필요",
+      revokeNotPersisted: "권한 부여 기록을 디스크에서 삭제하지 못했으며 현재 여전히 유효합니다",
     },
   },
   auth: {

@@ -898,6 +898,7 @@ export default withEnglishFallback({
       revoke: "Revoca accesso alle directory",
       revokeFailed: "Revoca dell'accesso alle directory non riuscita: {message}",
       needsConfirmation: "È necessaria una nuova conferma",
+      revokeNotPersisted: "Il record di autorizzazione non è stato eliminato dal disco; è ancora valido.",
     },
   },
   auth: {

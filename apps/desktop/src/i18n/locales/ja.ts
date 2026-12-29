@@ -1078,6 +1078,7 @@ export default withEnglishFallback({
       revoke: "ディレクトリアクセスの取り消し",
       revokeFailed: "ディレクトリアクセスの取り消しに失敗しました：{message}",
       needsConfirmation: "再確認が必要",
+      revokeNotPersisted: "認可記録をディスクから削除できませんでした。現在も有効です",
     },
   },
   auth: {

@@ -905,6 +905,7 @@ export default withEnglishFallback({
       revoke: "Revogar acesso ao diretório",
       revokeFailed: "Falha ao revogar o acesso ao diretório: {message}",
       needsConfirmation: "Precisa confirmar novamente",
+      revokeNotPersisted: "Não foi possível excluir o registro de autorização do disco; ele ainda está válido.",
     },
   },
   auth: {

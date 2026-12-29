@@ -167,6 +167,7 @@ export default withEnglishFallback({
       revoke: "Qovluq girişini ləğv et",
       revokeFailed: "Qovluq girişini ləğv etmək alınmadı: {message}",
       needsConfirmation: "Yenidən təsdiq tələb olunur",
+      revokeNotPersisted: "İcazə qeydi diskdən silinə bilmədi, hazırda hələ də qüvvədədir",
     },
   },
   cellTransform: {

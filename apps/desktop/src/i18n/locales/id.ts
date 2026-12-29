@@ -418,6 +418,7 @@ export default withEnglishFallback({
       revoke: "Cabut akses direktori",
       revokeFailed: "Gagal mencabut akses direktori: {message}",
       needsConfirmation: "Perlu konfirmasi ulang",
+      revokeNotPersisted: "Catatan otorisasi tidak dapat dihapus dari disk dan saat ini masih berlaku",
     },
   },
   auth: {

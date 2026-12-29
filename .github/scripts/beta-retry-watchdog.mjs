@@ -9,7 +9,7 @@
 //   - only runs that failed within the last 2 days
 //   - only the newest qualifying run (older stranded drafts are superseded)
 //   - the tag's GitHub release must still be a draft (published betas are done)
-//   - no release may have been published after the run started (already superseded)
+//   - no app release may have been published after the run started (already superseded)
 //   - run_attempt must be 1 (retry once; a second failure stays for a human)
 
 import { execFileSync } from "node:child_process";
@@ -27,7 +27,7 @@ const runs = ghJson([
   "--workflow", "release.yml",
   "--status", "failure",
   "--limit", "30",
-  "--json", "databaseId,headBranch,attempt,createdAt,event",
+  "--json", "databaseId,headBranch,headSha,attempt,createdAt,event",
 ]);
 
 const candidates = runs
@@ -84,11 +84,30 @@ const published = ghJson([
   "--json", "tagName,publishedAt",
 ]);
 const supersededBy = published.find(
-  (rel) => rel.tagName !== tag && Date.parse(rel.publishedAt) > Date.parse(run.createdAt),
+  (rel) => /^v\d+\.\d+\.\d+(-beta\.\d{8}\.\d+)?$/.test(rel.tagName) && rel.tagName !== tag && Date.parse(rel.publishedAt) > Date.parse(run.createdAt),
 );
 if (supersededBy) {
   console.log(`Skip: ${supersededBy.tagName} was published after this run started.`);
   process.exit(0);
+}
+
+// A retry of publish cannot repair a separate Agents Release. Preserve the
+// single automatic retry until the exact release that blocked this beta succeeds.
+const { jobs } = ghJson(["api", `repos/${repo}/actions/runs/${run.databaseId}/jobs?per_page=100`]);
+const gatePrefix = "Wait for the matching Agents Release ";
+const blocked = jobs.flatMap((job) => job.steps ?? [])
+  .find((step) => step.conclusion === "failure" && step.name.startsWith(gatePrefix));
+if (blocked) {
+  // Client-only betas depend on an earlier commit. Older gate names only
+  // included the tag and always referred to the beta commit itself.
+  const [blockedTag, agentSha = run.headSha] = blocked.name.slice(gatePrefix.length).split(" at ");
+  const { workflow_runs: builds } = ghJson(["api", `repos/${repo}/actions/workflows/agents-release.yml/runs?head_sha=${agentSha}`]);
+  const matching = builds.filter((build) => build.head_branch === blockedTag && build.head_sha === agentSha);
+  const release = matching.find((build) => build.event === "push") ?? matching.find((build) => build.conclusion === "success");
+  if (release?.conclusion !== "success") {
+    console.log(`Skip: waiting for ${blockedTag} to succeed before retrying publish.`);
+    process.exit(0);
+  }
 }
 
 console.log(`Retrying failed jobs of run ${run.databaseId}.`);

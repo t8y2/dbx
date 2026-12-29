@@ -92,18 +92,38 @@ export function sortDataGridRows<T extends DataGridRow>(rows: readonly T[], colu
   return sortDataGridRowIndexes(rows, columnIndex, direction, columnType).map((index) => rows[index]!);
 }
 
-export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string): number[] {
+export function sortDataGridRowIndexes(rows: readonly DataGridRow[], columnIndex: number, direction: DataGridSortDirection, columnType?: string, sourceOrder?: readonly number[]): number[] {
+  return sortGridColumn({ values: rows.map((row) => row[columnIndex]), direction, columnType, sourceOrder });
+}
+
+export interface GridSortInput {
+  values: DataGridCellValue[];
+  direction: DataGridSortDirection;
+  columnType?: string;
+  sourceOrder?: readonly number[];
+}
+
+export function sortGridColumn({ values, direction, columnType, sourceOrder }: GridSortInput): number[] {
   const directionMultiplier = direction === "asc" ? 1 : -1;
-  return rows
-    .map((row, index) => ({ row, index }))
-    .sort((left, right) => {
-      const emptyCompared = compareEmptyValues(left.row[columnIndex], right.row[columnIndex]);
-      if (emptyCompared !== null) return emptyCompared;
-      const compared = compareDataGridValues(left.row[columnIndex], right.row[columnIndex], columnType);
-      if (compared !== 0) return compared * directionMultiplier;
-      return left.index - right.index;
-    })
-    .map((item) => item.index);
+  // The native comparison is exact for homogeneous numbers and bigints.
+  // Avoid allocating decimal strings and BigInt keys for these common grids.
+  const native = values.every((value) => value == null || typeof value === "number") || values.every((value) => value == null || typeof value === "bigint");
+  const numeric = !native && (!columnType || isNumericColumnType(columnType));
+  const numbers = numeric ? values.map(parseNumericSortValue) : undefined;
+  const dates = native ? undefined : values.map((value, index) => (typeof value === "string" && !numbers?.[index] ? dateSortValue(value) : null));
+  const tie = (a: number, b: number) => (sourceOrder ? sourceOrder[a] - sourceOrder[b] : a - b);
+  return values
+    .map((_, index) => index)
+    .sort((a, b) => {
+      const left = values[a];
+      const right = values[b];
+      const empty = compareEmptyValues(left, right);
+      if (empty !== null) return empty || tie(a, b);
+      const l = numbers?.[a];
+      const r = numbers?.[b];
+      const compared = l && r ? compareParsedNumbers(l, r) : compareFallbackValues(left, right, dates?.[a] ?? null, dates?.[b] ?? null);
+      return compared === 0 ? tie(a, b) : compared * directionMultiplier;
+    });
 }
 
 export function compareDataGridValues(left: DataGridCellValue, right: DataGridCellValue, columnType?: string): number {
@@ -114,33 +134,25 @@ export function compareDataGridValues(left: DataGridCellValue, right: DataGridCe
     return leftEmpty ? 1 : -1;
   }
 
-  if (isNumericColumnType(columnType)) {
-    const numericCompared = compareNumericCellValues(left, right);
-    if (numericCompared !== null) return numericCompared;
+  if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
+  if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
+  if (!columnType || isNumericColumnType(columnType)) {
+    const l = parseNumericSortValue(left);
+    const r = parseNumericSortValue(right);
+    if (l && r) return compareParsedNumbers(l, r);
   }
+  return compareFallbackValues(left, right, typeof left === "string" ? dateSortValue(left) : null, typeof right === "string" ? dateSortValue(right) : null);
+}
 
-  if (typeof left === "number" && typeof right === "number") {
-    return compareNumbers(left, right);
-  }
-  if (typeof left === "bigint" && typeof right === "bigint") {
-    return compareBigInts(left, right);
-  }
-  if (typeof left === "boolean" && typeof right === "boolean") {
-    return Number(left) - Number(right);
-  }
-
-  // When columnType is not specified (e.g. untyped results, omitted columnType),
-  // if both values represent valid numbers/bigints, compare them numerically so
-  // numeric columns and primary keys do not fall back to string dictionary collation (#13668).
-  if (!columnType) {
-    const numericCompared = compareNumericCellValues(left, right);
-    if (numericCompared !== null) return numericCompared;
-  }
-
+function compareFallbackValues(left: DataGridCellValue, right: DataGridCellValue, leftDate: DateSortValue | null, rightDate: DateSortValue | null): number {
+  if (typeof left === "number" && typeof right === "number") return compareNumbers(left, right);
+  if (typeof left === "bigint" && typeof right === "bigint") return compareBigInts(left, right);
+  if (typeof left === "boolean" && typeof right === "boolean") return Number(left) - Number(right);
+  // Comparing two dates by instant but a date and a label by their displayed
+  // text creates cycles when the UTC offsets differ. Keep dates together.
+  if (leftDate !== null) return rightDate === null ? -1 : compareDateSortValues(leftDate, rightDate);
+  if (rightDate !== null) return 1;
   if (typeof left === "string" && typeof right === "string") {
-    const leftDate = dateSortValue(left);
-    const rightDate = dateSortValue(right);
-    if (leftDate !== null && rightDate !== null) return compareNumbers(leftDate, rightDate);
     return collator.compare(left, right);
   }
 
@@ -153,17 +165,20 @@ interface NumericSortValue {
   digits: string;
 }
 
-function compareNumericCellValues(left: DataGridCellValue, right: DataGridCellValue): number | null {
-  const leftNumber = parseNumericSortValue(left);
-  const rightNumber = parseNumericSortValue(right);
-  if (!leftNumber || !rightNumber) return null;
+function compareParsedNumbers(leftNumber: NumericSortValue, rightNumber: NumericSortValue): number {
   if (leftNumber.sign !== rightNumber.sign) return leftNumber.sign - rightNumber.sign;
   if (leftNumber.sign === 0) return 0;
 
   let compared = compareBigInts(leftNumber.magnitude, rightNumber.magnitude);
   if (compared === 0) {
-    const width = Math.max(leftNumber.digits.length, rightNumber.digits.length);
-    compared = leftNumber.digits.padEnd(width, "0").localeCompare(rightNumber.digits.padEnd(width, "0"));
+    // Only ASCII digits remain. Compare with implicit trailing zeroes without
+    // allocating padded strings in the sort comparator.
+    const a = leftNumber.digits;
+    const b = rightNumber.digits;
+    const width = Math.max(a.length, b.length);
+    for (let i = 0; i < width && compared === 0; i++) {
+      compared = (i < a.length ? a.charCodeAt(i) : 48) - (i < b.length ? b.charCodeAt(i) : 48);
+    }
   }
   return leftNumber.sign === 1 ? compared : -compared;
 }
@@ -178,7 +193,7 @@ function parseNumericSortValue(value: DataGridCellValue): NumericSortValue | nul
   if (typeof value !== "string" && typeof value !== "number") return null;
   const text = String(value).trim();
   const negative = text.startsWith("-");
-  const unsigned = /^[+-]/.test(text) ? text.slice(1) : text;
+  const unsigned = negative || text.startsWith("+") ? text.slice(1) : text;
   const match = unsigned.match(/^(\d*)(?:\.(\d*))?(?:[eE]([+-]?\d+))?$/);
   if (!match) return null;
 
@@ -186,12 +201,13 @@ function parseNumericSortValue(value: DataGridCellValue): NumericSortValue | nul
   const fractionDigits = match[2] ?? "";
   const allDigits = `${integerDigits}${fractionDigits}`;
   if (!allDigits) return null;
-  const leadingZeroCount = allDigits.match(/^0*/)?.[0].length ?? 0;
+  let leadingZeroCount = 0;
+  while (allDigits.charCodeAt(leadingZeroCount) === 48) leadingZeroCount++;
   const digits = allDigits.slice(leadingZeroCount);
   if (!digits) return { sign: 0, magnitude: 0n, digits: "0" };
 
-  const exponent = BigInt(match[3] ?? "0");
-  const magnitude = BigInt(integerDigits.length - leadingZeroCount) + exponent;
+  let magnitude = BigInt(integerDigits.length - leadingZeroCount);
+  if (match[3]) magnitude += BigInt(match[3]);
   return { sign: negative ? -1 : 1, magnitude, digits };
 }
 
@@ -216,25 +232,42 @@ function compareNumbers(left: number, right: number): number {
   return left - right;
 }
 
-function dateSortValue(value: string): number | null {
+/** An instant in milliseconds, with the digits below a second kept as text: nanoseconds do not fit in a double. */
+interface DateSortValue {
+  milliseconds: number;
+  fraction: string;
+}
+
+function compareDateSortValues(left: DateSortValue, right: DateSortValue): number {
+  if (left.milliseconds !== right.milliseconds) return left.milliseconds < right.milliseconds ? -1 : 1;
+  if (left.fraction === right.fraction) return 0;
+  return left.fraction < right.fraction ? -1 : 1;
+}
+
+// The whole text must be a date: `2024-12-25-0002` or `2024-12-25 backup` is
+// ordinary text, and reading only its start would make all of a day's values equal.
+const DATE_SORT_PATTERN = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?: ?(Z|[+-]\d{2}(?::?\d{2}(?::?\d{2})?)?))?)?( BC)?$/;
+
+function dateSortValue(value: string): DateSortValue | null {
   const trimmed = value.trim();
   // PostgreSQL and KingbaseES render timestamps as `YYYY-MM-DD HH:MM:SS.ffffff`
   // (space separator, microsecond precision, optional numeric UTC offset) plus
   // the special values infinity/-infinity. Date.parse rejects several of those
   // shapes depending on the engine, silently degrading time columns to
   // lexicographic order (issue #7281), so parse them deterministically.
-  if (trimmed === "infinity") return Number.MAX_SAFE_INTEGER;
-  if (trimmed === "-infinity") return Number.MIN_SAFE_INTEGER;
-  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|[+-]\d{2}(?::?\d{2})?)?)?/.exec(trimmed);
+  if (trimmed === "infinity") return { milliseconds: Infinity, fraction: "" };
+  if (trimmed === "-infinity") return { milliseconds: -Infinity, fraction: "" };
+  const match = DATE_SORT_PATTERN.exec(trimmed);
   if (!match) return null;
-  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction, zone] = match;
-  let sortValue = Date.UTC(Number(year), Number(month) - 1, Number(day), Number(hour), Number(minute), Number(second)) + (fraction ? Number(`0.${fraction}`) * 1000 : 0);
+  const [, year, month, day, hour = "0", minute = "0", second = "0", fraction = "", zone, bc] = match;
+  // Date.UTC reads the years 0 to 99 as 1900 to 1999, so the year is set on its own.
+  const date = new Date(0);
+  date.setUTCFullYear(bc ? 1 - Number(year) : Number(year), Number(month) - 1, Number(day));
+  let milliseconds = date.setUTCHours(Number(hour), Number(minute), Number(second));
   if (zone && zone !== "Z") {
-    const zoneMatch = /^([+-])(\d{2}):?(\d{2})?$/.exec(zone);
-    if (zoneMatch) {
-      const offsetMinutes = Number(zoneMatch[2]) * 60 + Number(zoneMatch[3] ?? 0);
-      sortValue -= (zoneMatch[1] === "-" ? -1 : 1) * offsetMinutes * 60_000;
-    }
+    const [, sign, hours, minutes = "0", seconds = "0"] = /^([+-])(\d{2}):?(\d{2})?:?(\d{2})?$/.exec(zone)!;
+    const offsetSeconds = Number(hours) * 3600 + Number(minutes) * 60 + Number(seconds);
+    milliseconds -= (sign === "-" ? -1 : 1) * offsetSeconds * 1000;
   }
-  return Number.isFinite(sortValue) ? sortValue : null;
+  return Number.isFinite(milliseconds) ? { milliseconds, fraction: fraction.replace(/0+$/, "") } : null;
 }

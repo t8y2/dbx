@@ -57,6 +57,13 @@ describe("sidebar tree arrow navigation", () => {
     expect(sidebarTreeArrowAction(rows, "col1", "ArrowRight")).toEqual({ kind: "none" });
   });
 
+  it("ArrowRight on native job admin leaves does nothing, matching user-admin", () => {
+    const rows = flattenTree([node("conn", "connection", [node("users", "user-admin"), node("jobs", "database-job-admin"), node("dm-jobs", "dameng-job-admin")], true)]);
+    expect(sidebarTreeArrowAction(rows, "users", "ArrowRight", { databaseType: "oracle" })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "jobs", "ArrowRight", { databaseType: "oracle" })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "dm-jobs", "ArrowRight", { databaseType: "dameng" })).toEqual({ kind: "none" });
+  });
+
   it("ArrowLeft collapses an expanded node", () => {
     const rows = buildRows();
     expect(sidebarTreeArrowAction(rows, "group-tables", "ArrowLeft")).toEqual({ kind: "toggle", nodeId: "group-tables", expanded: false });

@@ -50,7 +50,7 @@ func (e *plDebugNativeEntry) applyNativeBreakpointRules(ctx context.Context, p *
 		p.mu.Lock()
 		stop := *p.nativeStop
 		p.mu.Unlock()
-		if !stop.Reason.Valid || stop.Reason.Int64 != plDebugReasonBreakpoint || !stop.Breakpoint.Valid || !stop.Terminated.Valid || stop.Terminated.Int64 != 0 {
+		if !stop.Reason.Valid || stop.Reason.Int64 != plDebugReasonBreakpoint || !stop.Breakpoint.Valid || plDebugNativeStopState(stop) != "paused" {
 			return result, nil
 		}
 		e.mu.Lock()
@@ -87,6 +87,13 @@ func (e *plDebugNativeEntry) applyNativeBreakpointRules(ctx context.Context, p *
 				}
 				return nil, err
 			}
+		}
+		if err := e.checkNativeSourceRefVersion(ctx, &owned.Source); err != nil {
+			if !errors.Is(err, errPLDebugNativeSourceStale) {
+				return nil, err
+			}
+			e.recordNativeRuleEvent(stop.Breakpoint.Int64, "", err.Error()+"; stopped without applying rules")
+			return result, nil
 		}
 		e.mu.Lock()
 		owned.Hits++

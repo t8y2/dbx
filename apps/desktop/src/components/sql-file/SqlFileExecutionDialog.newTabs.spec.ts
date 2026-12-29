@@ -2,6 +2,7 @@
 
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { rememberExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import type { QueryResult, TreeNode } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
@@ -385,13 +386,13 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  it("supports per-file target override in default in-dialog streaming batch mode and resets overrides", async () => {
+  function mockBatchFiles(sql = "SELECT 1;") {
     mocks.openFileDialog.mockResolvedValue(["/sql/first.sql", "/sql/second.sql"]);
     mocks.previewSqlFile.mockImplementation(async (filePath: string) => ({
       filePath,
       fileName: filePath.split("/").pop()!,
-      sizeBytes: 20,
-      preview: "SELECT 1;",
+      sizeBytes: sql.length,
+      preview: sql,
       canExecuteWithoutSelectedDatabase: true,
     }));
 
@@ -408,6 +409,63 @@ describe("SqlFileExecutionDialog execute in new tabs and per-file target overrid
         statementSummary: "",
       });
     });
+  }
+
+  it.each(["streaming", "new-tab"])("uses remembered targets for %s execution when the first file switches connections", async (mode) => {
+    const first = { connectionId: "pg-1", database: "warehouse", schema: "bi" };
+    const second = { connectionId: "pg-1", database: "reporting", schema: "bi" };
+    rememberExternalSqlFileTarget("/sql/first.sql", first);
+    rememberExternalSqlFileTarget("/sql/second.sql", second);
+    const sql = "SELECT * FROM orders;";
+    mockBatchFiles(sql);
+    mocks.readExternalSqlFileSnapshot.mockResolvedValue({ content: sql, encoding: "utf8" });
+
+    mountDialog();
+    await flush();
+    expect(root!.querySelector("[data-sql-file-connection]")?.getAttribute("data-select-value")).toBe("mysql-1");
+    findButton("sqlFile.browse").click();
+    await flush();
+    if (mode === "new-tab") {
+      root!.querySelector<HTMLInputElement>("[data-sql-file-execute-in-new-tabs]")!.click();
+      await flush();
+    }
+    findButton("sqlFile.execute").click();
+
+    if (mode === "streaming") {
+      await vi.waitFor(() => {
+        expect(mocks.executeSqlFiles.mock.calls).toEqual([
+          [expect.objectContaining(first), ["/sql/first.sql"]],
+          [expect.objectContaining(second), ["/sql/second.sql"]],
+        ]);
+      });
+    } else {
+      await vi.waitFor(() => expect(mocks.executeCurrentSql).toHaveBeenCalledTimes(2));
+      const executedTabs = mocks.executeCurrentSql.mock.calls.map(([, { tabId }]) => mocks.tabs.find((tab) => tab.id === tabId));
+      expect(executedTabs).toMatchObject([
+        { ...first, externalSqlPath: "/sql/first.sql", schemaQualifiesSql: true },
+        { ...second, externalSqlPath: "/sql/second.sql", schemaQualifiesSql: true },
+      ]);
+    }
+  });
+
+  it("drops inherited database and schema overrides on a later manual connection switch", async () => {
+    rememberExternalSqlFileTarget("/sql/first.sql", { connectionId: "pg-1", database: "warehouse", schema: "bi" });
+    rememberExternalSqlFileTarget("/sql/second.sql", { connectionId: "pg-1", database: "reporting", schema: "public" });
+    mockBatchFiles();
+    mountDialog();
+    await flush();
+    findButton("sqlFile.browse").click();
+    await flush();
+    expect(root!.querySelector('[data-sql-file-item-reset][data-file-path="/sql/second.sql"]')).not.toBeNull();
+    root!.querySelector<HTMLElement>('[data-sql-file-connection] [data-select-item="mysql-1"]')!.click();
+    await flush();
+    findButton("sqlFile.execute").click();
+    await vi.waitFor(() => expect(mocks.executeSqlFiles).toHaveBeenCalledWith(expect.objectContaining({ connectionId: "mysql-1", database: "app" }), ["/sql/first.sql", "/sql/second.sql"]));
+    expect(mocks.executeSqlFiles.mock.calls[0]![0].schema).toBeUndefined();
+  });
+
+  it("supports per-file target override in default in-dialog streaming batch mode and resets overrides", async () => {
+    mockBatchFiles();
 
     mountDialog({ prefillConnectionId: "mysql-1", prefillDatabase: "app" });
     await flush();

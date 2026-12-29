@@ -2126,12 +2126,18 @@ async function handleOpenChange(nextOpen: boolean) {
   open.value = nextOpen;
 }
 
-watch(connectionId, (id, previousId) => {
-  if (previousId && id && previousId !== id) {
-    perFileOverrides.value = pruneInheritedOverridesOnConnectionChange(perFileOverrides.value, previousId, id);
-  }
-  loadDatabasesForConnection(id);
-});
+// 首个文件可能切换全局连接，需在恢复其余文件的目标前清理旧连接的覆盖项。
+watch(
+  connectionId,
+  (id, previousId) => {
+    if (previousId && id && previousId !== id) {
+      perFileOverrides.value = pruneInheritedOverridesOnConnectionChange(perFileOverrides.value, previousId, id);
+    }
+  },
+  { flush: "sync" },
+);
+
+watch(connectionId, loadDatabasesForConnection);
 
 watch(sqlConnections, () => {
   if (!open.value || executionLocked.value || selectedConnection.value) return;

@@ -2488,13 +2488,8 @@ fn build_insert_rollback_row_where(
             .join(" AND ");
         return (!predicates.is_empty()).then_some(predicates);
     }
-    let where_clause = build_save_row_where(
-        options.database_type,
-        save_columns,
-        row,
-        column_info,
-        options.literal_context(),
-    );
+    let where_clause =
+        build_save_row_where(options.database_type, save_columns, row, column_info, options.literal_context());
     (!where_clause.is_empty()).then_some(where_clause)
 }
 
@@ -14258,6 +14253,9 @@ mod tests {
             .iter()
             .any(|s| s.contains(r#"SET "flag" = 1 WHERE "id" = 7 AND "flag" = 0"#)));
         assert!(result.rollback_statements.iter().all(|s| !s.contains("b'")));
+        assert_eq!(result.rollback_guards.len(), 2);
+        assert!(result.rollback_guards[0].sql.contains(r#""id" = 8 AND "flag" = 1"#));
+        assert!(result.rollback_guards[1].sql.contains(r#""id" = 7 AND "flag" = 0"#));
         options["tableMeta"]["primaryKeys"] = json!([]);
         let keyless = prepare_data_grid_save(serde_json::from_value(options.clone()).unwrap());
         assert!(keyless.statements[0].contains(r#""id" = 7 AND "flag" = 1"#));
@@ -17700,6 +17698,53 @@ mod tests {
         assert_eq!(sqlite.rollback_guards[0].max_matched_rows, 0);
         assert_eq!(sqlite.rollback_guards[1].min_matched_rows, 1);
         assert_eq!(sqlite.rollback_guards[1].max_matched_rows, 1);
+    }
+
+    #[test]
+    fn saved_revert_sqlite_restores_blob_bytes_and_rejects_stale_changes() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id INTEGER PRIMARY KEY, b BLOB); INSERT INTO files VALUES (1, X'00ff'), (2, X'');",
+        )
+        .unwrap();
+        let options = json!({
+            "databaseType": "sqlite",
+            "tableMeta": {
+                "tableName": "files", "primaryKeys": ["id"],
+                "columns": [column("id", "INTEGER", false, None), column("b", "BLOB", true, None)]
+            },
+            "columns": ["id", "b"], "rows": [[1, "0x00ff"], [2, "0x"]],
+            "dirtyRows": [[0, [[1, "0x1234"]]]], "deletedRows": [1], "newRows": [[3, "0x80"]]
+        });
+        let plan = prepare_data_grid_save(serde_json::from_value(options).unwrap());
+        assert_eq!(plan.validation_error, None);
+        assert_eq!(plan.rollback_unavailable_reason, None);
+        assert_eq!(plan.rollback_expected_affected_rows, Some(3));
+        assert_eq!(plan.rollback_guards.len(), 3);
+        db.execute_batch(&plan.statements.join("\n")).unwrap();
+        let guards_pass = || {
+            plan.rollback_guards.iter().all(|guard| {
+                let count: u32 = db.query_row(&guard.sql, [], |row| row.get(0)).unwrap();
+                (guard.min_matched_rows..=guard.max_matched_rows).contains(&count)
+            })
+        };
+        assert!(guards_pass());
+        // 同一主键的内容变化后，即使绕过预检，逆向 UPDATE 也不能覆盖新值。
+        db.execute_batch("UPDATE files SET b = X'1235' WHERE id = 1;").unwrap();
+        assert!(!guards_pass());
+        let update = plan.rollback_statements.iter().find(|sql| sql.starts_with("UPDATE")).unwrap();
+        assert_eq!(db.execute(update, []).unwrap(), 0);
+        db.execute_batch("UPDATE files SET b = X'1234' WHERE id = 1;").unwrap();
+        assert!(guards_pass());
+        let affected: usize = plan.rollback_statements.iter().map(|sql| db.execute(sql, []).unwrap()).sum();
+        assert_eq!(affected, 3);
+        let mut query = db.prepare("SELECT id, b FROM files ORDER BY id").unwrap();
+        let rows = query
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(rows, [(1, vec![0, 255]), (2, vec![])]);
     }
 
     #[test]

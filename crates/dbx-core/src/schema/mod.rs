@@ -2313,22 +2313,11 @@ fn oracle_object_statistics_rows_only_sql(schema: &str, exact_identity: bool) ->
     )
 }
 
-fn dameng_object_statistics_sql(schema: &str) -> String {
+fn dameng_object_statistics_sql(schema: &str, rows: &str, size: &str) -> String {
     // DM exposes a table-scoped size estimator. It avoids joining the global
     // segment and index dictionaries, which can exhaust memory on large catalogs.
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, \
-                NVL(TABLE_USED_PAGES(t.OWNER, t.TABLE_NAME) * PAGE, 0) AS TOTAL_BYTES \
-         FROM ALL_TABLES t \
-         WHERE t.OWNER = {} AND (t.NESTED IS NULL OR t.NESTED = 'NO') \
-         ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
-    )
-}
-
-fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
-    format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, {rows} AS NUM_ROWS, {size} AS TOTAL_BYTES \
          FROM ALL_TABLES t \
          WHERE t.OWNER = {} AND (t.NESTED IS NULL OR t.NESTED = 'NO') \
          ORDER BY t.TABLE_NAME",
@@ -2404,9 +2393,17 @@ fn oceanbase_oracle_object_statistics_query_plan(schema: &str, exact_identity: b
 }
 
 fn dameng_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+    // NUM_ROWS can be NULL until optimizer statistics are collected. Prefer
+    // DM's table counter, but keep size and row metadata independently usable
+    // when either function is unavailable to the current user.
+    let rows = "NVL(NULLIF(TABLE_ROWCOUNT(t.OWNER, t.TABLE_NAME), -1), t.NUM_ROWS)";
+    let size = "NVL(TABLE_USED_PAGES(t.OWNER, t.TABLE_NAME) * PAGE, 0)";
+    let no_size = "CAST(NULL AS NUMBER)";
     vec![
-        ("table-used-pages", dameng_object_statistics_sql(schema), true),
-        ("rows-only", dameng_object_statistics_rows_only_sql(schema), true),
+        ("table-used-pages", dameng_object_statistics_sql(schema, rows, size), true),
+        ("rows-only", dameng_object_statistics_sql(schema, rows, no_size), true),
+        ("catalog-with-size", dameng_object_statistics_sql(schema, "t.NUM_ROWS", size), true),
+        ("catalog-only", dameng_object_statistics_sql(schema, "t.NUM_ROWS", no_size), true),
     ]
 }
 
@@ -3881,22 +3878,21 @@ mod tests {
     use super::agent_postgres_extension_fallback_config;
     use super::db;
     use super::{
-        clickhouse_metadata_database, dameng_object_statistics_rows_only_sql, dameng_object_statistics_sql,
-        deduplicate_column_infos, ephemeral_agent_metadata_session_id, external_driver_statistics_dialect,
-        external_driver_statistics_query_plan, external_driver_uses_generic_ddl, external_driver_uses_mysql_ddl,
-        filter_mongodb_agent_collections, filter_mysql_system_databases_for_config, filter_object_infos,
-        filter_table_infos, filter_visible_schema_names, finalize_object_source, gaussdb_m_indexes_sql,
-        gaussdb_m_view_object_source_sql, gbase8a_object_statistics_sql, is_agent_postgres_metadata_fallback_config,
-        is_mysql_external_driver_config, is_oracle_external_driver_config, is_retryable_metadata_error,
-        is_sqlserver_external_driver_config, metadata_error_action, metadata_name_or_comment_matches,
-        mysql_auto_increment_from_query_result, mysql_auto_increment_metadata_sql, mysql_browser_interactive_budget,
-        mysql_database_list_timeout, mysql_external_driver_ddl_from_query_result, mysql_external_driver_ddl_sql,
-        mysql_object_source_ddl_column_index, mysql_object_source_sql, mysql_show_create_trigger_is_unsupported,
-        mysql_table_list_source_for_config, mysql_table_metadata_catalog, mysql_trigger_source_ddl_from_cells,
-        mysql_trigger_source_sql, normalize_information_schema_table_type, oracle_columns_from_query_result,
-        oracle_columns_sql, oracle_columns_sql_for_resolved_owner, oracle_completion_synonyms_sql,
-        oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
-        oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
+        clickhouse_metadata_database, dameng_object_statistics_query_plan, deduplicate_column_infos,
+        ephemeral_agent_metadata_session_id, external_driver_statistics_dialect, external_driver_statistics_query_plan,
+        external_driver_uses_generic_ddl, external_driver_uses_mysql_ddl, filter_mongodb_agent_collections,
+        filter_mysql_system_databases_for_config, filter_object_infos, filter_table_infos, filter_visible_schema_names,
+        finalize_object_source, gaussdb_m_indexes_sql, gaussdb_m_view_object_source_sql, gbase8a_object_statistics_sql,
+        is_agent_postgres_metadata_fallback_config, is_mysql_external_driver_config, is_oracle_external_driver_config,
+        is_retryable_metadata_error, is_sqlserver_external_driver_config, metadata_error_action,
+        metadata_name_or_comment_matches, mysql_auto_increment_from_query_result, mysql_auto_increment_metadata_sql,
+        mysql_browser_interactive_budget, mysql_database_list_timeout, mysql_external_driver_ddl_from_query_result,
+        mysql_external_driver_ddl_sql, mysql_object_source_ddl_column_index, mysql_object_source_sql,
+        mysql_show_create_trigger_is_unsupported, mysql_table_list_source_for_config, mysql_table_metadata_catalog,
+        mysql_trigger_source_ddl_from_cells, mysql_trigger_source_sql, normalize_information_schema_table_type,
+        oracle_columns_from_query_result, oracle_columns_sql, oracle_columns_sql_for_resolved_owner,
+        oracle_completion_synonyms_sql, oracle_current_schema_from_query_result, oracle_database_link_name,
+        oracle_database_link_user_sql, oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
         oracle_object_statistics_from_query_result, oracle_object_statistics_rows_only_sql,
         oracle_object_statistics_user_segments_sql, oracle_object_type_from_query_result, oracle_object_type_sql,
         oracle_synonym_target_from_query_result, oracle_synonym_target_sql, oracle_table_comment_sql,
@@ -5055,9 +5051,9 @@ done
         let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
             dameng.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["table-used-pages", "rows-only"]
+            vec!["table-used-pages", "rows-only", "catalog-with-size", "catalog-only"]
         );
-        assert_eq!(dameng[0].1, dameng_object_statistics_sql("dbx_test"));
+        assert_eq!(dameng, dameng_object_statistics_query_plan("dbx_test"));
         assert!(dameng.iter().all(|(_, _, accept_empty)| *accept_empty));
 
         let kingbase =
@@ -8174,14 +8170,20 @@ done
 
     #[test]
     fn dameng_object_statistics_sql_uses_bounded_table_size_function() {
-        let sql = dameng_object_statistics_sql("app's");
+        let plan = dameng_object_statistics_query_plan("app's");
+        let sql = &plan[0].1;
+        assert!(sql.contains("NVL(NULLIF(TABLE_ROWCOUNT(t.OWNER, t.TABLE_NAME), -1), t.NUM_ROWS)"));
+        assert!(plan[1].1.contains("TABLE_ROWCOUNT"));
+        assert!(plan[2..].iter().all(|(_, sql, _)| !sql.contains("TABLE_ROWCOUNT")));
+        assert!(plan[2].1.contains("TABLE_USED_PAGES"));
+        assert!(!plan[3].1.contains("TABLE_USED_PAGES"));
         assert!(sql.contains("TABLE_USED_PAGES(t.OWNER, t.TABLE_NAME) * PAGE"));
         assert!(sql.contains("OWNER = 'APP''S'"));
         assert!(sql.contains("t.NESTED IS NULL OR t.NESTED = 'NO'"));
         assert!(!sql.contains("SEGMENTS"));
         assert!(!sql.contains("ALL_INDEXES"));
 
-        let rows_only_sql = dameng_object_statistics_rows_only_sql("app's");
+        let rows_only_sql = &plan[1].1;
         assert!(rows_only_sql.contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert!(!rows_only_sql.contains("SEGMENTS"));
     }
@@ -8345,7 +8347,7 @@ done
                         Ok(statistics_query_result(vec![vec![
                             serde_json::json!("ORDERS"),
                             serde_json::json!("APP"),
-                            serde_json::Value::Null,
+                            serde_json::json!(0),
                             serde_json::Value::Null,
                         ]]))
                     }
@@ -8360,8 +8362,34 @@ done
         assert!(sqls[0].contains("TABLE_USED_PAGES"));
         assert!(sqls[1].contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert_eq!(stats.len(), 1);
-        assert_eq!(stats[0].estimated_rows, None);
+        assert_eq!(stats[0].estimated_rows, Some(0));
         assert_eq!(stats[0].total_bytes, None);
+    }
+
+    #[tokio::test]
+    async fn dameng_object_statistics_keeps_size_when_table_rowcount_is_unavailable() {
+        let stats = super::object_statistics_from_query_plan(
+            "Dameng",
+            "APP",
+            dameng_object_statistics_query_plan("APP"),
+            |sql| async move {
+                if sql.contains("TABLE_ROWCOUNT") {
+                    return Err("insufficient privilege".to_string());
+                }
+                assert!(sql.contains("TABLE_USED_PAGES"));
+                Ok(statistics_query_result(vec![vec![
+                    serde_json::json!("ORDERS"),
+                    serde_json::json!("APP"),
+                    serde_json::Value::Null,
+                    serde_json::json!(8192),
+                ]]))
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(stats[0].estimated_rows, None);
+        assert_eq!(stats[0].total_bytes, Some(8192));
     }
 
     #[tokio::test]

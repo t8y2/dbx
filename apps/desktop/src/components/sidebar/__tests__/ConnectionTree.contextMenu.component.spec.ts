@@ -27,7 +27,7 @@ async function mountTree(dynamic = true) {
   const pinia = createPinia();
   const app = createApp(ConnectionTree).use(pinia).use(i18n);
   const store = useConnectionStore(pinia);
-  useSettingsStore(pinia).editorSettings.navigationMenuCustomization = { fullLayout: true, hidden: [], order: {} };
+  useSettingsStore(pinia).editorSettings.sidebarMenuLayout = "full";
   store.connections = ["a", "b"].map((id) => ({ id, name: id, db_type: "duckdb" as const, database: ":memory:", host: "", port: 0, username: "", password: "" }));
   store.treeNodes = store.connections.map(({ id }) => ({ id, type: "connection", label: id, connectionId: id }));
   store.connectedIds.add("a");
@@ -120,17 +120,23 @@ it("keeps the copy submenu open when plugin actions arrive", async () => {
   expect(document.querySelectorAll("[data-dbx-context-menu]")).toHaveLength(2);
 });
 
-it("applies the latest customized layout when pending plugin entries arrive", async () => {
+it("retains plugin entries when a pending layout change completes", async () => {
   const { open, settings } = await mountTree();
   const pending = Promise.withResolvers<unknown>();
+  const saving = Promise.withResolvers<void>();
   vi.mocked(invokePlugin).mockReturnValueOnce(pending.promise);
+  vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (patch) => {
+    await saving.promise;
+    Object.assign(settings.editorSettings, patch);
+  });
   await open();
-  expect(disconnect()).toBeTruthy();
-  settings.editorSettings.navigationMenuCustomization = { hidden: ["connectionState"], order: {} };
+  const toggle = () => menu()?.querySelector<HTMLButtonElement>('[data-menu-action="menu.layout"]');
+  toggle()!.click();
   pending.resolve(pluginResult("Inspect"));
   await vi.waitFor(() => expect(menu()?.textContent).toContain("Inspect"));
-  expect(disconnect()).toBeNull();
-  expect(menu()?.querySelector('[data-menu-action="menu.customize"]')).toBeTruthy();
+  saving.resolve();
+  await vi.waitFor(() => expect(toggle()?.getAttribute("aria-pressed")).toBe("false"));
+  expect(menu()?.textContent).toContain("Inspect");
 });
 
 it("discards a pending response when its tree node disappears", async () => {

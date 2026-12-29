@@ -857,7 +857,7 @@ export function useSqlExecution(deps: {
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
       if (executionTabStillActive && deps.activeOutputView.value !== "messages") {
-        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result) : "summary";
+        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql) : "summary";
       }
     } else if (currentTab.uiState?.autoSwitchedToMessagesDuringExecution) {
       const hasTabularData =
@@ -1240,7 +1240,9 @@ export function useSqlExecution(deps: {
       // 跳动（闪烁/竞态）。worker 结果已由 captureMultiDbExecutionWorkerResult 记录
       // 到 source tab 的 result run 并通过 projectResultRun 投影显示，无需再切主视图。
       if (!workerId && deps.activeTab.value?.id === tab.id) {
-        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : "summary";
+        // 末尾不再写死 summary：没有网格可显示时交给 defaultViewForResult，它会从结果自带的
+        // 语句认出过程块，把块自己写的输出显示出来（#16539）。没有消息时结果仍是 summary。
+        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : latest.result ? defaultViewForResult(latest.result) : "summary";
       }
       // A target that ran inside a manual transaction keeps its own worker and
       // session alive, and reports the transaction the merged view settles.

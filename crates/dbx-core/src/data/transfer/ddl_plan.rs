@@ -36,6 +36,38 @@ pub(super) async fn prepare_table_ddl(
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
     source_quote: Option<&str>,
 ) -> Result<PreparedTableDdl, String> {
+    prepare_table_ddl_for_session(
+        state,
+        request,
+        table,
+        target_table,
+        source_db_type,
+        target_db_type,
+        source_pool_key,
+        columns,
+        table_comment,
+        known_foreign_keys,
+        source_quote,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn prepare_table_ddl_for_session(
+    state: &AppState,
+    request: &TransferRequest,
+    table: &str,
+    target_table: &str,
+    source_db_type: &DatabaseType,
+    target_db_type: &DatabaseType,
+    source_pool_key: &str,
+    columns: &[db::ColumnInfo],
+    table_comment: Option<&str>,
+    known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
+    source_quote: Option<&str>,
+    metadata_session: Option<&str>,
+) -> Result<PreparedTableDdl, String> {
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let ddl = crate::schema::get_table_transfer_ddl_core(
             state,
@@ -233,12 +265,13 @@ pub(super) async fn prepare_table_ddl(
             let source_ddl = match partition_ddl {
                 Some(ddl) => Ok(ddl),
                 None => {
-                    crate::schema::get_table_transfer_ddl_core(
+                    crate::schema::get_table_transfer_ddl_for_session(
                         state,
                         &request.source_connection_id,
                         &request.source_database,
                         &request.source_schema,
                         table,
+                        metadata_session,
                     )
                     .await
                 }

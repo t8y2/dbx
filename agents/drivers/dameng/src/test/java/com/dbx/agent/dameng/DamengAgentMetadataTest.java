@@ -1471,6 +1471,9 @@ class DamengAgentMetadataTest {
                         return defaultValue(statementMethod.getReturnType());
                     });
                 }
+                if (sql.contains("SYS.SYSTEXTS")) {
+                    return metadataStatement(List.of());
+                }
                 if (sql.contains("ALL_VIEWS")) {
                     return metadataStatement(List.of(List.of("SELECT 2 AS ID FROM DUAL")));
                 }
@@ -1808,6 +1811,43 @@ class DamengAgentMetadataTest {
 
         Assertions.assertTrue(source.getSource().startsWith("CREATE OR REPLACE PACKAGE BODY"), source.getSource());
         Assertions.assertTrue(source.isEditable());
+    }
+
+    @Test
+    void viewFallbackPreservesOriginalDefinitionBeforeNormalizedBody() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        List<String> params = new ArrayList<>();
+        String ddl = "/* app */ create or replace view APP.V_ACTIVE_USERS as\n"
+            + "select id from users\n-- where retired = 0";
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+            missingDbmsMetadataPackageError(), sqls, List.of(), null,
+            List.of(List.of(ddl), List.of("SELECT ID FROM USERS")), null, params));
+
+        ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+
+        Assertions.assertEquals(ddl, source.getSource());
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS"), params);
+        String sql = sqls.stream().filter(q -> q.contains("SYS.SYSTEXTS")).findFirst().orElseThrow();
+        Assertions.assertTrue(sql.contains("OBJECT_TYPE = 'VIEW'") && sql.contains("SEQNO = 0"), sql);
+        Assertions.assertEquals(ddl, agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS", "APP", "V_ACTIVE_USERS"), params);
+        Assertions.assertTrue(sqls.stream().noneMatch(q -> q.contains("FROM ALL_VIEWS")));
+    }
+
+    @Test
+    void viewFallbackRejectsOtherDeclarationsAndHandlesMissingSystemTexts() {
+        for (SQLException error : new SQLException[] {null, missingCatalogViewError("SYS.SYSTEXTS")}) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+                missingDbmsMetadataPackageError(), new ArrayList<>(), List.of(), null,
+                List.of(List.of("CREATE TABLE APP.V_ACTIVE_USERS(ID INT)")), error));
+            ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+            Assertions.assertTrue(source.getSource().contains("SELECT 1 AS ID FROM DUAL"));
+            Assertions.assertEquals("CREATE VIEW \"APP\".\"V_ACTIVE_USERS\" AS SELECT 1 AS ID FROM DUAL;",
+                agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+            Assertions.assertFalse(source.isEditable());
+        }
     }
 
     @Test

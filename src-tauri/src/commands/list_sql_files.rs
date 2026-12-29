@@ -760,21 +760,24 @@ fn move_managed_sql_file(
 // Stage a complete copy next to the destination so that a failed copy never
 // leaves a partial destination or overwrites an existing entry. A directory
 // transfer covers all its contents, including files hidden by the panel filter.
-fn copy_sql_directory(source: &Path, target: &Path) -> std::io::Result<()> {
-    let mut pending = vec![(source.to_owned(), target.to_owned())];
-    while let Some((from, to)) = pending.pop() {
-        for entry in std::fs::read_dir(from)? {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            let child = to.join(entry.file_name());
-            if kind.is_dir() {
-                std::fs::create_dir(&child)?;
-                pending.push((entry.path(), child));
-            } else if kind.is_file() {
-                std::fs::copy(entry.path(), child)?;
-            } else {
+fn walk_sql_directory(source: &Path, target: Option<&Path>, depth: usize) -> std::io::Result<()> {
+    if depth > MAX_SCAN_DEPTH {
+        return Err(std::io::Error::other("The maximum SQL folder depth has been reached"));
+    }
+    for entry in std::fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let child = target.map(|dir| dir.join(entry.file_name()));
+        if kind.is_dir() {
+            if let Some(to) = &child {
+                std::fs::create_dir(to)?;
+            }
+            walk_sql_directory(&entry.path(), child.as_deref(), depth + 1)?;
+        } else if let Some(to) = child {
+            if !kind.is_file() {
                 return Err(std::io::Error::other("Cannot copy links or special files in a SQL folder"));
             }
+            std::fs::copy(entry.path(), to)?;
         }
     }
     Ok(())
@@ -815,12 +818,17 @@ fn transfer_sql_entry(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.to_string()),
     }
+    let depth = || -> Result<usize, String> {
+        let root = canonical_directory(Path::new(target_root_path), "SQL root folder")?;
+        Ok(target.strip_prefix(root).map_err(|e| e.to_string())?.components().count())
+    };
     if cut {
-        // Do not recursively delete a user folder to emulate a cross-device rename.
+        // Validate the full subtree before moving the source. Never delete a user folder to emulate a cross-device rename.
+        walk_sql_directory(&source, None, depth()?).map_err(|e| e.to_string())?;
         rename_file_without_replacing(&source, &target).map_err(|e| e.to_string())?;
     } else if is_directory {
         let stage = tempfile::tempdir_in(&directory).map_err(|e| e.to_string())?;
-        copy_sql_directory(&source, stage.path()).map_err(|e| e.to_string())?;
+        walk_sql_directory(&source, Some(stage.path()), depth()?).map_err(|e| e.to_string())?;
         rename_file_without_replacing(stage.path(), &target).map_err(|e| e.to_string())?;
         let _ = stage.keep();
     } else {
@@ -1061,6 +1069,25 @@ mod transfer_tests {
             assert!(transfer_sql_entry(root, root, other, other, true, cut).is_err());
         }
         assert!(child.exists());
+    }
+
+    #[test]
+    fn rejects_transfers_that_would_hide_a_subfolder_beyond_the_scan_limit() {
+        let from = tempfile::tempdir().unwrap();
+        let root = from.path().to_str().unwrap();
+        let folder = from.path().join("scripts");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        let mut destination = from.path().to_owned();
+        for _ in 1..MAX_SCAN_DEPTH {
+            destination.push("dir");
+        }
+        std::fs::create_dir_all(&destination).unwrap();
+        for cut in [false, true] {
+            assert!(transfer_sql_entry(root, folder.to_str().unwrap(), root, destination.to_str().unwrap(), true, cut)
+                .is_err());
+            assert!(folder.join("nested").exists());
+            assert!(!destination.join("scripts").exists());
+        }
     }
 
     #[cfg(unix)]

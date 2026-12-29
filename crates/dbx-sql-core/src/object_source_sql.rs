@@ -1432,7 +1432,7 @@ pub fn prepare_oracle_type_transfer_ddl_for_owner(
             let start =
                 routine_location_to_byte_offset(&sql, name_token.span.start).ok_or("Cannot locate TYPE owner")?;
             let end = routine_location_to_byte_offset(&sql, name_token.span.end).ok_or("Cannot locate TYPE owner")?;
-            edits.push((start, end, quoted_owner));
+            edits.push((start, end, quoted_owner.clone()));
         } else {
             let start =
                 routine_location_to_byte_offset(&sql, name_token.span.start).ok_or("Cannot locate TYPE name")?;

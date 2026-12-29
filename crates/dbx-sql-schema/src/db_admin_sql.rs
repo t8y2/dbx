@@ -540,6 +540,14 @@ pub fn build_create_user_sql(username: &str, password: &str, tablespace: &str) -
 }
 
 pub fn build_drop_object_sql(options: DropObjectSqlOptions) -> String {
+    // Doris asynchronous views are database-scoped even though Doris is
+    // not a schema-aware engine. Preserve the selected database on DROP.
+    if options.database_type == Some(DatabaseType::Doris)
+        && matches!(options.object_type, DatabaseObjectType::MaterializedView)
+    {
+        let target = qualified_table_name(options.database_type, options.schema.as_deref(), &options.name);
+        return format!("DROP MATERIALIZED VIEW {target};");
+    }
     let signature = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && matches!(options.object_type, DatabaseObjectType::Function | DatabaseObjectType::Procedure)
     {
@@ -2831,6 +2839,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn doris_async_views_drop_with_a_qualified_materialized_view_name() {
+        assert_eq!(
+            build_drop_object_sql(DropObjectSqlOptions {
+                database_type: Some(DatabaseType::Doris),
+                object_type: DatabaseObjectType::MaterializedView,
+                schema: Some("shop".to_string()),
+                name: "sales_mv".to_string(),
+                signature: None,
+                identifier_quote: None,
+            }),
+            "DROP MATERIALIZED VIEW `shop`.`sales_mv`;"
+        );
     }
 
     #[test]

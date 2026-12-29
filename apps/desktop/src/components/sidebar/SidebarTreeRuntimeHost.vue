@@ -404,8 +404,6 @@ import {
   vacuumTableExecuting,
   mysqlAutoIncrementValue,
   mysqlAutoIncrementPreviewSql,
-  dropObjectPreviewSql,
-  showDropObjectConfirm,
   dropTableChildObjectPreviewSql,
   batchDropPreviewSql,
   batchEmptyPreviewSql,
@@ -3523,17 +3521,14 @@ function openInstallExtensionDialog(node: TreeNode) {
 }
 
 // --- Procedure / Function Management ---
-function dropObjectSqlOptions(): DropObjectSqlOptions | null {
-  return dropObjectSqlOptionsForNode(activeNode.value);
-}
-
 function dropObjectSqlOptionsForNode(node: TreeNode): DropObjectSqlOptions | null {
   if (node.type !== "view" && node.type !== "materialized_view" && node.type !== "procedure" && node.type !== "function" && node.type !== "event" && node.type !== "sequence") return null;
   const config = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
+  const databaseType = tableStructureDatabaseTypeForNode(node);
   return {
-    databaseType: tableStructureDatabaseTypeForNode(node),
+    databaseType,
     objectType: node.type === "view" ? "VIEW" : node.type === "materialized_view" ? "MATERIALIZED_VIEW" : node.type === "procedure" ? "PROCEDURE" : node.type === "function" ? "FUNCTION" : node.type === "sequence" ? "SEQUENCE" : "EVENT",
-    schema: connectionTableSqlSchema(config, node.schema),
+    schema: databaseType === "doris" && node.type === "materialized_view" && node.database ? node.database : connectionTableSqlSchema(config, node.schema),
     name: node.objectName || node.label,
     signature: node.signature,
     // Cloud Spanner's dialect decides the quote; the static per-type mapping cannot.
@@ -3637,12 +3632,6 @@ function dropTableChildObjectConfirmMessage(): string {
     name: tableChildDropObjectName(activeNode.value),
     table: activeNode.value.tableName || "",
   });
-}
-
-async function refreshDropObjectPreviewSql() {
-  const options = dropObjectSqlOptions();
-  dropObjectPreviewSql.value = "";
-  dropObjectPreviewSql.value = options ? await buildDropObjectSql(options).catch(() => "") : "";
 }
 
 async function refreshDropTableChildObjectPreviewSql() {
@@ -4119,8 +4108,31 @@ function requestDropObject() {
     void manageTypeDropNode(activeNode.value);
     return;
   }
-  void refreshDropObjectPreviewSql();
-  showDropObjectConfirm.value = true;
+  // Each dialog owns its preview. A late response after dismissal must never
+  // replace the SQL for a same-named object in another database.
+  const preview = shallowRef<string>();
+  const request: SidebarDangerDialogRequest = dangerRequest({
+    title: dropObjectConfirmTitle(),
+    message: dropObjectConfirmMessage(),
+    get sql() {
+      return preview.value ?? "";
+    },
+    get confirmDisabled() {
+      return preview.value === undefined;
+    },
+    confirmLabel: dropObjectMenuLabel(),
+    confirm: () => {
+      if (preview.value !== undefined) return confirmDropObject(request.target, preview.value);
+    },
+  });
+  const options = dropObjectSqlOptionsForNode(request.target);
+  if (!options) return;
+  void buildDropObjectSql(options)
+    .catch(() => "") // A failed preview can be retried on confirmation for this target.
+    .then((sql) => {
+      preview.value = sql;
+    });
+  emit("open-danger-dialog", request);
 }
 
 function isManagedTypeNode(node: TreeNode) {
@@ -5509,18 +5521,13 @@ async function confirmRenameObject() {
   }
 }
 
-async function confirmDropObject() {
-  const node = sidebarDangerTarget.value ?? activeNode.value;
-  if (isManagedTypeNode(node)) {
-    await manageTypeDropNode(node);
-    return;
-  }
+async function confirmDropObject(node: TreeNode, previewSql: string) {
   if (!node.connectionId || !node.database) return;
   const options = dropObjectSqlOptionsForNode(node);
   if (!options) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
-    const sql = dropObjectPreviewSql.value || (await buildDropObjectSql(options));
+    const sql = previewSql || (await buildDropObjectSql(options));
     const executed = await executeTreeNodeSqlWithProductionGuard(node, sql, { database: node.database, schema: node.schema });
     if (executed === undefined) return;
     const msgKey =
@@ -7746,18 +7753,6 @@ routeDangerDialog(showBatchMysqlAutoIncrementConfirm, () =>
       },
     },
     confirm: confirmBatchMysqlAutoIncrement,
-  }),
-);
-
-routeDangerDialog(showDropObjectConfirm, () =>
-  dangerRequest({
-    title: dropObjectConfirmTitle(),
-    message: dropObjectConfirmMessage(),
-    get sql() {
-      return dropObjectPreviewSql.value;
-    },
-    confirmLabel: dropObjectMenuLabel(),
-    confirm: confirmDropObject,
   }),
 );
 

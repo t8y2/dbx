@@ -75,6 +75,53 @@ function mountSidebar() {
   return { open, request, requestNode, execute, query, cancel, remove, history, store, queryStore: useQueryStore(pinia), safety: useProductionSafetyStore(pinia) };
 }
 
+function dorisView(database: string): TreeNode {
+  return { id: database + ":sales", type: "materialized_view", connectionId: "pg", database, label: "sales", objectName: "sales" };
+}
+
+it("keeps a dismissed Doris MV preview from changing the SQL of a same-name view in another database", async () => {
+  const { requestNode, store, execute } = mountSidebar();
+  store.connections[0].db_type = "doris";
+  const first = Promise.withResolvers<string>();
+  const currentSql = "DROP MATERIALIZED VIEW `current_db`.`sales`;";
+  const build = vi.spyOn(api, "buildDropObjectSql").mockReturnValueOnce(first.promise).mockResolvedValue(currentSql);
+
+  await requestNode(dorisView("old_db"), "dropView");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("sales"));
+  close();
+  await vi.waitFor(() => expect(dialog()).toBeNull());
+  await requestNode(dorisView("current_db"), "dropView");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("sales"));
+  expect(build.mock.calls.map(([options]) => options.schema)).toEqual(["old_db", "current_db"]);
+  first.resolve("DROP MATERIALIZED VIEW `old_db`.`sales`;");
+  await first.promise;
+  await nextTick();
+  expect(dialog()?.textContent).toContain(currentSql);
+
+  button("contextMenu.dropView").click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  expect(execute.mock.calls[0].slice(0, 3)).toEqual(["pg", "current_db", currentSql]);
+});
+
+it("waits for the Doris MV preview and retries a failed build for the same target", async () => {
+  const { requestNode, store, execute } = mountSidebar();
+  store.connections[0].db_type = "doris";
+  const preview = Promise.withResolvers<string>();
+  const sql = "DROP MATERIALIZED VIEW `current_db`.`sales`;";
+  const build = vi.spyOn(api, "buildDropObjectSql").mockReturnValueOnce(preview.promise).mockResolvedValue(sql);
+
+  await requestNode(dorisView("current_db"), "dropView");
+  await vi.waitFor(() => expect(dialog()?.textContent).toContain("sales"));
+  expect(button("contextMenu.dropView").disabled).toBe(true);
+  expect(execute).not.toHaveBeenCalled();
+  preview.reject(new Error("Preview unavailable"));
+  await vi.waitFor(() => expect(button("contextMenu.dropView").disabled).toBe(false));
+  button("contextMenu.dropView").click();
+  await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  expect(build.mock.calls.map(([options]) => options.schema)).toEqual(["current_db", "current_db"]);
+  expect(execute.mock.calls[0].slice(0, 3)).toEqual(["pg", "current_db", sql]);
+});
+
 it("dismisses a pending DROP after unconfirmed cancellation without resubmitting it", async () => {
   const { open, request, execute, cancel, remove, history } = mountSidebar();
   await open("alpha");

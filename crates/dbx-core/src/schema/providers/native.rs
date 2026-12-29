@@ -40,6 +40,9 @@ pub(in crate::schema) async fn list_tables(
     schema: &str,
 ) -> Result<Vec<db::TableInfo>, String> {
     match pool {
+        PoolKind::Mysql(p, _) if config.is_some_and(db::doris::is_config) => {
+            db::doris::list_tables(p, database).await
+        }
         PoolKind::Mysql(p, _)
             if config.is_some_and(|c| db::mysql_compatible::uses_show_metadata(c) || super::super::is_mycat_config(c)) =>
         {
@@ -99,6 +102,9 @@ pub(in crate::schema) async fn list_objects(
         }
         PoolKind::Mysql(p, _) if config.is_some_and(db::manticoresearch::is_config) => {
             db::manticoresearch::list_objects(p, database).await.map(Some)
+        }
+        PoolKind::Mysql(p, _) if config.is_some_and(db::doris::is_config) => {
+            db::doris::list_table_objects(p, database).await.map(Some)
         }
         PoolKind::Mysql(p, _) if config.is_some_and(db::mysql_compatible::uses_show_metadata) => {
             db::mysql::list_table_objects_show(p, database).await.map(Some)

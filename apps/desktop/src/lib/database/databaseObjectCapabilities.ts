@@ -109,12 +109,7 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   // Both agents list procedures and functions through sysprocedures.
   ["gbase8s", ROUTINE_OBJECTS],
   ["informix", ROUTINE_OBJECTS],
-  // Doris: backend listing path still uses the generic SHOW TABLES path (see
-  // `list_tables_once` for `PoolKind::Mysql` in crates/dbx-core/src/schema/mod.rs)
-  // and lacks a MV classifier. Keep Doris on TABLE_VIEW_OBJECTS until a
-  // Doris-specific MV listing/classification lands, otherwise the UI advertises
-  // MV support that the backend cannot route.
-  ["doris", TABLE_VIEW_OBJECTS],
+  ["doris", TABLE_VIEW_MV_OBJECTS],
   ["starrocks", TABLE_VIEW_MV_OBJECTS],
   // Inceptor/Hive routines can be listed via JDBC plugin fallbacks (system.procedures_v/functions_v).
   ["hive", ROUTINE_OBJECTS],

@@ -13954,6 +13954,8 @@ mod tests {
                         let err = mysql_test_err_packet(1064, "42000", "unexpected FROM");
                         mysql_tls_test_write(&mut socket, 1, &err).await;
                     } else if upper == "SHOW FULL TABLES FROM `ROUTINE_DENIED`"
+                        || upper == "SHOW FULL TABLES FROM `MV_DB`"
+                        || upper == "SELECT NAME FROM MV_INFOS('DATABASE'='MV_DB')"
                         || (upper == "SHOW FULL TABLES" && recorded_queries.iter().any(|sql| sql == "USE `proxy``db`"))
                     {
                         mysql_tls_test_write(&mut socket, 1, &[1]).await;
@@ -14051,6 +14053,24 @@ mod tests {
         assert_eq!(queries.iter().filter(|sql| sql.contains("information_schema.ROUTINES")).count(), 6);
         assert!(queries.iter().any(|sql| sql.contains("information_schema.TRIGGERS")));
         assert!(queries.iter().any(|sql| sql.contains("information_schema.EVENTS")));
+    }
+
+    #[tokio::test]
+    async fn doris_classifies_async_views_for_both_metadata_paths_with_one_connection() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_doris_metadata_test_server(listener));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(1), 1, &[]).await.unwrap();
+        let tables = crate::doris::list_tables(&pool, "mv_db").await.unwrap();
+        assert_eq!(tables[0].name, "visible");
+        assert_eq!(tables[0].table_type, "MATERIALIZED_VIEW");
+        let objects = crate::doris::list_table_objects(&pool, "mv_db").await.unwrap();
+        assert_eq!(objects[0].object_type, "MATERIALIZED_VIEW");
+        let ordinary = crate::doris::list_tables(&pool, "routine_denied").await.unwrap();
+        assert_eq!(ordinary[0].table_type, "TABLE");
+        pool.disconnect().await.unwrap();
+        server.await.unwrap();
     }
 
     #[tokio::test]

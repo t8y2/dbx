@@ -3660,7 +3660,7 @@ async function buildDropSqlForRow(row: ObjectBrowserRow, options?: { cascade?: b
   return buildDropObjectSql({
     databaseType: effectiveDatabaseType.value,
     objectType: row.type,
-    schema: row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value),
+    schema: effectiveDatabaseType.value === "doris" && row.type === "MATERIALIZED_VIEW" && props.database ? props.database : (row.postgresSequenceIdentity?.schema ?? (row.schema || selectedSchema.value)),
     name: row.postgresSequenceIdentity?.name ?? row.name,
     signature: row.signature,
     identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connection.id),

@@ -3283,6 +3283,11 @@ async fn list_tables_once(
     let pool = clone_metadata_pool(state, &pool_key).await.ok_or("Pool not found")?;
 
     match &pool {
+        PoolKind::Mysql(p, _) if db_config.as_ref().is_some_and(db::doris::is_config) => {
+            db::doris::list_tables(p, database)
+                .await
+                .map(|tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter))
+        }
         PoolKind::Mysql(p, _) if db_config.as_ref().is_some_and(db::starrocks::is_config) => {
             db::starrocks::list_tables(p, database)
                 .await
@@ -9773,6 +9778,8 @@ async fn list_objects_once(
                 db::ob_oracle::list_objects(p, schema).await.map(unpaged_object_list)
             } else if db_config.as_ref().is_some_and(db::manticoresearch::is_config) {
                 db::manticoresearch::list_objects(p, database).await.map(unpaged_object_list)
+            } else if db_config.as_ref().is_some_and(db::doris::is_config) {
+                db::doris::list_table_objects(p, database).await.map(unpaged_object_list)
             } else if db_config.as_ref().is_some_and(db::starrocks::is_config) {
                 db::starrocks::list_table_objects(p, database).await.map(unpaged_object_list)
             } else if db_config.as_ref().is_some_and(db::oceanbase_mysql::is_config) {

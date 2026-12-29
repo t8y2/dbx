@@ -1,7 +1,8 @@
 use mysql_async::prelude::*;
+use std::collections::HashSet;
 
 use crate::models::connection::{ConnectionConfig, DatabaseType};
-use crate::types::{DorisPartitionInfo, DorisPartitionsResult, IndexInfo};
+use crate::types::{DorisPartitionInfo, DorisPartitionsResult, IndexInfo, ObjectInfo, TableInfo};
 
 pub use super::mysql_compatible::{
     get_columns_show_from as get_catalog_columns, list_catalog_indexes, list_catalogs,
@@ -9,7 +10,59 @@ pub use super::mysql_compatible::{
     show_create_table_ddl_from as get_catalog_table_ddl,
 };
 
-use super::mysql::{get_conn_with_timeout, get_opt_str, get_str_by_name, quote_identifier, MySqlPool};
+use super::mysql::{get_conn_with_timeout, get_opt_str, get_str, get_str_by_name, quote_identifier, MySqlPool};
+
+// SHOW FULL TABLES reports asynchronous materialized views as BASE TABLE.
+// MV_INFOS is scoped to the internal database and excludes the synchronous
+// rollups that require an ON clause. Do not infer either kind from a name.
+fn mv_infos_sql(database: &str) -> String {
+    let literal = database.replace('\\', "\\\\").replace('\'', "''");
+    format!("SELECT Name FROM mv_infos('database'='{literal}')")
+}
+
+async fn async_view_names(pool: &MySqlPool, database: &str) -> Result<HashSet<String>, String> {
+    if database.trim().is_empty() {
+        return Ok(HashSet::new());
+    }
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    let rows: Vec<mysql_async::Row> = conn.query(mv_infos_sql(database)).await.map_err(|e| e.to_string())?;
+    Ok(rows.iter().map(|row| get_str(row, 0)).filter(|name| !name.is_empty()).collect())
+}
+
+fn classify_async_views<'a>(
+    entries: impl Iterator<Item = (&'a str, &'a mut String)>,
+    names: Result<HashSet<String>, String>,
+) {
+    let names = match names {
+        Ok(names) => names,
+        Err(error) => {
+            // Older servers can lack MV_INFOS. Keep SHOW's visible objects.
+            log::debug!("Skipping Doris materialized view classification: {error}");
+            return;
+        }
+    };
+    for (name, kind) in entries {
+        if (kind.eq_ignore_ascii_case("TABLE") || kind.eq_ignore_ascii_case("BASE TABLE")) && names.contains(name) {
+            *kind = "MATERIALIZED_VIEW".to_string();
+        }
+    }
+}
+
+pub async fn list_tables(pool: &MySqlPool, database: &str) -> Result<Vec<TableInfo>, String> {
+    let (tables, names) =
+        tokio::join!(super::mysql::list_tables_show(pool, database), async_view_names(pool, database));
+    let mut tables = tables?;
+    classify_async_views(tables.iter_mut().map(|t| (t.name.as_str(), &mut t.table_type)), names);
+    Ok(tables)
+}
+
+pub async fn list_table_objects(pool: &MySqlPool, database: &str) -> Result<Vec<ObjectInfo>, String> {
+    let (objects, names) =
+        tokio::join!(super::mysql::list_table_objects_show(pool, database), async_view_names(pool, database));
+    let mut objects = objects?;
+    classify_async_views(objects.iter_mut().map(|o| (o.name.as_str(), &mut o.object_type)), names);
+    Ok(objects)
+}
 
 pub async fn list_indexes(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
     pool.set_doris_metadata_defaults();
@@ -159,6 +212,24 @@ pub fn unsupported_partitions(reason: &str) -> DorisPartitionsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn async_views_only_retype_visible_exact_table_matches() {
+        assert_eq!(mv_infos_sql("a'b\\c"), "SELECT Name FROM mv_infos('database'='a''b\\\\c')");
+        let mut entries = [
+            ("Sales", "BASE TABLE".to_string()),
+            ("sales", "TABLE".to_string()),
+            ("Sales", "PROCEDURE".to_string()),
+            ("Sales", "VIEW".to_string()),
+            ("Sales ", "TABLE".to_string()),
+        ];
+        let names = HashSet::from(["Sales".to_string(), "invisible".to_string()]);
+        classify_async_views(entries.iter_mut().map(|(n, t)| (*n, t)), Ok(names));
+        assert_eq!(entries.map(|(_, t)| t), ["MATERIALIZED_VIEW", "TABLE", "PROCEDURE", "VIEW", "TABLE"]);
+        let mut table = "TABLE".to_string();
+        classify_async_views(std::iter::once(("Sales", &mut table)), Err("unsupported".to_string()));
+        assert_eq!(table, "TABLE");
+    }
 
     #[test]
     fn profile_matches_doris_and_selectdb_only() {

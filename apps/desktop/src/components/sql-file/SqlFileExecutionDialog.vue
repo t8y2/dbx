@@ -51,7 +51,7 @@ import type { SqlFileEncoding } from "@/lib/backend/tauri";
 import type { FileInfo } from "@tauri-apps/plugin-fs";
 import { TABLE_IMPORT_ENCODING_OPTIONS } from "@/lib/table/tableImport";
 import { isSqlFilePath } from "@/lib/sql/sqlFileOpen";
-import { extractDroppedSqlFilePaths } from "@/lib/sidebar/sidebarSqlFileDrop";
+import { extractDroppedSqlFilePaths, logicalDropPosition, type DropPosition } from "@/lib/sidebar/sidebarSqlFileDrop";
 import { isScrolledToBottom } from "./sqlFileProgressScroll";
 import { buildDisplayFileNames, tooltipText as computeTooltipText } from "./sqlFilePreviewLabel";
 import { parseSqlFilePathInput } from "./sqlFilePathInput";
@@ -243,28 +243,29 @@ watch(
   { flush: "post" },
 );
 
-// The web server caps SQL file uploads via DBX_SQL_FILE_UPLOAD_MAX_MB; fetch the
-// effective limit once so the client-side pre-check matches the server rule.
 function onTauriSqlFileDrop(event: Event) {
-  if (!open.value || running.value) return;
-  const routedEvent = event as CustomEvent<{ type: "enter" | "over" | "drop" | "leave"; paths?: string[] }>;
-  const payload = routedEvent.detail;
-  if (!payload) return;
-  if (payload.type === "enter" || payload.type === "over") {
-    const sqlPaths = extractDroppedSqlFilePaths(payload.paths);
-    if (!payload.paths || sqlPaths.length > 0) routedEvent.preventDefault();
-    return;
-  }
-  if (payload.type !== "drop") return;
+  if (!open.value || event.defaultPrevented) return;
+  const payload = (event as CustomEvent<{ type: "enter" | "over" | "drop" | "leave"; paths?: string[]; position?: DropPosition }>).detail;
+  if (!payload || payload.type === "leave") return;
   const sqlPaths = extractDroppedSqlFilePaths(payload.paths);
-  if (sqlPaths.length === 0) return;
-  routedEvent.preventDefault();
+  if (payload.type !== "over" && sqlPaths.length === 0) return;
+
+  // Claim SQL drags before panels behind the modal or the global handler see them.
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  if (payload.type !== "drop" || executionLocked.value) return;
+  const position = logicalDropPosition(payload.position, window.devicePixelRatio);
+  const hit = position && document.elementFromPoint(position.x, position.y);
+  if (!hit?.closest('[data-slot="dialog-content"]')?.hasAttribute("data-sql-file-execution-dialog")) return;
   void loadPreviews(sqlPaths);
 }
 
 onMounted(async () => {
-  if (isDesktopRuntime) document.addEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop);
-  if (isDesktopRuntime) return;
+  if (isDesktopRuntime) {
+    document.addEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop, true);
+    return;
+  }
+  // Use the server's effective upload limit for the client-side pre-check.
   try {
     const { loadSqlFileUploadMaxBytes } = await import("@/lib/backend/http");
     const value = await loadSqlFileUploadMaxBytes();
@@ -381,7 +382,7 @@ watch(canUseManualTransaction, (supported) => {
   if (!supported && !txnSessionId.value) manualTransaction.value = false;
 });
 onBeforeUnmount(() => {
-  if (isDesktopRuntime) document.removeEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop);
+  if (isDesktopRuntime) document.removeEventListener("dbx:tauri-file-drop", onTauriSqlFileDrop, true);
   ++previewGeneration;
   disposed = true;
   if (!running.value) void releaseManagedPreviews();
@@ -1285,7 +1286,7 @@ watch(
 
 <template>
   <Dialog :open="open" @update:open="handleOpenChange">
-    <DialogScrollContent class="flex max-h-[calc(var(--dbx-viewport-height)-6rem)] min-h-0 min-w-0 flex-col overflow-hidden sm:max-w-[860px]" :trap-focus="false" @interact-outside.prevent>
+    <DialogScrollContent data-sql-file-execution-dialog class="flex max-h-[calc(var(--dbx-viewport-height)-6rem)] min-h-0 min-w-0 flex-col overflow-hidden sm:max-w-[860px]" :trap-focus="false" @interact-outside.prevent>
       <DialogHeader class="shrink-0">
         <DialogTitle class="flex items-center gap-2">
           <FileCode class="w-4 h-4" />

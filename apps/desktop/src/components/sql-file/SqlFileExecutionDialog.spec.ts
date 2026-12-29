@@ -21,15 +21,18 @@ vi.mock("@/lib/backend/api", () => ({
 }));
 
 let app: App;
-afterEach(() => app?.unmount());
+afterEach(() => {
+  app?.unmount();
+  vi.restoreAllMocks();
+});
 
-function openDialog(config: Partial<ConnectionConfig>, prefillSchema?: string) {
+function openDialog(config: Partial<ConnectionConfig>, prefillSchema?: string, prefillFilePaths?: string[]) {
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   store.connections = [{ id: "pg", name: "PG", db_type: "postgres", host: "test.invalid", port: 5432, username: "test", password: "", database: "app", ...config }];
   store.ensureConnected = vi.fn().mockResolvedValue(undefined);
   const prefill = prefillSchema ? { prefillConnectionId: "pg", prefillDatabase: "app", prefillSchema } : {};
-  app = createApp({ ...SqlFileExecutionDialog, render: () => null }, { open: true, ...prefill });
+  app = createApp({ ...SqlFileExecutionDialog, render: () => null }, { open: true, ...prefill, prefillFilePaths });
   app.use(pinia);
   app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false }));
   const instance = app.mount(document.createElement("div"));
@@ -41,12 +44,55 @@ function openDialog(config: Partial<ConnectionConfig>, prefillSchema?: string) {
     targetNamespace: string;
     loadingSchemas: boolean;
     canStart: boolean;
-    previews: unknown[];
+    previews: { filePath?: string; fileName?: string; preview?: string }[];
+    loadingPreview: boolean;
+    running: boolean;
+    txnSessionId: string | null;
     loadPreviews(paths: string[], resolveSelectedFileTarget: boolean): Promise<void>;
   };
   const internal = instance.$ as unknown as { setupState: DialogState };
   return internal.setupState;
 }
+
+it("previews every prefilled SQL file in order", async () => {
+  const paths = ["/reports/first.sql", "/reports/second.sql"];
+  const state = openDialog({}, undefined, paths);
+  await vi.waitFor(() => expect(state.previews.map((preview) => preview.filePath)).toEqual(paths));
+});
+
+it.each([
+  { inside: true, running: false, txnSessionId: null, shouldPreview: true },
+  { inside: false, running: false, txnSessionId: null, shouldPreview: false },
+  { inside: true, running: true, txnSessionId: null, shouldPreview: false },
+  { inside: true, running: false, txnSessionId: "pending-transaction", shouldPreview: false },
+])("claims native SQL drops before background handlers (inside=$inside, running=$running, transaction=$txnSessionId)", async ({ inside, running, txnSessionId, shouldPreview }) => {
+  const backgroundHandler = vi.fn();
+  const dialog = document.createElement("div");
+  dialog.setAttribute("data-slot", "dialog-content");
+  dialog.setAttribute("data-sql-file-execution-dialog", "");
+  vi.spyOn(document, "elementFromPoint").mockReturnValue(inside ? dialog : document.body);
+  document.addEventListener("dbx:tauri-file-drop", backgroundHandler);
+  try {
+    const state = openDialog({});
+    state.running = running;
+    state.txnSessionId = txnSessionId;
+    const paths = ["/reports/drop.sql", "/reports/next.sql"];
+    const event = new CustomEvent("dbx:tauri-file-drop", { detail: { type: "drop", paths, position: { x: 10, y: 10 } }, cancelable: true });
+
+    expect(document.dispatchEvent(event)).toBe(false);
+    expect(backgroundHandler).not.toHaveBeenCalled();
+    if (shouldPreview) {
+      await vi.waitFor(() => expect(state.previews.map((preview) => preview.filePath)).toEqual(paths));
+    } else {
+      expect(state.loadingPreview).toBe(false);
+      expect(state.previews).toEqual([]);
+    }
+    state.running = false;
+    state.txnSessionId = null;
+  } finally {
+    document.removeEventListener("dbx:tauri-file-drop", backgroundHandler);
+  }
+});
 
 it("omits a hidden schema even when prefilled and includes an explicitly enabled system schema", async () => {
   const state = openDialog({ schema_visibility: { migrate_legacy: false, databases: { app: { private: false, pg_catalog: true } } } }, "private");

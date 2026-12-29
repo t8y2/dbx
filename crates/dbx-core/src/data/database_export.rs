@@ -5529,7 +5529,7 @@ fn write_postgres_export_schemas(
         }
     } else if db_type == DatabaseType::Postgres
         && identifier_quote.is_none()
-        && request.include_structure
+        && (request.include_structure || request.include_objects)
         && request.output_compression != DatabaseExportOutputCompression::Nb3
     {
         // 按模式备份的 SQL 可单独恢复。已有模式时绕过数据库级 CREATE 权限检查。
@@ -9526,6 +9526,22 @@ mod tests {
         assert!(statements[0].contains("nspname = ''tenant\"s''''日志;''"));
         assert!(statements[0].contains(r#"CREATE SCHEMA IF NOT EXISTS "tenant""s''日志;";"#));
         assert_eq!(statements[1], create);
+    }
+
+    #[test]
+    fn postgres_single_schema_backup_creates_namespace_for_objects_without_tables() {
+        let mut request = export_request(false, false, true, Vec::new());
+        request.schema = "reports".into();
+        let mut script = Vec::new();
+        super::write_postgres_export_schemas(
+            &mut script,
+            &request,
+            std::slice::from_ref(&request.schema),
+            DatabaseType::Postgres,
+            None,
+        )
+        .unwrap();
+        assert!(String::from_utf8(script).unwrap().contains(r#"CREATE SCHEMA IF NOT EXISTS "reports";"#));
     }
 
     #[test]

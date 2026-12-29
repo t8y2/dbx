@@ -19519,15 +19519,16 @@ for line in sys.stdin:
         let _ = socket.flush().await;
     }
 
-    async fn read_mock_mysql_packet(socket: &mut tokio::net::TcpStream) {
+    async fn read_mock_mysql_packet(socket: &mut tokio::net::TcpStream) -> Vec<u8> {
         use tokio::io::AsyncReadExt;
         let mut header = [0u8; 4];
         if socket.read_exact(&mut header).await.is_err() {
-            return;
+            return Vec::new();
         }
         let len = (header[0] as usize) | ((header[1] as usize) << 8) | ((header[2] as usize) << 16);
         let mut body = vec![0u8; len];
-        let _ = socket.read_exact(&mut body).await;
+        socket.read_exact(&mut body).await.unwrap();
+        body
     }
 
     fn mock_mysql_err_packet(code: u16, sql_state: &str, message: &str) -> Vec<u8> {
@@ -19629,6 +19630,115 @@ for line in sys.stdin:
             );
             server.abort();
         }
+    }
+
+    async fn mysql_retry_fixture() -> (Arc<AppState>, std::path::PathBuf, tokio::net::TcpListener) {
+        let (state, dir) = test_app_state().await;
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut config = mysql_config(None);
+        config.port = listener.local_addr().unwrap().port();
+        config.save_password = true;
+        config.connect_timeout_secs = 3;
+        state.configs.write().await.insert(config.id.clone(), config);
+        (Arc::new(state), dir, listener)
+    }
+
+    async fn accept_mysql_login(listener: &tokio::net::TcpListener) -> tokio::net::TcpStream {
+        let (mut socket, _) = tokio::time::timeout(Duration::from_secs(3), listener.accept()).await.unwrap().unwrap();
+        write_mock_mysql_packet(&mut socket, 0, &mock_mysql_57_greeting()).await;
+        assert!(!read_mock_mysql_packet(&mut socket).await.is_empty());
+        socket
+    }
+
+    async fn accept_mysql_pool(listener: &tokio::net::TcpListener) {
+        let mut socket = accept_mysql_login(listener).await;
+        tokio::spawn(async move {
+            let ok = [0, 0, 0, 2, 0, 0, 0];
+            write_mock_mysql_packet(&mut socket, 2, &ok).await;
+            // 初始化语句和健康检查都返回 OK，客户端关闭时结束。
+            while let Some(command) = read_mock_mysql_packet(&mut socket).await.first() {
+                if *command == 1 {
+                    break;
+                }
+                write_mock_mysql_packet(&mut socket, 1, &ok).await;
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn mysql_retry_1044_blocks_only_the_denied_database_across_tabs() {
+        let (state, dir, listener) = mysql_retry_fixture().await;
+        let (denied, ()) = tokio::join!(state.get_or_create_pool("conn", Some("a")), async {
+            let mut socket = accept_mysql_login(&listener).await;
+            let error = mock_mysql_err_packet(1044, "42000", "Access denied for user 'app'@'%' to database 'a'");
+            write_mock_mysql_packet(&mut socket, 2, &error).await;
+        });
+        let error = denied.unwrap_err();
+        assert!(error.contains("1044"), "{error}");
+        assert!(state.blocked_connection_auth_error("conn").is_none());
+        let (allowed, ()) = tokio::join!(state.get_or_create_pool("conn", Some("b")), accept_mysql_pool(&listener));
+        assert_eq!(allowed.unwrap(), "conn:b");
+        let again = state.get_or_create_pool_for_session("conn", Some("a"), Some("another-tab")).await;
+        assert_eq!(again.unwrap_err(), error);
+        state.remove_connection_pools("conn").await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mysql_retry_1040_recovers_after_a_bounded_cooldown() {
+        let (state, dir, listener) = mysql_retry_fixture().await;
+        let (full, ()) = tokio::join!(state.get_or_create_pool("conn", None), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let error = mock_mysql_err_packet(1040, "08004", "Too many connections");
+            write_mock_mysql_packet(&mut socket, 0, &error).await;
+        });
+        let error = full.unwrap_err();
+        assert!(error.contains("1040"), "{error}");
+        assert_eq!(state.get_or_create_pool("conn", Some("b")).await.unwrap_err(), error);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(15)).await;
+        tokio::time::resume();
+        let (recovered, ()) = tokio::join!(state.get_or_create_pool("conn", None), accept_mysql_pool(&listener));
+        assert_eq!(recovered.unwrap(), "conn");
+        assert!(state.blocked_connection_auth_error("conn").is_none());
+        state.remove_connection_pools("conn").await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mysql_retry_config_edit_detaches_in_flight_login_and_ignores_late_failure() {
+        let (state, dir, listener) = mysql_retry_fixture().await;
+        let old_state = Arc::clone(&state);
+        let old = tokio::spawn(async move { old_state.get_or_create_pool("conn", None).await });
+        let mut old_socket = accept_mysql_login(&listener).await;
+        state.configs.write().await.get_mut("conn").unwrap().password = "changed".into();
+        state.remove_connection_pools_detached_checked("conn").await.unwrap();
+
+        // 原握手还未返回，新配置必须可以独立建池。
+        let (fresh, ()) = tokio::join!(state.get_or_create_pool("conn", None), accept_mysql_pool(&listener));
+        assert_eq!(fresh.unwrap(), "conn");
+        let denied = mock_mysql_err_packet(1045, "28000", "Access denied for user 'app'@'%'");
+        write_mock_mysql_packet(&mut old_socket, 2, &denied).await;
+        assert!(old.await.unwrap().unwrap_err().contains("1045"));
+        assert!(state.blocked_connection_auth_error("conn").is_none());
+        let (another, ()) = tokio::join!(state.get_or_create_pool("conn", Some("b")), accept_mysql_pool(&listener));
+        assert_eq!(another.unwrap(), "conn:b");
+        state.remove_connection_pools("conn").await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mysql_retry_superseded_explicit_attempt_cannot_block_current_credentials() {
+        let (state, dir) = test_app_state().await;
+        let attempt = state.begin_connection_attempt("conn").await;
+        let lifecycle = state.connection_lifecycle_snapshot("conn");
+        let current = state.begin_connection_attempt("conn").await;
+        let denied = "ERROR 1045 (28000): Access denied for user";
+        state.record_pool_auth_failure_if_current("conn", "conn", &lifecycle, Some(attempt), denied).await;
+        assert!(state.blocked_connection_auth_error("conn").is_none());
+        state.record_pool_auth_failure_if_current("conn", "conn", &lifecycle, Some(current), denied).await;
+        assert_eq!(state.blocked_connection_auth_error("conn").as_deref(), Some(denied));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

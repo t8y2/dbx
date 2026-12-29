@@ -48,6 +48,17 @@ describe("ForeignKeyCellPicker", () => {
     expect(onChoose).toHaveBeenCalledWith(lookup, "002");
     expect(onActive).toHaveBeenLastCalledWith(lookup, false);
   });
+  it("closes on Escape without choosing a key", async () => {
+    vi.mocked(api.getColumns).mockResolvedValue(columns);
+    vi.mocked(loadForeignKeyChoices).mockResolvedValue({ items: [{ key: 1, label: "Sam" }], hasMore: false });
+    const { open, onActive, onChoose } = mount();
+    open();
+    await vi.waitFor(() => expect(document.querySelector("[data-fk-choice]")).toBeTruthy());
+    document.querySelector("[data-fk-choice]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await nextTick();
+    expect(onActive).toHaveBeenLastCalledWith(lookup, false);
+    expect(onChoose).not.toHaveBeenCalled();
+  });
   it("discards late metadata after changing cells or connections", async () => {
     let done!: (value: ColumnInfo[]) => void;
     vi.mocked(api.getColumns).mockReturnValue(

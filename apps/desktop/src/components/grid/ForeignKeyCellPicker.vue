@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
         <ChevronDown class="size-4" />
       </button>
     </PopoverTrigger>
-    <PopoverContent align="end" class="w-80 max-w-[95vw] gap-2" :aria-label="t('grid.pickForeignKey')" @interact-outside="outside" @close-auto-focus.prevent="restoreInput" @keydown.stop @wheel.stop @click.stop @mousedown.stop>
+    <PopoverContent align="end" class="w-80 max-w-[95vw] gap-2" :aria-label="t('grid.pickForeignKey')" @interact-outside="outside" @close-auto-focus.prevent="restoreInput" @keydown.stop @keydown.esc.prevent="close(lookup)" @wheel.stop @click.stop @mousedown.stop>
       <div class="truncate text-xs text-muted-foreground">{{ lookup.tableName }}.{{ lookup.columnName }}</div>
       <input
         v-model="search"

@@ -50,13 +50,17 @@ describe("select foreign keys safely", () => {
     const config = { ...lookup, filter: { column: "org", mode: "equals" as const, value: "17" } };
     const page = await loadForeignKeyChoices(config, columns, "name", term, 1, new AbortController().signal);
     expect(page?.items).toEqual([{ key: 3, label: "Apples" }]);
-    expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "like", columnName: "name", value: term }));
+    expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "ilike", columnName: "name", value: term }));
     expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "equals", columnName: "org", value: "17" }));
     const sql = vi.mocked(api.buildTableSelectSql).mock.calls[0]![0];
     expect(sql).toMatchObject({ columns: ["id", "name"], projectColumns: true, limit: 26, offset: 25, schema: "test", tableName: "order", database: "shop" });
     expect(sql.whereInput).not.toContain(term);
     expect(sql.whereInput).toMatch(/predicate.*AND.*predicate/i);
     expect(api.executeQuery).toHaveBeenCalledWith("c1", "shop", "SELECT ...", "test", expect.stringMatching(/^foreign-key-picker-/), expect.objectContaining({ maxRows: 26 }));
+  });
+  it("keeps LIKE on a MySQL connection", async () => {
+    await loadForeignKeyChoices({ ...lookup, databaseType: "mysql" }, columns, "name", "sam", 0, new AbortController().signal);
+    expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "like", columnName: "name" }));
   });
   it("avoids stale and unsupported searches and releases preview refs", async () => {
     await loadForeignKeyChoices(lookup, columns, "name", "label", 0, AbortSignal.abort());
@@ -75,7 +79,7 @@ describe("select foreign keys safely", () => {
     const metadata = [{ ...columns[0]!, data_type: "uuid" }, columns[1]!];
     await loadForeignKeyChoices(lookup, metadata, "name", uuid, 0, new AbortController().signal);
     expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "equals", columnName: "id", value: uuid }));
-    expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "like", columnName: "name", value: uuid }));
+    expect(api.buildDataGridContextFilterCondition).toHaveBeenCalledWith(expect.objectContaining({ mode: "ilike", columnName: "name", value: uuid }));
   });
   it("cancels only the superseded query, discarding rows returned by a slow driver", async () => {
     const controller = new AbortController();

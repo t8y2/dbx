@@ -6,7 +6,7 @@ import type { ForeignKeyDisplayFilterConfig } from "./columnFormatter";
 import { buildColumnForeignKeyMap } from "./dataGridForeignKeyNavigation";
 import { singleColumnForeignKey } from "./dataGridForeignKeyDisplay";
 import { isNumericColumnType, isUuidColumnType, resolveDataGridTypeVisualKind } from "./dataGridColumnType";
-import { combineWhereInputs, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange, parseFilterValue, parseFilterValues } from "./dataGridColumnFilter";
+import { filterModeIsSupportedForDatabase, combineWhereInputs, filterModeNeedsValue, filterModeUsesList, filterModeUsesRange, parseFilterValue, parseFilterValues } from "./dataGridColumnFilter";
 import { buildDataGridContextFilterCondition } from "./dataGridSql";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 
@@ -73,7 +73,7 @@ export async function loadForeignKeyChoices(source: ForeignKeyLookup, columns: C
       const type = columnInfo.data_type;
       const text = resolveDataGridTypeVisualKind(type, databaseType) === "string";
       if (!text && !(isNumericColumnType(type) && /^[+-]?\d+$/.test(query)) && !(isUuidColumnType(type) && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(query))) continue;
-      const clause = await buildDataGridContextFilterCondition({ ...dialect, columnName: columnInfo.name, columnInfo, mode: text ? "like" : "equals", value: query });
+      const clause = await buildDataGridContextFilterCondition({ ...dialect, columnName: columnInfo.name, columnInfo, mode: text ? (filterModeIsSupportedForDatabase("ilike", databaseType) ? "ilike" : "like") : "equals", value: query });
       if (signal.aborted) return empty;
       if (clause) terms.push(clause);
     }

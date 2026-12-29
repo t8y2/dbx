@@ -418,6 +418,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   turso: sqliteCapabilities,
   db2: capabilities({
     dialect: "db2",
+    alterStrategy: "none",
     addColumn: true,
     renameColumn: true,
     alterExistingColumn: true,

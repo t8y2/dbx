@@ -249,10 +249,22 @@ fn db2_requires_a_default_for_new_nonnullable_columns() {
     let mut opts = structure_change_options(DatabaseType::Db2, Some("APP"), "T", vec![added]);
     let invalid = build_table_structure_change_sql(opts.clone());
     assert!(invalid.statements.is_empty() && !invalid.warnings.is_empty(), "{invalid:?}");
-    opts.columns[0].default_value = "'guest'".into();
-    let valid = build_table_structure_change_sql(opts);
-    assert!(valid.warnings.is_empty() && valid.statements.len() == 1, "{valid:?}");
-    assert!(valid.statements[0].contains("DEFAULT 'guest'"));
+    for (kind, value, expected) in [
+        ("VARCHAR(32)", "guest", "'guest'"),
+        ("VARCHAR(32)", "'guest'", "'guest'"),
+        ("CHAR(12)", "O'Brien", "'O''Brien'"),
+        ("VARCHAR(32)", "test (new)", "'test (new)'"),
+        ("DATE", "2000-01-01", "'2000-01-01'"),
+        ("TIME", "'12:34:56'", "'12:34:56'"),
+        ("TIMESTAMP(6)", "CURRENT TIMESTAMP", "CURRENT TIMESTAMP"),
+        ("INTEGER", "42", "42"),
+    ] {
+        opts.columns[0].data_type = kind.into();
+        opts.columns[0].default_value = value.into();
+        let valid = build_table_structure_change_sql(opts.clone());
+        assert!(valid.warnings.is_empty() && valid.statements.len() == 1, "{valid:?}");
+        assert!(valid.statements[0].contains(&format!("DEFAULT {expected}")), "{valid:?}");
+    }
 }
 
 #[test]

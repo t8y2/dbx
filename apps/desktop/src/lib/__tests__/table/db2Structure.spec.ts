@@ -19,6 +19,7 @@ describe("Db2 structure editing", () => {
     expect(canEditTableStructure("db2")).toBe(true);
     expect(getTableStructureCapabilities("db2")).toMatchObject({
       dialect: "db2",
+      alterStrategy: "none",
       createTable: false,
       addColumn: true,
       renameColumn: true,

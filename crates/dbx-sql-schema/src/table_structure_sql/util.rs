@@ -331,6 +331,10 @@ pub(super) fn is_protected_manticore_id_column(dialect: StructureDialect, column
 pub(super) fn is_temporal_type_for_default(dialect: StructureDialect, base_type: &str) -> bool {
     let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     match dialect {
+        StructureDialect::Db2 => matches!(
+            normalized.as_str(),
+            "date" | "time" | "timestamp" | "timestamp with time zone" | "timestamp without time zone"
+        ),
         StructureDialect::Mysql | StructureDialect::Doris => {
             matches!(normalized.as_str(), "date" | "datetime" | "timestamp" | "time" | "year")
         }
@@ -470,6 +474,19 @@ pub(super) fn mysql_temporal_default_carries_on_update(value: &str) -> bool {
 pub(super) fn is_string_type_for_default(dialect: StructureDialect, base_type: &str) -> bool {
     let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
     match dialect {
+        StructureDialect::Db2 => matches!(
+            normalized.as_str(),
+            "char"
+                | "character"
+                | "varchar"
+                | "character varying"
+                | "clob"
+                | "graphic"
+                | "vargraphic"
+                | "dbclob"
+                | "nchar"
+                | "nvarchar"
+        ),
         StructureDialect::Mysql | StructureDialect::Doris => matches!(
             normalized.as_str(),
             "char"
@@ -555,6 +572,29 @@ pub(super) fn format_default_for_sql(dialect: StructureDialect, data_type: &str,
         return String::new();
     }
     let base_type = data_type.split('(').next().unwrap_or(data_type).trim();
+    if dialect == StructureDialect::Db2 {
+        if is_sql_string_literal(default_value) {
+            return default_value.to_string();
+        }
+        if is_temporal_type_for_default(dialect, base_type) {
+            let register = default_value.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase();
+            if matches!(
+                register.as_str(),
+                "CURRENT DATE"
+                    | "CURRENT TIME"
+                    | "CURRENT TIMESTAMP"
+                    | "CURRENT_DATE"
+                    | "CURRENT_TIME"
+                    | "CURRENT_TIMESTAMP"
+            ) {
+                return default_value.to_string();
+            }
+            return quote_string(default_value);
+        }
+        if is_string_type_for_default(dialect, base_type) {
+            return quote_string(default_value);
+        }
+    }
     if is_temporal_type_for_default(dialect, base_type) {
         if dialect == StructureDialect::Mysql {
             if let Some((default_expr, on_update_expr)) = split_mysql_temporal_on_update(default_value) {

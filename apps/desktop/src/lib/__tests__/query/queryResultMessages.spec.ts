@@ -60,4 +60,16 @@ describe("SQL Server result messages", () => {
     expect(defaultViewForResult({ columns: [], rows: [], affected_rows: 1, messages: [{ severity: "INFO", message: "Records: 1" }] })).toBe("summary");
     expect(defaultViewForResult({ columns: [], rows: [], affected_rows: 0 })).toBe("summary");
   });
+
+  it("opens a procedural block's own output even when the block changed rows", () => {
+    // The block's DBMS_OUTPUT lines are the user's own; writing rows must not hide them (#16539).
+    const blockOutput = { columns: [], rows: [], affected_rows: 1, messages: [{ severity: "INFO", message: "done" }] };
+    expect(defaultViewForResult(blockOutput, "BEGIN\n  UPDATE t SET a = 1;\n  DBMS_OUTPUT.PUT_LINE('done');\nEND;")).toBe("messages");
+    expect(defaultViewForResult(blockOutput, "DO $$ BEGIN UPDATE t SET a = 1; RAISE NOTICE 'done'; END $$;")).toBe("messages");
+    expect(defaultViewForResult(blockOutput, "  /* run it */\n call report_totals();")).toBe("messages");
+    // A plain DML statement's message is still the driver's own summary of it.
+    for (const sql of ["INSERT INTO t VALUES (1)", "update t set a = 1", "DELETE FROM t WHERE id = 1", "MERGE INTO t USING s ON (t.id = s.id) WHEN MATCHED THEN UPDATE SET a = 1"]) {
+      expect(defaultViewForResult({ ...blockOutput, messages: [{ severity: "INFO", message: "Records: 1" }] }, sql), sql).toBe("summary");
+    }
+  });
 });

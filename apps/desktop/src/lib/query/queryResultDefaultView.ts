@@ -6,11 +6,29 @@ import { queryResultMessages } from "./queryResultMessages";
  * Message-only results (e.g. PostgreSQL `DO $$ RAISE NOTICE $$`) open the
  * messages view; routine DML like a MySQL INSERT also carries an INFO message
  * ("Records: N ...") but keeps the established summary view.
+ *
+ * `statementSql` tells the two apart when the statement did report affected
+ * rows: a procedural block that writes rows still owns its `DBMS_OUTPUT` /
+ * `RAISE NOTICE` lines, so they open the messages view (issue #16539). Without
+ * it any result reporting affected rows keeps the summary view as before.
  */
-export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message">): "messages" | "summary" {
+export function defaultViewForResult(result: Pick<QueryResult, "columns" | "rows" | "affected_rows" | "messages" | "server_message">, statementSql?: string): "messages" | "summary" {
   if (result.server_message === true && queryResultMessages(result).length > 0) return "messages";
-  const messageOnly = result.columns.length === 0 && result.rows.length === 0 && result.affected_rows === 0 && (result.messages?.length ?? 0) > 0;
-  return messageOnly ? "messages" : "summary";
+  if (result.columns.length > 0 || result.rows.length > 0 || (result.messages?.length ?? 0) === 0) return "summary";
+  if (result.affected_rows === 0) return "messages";
+  return statementSql !== undefined && !statementIsRoutineDml(statementSql) ? "messages" : "summary";
+}
+
+/**
+ * A single row-changing statement, whose server message is the driver's own
+ * summary of it. `BEGIN ... END;`, `DO $$ ... $$` and `CALL` are deliberately
+ * absent: their messages are written by the code the user ran.
+ */
+const ROUTINE_DML_KEYWORDS = new Set(["insert", "update", "delete", "merge", "upsert", "replace"]);
+
+function statementIsRoutineDml(sql: string): boolean {
+  const keyword = leadingSqlKeyword(sql);
+  return keyword !== null && ROUTINE_DML_KEYWORDS.has(keyword);
 }
 
 /**

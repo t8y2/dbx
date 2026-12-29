@@ -9635,6 +9635,12 @@ fn mysql_list_indexes_sql(
     )
 }
 
+fn yashan_missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
+    matches!(error, mysql_async::Error::Server(server)
+        if server.code == 4243 && server.state == "HY000"
+            && server.message.trim().eq_ignore_ascii_case(&format!("YAS-04243 invalid identifier \"{column}\"")))
+}
+
 fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> bool {
     match error {
         mysql_async::Error::Server(server_error) if server_error.code == 1054 => true,
@@ -9655,7 +9661,7 @@ fn mysql_statistics_expression_is_unsupported(error: &mysql_async::Error) -> boo
             // columns through generic errCode=2 / MySQL error 1105 (HY000).
             server_error.message.to_ascii_lowercase().contains("unknown column 'expression' in ")
         }
-        _ => false,
+        _ => yashan_missing_statistics_column(error, "EXPRESSION"),
     }
 }
 
@@ -9669,7 +9675,7 @@ fn mysql_statistics_column_is_unsupported(error: &mysql_async::Error, columns: M
             {
                 server_error.message.to_ascii_lowercase().contains("unknown column 'index_comment' in ")
             }
-            _ => false,
+            _ => yashan_missing_statistics_column(error, "INDEX_COMMENT"),
         },
         MySqlStatisticsColumns::Minimal => false,
     }
@@ -13781,6 +13787,32 @@ mod tests {
 
         assert!(mysql_statistics_expression_is_unsupported(&unsupported));
         assert!(!mysql_statistics_expression_is_unsupported(&permission_denied));
+    }
+
+    #[test]
+    fn yashan_statistics_retry_only_removes_the_named_optional_column() {
+        let missing = |code, state: &str, column| {
+            mysql_async::Error::Server(mysql_async::ServerError {
+                code,
+                state: state.to_owned(),
+                message: format!("YAS-04243 invalid identifier \"{column}\""),
+            })
+        };
+        let expression = missing(4243, "HY000", "EXPRESSION");
+        let comment = missing(4243, "HY000", "INDEX_COMMENT");
+        use MySqlStatisticsColumns::{Full, Minimal, WithoutExpression};
+        assert!(mysql_statistics_column_is_unsupported(&expression, Full));
+        assert!(!mysql_statistics_column_is_unsupported(&expression, WithoutExpression));
+        assert!(!mysql_statistics_column_is_unsupported(&comment, Full));
+        assert!(mysql_statistics_column_is_unsupported(&comment, WithoutExpression));
+        assert!(!mysql_statistics_column_is_unsupported(&comment, Minimal));
+        for other in [
+            missing(4243, "42000", "EXPRESSION"),
+            missing(1044, "HY000", "EXPRESSION"),
+            missing(4243, "HY000", "COLUMN_NAME"),
+        ] {
+            assert!(!mysql_statistics_column_is_unsupported(&other, Full));
+        }
     }
 
     #[test]

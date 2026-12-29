@@ -10,7 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, Duration};
+use tokio::time::{timeout, Duration, Instant};
 use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
@@ -392,7 +392,6 @@ async fn bridge_tcp_to_http_script(
     }
 
     let (mut tcp_reader, mut tcp_writer) = inbound.split();
-    let awaiting_response = AtomicBool::new(false);
     let tcp_read_eof = AtomicBool::new(false);
 
     let exit = {
@@ -413,7 +412,6 @@ async fn bridge_tcp_to_http_script(
                 };
                 // A closed target can still have a response queued for the read direction.
                 if session_accepts_writes {
-                    awaiting_response.store(true, Ordering::Release);
                     match write_session(&endpoint, &session, Bytes::copy_from_slice(&buf[..n])).await {
                         Ok(accepts_writes) => session_accepts_writes = accepts_writes,
                         Err(error) => return BridgeExit::ScriptError(error),
@@ -423,27 +421,34 @@ async fn bridge_tcp_to_http_script(
         };
 
         let http_to_tcp = async {
-            let mut idle_reads_after_eof = 0_u8;
+            let mut eof_sent = false;
+            let mut legacy_idle_since = None;
             loop {
-                match read_session(&endpoint, &session).await {
-                    Ok(Some(bytes)) if bytes.is_empty() => {
-                        if tcp_read_eof.load(Ordering::Acquire) {
-                            if !awaiting_response.load(Ordering::Acquire) || idle_reads_after_eof >= 1 {
-                                return BridgeExit::HttpReadClosed;
-                            }
-                            idle_reads_after_eof += 1;
-                        }
-                    }
-                    Ok(Some(bytes)) => {
-                        awaiting_response.store(false, Ordering::Release);
-                        idle_reads_after_eof = 0;
-                        if let Err(error) = tcp_writer.write_all(&bytes).await {
-                            log::debug!("[http-tunnel] dbx_tcp session={session} local TCP write ended: {error}");
-                            return BridgeExit::TcpWriteEnded;
-                        }
-                    }
+                let send_eof = !eof_sent && tcp_read_eof.load(Ordering::Acquire);
+                let (bytes, eof_accepted) = match read_session(&endpoint, &session, send_eof).await {
+                    Ok(Some(reply)) => reply,
                     Ok(None) => return BridgeExit::HttpReadClosed,
                     Err(error) => return BridgeExit::ScriptError(error),
+                };
+                if send_eof {
+                    eof_sent = true;
+                    // 旧脚本忽略写端关闭通知，目标可能一直等待输入。只对这种会话限制连续空闲时间。
+                    if !eof_accepted {
+                        legacy_idle_since = Some(Instant::now());
+                    }
+                }
+                if bytes.is_empty() {
+                    if legacy_idle_since.is_some_and(|since| since.elapsed() >= HTTP_REQUEST_TIMEOUT) {
+                        return BridgeExit::ScriptError("HTTP tunnel legacy script drain timed out".to_string());
+                    }
+                    continue;
+                }
+                if let Err(error) = tcp_writer.write_all(&bytes).await {
+                    log::debug!("[http-tunnel] dbx_tcp session={session} local TCP write ended: {error}");
+                    return BridgeExit::TcpWriteEnded;
+                }
+                if let Some(since) = &mut legacy_idle_since {
+                    *since = Instant::now();
                 }
             }
         };
@@ -455,7 +460,7 @@ async fn bridge_tcp_to_http_script(
             exit = &mut tcp_to_http => match exit {
                 // Keep draining the in-flight HTTP read branch when the local client half-closed
                 // right after sending a request so the server's reply is not cut off.
-                BridgeExit::TcpReadEof if awaiting_response.load(Ordering::Acquire) => http_to_tcp.await,
+                BridgeExit::TcpReadEof => http_to_tcp.await,
                 other => other,
             },
             exit = &mut http_to_tcp => exit,
@@ -546,8 +551,15 @@ async fn write_session(endpoint: &HttpTunnelEndpoint, session: &str, data: Bytes
     Ok(true)
 }
 
-async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<Option<Bytes>, String> {
-    let url = script_url(&endpoint.url, "read", session, None, None, Some(HTTP_READ_WAIT_MS))?;
+async fn read_session(
+    endpoint: &HttpTunnelEndpoint,
+    session: &str,
+    send_eof: bool,
+) -> Result<Option<(Bytes, bool)>, String> {
+    let mut url = script_url(&endpoint.url, "read", session, None, None, Some(HTTP_READ_WAIT_MS))?;
+    if send_eof {
+        url.query_pairs_mut().append_pair("dbx_write_eof", "1");
+    }
     let response = timeout(
         HTTP_REQUEST_TIMEOUT,
         authorized_request(endpoint, endpoint.client.post(url)).header(CONTENT_LENGTH, "0").send(),
@@ -556,17 +568,18 @@ async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<Op
     .map_err(|_| "HTTP tunnel script read timed out".to_string())?
     .map_err(|error| format!("Failed to read HTTP tunnel script session: {}", error.without_url()))?;
     let status = response.status();
+    let eof_accepted = response.headers().get("X-DBX-Tunnel-Write-EOF").is_some_and(|value| value == "1");
     if status == StatusCode::NO_CONTENT {
-        return Ok(Some(Bytes::new()));
+        return Ok(Some((Bytes::new(), eof_accepted)));
     }
     if status == StatusCode::GONE {
         return Ok(None);
     }
     if status == StatusCode::OK {
-        return response
-            .bytes()
+        return timeout(HTTP_REQUEST_TIMEOUT, response.bytes())
             .await
-            .map(Some)
+            .map_err(|_| "HTTP tunnel script response timed out".to_string())?
+            .map(|bytes| Some((bytes, eof_accepted)))
             .map_err(|error| format!("Failed to read HTTP tunnel script response: {}", error.without_url()));
     }
     Err(error_response_message(endpoint, response, "read HTTP tunnel script session").await)
@@ -957,6 +970,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn half_close_drains_delayed_chunks_from_deployed_php_until_gone() {
+        // 旧脚本只识别四个动作，忽略 read 上的可选参数，目标关闭前可能多次返回 204。
+        let wrote = AtomicBool::new(false);
+        let reads = AtomicUsize::new(0);
+        let script = MockScript::start_with_responses(move |request| {
+            if request.contains("dbx_action=open&") {
+                return Some(("200 OK", r#"{"ok":true}"#));
+            }
+            if request.contains("dbx_action=write&") {
+                wrote.store(true, Ordering::Release);
+                return Some(("200 OK", r#"{"ok":true}"#));
+            }
+            if request.contains("dbx_action=read&") {
+                if !wrote.load(Ordering::Acquire) {
+                    return Some(("204 No Content", ""));
+                }
+                return Some(match reads.fetch_add(1, Ordering::AcqRel) {
+                    0..=3 | 5..=8 => ("204 No Content", ""),
+                    4 => ("200 OK", "PRELOGIN-"),
+                    9 => ("200 OK", "ACK"),
+                    _ => ("410 Gone", "Tunnel session closed"),
+                });
+            }
+            if request.contains("dbx_action=close&") {
+                return None;
+            }
+            Some(("400 Bad Request", "Unsupported dbx_action"))
+        })
+        .await;
+        let manager = HttpTunnelManager::new();
+        let port = manager.start_tunnel("legacy", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        client.write_all(b"prelogin").await.unwrap();
+        client.shutdown().await.unwrap();
+
+        let mut response = Vec::new();
+        timeout(Duration::from_secs(3), client.read_to_end(&mut response)).await.unwrap().unwrap();
+        assert_eq!(response, b"PRELOGIN-ACK");
+        timeout(Duration::from_secs(2), script.closed.notified()).await.unwrap();
+        manager.stop_tunnel("legacy").await;
+        script.handle.abort();
+    }
+
+    #[tokio::test]
     async fn remote_close_with_unread_client_bytes_delivers_response_without_reset() {
         const SERVER_ERROR: &str = "TDS-LOGIN-REJECTED";
         let wrote = AtomicBool::new(false);
@@ -1053,7 +1110,9 @@ mod tests {
                                     ("200 OK", "application/json", br#"{"ok":true}"#.to_vec())
                                 } else if request_line.contains("dbx_action=read") {
                                     let bytes = std::mem::take(&mut *buffered.lock().await);
-                                    if bytes.is_empty() {
+                                    if bytes.is_empty() && request_line.contains("dbx_write_eof=1") {
+                                        ("410 Gone", "text/plain", Vec::new())
+                                    } else if bytes.is_empty() {
                                         ("204 No Content", "text/plain", Vec::new())
                                     } else {
                                         ("200 OK", "application/octet-stream", bytes)
@@ -1335,7 +1394,9 @@ mod tests {
                                 let mut buffered = buffered.lock().await;
                                 std::mem::take(&mut *buffered)
                             };
-                            if bytes.is_empty() {
+                            if bytes.is_empty() && request_line.contains("dbx_write_eof=1") {
+                                write_http_response(&mut stream, "410 Gone", b"Tunnel session closed").await;
+                            } else if bytes.is_empty() {
                                 write_http_response(&mut stream, "204 No Content", b"").await;
                             } else {
                                 write_http_response(&mut stream, "200 OK", &bytes).await;
@@ -1472,7 +1533,9 @@ mod tests {
                 let mut buffered = buffered.lock().await;
                 std::mem::take(&mut *buffered)
             };
-            if bytes.is_empty() {
+            if bytes.is_empty() && request_line.contains("dbx_write_eof=1") {
+                write_http_response(&mut stream, "410 Gone", b"Tunnel session closed").await;
+            } else if bytes.is_empty() {
                 write_http_response(&mut stream, "204 No Content", b"").await;
             } else {
                 write_http_response(&mut stream, "200 OK", &bytes).await;

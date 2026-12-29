@@ -419,7 +419,7 @@ pub struct ConnectionConfig {
 impl fmt::Debug for ConnectionConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut value = serde_json::to_value(self).map_err(|_| fmt::Error)?;
-        redact_connection_debug_value(&mut value);
+        redact_connection_debug_value(&mut value, false);
         formatter.debug_tuple("ConnectionConfig").field(&value).finish()
     }
 }
@@ -436,11 +436,19 @@ pub fn normalize_jdbc_driver_properties(properties: &BTreeMap<String, String>) -
     normalized
 }
 
-fn redact_connection_debug_value(value: &mut serde_json::Value) {
+fn redact_connection_debug_value(value: &mut serde_json::Value, driver_properties: bool) {
     match value {
         serde_json::Value::Object(object) => {
             for (key, value) in object {
-                let key = key.to_ascii_lowercase().replace(['_', '-'], "");
+                let key = if driver_properties {
+                    percent_decode_str(key)
+                        .decode_utf8_lossy()
+                        .trim()
+                        .to_ascii_lowercase()
+                        .replace(['_', '-', '.', ' '], "")
+                } else {
+                    key.to_ascii_lowercase().replace(['_', '-'], "")
+                };
                 if key.contains("password")
                     || key.contains("passphrase")
                     || key.contains("token")
@@ -448,16 +456,21 @@ fn redact_connection_debug_value(value: &mut serde_json::Value) {
                     || key.contains("apikey")
                     || key == "connectionstring"
                     || key == "initscript"
+                    || (driver_properties
+                        && (matches!(key.as_str(), "pass" | "passcode" | "key" | "logdata")
+                            || ["passwd", "pwd", "credential", "privatekey", "pvtkey", "accesskey"]
+                                .iter()
+                                .any(|needle| key.contains(*needle))))
                 {
                     *value = serde_json::Value::String("[REDACTED]".to_string());
                 } else {
-                    redact_connection_debug_value(value);
+                    redact_connection_debug_value(value, key == "jdbcdriverproperties");
                 }
             }
         }
         serde_json::Value::Array(values) => {
             for value in values {
-                redact_connection_debug_value(value);
+                redact_connection_debug_value(value, driver_properties);
             }
         }
         _ => {}
@@ -3875,6 +3888,9 @@ mod tests {
             "jdbc_driver_properties": {
                 "  cipherPath  ": "/opt/sm",
                 "   ": "ignored",
+                " keyStorePwd ": "store-secret",
+                "extraCredentials": "credential-secret",
+                "access.key": "access-secret",
                 "sm4Mode": "CBC"
             }
         }))
@@ -3882,10 +3898,16 @@ mod tests {
         assert_eq!(
             with_props.jdbc_driver_properties,
             std::collections::BTreeMap::from([
+                ("access.key".to_string(), "access-secret".to_string()),
                 ("cipherPath".to_string(), "/opt/sm".to_string()),
+                ("extraCredentials".to_string(), "credential-secret".to_string()),
+                ("keyStorePwd".to_string(), "store-secret".to_string()),
                 ("sm4Mode".to_string(), "CBC".to_string()),
             ])
         );
+        let debug = format!("{with_props:?}");
+        assert!(!debug.contains("-secret"));
+        assert!(debug.contains("CBC"));
     }
 
     #[test]

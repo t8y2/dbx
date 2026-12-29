@@ -561,6 +561,9 @@ LangString dbxElevationFailed ${LANG_TRADCHINESE} "安裝到此目錄需要系�
 LangString dbxElevationUserMismatch ${LANG_ENGLISH} "Please approve elevation using the same Windows account that started this installer, so DBX keeps its installation and shortcuts in the correct user profile."
 LangString dbxElevationUserMismatch ${LANG_SIMPCHINESE} "请使用启动安装程序的同一个 Windows 账户授权提权，以确保 DBX 的安装信息和快捷方式保留在正确的用户配置中。"
 LangString dbxElevationUserMismatch ${LANG_TRADCHINESE} "請使用啟動安裝程式的同一個 Windows 帳戶授權提升權限，以確保 DBX 的安裝資訊和捷徑保留在正確的使用者設定中。"
+LangString dbxInstallDirUnavailable ${LANG_ENGLISH} "The selected installation folder is unavailable. Check that the drive is accessible and try again."
+LangString dbxInstallDirUnavailable ${LANG_SIMPCHINESE} "无法访问所选安装目录。请确认驱动器可用后重试。"
+LangString dbxInstallDirUnavailable ${LANG_TRADCHINESE} "無法存取所選安裝目錄。請確認磁碟機可用後重試。"
 
 Function DbxUpdateElevationStatus
   ; Compact support code: A=admin, E=elevation state, F/D=access prechecks.
@@ -731,8 +734,19 @@ Function DbxEnsureInstallAccess
     StrCpy $3 $PROFILE
     ; /D must be last and unquoted (NSIS consumes the rest of the command).
     ; Internal flags precede /ARGS so application arguments stay intact.
-    ClearErrors
-    ExecShell "runas" "$EXEPATH" '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    ; The extra handoff flags can push an otherwise valid update over the
+    ; NSIS string limit. Refuse a truncated destination, including the space,
+    ; quotes around the executable path and terminating NUL in the budget.
+    StrLen $0 '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    StrLen $1 "$EXEPATH"
+    IntOp $0 $0 + $1
+    IntOp $0 $0 + 4
+    ${If} $0 > ${NSIS_MAX_STRLEN}
+      SetErrors
+    ${Else}
+      ClearErrors
+      ExecShell "runas" "$EXEPATH" '/DBX_ELEVATED /DBX_PROFILE="$3" /DBX_LANG=$LANGUAGE $2 /D=$INSTDIR'
+    ${EndIf}
     ${If} ${Errors}
       StrCpy $DbxElevationCode 4
       MessageBox MB_OK|MB_ICONSTOP "$(dbxElevationFailed)$\r$\n$\r$\n$(dbxInstallDiagnostics)" /SD IDOK
@@ -769,6 +783,22 @@ Function .onInit
       StrCpy $DbxElevationCode 5
       MessageBox MB_OK|MB_ICONSTOP "$(dbxElevationUserMismatch)$\r$\n$\r$\n$(dbxInstallDiagnostics)" /SD IDOK
       SetErrorLevel 740
+      Quit
+    ${EndIf}
+  ${EndIf}
+
+  ; NSIS discards an invalid /D before .onInit, e.g. when an elevated
+  ; process cannot see a mapped drive. Never silently switch destinations.
+  ; Older updaters that supplied no /D still need normal directory discovery.
+  ${If} $INSTDIR == "${PLACEHOLDER_INSTALL_DIR}"
+    ; Match only the first argument, never a value passed after /ARGS.
+    ${GetParameters} $0
+    StrLen $1 "/DBX_KEEP_DIR "
+    StrCpy $0 $0 $1
+    ${If} $0 == "/DBX_KEEP_DIR "
+    ${OrIf} $DbxElevated = 1
+      MessageBox MB_OK|MB_ICONSTOP "$(dbxInstallDirUnavailable)" /SD IDOK
+      SetErrorLevel 3
       Quit
     ${EndIf}
   ${EndIf}

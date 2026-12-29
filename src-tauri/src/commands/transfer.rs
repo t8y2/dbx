@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Listener, State};
 
 use crate::commands::connection::{ensure_connection_writable, AppState};
 
@@ -126,6 +126,8 @@ pub async fn start_transfer(
 
 #[tauri::command]
 pub async fn preview_transfer_ownership(
+    window: tauri::WebviewWindow,
+    on_progress: tauri::ipc::Channel<dbx_core::transfer::TransferPreviewProgress>,
     state: State<'_, Arc<AppState>>,
     request: TransferRequest,
 ) -> Result<TransferOwnershipPreview, String> {
@@ -149,15 +151,33 @@ pub async fn preview_transfer_ownership(
     )
     .await?;
 
-    dbx_core::transfer::preview_transfer_ownership(
+    // Scope cancellation to this preview. The subsequent write task reuses
+    // the transfer id and must never inherit a late preview cancellation.
+    let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = cancelled.clone();
+    let id = request.transfer_id.clone();
+    let listener = window.listen("transfer-preview-cancel", move |event| {
+        if serde_json::from_str::<String>(event.payload()).is_ok_and(|value| value == id) {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let result = dbx_core::transfer::preview_transfer_ownership_with_progress(
         &state,
         &request,
         &source_db_type,
         &target_db_type,
         &source_pool_key,
         &target_pool_key,
+        &|progress| {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            on_progress.send(progress).map_err(|error| error.to_string())
+        },
     )
-    .await
+    .await;
+    window.unlisten(listener);
+    result
 }
 
 #[tauri::command]

@@ -2,10 +2,12 @@ export interface QueryExecutionStateLike {
   isExecuting: boolean;
   isCancelling?: boolean;
   executionId?: string;
+  pendingResultRun?: { id: string; parallel?: boolean };
+  parallelResultRuns?: { id: string }[];
 }
 
 export function canCancelQueryExecution(state: QueryExecutionStateLike): boolean {
-  return state.isExecuting && !!state.executionId && !state.isCancelling;
+  return shouldShowCancelAction(state) && !state.isCancelling;
 }
 
 export interface QueryResultLoadingStateLike extends QueryExecutionStateLike {
@@ -14,9 +16,19 @@ export interface QueryResultLoadingStateLike extends QueryExecutionStateLike {
   executingResultRunId?: string | null;
 }
 
+// A completed sibling stays readable while the primary or a worker still
+// owns the execution slot. Local grid actions do not need this slot.
+export function hasParallelReads(state: QueryExecutionStateLike): boolean {
+  return !!state.parallelResultRuns?.length || state.pendingResultRun?.parallel === true;
+}
+
+export function isCompletedParallelResult(state: QueryResultLoadingStateLike): boolean {
+  return hasParallelReads(state) && !!state.activeResultRunId && !state.parallelResultRuns?.some((run) => run.id === state.activeResultRunId);
+}
+
 export function isActiveResultLoading(state: QueryResultLoadingStateLike): boolean {
   if (!state.isExecuting) return false;
-  if (!state.activeResultRunId) return true;
+  if (!state.activeResultRunId || state.parallelResultRuns?.some((run) => run.id === state.activeResultRunId)) return true;
   // Keep unscoped legacy callers conservative while all new executions set an
   // explicit run id (or null when they are producing a new result run).
   if (state.executingResultRunId === undefined) return true;
@@ -37,5 +49,5 @@ export function queryExecutionLabelKey(state: Pick<QueryExecutionStateLike, "isC
  * the caller must not offer the action there.
  */
 export function shouldShowCancelAction(state: QueryExecutionStateLike): boolean {
-  return state.isExecuting && !!state.executionId;
+  return state.isExecuting && (!!state.executionId || !!state.parallelResultRuns?.length);
 }

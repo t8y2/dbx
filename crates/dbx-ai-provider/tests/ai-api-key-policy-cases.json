@@ -1,0 +1,82 @@
+[
+  { "provider": "claude", "endpoint": "https://api.anthropic.com/v1/messages", "requiresApiKey": true },
+  { "provider": "claude", "endpoint": "https://API.ANTHROPIC.COM./v1/messages", "requiresApiKey": true },
+  { "provider": "claude", "endpoint": "http://127.0.0.1:8080/v1/messages", "requiresApiKey": false },
+  { "provider": "claude", "endpoint": "", "requiresApiKey": true },
+  { "provider": "claude", "endpoint": "not-a-url", "requiresApiKey": true },
+  { "provider": "claude", "endpoint": "localhost:8080/v1", "requiresApiKey": true },
+
+  { "provider": "openai", "endpoint": "https://api.openai.com/v1/chat/completions", "requiresApiKey": true },
+  { "provider": "openai", "endpoint": "https://API.OPENAI.COM/v1", "requiresApiKey": true },
+  { "provider": "openai", "endpoint": "http://localhost:8080/v1/chat/completions", "requiresApiKey": false },
+  { "provider": "openai", "endpoint": "http://127.0.0.1:18090/v1/chat/completions", "requiresApiKey": false },
+  { "provider": "openai", "endpoint": "http://[::1]:8080/v1", "requiresApiKey": false },
+  { "provider": "openai", "endpoint": "https://llm.internal.example/v1", "requiresApiKey": false },
+  { "provider": "openai", "endpoint": "https://apinebula.ai/v1", "requiresApiKey": true },
+  { "provider": "openai", "endpoint": "", "requiresApiKey": true },
+  { "provider": "openai", "endpoint": "ftp://localhost:8080/v1", "requiresApiKey": true },
+
+  { "provider": "gemini", "endpoint": "https://generativelanguage.googleapis.com", "requiresApiKey": true },
+  { "provider": "gemini", "endpoint": "http://localhost:8080", "requiresApiKey": false },
+
+  { "provider": "deepseek", "endpoint": "https://api.deepseek.com/v1", "requiresApiKey": true },
+  { "provider": "deepseek", "endpoint": "http://localhost:8080/v1", "requiresApiKey": false },
+
+  { "provider": "kimi", "endpoint": "https://api.moonshot.cn/v1", "requiresApiKey": true },
+  { "provider": "kimi", "endpoint": "https://api.moonshot.ai/v1", "requiresApiKey": true },
+  { "provider": "kimi", "endpoint": "https://api.kimi.com/coding/", "requiresApiKey": true },
+  { "provider": "kimi", "endpoint": "http://127.0.0.1:8080/v1", "requiresApiKey": false },
+
+  { "provider": "qwen", "endpoint": "https://dashscope.aliyuncs.com/compatible-mode/v1", "requiresApiKey": true },
+  { "provider": "qwen", "endpoint": "https://dashscope-intl.aliyuncs.com/apps/anthropic", "requiresApiKey": true },
+  { "provider": "qwen", "endpoint": "http://127.0.0.1:8080/v1", "requiresApiKey": false },
+
+  { "provider": "zhipu", "endpoint": "https://open.bigmodel.cn/api/paas/v4", "requiresApiKey": true },
+  { "provider": "zhipu", "endpoint": "https://open.bigmodel.cn/api/coding/paas/v4", "requiresApiKey": true },
+  { "provider": "zhipu", "endpoint": "https://api.z.ai/api/paas/v4", "requiresApiKey": true },
+  { "provider": "zhipu", "endpoint": "https://api.z.ai/api/coding/paas/v4", "requiresApiKey": true },
+  { "provider": "zhipu", "endpoint": "http://127.0.0.1:8080/v1", "requiresApiKey": false },
+
+  { "provider": "minimax", "endpoint": "https://api.minimax.io/v1", "requiresApiKey": true },
+  { "provider": "minimax", "endpoint": "https://api.minimaxi.com/v1", "requiresApiKey": true },
+  { "provider": "minimax", "endpoint": "http://127.0.0.1:8080/v1", "requiresApiKey": false },
+
+  { "provider": "openai-compatible", "endpoint": "", "requiresApiKey": false },
+  { "provider": "openai-compatible", "endpoint": "http://localhost:8000/v1", "requiresApiKey": false },
+  { "provider": "openai-compatible", "endpoint": "https://api.example.com/v1", "requiresApiKey": false },
+  { "provider": "openai-compatible", "endpoint": "https://apinebula.ai/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://apinebula.ai/v1/chat/completions", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://modelflare.dev/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://api.modelgo.ai/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://api.hualong.online/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://api.x6.ai/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://api.modelverse.cn/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://www.packyapi.ai/v1", "requiresApiKey": true },
+  { "provider": "openai-compatible", "endpoint": "https://router.shengsuanyun.com/api/v1", "requiresApiKey": true },
+
+  { "provider": "anthropic-compatible", "endpoint": "", "requiresApiKey": false },
+  { "provider": "anthropic-compatible", "endpoint": "http://localhost:8000/v1/messages", "requiresApiKey": false },
+  { "provider": "anthropic-compatible", "endpoint": "https://api.modelgo.ai/v1", "requiresApiKey": true },
+
+  { "provider": "ollama", "endpoint": "", "requiresApiKey": false },
+  { "provider": "ollama", "endpoint": "http://localhost:11434/v1", "requiresApiKey": false },
+  { "provider": "ollama", "endpoint": "https://apinebula.ai/v1", "requiresApiKey": true },
+
+  { "provider": "custom", "endpoint": "", "requiresApiKey": false },
+  { "provider": "custom", "endpoint": "http://localhost:8000/v1", "requiresApiKey": false },
+  { "provider": "custom", "endpoint": "https://api.modelgo.ai/v1", "requiresApiKey": true },
+
+  { "provider": "claude-code-cli", "endpoint": "", "requiresApiKey": false },
+  { "provider": "codex-cli", "endpoint": "https://api.openai.com/v1", "requiresApiKey": false },
+  { "provider": "opencode-cli", "endpoint": "https://apinebula.ai/v1", "requiresApiKey": false },
+  { "provider": "pi-agent-cli", "endpoint": "", "requiresApiKey": false },
+  { "provider": "cursor-cli", "endpoint": "", "requiresApiKey": false },
+  { "provider": "grok-cli", "endpoint": "", "requiresApiKey": false },
+  { "provider": "codebuddy-cli", "endpoint": "", "requiresApiKey": false },
+  { "provider": "qoder-cli", "endpoint": "", "requiresApiKey": false },
+
+  { "provider": "unknown-provider", "endpoint": "", "requiresApiKey": true },
+  { "provider": "unknown-provider", "endpoint": "http://localhost:8080/v1", "requiresApiKey": true },
+  { "provider": "unknown-provider", "endpoint": "https://api.example.com/v1", "requiresApiKey": true },
+  { "provider": "", "endpoint": "http://localhost:8080/v1", "requiresApiKey": true }
+]

@@ -34,6 +34,19 @@ describe("sidebar connection selection", () => {
     expect(selectedConnectionDisconnectTargets(current, selected)).toEqual(selectedConnectionDeleteTargets(current, selected));
   });
 
+  it("ignores selected folders only for disconnecting explicit connections", () => {
+    const current = node("conn-2");
+    const other = node("conn-1");
+    const group = node("group", "connection-group");
+    const selected = [other, group, current];
+
+    expect(selectedConnectionDisconnectTargets(current, selected)).toEqual([other, current]);
+    expect(selectedConnectionDisconnectTargets(group, selected)).toEqual([]);
+    expect(selectedConnectionDisconnectTargets(current, [...selected, node("db", "database")])).toEqual([current]);
+    expect(selectedConnectionDeleteTargets(current, selected)).toEqual([current]);
+    expect(selectedConnectionDuplicateTargets(current, selected)).toEqual([current]);
+  });
+
   it("disconnects only the right-clicked connection when it is outside the selection", () => {
     const current = node("conn-3");
     const selected = [node("conn-1"), node("conn-2")];

@@ -79,6 +79,7 @@ export const renameObjectPreviewSql = ref("");
 export const dropTablePreviewSql = ref("");
 export const dropTableCascade = ref(false);
 export const batchDropCascade = ref(false);
+export const batchDropContinueOnError = ref(false);
 export const emptyTablePreviewSql = ref("");
 export const truncateTablePreviewSql = ref("");
 export const truncateTableCascade = ref(false);

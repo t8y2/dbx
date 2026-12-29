@@ -147,11 +147,10 @@ function shouldPersistTabSql(tab: QueryTab) {
   return tab.originalSql !== undefined && tab.sql !== tab.originalSql;
 }
 
-// Pending object-source tabs are transient work surfaces. Persisting one while
-// its request is in flight would restore an empty source tab after restart,
-// because the request itself is intentionally not durable.
-function shouldPersistOpenTab(tab: QueryTab): boolean {
-  return !tab.sourceLoad || !!tab.typeManagementDraft;
+// Restart and window transfers both require a self-contained tab. Routine
+// sessions and source loads belong to the original window.
+export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft">>): boolean {
+  return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
 function restoredOriginalSql(tab: SavedOpenTab, mode: QueryTab["mode"], sql: string) {
@@ -241,8 +240,10 @@ function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncate
 }
 
 export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
-  return tabs.filter(shouldPersistOpenTab).map((tab) => {
+  return tabs.filter(canSerializeOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab);
+    const viewingWorker = tab.parallelResultRuns?.some((run) => run.id === tab.activeResultRunId);
+    const activeResultRunId = viewingWorker ? (tab.pendingResultRun?.previousRunId ?? tab.resultRuns?.[tab.resultRuns.length - 1]?.id) : (tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId);
     return {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
@@ -329,7 +330,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
             })),
           }
         : {}),
-      ...(tab.mode === "query" && tab.activeResultRunId !== undefined ? { activeResultRunId: tab.activeResultRunId } : {}),
+      ...(tab.mode === "query" && activeResultRunId !== undefined ? { activeResultRunId } : {}),
       ...(tab.mode === "query" && typeof tab.resultAutoSave === "boolean" ? { resultAutoSave: tab.resultAutoSave } : {}),
       ...(tab.pluginWorkbench ? { pluginWorkbench: tab.pluginWorkbench } : {}),
       ...(tab.pluginFilesystem ? { pluginFilesystem: tab.pluginFilesystem } : {}),
@@ -356,6 +357,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       const mode = tab.mode ?? "query";
       const recovery = restoreOracleTypeManagementDraft(tab.typeManagementDraft);
       const unfinishedTypeChange = !!recovery && recovery.state !== "complete";
+      if (mode === "pl-routine") return false;
       if (options.queryOnly && mode !== "query") return false;
       if (options.filter === "pinned" && !tab.pinned && !unfinishedTypeChange) return false;
       if (options.filter === "recovery" && !unfinishedTypeChange) return false;
@@ -401,6 +403,8 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeManagementDraft: mode === "query" ? restoreOracleTypeManagementDraft(tab.typeManagementDraft) : undefined,
         typeSourceEditing: false,
         executingResultRunId: undefined,
+        pendingResultRun: undefined,
+        parallelResultRuns: undefined,
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
@@ -463,7 +467,7 @@ export interface PlannedOpenTabs {
 export function planOpenTabSqlSpill(tabs: QueryTab[]): PlannedOpenTabs {
   const spills: OpenTabSqlSpill[] = [];
   for (const tab of tabs) {
-    if (!shouldPersistOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
+    if (!canSerializeOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
     if (tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) spills.push({ tabId: tab.id, sql: tab.sql });
   }
   return { savedTabs: serializeOpenTabs(tabs), spills };

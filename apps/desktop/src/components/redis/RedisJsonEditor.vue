@@ -20,6 +20,7 @@ const props = withDefaults(
     /** Save shortcuts are still consumed while disabled so global handlers cannot act on them. */
     saveDisabled?: boolean;
     readOnly?: boolean;
+    showZeroWidthChars?: boolean;
     wordWrap?: boolean;
     /** Document previews keep folding controls but do not need source line numbers. */
     lineNumbers?: boolean;
@@ -61,6 +62,7 @@ const editor = useCellDetailEditor({
   folding: props.language === "json",
   lineWrapping: () => props.wordWrap,
   readOnly: () => props.readOnly,
+  showZeroWidthChars: props.showZeroWidthChars,
   enableBuiltinFind: props.enableBuiltinFind,
   onChange(value) {
     emit("update:modelValue", value);

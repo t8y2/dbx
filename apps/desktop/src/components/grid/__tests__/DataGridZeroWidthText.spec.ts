@@ -1,7 +1,12 @@
 // @vitest-environment happy-dom
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref } from "vue";
+import { createPinia } from "pinia";
+import { EditorView } from "@codemirror/view";
 import { compileStyle, parse } from "vue/compiler-sfc";
+import i18n from "@/i18n";
+import DataGridDetailDialogs from "../DataGridDetailDialogs.vue";
+import DataGridRowJsonPreview from "../DataGridRowJsonPreview.vue";
 import DataGridZeroWidthText from "../DataGridZeroWidthText.vue";
 import source from "../DataGridZeroWidthText.vue?raw";
 
@@ -44,5 +49,61 @@ it("复用单元格时只标记真实控制字符，选区文本保留原值", a
     expect(codes()).toEqual(["U+2060"]);
   } finally {
     app.unmount();
+  }
+});
+
+it("行 JSON 和文档 JSON 预览切换零宽标记时保留原文", async () => {
+  const value = "左\u200B右";
+  const json = JSON.stringify({ name: value });
+  const fields = [{ columnIndex: 0, column: "name", value, text: json, comment: "", isTruncated: false }];
+  const show = ref(false);
+  const host = document.createElement("div");
+  document.body.append(host);
+  const noop = () => {};
+  const app = createApp(() => [
+    h(DataGridRowJsonPreview, { fields, previewHint: String, showZeroWidthChars: show.value }),
+    h(DataGridDetailDialogs, {
+      rowOpen: true,
+      rowDetail: { rowNumber: 1, rowId: 0, fields: [] },
+      columnDetail: null,
+      rowDocumentJson: json,
+      showZeroWidthChars: show.value,
+      typeColorClass: () => "",
+      openImagePreview: noop,
+      copyRowDetailFieldValue: noop,
+      copyColumnDetailFieldValue: noop,
+      copyRowDetailJson: noop,
+      copyRowDetailTsv: noop,
+      copyColumnDetailJson: noop,
+      copyColumnDetailTsv: noop,
+      copyColumnDetailColumnName: noop,
+    }),
+  ]);
+  app.use(createPinia());
+  app.use(i18n);
+  app.mount(host);
+  try {
+    await nextTick();
+    const tab = await vi.waitFor(() => {
+      const node = document.querySelectorAll<HTMLButtonElement>("[data-row-detail-view-tabs] button")[1];
+      expect(node).toBeTruthy();
+      return node!;
+    });
+    tab.click();
+    for (const enabled of [false, true, false]) {
+      show.value = enabled;
+      await nextTick();
+      await vi.waitFor(() => {
+        const content = document.querySelector<HTMLElement>("[data-row-detail-document-json] .cm-content")!;
+        expect(content).toBeTruthy();
+        const marker = '[data-zero-width-code="U+200B"]';
+        expect(host.querySelectorAll(marker)).toHaveLength(enabled ? 1 : 0);
+        expect(content.querySelectorAll(marker)).toHaveLength(enabled ? 1 : 0);
+        expect(EditorView.findFromDOM(content)?.state.doc.toString()).toBe(json);
+      });
+    }
+  } finally {
+    app.unmount();
+    host.remove();
   }
 });

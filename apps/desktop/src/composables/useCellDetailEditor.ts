@@ -91,7 +91,7 @@ function previewSpecialChars() {
       const raw = String.fromCodePoint(code);
       if (ZERO_WIDTH_PATTERN.test(raw)) {
         span.dataset.zeroWidthCode = zeroWidthCode(raw);
-        span.className = "mx-px inline-block rounded-[3px] bg-amber-500/15 px-[3px] text-amber-700 before:content-[attr(data-zero-width-code)] dark:bg-amber-500/20 dark:text-yellow-300";
+        span.className = "mx-px inline-block rounded-[3px] bg-amber-100 px-[3px] text-amber-900 before:content-[attr(data-zero-width-code)] dark:bg-amber-950 dark:text-yellow-300";
         span.dir = "ltr";
         span.textContent = raw;
       } else {
@@ -298,7 +298,7 @@ export function useCellDetailEditor(options: UseCellDetailEditorOptions): UseCel
               }),
             ]
           : []),
-        options.readOnly === true && options.showZeroWidthChars ? previewSpecialChars() : highlightSpecialChars(),
+        isReadOnly() && options.showZeroWidthChars ? previewSpecialChars() : highlightSpecialChars(),
         history(),
         ...(options.preserveLineEndings ? preserveSourceHistory(doc) : []),
         drawSelection(),

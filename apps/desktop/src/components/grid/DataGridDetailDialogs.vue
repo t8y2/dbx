@@ -104,10 +104,11 @@ function onColumnDetailKeydown(event: KeyboardEvent) {
         <Button v-if="canPreviewRowJson" :variant="showRowJsonPreview ? 'secondary' : 'outline'" size="sm" class="h-7 text-xs" :aria-pressed="showRowJsonPreview" @click="rowJsonPreview = !rowJsonPreview"> <Code2 class="mr-1.5 h-3 w-3" />{{ t("grid.rowJsonPreview") }} </Button>
       </div>
       <div v-if="showRowDocumentJson" data-row-detail-document-json class="h-[60vh] min-h-48 shrink overflow-hidden rounded-md border bg-background">
-        <RedisJsonEditor :key="rowDetail.rowId" :model-value="rowDocumentJson ?? ''" read-only class="h-full" />
+        <!-- CodeMirror 按码位缓存占位节点，切换标记时需重新创建只读预览。 -->
+        <RedisJsonEditor :key="`${rowDetail.rowId}:${showZeroWidthChars}`" :model-value="rowDocumentJson ?? ''" :show-zero-width-chars="showZeroWidthChars" read-only class="h-full" />
       </div>
       <div v-else-if="showRowJsonPreview" class="min-h-0 flex-1 overflow-auto rounded-md border bg-muted/20">
-        <DataGridRowJsonPreview :key="rowDetail.rowId" :fields="rowJsonFields" :preview-hint="(count) => t('grid.largeValuePreviewHint', { count })" />
+        <DataGridRowJsonPreview :key="rowDetail.rowId" :fields="rowJsonFields" :show-zero-width-chars="showZeroWidthChars" :preview-hint="(count) => t('grid.largeValuePreviewHint', { count })" />
       </div>
       <div v-else class="min-h-0 flex-1 overflow-auto rounded border">
         <table class="w-full min-w-[640px] table-fixed text-xs">

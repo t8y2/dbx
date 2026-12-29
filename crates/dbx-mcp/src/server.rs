@@ -1522,7 +1522,7 @@ impl GroupRequest {
     }
 }
 
-fn visible_connection_set(connections: &[ConnectionConfig]) -> HashSet<String> {
+fn visible_connection_set(connections: &[ConnectionSummary]) -> HashSet<String> {
     connections.iter().map(|connection| connection.id.clone()).collect()
 }
 
@@ -1541,8 +1541,8 @@ fn resolve_visible_group(
 
 fn resolve_requested_connections(
     request: &MoveConnectionsToGroupRequest,
-    visible: &[ConnectionConfig],
-) -> Result<Vec<ConnectionConfig>, SidebarGroupError> {
+    visible: &[ConnectionSummary],
+) -> Result<Vec<ConnectionSummary>, SidebarGroupError> {
     if !request.connection_ids.is_empty() && !request.connection_names.is_empty() {
         return Err(SidebarGroupError::new(
             sidebar_groups::INVALID_GROUP_REQUEST,
@@ -1609,7 +1609,14 @@ fn resolve_requested_connections(
                     }
                 }
                 _ => {
-                    return Err(SidebarGroupError::new("AMBIGUOUS_CONNECTION", ambiguous_connections(name, &matches)));
+                    let ids = matches.iter().map(|connection| connection.id.as_str()).collect::<Vec<_>>();
+                    return Err(SidebarGroupError::new(
+                        "AMBIGUOUS_CONNECTION",
+                        format!(
+                            "Multiple connections found with name {name:?}. Specify connection_ids from: {}",
+                            ids.join(", ")
+                        ),
+                    ));
                 }
             }
         }
@@ -1621,7 +1628,7 @@ struct GroupListingRenderer<'a> {
     summary: &'a SidebarSummary,
     children: &'a HashMap<Option<String>, Vec<usize>>,
     visible_groups: &'a HashSet<String>,
-    connection_by_id: &'a HashMap<&'a str, &'a ConnectionConfig>,
+    connection_by_id: &'a HashMap<&'a str, &'a ConnectionSummary>,
     grouped: &'a mut HashSet<String>,
     lines: &'a mut Vec<String>,
 }
@@ -1649,7 +1656,7 @@ impl GroupListingRenderer<'_> {
     }
 }
 
-fn format_sidebar_group_listing(summary: &SidebarSummary, visible_connections: &[ConnectionConfig]) -> String {
+fn format_sidebar_group_listing(summary: &SidebarSummary, visible_connections: &[ConnectionSummary]) -> String {
     let visible_connection_ids = visible_connection_set(visible_connections);
     let visible_groups = sidebar_groups::visible_group_ids(summary, &visible_connection_ids);
     let connection_by_id =

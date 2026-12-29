@@ -7086,6 +7086,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Tehlikeli İşlem",
     message: "Bu SQL ifadesi veriyi geri döndürülemez biçimde değiştirebilir veya silebilir. Çalıştırmak istediğinizden emin misiniz?",
+    oracleManualDdl: "Manuel işlem modunda bile Oracle, DDL çalıştırmadan önce bekleyen değişiklikleri kalıcı hâle getirebilir. Kalıcı hâle gelen değişiklikler ve başarıyla çalıştırılan DDL komutları geri alınamaz. Devam edilsin mi?",
     redisCommandMessage: "Bu Redis komutu veriyi değiştirebilir ve otomatik olarak geri alınamaz. Devam edilsin mi?",
     suppressFuturePrompts: "Tehlikeli SQL için bir daha sorma (tüm bağlantılar)",
     wrapLines: "Sözcük kaydırmayı aç/kapat",

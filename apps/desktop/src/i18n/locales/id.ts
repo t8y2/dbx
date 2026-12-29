@@ -7860,6 +7860,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Operasi Berbahaya",
     message: "Statement SQL ini dapat mengubah atau menghapus data secara tidak dapat dibatalkan. Apakah Anda yakin ingin menjalankannya?",
+    oracleManualDdl: "Dalam mode transaksi manual sekalipun, Oracle dapat melakukan commit atas perubahan tertunda sebelum menjalankan DDL. Perubahan yang telah di-commit dan DDL yang berhasil dijalankan tidak dapat dibatalkan dengan rollback. Lanjutkan?",
     redisCommandMessage: "Perintah Redis ini dapat mengubah data dan tidak dapat dibatalkan secara otomatis. Lanjutkan?",
     suppressFuturePrompts: "Jangan tanya lagi untuk SQL berbahaya (semua koneksi)",
     wrapLines: "Alihkan bungkus kata",

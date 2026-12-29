@@ -8489,6 +8489,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "위험한 작업",
     message: "이 SQL 구문은 데이터를 되돌릴 수 없게 수정하거나 삭제할 수 있습니다. 정말 실행하시겠습니까?",
+    oracleManualDdl: "수동 트랜잭션 모드에서도 Oracle은 DDL 실행 전에 보류 중인 변경 사항을 암시적으로 커밋할 수 있습니다. 커밋된 변경 사항과 성공적으로 실행된 DDL은 롤백할 수 없습니다. 계속하시겠습니까?",
     redisCommandMessage: "이 Redis 명령은 데이터를 수정할 수 있으며 자동으로 되돌릴 수 없습니다. 계속하시겠습니까?",
     suppressFuturePrompts: "위험한 SQL에 대해 다시 묻지 않기 (모든 연결)",
     wrapLines: "자동 줄바꿈 전환",

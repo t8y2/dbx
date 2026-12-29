@@ -7889,6 +7889,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Aktualizacja zabezpieczeń danych",
     message: "Ta instrukcja SQL może nieodwracalnie zmodyfikować lub usunąć dane. Czy na pewno chcesz ją wykonać?",
+    oracleManualDdl: "Nawet w trybie ręcznego sterowania transakcjami Oracle może zatwierdzić oczekujące zmiany przed wykonaniem DDL. Nie można wycofać zatwierdzonych zmian ani pomyślnie wykonanych poleceń DDL. Kontynuować?",
     redisCommandMessage: "To polecenie Redis może zmodyfikować dane i nie można go automatycznie cofnąć. Kontynuować?",
     suppressFuturePrompts: "Nie pytaj ponownie o niebezpieczny kod SQL (wszystkie połączenia)",
     wrapLines: "Przełącz zawijanie wierszy",

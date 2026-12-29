@@ -30,7 +30,7 @@ import { expandSqlVariables } from "@/lib/sql/sqlVariables";
 import { enabledSqlParameterSyntaxes, resolveSqlVariableSyntaxToggles } from "@/lib/sql/sqlVariableSyntax";
 import { connectionScriptStatementOptions, hasConnectionScript, scriptConnectionIdentity, splitConnectionScriptStatements } from "@/lib/sql/sqlConnectionDirectives";
 import { assessProductionSql } from "@/lib/database/productionSafety";
-import { evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
+import { containsDdlStatement, evaluateSqlDangerGuard, type SqlDangerGuardDecision } from "@/lib/sql/ddlExecutionGuard";
 import { ensureReadOnlyWriteAccess, writeBlockedMessageKey } from "@/lib/database/readOnlyWriteAccess";
 import { useProductionSafetyStore } from "@/stores/productionSafetyStore";
 import type { SqlExecutionDangerRequest } from "@/stores/sqlExecutionDangerStore";
@@ -265,7 +265,7 @@ export function useSqlExecution(deps: {
   const dangerSql = ref("");
   const pendingDangerSql = ref("");
   const showDangerDialog = ref(false);
-  const dangerDialogMode = ref<"confirm" | "ddl-blocked">("confirm");
+  const dangerDialogMode = ref<"confirm" | "ddl-blocked" | "oracle-manual-ddl">("confirm");
   const dangerBlockedOperations = ref<string[]>([]);
   const showResultChangesDialog = ref(false);
   let resolveResultChanges: ((confirmed: boolean) => void) | undefined;
@@ -574,6 +574,7 @@ export function useSqlExecution(deps: {
         return deferred("redis-confirm", context.tabId);
       }
     }
+    const oracleManualDdl = tab.autoCommit === false && effectiveDatabaseTypeForConnection(context.connection) === "oracle" && containsDdlStatement(sql, "oracle");
     const productionAssessment = assessProductionSql(sql, context.connection, tab.database);
     if (productionAssessment.active && productionAssessment.isMutation) {
       // Production writes always need a new explicit decision; editor preferences cannot suppress this gate.
@@ -583,6 +584,7 @@ export function useSqlExecution(deps: {
         database: tab.database,
         productionDatabases: productionAssessment.databases,
         source: t("production.sourceSqlEditor"),
+        ...(oracleManualDdl ? { oracleManualDdl } : {}),
       });
       if (confirmed) {
         return doExecute(sql, sourceOffset, options);
@@ -590,7 +592,7 @@ export function useSqlExecution(deps: {
       cancelEditorViewportRequest(options.editorViewportRequestId);
       return notStarted("cancelled", context.tabId);
     }
-    if (dangerDecision.action === "confirm") {
+    if (dangerDecision.action === "confirm" || (oracleManualDdl && settingsStore.editorSettings.confirmDangerousSqlExecution)) {
       dangerSql.value = sql;
       pendingDangerSql.value = sql;
       pendingDangerKind.value = "sql";
@@ -602,7 +604,7 @@ export function useSqlExecution(deps: {
       pendingDangerSyntaxDialect.value = options.syntaxDialect;
       pendingDangerTimeoutSecsOverride.value = options.timeoutSecsOverride;
       suppressDangerConfirm.value = false;
-      dangerDialogMode.value = "confirm";
+      dangerDialogMode.value = oracleManualDdl ? "oracle-manual-ddl" : "confirm";
       dangerBlockedOperations.value = [];
       showDangerDialog.value = true;
       // Parked on the danger confirmation; `onDangerConfirm` reports the outcome.

@@ -9691,6 +9691,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "危险操作",
     message: "此 SQL 语句可能不可逆地修改或删除数据，确认要执行吗？",
+    oracleManualDdl: "即使在手动事务模式下，Oracle 也可能在执行 DDL 前隐式提交本次事务。已提交的更改和执行成功的 DDL 都无法回滚。继续执行吗？",
     redisCommandMessage: "此 Redis 命令可能会修改数据，且无法自动撤销，确认要继续吗？",
     suppressFuturePrompts: "以后执行危险 SQL 不再提示（所有连接）",
     wrapLines: "切换自动换行",

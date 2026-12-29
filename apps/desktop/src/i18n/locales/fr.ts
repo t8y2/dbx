@@ -8853,6 +8853,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Opération dangereuse",
     message: "Cette instruction SQL peut modifier ou supprimer des données de façon irréversible. Voulez-vous vraiment l'exécuter ?",
+    oracleManualDdl: "Même en mode de transaction manuel, Oracle peut valider les modifications en attente avant d’exécuter le DDL. Ni les modifications validées ni le DDL exécuté avec succès ne peuvent être annulés. Continuer ?",
     redisCommandMessage: "Cette commande Redis peut modifier des données et ne peut pas être annulée automatiquement. Continuer ?",
     suppressFuturePrompts: "Ne plus demander pour le SQL dangereux",
     wrapLines: "Basculer le retour à la ligne",

@@ -8836,6 +8836,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Operação perigosa",
     message: "Esta instrução SQL pode modificar ou excluir dados de forma irreversível. Tem certeza de que deseja executá-la?",
+    oracleManualDdl: "Mesmo no modo de transação manual, o Oracle pode confirmar alterações pendentes antes de executar o DDL. Não é possível reverter essas alterações confirmadas nem o DDL executado com sucesso. Continuar?",
     redisCommandMessage: "Este comando Redis pode modificar dados e não pode ser desfeito automaticamente. Continuar?",
     suppressFuturePrompts: "Não perguntar novamente para SQL perigoso (todas as conexões)",
     wrapLines: "Alternar quebra de linha",

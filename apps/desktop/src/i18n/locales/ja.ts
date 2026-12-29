@@ -8894,6 +8894,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "危険な操作",
     message: "このSQL文はデータを不可逆的に変更または削除する可能性があります。実行してもよろしいですか？",
+    oracleManualDdl: "手動トランザクションモードでも、Oracle は DDL の実行前に保留中の変更を暗黙的にコミットする場合があります。コミットされた変更と実行に成功した DDL はロールバックできません。続行しますか？",
     redisCommandMessage: "このRedisコマンドはデータを変更する可能性があり、自動的には元に戻せません。続行しますか？",
     suppressFuturePrompts: "危険なSQLの確認を今後表示しない（すべての接続）",
     wrapLines: "折り返し表示を切り替え",

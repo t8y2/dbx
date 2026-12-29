@@ -7190,6 +7190,7 @@ export default withEnglishFallback({
   dangerDialog: {
     title: "Təhlükəli əməliyyat",
     message: "Bu SQL əmri məlumatları geri qaytarılmadan dəyişdirə və ya silə bilər. Onu icra etmək istədiyinizə əminsiniz?",
+    oracleManualDdl: "Əl ilə tranzaksiya rejimində belə Oracle DDL icrasından əvvəl gözləyən dəyişiklikləri təsdiqləyə bilər. Təsdiqlənmiş dəyişiklikləri və uğurla icra olunmuş DDL əmrlərini geri qaytarmaq mümkün deyil. Davam edilsin?",
     redisCommandMessage: "Bu Redis əmri məlumatları dəyişdirə bilər və avtomatik geri qaytarıla bilməz. Davam edilsin?",
     suppressFuturePrompts: "Təhlükəli SQL üçün bir daha soruşma (bütün bağlantılar)",
     wrapLines: "Sətirə keçirməni aç/bağla",

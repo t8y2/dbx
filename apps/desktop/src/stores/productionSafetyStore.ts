@@ -6,6 +6,7 @@ export interface ProductionConfirmationRequest {
   connectionName?: string;
   database?: string;
   productionDatabases?: string[];
+  oracleManualDdl?: boolean;
   source?: string;
   /** Identifies a cancellable execution batch without coupling this store to its orchestrator. */
   scopeId?: string;

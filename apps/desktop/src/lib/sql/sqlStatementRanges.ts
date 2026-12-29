@@ -3781,6 +3781,24 @@ export function executableRangesFromStatements(sql: string, statements: RawState
   return execution.map((range) => rangeFor(range, sql));
 }
 
+/** Diagnostics need the complete GO batch for control flow. Check both hard
+ * and line-based starts before DECLARE grouping can hide the guard. This is
+ * deliberately separate from the cursor and execution range policy. */
+export function sqlServerDiagnosticBatchRanges(sql: string): SqlTextRange[] {
+  const parts = splitSqlStatementRanges(sql, "sqlserver").flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, "sqlserver"));
+  if (parts.length > 1 && parts.some((part) => sqlServerStatementNeedsBatchContext(part.sql))) {
+    const from = parts[0].from;
+    const to = parts[parts.length - 1].to;
+    return [{ from, to, sql: sql.slice(from, to) }];
+  }
+  const ranges = mayDeclareSqlServerVariables(sql, "sqlserver") ? mergeSqlServerVariableRanges(sql, parts) : parts;
+  return ranges.map((range) => rangeFor(range, sql));
+}
+
+function sqlServerStatementNeedsBatchContext(sql: string): boolean {
+  return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
+}
+
 function mayDeclareSqlServerVariables(sql: string, databaseType?: DatabaseType): boolean {
   return databaseType === "sqlserver" && /\bdeclare\b/i.test(sql);
 }

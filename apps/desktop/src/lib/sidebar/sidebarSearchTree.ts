@@ -81,7 +81,6 @@ export interface SidebarTreeSearchMatcherOptions extends SidebarSearchMatcherOpt
   expandedOnly?: boolean;
   /** Partition groups explicitly expanded during the current search projection. */
   searchExpandedIds?: ReadonlySet<string>;
-  scopeControlConnectionIds?: ReadonlySet<string>;
 }
 
 export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds: ReadonlySet<string>, searchableNodeTypes?: ReadonlySet<TreeNodeType>, options?: SidebarTreeSearchMatcherOptions | ((node: TreeNode) => string)): TreeNode[] {
@@ -101,7 +100,6 @@ export function filterSidebarTree(nodes: TreeNode[], query: string, collapsedIds
     resolveLabel,
     query,
     exactNameOnly: matcherOptions?.matchMode === "exact" && !matcherOptions.regexMode,
-    scopeControlConnectionIds: matcherOptions?.scopeControlConnectionIds,
     searchExpandedIds: matcherOptions?.searchExpandedIds,
     expandedOnly: matcherOptions?.expandedOnly,
     qualified: qualified ? { ...qualified, matchName: createSidebarLabelMatcher(qualified.name, matcherOptions) } : undefined,
@@ -654,23 +652,10 @@ interface SidebarTreeFilter extends SidebarTreeSearchMatcherOptions {
 }
 
 function filterSidebarTreeWithMatcher(nodes: TreeNode[], filter: SidebarTreeFilter): TreeNode[] {
-  const { matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, expandedOnly, qualified, scopeControlConnectionIds } = filter;
+  const { matchLabel, collapsedIds, searchableNodeTypes, resolveLabel, query, exactNameOnly, expandedOnly, qualified } = filter;
   const filteredNodes: { node: TreeNode; score: number }[] = [];
 
   for (const node of nodes) {
-    if (node.type === "relational-scope") {
-      if (scopeControlConnectionIds && (!node.connectionId || !scopeControlConnectionIds.has(node.connectionId))) continue;
-      filteredNodes.push({ node, score: Number.POSITIVE_INFINITY });
-      if (matchLabel && node.relationalNavigationRanges) {
-        // Keep the picker intact and surface matching database/schema names as search hits.
-        for (const range of node.relationalNavigationRanges) {
-          if (searchableNodeTypes && !searchableNodeTypes.has(range.type)) continue;
-          const match = bestMatch(matchLabel, normalizedLabel(range, resolveLabel), exactNameOnly ? undefined : range.comment, exactNameOnly ? undefined : searchAliases(range));
-          if (match) filteredNodes.push({ node: { ...range, children: undefined, isExpanded: false }, score: match.score });
-        }
-      }
-      continue;
-    }
     if (node.type === "load-more" && node.loadMore?.searchQuery !== undefined && node.loadMore.searchQuery === query && (!searchableNodeTypes || nodes.some((sibling) => searchableNodeTypes.has(sibling.type)))) {
       filteredNodes.push({ node, score: -1 });
       continue;

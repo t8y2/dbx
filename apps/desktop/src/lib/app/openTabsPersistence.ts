@@ -2,7 +2,6 @@ import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/type
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
-import { nativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import { restoreSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 
 export const OPEN_TABS_STORAGE_KEY = "dbx-open-tabs";
@@ -84,8 +83,6 @@ export interface SavedOpenTab {
   whereInput?: string;
   pinned?: boolean;
   mode?: QueryTab["mode"];
-  nativeJobPage?: QueryTab["nativeJobPage"];
-  nativeJobAdmin?: QueryTab["nativeJobAdmin"];
   pluginWorkbench?: QueryTab["pluginWorkbench"];
   pluginFilesystem?: QueryTab["pluginFilesystem"];
   autoCommit?: boolean;
@@ -150,12 +147,9 @@ function shouldPersistTabSql(tab: QueryTab) {
   return tab.originalSql !== undefined && tab.sql !== tab.originalSql;
 }
 
-// Restart and window transfers both require a self-contained tab. Pending
-// creation targets, routine sessions and source loads belong to the original window.
-export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft" | "structureCreationTargets" | "structureCreationTargetIndex" | "queryCreation" | "nativeJobCreationTargets">>): boolean {
-  if (tab.nativeJobCreationTargets) return false;
-  if (tab.structureCreationTargets && tab.structureCreationTargetIndex === undefined) return false;
-  if (tab.queryCreation && tab.queryCreation.selected === undefined) return false;
+// Restart and window transfers both require a self-contained tab. Routine
+// sessions and source loads belong to the original window.
+export function canSerializeOpenTab(tab: Partial<Pick<QueryTab, "mode" | "sourceLoad" | "typeManagementDraft">>): boolean {
   return tab.mode !== "pl-routine" && (!tab.sourceLoad || !!tab.typeManagementDraft);
 }
 
@@ -251,8 +245,6 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
     const viewingWorker = tab.parallelResultRuns?.some((run) => run.id === tab.activeResultRunId);
     const activeResultRunId = viewingWorker ? (tab.pendingResultRun?.previousRunId ?? tab.resultRuns?.[tab.resultRuns.length - 1]?.id) : (tab.activeResultRunId ?? tab.pendingResultRun?.previousRunId);
     return {
-      ...(tab.mode === "database-jobs" && tab.nativeJobPage ? { nativeJobPage: { schema: tab.nativeJobPage.schema, kind: tab.nativeJobPage.kind, ...(tab.nativeJobPage.schedulerCategory ? { schedulerCategory: tab.nativeJobPage.schedulerCategory } : {}) } } : {}),
-      ...((tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.nativeJobAdmin ? { nativeJobAdmin: nativeJobAdminSelection(tab.nativeJobAdmin) } : {}),
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
       title: tab.title,
@@ -397,8 +389,6 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
           : undefined;
       return {
         ...tab,
-        nativeJobWorkspace: undefined,
-        nativeJobCreateRequest: undefined,
         mode,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,

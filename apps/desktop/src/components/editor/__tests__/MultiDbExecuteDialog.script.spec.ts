@@ -16,7 +16,7 @@ function mountScript(executeTarget: MultiDbExecutionAdapter["executeTarget"], da
   const pinia = createPinia();
   const store = useConnectionStore(pinia);
   const database = databaseType === "postgres" ? "app" : "";
-  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: databaseType, database, default_schema: id === "second" ? "reporting" : undefined }) as ConnectionConfig);
+  store.connections = ["first", "second"].map((id) => ({ id, name: id, db_type: databaseType, database, schema_visibility: { migrate_legacy: false, databases: {} }, default_schema: id === "second" ? "reporting" : undefined }) as ConnectionConfig);
   if (databaseType === "postgres") vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
   const host = document.createElement("div");
   document.body.appendChild(host);

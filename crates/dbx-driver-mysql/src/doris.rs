@@ -9,7 +9,7 @@ pub use super::mysql_compatible::{
     show_create_table_ddl_from as get_catalog_table_ddl,
 };
 
-use super::mysql::{get_conn_with_timeout, get_opt_str, get_str_by_name, quote_identifier, MySqlPool};
+use super::mysql::{get_conn_with_timeout, get_opt_str, get_str_by_name, quote_identifier, quote_value, MySqlPool};
 
 pub async fn list_indexes(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<IndexInfo>, String> {
     pool.set_doris_metadata_defaults();
@@ -33,6 +33,53 @@ pub fn is_native_profile(db_type: &DatabaseType, driver_profile: Option<&str>) -
     *db_type == DatabaseType::Doris
         || (*db_type == DatabaseType::Mysql
             && driver_profile.is_some_and(|profile| profile.eq_ignore_ascii_case("doris")))
+}
+
+/// Doris can report a SHOW CREATE TABLE denial for SHOW CREATE VIEW. Only
+/// consult the current user's visible metadata for the requested view.
+pub fn view_definition_sql(database: &str, name: &str) -> String {
+    let schema = if database.trim().is_empty() { "DATABASE()".to_owned() } else { quote_value(database) };
+    format!(
+        "SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = {schema} AND TABLE_NAME = {} LIMIT 1",
+        quote_value(name)
+    )
+}
+
+pub fn view_source_from_definition(name: &str, definition: &str) -> Option<String> {
+    let definition = definition.trim();
+    use sqlparser::dialect::MySqlDialect;
+    use sqlparser::tokenizer::{Token, Tokenizer};
+
+    // Accept a query body or an existing view definition, including leading
+    // comments. Never turn an empty, masked or unrelated result into DDL.
+    let tokens = Tokenizer::new(&MySqlDialect {}, definition).tokenize().ok()?;
+    let mut content = tokens.iter().filter(|token| !matches!(token, Token::Whitespace(_)));
+    let mut keyword = || match content.next()? {
+        Token::Word(word) if word.quote_style.is_none() => Some(word.value.to_ascii_uppercase()),
+        _ => None,
+    };
+    match keyword()?.as_str() {
+        "CREATE" => {
+            let mut next = keyword()?;
+            if next == "OR" && keyword()? == "REPLACE" {
+                next = keyword()?;
+            }
+            if next != "VIEW" {
+                return None;
+            }
+            if !matches!(content.next(), Some(Token::Word(_))) {
+                return None;
+            }
+            content.next().map(|_| definition.to_owned())
+        }
+        "SELECT" | "WITH" => {
+            if matches!(content.next(), None | Some(Token::SemiColon)) {
+                return None;
+            }
+            Some(format!("CREATE VIEW {} AS\n{definition}", quote_identifier(name)))
+        }
+        _ => None,
+    }
 }
 
 /// `SHOW PARTITIONS FROM <db>.<table>` for an internal-catalog table.
@@ -159,6 +206,38 @@ pub fn unsupported_partitions(reason: &str) -> DorisPartitionsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_definition_lookup_scopes_and_quotes_both_names() {
+        assert_eq!(view_definition_sql("team's", "v'1"),
+            "SELECT VIEW_DEFINITION FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'team\\'s' AND TABLE_NAME = 'v\\'1' LIMIT 1");
+        assert!(view_definition_sql("", "v").contains("TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'v'"));
+    }
+
+    #[test]
+    fn view_definition_metadata_must_contain_a_definition() {
+        assert_eq!(
+            view_source_from_definition("v`1", "  select 1 ").as_deref(),
+            Some("CREATE VIEW `v``1` AS\nselect 1")
+        );
+        assert_eq!(
+            view_source_from_definition("v", "WITH x AS (SELECT 1) SELECT * FROM x").as_deref(),
+            Some("CREATE VIEW `v` AS\nWITH x AS (SELECT 1) SELECT * FROM x")
+        );
+        let ddl = "CREATE VIEW `v` AS SELECT 1";
+        assert_eq!(view_source_from_definition("v", ddl).as_deref(), Some(ddl));
+        assert_eq!(
+            view_source_from_definition("v", "/*note*/ SELECT 3").as_deref(),
+            Some("CREATE VIEW `v` AS\n/*note*/ SELECT 3")
+        );
+        let replace = "CREATE OR REPLACE VIEW v AS SELECT 1";
+        assert_eq!(view_source_from_definition("v", replace).as_deref(), Some(replace));
+        for missing in
+            ["", "  ", "NULL", "unavailable", "SELECT_123", "SELECT;", "CREATE TABLE t(a INT)", "CREATE VIEW"]
+        {
+            assert_eq!(view_source_from_definition("v", missing), None);
+        }
+    }
 
     #[test]
     fn profile_matches_doris_and_selectdb_only() {

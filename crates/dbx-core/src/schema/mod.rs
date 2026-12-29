@@ -14284,6 +14284,7 @@ async fn mysql_object_source(
     database: &str,
     name: &str,
     kind: &db::ObjectSourceKind,
+    native_doris: bool,
 ) -> Result<String, String> {
     let primary_sql = mysql_object_source_sql(database, name, kind);
     let primary_column_index = mysql_object_source_ddl_column_index(kind);
@@ -14291,9 +14292,22 @@ async fn mysql_object_source(
 
     match read_mysql_object_source_row(&mut conn, &primary_sql, primary_column_index).await {
         Ok(source) => Ok(source),
+        Err(MysqlDdlQueryError::Query(mysql_async::Error::Server(error)))
+            if native_doris && matches!(kind, db::ObjectSourceKind::View) && error.code == 1142 =>
+        {
+            let sql = db::doris::view_definition_sql(database, name);
+            let definition = match read_mysql_object_source_row(&mut conn, &sql, 0).await {
+                Ok(value) => db::doris::view_source_from_definition(name, &value),
+                Err(MysqlDdlQueryError::Query(err)) if !matches!(err, mysql_async::Error::Server(_)) => {
+                    return Err(err.to_string());
+                }
+                Err(_) => None,
+            };
+            definition.ok_or_else(|| mysql_async::Error::Server(error).to_string())
+        }
         Err(primary_err)
             if matches!(kind, db::ObjectSourceKind::Trigger)
-                && mysql_show_create_trigger_is_unsupported(&primary_err) =>
+                && mysql_show_create_trigger_is_unsupported(&primary_err.to_string()) =>
         {
             // Servers that predate SHOW CREATE TRIGGER (or forks that never
             // implemented it) reject the statement at the TRIGGER keyword.
@@ -14320,7 +14334,7 @@ async fn mysql_object_source(
                 )
             })
         }
-        Err(e) => Err(e),
+        Err(e) => Err(e.to_string()),
     }
 }
 
@@ -14328,11 +14342,11 @@ async fn read_mysql_object_source_row(
     conn: &mut mysql_async::Conn,
     sql: &str,
     ddl_column_index: usize,
-) -> Result<String, String> {
+) -> Result<String, MysqlDdlQueryError> {
     use mysql_async::prelude::*;
-    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
-    let row = rows.first().ok_or("Object source not found")?;
+    let result = conn.query_iter(sql).await.map_err(MysqlDdlQueryError::Query)?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(MysqlDdlQueryError::Query)?;
+    let row = rows.first().ok_or_else(|| MysqlDdlQueryError::Result("Object source not found".into()))?;
     row.get_opt::<String, usize>(ddl_column_index)
         .and_then(|result| result.ok())
         .or_else(|| {
@@ -14340,7 +14354,7 @@ async fn read_mysql_object_source_row(
                 .and_then(|result| result.ok())
                 .map(|b| String::from_utf8_lossy(&b).to_string())
         })
-        .ok_or_else(|| "Failed to read object source".to_string())
+        .ok_or_else(|| MysqlDdlQueryError::Result("Failed to read object source".into()))
 }
 
 /// Reads the fallback `information_schema.TRIGGERS` row and rebuilds the
@@ -15188,8 +15202,16 @@ async fn get_object_source_once(
                     db::ob_oracle::get_object_source(pool, schema, name, &object_type).await?
                 }
                 PoolKind::Mysql(pool, _) => {
-                    mysql_object_source(pool, mysql_table_metadata_catalog(database, schema), name, &object_type)
-                        .await?
+                    mysql_object_source(
+                        pool,
+                        mysql_table_metadata_catalog(database, schema),
+                        name,
+                        &object_type,
+                        db_config.as_ref().is_some_and(|config| {
+                            db::doris::is_native_profile(&config.db_type, config.driver_profile.as_deref())
+                        }),
+                    )
+                    .await?
                 }
                 PoolKind::Postgres(pool)
                     if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OpenGauss)

@@ -81,7 +81,8 @@ const SCHEDULES_SQL: &str = "SELECT s.schedule_id, s.name AS schedule_name, s.en
      s.freq_subday_type, s.freq_subday_interval, s.freq_relative_interval, s.freq_recurrence_factor, \
      s.active_start_date, s.active_end_date, s.active_start_time, s.active_end_time, \
      js.next_run_date, js.next_run_time, \
-     (SELECT COUNT(*) FROM msdb.dbo.sysjobschedules o WHERE o.schedule_id = js.schedule_id) AS job_count \
+     (SELECT COUNT(*) FROM msdb.dbo.sysjobschedules o WHERE o.schedule_id = js.schedule_id) AS job_count, \
+     s.version_number \
      FROM msdb.dbo.sysjobschedules js \
      JOIN msdb.dbo.sysschedules s ON s.schedule_id = js.schedule_id \
      WHERE js.job_id = @P1 ORDER BY s.name, s.schedule_id";
@@ -97,6 +98,9 @@ pub enum SqlServerAgentServiceStatus {
     /// The login may not read `sys.dm_server_services`, or the server does not list the service.
     Unknown,
 }
+
+/// sp_help_jobschedule does not return the version. The view shows a login the schedules it may change.
+const SCHEDULE_VERSIONS_SQL: &str = "SELECT schedule_id, version_number FROM msdb.dbo.sysschedules_localserver_view";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +226,8 @@ pub struct SqlServerAgentJobSchedule {
     pub next_run_at: Option<String>,
     /// Number of jobs that use the schedule, including this one.
     pub job_count: i64,
+    /// Increases with every change of the schedule. None when the login cannot read it.
+    pub version: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -624,6 +630,7 @@ fn schedule_from_row(row: &AgentRow) -> Option<SqlServerAgentJobSchedule> {
         active_end_time: row.int("active_end_time").and_then(agent_time),
         next_run_at: row.agent_date_time("next_run_date", "next_run_time"),
         job_count: row.int("job_count").unwrap_or(1),
+        version: row.int("version_number"),
     })
 }
 
@@ -1033,11 +1040,24 @@ pub async fn get_sqlserver_agent_job(
     let mut steps: Vec<_> =
         agent_rows(client, &steps_sql(info.access), &[&job_id]).await?.iter().filter_map(step_from_row).collect();
     steps.sort_by_key(|step| step.step_id);
-    let schedules = agent_rows(client, &schedules_sql(info.access), &[&job_id])
+    let mut schedules: Vec<_> = agent_rows(client, &schedules_sql(info.access), &[&job_id])
         .await?
         .iter()
         .filter_map(schedule_from_row)
         .collect();
+    if info.access == SqlServerAgentAccess::Procedures && !schedules.is_empty() {
+        match agent_rows(client, &format!("{LOCK_TIMEOUT_SQL}{SCHEDULE_VERSIONS_SQL}"), &[]).await {
+            Ok(rows) => {
+                for schedule in &mut schedules {
+                    schedule.version = rows
+                        .iter()
+                        .find(|row| row.int("schedule_id") == Some(schedule.schedule_id))
+                        .and_then(|row| row.int("version_number"));
+                }
+            }
+            Err(error) => log::debug!("The versions of the SQL Server Agent schedules are not available: {error}"),
+        }
+    }
 
     if job.running && info.access == SqlServerAgentAccess::Procedures {
         running_since =

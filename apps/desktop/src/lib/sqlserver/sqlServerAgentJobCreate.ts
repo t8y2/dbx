@@ -184,6 +184,7 @@ export function encodeSqlServerAgentSchedule(draft: SqlServerAgentScheduleDraft)
     active_end_time: null,
     next_run_at: null,
     job_count: 1,
+    version: null,
   };
   if (draft.type === "agentStart") return schedule;
   if (draft.type === "cpuIdle") return { ...schedule, freq_type: 128 };

@@ -102,6 +102,19 @@ watch(
   },
   { deep: true },
 );
+// The history of a job is deleted together with the job.
+watch(
+  () => props.jobs,
+  (jobs, before) => {
+    const left = new Set(jobs.map((job) => job.job_id));
+    const deleted = new Set(before.map((job) => job.job_id).filter((id) => !left.has(id)));
+    if (!deleted.size) return;
+    if (deleted.has(filter.value.jobId)) filter.value.jobId = "";
+    // A page that is still on its way may have been read before the job was deleted.
+    if (loading.value) void load();
+    else runs.value = runs.value.filter((run) => !deleted.has(run.job_id));
+  },
+);
 onMounted(() => void load());
 onScopeDispose(() => {
   clearTimeout(filterTimer);

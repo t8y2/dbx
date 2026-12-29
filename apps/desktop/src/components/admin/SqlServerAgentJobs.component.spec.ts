@@ -258,6 +258,35 @@ it("keeps the loaded history while a job is open", async () => {
   expect(api.listSqlServerAgentHistory).toHaveBeenCalledTimes(1);
 });
 
+it("removes the runs of a deleted job from the kept history", async () => {
+  vi.mocked(api.listSqlServerAgentHistory).mockResolvedValue({ info, runs: [run(9), run(8, { job_id: "B", job_name: "job B" })], next_before: 8, depth_limited: false });
+  const { host, open } = await mount({ view: "history" });
+  await open({ jobId: "A" });
+  vi.mocked(api.listSqlServerAgentJobs).mockResolvedValue({ info, jobs: [job("B")] });
+  mocks.refresh("c");
+  await flush();
+  const runs = [...host.querySelectorAll("[data-agent-history-run]")];
+  expect(visible(host.querySelector("[data-agent-history]"))).toBe(true);
+  expect(runs).toHaveLength(1);
+  expect(runs[0]!.textContent).toContain("job B");
+  // The other loaded pages stay.
+  expect(api.listSqlServerAgentHistory).toHaveBeenCalledTimes(1);
+});
+
+it("reads the history again when a job is deleted while a page is loading", async () => {
+  let finish!: (page: Awaited<ReturnType<typeof api.listSqlServerAgentHistory>>) => void;
+  vi.mocked(api.listSqlServerAgentHistory).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)));
+  const { host } = await mount({ view: "history" });
+  vi.mocked(api.listSqlServerAgentHistory).mockResolvedValue({ info, runs: [run(8, { job_id: "B", job_name: "job B" })], next_before: null, depth_limited: false });
+  vi.mocked(api.listSqlServerAgentJobs).mockResolvedValue({ info, jobs: [job("B")] });
+  mocks.refresh("c");
+  await flush();
+  finish({ info, runs: [run(9)], next_before: null, depth_limited: false });
+  await flush();
+  const runs = [...host.querySelectorAll("[data-agent-history-run]")];
+  expect(runs.map((item) => item.textContent)).toEqual([expect.stringContaining("job B")]);
+});
+
 it("explains that a purged run has no steps", async () => {
   vi.mocked(api.getSqlServerAgentRunSteps).mockRejectedValue(new Error("The SQL Server Agent run is no longer in the history"));
   const { host } = await mount({ view: "history" });

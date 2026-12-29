@@ -271,8 +271,10 @@ function existing(job: Partial<SqlServerAgentJob> = {}): SqlServerAgentJobDetail
     active_end_time: "23:59:59",
     active_end_date: null,
     job_count: 3,
+    version: 1,
   };
   return {
+    info: { supported: true, engine_edition: 3, service_status: "running", access: "tables" },
     job: { job_id: "A", name: "nightly", enabled: true, description: null, category: "Report", owner: "app", start_step_id: 1, version: 5, from_master_server: false, can_edit: true, can_operate: true, ...job },
     steps: [step, { ...step, step_id: 2, name: "b", subsystem: "SSIS", command: "/FILE x", on_success_action: 1, output_file_name: "C:\\\\out.txt", flags: 2, proxy_id: 7 }],
     schedules: [schedule],
@@ -353,6 +355,19 @@ it("keeps the input when somebody else changed the job", async () => {
   await click("submit");
   expect(find("[role=alert]").textContent).toBe(sqlServerAgentZhCN.edit.changedElsewhere);
   expect(find<HTMLInputElement>("#agent-job-name").value).toBe("hourly");
+  expect(close).not.toHaveBeenCalled();
+});
+
+it("does not save a schedule that got other jobs after the window was opened", async () => {
+  const { fill, click, find, close } = await mountExisting();
+  await fill("[data-field=interval]", "2");
+  vi.mocked(executeSqlServerCreate).mockImplementation(async (request) => {
+    throw new Error(/RAISERROR\(N'(DBX: a schedule [^']+)'/.exec(request.buildScript(false).statements[0]!)![1]);
+  });
+  await click("submit");
+  find("[data-confirm]").click();
+  await flush();
+  expect(find("[role=alert]").textContent).toBe(sqlServerAgentZhCN.edit.scheduleChangedElsewhere);
   expect(close).not.toHaveBeenCalled();
 });
 

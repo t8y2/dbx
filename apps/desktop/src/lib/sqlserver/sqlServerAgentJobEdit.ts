@@ -24,11 +24,22 @@ export interface SqlServerAgentJobSource {
 }
 
 const JOB_CHANGED_MESSAGE = "DBX: the job was changed after it was opened.";
+const SCHEDULE_CHANGED_MESSAGE = "DBX: a schedule was changed after the job was opened.";
+/** The result of sp_help_jobschedule, which logins without access to the msdb tables have to use. */
+const SCHEDULE_ROW = [
+  "schedule_id int, schedule_name nvarchar(128), enabled int, freq_type int, freq_interval int, freq_subday_type int, freq_subday_interval int",
+  "freq_relative_interval int, freq_recurrence_factor int, active_start_date int, active_end_date int, active_start_time int, active_end_time int",
+  "date_created datetime, schedule_description nvarchar(4000), next_run_date int, next_run_time int, schedule_uid uniqueidentifier, job_count int",
+].join(", ");
 const MONTHLY_RELATIVE_WEEKS = [1, 2, 4, 8, 16];
 const SUBDAY_UNITS = { 2: "seconds", 4: "minutes", 8: "hours" } as const;
 
 export function isSqlServerAgentJobChangedError(message: string): boolean {
   return message.includes(JOB_CHANGED_MESSAGE);
+}
+
+export function isSqlServerAgentScheduleChangedError(message: string): boolean {
+  return message.includes(SCHEDULE_CHANGED_MESSAGE);
 }
 
 /** False for combinations that the form cannot show; such a schedule can only be kept or removed. */
@@ -165,11 +176,36 @@ export function validateSqlServerAgentJobEdit(source: SqlServerAgentJobSource, d
 
 /** Names of the changed schedules that other jobs use as well. */
 export function changedSharedSqlServerAgentSchedules(source: SqlServerAgentJobSource, draft: SqlServerAgentJobDraft): string[] {
+  return changedSchedules(source, draft).flatMap((schedule) => (schedule.job_count > 1 ? [schedule.name] : []));
+}
+
+function changedSchedules(source: SqlServerAgentJobSource, draft: SqlServerAgentJobDraft): SqlServerAgentJobSchedule[] {
   return draft.schedules.flatMap((schedule) => {
     const original = source.detail.schedules.find((item) => item.schedule_id === schedule.scheduleId);
     const base = source.draft.schedules.find((item) => item.scheduleId === schedule.scheduleId);
-    return original && base && original.job_count > 1 && isScheduleChanged(schedule, base) ? [original.name] : [];
+    return original && base && isScheduleChanged(schedule, base) ? [original] : [];
   });
+}
+
+/**
+ * A schedule has a version of its own and can get other jobs without a change of this one. The user
+ * has confirmed a shared change for the jobs that were read, so both have to be the same on saving.
+ */
+function scheduleChecks({ detail }: SqlServerAgentJobSource, changed: readonly SqlServerAgentJobSchedule[]): string[] {
+  const fail = `RAISERROR(N'${SCHEDULE_CHANGED_MESSAGE}', 16, 1);`;
+  const byProcedure = detail.info.access === "procedures";
+  const checks = changed.flatMap(({ schedule_id: id, version, job_count: count }) => {
+    // HOLDLOCK keeps the answer valid until the transaction ends.
+    const statements = version === null ? [] : [`IF NOT EXISTS (SELECT 1 FROM msdb.dbo.sysschedules_localserver_view WITH (HOLDLOCK) WHERE schedule_id = ${id} AND version_number = ${version}) ${fail}`];
+    if (byProcedure) {
+      statements.push(`IF NOT EXISTS (SELECT 1 FROM @schedules WHERE schedule_id = ${id} AND job_count = ${count}) ${fail}`);
+    } else {
+      const jobs = `FROM msdb.dbo.sysjobschedules WITH (HOLDLOCK) WHERE schedule_id = ${id}`;
+      statements.push(`IF (SELECT COUNT(*) ${jobs}) <> ${count} OR NOT EXISTS (SELECT 1 ${jobs} AND job_id = @job_id) ${fail}`);
+    }
+    return statements;
+  });
+  return byProcedure && checks.length ? [`DECLARE @schedules TABLE (${SCHEDULE_ROW});`, "INSERT @schedules EXEC msdb.dbo.sp_help_jobschedule @job_id = @job_id;", ...checks] : checks;
 }
 
 /**
@@ -184,6 +220,7 @@ export function buildSqlServerAgentJobEditScript(source: SqlServerAgentJobSource
     // Steps are addressed by position, so a change made in the meantime could hit the wrong one.
     statements.push(`IF NOT EXISTS (SELECT 1 FROM msdb.dbo.sysjobs_view WHERE job_id = @job_id AND version_number = ${detail.job.version}) RAISERROR(N'${JOB_CHANGED_MESSAGE}', 16, 1);`);
   }
+  statements.push(...scheduleChecks(source, changedSchedules(source, draft)));
   const unchangedLength = statements.length;
 
   const description = draft.description.trim() ? withLineBreaksOf(detail.job.description, draft.description) : "";

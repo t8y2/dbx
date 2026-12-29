@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { createSqlServerAgentScheduleDraft, createSqlServerAgentStepDraft, encodeSqlServerAgentSchedule, moveSqlServerAgentStep, type SqlServerAgentJobDraft } from "../sqlServerAgentJobCreate";
-import { buildSqlServerAgentJobEditScript, canEditSqlServerAgentSchedule, changedSharedSqlServerAgentSchedules, hasMovedSqlServerAgentSteps, isSqlServerAgentJobChangedError, sqlServerAgentJobToDraft, sqlServerAgentScheduleToDraft, validateSqlServerAgentJobEdit } from "../sqlServerAgentJobEdit";
+import {
+  buildSqlServerAgentJobEditScript,
+  canEditSqlServerAgentSchedule,
+  changedSharedSqlServerAgentSchedules,
+  hasMovedSqlServerAgentSteps,
+  isSqlServerAgentJobChangedError,
+  isSqlServerAgentScheduleChangedError,
+  sqlServerAgentJobToDraft,
+  sqlServerAgentScheduleToDraft,
+  validateSqlServerAgentJobEdit,
+} from "../sqlServerAgentJobEdit";
 import type { SqlServerAgentInfo, SqlServerAgentJob, SqlServerAgentJobDetail, SqlServerAgentJobSchedule, SqlServerAgentJobStep } from "../sqlServerAgentJobs";
 
 const TODAY = "2026-12-23";
@@ -48,6 +58,7 @@ const schedule = (id: number, patch: Partial<SqlServerAgentJobSchedule> = {}): S
   active_end_time: "23:59:59",
   next_run_at: null,
   job_count: 1,
+  version: 7,
   ...patch,
 });
 /** Everything the form does not show, in one step. */
@@ -355,6 +366,36 @@ describe("schedules", () => {
         parameters: { schedule_id: 1, freq_type: 4, freq_interval: 1, freq_subday_type: 1, freq_subday_interval: 0, freq_relative_interval: 0, freq_recurrence_factor: 0, active_start_date: 20200131, active_end_date: 99991231, active_start_time: 23000, active_end_time: 235959 },
       },
     ]);
+  });
+
+  it("does not overwrite a schedule that was changed or got other jobs since it was read", () => {
+    const { sql } = edit((draft) => (draft.schedules[1]!.enabled = false));
+    const checks = [...sql.matchAll(/IF [^\n]*RAISERROR\(N'(DBX: a schedule [^']+)'/g)];
+    expect(checks.map((match) => match[0])).toEqual([expect.stringContaining("schedule_id = 12 AND version_number = 7"), expect.stringContaining("schedule_id = 12) <> 3 OR NOT EXISTS")]);
+    // The schedule may also have been moved to another job.
+    expect(checks[1]![0]).toContain("schedule_id = 12 AND job_id = @job_id");
+    expect(checks[0]!.index).toBeGreaterThan(sql.indexOf("BEGIN TRANSACTION;"));
+    expect(checks[1]!.index).toBeLessThan(sql.indexOf("sp_update_schedule"));
+    expect(sql).not.toContain("schedule_id = 11");
+    expect(isSqlServerAgentScheduleChangedError(`Token error: '${checks[0]![1]}' on server`)).toBe(true);
+    expect(isSqlServerAgentJobChangedError(checks[0]![1]!)).toBe(false);
+  });
+
+  it("checks the jobs of a schedule through the procedure without access to the tables", () => {
+    const original = detail({ info: { ...info, access: "procedures" }, schedules: [schedule(11, { version: null }), schedule(12, { job_count: 3 })] });
+    const { sql } = edit((draft) => draft.schedules.forEach((item) => (item.enabled = false)), original);
+    expect(sql).not.toContain("sysjobschedules");
+    expect(sql.match(/DECLARE @schedules TABLE/g)).toHaveLength(1);
+    expect(sql.match(/version_number = 7/g)).toHaveLength(1);
+    // The procedure takes either a job or a schedule, not both.
+    expect(sql.match(/INSERT @schedules EXEC msdb\.dbo\.sp_help_jobschedule @job_id = @job_id;/g)).toHaveLength(1);
+    expect(sql).toContain("schedule_id = 11 AND job_count = 1");
+    expect(sql).toContain("schedule_id = 12 AND job_count = 3");
+  });
+
+  it("does not check schedules that stay as they are or are only detached", () => {
+    expect(edit((draft) => (draft.name = "renamed")).sql).not.toContain("DBX: a schedule");
+    expect(edit((draft) => (draft.schedules = [])).sql).not.toContain("DBX: a schedule");
   });
 
   it("reports only shared schedules that were changed", () => {

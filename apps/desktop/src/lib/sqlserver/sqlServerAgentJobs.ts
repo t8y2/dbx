@@ -84,6 +84,8 @@ export interface SqlServerAgentJobSchedule {
   next_run_at: string | null;
   /** Number of jobs that use the schedule, including this one. */
   job_count: number;
+  /** Increases with every change; null when the login cannot read it. */
+  version: number | null;
 }
 
 export interface SqlServerAgentStepRun {

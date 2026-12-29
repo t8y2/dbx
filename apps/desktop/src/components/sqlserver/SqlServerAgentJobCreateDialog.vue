@@ -32,6 +32,7 @@ import {
   changedSharedSqlServerAgentSchedules,
   hasMovedSqlServerAgentSteps,
   isSqlServerAgentJobChangedError,
+  isSqlServerAgentScheduleChangedError,
   sqlServerAgentJobToDraft,
   validateSqlServerAgentJobEdit,
   type SqlServerAgentJobSource,
@@ -251,6 +252,7 @@ function errorText(cause: unknown): string {
   // The number that RAISERROR adds says nothing when the original one is there.
   const message = translateBackendError(t, cause).replace(/( \(\d+\)) \(50000\)/, "$1");
   if (isSqlServerAgentJobChangedError(message)) return t("sqlServerAgent.edit.changedElsewhere");
+  if (isSqlServerAgentScheduleChangedError(message)) return t("sqlServerAgent.edit.scheduleChangedElsewhere");
   return message.includes("no longer exists or is not visible") ? t("sqlServerAgent.jobMissing") : message;
 }
 

@@ -1603,6 +1603,36 @@ mod tests {
     }
 
     #[test]
+    fn mysql_proof_checks_ranking_window_arguments_and_expressions() {
+        for sql in [
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
+            "SELECT ROW_NUMBER() OVER (ORDER BY n) AS rn FROM (SELECT 1 AS n UNION ALL SELECT 2) t",
+            "SELECT '名次', rAnK() OVER (PARTITION BY code ORDER BY ship_time DESC, id) FROM orders",
+            "SELECT * FROM (SELECT DENSE_RANK() OVER (ORDER BY ABS(n)) AS r FROM t) ranked WHERE r = 1",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::ProvenReadOnly, "{sql}");
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Postgres), ReadProof::Unproven, "{sql}");
+        }
+        for sql in [
+            "SELECT ROW_NUMBER() FROM t",
+            "SELECT RANK(1) OVER () FROM t",
+            "SELECT DENSE_RANK ( ) OVER () FROM t",
+            "SELECT RANK/**/() OVER () FROM t",
+            "SELECT `ROW_NUMBER`() OVER () FROM t",
+            "SELECT db.RANK() OVER () FROM t",
+            "SELECT unknown_fn() OVER () FROM t",
+            "SELECT ABS(n) OVER () FROM t",
+            "SELECT RANK() OVER (PARTITION BY custom_fn(n) ORDER BY id) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY SLEEP(1)) FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t FOR UPDATE",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) INTO @n FROM t",
+            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM t; DELETE FROM t",
+        ] {
+            assert_eq!(prove_read_only_for_database(sql, DatabaseType::Mysql), ReadProof::Unproven, "{sql}");
+        }
+    }
+
+    #[test]
     fn mysql_proof_rejects_session_writes_locking_and_unknown_functions() {
         for sql in [
             "SELECT @a := 1",
@@ -1630,7 +1660,6 @@ mod tests {
             "SELECT secret_schema.fn(1) FROM t",
             "SELECT id FROM users WHERE EXISTS (SELECT SLEEP(1))",
             "WITH x AS (SELECT SLEEP(1)) SELECT 1",
-            "SELECT ROW_NUMBER() OVER (ORDER BY id) FROM users",
             "SELECT id FROM users; SELECT 1",
             "EXPLAIN ANALYZE SELECT * FROM users",
             "SELEC * FORM users",

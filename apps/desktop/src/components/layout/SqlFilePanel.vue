@@ -16,6 +16,8 @@ import {
   RefreshCw,
   FolderSearch,
   Copy,
+  ClipboardPaste,
+  Scissors,
   Play,
   ChevronsUpDown,
   ChevronsDownUp,
@@ -36,6 +38,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuIte
 import { Input } from "@/components/ui/input";
 import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
 import { Label } from "@/components/ui/label";
+import { topLevelSqlSources, canPasteSqlEntries, type SqlTransferSource } from "@/lib/sqlFile/sqlFileTransfer";
 import { useSqlPanelSearchMode } from "@/composables/useSqlPanelSearchMode";
 import SqlPanelSearch from "@/components/layout/SqlPanelSearch.vue";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -55,7 +58,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { copyFilePathsToSystemClipboard, isRecentFileClipboardCopy, markFileClipboardCopyHandled } from "@/lib/savedSql/savedSqlFileClipboard";
-import { isCopySidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
+import { isCopySidebarSelectionShortcut, isPasteSidebarSelectionShortcut } from "@/lib/editor/keyboardShortcuts";
 import {
   externalSqlFileConnectionIds,
   forgetExternalSqlFileTarget,
@@ -539,6 +542,7 @@ async function reloadFolderAfterMutation(folderPath: string) {
 
 async function removeFolder(index: number) {
   cancelFileDrag();
+  if (folders.value[index]) invalidateTransfer(folders.value[index].path);
   folders.value.splice(index, 1);
   saveFolders();
   foldersRevision.value++;
@@ -557,6 +561,7 @@ async function revealInFileManager(path: string) {
 }
 
 async function copyPath(path: string) {
+  transferBuffer.value = null;
   try {
     await copyToClipboard(path);
     toast(t("sqlFileTree.pathCopied"), 1500);
@@ -990,7 +995,10 @@ const {
   directories: () => visibleItems.value.filter((item) => item.type !== "file").map((item) => ({ root: item.folder.path, path: item.path, name: item.entry?.name ?? folderName(item.path) })),
   drop: (source, target) => {
     if (target.position === "inside") {
-      void moveSqlFile(source, target);
+      const row = visibleItems.value.find((item) => item.type !== "folderHeader" && item.folder.path === source.root && item.path === source.path);
+      if (row && visibleItems.value.some((item) => item.type !== "file" && item.folder.path === target.root && item.path === target.path)) {
+        void transferEntries([{ root: source.root, path: source.path, directory: row.type === "dir" }], target, true);
+      }
       return;
     }
     // Re-check the current tree; a refresh or mutation may have removed a node.
@@ -1022,26 +1030,98 @@ const {
   },
 });
 
-async function moveSqlFile(source: { root: string; path: string }, target: { root: string; path: string }) {
-  if (folderMutationPending.value || !visibleItems.value.some((item) => item.type === "file" && item.folder.path === source.root && item.path === source.path) || !visibleItems.value.some((item) => item.type !== "file" && item.folder.path === target.root && item.path === target.path)) return;
+const transferBuffer = ref<{ sources: SqlTransferSource[]; cut: boolean } | null>(null);
+
+// A later file can reuse the old path. Do not let a pending cut move that file.
+function invalidateTransfer(path: string) {
+  const buffer = transferBuffer.value;
+  if (!buffer) return;
+  buffer.sources = buffer.sources.filter((item) => !isWithinFolder(item.path, path));
+  if (!buffer.sources.length) transferBuffer.value = null;
+}
+
+function transferSelection(context?: SqlTransferSource) {
+  if (displayMode.value === "connection") return context ? [context] : [];
+  const keys = selectedKeys.value;
+  if (context && !keys.has(nodeKey(context.root, context.directory ? "dir" : "file", context.path))) return [context];
+  return topLevelSqlSources(visibleItems.value.filter((item) => item.type !== "folderHeader" && (keys.size ? keys.has(item.id) : item.id === activeKey.value)).map((item) => ({ root: item.folder.path, path: item.path, directory: item.type === "dir" })));
+}
+
+function prepareTransfer(sources: SqlTransferSource[], cut: boolean) {
+  if (!sources.length || folderMutationPending.value) return;
+  transferBuffer.value = { sources, cut };
+  if (cut) toast(t("grid.cut"), 1500);
+  else if (sources.every((item) => !item.directory)) void copyFilesToClipboard(sources.map((item) => item.path));
+  else toast(t("savedSql.copied", { count: sources.length }), 1500);
+}
+
+function pasteItem(root: string, path: string): ContextMenuItem {
+  return {
+    label: t("editor.contextMenu.pasteFromClipboard"),
+    icon: ClipboardPaste,
+    shortcut: settingsStore.editorSettings.shortcuts.pasteSidebarSelection,
+    disabled: folderMutationPending.value || !canPasteSqlEntries(transferBuffer.value?.sources ?? [], path),
+    action: () => pasteEntries({ root, path }),
+  };
+}
+
+function transferItems(source: SqlTransferSource): ContextMenuItem[] {
+  const sources = transferSelection(source);
+  return [
+    { label: t(source.directory ? "common.copy" : "savedSql.copyFile"), icon: Copy, shortcut: shortcutCopyFile.value, action: () => prepareTransfer(sources, false) },
+    { label: t("editor.contextMenu.cutSelection"), icon: Scissors, shortcut: "Ctrl+X", action: () => prepareTransfer(sources, true) },
+  ];
+}
+
+async function pasteEntries(target: { root: string; path: string }) {
+  const buffer = transferBuffer.value;
+  if (!buffer || !canPasteSqlEntries(buffer.sources, target.path)) return;
+  await transferEntries(buffer.sources, target, buffer.cut, buffer);
+}
+
+async function transferEntries(sources: SqlTransferSource[], target: { root: string; path: string }, cut: boolean, buffer?: typeof transferBuffer.value) {
+  if (folderMutationPending.value || !canPasteSqlEntries(sources, target.path)) return;
+  const openRoots = new Set(folders.value.map((folder) => folder.path));
+  if (!openRoots.has(target.root) || sources.some((item) => !openRoots.has(item.root))) return;
   folderMutationPending.value = true;
+  const failures: string[] = [];
+  let lastKey: string | null = null;
   try {
-    const nextPath = await api.moveSqlFileInFolder(source.root, source.path, target.root, target.path);
-    queryStore.relocateExternalSqlFilePath(source.path, nextPath);
-    moveExternalSqlFileTarget(source.path, nextPath);
-    remapManualOrder(source.path, nextPath);
-    const folder = folders.value.find((item) => item.path === target.root);
-    if (folder) {
-      folder.collapsed = false;
-      if (target.path !== folder.path) folder.expanded.add(target.path);
+    for (const source of sources) {
+      try {
+        const nextPath = cut && !source.directory ? await api.moveSqlFileInFolder(source.root, source.path, target.root, target.path) : await api.transferSqlEntryInFolder(source.root, source.path, target.root, target.path, source.directory, cut);
+        lastKey = nodeKey(target.root, source.directory ? "dir" : "file", nextPath);
+        if (cut) {
+          if (!buffer || buffer === transferBuffer.value) invalidateTransfer(source.path);
+          if (normalizeExternalSqlPath(source.path) !== normalizeExternalSqlPath(nextPath)) {
+            if (source.directory) {
+              queryStore.relocateExternalSqlFolderPath(source.path, nextPath);
+              moveExternalSqlFolderTargets(source.path, nextPath);
+              updateFolderPaths(source.path, nextPath);
+            } else {
+              queryStore.relocateExternalSqlFilePath(source.path, nextPath);
+              moveExternalSqlFileTarget(source.path, nextPath);
+            }
+            remapManualOrder(source.path, nextPath, source.directory);
+          }
+        }
+      } catch (error) {
+        failures.push(`${folderName(source.path)}: ${translateBackendError(t, error)}`);
+      }
     }
-    selectedKeys.value = new Set();
-    activeKey.value = nodeKey(target.root, "file", nextPath);
-    selectionAnchorKey.value = activeKey.value;
-    await refreshMutationFolders();
-    focusTree();
-  } catch (error) {
-    toast(t("sqlFileTree.moveFailed", { message: translateBackendError(t, error) }), 5000);
+    if (lastKey) {
+      const folder = folders.value.find((item) => item.path === target.root);
+      if (folder) {
+        folder.collapsed = false;
+        if (target.path !== folder.path) folder.expanded.add(target.path);
+      }
+      selectedKeys.value = new Set();
+      activeKey.value = lastKey;
+      selectionAnchorKey.value = lastKey;
+      await refreshMutationFolders();
+      focusTree();
+    }
+    if (failures.length) toast(t(cut ? "sqlFileTree.moveFailed" : "grid.copyFailed", { message: failures.join("\n") }), 5000);
   } finally {
     folderMutationPending.value = false;
   }
@@ -1110,7 +1190,34 @@ function isFileTreeClipboardActive(): boolean {
 
 function onWindowFileTreeKeydown(event: KeyboardEvent) {
   if (event.defaultPrevented || event.isComposing || event.repeat || !isFileTreeClipboardActive()) return;
-  if (!isCopySidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts)) return;
+  if (folderMutationPending.value) return;
+  const copying = isCopySidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts);
+  const modifier = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
+  if (displayMode.value !== "connection") {
+    if (event.key === "Escape" && transferBuffer.value) {
+      transferBuffer.value = null;
+      return;
+    }
+    if (!copying && isPasteSidebarSelectionShortcut(event, settingsStore.editorSettings.shortcuts) && transferBuffer.value) {
+      const dest = visibleItems.value.find((item) => item.id === (selectedKeys.value.size === 1 ? [...selectedKeys.value][0] : activeKey.value));
+      if (!dest || dest.type === "file" || selectedKeys.value.size > 1) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void pasteEntries({ root: dest.folder.path, path: dest.path });
+      return;
+    }
+    if (copying || (modifier && event.key.toLowerCase() === "x")) {
+      const sources = transferSelection();
+      if (!sources.length) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (copying) markFileClipboardCopyHandled();
+      prepareTransfer(sources, !copying);
+    }
+    return;
+  }
+  if (!copying) return;
+  transferBuffer.value = null;
   const paths = selectedCopyableFilePaths();
   if (paths.length === 0) return;
   event.preventDefault();
@@ -1121,6 +1228,17 @@ function onWindowFileTreeKeydown(event: KeyboardEvent) {
 
 function onWindowFileTreeCopy(event: ClipboardEvent) {
   if (event.defaultPrevented || !isFileTreeClipboardActive()) return;
+  if (displayMode.value !== "connection") {
+    const sources = transferSelection();
+    if (!sources.length) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!isRecentFileClipboardCopy()) {
+      markFileClipboardCopyHandled();
+      prepareTransfer(sources, false);
+    }
+    return;
+  }
   const paths = selectedCopyableFilePaths();
   if (paths.length === 0) return;
   event.preventDefault();
@@ -1450,6 +1568,7 @@ async function renameSqlFolder() {
   folderMutationPending.value = true;
   try {
     const nextPath = await api.renameSqlFolderInFolder(target.folderPath, target.entry.path, fileNameInput.value.trim());
+    invalidateTransfer(target.entry.path);
     queryStore.relocateExternalSqlFolderPath(target.entry.path, nextPath);
     moveExternalSqlFolderTargets(target.entry.path, nextPath);
     remapManualOrder(target.entry.path, nextPath, true);
@@ -1469,6 +1588,7 @@ async function renameSqlFile() {
   if (!target || !fileNameInput.value.trim()) return;
   try {
     const nextPath = await api.renameSqlFileInFolder(target.folderPath, target.entry.path, normalizedRenamedFileName(fileNameInput.value, target.entry.name));
+    invalidateTransfer(target.entry.path);
     // Renaming does not change content, and re-reading here would make a
     // successful rename appear to fail for files too large for the editor.
     queryStore.relocateExternalSqlFilePath(target.entry.path, nextPath);
@@ -1500,6 +1620,7 @@ async function deleteSqlFolder() {
   folderMutationPending.value = true;
   try {
     await api.deleteSqlFolderInFolder(target.folderPath, target.entry.path);
+    invalidateTransfer(target.entry.path);
     queryStore.markExternalSqlFolderMissingForPath(target.entry.path);
     forgetExternalSqlFolderTargets(target.entry.path);
     remapManualOrder(target.entry.path, undefined, true);
@@ -1540,6 +1661,7 @@ async function deleteSqlFile() {
   if (!target) return;
   try {
     await api.deleteSqlFileInFolder(target.folderPath, target.entry.path);
+    invalidateTransfer(target.entry.path);
     remapManualOrder(target.entry.path);
     queryStore.markExternalSqlFileMissingForPath(target.entry.path);
     forgetExternalSqlFileTarget(target.entry.path);
@@ -1625,6 +1747,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       { label: t("sqlFileTree.newFolder"), action: () => openCreateFolderDialog(target.folderPath, target.folderPath), icon: FolderPlus },
       { label: "", separator: true },
       { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.folderPath), icon: FolderSearch },
+      pasteItem(target.folderPath, target.folderPath),
       { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.folderPath), icon: Copy },
       { label: "", separator: true },
       { label: t("sqlFileTree.expandAll"), action: () => folder && setAllExpanded(folder, true), icon: ChevronsUpDown, disabled: !folder },
@@ -1648,6 +1771,8 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
       { label: t("sqlFileTree.newFolder"), action: () => openCreateFolderDialog(target.folderPath, target.entry.path), icon: FolderPlus },
       { label: "", separator: true },
       { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.entry.path), icon: FolderSearch },
+      ...transferItems({ root: target.folderPath, path: target.entry.path, directory: true }),
+      pasteItem(target.folderPath, target.entry.path),
       { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.entry.path), icon: Copy },
       { label: "", separator: true },
       { label: t("sqlFileTree.expandAll"), action: () => expandSubtree(target), icon: ChevronsUpDown },
@@ -1686,7 +1811,19 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   items.push(
     { label: "", separator: true },
     { label: t("sqlFileTree.revealInFileManager"), action: () => revealInFileManager(target.entry.path), icon: FolderSearch },
-    { label: t("savedSql.copyFile"), action: () => copyFilesToClipboard(copyFilePaths.length ? copyFilePaths : [target.entry.path]), icon: Copy, shortcut: shortcutCopyFile.value },
+    ...(displayMode.value === "connection"
+      ? [
+          {
+            label: t("savedSql.copyFile"),
+            action: () => {
+              transferBuffer.value = null;
+              return copyFilesToClipboard(copyFilePaths.length ? copyFilePaths : [target.entry.path]);
+            },
+            icon: Copy,
+            shortcut: shortcutCopyFile.value,
+          },
+        ]
+      : transferItems({ root: target.folderPath, path: target.entry.path, directory: false })),
     { label: t("sqlFileTree.copyPath"), action: () => copyPath(target.entry.path), icon: Copy },
     { label: "", separator: true },
     { label: t("sqlFileTree.renameFile"), action: () => openRenameDialog(target), icon: Pencil },
@@ -1972,7 +2109,7 @@ function clearContextTarget() {
                       :aria-current="activeKey === nodeKey(folder.path, entry.is_dir ? 'dir' : 'file', entry.path) ? 'true' : undefined"
                       class="relative flex cursor-default select-none items-center gap-1 px-2 py-1 text-sm"
                       :class="[
-                        draggedFile?.root === folder.path && draggedFile.path === entry.path ? 'opacity-50' : '',
+                        (draggedFile?.root === folder.path && draggedFile.path === entry.path) || (transferBuffer?.cut && transferBuffer.sources.some((item) => item.root === folder.path && item.path === entry.path)) ? 'opacity-50' : '',
                         entry.is_dir ? 'rounded-sm' : 'rounded-none',
                         fileDropTarget?.root === folder.path && fileDropTarget.path === entry.path && fileDropTarget.position === 'inside' ? 'ring-2 ring-inset ring-primary' : '',
                         isPathHighlighted(folder.path, entry.is_dir ? 'dir' : 'file', entry.path) ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/40',

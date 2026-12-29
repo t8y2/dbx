@@ -1684,6 +1684,10 @@ export async function moveSqlFileInFolder(rootPath: string, filePath: string, ta
   return invoke("move_sql_file_in_folder", { rootPath, filePath, targetRootPath, directoryPath });
 }
 
+export async function transferSqlEntryInFolder(rootPath: string, sourcePath: string, targetRootPath: string, directoryPath: string, isDirectory: boolean, cut: boolean): Promise<string> {
+  return invoke("transfer_sql_entry_in_folder", { rootPath, sourcePath, targetRootPath, directoryPath, isDirectory, cut });
+}
+
 export async function watchSqlFileFolder(folderPath: string, recursive: boolean, onChange: () => void): Promise<() => Promise<void>> {
   const channel = new Channel<null>();
   channel.onmessage = onChange;

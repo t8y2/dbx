@@ -607,6 +607,7 @@ export const saveGlobalSearchSettings = forward("saveGlobalSearchSettings");
 export const createSqlFileInFolder = forward("createSqlFileInFolder");
 export const renameSqlFileInFolder = forward("renameSqlFileInFolder");
 export const moveSqlFileInFolder = forward("moveSqlFileInFolder");
+export const transferSqlEntryInFolder = forward("transferSqlEntryInFolder");
 export const watchSqlFileFolder = forward("watchSqlFileFolder");
 export const deleteSqlFileInFolder = forward("deleteSqlFileInFolder");
 export const createSqlFolderInFolder = forward("createSqlFolderInFolder");

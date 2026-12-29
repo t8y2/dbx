@@ -3670,6 +3670,10 @@ export async function moveSqlFileInFolder(_rootPath: string, _filePath: string, 
   throw new Error("Managing SQL files in folders is only available in the desktop app");
 }
 
+export async function transferSqlEntryInFolder(_rootPath: string, _sourcePath: string, _targetRootPath: string, _directoryPath: string, _isDirectory: boolean, _cut: boolean): Promise<string> {
+  throw new Error("Managing SQL files in folders is only available in the desktop app");
+}
+
 export async function watchSqlFileFolder(_folderPath: string, _recursive: boolean, _onChange: () => void): Promise<() => Promise<void>> {
   throw new Error("Watching SQL folders is only available in the desktop app");
 }

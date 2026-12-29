@@ -402,6 +402,18 @@ function replacementRangeAlignedWithPrefix(model: SqlSemanticModel, keptPrefix: 
   return { start: model.cursor - keptPrefix.length, end: model.cursor };
 }
 
+// The scoped parser decides which sources are visible. Its column list can be
+// partial until metadata supplies the width of a physical star, even with aliases.
+function withScopedCteProjections(model: SqlSemanticModel, base: SqlCompletionContext, references: SqlCompletionReferencedTable[]): SqlCompletionReferencedTable[] {
+  if (!base.referencedTablesScoped) return references;
+  return base.referencedTables.map((ref) => {
+    if (ref.kind !== "cte") return ref;
+    const source = references.find((candidate) => candidate.cteProjection && candidate.alias === ref.alias && sqlSemanticSourceNamesEqual(model.dialectId, candidate.name, ref.name));
+    if (!source || (ref.columns?.length && !source.starSources?.length)) return ref;
+    return { ...ref, columnAliases: source.columnAliases, cteProjection: source.cteProjection, starSources: source.starSources };
+  });
+}
+
 export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: SqlCompletionContext): SqlCompletionContext {
   if (model.cursorIntent.kind === "suppressed") {
     return base;
@@ -411,11 +423,11 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   // intent also covers functions and other dialects' routine-call syntax.
   if (model.dialectId === "sqlserver" && base.contextKind === "exec") return { ...base, replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange) };
   if (model.cursorIntent.confidence === "low") {
-    const useCteScope = !base.referencedTablesScoped && !base.exclusiveTableSuggestions && model.rowSources.some(isCteDefinition);
+    const useCteScope = !base.exclusiveTableSuggestions && model.rowSources.some(isCteDefinition) && (!base.referencedTablesScoped || base.referencedTables.some((ref) => ref.kind === "cte"));
     return {
       ...base,
       replacementRange: replacementRangeAlignedWithPrefix(model, base.prefix, replacementRange),
-      ...(useCteScope ? { referencedTables: sqlSemanticReferencedTables(model) } : {}),
+      ...(useCteScope ? { referencedTables: withScopedCteProjections(model, base, sqlSemanticReferencedTables(model)) } : {}),
     };
   }
   if ((base.suggestTables || base.exclusiveTableSuggestions) && model.cursorIntent.kind !== "table" && model.cursorIntent.kind !== "schema" && model.cursorIntent.kind !== "catalog" && model.cursorIntent.kind !== "delete_target") {
@@ -452,15 +464,7 @@ export function sqlCompletionContextFromSemantic(model: SqlSemanticModel, base: 
   const suggestRoutines = scope.kind === "routine" || (suggestColumns && base.suggestRoutines && !base.exclusiveColumnSuggestions);
   const projectionAliases = sqlSemanticProjectionAliasColumns(model).map((column) => column.name);
 
-  // A nested SELECT can activate the scoped parser. Preserve its visibility
-  // rules, but retain star projections for the CTE references it kept.
-  if (base.referencedTablesScoped) {
-    const semanticReferences = referencedTables;
-    referencedTables = base.referencedTables.map((ref) => {
-      if (ref.kind !== "cte" || ref.columns?.length) return ref;
-      return semanticReferences.find((source) => source.cteProjection && source.alias === ref.alias && sqlSemanticSourceNamesEqual(model.dialectId, source.name, ref.name)) ?? ref;
-    });
-  }
+  referencedTables = withScopedCteProjections(model, base, referencedTables);
 
   return {
     ...base,

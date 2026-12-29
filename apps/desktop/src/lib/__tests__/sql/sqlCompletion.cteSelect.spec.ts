@@ -55,6 +55,54 @@ describe("WITH CTE columns in SELECT completion (#17428)", () => {
     expect(completeColumns(prefix + "* FROM users JOIN rec|").tables).toContain("recent");
   });
 
+  it("expands a visible star CTE inside a derived table without exposing the outer JOIN", () => {
+    const { context, labels } = completeColumns("WITH c AS (SELECT * FROM orders) SELECT * FROM (SELECT | FROM c) t JOIN users u ON t.user_id = u.id");
+    expect(context.referencedTables.map((ref) => ref.name)).toEqual(["c"]);
+    expect(labels).toEqual(["id", "user_id", "total_amount"]);
+  });
+
+  it.each([
+    ["c(x)", "cc"],
+    ["c", "cc(x)"],
+  ])("expands a partially renamed star in a nested SELECT from %s as %s", (definition, alias) => {
+    const { labels, items } = completeColumns(`WITH ${definition} AS (SELECT * FROM orders) SELECT * FROM (SELECT cc.| FROM c ${alias}) t`, { databaseType: "postgres" });
+    expect(labels.sort()).toEqual(["total_amount", "user_id", "x"]);
+    expect(items.find((item) => item.label === "x")?.comment).toBe("Order ID");
+  });
+
+  it("keeps the scoped aliases until the star width is known, then includes the trailing expression", () => {
+    const sql = "WITH c AS (SELECT u.*, 1 AS tail FROM users u) SELECT * FROM (SELECT cc.| FROM c cc(x,y)) t";
+    expect(completeColumns(sql, { databaseType: "postgres", columnsByTable: new Map() }).labels).toEqual(["x", "y"]);
+    expect(completeColumns(sql, { databaseType: "postgres" }).labels.sort()).toEqual(["tail", "x", "y"]);
+  });
+
+  it.each(["c y(a,b) JOIN c x", "c x JOIN c y(a,b)"])("isolates column lists for non-star CTE references in %s", (join) => {
+    const prefix = "WITH c AS (SELECT id, username FROM users) ";
+    const options = { databaseType: "postgres" as const };
+    for (const nested of [false, true]) {
+      const sql = (cursor: string) => {
+        const query = `SELECT ${cursor} FROM ${join} ON x.id = y.a`;
+        return prefix + (nested ? `SELECT * FROM (${query}) t` : query);
+      };
+      expect(completeColumns(sql("x.|"), options).labels).toEqual(["id", "username"]);
+      expect(completeColumns(sql("y.|"), options).labels).toEqual(["a", "b"]);
+      expect(completeColumns(sql("y.b|"), options).labels).toEqual(["b"]);
+    }
+  });
+
+  it("uses pre-filled CTE metadata only on matching columns", () => {
+    const columnsByTable = new Map(metadata.columnsByTable);
+    columnsByTable.set("c", [
+      { name: "a", table: "c", dataType: "int" },
+      { name: "b", table: "c", dataType: "varchar", comment: "Name" },
+    ]);
+    const sql = (alias: string) => `WITH c AS (SELECT id, username FROM users) SELECT ${alias}.| FROM c x JOIN c y(a,b) ON x.id = y.a`;
+    const options = { databaseType: "postgres" as const, columnsByTable };
+    const { labels } = completeColumns(sql("x"), options);
+    expect(labels).toEqual(["id", "username"]);
+    expect(completeColumns(sql("y"), options).items.find((item) => item.label === "b")?.comment).toBe("Name");
+  });
+
   it("renames star columns by position even when the editor pre-populates the CTE column list", () => {
     const columnsByTable = new Map(metadata.columnsByTable);
     columnsByTable.set("cte", [{ name: "x", table: "cte", dataType: "bigint" }]);

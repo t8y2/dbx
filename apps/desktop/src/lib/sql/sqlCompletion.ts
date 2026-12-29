@@ -4892,7 +4892,7 @@ function isAfterJoinOnCondition(beforeToken: string, databaseType: DatabaseType 
   const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(cleaned)?.[1]?.toLowerCase();
   if (lastKeyword && CONDITION_INCOMPLETE_TAIL_KEYWORDS.has(lastKeyword)) return false;
   if (lastKeyword && SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS.has(lastKeyword) && !JOIN_MODIFIERS.has(lastKeyword)) return false;
-  return isExpressionTailComplete(cleaned);
+  return isExpressionTailComplete(cleaned, databaseType, parameterOptions);
 }
 
 const SELECT_BODY_INCOMPLETE_TAIL_KEYWORDS = new Set(["where", "and", "or", "not", "having", "group", "order", "by", "on", "is", "in", "like", "between", ...JOIN_MODIFIERS]);
@@ -4903,7 +4903,7 @@ function isAfterConditionExpression(beforeToken: string, databaseType: DatabaseT
   if (!hasActiveConditionClause(cleaned)) return false;
   const lastKeyword = /\b([A-Za-z_][\w$]*)\s*$/.exec(cleaned)?.[1]?.toLowerCase();
   if (lastKeyword && CONDITION_INCOMPLETE_TAIL_KEYWORDS.has(lastKeyword)) return false;
-  return isExpressionTailComplete(cleaned);
+  return isExpressionTailComplete(cleaned, databaseType, parameterOptions);
 }
 
 function isAfterJoinModifierContext(beforeCursor: string, databaseType: DatabaseType | undefined, parameterOptions?: SqlBracedParameterOptions): boolean {
@@ -4946,10 +4946,20 @@ function hasActiveConditionClause(sql: string): boolean {
   return !/\b(?:group\s+by|order\s+by|limit|offset|union|intersect|except)\b/.test(afterCondition);
 }
 
-function isExpressionTailComplete(sql: string): boolean {
+function isExpressionTailComplete(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): boolean {
   const trimmed = sql.trimEnd();
   if (!trimmed) return false;
   const lastChar = trimmed[trimmed.length - 1] ?? "";
+  // A bound value ends a MySQL predicate just like a literal. In other dialects
+  // a trailing question mark may instead be an operator (e.g. PostgreSQL JSON).
+  if (databaseType === "mysql") {
+    if (lastChar === "?") return parameterOptions?.enabledSyntaxes?.includes("positional") ?? true;
+    const start = trimmed.lastIndexOf("{") - 1;
+    if (start >= 0 && (trimmed[start] === "$" || trimmed[start] === "#")) {
+      if (!trimmed.includes("}", start)) return false;
+      if (lastChar === "}") return readSqlBracedParameterAt(trimmed, start, parameterOptions)?.end === trimmed.length;
+    }
+  }
   if (/[,.(+\-*/%<>=!&|]$/.test(lastChar)) return false;
   return /(?:\)|\]|\b(?:true|false|null)\b|`[^`]+`|"[^"]*"|''|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][\w$]*\b)$/i.test(trimmed);
 }

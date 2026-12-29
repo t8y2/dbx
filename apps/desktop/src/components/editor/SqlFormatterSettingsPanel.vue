@@ -117,6 +117,8 @@ const indentStyleOptions: { value: SqlFormatterIndentStyle; labelKey: string }[]
 const layoutStyleOptions: { value: SqlFormatterLayoutStyle; labelKey: string }[] = [
   { value: "classic", labelKey: "settings.sqlFormatterLayoutStyleClassic" },
   { value: "dbx", labelKey: "settings.sqlFormatterLayoutStyleDbx" },
+  { value: "clauseNewline", labelKey: "settings.sqlFormatterLayoutStyleClauseNewline" },
+  { value: "datagrip", labelKey: "settings.sqlFormatterLayoutStyleDataGrip" },
 ];
 
 const tabWidthOptions: SqlFormatterTabWidth[] = [2, 4];
@@ -155,6 +157,7 @@ const sqlFormatterOptionLabelKeys: Record<keyof SqlFormatterOptionSettings, stri
   onLogicalOperatorNewline: "settings.sqlFormatterOnLogicalOperatorNewline",
   expressionLogicalOperatorNewline: "settings.sqlFormatterExpressionLogicalOperatorNewline",
   newlineBeforeJoinOn: "settings.sqlFormatterNewlineBeforeJoinOn",
+  alignJoinsWithFrom: "settings.sqlFormatterAlignJoinsWithFrom",
   collapseShortStatements: "settings.sqlFormatterCollapseShortStatements",
   emptyLineMode: "settings.sqlFormatterEmptyLineMode",
 };
@@ -239,7 +242,7 @@ function onIndentStyle(value: any) {
 }
 
 function onLayoutStyle(value: any) {
-  if (value === "dbx" || value === "classic") updateOption("layoutStyle", value);
+  if (value === "dbx" || value === "classic" || value === "clauseNewline" || value === "datagrip") updateOption("layoutStyle", value);
 }
 
 function onLogicalOperatorNewline(value: any) {
@@ -295,7 +298,7 @@ function schedulePreview() {
     previewError.value = "";
     let diagnostic: "custom-rules-fallback" | undefined;
     try {
-      const result = await formatSqlText(previewSql.value, previewDialect.value, settings.value, (value) => (diagnostic = value));
+      const result = await formatSqlText(previewSql.value, previewDialect.value, settings.value, (value) => (diagnostic = value), "sql-formatter-preview");
       if (requestId !== previewRequestId) return;
       previewResult.value = result;
       previewDiagnostic.value = diagnostic === "custom-rules-fallback";
@@ -710,9 +713,9 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
+            <Label for="sql-formatter-layout-style">{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
             <Select :model-value="settings.layoutStyle" @update:model-value="onLayoutStyle">
-              <SelectTrigger class="w-full">
+              <SelectTrigger id="sql-formatter-layout-style" class="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -810,6 +813,11 @@ onBeforeUnmount(() => {
           <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
             <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
             <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
+          </div>
+
+          <div v-if="settings.layoutStyle === 'datagrip'" class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+            <Label for="sql-formatter-align-joins-with-from">{{ t("settings.sqlFormatterAlignJoinsWithFrom") }}</Label>
+            <Switch id="sql-formatter-align-joins-with-from" :model-value="settings.alignJoinsWithFrom" @update:model-value="(value: boolean) => updateOption('alignJoinsWithFrom', value)" />
           </div>
         </div>
 
@@ -924,6 +932,7 @@ onBeforeUnmount(() => {
                     <SelectItem value="oracle">Oracle</SelectItem>
                     <SelectItem value="postgres">PostgreSQL</SelectItem>
                     <SelectItem value="mysql">MySQL</SelectItem>
+                    <SelectItem value="sqlite">SQLite</SelectItem>
                     <SelectItem value="sqlserver">SQL Server</SelectItem>
                   </SelectContent>
                 </Select>

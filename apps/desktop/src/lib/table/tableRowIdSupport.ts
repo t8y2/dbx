@@ -53,9 +53,42 @@ export function shouldRetryWithoutRowIdLocator(sql: string, result: QueryResult 
   return sql.includes(DBX_ROWID_COLUMN) && !!result && isQueryExecutionErrorResult(result);
 }
 
+/**
+ * Match engine-wide query-translation rejections of PostgreSQL tuple-locator
+ * system columns (Hologres HQE/PQE, #12647 / #15066). Unlike per-table storage
+ * rejections (PolarDB polar_duckdb, Crunchy Lake), every table on the
+ * connection lacks these system columns.
+ */
+export function isConnectionWidePostgresTupleLocatorRejection(message: string): boolean {
+  return /\bvariable (?:tableoid|ctid|xmin)\b[^\r\n]*can(?:'t|not) be found in query translation/i.test(message);
+}
+
 /** Match explicit PostgreSQL-compatible engine errors, excluding transport failures. */
 export function isPostgresTupleLocatorRejection(message: string): boolean {
-  return /\bsystem column ["']?(?:tableoid|ctid|xmin)["']? is not supported\b/i.test(message) || /\bvariable (?:tableoid|ctid|xmin)\b[^\r\n]*can't be found in query translation/i.test(message);
+  return /\b(?:system column ["']?(?:tableoid|ctid|xmin)["']? is not supported|cannot retrieve a system column in this context)\b/i.test(message) || isConnectionWidePostgresTupleLocatorRejection(message);
+}
+
+/** Extract server error text carried on a failed QueryResult for failure-scope checks. */
+export function queryResultErrorText(result: QueryResult | undefined | null): string {
+  if (!result) return "";
+  const parts: string[] = [];
+  if (result.error?.detail) parts.push(result.error.detail);
+  const firstCell = result.rows?.[0]?.[0];
+  if (typeof firstCell === "string" && firstCell) parts.push(firstCell);
+  return parts.join("\n");
+}
+
+/**
+ * Remember a confirmed tuple-locator rejection at the appropriate scope:
+ * engine-wide query-translation failures (Hologres) disable the locator across
+ * the connection, while storage-specific rejections stay per table (#15865).
+ */
+export function markRowIdLocatorUnsupportedForError(connectionId: string, tableKey?: string, errorMessage?: string): void {
+  if (errorMessage && isConnectionWidePostgresTupleLocatorRejection(errorMessage)) {
+    markRowIdLocatorUnsupported(connectionId);
+    return;
+  }
+  markRowIdLocatorUnsupported(connectionId, tableKey);
 }
 
 /** Only a successful fallback keeps the flag; a failed one shows the real error. */

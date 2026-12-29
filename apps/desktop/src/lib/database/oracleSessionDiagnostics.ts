@@ -3,7 +3,21 @@ import type { QueryResult } from "@/types/database";
 import type { ProcessRow } from "./processListDrivers";
 import { oracleMajorVersion, ORACLE_SESSION_VERSION_SQL } from "./oracleSessionManagement";
 import { DiagnosticReadStopped, type SessionDiagnosticReader } from "./sessionDiagnosticReader";
-import { diagnosticFailure, diagnosticInteger, diagnosticLiteral, diagnosticResultComplete, diagnosticRows, diagnosticSection, diagnosticString, diagnosticUnavailable, type DiagnosticMetric, type DiagnosticPublish, type DiagnosticSection, type DiagnosticSql } from "./sessionDiagnostics";
+import {
+  diagnosticFailure,
+  diagnosticInteger,
+  diagnosticLiteral,
+  diagnosticResultComplete,
+  diagnosticRows,
+  diagnosticSection,
+  diagnosticString,
+  diagnosticUnavailable,
+  type DiagnosticMetric,
+  type DiagnosticPublish,
+  type DiagnosticSection,
+  type DiagnosticSql,
+  type SessionDiagnosticsSnapshot,
+} from "./sessionDiagnostics";
 
 const SESSION_SOURCE = "GV$SESSION",
   CURSOR_SOURCE = "GV$SQL",
@@ -18,6 +32,14 @@ interface OracleCursor {
   firstLoadTime: string;
   planHash: string;
 }
+export type OracleDiagnosticCaptureMode = "snapshot" | "latest";
+/** The session identity confirmed at capture can no longer be matched. */
+export class OracleDiagnosticSessionChangedError extends Error {
+  constructor() {
+    super("Selected session identity changed; refresh the session list");
+    this.name = "OracleDiagnosticSessionChangedError";
+  }
+}
 export interface OracleDiagnosticTarget {
   engine: "oracle";
   session: ProcessRow;
@@ -26,9 +48,9 @@ export interface OracleDiagnosticTarget {
   childNumber: string;
   sqlExecId: string;
   sqlExecStart: string;
+  sqlSnapshotChanged: boolean;
   cursor?: OracleCursor;
   cursorError?: string;
-  sql?: DiagnosticSection<DiagnosticSql>;
 }
 const COUNTERS = [
   ["executions", "EXECUTIONS", "count"],
@@ -64,6 +86,31 @@ async function liveSession(target: OracleDiagnosticTarget, reader: SessionDiagno
 function executionMatches(target: OracleDiagnosticTarget, row: Row | null): boolean {
   return !!row && diagnosticString(row.SQL_ID) === target.sqlId && diagnosticString(row.CHILD_NUMBER) === target.childNumber && diagnosticString(row.SQL_EXEC_ID) === target.sqlExecId && diagnosticString(row.SQL_EXEC_START) === target.sqlExecStart;
 }
+function invalidateSqlSnapshot(publish: DiagnosticPublish): void {
+  publish({
+    stale: true,
+    sqlChanged: true,
+    sessionChanged: false,
+    sql: diagnosticUnavailable<never>(CURSOR_SOURCE, "target_changed"),
+    plan: diagnosticUnavailable<never>(PLAN_SOURCE, "target_changed"),
+    metrics: diagnosticUnavailable<never>(CURSOR_SOURCE, "target_changed"),
+  });
+}
+export function invalidatedOracleSessionDiagnostics(): Partial<SessionDiagnosticsSnapshot> {
+  return {
+    stale: true,
+    sqlChanged: false,
+    sessionChanged: true,
+    waits: diagnosticUnavailable<never>(SESSION_SOURCE, "target_changed"),
+    sql: diagnosticUnavailable<never>(CURSOR_SOURCE, "target_changed"),
+    plan: diagnosticUnavailable<never>(PLAN_SOURCE, "target_changed"),
+    metrics: diagnosticUnavailable<never>(CURSOR_SOURCE, "target_changed"),
+    longOperations: diagnosticUnavailable<never>(LONGOPS_SOURCE, "target_changed"),
+  };
+}
+function invalidateSession(publish: DiagnosticPublish): void {
+  publish(invalidatedOracleSessionDiagnostics());
+}
 function cursorWhere(target: OracleDiagnosticTarget, alias: string, includeGeneration: boolean): string {
   const where = `${alias}.INST_ID=${diagnosticInteger(target.session.instance)}${containerPredicate(target, alias)} AND ${alias}.SQL_ID=${diagnosticLiteral(target.sqlId)} AND ${alias}.CHILD_NUMBER=${diagnosticInteger(target.childNumber)}`;
   if (!includeGeneration || !target.cursor) return where;
@@ -90,7 +137,7 @@ async function findCursor(target: OracleDiagnosticTarget, reader: SessionDiagnos
   return cursor;
 }
 
-export async function captureOracleDiagnosticTarget(row: ProcessRow, versionMajor: number | undefined, reader: SessionDiagnosticReader): Promise<OracleDiagnosticTarget> {
+export async function captureOracleDiagnosticTarget(row: ProcessRow, versionMajor: number | undefined, reader: SessionDiagnosticReader, mode: OracleDiagnosticCaptureMode = "snapshot"): Promise<OracleDiagnosticTarget> {
   let major = versionMajor;
   if (!major) {
     const result = await reader.query(ORACLE_SESSION_VERSION_SQL, 2);
@@ -98,17 +145,26 @@ export async function captureOracleDiagnosticTarget(row: ProcessRow, versionMajo
     major = oracleMajorVersion(diagnosticString(result.rows[0][0])) ?? undefined;
   }
   if (!major || major < 11) throw new Error("Oracle session diagnostics require a verified Oracle 11g or newer version");
-  const target: OracleDiagnosticTarget = { engine: "oracle", session: { ...row }, legacy: major < 12, sqlId: "", childNumber: "", sqlExecId: "", sqlExecStart: "" };
+  const target: OracleDiagnosticTarget = { engine: "oracle", session: { ...row }, legacy: major < 12, sqlId: "", childNumber: "", sqlExecId: "", sqlExecStart: "", sqlSnapshotChanged: false };
   const current = await liveSession(target, reader);
-  if (!current) throw new Error("Selected session identity changed; refresh the session list");
-  target.sqlId = diagnosticString(current.SQL_ID);
+  if (!current) throw new OracleDiagnosticSessionChangedError();
+  const liveSqlId = diagnosticString(current.SQL_ID);
+  if (liveSqlId && !/^[a-z0-9]{13}$/.test(liveSqlId)) throw new Error("Invalid Oracle SQL identity");
+  const selectedSqlId = row.sqlId === undefined ? undefined : diagnosticString(row.sqlId);
+  if (selectedSqlId && !/^[a-z0-9]{13}$/.test(selectedSqlId)) throw new Error("Invalid Oracle SQL identity");
+  // The process-list row only carries a SQL_ID snapshot; SQL_ID legitimately changes while the
+  // session identity stays the same. Never combine that old snapshot with the live execution.
+  if (mode === "snapshot" && selectedSqlId !== undefined && selectedSqlId !== liveSqlId) {
+    target.sqlId = selectedSqlId;
+    target.sqlSnapshotChanged = true;
+    return target;
+  }
+  target.sqlId = liveSqlId;
   target.childNumber = diagnosticString(current.CHILD_NUMBER);
   target.sqlExecId = diagnosticString(current.SQL_EXEC_ID);
   target.sqlExecStart = diagnosticString(current.SQL_EXEC_START);
-  if (target.sqlId && !/^[a-z0-9]{13}$/.test(target.sqlId)) throw new Error("Invalid Oracle SQL identity");
   if (target.childNumber) diagnosticInteger(target.childNumber);
   if (target.sqlExecId) diagnosticInteger(target.sqlExecId);
-  if (row.sqlId !== undefined && diagnosticString(row.sqlId) !== target.sqlId) throw new Error("Selected session SQL changed; refresh the session list");
   try {
     target.cursor = await findCursor(target, reader);
   } catch (error) {
@@ -154,7 +210,6 @@ async function readCursor(target: OracleDiagnosticTarget, reader: SessionDiagnos
     publish({ sql: diagnosticUnavailable(source, "target_changed"), metrics: diagnosticUnavailable(CURSOR_SOURCE, "target_changed") });
     return null;
   }
-  target.sql = sql;
   const measured = cursorMetrics(row);
   publish({ sql, metrics: diagnosticSection(CURSOR_SOURCE, measured) });
   return measured;
@@ -251,15 +306,23 @@ export function oracleLongOperationProgress(sofar: unknown, total: unknown, unit
   return (Number(BigInt(sofar) >= BigInt(total) ? 1000n : (BigInt(sofar) * 1000n) / BigInt(total)) / 10).toString();
 }
 
-async function readLongOperations(target: OracleDiagnosticTarget, reader: SessionDiagnosticReader, publish: DiagnosticPublish): Promise<void> {
-  const executionBound = !!target.sqlId && !!target.sqlExecId && !!target.sqlExecStart;
+async function readLongOperations(target: OracleDiagnosticTarget, reader: SessionDiagnosticReader, publish: DiagnosticPublish, executionScoped: boolean): Promise<void> {
+  const executionBound = executionScoped && !!target.sqlId && !!target.sqlExecId && !!target.sqlExecStart;
   const executionWhere = executionBound ? ` AND l.SQL_ID=${diagnosticLiteral(target.sqlId)} AND l.SQL_EXEC_ID=${diagnosticInteger(target.sqlExecId)} AND TO_CHAR(l.SQL_EXEC_START,'YYYY-MM-DD"T"HH24:MI:SS')=${diagnosticLiteral(target.sqlExecStart)}` : "";
   const result = await reader.query(
     `SELECT TO_CHAR(l.SID) AS SID,TO_CHAR(l.SERIAL#) AS SERIAL_NUMBER,TO_CHAR(l.INST_ID) AS INSTANCE_ID,l.OPNAME,l.TARGET,TO_CHAR(l.SOFAR) AS SOFAR,TO_CHAR(l.TOTALWORK) AS TOTALWORK,l.UNITS,TO_CHAR(l.START_TIME,'YYYY-MM-DD"T"HH24:MI:SS') AS START_TIME,TO_CHAR(l.LAST_UPDATE_TIME,'YYYY-MM-DD"T"HH24:MI:SS') AS LAST_UPDATE_TIME,TO_CHAR(l.ELAPSED_SECONDS) AS ELAPSED_SECONDS,TO_CHAR(l.TIME_REMAINING) AS TIME_REMAINING,l.MESSAGE,l.SQL_ID,TO_CHAR(l.SQL_EXEC_ID) AS SQL_EXEC_ID,TO_CHAR(l.SQL_EXEC_START,'YYYY-MM-DD"T"HH24:MI:SS') AS SQL_EXEC_START FROM ${LONGOPS_SOURCE} l WHERE l.SID=${diagnosticInteger(target.session.id)} AND l.SERIAL#=${diagnosticInteger(target.session.serial)} AND l.INST_ID=${diagnosticInteger(target.session.instance)}${containerPredicate(target, "l")}${executionWhere} AND EXISTS (SELECT 1 FROM ${SESSION_SOURCE} s WHERE ${sessionWhere(target)}) ORDER BY l.START_TIME`,
     101,
   );
-  if (!executionMatches(target, await liveSession(target, reader))) {
-    publish({ stale: true, longOperations: diagnosticUnavailable(LONGOPS_SOURCE, "target_changed") });
+  const latest = await liveSession(target, reader);
+  if (!latest) {
+    // The session identity disappeared while long operations were being sampled.
+    invalidateSession(publish);
+    return;
+  }
+  if (executionScoped && !executionMatches(target, latest)) {
+    // The session switched SQL execution while long operations were being sampled.
+    invalidateSqlSnapshot(publish);
+    publish({ longOperations: diagnosticUnavailable(LONGOPS_SOURCE, "target_changed") });
     return;
   }
   const source = diagnosticRows(result);
@@ -281,62 +344,85 @@ export async function collectOracleSessionDiagnostics(target: OracleDiagnosticTa
       sqlExecId: target.sqlExecId,
       sqlExecStart: target.sqlExecStart,
     },
-    ...(target.sql ? { sql: target.sql } : {}),
+    ...(target.sqlSnapshotChanged ? { stale: true, sqlChanged: true } : {}),
   });
   let current: Row | null = null;
   try {
     current = await liveSession(target, reader);
-    publish({ stale: !executionMatches(target, current) });
-    if (executionMatches(target, current)) {
-      publish({
-        waits: diagnosticSection(SESSION_SOURCE, {
-          columns: ["WAIT_KIND", "STATE", "EVENT", "WAIT_CLASS", "SECONDS_IN_WAIT", "BLOCKING_INSTANCE", "BLOCKING_SESSION"],
-          rows: [[current!.STATE === "WAITING" ? "current_wait" : "last_wait", current!.STATE, current!.EVENT, current!.WAIT_CLASS, current!.SECONDS_IN_WAIT, current!.BLOCKING_INSTANCE, current!.BLOCKING_SESSION]],
-          affected_rows: 0,
-          execution_time_ms: 0,
-        }),
-      });
-    } else publish({ waits: diagnosticUnavailable(SESSION_SOURCE, "target_changed") });
   } catch (error) {
-    publish({ stale: true, waits: diagnosticFailure(SESSION_SOURCE, error) });
+    if (error instanceof DiagnosticReadStopped) throw error;
+    // An unreadable session cannot confirm identity; stop without claiming a confirmed SQL switch.
+    publish({
+      stale: true,
+      // Do not inherit a previous round's SQL-changed banner while the session itself is unreadable.
+      sqlChanged: false,
+      sessionChanged: false,
+      waits: diagnosticFailure(SESSION_SOURCE, error),
+      sql: diagnosticFailure(CURSOR_SOURCE, error),
+      plan: diagnosticFailure(PLAN_SOURCE, error),
+      metrics: diagnosticFailure(CURSOR_SOURCE, error),
+      longOperations: diagnosticFailure(LONGOPS_SOURCE, error),
+    });
+    return;
   }
-  if (!target.cursor && executionMatches(target, current)) {
-    try {
-      target.cursor = await findCursor(target, reader);
-    } catch (error) {
-      if (error instanceof DiagnosticReadStopped) throw error;
-      target.cursorError = error instanceof Error ? error.message : String(error);
-    }
+  if (!current) {
+    // A session that can no longer be confirmed must stop the diagnosis, never bind cached cursors.
+    invalidateSession(publish);
+    return;
   }
-  if (target.cursor) {
-    let measured: DiagnosticMetric[] | null = null;
-    try {
-      measured = await readCursor(target, reader, publish);
-    } catch (error) {
-      publish({ sql: diagnosticFailure(`${CURSOR_SOURCE}.SQL_FULLTEXT`, error), metrics: diagnosticFailure(CURSOR_SOURCE, error) });
-    }
-    try {
-      await readPlan(target, reader, publish);
-    } catch (error) {
-      publish({ plan: diagnosticFailure(PLAN_SOURCE, error) });
-    }
-    if (measured) {
+  const executionConfirmed = executionMatches(target, current);
+  // A SQL snapshot is usable only while both the session identity and the captured execution match.
+  const sqlSnapshotChanged = target.sqlSnapshotChanged || !executionConfirmed;
+  publish({ stale: sqlSnapshotChanged, sqlChanged: sqlSnapshotChanged, sessionChanged: false });
+  publish({
+    waits: diagnosticSection(SESSION_SOURCE, {
+      columns: ["WAIT_KIND", "STATE", "EVENT", "WAIT_CLASS", "SECONDS_IN_WAIT", "BLOCKING_INSTANCE", "BLOCKING_SESSION"],
+      rows: [[current.STATE === "WAITING" ? "current_wait" : "last_wait", current.STATE, current.EVENT, current.WAIT_CLASS, current.SECONDS_IN_WAIT, current.BLOCKING_INSTANCE, current.BLOCKING_SESSION]],
+      affected_rows: 0,
+      execution_time_ms: 0,
+    }),
+  });
+  if (sqlSnapshotChanged) {
+    // The selected SQL snapshot changed; keep session-level data current without binding any
+    // new SQL, cursor, plan, or statistics to the old selection.
+    invalidateSqlSnapshot(publish);
+  } else {
+    if (!target.cursor) {
       try {
-        await readRowCounters(target, reader, publish, measured);
+        target.cursor = await findCursor(target, reader);
       } catch (error) {
-        const failure = diagnosticFailure(ROW_SOURCE, error);
-        publish({ metrics: { ...diagnosticSection(`${CURSOR_SOURCE}; ${ROW_SOURCE}`, measured), reason: failure.reason, error: failure.error } });
+        if (error instanceof DiagnosticReadStopped) throw error;
+        target.cursorError = error instanceof Error ? error.message : String(error);
       }
     }
-  } else {
-    const unavailable = target.cursorError ? diagnosticFailure<never>(CURSOR_SOURCE, new Error(target.cursorError)) : diagnosticUnavailable<never>(CURSOR_SOURCE, target.sqlId ? "target_missing" : "not_collected");
-    publish({ sql: unavailable, plan: unavailable, metrics: unavailable });
-  }
-  if (executionMatches(target, current)) {
-    try {
-      await readLongOperations(target, reader, publish);
-    } catch (error) {
-      publish({ longOperations: diagnosticFailure(LONGOPS_SOURCE, error) });
+    if (target.cursor) {
+      let measured: DiagnosticMetric[] | null = null;
+      try {
+        measured = await readCursor(target, reader, publish);
+      } catch (error) {
+        publish({ sql: diagnosticFailure(`${CURSOR_SOURCE}.SQL_FULLTEXT`, error), metrics: diagnosticFailure(CURSOR_SOURCE, error) });
+      }
+      try {
+        await readPlan(target, reader, publish);
+      } catch (error) {
+        publish({ plan: diagnosticFailure(PLAN_SOURCE, error) });
+      }
+      if (measured) {
+        try {
+          await readRowCounters(target, reader, publish, measured);
+        } catch (error) {
+          const failure = diagnosticFailure(ROW_SOURCE, error);
+          publish({ metrics: { ...diagnosticSection(`${CURSOR_SOURCE}; ${ROW_SOURCE}`, measured), reason: failure.reason, error: failure.error } });
+        }
+      }
+    } else {
+      const unavailable = target.cursorError ? diagnosticFailure<never>(CURSOR_SOURCE, new Error(target.cursorError)) : diagnosticUnavailable<never>(CURSOR_SOURCE, target.sqlId ? "target_missing" : "not_collected");
+      publish({ sql: unavailable, plan: unavailable, metrics: unavailable });
     }
-  } else publish({ longOperations: diagnosticUnavailable(LONGOPS_SOURCE, "target_changed") });
+  }
+  try {
+    await readLongOperations(target, reader, publish, !sqlSnapshotChanged);
+  } catch (error) {
+    publish({ longOperations: diagnosticFailure(LONGOPS_SOURCE, error) });
+  }
 }

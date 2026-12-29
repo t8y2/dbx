@@ -50,8 +50,14 @@ public abstract class BaseDatabaseAgent implements DatabaseAgent {
 
         return DdlBuilder.buildTableDdl(
             schema, table, getColumns(schema, table), indexes, foreignKeys,
-            Collections.emptyList(), false, includeColumnCommentsInTableDdl(), tableComment
+            Collections.emptyList(), false, includeColumnCommentsInTableDdl(), tableComment,
+            false, false, moneyTakesPrecision()
         );
+    }
+
+    /** Whether MONEY is declared with a precision and scale. SQL Server and PostgreSQL reject one. */
+    protected boolean moneyTakesPrecision() {
+        return false;
     }
 
     protected boolean includeColumnCommentsInTableDdl() {

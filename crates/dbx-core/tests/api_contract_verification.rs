@@ -69,6 +69,7 @@ fn prepare_schema_diff_function_signature() {
         resource_constraint: None,
         field_mappings: vec![],
         table_mappings: vec![],
+        target_server_version: None,
     };
     let _result: SchemaDiffPreparation = prepare_schema_diff(options);
 }
@@ -174,6 +175,7 @@ fn schema_diff_preparation_field_names() {
         resource_constraint: None,
         field_mappings: vec![],
         table_mappings: vec![],
+        target_server_version: None,
     });
 
     let json = serde_json::to_value(&result).unwrap();

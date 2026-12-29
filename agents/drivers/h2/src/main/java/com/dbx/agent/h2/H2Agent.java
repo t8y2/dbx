@@ -70,6 +70,11 @@ public class H2Agent extends AbstractJdbcAgent {
         return loadedDriver.driver();
     }
 
+    @Override
+    protected String loadedDriverIdentity() {
+        return loadedDriver == null ? null : loadedDriver.identity();
+    }
+
     private void selectDriver(ConnectParams params) throws Exception {
         H2DriverVersion selected = H2DriverVersion.select(params);
         if (selected == H2DriverVersion.CUSTOM) {

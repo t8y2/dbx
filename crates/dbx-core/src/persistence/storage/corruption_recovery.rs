@@ -1633,6 +1633,230 @@ mod tests {
             .collect()
     }
 
+    fn recovery_child(db_path: &Path, action: &str) -> std::process::Command {
+        let helper = format!("{}::sqlite_recovery_child", module_path!().split_once("::").unwrap().1);
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", &helper, "--ignored", "--nocapture"])
+            .env("DBX_RECOVERY_TEST_DB", db_path)
+            .env("DBX_RECOVERY_TEST_ACTION", action);
+        command
+    }
+
+    const INTERRUPTED: i32 = 73;
+
+    #[tokio::test]
+    #[ignore = "仅由跨进程恢复测试启动"]
+    async fn sqlite_recovery_child() {
+        let db_path = PathBuf::from(std::env::var_os("DBX_RECOVERY_TEST_DB").unwrap());
+        match std::env::var("DBX_RECOVERY_TEST_ACTION").unwrap().as_str() {
+            "open" => {
+                let probe = open_lock_file(&db_path).unwrap();
+                let error = fs2::FileExt::try_lock_shared(&probe).unwrap_err();
+                assert_eq!(error.raw_os_error(), fs2::lock_contended_error().raw_os_error());
+                let open = test_storage::open_unmigrated(&db_path);
+                tokio::pin!(open);
+                assert!(tokio::time::timeout(Duration::from_millis(150), &mut open).await.is_err());
+                std::fs::write(db_path.with_extension("waiting"), []).unwrap();
+                let storage = open.await.unwrap();
+                storage.save_editor_settings(&serde_json::json!({ "fontSize": 27 })).await.unwrap();
+                assert!(db_path.with_extension("db-wal").metadata().unwrap().len() > 32);
+                // 直接退出，不经过最后一个连接关闭时的自动检查点。
+                std::process::exit(INTERRUPTED);
+            }
+            "checkpoint" => {
+                let writer = Connection::open(db_path).unwrap();
+                writer.execute_batch("BEGIN IMMEDIATE; UPDATE a SET n=2; UPDATE b SET n=2; COMMIT;").unwrap();
+                let (frames, copied): (i64, i64) = writer
+                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| Ok((row.get(1)?, row.get(2)?)))
+                    .unwrap();
+                assert!(frames > copied && copied > 0);
+                std::process::exit(INTERRUPTED);
+            }
+            "interrupt" => {
+                let outcome =
+                    recover_corrupted_non_critical_tables_with_table_hook(&db_path, &[APP_STATE_TABLE], |_, table| {
+                        if table == "connections" {
+                            std::process::exit(INTERRUPTED);
+                        }
+                    });
+                panic!("expected to exit while rebuilding, got {outcome:?}");
+            }
+            action => panic!("unknown recovery child action: {action}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn second_process_waits_for_publication_and_its_new_wal_survives_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_connections(&[sample_connection("kept", "Primary", "secret")]).await.unwrap();
+        drop(storage);
+        destroy_table_root_page(&db_path, APP_STATE_TABLE);
+
+        let mut opener = None;
+        let outcome =
+            recover_corrupted_non_critical_tables_with_table_hook(&db_path, &[APP_STATE_TABLE], |_, table| {
+                if table == "connections" && opener.is_none() {
+                    let mut child = recovery_child(&db_path, "open").spawn().unwrap();
+                    let start = std::time::Instant::now();
+                    while !db_path.with_extension("waiting").exists() {
+                        assert!(
+                            child.try_wait().unwrap().is_none(),
+                            "opener failed before observing the recovery lock"
+                        );
+                        assert!(start.elapsed() < Duration::from_secs(20), "opener did not reach the storage lock");
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    opener = Some(child);
+                }
+            });
+        assert!(matches!(outcome, StorageRecoveryOutcome::Recovered(_)), "{outcome:?}");
+        assert_eq!(opener.unwrap().wait().unwrap().code(), Some(INTERRUPTED));
+        assert!(db_path.with_extension("db-wal").metadata().unwrap().len() > 32);
+        let reopened = test_storage::open(&db_path).await.unwrap();
+        assert_eq!(reopened.load_editor_settings().await.unwrap().unwrap()["fontSize"], 27);
+        assert_eq!(reopened.load_connections().await.unwrap()[0].password, "secret");
+        assert_eq!(backup_dirs(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn backup_includes_wal_pages_from_one_snapshot_across_another_process_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let writer = Connection::open(&db_path).unwrap();
+        writer
+            .execute_batch(
+                "CREATE TABLE a(n); CREATE TABLE b(n); INSERT INTO a VALUES(0); INSERT INTO b VALUES(0);
+             PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; UPDATE a SET n=1; UPDATE b SET n=1; COMMIT;",
+            )
+            .unwrap();
+        let values = |conn: &Connection| -> (i64, i64) {
+            conn.query_row("SELECT a.n, b.n FROM a, b", [], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+        };
+        let mut source = open_query_only_source(&db_path).unwrap();
+        let snapshot = source.transaction().unwrap();
+        assert_eq!(values(&snapshot), (1, 1));
+        assert_eq!(recovery_child(&db_path, "checkpoint").status().unwrap().code(), Some(INTERRUPTED));
+        let backup = create_corrupt_db_backup(&snapshot, &db_path, &[]).unwrap();
+        assert!(!backup.join("dbx.db-wal").exists());
+        assert!(!backup.join("dbx.db-shm").exists());
+        let copy = Connection::open(backup.join("dbx.db")).unwrap();
+        assert_eq!(values(&copy), (1, 1));
+        assert!(check_database_integrity(&copy).unwrap().is_empty());
+        assert_eq!(values(&writer), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn interrupted_rebuild_leaves_a_readable_backup_and_releases_exclusive_ownership() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_connections(&[sample_connection("kept", "Primary", "secret")]).await.unwrap();
+        drop(storage);
+        destroy_table_root_page(&db_path, APP_STATE_TABLE);
+        let before = std::fs::read(&db_path).unwrap();
+        assert_eq!(recovery_child(&db_path, "interrupt").status().unwrap().code(), Some(INTERRUPTED));
+        assert_eq!(std::fs::read(&db_path).unwrap(), before);
+        let backup = Connection::open(backup_dirs(dir.path())[0].join("dbx.db")).unwrap();
+        assert_eq!(backup.query_row("SELECT id FROM connections", [], |row| row.get::<_, String>(0)).unwrap(), "kept");
+        assert!(!check_table_integrity(&backup, APP_STATE_TABLE).is_empty());
+        let reopened = test_storage::open(&db_path).await.unwrap();
+        assert_eq!(reopened.load_connections().await.unwrap()[0].password, "secret");
+        assert!(reopened.with_conn(|conn| check_database_integrity(conn)).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn storage_clones_defer_replacement_until_the_last_user_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage.save_editor_settings(&serde_json::json!({ "fontSize": 19 })).await.unwrap();
+        let marker = "__SHARED_STORAGE_OVERFLOW__";
+        storage
+            .save_open_tabs_state(&serde_json::json!({
+                "tabs": [{ "sql": format!("{}{marker}{}", "A".repeat(65536), "B".repeat(65536)) }]
+            }))
+            .await
+            .unwrap();
+        drop(storage);
+        truncate_overflow_chain_at_marker(&db_path, marker);
+
+        let existing = acquire_storage_lock(&db_path).unwrap();
+        let deferred = test_storage::open(&db_path).await.unwrap();
+        drop(existing);
+        let last = deferred.clone();
+        drop(deferred);
+        assert!(matches!(
+            recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]),
+            StorageRecoveryOutcome::DeferredBusy { salvaged_app_state: None }
+        ));
+        assert!(backup_dirs(dir.path()).is_empty());
+        assert_eq!(last.load_open_tabs_state().await.unwrap(), None);
+        assert!(last.salvaged_app_state_value(APP_STATE_EDITOR_SETTINGS_KEY).is_some());
+        drop(last);
+        let healed = test_storage::open(&db_path).await.unwrap();
+        assert_eq!(healed.load_editor_settings().await.unwrap().unwrap()["fontSize"], 19);
+        assert_eq!(backup_dirs(dir.path()).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn startup_reads_and_import_respect_recovery_and_restore_the_staged_target() {
+        use super::super::{
+            maybe_import_user_data_db, prefers_start_minimized_to_tray, DataDbImportResult, DesktopSettings,
+        };
+
+        let source_dir = tempfile::tempdir().unwrap();
+        let source = test_storage::open(&source_dir.path().join("dbx.db")).await.unwrap();
+        source.save_editor_settings(&serde_json::json!({ "fontSize": 17 })).await.unwrap();
+        drop(source);
+
+        let target = tempfile::tempdir().unwrap();
+        let db_path = target.path().join("dbx.db");
+        let storage = test_storage::open(&db_path).await.unwrap();
+        storage
+            .save_desktop_settings(&DesktopSettings {
+                show_tray_icon: true,
+                minimize_to_tray_on_start: true,
+                ..DesktopSettings::default()
+            })
+            .await
+            .unwrap();
+        drop(storage);
+        flush_wal_to_main_file(&db_path);
+        let exclusive = try_acquire_recovery_lock(&db_path).unwrap().unwrap();
+        assert!(!prefers_start_minimized_to_tray(&db_path));
+        std::fs::rename(&db_path, staging_old_path_for(&db_path)).unwrap();
+        let import = || maybe_import_user_data_db(target.path(), Some(source_dir.path()));
+        assert!(import().unwrap_err().contains("busy"));
+        assert!(!db_path.exists());
+        drop(exclusive);
+        assert_eq!(import().unwrap(), DataDbImportResult::SkippedTargetHasData);
+        assert!(prefers_start_minimized_to_tray(&db_path));
+        assert!(pre_recover_files(target.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_sidecar_cleanup_does_not_publish_the_rebuilt_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("dbx.db");
+        drop(test_storage::open(&db_path).await.unwrap());
+        destroy_table_root_page(&db_path, APP_STATE_TABLE);
+        let before = std::fs::read(&db_path).unwrap();
+        std::fs::create_dir(dir.path().join("dbx.db-shm")).unwrap();
+        let outcome = recover_corrupted_non_critical_tables(&db_path, &[APP_STATE_TABLE]);
+        match outcome {
+            StorageRecoveryOutcome::Aborted { reason, backup_path: Some(backup) } => {
+                assert!(reason.contains("dbx.db-shm"), "{reason}");
+                assert!(backup.join("dbx.db").is_file());
+            }
+            other => panic!("expected swap to stop before publication, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&db_path).unwrap(), before);
+        assert!(pre_recover_files(dir.path()).is_empty());
+    }
+
     #[tokio::test]
     async fn concurrent_wal_writer_never_produces_torn_cross_table_snapshot_or_lost_commit() {
         let dir = tempfile::tempdir().unwrap();

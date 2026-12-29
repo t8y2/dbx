@@ -11785,6 +11785,8 @@ export default withEnglishFallback({
     dataGridQuickEntryDescription: "开启后，编辑单元格或填写底部空行并离焦会立即保存到数据库。便于高频录入，但存在误操作风险。",
     dataGridAutoTransposeSingleRow: "自动转置单行查询结果",
     dataGridAutoTransposeSingleRowDescription: "开启后，SQL 查询结果只有一行且包含多列时，自动切换为转置视图。",
+    dataGridAutoLoadTableText: "自动加载当前页完整文本",
+    dataGridAutoLoadTableTextDescription: "浏览表数据时，自动加载当前页长文本的完整内容。遇到大页时可能增加加载时间和内存占用。",
     dataGridCellDetailButtonVisible: "显示单元格详情按钮",
     dataGridCellDetailButtonVisibleDescription: "鼠标悬停在单元格上时显示单元格详情按钮。",
     dataGridSqlPreviewDialogDefault: "待提交变更默认弹窗预览",

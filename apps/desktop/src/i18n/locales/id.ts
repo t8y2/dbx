@@ -11312,6 +11312,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Buka Pusat Plugin",
     sqlVariableSyntax_dollar: "Variabel sesi dolar",
     sqlVariableSyntax_dollarDescription: "Di DuckDB, perluas referensi $name melalui deklarasi variabel inline.",
+    dataGridAutoLoadTableText: "Muat otomatis teks lengkap halaman saat ini",
+    dataGridAutoLoadTableTextDescription: "Saat menelusuri data tabel, muat otomatis konten lengkap teks panjang pada halaman saat ini. Pada halaman besar, ini dapat meningkatkan waktu pemuatan dan penggunaan memori.",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

@@ -10481,6 +10481,8 @@ export default withEnglishFallback({
     shortcutOpenPluginCenter: "Plagin mərkəzini aç",
     sqlVariableSyntax_dollar: "Dollar sessiya dəyişəni",
     sqlVariableSyntax_dollarDescription: "DuckDB-də daxili dəyişən bəyannaməsi vasitəsilə $name istinadlarını genişləndirir.",
+    dataGridAutoLoadTableText: "Cari səhifənin tam mətnini avtomatik yüklə",
+    dataGridAutoLoadTableTextDescription: "Cədvəl məlumatlarına baxarkən cari səhifədəki uzun mətnin tam məzmununu avtomatik yükləyir. Böyük səhifələrdə yükləmə müddətini və yaddaş istifadəsini artıra bilər.",
   },
   driverStore: {
     jreDirRemoveFailed: "Köhnə JRE qovluğunu silmək mümkün olmadı: {path} (ilkin xəta: {error})",

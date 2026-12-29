@@ -36,18 +36,36 @@ fn batch_results(value: serde_json::Value) -> Result<Vec<db::QueryResult>, Agent
     })
 }
 
-// The Oracle agent tokenizes the block to distinguish a real call from
-// comments/literals before changing execution mode. Here we only choose the
-// response shape, allowing quoted identifiers and SQL*Plus EXEC shorthand.
-pub(super) fn oracle_implicit_results(sql: &str, options: &QueryExecutionOptions) -> bool {
-    options.result_session_id.is_none()
-        && matches!(leading_statement_keyword(sql).as_deref(), Some("DECLARE" | "BEGIN" | "EXEC" | "EXECUTE"))
-        && sql.to_ascii_uppercase().contains("RETURN_RESULT")
+// An invoked routine can open implicit cursors even when the caller's text
+// never mentions RETURN_RESULT. Fetch all sets on the first execution only.
+pub(super) fn procedure_driver(
+    db_type: Option<DatabaseType>,
+    sql: &str,
+    options: &QueryExecutionOptions,
+) -> Option<DatabaseType> {
+    let kind = db_type?;
+    if options.result_session_id.is_some()
+        || !matches!(kind, DatabaseType::Oracle | DatabaseType::Dameng | DatabaseType::Kingbase)
+    {
+        return None;
+    }
+    match leading_statement_keyword(sql).as_deref() {
+        Some("CALL" | "EXEC" | "EXECUTE") => Some(kind),
+        Some("DECLARE" | "BEGIN") if kind == DatabaseType::Oracle => Some(kind),
+        _ => None,
+    }
 }
 
-pub(super) fn procedure_call(sql: &str, options: &QueryExecutionOptions) -> bool {
-    options.result_session_id.is_none()
-        && matches!(leading_statement_keyword(sql).as_deref(), Some("CALL" | "EXEC" | "EXECUTE"))
+pub(super) fn decode_results(
+    db_type: DatabaseType,
+    value: serde_json::Value,
+) -> Result<Vec<db::QueryResult>, AgentCallError> {
+    // Older Oracle agents execute ordinary anonymous blocks as a single
+    // result. Preserve that valid response without replaying a possible write.
+    if db_type == DatabaseType::Oracle && value.is_object() {
+        return batch_results(serde_json::Value::Array(vec![value]));
+    }
+    batch_results(value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -94,7 +112,7 @@ pub(super) async fn execute(
         let lock_ms = lock_started.elapsed().as_secs_f64() * 1000.0;
         let results: serde_json::Value =
             locked.execute_query_typed_with_timeout_and_cancel(params, timeout, cancel_token.clone()).await?;
-        let results = batch_results(results)?;
+        let results = decode_results(db_type, results)?;
         Ok(results
             .into_iter()
             .map(|mut result| {
@@ -119,29 +137,37 @@ mod tests {
     #[test]
     fn oracle_implicit_results_uses_one_non_cursor_request() {
         let options = QueryExecutionOptions { page_size: Some(5), ..Default::default() };
-        for sql in
-            ["BEGIN dbms_sql.return_result(c); END;", "declare c sys_refcursor; begin dbms_sql.return_result(c); end;"]
-        {
-            assert!(oracle_implicit_results(sql, &options), "{sql}");
+        let oracle = Some(DatabaseType::Oracle);
+        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options.clone() };
+        for sql in [
+            "BEGIN dbms_sql.return_result(c); END;",
+            "declare c sys_refcursor; begin dbms_sql.return_result(c); end;",
+            "BEGIN pkg.run(); END;",
+            "CALL pkg.run()",
+            "EXEC pkg.run",
+            "EXECUTE pkg.run()",
+        ] {
+            assert_eq!(procedure_driver(oracle, sql, &options), oracle, "{sql}");
+            assert_eq!(procedure_driver(oracle, sql, &fetch), None, "{sql}");
         }
-        for sql in ["SELECT 'RETURN_RESULT' FROM dual", "BEGIN do_work(); END;"] {
-            assert!(!oracle_implicit_results(sql, &options), "{sql}");
-        }
-        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options };
-        assert!(!oracle_implicit_results("BEGIN dbms_sql.return_result(c); END;", &fetch));
+        assert_eq!(procedure_driver(oracle, "SELECT 'RETURN_RESULT' FROM dual", &options), None);
+        let legacy = serde_json::json!({"columns": [], "rows": [], "affected_rows": 0, "execution_time_ms": 1});
+        assert_eq!(decode_results(DatabaseType::Oracle, legacy).unwrap().len(), 1);
     }
 
     #[test]
     fn procedure_call_collects_sets_without_stealing_page_fetches() {
         let options = QueryExecutionOptions { page_size: Some(5), ..Default::default() };
-        for sql in ["/* call */ CALL foo()", "-- x\nexec foo", "EXECUTE foo()"] {
-            assert!(procedure_call(sql, &options), "{sql}");
+        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options.clone() };
+        for kind in [DatabaseType::Dameng, DatabaseType::Kingbase] {
+            for sql in ["/* call */ CALL foo()", "-- x\nexec foo", "EXECUTE foo()"] {
+                assert_eq!(procedure_driver(Some(kind), sql, &options), Some(kind), "{sql}");
+                assert_eq!(procedure_driver(Some(kind), sql, &fetch), None, "{sql}");
+            }
+            for sql in ["SELECT 'CALL foo()'", "CALLER foo", "WITH t AS (SELECT 1) SELECT * FROM t", "BEGIN"] {
+                assert_eq!(procedure_driver(Some(kind), sql, &options), None, "{sql}");
+            }
         }
-        for sql in ["SELECT 'CALL foo()'", "CALLER foo", "WITH t AS (SELECT 1) SELECT * FROM t"] {
-            assert!(!procedure_call(sql, &options), "{sql}");
-        }
-        let fetch = QueryExecutionOptions { result_session_id: Some("cursor".into()), ..options };
-        assert!(!procedure_call("CALL foo()", &fetch));
     }
 
     #[test]

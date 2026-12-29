@@ -5,10 +5,14 @@ import (
 	"strings"
 )
 
-// A PL/SQL block can have side effects. Only route actual RETURN_RESULT calls
-// to QueryContext; never try Exec first or replay the block as a SELECT.
-func oracleImplicitResultBlock(sqlText string) bool {
+// The routine body can return cursors without the caller spelling RETURN_RESULT.
+// Use QueryContext once for multi-result invocations, never replay a side effect.
+// Keep single-result clients on the original explicit-call path.
+func oracleImplicitResultBlock(sqlText string, all bool) bool {
 	start := trimLeadingSQLComments(sqlText)
+	if all {
+		return startsWithSQLKeyword(start, "begin") || startsWithSQLKeyword(start, "declare") || startsWithSQLKeyword(start, "call")
+	}
 	if !(startsWithSQLKeyword(start, "begin") || startsWithSQLKeyword(start, "declare")) || !strings.Contains(strings.ToUpper(start), "RETURN_RESULT") {
 		return false
 	}

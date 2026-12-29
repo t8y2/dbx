@@ -5476,7 +5476,7 @@ func (s *server) executeQueryWithoutOutput(opts queryOptions) (queryResult, erro
 	if maxRows <= 0 {
 		maxRows = defaultMaxRows
 	}
-	if oracleImplicitResultBlock(sqlText) {
+	if oracleImplicitResultBlock(sqlText, opts.ReturnAllResults) {
 		result, err := s.executeImplicitResults(sqlText, maxRows, opts.TimeoutSecs, opts.ReturnAllResults)
 		result.ExecutionTimeMS = time.Since(start).Milliseconds()
 		return result, err

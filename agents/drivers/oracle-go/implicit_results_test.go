@@ -47,12 +47,12 @@ func TestImplicitResultIsQueriedOnlyOnce(t *testing.T) {
 
 func TestOracleImplicitResultBlockClassification(t *testing.T) {
 	for _, sql := range []string{implicitBlock, "-- hint\nBEGIN dbms_sql.return_result(c); END;", `BEGIN "SYS"."DBMS_SQL"."RETURN_RESULT"(c); END;`} {
-		if !oracleImplicitResultBlock(sql) {
+		if !oracleImplicitResultBlock(sql, false) {
 			t.Errorf("missed %s", sql)
 		}
 	}
 	for _, sql := range []string{`BEGIN dbms_output.put_line('dbms_sql.return_result(c)'); END;`, `BEGIN x := q'[it's dbms_sql.return_result(c)]'; END;`, `BEGIN /*dbms_sql.return_result(c);*/ null; END;`, `CREATE PROCEDURE p IS BEGIN dbms_sql.return_result(c); END;`, `BEGIN mydbms_sql.return_result(c); END;`} {
-		if oracleImplicitResultBlock(sql) {
+		if oracleImplicitResultBlock(sql, false) {
 			t.Errorf("unexpected query path for %s", sql)
 		}
 	}
@@ -90,6 +90,43 @@ func (r *implicitTestRows) NextResultSet() error {
 	}
 	r.set++
 	return nil
+}
+
+func TestOracleProcedureReturnsImplicitResultsWithoutReplay(t *testing.T) {
+	for _, sqlText := range []string{"BEGIN pkg.run(); END;", "CALL pkg.run()", "EXEC pkg.run", "EXECUTE pkg.run()", "DECLARE x NUMBER; BEGIN pkg.run(x); END;"} {
+		t.Run(sqlText, func(t *testing.T) {
+			for _, hasResults := range []bool{true, false} {
+				t.Run(map[bool]string{true: "results", false: "no_cursors"}[hasResults], func(t *testing.T) {
+					rows := &implicitTestRows{sets: []oracleDBMSOutputRows{{}}}
+					if hasResults {
+						rows.sets = []oracleDBMSOutputRows{
+							{columns: []string{"first"}, values: [][]driver.Value{{int64(1)}}},
+							{columns: []string{"last"}, values: [][]driver.Value{{int64(2)}}},
+						}
+					}
+					sql.Register(t.Name(), implicitRowsDriver{rows})
+					db, err := sql.Open(t.Name(), "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer db.Close()
+					s := newServer()
+					s.db = db
+					result, err := s.executeQueryWithoutOutput(queryOptions{SQL: sqlText, ReturnAllResults: true})
+					if err != nil || rows.calls != 1 || rows.closed != 1 || db.Stats().InUse != 0 {
+						t.Fatalf("calls=%d closed=%d inUse=%d error=%v", rows.calls, rows.closed, db.Stats().InUse, err)
+					}
+					if hasResults {
+						if len(result.implicitResults) != 1 || result.Rows[0][0] != int64(1) || result.implicitResults[0].Rows[0][0] != int64(2) {
+							t.Fatalf("result=%+v", result)
+						}
+					} else if len(result.implicitResults) != 0 || len(result.Columns) != 0 || len(result.Rows) != 0 {
+						t.Fatalf("expected an empty result, got %+v", result)
+					}
+				})
+			}
+		})
+	}
 }
 
 func TestOracleImplicitMultipleSets(t *testing.T) {

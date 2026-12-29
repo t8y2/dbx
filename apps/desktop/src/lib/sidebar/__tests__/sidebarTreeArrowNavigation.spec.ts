@@ -57,6 +57,13 @@ describe("sidebar tree arrow navigation", () => {
     expect(sidebarTreeArrowAction(rows, "col1", "ArrowRight")).toEqual({ kind: "none" });
   });
 
+  it("ArrowRight on native job admin leaves does nothing, matching user-admin", () => {
+    const rows = flattenTree([node("conn", "connection", [node("users", "user-admin"), node("jobs", "database-job-admin"), node("dm-jobs", "dameng-job-admin")], true)]);
+    expect(sidebarTreeArrowAction(rows, "users", "ArrowRight", { databaseType: "oracle" })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "jobs", "ArrowRight", { databaseType: "oracle" })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "dm-jobs", "ArrowRight", { databaseType: "dameng" })).toEqual({ kind: "none" });
+  });
+
   it("ArrowLeft collapses an expanded node", () => {
     const rows = buildRows();
     expect(sidebarTreeArrowAction(rows, "group-tables", "ArrowLeft")).toEqual({ kind: "toggle", nodeId: "group-tables", expanded: false });
@@ -108,5 +115,33 @@ describe("sidebar tree arrow navigation", () => {
     const typeNode: TreeNode = { ...node("t1", "type", [node("m1", "type-attributes")], true), hasMembers: false };
     const rows = flattenTree([typeNode]);
     expect(sidebarTreeArrowAction(rows, "t1", "ArrowLeft", { databaseType: "postgres" })).toEqual({ kind: "toggle", nodeId: "t1", expanded: false });
+  });
+
+  it("ArrowRight does nothing on empty connection groups and virtual groups, but expands non-empty ones", () => {
+    const emptyGroup = node("grp-empty", "connection-group", [], false);
+    const nonEmptyGroup = node("grp-full", "connection-group", [node("c1", "connection")], false);
+    const emptyVGroup = node("vgrp-empty", "table-vgroup", [], false);
+    const rows = flattenTree([emptyGroup, nonEmptyGroup, emptyVGroup]);
+
+    expect(sidebarTreeArrowAction(rows, "grp-empty", "ArrowRight")).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "grp-full", "ArrowRight")).toEqual({ kind: "toggle", nodeId: "grp-full", expanded: true });
+    expect(sidebarTreeArrowAction(rows, "vgrp-empty", "ArrowRight")).toEqual({ kind: "none" });
+  });
+
+  it("ArrowRight does nothing on a loaded node with zero children while still expanding unloaded nodes", () => {
+    const loadedEmptyViews = node("group-views", "group-views", [], false);
+    const unloadedProcedures = node("group-procedures", "group-procedures", [], false);
+    const filteredTables = node("group-tables", "group-tables", [], false);
+    const rows = flattenTree([loadedEmptyViews, unloadedProcedures, filteredTables]);
+    const loadedIds = new Set(["group-views", "group-tables"]);
+
+    expect(sidebarTreeArrowAction(rows, "group-views", "ArrowRight", { isChildrenLoaded: (id) => loadedIds.has(id) })).toEqual({ kind: "none" });
+    expect(sidebarTreeArrowAction(rows, "group-procedures", "ArrowRight", { isChildrenLoaded: (id) => loadedIds.has(id) })).toEqual({ kind: "toggle", nodeId: "group-procedures", expanded: true });
+    expect(
+      sidebarTreeArrowAction(rows, "group-tables", "ArrowRight", {
+        isChildrenLoaded: (id) => loadedIds.has(id),
+        hasActiveChildSearch: (id) => id === "group-tables",
+      }),
+    ).toEqual({ kind: "toggle", nodeId: "group-tables", expanded: true });
   });
 });

@@ -24,6 +24,7 @@ pub struct GenerateSchemaSyncSqlRequest {
     /// FOREIGN_KEY_CHECKS toggle. Ignored for targets that are not MySQL.
     pub ignore_foreign_key_checks: Option<bool>,
     pub oracle_ddl: Option<dbx_core::schema_diff::OracleSchemaSyncDdlOptions>,
+    pub include_database_name: Option<bool>,
     pub target_server_version: Option<String>,
 }
 
@@ -53,7 +54,7 @@ pub async fn generate_schema_sync_plan(
     } else {
         None
     };
-    Ok(Json(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_version(
+    Ok(Json(dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_options(
         &req.diffs,
         req.function_diffs.as_deref().unwrap_or_default(),
         req.sequence_diffs.as_deref().unwrap_or_default(),
@@ -68,6 +69,7 @@ pub async fn generate_schema_sync_plan(
         req.ignore_foreign_key_checks.unwrap_or(false),
         oracle_ddl.as_ref(),
         req.compare_charset.unwrap_or(true),
+        req.include_database_name,
         req.target_server_version.as_deref(),
     )))
 }
@@ -80,7 +82,7 @@ pub async fn prepare_schema_diff(
 
 pub async fn generate_schema_sync_sql(Json(req): Json<GenerateSchemaSyncSqlRequest>) -> Json<String> {
     Json(
-        dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_version(
+        dbx_core::schema_diff::generate_schema_sync_sql_plan_with_target_options(
             &req.diffs,
             req.function_diffs.as_deref().unwrap_or_default(),
             req.sequence_diffs.as_deref().unwrap_or_default(),
@@ -95,6 +97,7 @@ pub async fn generate_schema_sync_sql(Json(req): Json<GenerateSchemaSyncSqlReque
             false,
             None,
             req.compare_charset.unwrap_or(true),
+            req.include_database_name,
             req.target_server_version.as_deref(),
         )
         .sync_sql,

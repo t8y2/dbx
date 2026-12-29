@@ -1,6 +1,9 @@
+import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { EditorSelection, findClusterBreak, type EditorState, type SelectionRange } from "@codemirror/state";
 import type { EditorView, MouseSelectionStyle, ViewUpdate } from "@codemirror/view";
 import { analyzeSqlSemanticSelectionRanges, sqlStringContentRangeAt, trimSqlStringWildcardBoundaries, type SqlSemanticSelectionAnalysis, type SqlSemanticSelectionOptions } from "@/lib/editor/sqlSemanticSelectionRanges";
+import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
 export interface QueryEditorStringMouseSelectionOptions extends SqlSemanticSelectionOptions {
   language?: "sql" | "text";
@@ -46,21 +49,42 @@ function groupAt(state: EditorState, position: PointerPosition): SelectionRange 
 }
 
 function semanticOrDefaultRange(state: EditorState, position: PointerPosition, options: SqlSemanticSelectionOptions, analysis: SqlSemanticSelectionAnalysis): SelectionRange {
-  const semantic = sqlStringContentRangeAt(state.doc.toString(), position.pos, position.assoc, options, analysis);
+  const semantic = sqlStringContentRangeAt(sqlDocumentText(state.doc), position.pos, position.assoc, options, analysis);
   if (!semantic) return groupAt(state, position);
-  const trimmed = trimSqlStringWildcardBoundaries(state.doc.toString(), semantic);
+  const trimmed = trimSqlStringWildcardBoundaries(sqlDocumentText(state.doc), semantic);
   return EditorSelection.range(trimmed.from, trimmed.to);
+}
+
+/**
+ * True when the pointer is on or inside a single-line string literal.
+ *
+ * Double-clicking any word asks every registered mouse selection style for a
+ * style, so the full-document string analysis must not run for an ordinary
+ * table name. Tokenizing just the clicked line is enough: a string literal
+ * that could be selected is always closed on one line (`stringContentRange`
+ * rejects literals containing a newline). A line-local false positive only
+ * costs the full analysis that would have run anyway.
+ */
+function lineMayContainStringAt(view: EditorView, position: number, assoc: -1 | 1, options: SqlSemanticSelectionOptions): boolean {
+  const line = view.state.doc.lineAt(Math.min(position, view.state.doc.length));
+  if (!line.text.includes("'") && !line.text.includes('"') && !line.text.includes("$")) return false;
+  const dialect = sqlSemanticDialectFor(options);
+  const bracketQuotedIdentifiers = dialect.identifierQuotes.some((quote) => quote.open === "[" && quote.close === "]");
+  const tokens = tokenizeSqlSemantic(line.text, dialect.id, { squareBracketsAsDelimiters: !bracketQuotedIdentifiers });
+  const character = position - line.from + (assoc < 0 ? -1 : 0);
+  return tokens.some((token) => token.kind === "string" && token.closed !== false && token.span.start <= character && character < token.span.end);
 }
 
 export function createQueryEditorStringMouseSelection(view: EditorView, event: MouseEvent, options: QueryEditorStringMouseSelectionOptions = {}): MouseSelectionStyle | null {
   if (options.selectStringContent === false) return null;
   if (event.button !== 0 || event.detail !== 2 || event.altKey || options.composing || options.language === "text") return null;
   let start = view.posAndSideAtCoords({ x: event.clientX, y: event.clientY }, false);
-  let analysis = analyzeSqlSemanticSelectionRanges(view.state.doc.toString(), options);
-  const semantic = sqlStringContentRangeAt(view.state.doc.toString(), start.pos, start.assoc, options, analysis);
+  if (!lineMayContainStringAt(view, start.pos, start.assoc, options)) return null;
+  let analysis = analyzeSqlSemanticSelectionRanges(sqlDocumentText(view.state.doc), options);
+  const semantic = sqlStringContentRangeAt(sqlDocumentText(view.state.doc), start.pos, start.assoc, options, analysis);
   if (!semantic) return null;
 
-  const trimmed = trimSqlStringWildcardBoundaries(view.state.doc.toString(), semantic);
+  const trimmed = trimSqlStringWildcardBoundaries(sqlDocumentText(view.state.doc), semantic);
   let startRange = EditorSelection.range(trimmed.from, trimmed.to);
   let startSelection = view.state.selection;
   return {
@@ -69,7 +93,7 @@ export function createQueryEditorStringMouseSelection(view: EditorView, event: M
       start = { pos: update.changes.mapPos(start.pos, start.assoc), assoc: start.assoc };
       startRange = startRange.map(update.changes);
       startSelection = startSelection.map(update.changes);
-      analysis = analyzeSqlSemanticSelectionRanges(update.state.doc.toString(), options);
+      analysis = analyzeSqlSemanticSelectionRanges(sqlDocumentText(update.state.doc), options);
     },
     get(currentEvent, extend, multiple) {
       const current = view.posAndSideAtCoords({ x: currentEvent.clientX, y: currentEvent.clientY }, false);

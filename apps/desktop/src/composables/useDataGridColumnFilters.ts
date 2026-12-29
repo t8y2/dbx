@@ -1,3 +1,4 @@
+import { filterGridRowOrder } from "@/lib/dataGrid/gridDisplayRows";
 import { computed, ref, watch, type ComputedRef, type Ref } from "vue";
 import { buildColumnValueFilterCondition, buildColumnValuesFilterCondition, parseFilterValue, removeColumnValueFilterCondition, replaceColumnValueFilterCondition, appendColumnValueFilterCondition } from "@/lib/dataGrid/dataGridColumnFilter";
 import {
@@ -8,7 +9,7 @@ import {
   type DataGridLocalFilterSort,
   dataGridLocalFilterKey,
   dataGridLocalFilterLabel,
-  rowMatchesDataGridLocalColumnFilters,
+  createLocalColumnMatcher,
   type DataGridLocalFilterOption,
 } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import type { DataGridCachedServerColumnFilter } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
@@ -57,6 +58,7 @@ export interface UseDataGridColumnFiltersOptions {
   whereFilterInput: Ref<string>;
   getConnectionConfig: () => Pick<ConnectionConfig, "driver_profile" | "query_timeout_secs" | "query_timeout_inherit"> | undefined;
   getIdentifierQuote: () => string | undefined;
+  getCompatibilityMode: () => string | undefined;
   getGlobalQueryTimeoutSecs: () => number | undefined;
   /**
    * #13237: in-memory value filters for grids that cannot re-query (query
@@ -131,14 +133,15 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
   function buildLocalFilterOptions(columnIndex: number): DataGridLocalFilterOption[] {
     const result = options.getResult();
     const otherFilters = Object.fromEntries(Object.entries(state.localColumnFilters.value).filter(([index]) => Number(index) !== columnIndex));
+    const matchesOtherFilters = createLocalColumnMatcher(otherFilters);
     const filteredOptions = buildDataGridLocalFilterOptions({
       rows: result.rows,
       newRows: options.getNewRows(),
       columnIndex,
       getRowData: options.getRowData,
       formatValue: options.formatValue,
-      includeRow: (row, sourceIndex) => rowMatchesDataGridLocalColumnFilters(options.getRowData(row, sourceIndex), otherFilters),
-      includeNewRow: (row) => rowMatchesDataGridLocalColumnFilters(row, otherFilters),
+      includeRow: (row, sourceIndex) => matchesOtherFilters(options.getRowData(row, sourceIndex)),
+      includeNewRow: matchesOtherFilters,
     });
     const knownKeys = new Set(filteredOptions.map((option) => option.key));
     const selectedKeys = state.localColumnFilters.value[columnIndex];
@@ -178,12 +181,14 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     })),
   );
 
+  const localMatcher = computed(() => createLocalColumnMatcher(state.localColumnFilters.value));
   const localFilteredRows = computed(() => {
     const rows = options.getResult().rows;
-    if (!hasLocalColumnFilters.value) return rows.map((_, index) => index);
-    return rows.flatMap((row, index) => (rowMatchesDataGridLocalColumnFilters(options.getRowData(row, index), state.localColumnFilters.value) ? [index] : []));
+    if (!hasLocalColumnFilters.value) return rows.length;
+    const matches = localMatcher.value;
+    return filterGridRowOrder(rows.length, (index) => matches(options.getRowData(rows[index], index)));
   });
-  const rowMatchesLocalColumnFilters = (data: CellValue[]) => rowMatchesDataGridLocalColumnFilters(data, state.localColumnFilters.value);
+  const rowMatchesLocalColumnFilters = (data: CellValue[]) => localMatcher.value(data);
 
   const localFilterAllOptions = computed(() => {
     if (state.localFilterDraft.value?.mode === "server") return serverFilterOptions.value;
@@ -367,6 +372,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const condition = await buildColumnValuesFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
+      compatibilityMode: options.getCompatibilityMode(),
       columnName,
       columnInfo: resolveFilterColumnInfo(draft.columnIndex, columnName),
       values,
@@ -394,6 +400,7 @@ export function useDataGridColumnFilters(options: UseDataGridColumnFiltersOption
     const condition = await buildColumnValueFilterCondition({
       databaseType: options.resolvedDatabaseType.value,
       identifierQuote: options.getIdentifierQuote(),
+      compatibilityMode: options.getCompatibilityMode(),
       columnName,
       columnInfo,
       rawValue: localFilterTypedValue.value,

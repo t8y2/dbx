@@ -4,7 +4,8 @@ description: Sync DBX connections, settings, and saved SQL with WebDAV, GitHub G
 ---
 
 <Callout type="info">
-DBX can package connections, application settings, and saved SQL into a snapshot. Desktop can sync through WebDAV or private snippets, while Web/Docker can sync through WebDAV and restore the snapshot in another DBX instance.
+DBX can package connections, application settings, and saved SQL into a snapshot. Desktop and Web/Docker can sync through WebDAV or private snippets and restore the snapshot in another DBX instance.
+On Web and Docker, upload and download snippet snapshots manually. Snapshots are never merged automatically.
 </Callout>
 
 <Callout type="warn">Cloud Sync backs up DBX configuration. It does not read or back up the business databases behind your connections. Use [Database Export](/en/docs/database-export) for schema and data, or [Database Backup](/en/docs/database-backup) for scheduled Desktop MySQL/PostgreSQL backups.</Callout>
@@ -12,7 +13,7 @@ DBX can package connections, application settings, and saved SQL into a snapshot
 Choose a provider under **Settings → Sync**:
 
 - **WebDAV**: Best when you already use a NAS, Nextcloud, or another WebDAV service. Supports scheduled uploads.
-- **GitHub / Gitee / GitLab snippets**: Stores the snapshot in a private snippet, including on self-managed GitLab. It is currently exposed in Desktop only; uploads and downloads are manual and never merge automatically.
+- **GitHub / Gitee / GitLab snippets**: Stores the snapshot in a private snippet, including on self-managed GitLab. Desktop supports scheduled uploads. Downloads still require manual confirmation.
 
 ## What Is Synchronized
 
@@ -150,7 +151,9 @@ GitLab Snippets are **not** GitLab repository file sync. Each instance keeps its
 
 ## Sync Password and Secrets
 
-GitHub Gist, Gitee, and GitLab snippets always encrypt the entire snapshot with a **snippet encryption password**. The password is never uploaded or saved and cannot be recovered. This password is independent from the password that encrypts optional synced credentials.
+GitHub Gist, Gitee, and GitLab snippets always encrypt the entire snapshot with a **snippet encryption password**. This password is separate from the password for synced credentials. If you select **Store the encryption password securely on this device**, DBX encrypts it with a device-local key before saving it.
+
+For scheduled uploads, save both the access token and the snippet encryption password on the same device. Manually upload or download a snapshot without credentials once. **Test** checks access and saves the credentials you selected, but only a successful upload or download establishes the remote version for automatic uploads.
 
 Snapshots exclude credentials by default. To restore passwords on another device:
 
@@ -159,7 +162,7 @@ Snapshots exclude credentials by default. To restore passwords on another device
 3. Upload the snapshot.
 4. On another device, enable **Restore encrypted credentials when downloading** and enter the same credentials password. Leave it off to keep local passwords unchanged.
 
-DBX derives the encryption key with **Argon2id** and uses **AES-256-GCM** encryption. Provider access tokens are encrypted with a device-local key and are never written to `dbx-sync.json`.
+DBX derives the encryption key with **Argon2id** and uses **AES-256-GCM** encryption. Automatic uploads exclude access tokens and snippet encryption passwords. If you select **Saved sync service credentials** during a manual upload, DBX encrypts those saved credentials and includes them in the snapshot.
 
 <Callout type="warn">
 Neither password can be recovered. An encrypted snippet cannot be restored without its snippet encryption password. For WebDAV, a snapshot without encrypted secrets can still be restored without a passphrase.
@@ -195,4 +198,8 @@ DBX stores it automatically. You can also find it in the URL of the GitHub Gist 
 
 ### Can multiple devices synchronize automatically?
 
-Snippet synchronization currently uses manual upload and download and does not merge concurrent changes. Download the latest snapshot before uploading to avoid replacing changes from another device.
+Enable automatic uploads on only one device per snippet. DBX does not merge concurrent changes. Download the latest snapshot before uploading to avoid replacing changes from another device.
+
+### Why did automatic uploads pause?
+
+Automatic uploads exclude encrypted credentials. If the remote snapshot contains credentials, DBX pauses automatic uploads to preserve them. Sync that snippet manually. For scheduled uploads, you can create a separate snippet without credentials, upload it manually once, then enable automatic uploads.

@@ -1,3 +1,22 @@
+import type { DatabaseType } from "@/types/database";
+
+export type DdlDisplayMode = "formatted" | "original";
+
+export const DEFAULT_DDL_DISPLAY_MODE: DdlDisplayMode = "formatted";
+
+export function normalizeDdlDisplayMode(value: unknown): DdlDisplayMode {
+  return value === "original" ? "original" : DEFAULT_DDL_DISPLAY_MODE;
+}
+
+/**
+ * Resolves the initial DDL display mode when opening a dialog or tab.
+ * Doris tables start in raw mode so massive partition DDLs format on demand instead of blocking open.
+ */
+export function resolveInitialDdlDisplayMode(preferred: DdlDisplayMode | undefined, databaseType?: DatabaseType): DdlDisplayMode {
+  if (databaseType === "doris") return "original";
+  return normalizeDdlDisplayMode(preferred);
+}
+
 /**
  * Per-surface DDL text choices: the storage clause, the compact SQL pass and the
  * separate-index DDL.

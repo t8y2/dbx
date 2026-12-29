@@ -45,6 +45,9 @@ pub enum Error {
     /// Neither the platform nor the fallback platform was found in the updater JSON response.
     #[error("None of the fallback platforms `{0:?}` were found in the response `platforms` object")]
     TargetsNotFound(Vec<String>),
+    /// Preserve server retry hints so callers can schedule cancellable retries.
+    #[error("Download request failed with status: 429 Too Many Requests")]
+    RateLimited { retry_after: Option<String>, reset: Option<String> },
     /// Download failed
     #[error("`{0}`")]
     Network(String),

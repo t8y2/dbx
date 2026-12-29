@@ -6034,6 +6034,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn hologres_display_explains_unavailable_or_empty_scripts_without_hiding_the_cause() {
+        for (result, reason) in [
+            (Err("function does not exist".to_string()), "function does not exist"),
+            (Ok(None), "empty definition"),
+            (Ok(Some("  ".to_string())), "empty definition"),
+        ] {
+            let error = super::hologres_display_definition(result).unwrap_err();
+            assert!(error.contains(reason) && error.contains("hg_toolkit"));
+        }
+        let ddl = "CREATE TABLE t (n int);";
+        assert_eq!(super::hologres_display_definition(Ok(Some(ddl.to_string()))).unwrap(), ddl);
+    }
+
+    #[test]
     fn hologres_ddl_encodes_a_single_qualified_relation_argument() {
         assert_eq!(super::hologres_ddl_target("sales", "Orders"), r#""sales"."Orders""#);
         assert_eq!(super::hologres_ddl_target("a.b", "O'Brien"), r#""a.b"."O'Brien""#);
@@ -13490,15 +13504,12 @@ async fn get_table_ddl_once(
             if db_config.as_ref().is_some_and(|config| use_hologres_display_ddl(config, &options)) {
                 let client = db::postgres::checkout_postgres_client(p, None, db::connection_timeout()).await?;
                 let target = hologres_ddl_target(schema, table);
-                let row = client
+                let ddl = client
                     .query_one("SELECT hg_dump_script($1::text)", &[&target])
                     .await
-                    .map_err(db::postgres::pg_error_to_string_plain)?;
-                return row
-                    .try_get::<_, Option<String>>(0)
-                    .map_err(db::postgres::pg_error_to_string_plain)?
-                    .filter(|ddl| !ddl.trim().is_empty())
-                    .ok_or_else(|| "Hologres hg_dump_script returned an empty definition".to_string());
+                    .and_then(|row| row.try_get::<_, Option<String>>(0))
+                    .map_err(db::postgres::pg_error_to_string_plain);
+                return hologres_display_definition(ddl);
             }
             if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
                 greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
@@ -13605,6 +13616,13 @@ fn use_hologres_display_ddl(config: &ConnectionConfig, options: &TableDdlOptions
                     .product_version
                     .as_deref()
                     .is_some_and(|version| version.to_ascii_lowercase().contains("hologres"))
+        })
+}
+
+fn hologres_display_definition(ddl: Result<Option<String>, String>) -> Result<String, String> {
+    ddl.and_then(|value| value.filter(|sql| !sql.trim().is_empty()).ok_or_else(|| "empty definition".to_string()))
+        .map_err(|reason| {
+            format!("Hologres hg_dump_script failed: {reason}. Check that hg_toolkit is installed and you can run hg_dump_script.")
         })
 }
 

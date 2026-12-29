@@ -3359,16 +3359,6 @@ impl DbxMcpServer {
                 format!("Cursor \"{cursor_id}\" is outside the active MCP schema scope."),
             );
         }
-        if let Some(scoped_db) = self.scope.database.as_deref() {
-            if owner.database != scoped_db {
-                return tool_error(
-                    "DATABASE_OUT_OF_SCOPE",
-                    format!(
-                        "Cursor \"{cursor_id}\" belongs to a database outside the scoped database \"{scoped_db}\"."
-                    ),
-                );
-            }
-        }
         let requested_session_id = request.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty());
         if let Some(req_sid) = requested_session_id {
             if owner.session_id.as_deref() != Some(req_sid) {
@@ -3396,16 +3386,27 @@ impl DbxMcpServer {
             None
         };
 
+        // The cursor is bound to the verified catalog. Only the session checked
+        // above can also establish its original selector as an exact match.
+        let matches_cursor_database = |database: &str| {
+            owner.database == database || cursor_session.as_ref().is_some_and(|session| session.database == database)
+        };
+        if let Some(scoped_db) = self.scope.database.as_deref() {
+            if !matches_cursor_database(scoped_db) {
+                return tool_error(
+                    "DATABASE_OUT_OF_SCOPE",
+                    format!(
+                        "Cursor \"{cursor_id}\" belongs to a database outside the scoped database \"{scoped_db}\"."
+                    ),
+                );
+            }
+        }
         if let Some(requested_database) = request.database.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
             let resolved_database = match self.resolve_database(Some(requested_database.to_string()), &resolved) {
                 Ok(database) => database,
                 Err(error) => return error,
             };
-            // A transaction cursor is owned by the verified catalog, but clients
-            // may repeat the original login selector, just as on page one.
-            if resolved_database != owner.database
-                && !cursor_session.as_ref().is_some_and(|session| session.database == resolved_database)
-            {
+            if !matches_cursor_database(&resolved_database) {
                 return tool_error(
                     "CURSOR_DATABASE_MISMATCH",
                     format!(
@@ -15243,12 +15244,24 @@ mod tests {
 
     #[tokio::test]
     async fn sqlserver_cursor_uses_verified_catalog_and_accepts_the_login_selector() {
+        check_sqlserver_cursor_selector(None, Some("app")).await;
+        check_sqlserver_cursor_selector(None, Some("App")).await;
+    }
+
+    #[tokio::test]
+    async fn sqlserver_scoped_cursor_accepts_the_login_selector_with_or_without_a_database_argument() {
+        check_sqlserver_cursor_selector(Some("app"), None).await;
+        check_sqlserver_cursor_selector(Some("app"), Some("app")).await;
+    }
+
+    async fn check_sqlserver_cursor_selector(scoped: Option<&str>, requested: Option<&str>) {
         let backend = Arc::new(FakeBackend {
             connections: vec![connection("sqlserver", "sqlserver", "sqlserver", "app")],
             transaction_database: Some("App".into()),
             ..Default::default()
         });
-        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+        let scope = McpScope { database: scoped.map(str::to_owned), ..Default::default() };
+        let server = DbxMcpServer::with_runtime_options(backend, scope, false);
         let opened = server
             .open_session(Parameters(OpenSessionRequest {
                 selector: selector("sqlserver"),
@@ -15264,7 +15277,7 @@ mod tests {
             session_id: Some(session_id.clone()),
             schema: None,
             sql: "SELECT id FROM items".into(),
-            allow_database_switch: true,
+            allow_database_switch: scoped.is_none(),
             was_read_only_sql: true,
             auth_generation: None,
         };
@@ -15273,10 +15286,10 @@ mod tests {
         result.column_types = vec!["integer".into()];
         result.rows = vec![vec![json!(1)], vec![json!(2)]];
         let cursor = server.initial_cursor_page(owner, result, 1).await.unwrap().next_cursor.unwrap();
-        let request = |database: &str| {
+        let request = |database: Option<&str>| {
             Parameters(ExecuteQueryRequest {
                 selector: selector("sqlserver"),
-                database: Some(database.to_owned()),
+                database: database.map(str::to_owned),
                 sql: None,
                 cursor: Some(cursor.clone()),
                 session_id: Some(session_id.clone()),
@@ -15286,9 +15299,20 @@ mod tests {
                 timeout_secs: None,
             })
         };
-        let wrong = server.execute_query(request("other")).await;
-        assert!(result_text(&wrong).contains("CURSOR_DATABASE_MISMATCH"), "{}", result_text(&wrong));
-        let next = server.execute_query(request("app")).await;
+        // A third spelling is neither the verified catalog nor the original selector.
+        let mut other_scope = server.clone();
+        other_scope.scope.database = Some("APP".into());
+        let denied = other_scope.execute_query(request(None)).await;
+        assert!(result_text(&denied).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&denied));
+        let wrong = server.execute_query(request(Some("other"))).await;
+        let expected = if scoped.is_some() { "DATABASE_OUT_OF_SCOPE" } else { "CURSOR_DATABASE_MISMATCH" };
+        assert!(result_text(&wrong).contains(expected), "{}", result_text(&wrong));
+        if scoped.is_some() {
+            // An explicit argument must still match the configured scope, as on page one.
+            let outside = server.execute_query(request(Some("App"))).await;
+            assert!(result_text(&outside).contains("DATABASE_OUT_OF_SCOPE"), "{}", result_text(&outside));
+        }
+        let next = server.execute_query(request(requested)).await;
         assert!(!next.is_error.unwrap_or(false), "{}", result_text(&next));
         server.close_session(Parameters(CloseSessionRequest { session_id })).await;
     }

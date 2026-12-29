@@ -7142,6 +7142,96 @@ test("mongo use-only execution updates the tab without reconnecting", async () =
   }
 });
 
+for (const [tableType, identity, orderBy] of [
+  ["TABLE", ["_vid"], "`score` DESC, `_vid`"],
+  ["VIEW", ["_src", "_dst", "_rank"], "`_src`, `_dst`, `_rank`"],
+] as const) {
+  test(`Nebula table data export pages ${tableType} by graph identity and respects the row limit`, async () => {
+    const restoreStorage = installMemoryStorage();
+    setActivePinia(createPinia());
+    const originalFetch = globalThis.fetch;
+    try {
+      useSettingsStore().updateEditorSettings({ exportBatchSize: 100, exportRowLimitEnabled: true, exportRowLimit: 105 });
+      useConnectionStore().addEphemeralConnection({ ...conn("nebula"), db_type: "nebula" });
+      const store = useQueryStore();
+      const id = store.createTab("nebula", "sports", "player", "data", "");
+      const tab = store.tabs.find((item) => item.id === id)!;
+      const columns = [...identity, "score"];
+      if (tableType === "TABLE") tab.orderByInput = "`score` DESC";
+      tab.tableMeta = { tableName: "player", tableType, columns: [{ name: "score", data_type: "int", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], primaryKeys: [] };
+      tab.result = { columns, rows: [], affected_rows: 0, execution_time_ms: 1 };
+      const pages: Array<[number, number]> = [];
+      const match = tableType === "VIEW" ? "MATCH ()-[e:`player`]->() RETURN src(e) AS `_src`, dst(e) AS `_dst`, rank(e) AS `_rank`, e.`score` AS `score`" : "MATCH (v:`player`) RETURN id(v) AS `_vid`, v.`player`.`score` AS `score`";
+      globalThis.fetch = withConnectionHealthMock(async (input, init) => {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (String(input) === "/api/query/build-table-select-sql") {
+          const options = body.options;
+          assert.equal(options.databaseType, "nebula");
+          assert.equal(options.tableType, tableType);
+          assert.deepEqual(options.columns, ["score"]);
+          assert.equal(options.orderBy, orderBy);
+          pages.push([options.offset, options.limit]);
+          const skip = options.offset ? ` SKIP ${options.offset}` : "";
+          return Response.json(`${match} ORDER BY ${options.orderBy}${skip} LIMIT ${options.limit};`);
+        }
+        if (String(input) === "/api/query/execute-multi") {
+          const [offset, limit] = pages.at(-1)!;
+          assert.equal(body.database, "sports");
+          assert.equal(body.sql, `${match} ORDER BY ${orderBy}${offset ? " SKIP 100" : ""} LIMIT ${limit};`);
+          assert.equal(body.maxRows, limit);
+          const rows = Array.from({ length: limit }, (_, i) => [...(tableType === "VIEW" ? ["a", "b"] : []), i + offset, 1000 + i + offset]);
+          return Response.json([{ columns, rows, affected_rows: 0, execution_time_ms: 1 }]);
+        }
+        return Response.json(null);
+      });
+
+      const result = tableType === "VIEW" ? await store.captureTabResultForExport(id)!() : await store.fetchTabResultForExport(id);
+      assert.deepEqual(pages, [
+        [0, 100],
+        [100, 5],
+      ]);
+      assert.deepEqual(result?.columns, columns);
+      assert.equal(result?.rows.length, 105);
+      assert.deepEqual(result?.rows.at(-1), tableType === "VIEW" ? ["a", "b", 104, 1104] : [104, 1104]);
+    } finally {
+      globalThis.fetch = originalFetch;
+      restoreStorage();
+    }
+  });
+}
+
+test("Nebula table data export decodes graph cells and rejects incomplete pages", async () => {
+  const restoreStorage = installMemoryStorage();
+  setActivePinia(createPinia());
+  const originalFetch = globalThis.fetch;
+  try {
+    useConnectionStore().addEphemeralConnection({ ...conn("nebula"), db_type: "nebula" });
+    const store = useQueryStore();
+    const id = store.createTab("nebula", "sports", "player", "data", "");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    const columns = ["_vid", "vertex"];
+    tab.tableMeta = { tableName: "player", tableType: "TABLE", columns: [], primaryKeys: [] };
+    tab.result = { columns, rows: [], affected_rows: 0, execution_time_ms: 1 };
+    const vertex = { __dbx_graph_cell: "nebula-v1", kind: "vertex", display: "(a)", nodes: [], edges: [] };
+    let page: Partial<QueryResult> = {};
+    globalThis.fetch = withConnectionHealthMock(async (input) => {
+      if (String(input) === "/api/query/build-table-select-sql") return Response.json("MATCH (v:`player`) RETURN id(v) AS `_vid`, v AS `vertex` ORDER BY `_vid` LIMIT 2000;");
+      if (String(input) === "/api/query/execute-multi") return Response.json([{ columns, rows: [["a", vertex]], affected_rows: 0, execution_time_ms: 1, ...page }]);
+      return Response.json(null);
+    });
+    assert.deepEqual((await store.fetchTabResultForExport(id))?.rows, [["a", "(a)"]]);
+    page = { truncated: true };
+    await assert.rejects(store.fetchTabResultForExport(id));
+    page = { rows: [["a"]] };
+    await assert.rejects(store.fetchTabResultForExport(id));
+    page = { execution_error: true, rows: [["graph read failed"]] };
+    await assert.rejects(store.fetchTabResultForExport(id), /graph read failed/);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("table data export fetches every filtered page", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());

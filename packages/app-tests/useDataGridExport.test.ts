@@ -230,8 +230,9 @@ function buildExportHarness(
 
 function buildTableDataExportHarness(
   options: {
-    databaseType?: "mysql" | "postgres";
+    databaseType?: "mysql" | "postgres" | "nebula";
     tableType?: string;
+    columns?: string[];
     displayValue?: (value: any, columnIndex: number) => string;
     hasColumnFormatter?: (columnIndex: number) => boolean;
     applyColumnFormattersOnExport?: any;
@@ -252,7 +253,7 @@ function buildTableDataExportHarness(
   const exportCancelHandler = ref<(() => Promise<void>) | null>(null);
 
   const composable = useDataGridExport({
-    columns: computed(() => ["id", "name"]),
+    columns: computed(() => options.columns ?? ["id", "name"]),
     displayItems: computed(() => [
       { id: 1, data: [1, "Ada"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "" },
       { id: 2, data: [2, "Lin"], isNew: false, isDeleted: false, isDirtyCol: [false, false], status: "" },
@@ -1422,6 +1423,38 @@ test("cancelled query result CSV export clears the cancel handler without using 
   assert.equal(exportProgressState.value.status, "Cancelled");
   assert.equal(exportProgressState.value.errorMessage, "Export cancelled");
   assert.equal(exportCancelHandler.value, null);
+});
+
+test("Nebula table data CSV export preserves the graph identity columns and their values", async () => {
+  const restoreStorage = installMemoryStorage();
+  try {
+    const columns = ["_src", "_dst", "_rank", "since"];
+    const rows = [
+      ["p1", "p2", 0, 2024],
+      ["p1", "p2", 1, 2025],
+    ];
+    const fullExportResult = vi.fn(async () => ({ columns, rows }));
+    const { composable } = buildTableDataExportHarness({ databaseType: "nebula", tableType: "VIEW", columns, fullExportResult });
+
+    await composable.exportCsv();
+
+    assert.equal(apiMock.startTableExport.mock.calls.length, 0);
+    assert.equal(fullExportResult.mock.calls.length, 1);
+    assert.equal(apiMock.exportQueryResultCsv.mock.calls.length, 1);
+    assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls[0].slice(1, 3), [columns, rows]);
+
+    await composable.exportCsv({ columnIndexes: [3, 2] });
+    assert.equal(apiMock.startTableExport.mock.calls.length, 0);
+    assert.deepEqual(apiMock.exportQueryResultCsv.mock.calls[1].slice(1, 3), [
+      ["since", "_rank"],
+      [
+        [2024, 0],
+        [2025, 1],
+      ],
+    ]);
+  } finally {
+    restoreStorage();
+  }
 });
 
 test("table data export leaves row limit unset by default", async () => {

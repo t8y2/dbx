@@ -596,9 +596,9 @@ function annotateQueryResultSources(
   let sqlServerSources = sqlServerStatements
     ? (() => {
         let batchDatabase = sourceDatabase;
-        return sqlServerStatements.flatMap((statement) => {
+        return sqlServerStatements.flatMap((statement, index) => {
           if (statement.keyword === "SELECT") {
-            const variableSource = "replayBlocked" in statement ? statement : undefined;
+            const variableSource = variableSources?.[index];
             return [{ ...statement, database: batchDatabase, preamble: variableSource?.preamble, replayBlocked: variableSource?.replayBlocked }];
           }
           // Apply any silent `USE db` statements that ran earlier in the batch

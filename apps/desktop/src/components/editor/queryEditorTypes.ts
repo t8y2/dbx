@@ -12,6 +12,7 @@ export interface QueryEditorProps {
   /** Identity of the tab owning the document. Changing it swaps in that tab's cached editor state (fresh undo history on first visit). */
   tabId?: string;
   bookmarkLines?: number[];
+  compilerErrorLines?: number[];
   /** When present, identifies the document these persisted lines already map to. */
   bookmarkDocument?: string;
   connectionId?: string;
@@ -24,6 +25,8 @@ export interface QueryEditorProps {
   packageSource?: OraclePackageSourceContext;
   debugRoutine?: { schema?: string; name: string; objectType: "PROCEDURE" | "FUNCTION" };
   clientSessionId?: string;
+  txnSessionId?: string;
+  autoCommit?: boolean;
   completionContextVersion?: number;
   databaseType?: DatabaseType;
   dialect?: "mysql" | "postgres" | "sqlserver";
@@ -48,12 +51,15 @@ export interface QueryEditorProps {
   enableExplainShortcut?: boolean;
   canExplain?: boolean;
   isExecuting?: boolean;
+  isCancelling?: boolean;
   initialViewport?: { scrollTop: number; scrollLeft: number };
   initialSelection?: { anchor: number; head: number };
   rememberFolds?: boolean;
   initialFolds?: SavedSqlEditorFoldSnapshot;
   revealRequest?: { id: number; line: number; column?: number };
   statementExecutionMarkers?: StatementExecutionMarker[];
+  /** Baseline source text for object source diff markers (undefined disables diff markers). */
+  diffBaseline?: string;
   /** MongoDB query tabs: SQL mode uses the SQL statement splitter and formatter. */
   mongoQueryLanguage?: MongoQueryLanguage;
 }

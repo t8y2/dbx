@@ -79,4 +79,23 @@ describe("buildExplainPlanSvg", () => {
     expect(svg).toContain("96M");
     expect(svg).toContain("Predicate: name = &apos;A&amp;B&apos;");
   });
+
+  it("exports a SQL Server clustered index seek without renaming it as a scan", () => {
+    const svg = buildExplainPlanSvg(
+      [
+        planNode({
+          id: "1",
+          nodeType: "Clustered Index Seek",
+          relation: "dbo.dtb_proProduct",
+          index: "PK_dtb_proProduct",
+          cost: "0.0032831",
+          rows: "1",
+        }),
+      ],
+      labels,
+    );
+
+    expect(svg).toContain("Clustered Index Seek");
+    expect(svg).not.toContain("Index Scan");
+  });
 });

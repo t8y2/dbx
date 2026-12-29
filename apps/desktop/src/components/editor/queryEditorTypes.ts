@@ -25,8 +25,6 @@ export interface QueryEditorProps {
   packageSource?: OraclePackageSourceContext;
   debugRoutine?: { schema?: string; name: string; objectType: "PROCEDURE" | "FUNCTION" };
   clientSessionId?: string;
-  txnSessionId?: string;
-  autoCommit?: boolean;
   completionContextVersion?: number;
   databaseType?: DatabaseType;
   dialect?: "mysql" | "postgres" | "sqlserver";
@@ -51,7 +49,6 @@ export interface QueryEditorProps {
   enableExplainShortcut?: boolean;
   canExplain?: boolean;
   isExecuting?: boolean;
-  isCancelling?: boolean;
   initialViewport?: { scrollTop: number; scrollLeft: number };
   initialSelection?: { anchor: number; head: number };
   rememberFolds?: boolean;

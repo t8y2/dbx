@@ -3675,23 +3675,33 @@ async fn execute_sql_statement_with_options_typed_inner(
 
     let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
     if sqlserver_statement_needs_private_session(state, &pool_key, sql, &options).await {
-        let session = SqlServerPrivateSession::open(state, connection_id, pool_database)
-            .await
-            .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
-        let result = do_execute_typed(
-            state,
-            &session.pool_key,
-            mysql_dialect,
-            Some(database),
-            sql,
-            schema,
-            cancel_token,
-            options,
-            transaction_outcome,
-        )
-        .await;
-        session.close(state).await;
-        return result.map_err(|error| error.with_omitted_sql_context(sql));
+        let mut retried = false;
+        loop {
+            let session = SqlServerPrivateSession::open(state, connection_id, pool_database)
+                .await
+                .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+            let result = do_execute_typed(
+                state,
+                &session.pool_key,
+                mysql_dialect,
+                Some(database),
+                sql,
+                schema,
+                cancel_token.clone(),
+                options.clone(),
+                transaction_outcome,
+            )
+            .await;
+            session.close(state).await;
+            let reconnect = result.as_ref().err().is_some_and(|error| {
+                matches!(query_execution_error_action(db_type, sql, error), PoolErrorAction::ReconnectAndRetry)
+            });
+            if reconnect && !retried && !is_canceled(&cancel_token) {
+                retried = true;
+                continue;
+            }
+            return result.map_err(|error| error.with_omitted_sql_context(sql));
+        }
     }
     let result = do_execute_typed(
         state,
@@ -6077,6 +6087,14 @@ async fn sqlserver_statement_needs_private_session(
         && (db::sqlserver::batch_sets_session_options(sql) || db::sqlserver::batch_switches_database(sql))
 }
 
+/// Like `sqlserver_statement_needs_private_session` for statements that run together on a shared pool.
+async fn sqlserver_statements_need_private_session(state: &AppState, pool_key: &str, statements: &[String]) -> bool {
+    statements
+        .iter()
+        .any(|sql| db::sqlserver::batch_sets_session_options(sql) || db::sqlserver::batch_switches_database(sql))
+        && matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(_)))
+}
+
 /// A connection that serves one script and is closed after it, however the script ends.
 ///
 /// Requests that already wait for the shared connection hold on to it even after it left the pool,
@@ -6419,13 +6437,56 @@ async fn execute_statements_inner(
             .await
             .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?
     };
+    if !sqlserver_statements_need_private_session(state, &pool_key, statements).await {
+        return execute_statements_on_pool(
+            state,
+            &pool_key,
+            connection_id,
+            database,
+            statements,
+            schema,
+            timeout_secs,
+            false,
+        )
+        .await;
+    }
+    let session = SqlServerPrivateSession::open(state, connection_id, query_pool_database(database, None))
+        .await
+        .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
+    let result = execute_statements_on_pool(
+        state,
+        &session.pool_key,
+        connection_id,
+        database,
+        statements,
+        schema,
+        timeout_secs,
+        true,
+    )
+    .await;
+    session.close(state).await;
+    result
+}
 
+/// Runs statements one by one. The caller closes a private session, so a lost one is not replaced here.
+#[allow(clippy::too_many_arguments)]
+async fn execute_statements_on_pool(
+    state: &AppState,
+    pool_key: &str,
+    connection_id: &str,
+    database: &str,
+    statements: &[String],
+    schema: Option<&str>,
+    timeout_secs: Option<u64>,
+    private_session: bool,
+) -> Result<db::QueryResult, String> {
+    let sql_ctx = statements.first().map(|s| s.as_str()).unwrap_or("");
     let mut total_affected: u64 = 0;
     let start = std::time::Instant::now();
     let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
 
     let agent_client = {
-        let pool_handle = state.pool_handle(&pool_key).await;
+        let pool_handle = state.pool_handle(pool_key).await;
         match pool_handle.as_ref() {
             Some(PoolKind::Agent(client)) => Some(client.clone()),
             _ => None,
@@ -6433,8 +6494,8 @@ async fn execute_statements_inner(
     };
     if let Some(client) = agent_client {
         let source_client = client.clone();
-        check_read_only_for_connection_multi(state, &pool_key, statements).await?;
-        let db_type = connection_database_type_for_pool_key(state, &pool_key).await;
+        check_read_only_for_connection_multi(state, pool_key, statements).await?;
+        let db_type = connection_database_type_for_pool_key(state, pool_key).await;
         let execution_schema = schema_for_execution_context(db_type, schema);
         let rewritten_statements;
         let statements = if qualifies_unqualified_agent_relations(db_type) {
@@ -6469,7 +6530,7 @@ async fn execute_statements_inner(
                 } else {
                     discard_agent_pool_after_typed_error(
                         state,
-                        &pool_key,
+                        pool_key,
                         &source_client,
                         &err,
                         RecoveryScope::UserOperation,
@@ -6484,7 +6545,7 @@ async fn execute_statements_inner(
     for (i, sql) in statements.iter().enumerate() {
         match do_execute(
             state,
-            &pool_key,
+            pool_key,
             mysql_dialect,
             Some(database),
             sql,
@@ -6500,6 +6561,7 @@ async fn execute_statements_inner(
             Err(e) => {
                 let db_type = connection_database_type(state, connection_id).await;
                 match pool_error_action(db_type, &e) {
+                    _ if private_session => {}
                     PoolErrorAction::ReconnectAndRetry => {
                         let db_opt = if database.is_empty() { None } else { Some(database) };
                         let _ = state.reconnect_pool(connection_id, db_opt).await;
@@ -6507,7 +6569,7 @@ async fn execute_statements_inner(
                     PoolErrorAction::Discard
                         if !db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type)) =>
                     {
-                        let _ = state.remove_pool_by_key(&pool_key).await;
+                        let _ = state.remove_pool_by_key(pool_key).await;
                     }
                     PoolErrorAction::Discard | PoolErrorAction::Keep => {}
                 }
@@ -6812,9 +6874,19 @@ pub async fn execute_schema_diff_deploy(
         { state.pool_handle(&pool_key).await.as_ref().is_some_and(pool_kind_has_transactional_path) };
     let atomicity = classify_schema_diff_atomicity(db_type, &parsed, has_transactional_path);
 
-    match execute_statements_in_transaction_on_pool(state, &pool_key, connection_id, database, &parsed, schema, None)
-        .await
-    {
+    let result = execute_statements_in_transaction_on_shared_pool(
+        state,
+        &pool_key,
+        connection_id,
+        database,
+        &parsed,
+        schema,
+        None,
+        None,
+    )
+    .await
+    .map_err(QueryExecutionError::into_legacy_string);
+    match result {
         Ok(result) => SchemaDiffDeployResult {
             transaction_id: tx_id,
             status: crate::two_phase_commit::TransactionStatus::Committed.as_str().to_string(),
@@ -6897,7 +6969,7 @@ pub async fn execute_statements_in_transaction_typed(
         .await
         .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
 
-    execute_statements_in_transaction_on_pool_typed(
+    execute_statements_in_transaction_on_shared_pool(
         state,
         &pool_key,
         connection_id,
@@ -6908,6 +6980,45 @@ pub async fn execute_statements_in_transaction_typed(
         timeout_secs,
     )
     .await
+}
+
+/// Runs a transaction for a caller without a session of its own.
+/// Statements that would change the shared SQL Server session run on a private one.
+#[allow(clippy::too_many_arguments)]
+async fn execute_statements_in_transaction_on_shared_pool(
+    state: &AppState,
+    pool_key: &str,
+    connection_id: &str,
+    database: &str,
+    statements: &[String],
+    schema: Option<&str>,
+    catalog: Option<&str>,
+    timeout_secs: Option<u64>,
+) -> Result<db::QueryResult, QueryExecutionError> {
+    let session = if sqlserver_statements_need_private_session(state, pool_key, statements).await {
+        let sql_ctx = statements.first().map(|s| s.as_str()).unwrap_or("");
+        let session = SqlServerPrivateSession::open(state, connection_id, query_pool_database(database, catalog))
+            .await
+            .map_err(|e| query_error_with_omitted_sql_context(&e, sql_ctx))?;
+        Some(session)
+    } else {
+        None
+    };
+    let result = execute_statements_in_transaction_on_pool_typed(
+        state,
+        session.as_ref().map_or(pool_key, |session| session.pool_key.as_str()),
+        connection_id,
+        database,
+        statements,
+        schema,
+        catalog,
+        timeout_secs,
+    )
+    .await;
+    if let Some(session) = session {
+        session.close(state).await;
+    }
+    result
 }
 
 /// Execute multiple SQL statements transactionally on an already-resolved pool.

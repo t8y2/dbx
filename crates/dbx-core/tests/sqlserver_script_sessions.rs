@@ -1,11 +1,15 @@
+#![recursion_limit = "256"]
 //! A `GO` script owns its SQL Server session until the session is clean again.
 //!
 //! The tests run against a small TDS server, so they need no database. It keeps a database and a
 //! `DATEFIRST` for each connection and reports them for `SELECT SESSION_STATE`.
 use dbx_core::connection::AppState;
 use dbx_core::models::connection::ConnectionConfig;
-use dbx_core::query::{execute_multi_core_with_options, execute_sql_statement_with_options, QueryExecutionOptions};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use dbx_core::query::{
+    execute_multi_core_with_options, execute_schema_diff_deploy, execute_sql_statement_with_options,
+    execute_statements, execute_statements_in_transaction, QueryExecutionOptions,
+};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -77,7 +81,11 @@ fn requested_encryption(prelogin: &[u8]) -> Option<u8> {
     prelogin.get(u16::from_be_bytes([option[1], option[2]]) as usize).copied()
 }
 
-async fn serve(mut stream: TcpStream, slow_batches: Arc<Semaphore>) -> std::io::Result<()> {
+async fn serve(
+    mut stream: TcpStream,
+    slow_batches: Arc<Semaphore>,
+    lose_connection: Arc<AtomicBool>,
+) -> std::io::Result<()> {
     let (mut database, mut date_first) = ("main".to_string(), "7".to_string());
     loop {
         let (kind, payload) = read_message(&mut stream).await?;
@@ -86,6 +94,10 @@ async fn serve(mut stream: TcpStream, slow_batches: Arc<Semaphore>) -> std::io::
         if mentions("WAITFOR") {
             slow_batches.add_permits(1);
             tokio::time::sleep(SLOW_BATCH).await;
+        }
+        if mentions("CONNECTION_TEST") && lose_connection.swap(false, Ordering::SeqCst) {
+            stream.set_zero_linger()?;
+            return Ok(());
         }
         let response = match kind {
             // This server speaks no TLS. DBX connects again without it when the first attempt is refused.
@@ -128,6 +140,8 @@ struct Fixture {
     open_connections: Arc<AtomicUsize>,
     /// Gets a permit whenever a slow batch arrives.
     slow_batches: Arc<Semaphore>,
+    /// Makes the server reset the connection at the next batch with `CONNECTION_TEST`.
+    lose_connection: Arc<AtomicBool>,
     _dir: tempfile::TempDir,
 }
 
@@ -139,13 +153,14 @@ impl Fixture {
         let port = listener.local_addr().unwrap().port();
         let open_connections = Arc::new(AtomicUsize::new(0));
         let slow_batches = Arc::new(Semaphore::new(0));
-        let (open, slow) = (open_connections.clone(), slow_batches.clone());
+        let lose_connection = Arc::new(AtomicBool::new(false));
+        let (open, slow, lose) = (open_connections.clone(), slow_batches.clone(), lose_connection.clone());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
-                let (open, slow) = (open.clone(), slow.clone());
+                let (open, slow, lose) = (open.clone(), slow.clone(), lose.clone());
                 tokio::spawn(async move {
                     open.fetch_add(1, Ordering::SeqCst);
-                    let _ = serve(stream, slow).await;
+                    let _ = serve(stream, slow, lose).await;
                     open.fetch_sub(1, Ordering::SeqCst);
                 });
             }
@@ -160,7 +175,7 @@ impl Fixture {
         let storage = dbx_core::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
         let state = Arc::new(AppState::new(storage));
         state.configs.write().await.insert(CONNECTION.to_string(), config);
-        let fixture = Self { state, open_connections, slow_batches, _dir: dir };
+        let fixture = Self { state, open_connections, slow_batches, lose_connection, _dir: dir };
         assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN]);
         fixture
     }
@@ -314,5 +329,41 @@ async fn a_single_statement_does_not_change_the_shared_session() {
         run.await.unwrap();
         assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "{sql}");
     }
+    fixture.assert_open_connections(1).await;
+}
+
+#[tokio::test]
+async fn a_statement_batch_does_not_change_the_shared_session() {
+    let fixture = Fixture::new().await;
+    let state = &fixture.state;
+    let changes = ["USE other", "SET DATEFIRST 3"].map(str::to_string);
+    let fails = ["USE other", "SET DATEFIRST 3", "RAISERROR('x', 16, 1)"].map(str::to_string);
+
+    execute_statements(state, CONNECTION, "main", &changes, None, None).await.unwrap();
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "batch");
+    execute_statements(state, CONNECTION, "main", &fails, None, None).await.unwrap_err();
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "failed batch");
+
+    execute_statements_in_transaction(state, CONNECTION, "main", &changes, None, None).await.unwrap();
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "transaction");
+    execute_statements_in_transaction(state, CONNECTION, "main", &fails, None, None).await.unwrap_err();
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "failed transaction");
+
+    let deployed = execute_schema_diff_deploy(state, CONNECTION, "main", &changes, None, true).await;
+    assert_eq!(deployed.error, None);
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN], "deploy");
+    fixture.assert_open_connections(1).await;
+}
+
+#[tokio::test]
+async fn a_read_in_another_database_runs_again_after_a_lost_connection() {
+    let fixture = Fixture::new().await;
+    fixture.lose_connection.store(true, Ordering::SeqCst);
+    let sql = "USE other; SELECT 1 AS CONNECTION_TEST";
+    execute_sql_statement_with_options(&fixture.state, CONNECTION, "main", sql, None, None, options(None))
+        .await
+        .unwrap();
+    assert!(!fixture.lose_connection.load(Ordering::SeqCst));
+    assert_eq!(fixture.run("SELECT SESSION_STATE", None).await, [CLEAN]);
     fixture.assert_open_connections(1).await;
 }

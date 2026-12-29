@@ -210,6 +210,33 @@ async function decryptExport(content: string) {
   return JSON.parse(await decryptConfig(JSON.parse(content), PASSPHRASE));
 }
 
+test("JDBC driver properties survive encrypted export and stay out of plaintext files", async () => {
+  const properties = { cipherPath: "/opt/sm", keyStorePwd: "driver-password", vendorOption: "vendor-value" };
+  const backend = installBackend([{ ...conn("jdbc", "JDBC", 5236), db_type: "jdbc", jdbc_driver_properties: properties }], null);
+  const capture = installExportCapture();
+  const storage = installMemoryStorage();
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    await store.initFromDisk();
+
+    await store.exportConnectionsToFile({ mode: "plaintext" });
+    const plain = await capture.content();
+    assert.equal(JSON.parse(plain).connections[0].id, "jdbc");
+    assert.doesNotMatch(plain, /jdbc_driver_properties|driver-password|vendor-value|cipherPath/);
+
+    await store.exportConnectionsToFile({ mode: "encrypted", passphrase: PASSPHRASE });
+    const encrypted = await capture.content();
+    assert.doesNotMatch(encrypted, /driver-password|vendor-value/);
+    const preview = await store.parseConnectionsImport(encrypted, PASSPHRASE);
+    assert.deepEqual(preview.connections[0].jdbc_driver_properties, properties);
+  } finally {
+    storage.restore();
+    capture.restore();
+    backend.restore();
+  }
+});
+
 test("selective encrypted export keeps only chosen connections, layout, and tunnel profiles", async () => {
   const backend = installBackend([], null, [
     { type: "ssh", id: "tunnel-1", host: "bastion-1", port: 22, user: "root" },

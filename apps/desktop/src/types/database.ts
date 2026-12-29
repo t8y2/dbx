@@ -1607,6 +1607,9 @@ export interface ColumnInfo {
   enum_values?: string[] | null;
   character_set?: string | null;
   collation?: string | null;
+  identity_seed?: string | null;
+  identity_increment?: string | null;
+  identity_current?: string | null;
 }
 
 export interface SqlServerColumnMetadata extends ColumnInfo {
@@ -1998,6 +2001,12 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * Leading T-SQL batch variable declarations/assignments (`DECLARE`/`SET`/`SELECT @... = ...`)
+   * from the same `GO` batch that must stay outside the query when re-executing `sourceStatement`
+   * independently (post-edit reload, database sort, pagination, export).
+   */
+  sourcePreamble?: string;
   /** Execution target of this statement, independent of the editor's current database. */
   sourceExecutionTarget?: MultiDbExecutionTarget;
   /** Original execution target of the whole batch, stored on its first result. */
@@ -2712,6 +2721,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
@@ -3084,6 +3094,8 @@ export interface QueryTab extends ResultPayload, ResultViewState, ResultResidenc
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {

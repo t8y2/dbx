@@ -102,7 +102,6 @@ import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
 import { getTableMutationHistoryStoreOrNull, recordTableMutationHistory } from "@/lib/history/tableMutationHistory";
 import { useQueryStore } from "@/stores/queryStore";
-import { isNativeMysqlTableConnection } from "@/lib/table/mysqlTableOpen";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -144,6 +143,7 @@ import { loadSidebarObjectGroup } from "@/lib/sidebar/sidebarObjectGroupRouting"
 import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { isXuguTypeMemberContainer } from "@/lib/sidebar/xuguTypeMembers";
 import { isXuguSyntheticTreeNode } from "@/lib/sidebar/xuguPublicSynonyms";
+import { canBatchForceRefreshTreeNode } from "@/lib/sidebar/batchForceRefreshTableStructures";
 import { buildXuguSchedulerJobSql, type XuguSchedulerJobAction } from "@/lib/database/xuguSchedulerJobSql";
 import { nativeJobAdminSupported } from "@/lib/database/nativeJobAdmin";
 import { canViewDatabaseObjectDependencies, databaseDependencyProviderFor } from "@/lib/database/databaseObjectDependencies";
@@ -170,7 +170,7 @@ import { sidebarObjectTemplateForGroup, sidebarObjectTemplateSource } from "@/li
 import { buildColumnSelectTemplate, buildTableDeleteTemplate, buildTableInsertTemplate, buildTableSelectTemplate, buildTableUpdateTemplate, insertTemplatePrimaryKeyConflicts } from "@/lib/table/tableSqlTemplates";
 import SqlTemplateInsertRowsDialog from "@/components/sidebar/SqlTemplateInsertRowsDialog.vue";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
-import { qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
+import { buildDamengPartitionSelectSql, qualifiedTableName, quoteTableIdentifier } from "@/lib/table/tableSelectSql";
 import { driverStoreFocusForInstallError } from "@/lib/connection/agentDriverInstallHint";
 import {
   canCreateConnectionNamespace,
@@ -564,11 +564,16 @@ const props = defineProps<{
 }>();
 
 const SidebarBatchConnectionTestDialog = defineAsyncComponent(() => import("./SidebarBatchConnectionTestDialog.vue"));
+const SidebarBatchForceRefreshStructuresDialog = defineAsyncComponent(() => import("./SidebarBatchForceRefreshStructuresDialog.vue"));
 const ModelGenerateDialog = defineAsyncComponent(() => import("@/components/generate/ModelGenerateDialog.vue"));
 const MongoCreateCollectionDialog = defineAsyncComponent(() => import("./MongoCreateCollectionDialog.vue"));
 const OracleTableGrantsDialog = defineAsyncComponent(() => import("@/components/objects/OracleTableGrantsDialog.vue"));
+const batchForceRefreshStructuresTarget = shallowRef<TreeNode | null>(null);
 const modelGenerationTarget = shallowRef<TreeNode | null>(null);
 const oracleTableGrantsTarget = shallowRef<{ connectionId: string; database: string; schema: string; tableName: string; catalog?: string } | null>(null);
+function openBatchForceRefreshTableStructures() {
+  batchForceRefreshStructuresTarget.value = { ...activeNode.value };
+}
 function openModelGeneration() {
   modelGenerationTarget.value = { ...activeNode.value };
 }
@@ -1094,14 +1099,6 @@ async function toggle(requestId = beginNavigationRequest()) {
   // already-loaded children and therefore performs no connection request.
   if (node.connectionId && connectionStore.connectedIds.has(node.connectionId)) {
     connectionStore.activeConnectionId = node.connectionId;
-  }
-  // Start one database-scoped pool during explicit table-list expansion.
-  // Background tree hydration and cross-database searches should not open pools.
-  if (!node.isExpanded && node.connectionId && node.database && (node.type === "group-tables" || (node.type === "database" && settingsStore.editorSettings.sidebarObjectDisplay === "simple")) && settingsStore.editorSettings.tableOpenSortMode === "none") {
-    const config = connectionStore.getConfig(node.connectionId);
-    if (!config?.mysql_connection_limit && isNativeMysqlTableConnection(config, effectiveDatabaseTypeForConnection(config))) {
-      connectionStore.warmConnection(node.connectionId, { database: node.database, catalog: node.catalog });
-    }
   }
   const treeLoadSearchOptions = sidebarTreeContext?.getTreeLoadSearchOptions?.(node);
   if (node.type === "redis-db" || isDirectNavigationTreeNode(node.type)) {
@@ -2059,6 +2056,10 @@ function onDoubleClick(event: MouseEvent) {
     void newColumnQuery(beginNavigationRequest());
     return;
   }
+  if ((activeNode.value.type === "partition" || activeNode.value.type === "subpartition") && currentDatabaseType() === "dameng" && activeNode.value.tableName) {
+    void openDamengPartitionQuery(activeNode.value);
+    return;
+  }
   if (activeNode.value.type === "event") {
     beginNavigationRequest();
     void openObjectBrowser(false, true);
@@ -2749,6 +2750,27 @@ async function newColumnQuery(requestId: number) {
       columnName,
     );
     openSqlTemplateTab(node.connectionId, node.database, node.schema, node.catalog, sql);
+  } catch (error) {
+    toastConnectFailed(node.connectionId, error);
+  }
+}
+
+async function openDamengPartitionQuery(node: TreeNode = activeNode.value) {
+  if (!node.connectionId || !node.tableName || (node.type !== "partition" && node.type !== "subpartition")) return;
+  const partitionName = copyNameForTreeNode(node).trim();
+  if (!partitionName) return;
+  try {
+    await connectionStore.ensureConnected(node.connectionId);
+    connectionStore.activeConnectionId = node.connectionId;
+    const sql = buildDamengPartitionSelectSql({
+      schema: node.schema,
+      database: node.database,
+      tableName: node.tableName,
+      partitionName,
+      isSubpartition: node.type === "subpartition",
+      quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
+    });
+    openSqlTemplateTab(node.connectionId, node.database ?? "", node.schema, node.catalog, sql, `${node.tableName} (${partitionName})`);
   } catch (error) {
     toastConnectFailed(node.connectionId, error);
   }
@@ -8908,6 +8930,14 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
     });
+    if (canBatchForceRefreshTreeNode(currentDatabaseType(), node)) {
+      items.push({
+        sidebarActionId: "contextMenu.forceRefreshTableStructures",
+        label: t("contextMenu.forceRefreshTableStructures"),
+        action: openBatchForceRefreshTableStructures,
+        icon: RefreshCw,
+      });
+    }
     if (canConfigureVisibleSchemas.value) {
       items.push({
         sidebarActionId: "visibleSchemas.title",
@@ -9597,6 +9627,20 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
 
+  if (node.type === "partition" || node.type === "subpartition") {
+    if (currentDatabaseType() === "dameng" && node.tableName) {
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openDamengPartitionQuery(node), icon: FilePlus2 });
+    }
+    if (canOpenStructureEditor.value) {
+      items.push({ sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: openStructureEditor, icon: PencilRuler });
+    }
+    if (items.length > 0) {
+      items.push({ label: "", separator: true });
+    }
+    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    return true;
+  }
+
   if (node.type === "index" || node.type === "fkey" || node.type === "constraint" || (node.type === "trigger" && !!node.tableName)) {
     items.push(node.type === "trigger" || node.type === "index" ? copyNameMenuItem() : { label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     if (node.type === "trigger") {
@@ -9945,6 +9989,14 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
         action: refresh,
         icon: RefreshCw,
         shortcut: shortcutRefresh.value,
+      });
+    }
+    if (node.type === "group-tables" && canBatchForceRefreshTreeNode(currentDatabaseType(), node)) {
+      items.push({
+        sidebarActionId: "contextMenu.forceRefreshTableStructures",
+        label: t("contextMenu.forceRefreshTableStructures"),
+        action: openBatchForceRefreshTableStructures,
+        icon: RefreshCw,
       });
     }
     return true;
@@ -10476,6 +10528,7 @@ defineExpose({
     @confirm="cloneDialog.confirm"
   />
   <SidebarBatchConnectionTestDialog v-if="batchTestConnectionIds.length" :connection-ids="batchTestConnectionIds" @close="batchTestConnectionIds = []" />
+  <SidebarBatchForceRefreshStructuresDialog v-if="batchForceRefreshStructuresTarget" :key="batchForceRefreshStructuresTarget.id" :node="batchForceRefreshStructuresTarget" @close="batchForceRefreshStructuresTarget = null" />
   <MongoCreateCollectionDialog v-if="mongoCreateCollectionTarget" v-model:open="mongoCreateCollectionOpen" :connection-id="mongoCreateCollectionTarget.connectionId" :database="mongoCreateCollectionTarget.database" />
   <ModelGenerateDialog v-if="modelGenerationTarget" :key="modelGenerationTarget.id" :target="modelGenerationTarget" @close="modelGenerationTarget = null" />
   <SqlTemplateInsertRowsDialog v-model:open="insertTemplateRowsOpen" @confirm="confirmInsertTemplateRows" />

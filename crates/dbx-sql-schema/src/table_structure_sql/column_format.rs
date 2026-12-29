@@ -54,6 +54,12 @@ pub(super) fn column_definition_with(
     database_type: Option<DatabaseType>,
     identifier_quote: Option<&str>,
 ) -> String {
+    if dialect == StructureDialect::SqlServer {
+        let quoted_name = quote_ident_with(dialect, &column.name, identifier_quote);
+        if let Some(computed_def) = sqlserver_computed_column_definition(&quoted_name, column) {
+            return computed_def;
+        }
+    }
     let data_type = column_data_type(dialect, column, database_type);
     let firebird = database_type == Some(DatabaseType::Firebird);
     let mut parts = vec![quote_ident_with(dialect, &column.name, identifier_quote), data_type];
@@ -163,8 +169,45 @@ pub(super) fn strip_outer_parentheses(expression: &str) -> &str {
         return trimmed;
     }
     let mut depth = 0i32;
-    for (index, ch) in trimmed.char_indices() {
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut in_bracket = false;
+    let mut chars = trimmed.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_double_quote {
+            if ch == '"' {
+                if chars.peek().is_some_and(|(_, next)| *next == '"') {
+                    chars.next();
+                } else {
+                    in_double_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
         match ch {
+            '\'' => in_single_quote = true,
+            '"' => in_double_quote = true,
+            '[' => in_bracket = true,
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
@@ -176,7 +219,227 @@ pub(super) fn strip_outer_parentheses(expression: &str) -> &str {
             _ => {}
         }
     }
+    if depth != 0 {
+        return trimmed;
+    }
     trimmed[1..trimmed.len() - 1].trim()
+}
+
+/// Normalizes SQL Server computed column persistence from `ColumnGenerated.storage`.
+/// `PERSISTED` and `STORED` both map to `PERSISTED`; everything else is virtual (computed on read).
+pub(super) fn normalize_sqlserver_computed_persisted(storage: Option<&str>) -> bool {
+    matches!(storage.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str(), "persisted" | "stored")
+}
+
+/// Whether `extra` from SQL Server introspection represents a computed column,
+/// accepting both legacy bare `"computed"` and `"computed AS (...) [PERSISTED]"` /
+/// `"AS (...) [PERSISTED]"`.
+pub(super) fn original_is_sqlserver_computed_column_extra(extra: &str) -> bool {
+    let lower = extra.trim().to_ascii_lowercase();
+    lower == "computed" || lower.starts_with("computed ") || lower.starts_with("as (")
+}
+
+pub(super) fn original_is_sqlserver_computed_column(column: &EditableStructureColumn) -> bool {
+    column
+        .original
+        .as_ref()
+        .and_then(|original| original.extra.as_deref())
+        .is_some_and(original_is_sqlserver_computed_column_extra)
+}
+
+fn find_matching_closing_paren(text: &str) -> Option<usize> {
+    if !text.starts_with('(') {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut in_single_quote = false;
+    let mut in_double_quote = false;
+    let mut in_bracket = false;
+    let mut chars = text.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_double_quote {
+            if ch == '"' {
+                if chars.peek().is_some_and(|(_, next)| *next == '"') {
+                    chars.next();
+                } else {
+                    in_double_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single_quote = true,
+            '"' => in_double_quote = true,
+            '[' => in_bracket = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn parse_sqlserver_computed_raw(extra: &str) -> Option<(&str, bool)> {
+    let mut rest = extra.trim();
+    if let Some(after_computed) = rest
+        .get(.."computed".len())
+        .filter(|prefix| prefix.eq_ignore_ascii_case("computed"))
+        .map(|_| &rest["computed".len()..])
+    {
+        if after_computed.is_empty() || !after_computed.starts_with(char::is_whitespace) {
+            return None;
+        }
+        rest = after_computed.trim_start();
+    }
+    let after_as =
+        rest.get(.."as".len()).filter(|prefix| prefix.eq_ignore_ascii_case("as")).map(|_| &rest["as".len()..])?;
+    if !after_as.starts_with('(') && !after_as.starts_with(char::is_whitespace) {
+        return None;
+    }
+    let paren_body = after_as.trim_start();
+    let close = find_matching_closing_paren(paren_body)?;
+    let inner = strip_outer_parentheses(paren_body[1..close].trim());
+    if inner.is_empty() {
+        return None;
+    }
+    let tail = paren_body[close + 1..].trim();
+    let is_persisted =
+        tail.split_whitespace().next().is_some_and(|token| normalize_sqlserver_computed_persisted(Some(token)));
+    Some((inner, is_persisted))
+}
+
+/// Parses a SQL Server computed-column definition out of `ColumnInfo.extra`
+/// into `(normalized_expression, is_persisted)` for edit detection.
+pub(super) fn original_sqlserver_computed_values(extra: &str) -> Option<(String, bool)> {
+    let (inner, is_persisted) = parse_sqlserver_computed_raw(extra)?;
+    Some((normalize_generation_expression(StructureDialect::SqlServer, inner), is_persisted))
+}
+
+pub(super) fn original_sqlserver_computed_clause(column: &EditableStructureColumn) -> Option<String> {
+    let extra = column.original.as_ref()?.extra.as_deref()?;
+    let (inner, is_persisted) = parse_sqlserver_computed_raw(extra)?;
+    render_sqlserver_computed_clause(inner, is_persisted)
+}
+
+fn render_sqlserver_computed_clause(expression: &str, is_persisted: bool) -> Option<String> {
+    let expression = strip_outer_parentheses(expression.trim());
+    if expression.is_empty() {
+        return None;
+    }
+    Some(if is_persisted { format!("AS ({expression}) PERSISTED") } else { format!("AS ({expression})") })
+}
+
+/// Renders the SQL Server `AS (<expression>) [PERSISTED]` clause for a column.
+/// Mirrors `mysql_generated_clause`: `extra.generated` wins when present; an
+/// empty expression renders no clause; `None` inherits the original computed
+/// definition on legacy payloads.
+pub(super) fn sqlserver_computed_clause(column: &EditableStructureColumn) -> Option<String> {
+    match column.extra.as_ref().and_then(|extra| extra.generated.as_ref()) {
+        Some(generated) => render_sqlserver_computed_clause(
+            &generated.expression,
+            normalize_sqlserver_computed_persisted(generated.storage.as_deref()),
+        ),
+        None => original_sqlserver_computed_clause(column),
+    }
+}
+
+pub(super) fn sqlserver_computed_is_persisted(column: &EditableStructureColumn) -> bool {
+    match column.extra.as_ref().and_then(|extra| extra.generated.as_ref()) {
+        Some(generated) => normalize_sqlserver_computed_persisted(generated.storage.as_deref()),
+        None => column
+            .original
+            .as_ref()
+            .and_then(|original| original.extra.as_deref())
+            .and_then(original_sqlserver_computed_values)
+            .is_some_and(|(_, persisted)| persisted),
+    }
+}
+
+/// Whether the column is currently configured as a SQL Server computed column
+/// (including an active toggle whose expression has not been filled in yet,
+/// distinguishing it from explicit removal where `storage` is `None`).
+pub(super) fn is_sqlserver_computed_column_draft(column: &EditableStructureColumn) -> bool {
+    match column.extra.as_ref().and_then(|extra| extra.generated.as_ref()) {
+        Some(generated) => !generated.expression.trim().is_empty() || generated.storage.is_some(),
+        None => original_is_sqlserver_computed_column(column),
+    }
+}
+
+/// Whether the user explicitly requested removing the SQL Server computed
+/// attribute (converting an existing computed column back to a plain column).
+pub(super) fn is_sqlserver_computed_explicit_removal(column: &EditableStructureColumn) -> bool {
+    column
+        .extra
+        .as_ref()
+        .and_then(|extra| extra.generated.as_ref())
+        .is_some_and(|generated| generated.expression.trim().is_empty() && generated.storage.is_none())
+}
+
+/// Renders a complete SQL Server computed column definition:
+/// `[col] AS (<expr>) [PERSISTED [NOT NULL]]`.
+/// SQL Server forbids a data type, `DEFAULT`, or `IDENTITY` on computed
+/// columns, and only permits `NOT NULL` when `PERSISTED` is enabled.
+pub(super) fn sqlserver_computed_column_definition(
+    quoted_name: &str,
+    column: &EditableStructureColumn,
+) -> Option<String> {
+    let clause = sqlserver_computed_clause(column)?;
+    let persisted = sqlserver_computed_is_persisted(column);
+    let mut definition = format!("{quoted_name} {clause}");
+    if persisted && (!column.is_nullable || column.is_primary_key) {
+        definition.push_str(" NOT NULL");
+    }
+    Some(definition)
+}
+
+/// Validates a SQL Server computed column draft, returning an error message if
+/// its expression is blank while toggled on or if `NOT NULL`/PK is requested
+/// without `PERSISTED`.
+pub(super) fn validate_sqlserver_computed_column(column: &EditableStructureColumn) -> Option<String> {
+    if let Some(generated) = column.extra.as_ref().and_then(|extra| extra.generated.as_ref()) {
+        if generated.expression.trim().is_empty() {
+            if generated.storage.is_some() || !original_is_sqlserver_computed_column(column) {
+                return Some(format!(
+                    "SQL Server computed column \"{}\" requires a non-empty formula expression.",
+                    if column.name.trim().is_empty() { "(new)" } else { column.name.trim() }
+                ));
+            }
+            return None;
+        }
+        let persisted = normalize_sqlserver_computed_persisted(generated.storage.as_deref());
+        if !persisted && (!column.is_nullable || column.is_primary_key) {
+            return Some(format!(
+                "SQL Server computed column \"{}\" must be PERSISTED to be NOT NULL or part of a primary key.",
+                if column.name.trim().is_empty() { "(new)" } else { column.name.trim() }
+            ));
+        }
+    }
+    None
 }
 
 /// MariaDB reports `PERSISTENT`, which is an alias of `STORED`; introspection
@@ -188,20 +451,16 @@ pub(super) fn normalize_mysql_generated_storage(storage: Option<&str>) -> &'stat
     }
 }
 
-/// Normalizes a generation expression for edit detection: whitespace is
-/// collapsed and keywords/identifiers compare case-insensitively, while the
-/// contents of quoted string literals ('...' and "...") keep their exact
-/// spelling — a user editing only the case of a literal ('Yes' → 'yes') must
-/// still register as a change, because MySQL stores and evaluates that
-/// difference verbatim.
-pub(super) fn normalize_generation_expression(expression: &str) -> String {
+/// Collapse whitespace outside quoted tokens. SQL Server identifiers can be
+/// case-sensitive, even without brackets. Keep MySQL's existing case folding.
+pub(super) fn normalize_generation_expression(dialect: StructureDialect, expression: &str) -> String {
+    let sqlserver = dialect == StructureDialect::SqlServer;
     let mut normalized = String::with_capacity(expression.len());
     let mut chars = expression.chars().peekable();
     let mut pending_space = false;
     while let Some(ch) = chars.next() {
-        // MySQL treats double quotes as string quotes unless ANSI_QUOTES is
-        // enabled; either way the quoted text must keep its exact spelling.
-        if ch == '\'' || ch == '"' {
+        if ch == '\'' || ch == '"' || (sqlserver && ch == '[') {
+            let closing = if ch == '[' { ']' } else { ch };
             if pending_space && !normalized.is_empty() {
                 normalized.push(' ');
             }
@@ -210,8 +469,8 @@ pub(super) fn normalize_generation_expression(expression: &str) -> String {
             // Copy the quoted text verbatim; a doubled quote is an escape inside it.
             while let Some(quoted_ch) = chars.next() {
                 normalized.push(quoted_ch);
-                if quoted_ch == ch {
-                    if chars.peek() == Some(&ch) {
+                if quoted_ch == closing {
+                    if chars.peek() == Some(&closing) {
                         normalized.push(chars.next().expect("peeked escaped quote"));
                     } else {
                         break;
@@ -225,7 +484,11 @@ pub(super) fn normalize_generation_expression(expression: &str) -> String {
                 normalized.push(' ');
             }
             pending_space = false;
-            normalized.extend(ch.to_lowercase());
+            if sqlserver {
+                normalized.push(ch);
+            } else {
+                normalized.extend(ch.to_lowercase());
+            }
         }
     }
     normalized
@@ -245,7 +508,7 @@ pub(super) fn original_mysql_generated_values(extra: &str) -> Option<(String, &'
     if expression.is_empty() {
         return None;
     }
-    let normalized = normalize_generation_expression(expression);
+    let normalized = normalize_generation_expression(StructureDialect::Mysql, expression);
     // `close` indexes the stripped string where `rest` keeps the leading
     // parenthesis, so the text after `)` starts one byte later in `rest`.
     let tail = rest[close + 2..].trim().to_ascii_lowercase();
@@ -421,6 +684,38 @@ pub(super) fn column_extra_clause(
 
 pub(super) fn has_dameng_identity(column: &EditableStructureColumn) -> bool {
     column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some())
+}
+
+pub(super) fn has_sqlserver_identity(column: &EditableStructureColumn) -> bool {
+    column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some())
+}
+
+pub(super) fn is_sqlserver_identity_compatible_type(data_type: &str) -> bool {
+    let trimmed = data_type.trim();
+    let (base_type, params) = match trimmed.find('(') {
+        Some(open_index) => {
+            let close_index = trimmed.rfind(')').unwrap_or(trimmed.len());
+            (&trimmed[..open_index], trimmed.get(open_index + 1..close_index).unwrap_or(""))
+        }
+        None => (trimmed, ""),
+    };
+    let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+    if matches!(normalized.as_str(), "tinyint" | "smallint" | "int" | "integer" | "bigint") {
+        return true;
+    }
+    if !matches!(normalized.as_str(), "decimal" | "numeric") {
+        return false;
+    }
+    let normalized_params = params.split_whitespace().collect::<String>();
+    if normalized_params.is_empty() {
+        return true;
+    }
+    let parts = normalized_params.split(',').collect::<Vec<_>>();
+    match parts.as_slice() {
+        [precision] => precision.parse::<u32>().is_ok(),
+        [precision, scale] => precision.parse::<u32>().is_ok() && *scale == "0",
+        _ => false,
+    }
 }
 
 pub(super) fn is_dameng_identity_compatible_type(data_type: &str) -> bool {

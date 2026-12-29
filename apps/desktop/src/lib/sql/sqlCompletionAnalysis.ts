@@ -1,10 +1,10 @@
 import { ensureSyntaxTree, syntaxTree } from "@codemirror/language";
-import { EditorState } from "@codemirror/state";
+import { EditorState, type ChangeSet, type Text } from "@codemirror/state";
 import * as langSql from "@codemirror/lang-sql";
 import { createDbxCodeMirrorSqlDialect, type CodeMirrorSqlDialectName } from "@/lib/editor/codemirrorSqlDialect";
 import { shouldParseQueryEditorSyntax } from "@/lib/editor/queryEditorLargeDocument";
 import { expandToBoundedSqlStatementWindow } from "@/lib/sql/insertValueHints";
-import { extractCteDefinitions, getSqlCompletionContext, getPostgresSequenceLiteralCompletionContext, isSqlCompletionSuppressedContext, shouldAutoOpenSqlCompletion, type SqlCompletionContext } from "@/lib/sql/sqlCompletion";
+import { sqlWhitespaceCompletionContext, extractCteDefinitions, getSqlCompletionContext, getPostgresSequenceLiteralCompletionContext, isSqlCompletionSuppressedContext, shouldAutoOpenSqlCompletion, type SqlCompletionContext } from "@/lib/sql/sqlCompletion";
 import { oracleDatabaseLinkCompletionContext } from "./oracleDatabaseLinkCompletion";
 import { resolveSqlServerUseDatabaseCompletion } from "./sqlCompletionLookupTarget";
 import { sqlCompletionContextFromSemantic } from "@/lib/sql/semantic/completion";
@@ -19,6 +19,7 @@ import type { SqlSemanticBuildOptions } from "./semantic/types";
 export interface SqlCompletionAnalysisRequest {
   sql: string;
   cursor: number;
+  cursorSyntax?: SqlSemanticBuildOptions["cursorSyntax"];
   databaseType?: DatabaseType;
   dialect?: SqlSemanticBuildOptions["dialect"];
   semanticCompletionEnabled: boolean;
@@ -30,6 +31,7 @@ export interface SqlCompletionAnalysisRequest {
 export interface SqlCompletionAnalysisResult {
   completionContext: SqlCompletionContext;
   positionalEligible: boolean;
+  whitespaceContext: ReturnType<typeof sqlWhitespaceCompletionContext>;
   suppressed: boolean;
   sequenceLiteralContext: ReturnType<typeof getPostgresSequenceLiteralCompletionContext>;
   databaseLinkContext: ReturnType<typeof oracleDatabaseLinkCompletionContext>;
@@ -58,11 +60,14 @@ export class SqlCompletionAnalysisEngine {
   private document = "";
   private dialectKey = "";
 
-  analyze(request: SqlCompletionAnalysisRequest): SqlCompletionAnalysisResult {
-    return analyzeSqlCompletion(request, this.editorStateFor(request));
+  analyze(request: SqlCompletionAnalysisRequest, changes?: ChangeSet, doc?: Text): SqlCompletionAnalysisResult {
+    // Once a worker owns a tree it must consume every delta, even when the
+    // editor can answer this particular request from its own tree.
+    if (!this.state && request.cursorSyntax) return analyzeSqlCompletion(request);
+    return analyzeSqlCompletion(request, this.editorStateFor(request, changes, doc));
   }
 
-  private editorStateFor(request: SqlCompletionAnalysisRequest): EditorState | undefined {
+  private editorStateFor(request: SqlCompletionAnalysisRequest, changes?: ChangeSet, doc?: Text): EditorState | undefined {
     // Past the editor syntax budget, building a full-document Lezer tree in the completion worker
     // allocates hundreds of megabytes and stalls completion; fall back to the bounded scanner.
     if (!shouldParseQueryEditorSyntax(request.sql.length)) {
@@ -71,7 +76,7 @@ export class SqlCompletionAnalysisEngine {
       return undefined;
     }
     const dialectName = request.syntaxDialect ?? (request.dialect === "doris" ? "mysql" : request.dialect) ?? "mysql";
-    const enabledSyntaxesKey = request.parameterOptions?.enabledSyntaxes ? request.parameterOptions.enabledSyntaxes.join(",") : "";
+    const enabledSyntaxesKey = JSON.stringify(request.parameterOptions);
     const dialectKey = `${request.databaseType ?? ""}:${dialectName}:${request.driverProfile ?? ""}:${enabledSyntaxesKey}`;
     if (!this.state || this.dialectKey !== dialectKey) {
       const dialectParameterOptions: SqlParameterOptions = {
@@ -80,14 +85,14 @@ export class SqlCompletionAnalysisEngine {
         enabledSyntaxes: request.parameterOptions?.enabledSyntaxes ?? [],
       };
       this.state = EditorState.create({
-        doc: request.sql,
+        doc: doc ?? request.sql,
         extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, dialectName, request.databaseType, request.driverProfile, dialectParameterOptions) })],
       });
       this.document = request.sql;
       this.dialectKey = dialectKey;
     } else {
-      const change = minimalDocumentChange(this.document, request.sql);
-      if (change) this.state = this.state.update({ changes: change }).state;
+      const change = changes ?? minimalDocumentChange(this.document, request.sql);
+      if (change && !changes?.empty) this.state = this.state.update({ changes: change }).state;
       this.document = request.sql;
     }
     let tree = ensureSyntaxTree(this.state, this.state.doc.length, 250);
@@ -99,6 +104,7 @@ export class SqlCompletionAnalysisEngine {
 
 export function analyzeSqlCompletion(request: SqlCompletionAnalysisRequest, editorState?: EditorState): SqlCompletionAnalysisResult {
   const options = {
+    cursorSyntax: editorState ? undefined : request.cursorSyntax,
     databaseType: request.databaseType,
     dialect: request.dialect,
     driverProfile: request.driverProfile,
@@ -116,6 +122,7 @@ export function analyzeSqlCompletion(request: SqlCompletionAnalysisRequest, edit
       : request.sql;
   return {
     completionContext,
+    whitespaceContext: sqlWhitespaceCompletionContext(request.sql, request.cursor, options),
     positionalEligible: shouldAutoOpenSqlCompletion(request.sql, request.cursor, options, legacyContext),
     suppressed: isSqlCompletionSuppressedContext(request.sql, request.cursor, options),
     sequenceLiteralContext: getPostgresSequenceLiteralCompletionContext(request.sql, request.cursor, request.databaseType),

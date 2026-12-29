@@ -46,6 +46,28 @@ pub struct AuthCheckResponse {
     pub authenticated: bool,
     pub required: bool,
     pub setup_required: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login_branding: Option<LoginBranding>,
+}
+
+#[derive(Serialize)]
+struct LoginBranding {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    logo: Option<String>,
+}
+
+fn login_branding() -> Option<LoginBranding> {
+    let name = std::env::var("DBX_WEB_LOGIN_NAME").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    // Only expose a static asset filename. Never send a filesystem path or a remote URL to the login page.
+    let logo = std::env::var("DBX_WEB_LOGIN_LOGO").ok().map(|s| s.trim().to_owned()).filter(|file| {
+        let Some((stem, extension)) = file.rsplit_once('.') else { return false };
+        !stem.is_empty()
+            && stem.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            && matches!(extension.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp")
+    });
+    (name.is_some() || logo.is_some()).then_some(LoginBranding { name, logo })
 }
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -225,17 +247,27 @@ pub async fn setup(State(state): State<Arc<WebState>>, Json(body): Json<LoginReq
 
 pub async fn check(State(state): State<Arc<WebState>>, req: Request<axum::body::Body>) -> Json<AuthCheckResponse> {
     if state.password_disabled {
-        return Json(AuthCheckResponse { authenticated: true, required: false, setup_required: false });
+        return Json(AuthCheckResponse {
+            authenticated: true,
+            required: false,
+            setup_required: false,
+            login_branding: None,
+        });
     }
     let has_password = state.password_hash.read().await.is_some();
     if !has_password {
-        return Json(AuthCheckResponse { authenticated: false, required: false, setup_required: true });
+        return Json(AuthCheckResponse {
+            authenticated: false,
+            required: false,
+            setup_required: true,
+            login_branding: login_branding(),
+        });
     }
     let authenticated = match extract_session_token(&req) {
         Some(token) => state.sessions.read().await.contains(&token),
         None => false,
     };
-    Json(AuthCheckResponse { authenticated, required: true, setup_required: false })
+    Json(AuthCheckResponse { authenticated, required: true, setup_required: false, login_branding: login_branding() })
 }
 
 pub async fn change_password(
@@ -287,6 +319,7 @@ pub async fn change_password(
         }
         sessions.retain(|token| *token == current_token);
     }
+    crate::routes::desktop_transactions::revoke_logged_out(&state).await;
 
     Ok((StatusCode::OK, Json(serde_json::json!({"ok": true}))).into_response())
 }
@@ -298,6 +331,7 @@ pub async fn logout(State(state): State<Arc<WebState>>, req: Request<axum::body:
             sessions.remove(&token);
             dbx_core::query::pl_debug::pl_debug_revoke_web_owner_core(&state.app, &token);
         }
+        crate::routes::desktop_transactions::revoke_logged_out(&state).await;
         // 登出只清除当前登录会话的临时密码，不影响其他会话与桌面端凭据。
         state.app.session_credentials.clear_owner(&token);
     }

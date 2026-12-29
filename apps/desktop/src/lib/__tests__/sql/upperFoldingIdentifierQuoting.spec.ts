@@ -45,3 +45,67 @@ describe("upper-folding completion with identifier quoting disabled (#9775)", ()
     expect(applyOf({ quoteIdentifiers: true })).toBe("COL1");
   });
 });
+
+describe("star and select-all expansions honor identifier quoting disabled (#17328)", () => {
+  const columnsByTable = new Map([
+    [
+      "abc",
+      [
+        { name: "OrderId", table: "abc" },
+        { name: "userId", table: "abc" },
+        { name: "COL3", table: "abc" },
+      ],
+    ],
+  ]);
+
+  it.each(["dameng", "oracle"] as const)("keeps t.* select-all column expansion bare on %s when quoting is disabled", (databaseType) => {
+    const sql = "SELECT t. FROM abc t";
+    const itemOf = (quoteIdentifiers?: boolean) =>
+      buildSqlCompletionItems(sql, "SELECT t.".length, {
+        databaseType,
+        tables: [{ name: "abc", type: "table" as const }],
+        columnsByTable,
+        quoteIdentifiers,
+      }).find((item) => item.label === "t.*");
+    expect(itemOf(false)?.apply).toBe("OrderId, t.userId, t.COL3");
+    expect(itemOf(true)?.apply).toBe(databaseType === "dameng" ? '"OrderId", t."userId", t."COL3"' : '"OrderId", t."userId", t.COL3');
+    expect(itemOf(undefined)?.apply).toBe(databaseType === "dameng" ? '"OrderId", t."userId", t."COL3"' : '"OrderId", t."userId", t.COL3');
+  });
+
+  it.each(["dameng", "oracle"] as const)("keeps the unqualified * → columns snippet bare on %s when quoting is disabled", (databaseType) => {
+    const sql = "SELECT * FROM abc";
+    const itemOf = (quoteIdentifiers?: boolean) =>
+      buildSqlCompletionItems(sql, "SELECT *".length, {
+        databaseType,
+        tables: [{ name: "abc", type: "table" as const }],
+        columnsByTable,
+        quoteIdentifiers,
+      }).find((item) => item.label === "* → columns");
+    expect(itemOf(false)?.apply).toBe("OrderId, userId, COL3");
+    expect(itemOf(true)?.apply).toBe(databaseType === "dameng" ? '"OrderId", "userId", "COL3"' : '"OrderId", "userId", COL3');
+  });
+
+  it("leaves postgres and mysql quoting untouched when quoting is disabled", () => {
+    for (const [databaseType, expected] of [
+      ["postgres", '"OrderId", t."userId"'],
+      ["mysql", "`OrderId`, t.`userId`"],
+    ] as const) {
+      const items = buildSqlCompletionItems("SELECT t. FROM abc t", "SELECT t.".length, {
+        databaseType,
+        dialect: databaseType,
+        tables: [{ name: "abc", type: "table" as const }],
+        columnsByTable: new Map([
+          [
+            "abc",
+            [
+              { name: "OrderId", table: "abc" },
+              { name: "userId", table: "abc" },
+            ],
+          ],
+        ]),
+        quoteIdentifiers: false,
+      });
+      expect(items.find((item) => item.label === "t.*")?.apply).toBe(expected);
+    }
+  });
+});

@@ -49,6 +49,26 @@ export function nacosIpAddressIsValid(value: string) {
   return octets.length === 4 && octets.every((octet) => /^\d{1,3}$/.test(octet) && (octet === "0" || !octet.startsWith("0")) && Number(octet) <= 255);
 }
 
+const instanceAddressCollator = new Intl.Collator("en", { numeric: true });
+
+export function visibleNacosInstances(instances: readonly NacosInstanceInfo[], clusterFilter: string) {
+  const clusters = new Set(
+    clusterFilter
+      .split(",")
+      .map((name) => name.trim())
+      .filter(Boolean),
+  );
+  const visible = clusters.size ? instances.filter((instance) => clusters.has(instance.clusterName || "DEFAULT")) : [...instances];
+  // Nacos may reorder the response after a toggle. Only sort by stable instance attributes.
+  return visible.sort((left, right) => {
+    // Numeric collation alone treats distinct host names such as node2 and node02 as equal.
+    if (left.ip !== right.ip) return instanceAddressCollator.compare(left.ip, right.ip) || (left.ip < right.ip ? -1 : 1);
+    if (left.port !== right.port) return left.port - right.port;
+    const clusterOrder = (left.clusterName || "DEFAULT").localeCompare(right.clusterName || "DEFAULT");
+    return clusterOrder || String(left.ephemeral).localeCompare(String(right.ephemeral));
+  });
+}
+
 export function nacosInstanceRefIdentity(ref: NacosInstanceRef) {
   const lifetime = ref.ephemeral === true ? "ephemeral" : ref.ephemeral === false ? "persistent" : "unknown";
   return [ref.namespace || "public", ref.groupName || "DEFAULT_GROUP", ref.serviceName, ref.ip, ref.port, ref.clusterName || "DEFAULT", lifetime].join("\u0000");

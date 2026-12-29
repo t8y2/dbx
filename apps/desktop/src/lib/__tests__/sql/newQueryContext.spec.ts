@@ -394,6 +394,22 @@ describe("resolveNewQueryInitialSql", () => {
     ).toBe("SELECT * FROM public.users");
   });
 
+  it("unquotes uppercase names in Kingbase Oracle compatibility mode when identifier quoting is off (#17260)", () => {
+    const input = {
+      activeTab: dataTab({ schema: "PUBLIC", tableMeta: { schema: "PUBLIC", tableName: "T_USER", columns: [], primaryKeys: [] } }),
+      prefillEnabled: true,
+      targetConnectionId: "conn-1",
+      targetDatabase: "app_db",
+      databaseType: "kingbase" as const,
+      includeDatabaseName: false,
+      quoteIdentifiers: false,
+    };
+    expect(resolveNewQueryInitialSql(input)).toBe('SELECT * FROM "T_USER"');
+    expect(resolveNewQueryInitialSql({ ...input, quoteFoldingDatabaseType: "oracle" })).toBe("SELECT * FROM T_USER");
+    // PostgreSQL mode folds to lowercase, so an uppercase name still needs quotes.
+    expect(resolveNewQueryInitialSql({ ...input, quoteFoldingDatabaseType: "postgres" })).toBe('SELECT * FROM "T_USER"');
+  });
+
   it("honors lower keywordCase when resolving initial new-query SQL (#12933)", () => {
     expect(
       resolveNewQueryInitialSql({

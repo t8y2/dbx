@@ -43,7 +43,7 @@ import {
 } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_GROUP_SELECT_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import ConnectionBadgeIcon from "@/components/icons/ConnectionBadgeIcon.vue";
@@ -63,6 +63,7 @@ import {
   canSidebarTreeNodeShowExpander,
   canTreeNodePin,
   isSidebarCommentSupportedType,
+  sidebarTreeCommentBelowName,
   sidebarTreeNodeComment,
   trailingCommentAvailableWidth,
   trailingCommentGapPx,
@@ -78,6 +79,7 @@ import {
   createTableReferenceDragEndEvent,
   createTableReferenceDropEvent,
   createTableReferenceHoverEvent,
+  isDraggableSchemaName,
   createTableReferencePayload,
   setActiveTableReferencePayload,
   type QueryEditorTableReferencePayload,
@@ -98,11 +100,14 @@ import { hexToRgba } from "@/lib/common/color";
 import { sidebarDisplayTableName, sidebarHiddenTablePrefixLength } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { buildHighlightSegments, matchJoinedAliasHighlightRanges, projectHiddenPrefixHighlightRanges, type SidebarNodeHighlightMatcher, type SidebarSearchHighlightSegment } from "@/lib/sidebar/sidebarSearchHighlight";
 import { shouldMeasureSidebarLabelOverflow } from "@/lib/sidebar/sidebarLabelTooltip";
+import { SIDEBAR_HOVER_TOOLTIP_DEFAULT_DELAY_MS, resolveHoverTooltipDelayMs } from "@/lib/sidebar/sidebarHoverSettings";
 import { filterSidebarModifierSelectionIds, selectedTreeNodesInVisibleOrder as orderSelectedTreeNodes, supportsSidebarModifierSelection, treeSelectionRangeIdsByIndex, treeSelectionRangeIds } from "@/lib/sidebar/sidebarTreeSelection";
 import { resolveSidebarColumnDragNames, resolveSidebarTableCopyTargets, type SidebarTableCopyTarget } from "@/lib/sidebar/sidebarTableNameCopy";
 import { applyConnectionMultiSelection, applyTreeNodeSelection, connectionMultiSelectionAfterToggle } from "@/lib/sidebar/sidebarConnectionMultiSelect";
 import { connectionBearingGroupIdsUnder, connectionIdsUnderGroup } from "@/lib/sidebar/sidebarLayout";
+import { connectionGroupConnectionCounts, sidebarGroupConnectionCountLabel } from "@/lib/sidebar/connectionGroupCounts";
 import { isSidebarDatabaseOpenForVisual } from "@/lib/sidebar/sidebarDatabaseOpenState";
+import { isUnavailableSqlServerDatabase, sqlServerDatabaseStatusText } from "@/lib/sidebar/sqlServerDatabaseStatus";
 import { isLoginUserSchemaNode } from "@/lib/sidebar/loginUserNode";
 import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
 import { columnIndexColorClass } from "@/lib/dataGrid/dataGridColumnIndexIcon";
@@ -218,6 +223,7 @@ const props = defineProps<{
   pendingRename?: boolean;
   highlighted?: boolean;
   commentLabelWidth?: number;
+  rowSize?: number;
   /** This row is rendered as the fixed database/schema context. */
   isStickyContext?: boolean;
 }>();
@@ -486,6 +492,10 @@ function treeNodeSecondaryValue(node: TreeNode): string | undefined {
   return sidebarTreeSecondaryValue(node, t, node.connectionId ? effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)) : undefined);
 }
 
+function databaseStatusText(node: TreeNode): string {
+  return sqlServerDatabaseStatusText(node, t);
+}
+
 function isTableNameDisplayNode(node: TreeNode): boolean {
   return node.type === "table" || node.type === "view" || node.type === "materialized_view" || node.type === "mongo-collection" || node.type === "dynamodb-table" || node.type === "vector-collection" || node.type === "elasticsearch-index";
 }
@@ -686,6 +696,8 @@ const detailTooltip = computed(() => {
   return { rows };
 });
 
+const sidebarHoverTooltipDelayMs = computed(() => resolveHoverTooltipDelayMs(settingsStore.editorSettings.hoverTooltipDelayMs, SIDEBAR_HOVER_TOOLTIP_DEFAULT_DELAY_MS));
+
 function isTooltipDisabled(): boolean {
   if (!settingsStore.editorSettings.sidebarShowTooltips) return true;
   if (detailTooltip.value?.rows.length) return isRenamingGroup.value;
@@ -819,6 +831,10 @@ const groupConnectionIds = computed(() => {
   return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
 });
 
+const groupConnectionCounts = computed(() => connectionGroupConnectionCounts(groupConnectionIds.value, connectionStore.connectedIds));
+
+const groupConnectionCountLabel = computed(() => sidebarGroupConnectionCountLabel(activeNode.value.type, settingsStore.editorSettings.sidebarShowGroupConnectionCounts, groupConnectionIds.value, connectionStore.connectedIds));
+
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
   const ids = groupConnectionIds.value;
   if (ids.length === 0) return "none";
@@ -906,6 +922,8 @@ const trailingComment = computed(() => {
   return sidebarTreeNodeComment(activeNode.value, settingsStore.editorSettings.sidebarShowConnectionNotes);
 });
 
+const showCommentBelowName = computed(() => settingsStore.editorSettings.sidebarObjectInfoMode === "comment-below" && sidebarTreeCommentBelowName(activeNode.value));
+
 const connectionEndpointText = computed(() => {
   if (activeNode.value.type !== "connection" || !settingsStore.editorSettings.sidebarShowConnectionEndpoints) return null;
   return connectionEndpointUserLabel(activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined) || null;
@@ -965,7 +983,7 @@ function refreshTrailingCommentMeasurement() {
 function formattedObjectStorage(): string {
   const mode = settingsStore.editorSettings.sidebarObjectInfoMode;
   if ((mode !== "size" && mode !== "comment-and-size") || (activeNode.value.type !== "database" && activeNode.value.type !== "table" && activeNode.value.type !== "materialized_view")) return "";
-  return formatSidebarObjectStorage(activeNode.value.sizeBytes);
+  return formatSidebarObjectStorage(connectionStore.sidebarTableSizeBytes(activeNode.value));
 }
 
 // 连接节点不参与 aligned 对齐：顶层连接各自独立，按同层最大 label 宽对齐只会让短连接名
@@ -990,7 +1008,6 @@ const usesFullWidthLabel = computed(() => usesFullWidthTreeLabel(activeNode.valu
 const isCompactSidebar = computed(() => settingsStore.editorSettings.sidebarDensity === "compact");
 
 const isConnectionRow = computed(() => activeNode.value.type === "connection" || activeNode.value.type === "connection-group");
-const showGroupConnectionCount = computed(() => activeNode.value.type === "connection-group" && settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const rowWidthClass = computed(() => (usesFullWidthLabel.value ? "w-max min-w-full" : "w-full min-w-0 tree-row-viewport"));
 
 const labelWidthClass = computed(() => {
@@ -1033,7 +1050,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 
@@ -1057,6 +1074,7 @@ const rowStyle = computed(() => {
   const backgroundColor = hexToRgba(color, isActiveConnectionScope.value ? 0.14 : 0.08);
   return {
     paddingLeft: paddingLeft.value,
+    height: showCommentBelowName.value && props.rowSize ? `${props.rowSize}px` : undefined,
     paddingRight: props.isStickyContext && !showProductionBadge.value ? "72px" : showProductionRowMarker.value || (activeNode.value.type === "connection" && showProductionBadge.value) ? "8px" : trailingComment.value ? "12px" : undefined,
     "--tree-connection-row-bg": backgroundColor,
     "--tree-connection-row-hover-bg": hexToRgba(color, isActiveConnectionScope.value ? 0.2 : 0.16),
@@ -1375,6 +1393,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1399,6 +1418,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
   if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
+  if (payload.referenceType === "schema") return payload.schema || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1424,6 +1444,18 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
       referenceType: "database",
+      databaseType: currentDatabaseType(),
+      driverProfile: currentDriverProfile(),
+    });
+  }
+  if (activeNode.value.type === "schema") {
+    const schemaName = activeNode.value.schema;
+    if (!isDraggableSchemaName(schemaName)) return null;
+    return createTableReferencePayload({
+      connectionId: activeNode.value.connectionId,
+      database: activeNode.value.database ?? schemaName,
+      schema: schemaName,
+      referenceType: "schema",
       databaseType: currentDatabaseType(),
       driverProfile: currentDriverProfile(),
     });
@@ -1663,6 +1695,10 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
+  if (isUnavailableSqlServerDatabase(props.node)) return;
+  if (settingsStore.editorSettings.tabGroupFollowsSidebar && props.node.type === "connection" && props.node.connectionId && event.detail > 0 && !event.altKey) {
+    window.dispatchEvent(new CustomEvent(QUERY_TAB_GROUP_SELECT_EVENT, { detail: props.node.connectionId }));
+  }
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
@@ -1677,6 +1713,7 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
+  if (isUnavailableSqlServerDatabase(props.node)) return;
   if (props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default" && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1698,6 +1735,7 @@ function onTreeItemContextMenu(event: MouseEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if ((event.key === "Enter" || event.key === "ArrowRight") && isUnavailableSqlServerDatabase(props.node)) return;
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1718,7 +1756,7 @@ function onKeydown(event: KeyboardEvent) {
           autocapitalize="off"
           autocorrect="off"
           spellcheck="false"
-          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1"
+          class="w-full rounded border pl-7 pr-6 text-xs shadow-none focus-visible:ring-1 dark:selection:bg-foreground dark:selection:text-background"
           :class="isCompactSidebar ? 'h-5' : 'h-6'"
           :style="{ backgroundColor: 'var(--tree-table-search-input-bg)', borderColor: 'var(--tree-table-search-border)' }"
           :placeholder="t(node.label)"
@@ -1748,7 +1786,7 @@ function onKeydown(event: KeyboardEvent) {
   </div>
 
   <div v-else @contextmenu="onTreeItemContextMenu">
-    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="0" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
+    <LightTooltip :text="visibleLabel(node)" :disabled="isTooltipDisabled()" side="right" :side-offset="8" :delay="sidebarHoverTooltipDelayMs" :close-delay="30" :surface="detailTooltip ? 'popover' : 'foreground'">
       <div
         ref="rowRef"
         class="group flex cursor-default items-center gap-2 px-2 relative outline-none"
@@ -1770,6 +1808,7 @@ function onKeydown(event: KeyboardEvent) {
         ]"
         :tabindex="selectionVisual.selected || selectionVisual.multiSelected ? 0 : -1"
         :data-node-id="node.id"
+        :data-sidebar-comment-below="showCommentBelowName || undefined"
         :style="rowStyle"
         @click="onClick"
         @dblclick="onDoubleClick"
@@ -1812,7 +1851,10 @@ function onKeydown(event: KeyboardEvent) {
         </span>
         <div
           ref="trailingCommentLayoutRef"
-          :class="[hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents', { 'overflow-hidden': !usesFullWidthLabel && settingsStore.editorSettings.sidebarObjectInfoMode === 'comment-and-size' }]"
+          :class="[
+            showCommentBelowName ? 'flex min-w-0 flex-1 flex-col items-stretch' : hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents',
+            { 'overflow-hidden': !usesFullWidthLabel && settingsStore.editorSettings.sidebarObjectInfoMode === 'comment-and-size' },
+          ]"
         >
           <div
             ref="trailingCommentLeadingRef"
@@ -1846,7 +1888,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': isConnectionRow && !showGroupConnectionCount && !trailingComment && !connectionEndpointText,
+                  'flex-1': isConnectionRow && !groupConnectionCountLabel && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1859,10 +1901,24 @@ function onKeydown(event: KeyboardEvent) {
                 ><template v-if="node.valid === false"> · INVALID</template></template
               ><template v-else>{{ visibleLabel(node) }}</template></span
             >
-            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
-              {{ groupConnectionIds.length }}
+            <span
+              v-if="groupConnectionCountLabel && !isRenamingGroup"
+              data-sidebar-group-connection-count
+              class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums"
+              :title="t('connectionGroup.connectionCount', { connected: groupConnectionCounts.connected, total: groupConnectionCounts.total })"
+            >
+              {{ groupConnectionCountLabel }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
+            <span
+              v-if="databaseStatusText(node)"
+              data-sqlserver-database-status
+              class="max-w-[55%] shrink-0 truncate rounded px-1 text-[10px] leading-4"
+              :class="isUnavailableSqlServerDatabase(node) || node.sqlServerStatus?.state === 5 ? 'bg-amber-500/10 text-amber-700 dark:text-amber-300' : 'bg-muted/50 text-muted-foreground'"
+              :title="`${node.label} (${databaseStatusText(node)})`"
+            >
+              {{ databaseStatusText(node) }}
+            </span>
             <span
               v-if="node.type === 'column' && node.meta"
               class="shrink-0 rounded px-1 text-[10px] leading-4"
@@ -1939,7 +1995,10 @@ function onKeydown(event: KeyboardEvent) {
               {{ t("editor.defaultSchema") }}
             </Badge>
           </div>
-          <span v-if="trailingComment && !isRightAlignedComment()" class="sidebar-object-comment ml-4 min-w-0 flex-1 truncate text-left" :class="{ 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel }"
+          <span
+            v-if="trailingComment && !isRightAlignedComment()"
+            class="sidebar-object-comment min-w-0 truncate text-left"
+            :class="{ 'ml-4 flex-1': !showCommentBelowName, 'sidebar-object-comment--below': showCommentBelowName, 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel && !showCommentBelowName }"
             ><template v-if="commentHighlightSegments(node, trailingComment)"
               ><template v-for="(segment, index) in commentHighlightSegments(node, trailingComment)" :key="index"
                 ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
@@ -1964,7 +2023,7 @@ function onKeydown(event: KeyboardEvent) {
         <span v-if="node.type === 'connection' && node.connectionId && connectionStore.connectedIds.has(node.connectionId)" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
         <span v-if="databaseOpenVisual.showsIndicator" class="w-1.5 h-1.5 rounded-full bg-green-500 shrink-0" />
         <ProductionContextBadge v-if="showProductionBadge && !showProductionRowMarker && node.type === 'connection'" class="ml-auto shrink-0" compact />
-        <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" show-label />
+        <ReadOnlySessionControl v-if="isConnectionReadonly && activeNode.connectionId" :connection-id="activeNode.connectionId" compact />
         <ConnectionErrorIndicator v-if="node.type === 'connection'" :connection-id="node.connectionId" trigger-class="h-4 w-4" />
         <span v-if="formattedObjectStorage()" class="ml-auto shrink-0 text-right text-xs tabular-nums text-muted-foreground">{{ formattedObjectStorage() }}</span>
         <span v-if="showProductionRowMarker" class="flex w-4 shrink-0 items-center justify-center" :class="{ 'ml-auto': !formattedObjectStorage() }">
@@ -2026,6 +2085,14 @@ function onKeydown(event: KeyboardEvent) {
   opacity: 0.6;
   /* Sidebar rows repaint on hover; avoid heavier font shaping and fallback here. */
   text-rendering: auto;
+}
+
+[data-sidebar-comment-below] {
+  line-height: 1.25;
+}
+
+.sidebar-object-comment--below {
+  contain: inline-size;
 }
 
 .sidebar-object-comment--right {
@@ -2148,7 +2215,10 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 .tree-item-active {
-  --tree-selection-bg: var(--tree-connection-active-bg, var(--sidebar-accent));
+  /* The plain --sidebar-accent is nearly indistinguishable from the sidebar
+     background in the default light theme. Mix in --sidebar-primary so a
+     located row stays visible after focus returns to the SQL editor (#17281). */
+  --tree-selection-bg: var(--tree-connection-active-bg, color-mix(in srgb, var(--sidebar-primary) 14%, var(--sidebar-accent)));
   --tree-selection-focus-bg: rgb(211 227 245);
   background-color: var(--tree-selection-bg) !important;
 }
@@ -2169,6 +2239,12 @@ function onKeydown(event: KeyboardEvent) {
 
 .tree-item-active :is(.tree-object-label, .tree-connection-label) {
   color: var(--sidebar-accent-foreground);
+}
+
+/* Keep the active lead row emphasized, but do not make every row in a
+   multi-selection (Shift/Ctrl/Cmd) switch to the heavier 600 weight: that
+   reads as the font growing when a range is selected (#15576). */
+.tree-item-active:not(.tree-item-active--selection-set) :is(.tree-object-label, .tree-connection-label) {
   font-weight: 600;
   font-variation-settings: "wght" 600;
 }
@@ -2184,23 +2260,27 @@ function onKeydown(event: KeyboardEvent) {
   background-color: var(--tree-selection-bg);
 }
 
-/* Locate highlight: instant warning tint, then fade on removal */
+/* Locate highlight: strong warning tint plus an inset ring so the located row
+   is easy to spot even in fullscreen; ConnectionTree removes the class after
+   the locate flash duration. */
 .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 30%, transparent);
+  --tree-locate-ring: var(--warning);
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring) !important;
 }
 
 :root.dark .tree-item-highlight {
-  background-color: var(--warning-bg) !important;
-  transition: background-color 0.28s ease-out;
+  --tree-locate-bg: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+
+.tree-item-connection-tint.tree-item-highlight {
+  background-color: transparent !important;
 }
 
 .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
-}
-
-:root.dark .tree-item-connection-tint.tree-item-highlight::before {
-  background-color: var(--warning-bg) !important;
+  background-color: var(--tree-locate-bg) !important;
+  box-shadow: inset 0 0 0 2px var(--tree-locate-ring);
 }
 
 .sidebar-search-highlight {

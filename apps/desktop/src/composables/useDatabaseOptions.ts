@@ -183,7 +183,8 @@ export function useDatabaseOptions(connectionOptions?: { activate: boolean }) {
     return request;
   }
 
-  async function getDatabaseOptions(connectionId: string): Promise<string[]> {
+  async function getDatabaseOptions(connectionId: string, options?: { databasesOnly?: boolean }): Promise<string[]> {
+    if (options?.databasesOnly && namespaceOptionsAreSchemas(connectionStore.getConfig(connectionId))) return [];
     if (!databaseOptions.value[connectionId]) {
       await loadDatabaseOptions(connectionId);
     }

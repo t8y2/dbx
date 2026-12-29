@@ -291,6 +291,7 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
       return null;
     case "connection-group":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-amber-500" };
+    case "iotdb-path":
     case "table-vgroup":
       return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-emerald-500" };
     case "database":
@@ -520,8 +521,8 @@ function labelHighlightSegments(node: TreeNode): SidebarSearchHighlightSegment[]
     return null;
   }
   if (isTableNameDisplayNode(node)) {
-    const rawLabel = node.label;
-    const prefixes = settingsStore.editorSettings.sidebarHiddenTablePrefixes;
+    const rawLabel = props.deviceLabel ?? node.label;
+    const prefixes = props.deviceLabel == null ? settingsStore.editorSettings.sidebarHiddenTablePrefixes : [];
     const prefixesKey = prefixes.length > 0 ? prefixes.join("\0") : "";
     if (labelHighlightCache && labelHighlightCache.node === node && labelHighlightCache.matcher === matcher && labelHighlightCache.text === rawLabel && labelHighlightCache.prefixesKey === prefixesKey) {
       return labelHighlightCache.result;

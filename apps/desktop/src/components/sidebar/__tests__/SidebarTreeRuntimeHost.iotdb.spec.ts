@@ -7,6 +7,9 @@ import { shouldActivateTreeNodeOnSingleClick } from "@/lib/sidebar/treeNodeClick
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { TreeNode } from "@/types/database";
+import { sidebarTreeContextKey } from "@/lib/sidebar/sidebarTreeContext";
+import { createSidebarTreeRuntime, sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
+import TreeItem from "../TreeItem.vue";
 import SidebarTreeRuntimeHost from "../SidebarTreeRuntimeHost.vue";
 
 it.each(["single", "double"] as const)("toggles a virtual IoTDB folder once per %s activation without loading metadata", async (activation) => {
@@ -36,4 +39,26 @@ it.each(["single", "double"] as const)("toggles a virtual IoTDB folder once per 
   expect(onNodeToggled).toHaveBeenLastCalledWith(expanded, false);
   expect(host.value!.buildContextMenu(folder)).toEqual([]);
   expect(load).not.toHaveBeenCalled();
+});
+
+it("keeps folder icons and highlights just the visible device name", async () => {
+  const pinia = createPinia();
+  const folder: TreeNode = { id: "folder", type: "iotdb-path", connectionId: "c", label: "floor", isExpanded: true };
+  const device: TreeNode = { id: "device", type: "table", connectionId: "c", label: "floor.sensor", tableName: "floor.sensor" };
+  const app = createApp({ render: () => [h(TreeItem, { node: folder, depth: 1 }), h(TreeItem, { node: device, depth: 2, deviceLabel: "sensor" })] })
+    .use(pinia)
+    .use(i18n)
+    .provide(sidebarTreeRuntimeKey, createSidebarTreeRuntime())
+    .provide(sidebarTreeContextKey, {
+      getVisibleNodes: () => [folder, device],
+      getVisibleNodeIndex: () => -1,
+      getSearchHighlight: (node) => (node.id === device.id ? { matchLabel: (text) => [[0, text.length]], matchComment: null, matchSecondary: null } : null),
+    });
+  useSettingsStore(pinia).editorSettings.sidebarHiddenTablePrefixes = ["sen"];
+  const root = document.createElement("div");
+  app.mount(root);
+  onTestFinished(() => app.unmount());
+  await nextTick();
+  expect(root.querySelector(".lucide-folder-open")).not.toBeNull();
+  expect(root.querySelector("mark")?.textContent).toBe("sensor");
 });

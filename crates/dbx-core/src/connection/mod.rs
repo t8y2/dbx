@@ -19698,6 +19698,119 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_retry_1045_isolates_temporary_password_owners_on_reconnect() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, dir, listener) = mysql_retry_fixture().await;
+        {
+            let mut configs = state.configs.write().await;
+            let config = configs.get_mut("conn").unwrap();
+            config.save_password = false;
+            config.password.clear();
+        }
+        state.session_credentials.set("owner-a", "conn", "wrong");
+        state.session_credentials.set("owner-b", "conn", "valid");
+        // 多次建池的 future 较大，放在堆上以适配 2 MiB 的测试线程栈。
+        let (denied, ()) = tokio::join!(
+            with_credential_owner(Some("owner-a".into()), Box::pin(state.get_or_create_pool("conn", None))),
+            async {
+                let mut socket = accept_mysql_login(&listener).await;
+                let error = mock_mysql_err_packet(1045, "28000", "Access denied for user 'root'@'%'");
+                write_mock_mysql_packet(&mut socket, 2, &error).await;
+            }
+        );
+        let error = denied.unwrap_err();
+        assert!(error.contains("1045"), "{error}");
+
+        with_credential_owner(Some("owner-b".into()), async {
+            let (rebuilt, ()) = tokio::try_join!(Box::pin(state.reconnect_pool("conn", None)), async {
+                accept_mysql_pool(&listener).await;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(rebuilt, "conn");
+            assert!(state.blocked_connection_auth_error("conn").is_none());
+            assert!(!state.session_credentials.pool_owner_mismatch("conn", "owner-b"));
+        })
+        .await;
+        with_credential_owner(Some("owner-a".into()), async {
+            // 同一池键已被另一个会话占用，不能绕过拦截、复用或移除该池。
+            let pool = state.pool_publication_snapshot("conn").await.unwrap();
+            assert_eq!(Box::pin(state.get_or_create_pool("conn", None)).await.unwrap_err(), error);
+            assert_eq!(Box::pin(state.reconnect_pool("conn", None)).await.unwrap_err(), error);
+            assert!(state.pool_publication_snapshot("conn").await.unwrap().publication.is_same(&pool.publication));
+        })
+        .await;
+
+        // Web 手动连接先重置尝试再移除旧池，两个步骤都只能清除当前会话的凭据错误。
+        with_credential_owner(Some("owner-b".into()), async {
+            state.begin_connection_attempt("conn").await;
+            state.remove_connection_pools_detached_checked("conn").await.unwrap();
+        })
+        .await;
+        with_credential_owner(Some("owner-a".into()), async {
+            assert_eq!(Box::pin(state.get_or_create_pool("conn", Some("other"))).await.unwrap_err(), error);
+            state.begin_connection_attempt("conn").await;
+            assert!(state.blocked_connection_auth_error("conn").is_none());
+        })
+        .await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn mysql_retry_credential_cleanup_keeps_other_owners_and_shared_rejections() {
+        use crate::session_credentials::with_credential_owner;
+
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.save_password = false;
+        config.password.clear();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let denied = "ERROR 1045 (28000)";
+        for owner in ["owner-a", "owner-b"] {
+            with_credential_owner(Some(owner.into()), async {
+                let token = state.session_credentials.set(owner, "conn", "wrong").unwrap();
+                state.record_connection_auth_failure("conn", denied);
+                assert!(state.session_credentials.remove_if_current(&token));
+            })
+            .await;
+        }
+        assert!(state.blocked_connection_auth_error("conn").is_none());
+        state.session_credentials.clear_owner("owner-b");
+        with_credential_owner(Some("owner-b".into()), async {
+            assert!(state.blocked_connection_auth_error("conn").is_none());
+        })
+        .await;
+        with_credential_owner(Some("owner-a".into()), async {
+            assert_eq!(state.blocked_connection_auth_error("conn").as_deref(), Some(denied));
+            state.session_credentials.clear_connection("conn");
+            assert!(state.blocked_connection_auth_error("conn").is_none());
+        })
+        .await;
+
+        // 主机封禁、证书失败、容量限制和已保存密码的拒绝仍由整条连接共享。
+        for (saved, error) in [
+            (false, "ERROR 1129 (HY000)"),
+            (false, "ERROR 3118 (HY000): Access denied for user 'root'@'%'. Account is locked."),
+            (false, "certificate verify failed"),
+            (false, "ERROR 1040 (08004)"),
+            (true, denied),
+        ] {
+            state.configs.write().await.get_mut("conn").unwrap().save_password = saved;
+            with_credential_owner(Some("owner-a".into()), async {
+                state.record_connection_auth_failure("conn", error);
+            })
+            .await;
+            with_credential_owner(Some("owner-b".into()), async {
+                assert_eq!(state.blocked_connection_auth_error("conn").as_deref(), Some(error));
+                state.clear_connection_auth_failure("conn");
+            })
+            .await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn mysql_retry_1044_blocks_only_the_denied_database_across_tabs() {
         for (limit, expected_key) in [(0, "conn:b"), (2, "conn")] {
             let (state, dir, listener) = mysql_retry_fixture().await;

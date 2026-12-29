@@ -164,7 +164,7 @@ mod tests {
 
     #[test]
     fn openai_filter_keeps_assistant_models_and_hides_specialized_endpoints() {
-        for model in ["gpt-4o", "gpt-5.6", "o4-mini", "ft:gpt-4o-mini:org:name:id"] {
+        for model in ["gpt-4o", "gpt-5.6", "gpt-6-luna", "o4-mini", "ft:gpt-4o-mini:org:name:id"] {
             assert!(model_is_assistant_compatible(&AiProvider::Openai, model), "{model}");
         }
         for model in [

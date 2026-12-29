@@ -78,7 +78,7 @@ pub fn static_effort_capability(config: &AiConfig, model_id: &str) -> Option<AiE
     let source = AiCapabilitySource::OfficialRegistry;
 
     match config.provider {
-        AiProvider::Openai => openai_capability(&model, source),
+        AiProvider::Openai => openai_capability(&model, &config.api_style, source),
         AiProvider::Gemini => gemini_capability(&model, source),
         AiProvider::Deepseek => deepseek_capability(&model, source),
         AiProvider::Kimi => kimi_capability(&model, source),
@@ -108,7 +108,24 @@ pub fn static_effort_capability(config: &AiConfig, model_id: &str) -> Option<AiE
     }
 }
 
-fn openai_capability(model: &str, source: AiCapabilitySource) -> Option<AiEffortCapability> {
+fn openai_capability(model: &str, api_style: &AiApiStyle, source: AiCapabilitySource) -> Option<AiEffortCapability> {
+    // GPT-6 Luna, GPT-6 Sol, and GPT-6.1 Terra list none/low/medium/high/xhigh/max on
+    // their official model pages and support `none`. Other GPT-6 tiers (Astra, 6.1 Sol,
+    // 6.2 Sol/Astra) reject `none`; Chat Completions also rejects `max` on Astra-class models.
+    // https://developers.openai.com/api/docs/models/gpt-6-luna
+    // https://developers.openai.com/api/docs/guides/reasoning#reasoning-effort
+    if matches_family(model, "gpt-6-luna")
+        || matches_family(model, "gpt-6-sol")
+        || matches_family(model, "gpt-6.1-terra")
+    {
+        return Some(enum_capability(&["none", "low", "medium", "high", "xhigh", "max"], source));
+    }
+    if matches_family(model, "gpt-6") || model.starts_with("gpt-6.") {
+        if *api_style == AiApiStyle::Completions {
+            return Some(enum_capability(&["low", "medium", "high", "xhigh"], source));
+        }
+        return Some(enum_capability(&["low", "medium", "high", "xhigh", "max"], source));
+    }
     if matches_family(model, "gpt-5-pro") {
         return Some(enum_capability(&["high"], source));
     }
@@ -128,6 +145,10 @@ fn openai_capability(model: &str, source: AiCapabilitySource) -> Option<AiEffort
 }
 
 fn gemini_capability(model: &str, source: AiCapabilitySource) -> Option<AiEffortCapability> {
+    if matches_family(model, "gemini-3.8-flash") {
+        // https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash (`minimal` is unsupported).
+        return Some(enum_capability(&["low", "medium", "high"], source));
+    }
     if matches_family(model, "gemini-2.5-pro") {
         return Some(integer_capability(128, 32_768, false, source));
     }
@@ -699,6 +720,76 @@ mod tests {
             panic!("expected enum capability");
         };
         assert_eq!(default, AiEffortSelection::Enum("none".to_string()));
+    }
+
+    #[test]
+    fn gpt6_family_exposes_documented_effort_levels() {
+        for model in ["gpt-6-luna", "gpt-6-sol", "gpt-6.1-terra"] {
+            let mut config = config(AiProvider::Openai, model);
+            for api_style in [AiApiStyle::Completions, AiApiStyle::Responses] {
+                config.api_style = api_style;
+                let AiEffortCapability::Enum { options, .. } =
+                    static_effort_capability(&config, model).expect("gpt-6 effort capability")
+                else {
+                    panic!("expected enum capability for {model}");
+                };
+                assert_eq!(
+                    options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+                    ["none", "low", "medium", "high", "xhigh", "max"],
+                    "{model}"
+                );
+            }
+            config.runtime_effort = Some(AiEffortSelection::Enum("low".to_string()));
+            assert!(validate_runtime_effort(&config).is_ok(), "{model}");
+            config.runtime_effort = Some(AiEffortSelection::Enum("minimal".to_string()));
+            assert!(validate_runtime_effort(&config).is_err(), "{model} must reject minimal");
+        }
+
+        for model in ["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"] {
+            let mut config = config(AiProvider::Openai, model);
+            config.api_style = AiApiStyle::Completions;
+            let AiEffortCapability::Enum { options, .. } =
+                static_effort_capability(&config, model).expect("gpt-6 effort capability")
+            else {
+                panic!("expected enum capability for {model}");
+            };
+            assert_eq!(
+                options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+                ["low", "medium", "high", "xhigh"],
+                "{model}"
+            );
+            config.runtime_effort = Some(AiEffortSelection::Enum("none".to_string()));
+            assert!(validate_runtime_effort(&config).is_err(), "{model} must reject none");
+
+            config.api_style = AiApiStyle::Responses;
+            config.runtime_effort = Some(AiEffortSelection::Enum("max".to_string()));
+            assert!(validate_runtime_effort(&config).is_ok(), "{model} Responses accepts max");
+        }
+    }
+
+    #[test]
+    fn gemini_3_8_flash_exposes_only_supported_thinking_levels() {
+        let mut config = config(AiProvider::Gemini, "gemini-3.8-flash");
+        let AiEffortCapability::Enum { options, source, .. } =
+            static_effort_capability(&config, "gemini-3.8-flash").expect("gemini-3.8-flash effort capability")
+        else {
+            panic!("expected enum capability");
+        };
+        assert_eq!(options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), ["low", "medium", "high"]);
+        assert_eq!(source, AiCapabilitySource::OfficialRegistry);
+
+        config.runtime_effort = Some(AiEffortSelection::Enum("medium".to_string()));
+        assert!(validate_runtime_effort(&config).is_ok());
+        let mut body = json!({ "generationConfig": { "maxOutputTokens": 2048 } });
+        apply_runtime_effort(&mut body, &config);
+        assert_eq!(body["generationConfig"]["thinkingConfig"]["thinkingLevel"], "medium");
+        assert!(body["generationConfig"]["thinkingConfig"].get("thinkingBudget").is_none());
+        assert_eq!(body["generationConfig"]["maxOutputTokens"], 2048);
+
+        for unsupported in [AiEffortSelection::Enum("minimal".to_string()), AiEffortSelection::Disabled] {
+            config.runtime_effort = Some(unsupported);
+            assert!(validate_runtime_effort(&config).is_err());
+        }
     }
 
     #[test]

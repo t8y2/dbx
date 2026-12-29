@@ -1503,7 +1503,11 @@ fn is_openai_api_config(config: &AiConfig) -> bool {
 
 fn is_openai_reasoning_model(model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
-    model.starts_with("gpt-5") || model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4")
+    model.starts_with("gpt-5")
+        || model.starts_with("gpt-6")
+        || model.starts_with("o1")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
 }
 
 fn uses_chat_completion_max_completion_tokens(config: &AiConfig) -> bool {
@@ -1520,6 +1524,16 @@ fn set_chat_completion_token_limit(body: &mut serde_json::Value, config: &AiConf
     }
 }
 
+/// Reasoning tokens count toward `max_completion_tokens` / `max_output_tokens`, so a
+/// 16-token connection probe can be consumed by reasoning before any text is emitted.
+fn connection_probe_output_tokens(config: &AiConfig) -> u32 {
+    if is_openai_api_config(config) && is_openai_reasoning_model(&config.model) {
+        256
+    } else {
+        16
+    }
+}
+
 fn apply_minimax_chat_completion_fields(body: &mut serde_json::Value, config: &AiConfig) {
     if matches!(config.provider, AiProvider::MiniMax) {
         body["reasoning_split"] = json!(true);
@@ -1531,6 +1545,37 @@ fn decorate_chat_completion_body(body: &mut serde_json::Value, config: &AiConfig
     apply_minimax_chat_completion_fields(body, config);
     apply_chat_completion_thinking_toggle(body, config);
     crate::ai_effort::apply_runtime_effort(body, config);
+}
+
+/// GPT-6 Luna and GPT-6 Sol support Chat Completions function calling only with
+/// `reasoning_effort: "none"`; reasoning with tools requires the Responses API.
+/// https://developers.openai.com/api/docs/models/gpt-6-luna
+fn openai_chat_tools_require_none_effort(config: &AiConfig) -> bool {
+    if !is_openai_api_config(config) || config.api_style != AiApiStyle::Completions {
+        return false;
+    }
+    let model = config.model.trim().to_ascii_lowercase();
+    ["gpt-6-luna", "gpt-6-sol"].iter().any(|family| {
+        model == *family || model.strip_prefix(family).is_some_and(|suffix| suffix.starts_with(['-', ':', '@']))
+    })
+}
+
+fn apply_openai_chat_tool_effort(body: &mut serde_json::Value, config: &AiConfig) -> Result<(), String> {
+    if !openai_chat_tools_require_none_effort(config) {
+        return Ok(());
+    }
+    match body.get("reasoning_effort").and_then(serde_json::Value::as_str) {
+        Some("none") => Ok(()),
+        Some(effort) => Err(format!(
+            "Model '{}' supports function calling on Chat Completions only with reasoning_effort 'none' (current: '{effort}'). Select 'none' effort or switch API style to /responses.",
+            config.model
+        )),
+        None => {
+            // Preset default leaves runtime_effort unset, which the model otherwise defaults to `medium`.
+            body["reasoning_effort"] = json!("none");
+            Ok(())
+        }
+    }
 }
 
 /// Only lower an output budget when the provider explicitly reports its bound.
@@ -3435,7 +3480,7 @@ pub async fn test_connection_core(config: &AiConfig) -> Result<AiTestConnectionR
                             json!({
                                 "model": &model,
                                 "input": [{ "role": "user", "content": TEST_PROMPT }],
-                                "max_output_tokens": 16,
+                                "max_output_tokens": connection_probe_output_tokens(&config_inner),
                                 "stream": true,
                             })
                         } else {
@@ -3445,7 +3490,11 @@ pub async fn test_connection_core(config: &AiConfig) -> Result<AiTestConnectionR
                                 "messages": messages,
                                 "stream": true,
                             });
-                            decorate_chat_completion_body(&mut body, &config_inner, Some(16));
+                            decorate_chat_completion_body(
+                                &mut body,
+                                &config_inner,
+                                Some(connection_probe_output_tokens(&config_inner)),
+                            );
                             body
                         };
                         let headers = maybe_bearer_headers(&config_inner)?;
@@ -4793,6 +4842,7 @@ async fn stream_openai_with_tools(
         }
     }
     crate::ai_effort::apply_runtime_effort(&mut body, &request.config);
+    apply_openai_chat_tool_effort(&mut body, &request.config)?;
 
     let endpoint = resolve_endpoint(&request.config);
     let config = request.config.clone();
@@ -5103,22 +5153,29 @@ async fn stream_responses_with_tools(
 }
 
 fn build_gemini_contents(messages: &[AiMessage]) -> Vec<serde_json::Value> {
+    let tool_names: HashMap<&str, &str> =
+        messages.iter().flat_map(|m| m.tool_calls.iter()).map(|tc| (tc.id.as_str(), tc.name.as_str())).collect();
     let mut contents: Vec<serde_json::Value> = Vec::new();
     let mut pending_function_responses: Vec<serde_json::Value> = Vec::new();
     for m in messages {
         if m.role == "tool" {
-            let tool_name = m
-                .tool_call_id
-                .as_deref()
-                .and_then(|s| s.strip_prefix("gemini-tc-"))
-                .and_then(|s| s.rsplit_once('-').map(|x| x.0))
+            let tool_call_id = m.tool_call_id.as_deref();
+            let tool_name = tool_call_id
+                .and_then(|id| tool_names.get(id).copied())
+                .or_else(|| {
+                    tool_call_id
+                        .and_then(|s| s.strip_prefix("gemini-tc-"))
+                        .and_then(|s| s.rsplit_once('-').map(|x| x.0))
+                })
                 .unwrap_or("unknown");
-            pending_function_responses.push(json!({
-                "functionResponse": {
-                    "name": tool_name,
-                    "response": { "content": m.content }
-                }
-            }));
+            let mut function_response = json!({
+                "name": tool_name,
+                "response": { "content": m.content }
+            });
+            if let Some(call_id) = tool_call_id.and_then(gemini_model_call_id) {
+                function_response["id"] = json!(call_id);
+            }
+            pending_function_responses.push(json!({ "functionResponse": function_response }));
         } else {
             // Flush any pending function responses before emitting a non-tool message.
             if !pending_function_responses.is_empty() {
@@ -5144,17 +5201,15 @@ fn build_gemini_contents(messages: &[AiMessage]) -> Vec<serde_json::Value> {
                     }
                 } else {
                     for tc in &m.tool_calls {
-                        if let Some(payload) = &tc.provider_payload {
-                            if payload.get("functionCall").is_some()
+                        let replayable_payload = tc.provider_payload.as_ref().filter(|payload| {
+                            payload.get("functionCall").is_some()
                                 || payload.get("thought_signature").is_some()
                                 || payload.get("thoughtSignature").is_some()
-                            {
-                                parts.push(payload.clone());
-                            } else {
-                                parts.push(json!({ "functionCall": { "name": tc.name, "args": tc.arguments } }));
-                            }
+                        });
+                        if let Some(payload) = replayable_payload {
+                            parts.push(payload.clone());
                         } else {
-                            parts.push(json!({ "functionCall": { "name": tc.name, "args": tc.arguments } }));
+                            parts.push(gemini_canonical_function_call(tc));
                         }
                     }
                 }
@@ -5179,6 +5234,24 @@ fn build_gemini_contents(messages: &[AiMessage]) -> Vec<serde_json::Value> {
     contents
 }
 
+/// Model-returned `functionCall.id` values are reused as DBX tool call ids; ids with
+/// our `gemini-tc-` prefix were synthesized locally because the model omitted `id`.
+fn gemini_model_call_id(tool_call_id: &str) -> Option<&str> {
+    if tool_call_id.is_empty() || tool_call_id.starts_with("gemini-tc-") {
+        None
+    } else {
+        Some(tool_call_id)
+    }
+}
+
+fn gemini_canonical_function_call(tc: &ToolCallRef) -> serde_json::Value {
+    let mut function_call = json!({ "name": tc.name, "args": tc.arguments });
+    if let Some(call_id) = gemini_model_call_id(&tc.id) {
+        function_call["id"] = json!(call_id);
+    }
+    json!({ "functionCall": function_call })
+}
+
 fn append_gemini_model_parts(event: &serde_json::Value, model_parts: &mut Vec<serde_json::Value>) {
     let Some(parts) = event["candidates"][0]["content"]["parts"].as_array() else {
         return;
@@ -5195,7 +5268,11 @@ fn emit_gemini_tool_call_parts(model_parts: &[serde_json::Value], on_event: &imp
 
         let name = function_call["name"].as_str().unwrap_or_default().to_string();
         let arguments = function_call["args"].clone();
-        let id = format!("gemini-tc-{name}-{index}");
+        let id = function_call["id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| format!("gemini-tc-{name}-{index}"));
         on_event(StreamToolEvent::ToolCallStart { index, id, name });
         let payload = if index == 0 { json!({ "model_parts": model_parts }) } else { part.clone() };
         on_event(StreamToolEvent::ToolCallProviderPayload { index, payload });
@@ -5436,13 +5513,14 @@ mod tests {
     use tokio::sync::Notify;
 
     use super::{
-        append_gemini_model_parts, apply_chat_completion_thinking_toggle, build_ai_http_client, build_gemini_contents,
-        build_openai_chat_messages, build_responses_input_with_tools, build_responses_input_with_tools_variant,
-        call_claude, call_openai_compatible, classify_error, claude_headers, claude_system_prompt, complete,
-        decorate_chat_completion_body, drain_next_stream_line, emit_gemini_tool_call_parts,
-        emit_responses_function_call_item, explicit_error_category, format_request_error, format_response_body_error,
-        gemini_text, is_agens_endpoint, is_kimi_model, is_retryable_error, list_models_core, maybe_bearer_headers,
-        maybe_tag_retry_after, measure_first_stream_chunk, merge_global_max_retries, minimax_stream_semantics,
+        append_gemini_model_parts, apply_chat_completion_thinking_toggle, apply_openai_chat_tool_effort,
+        build_ai_http_client, build_gemini_contents, build_openai_chat_messages, build_responses_input_with_tools,
+        build_responses_input_with_tools_variant, call_claude, call_openai_compatible, classify_error, claude_headers,
+        claude_system_prompt, complete, connection_probe_output_tokens, decorate_chat_completion_body,
+        drain_next_stream_line, emit_gemini_tool_call_parts, emit_responses_function_call_item,
+        explicit_error_category, format_request_error, format_response_body_error, gemini_text, is_agens_endpoint,
+        is_kimi_model, is_retryable_error, list_models_core, maybe_bearer_headers, maybe_tag_retry_after,
+        measure_first_stream_chunk, merge_global_max_retries, minimax_stream_semantics,
         ollama_selected_model_tool_support, openai_message_content, openai_response_text, openai_stream_reasoning,
         openai_stream_text, output_limit_finish_reason, parse_dynamic_effort_capability,
         parse_gemini_model_list_response, parse_model_list_response, parse_retry_after, parse_retry_after_secs,
@@ -6425,6 +6503,67 @@ mod tests {
                 }
             })
         );
+    }
+
+    #[test]
+    fn gemini_model_function_call_ids_round_trip_to_function_responses() {
+        let model_parts = vec![
+            serde_json::json!({ "thought": true, "thoughtSignature": "sig-1" }),
+            serde_json::json!({ "functionCall": { "id": "call_fc_1", "name": "list_tables", "args": { "schema": "public" } } }),
+            serde_json::json!({ "functionCall": { "id": "call_fc_2", "name": "list_tables", "args": { "schema": "audit" } } }),
+        ];
+        let accumulator = RefCell::new(StreamingToolCallAccumulator::new());
+        assert_eq!(
+            emit_gemini_tool_call_parts(&model_parts, &|event| {
+                accumulator.borrow_mut().process(event, &|_| {});
+            }),
+            2
+        );
+        let calls = accumulator.into_inner().finalize();
+        assert_eq!(calls.iter().map(|call| call.id.as_str()).collect::<Vec<_>>(), ["call_fc_1", "call_fc_2"]);
+
+        let mut messages = vec![AiMessage {
+            role: "assistant".to_string(),
+            content: String::new(),
+            images: Vec::new(),
+            tool_calls: calls
+                .iter()
+                .map(|call| ToolCallRef {
+                    id: call.id.clone(),
+                    name: call.name.clone(),
+                    arguments: call.arguments.clone(),
+                    provider_payload: call.provider_payload.clone(),
+                })
+                .collect(),
+            tool_call_id: None,
+        }];
+        for (id, output) in [("call_fc_2", "audit_tables"), ("call_fc_1", "public_tables")] {
+            messages.push(AiMessage {
+                role: "tool".to_string(),
+                content: output.to_string(),
+                images: Vec::new(),
+                tool_call_id: Some(id.to_string()),
+                tool_calls: Vec::new(),
+            });
+        }
+        messages.push(AiMessage {
+            role: "user".to_string(),
+            content: "Now summarize".to_string(),
+            images: Vec::new(),
+            tool_call_id: None,
+            tool_calls: Vec::new(),
+        });
+
+        let contents = build_gemini_contents(&messages);
+        assert_eq!(contents.len(), 3, "model turn, grouped tool responses, and follow-up user turn: {contents:?}");
+        assert_eq!(contents[0]["parts"], serde_json::Value::Array(model_parts));
+        let responses = contents[1]["parts"].as_array().unwrap();
+        assert_eq!(responses[0]["functionResponse"]["id"], "call_fc_2");
+        assert_eq!(responses[0]["functionResponse"]["name"], "list_tables");
+        assert_eq!(responses[1]["functionResponse"]["id"], "call_fc_1");
+        assert_eq!(responses[1]["functionResponse"]["name"], "list_tables");
+        assert_eq!(contents[2]["role"], "user");
+        assert_eq!(contents[2]["parts"][0]["text"], "Now summarize");
     }
 
     #[test]
@@ -8017,7 +8156,7 @@ mod tests {
             api_key: "key".to_string(),
             auth_method: AiAuthMethod::Bearer,
             endpoint: "https://api.openai.com/v1/chat/completions".to_string(),
-            model: "gpt-5.5".to_string(),
+            model: "gpt-6-luna".to_string(),
             models: Vec::new(),
             api_style: AiApiStyle::Completions,
             custom_headers: Default::default(),
@@ -8049,15 +8188,18 @@ mod tests {
             qoder_cli_env: Default::default(),
         };
 
-        let mut body = serde_json::json!({
-            "model": &config.model,
-            "messages": [{ "role": "user", "content": TEST_PROMPT }],
-            "stream": true,
-        });
-        set_chat_completion_token_limit(&mut body, &config, Some(1024));
+        for model in ["gpt-5.5", "gpt-6", "gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "GPT-6-LUNA"] {
+            config.model = model.to_string();
+            let mut body = serde_json::json!({
+                "model": &config.model,
+                "messages": [{ "role": "user", "content": TEST_PROMPT }],
+                "stream": true,
+            });
+            set_chat_completion_token_limit(&mut body, &config, Some(1024));
 
-        assert_eq!(body.get("max_completion_tokens"), Some(&serde_json::json!(1024)));
-        assert!(body.get("max_tokens").is_none());
+            assert_eq!(body.get("max_completion_tokens"), Some(&serde_json::json!(1024)), "{model}");
+            assert!(body.get("max_tokens").is_none(), "{model}");
+        }
 
         config.model = "gpt-4o".to_string();
         let mut body = serde_json::json!({
@@ -8071,29 +8213,33 @@ mod tests {
         assert!(body.get("max_completion_tokens").is_none());
 
         config.endpoint = "http://localhost:11434/v1".to_string();
-        config.model = "gpt-5-proxy".to_string();
-        let mut body = serde_json::json!({
-            "model": &config.model,
-            "messages": [{ "role": "user", "content": TEST_PROMPT }],
-            "stream": true,
-        });
-        set_chat_completion_token_limit(&mut body, &config, Some(1024));
+        for model in ["gpt-5-proxy", "gpt-6-luna"] {
+            config.model = model.to_string();
+            let mut body = serde_json::json!({
+                "model": &config.model,
+                "messages": [{ "role": "user", "content": TEST_PROMPT }],
+                "stream": true,
+            });
+            set_chat_completion_token_limit(&mut body, &config, Some(1024));
 
-        assert_eq!(body.get("max_completion_tokens"), Some(&serde_json::json!(1024)));
-        assert!(body.get("max_tokens").is_none());
+            assert_eq!(body.get("max_completion_tokens"), Some(&serde_json::json!(1024)), "{model}");
+            assert!(body.get("max_tokens").is_none(), "{model}");
+        }
 
         config.provider = AiProvider::OpenaiCompatible;
         config.endpoint = "http://localhost:11434/v1".to_string();
-        config.model = "gpt-5-local".to_string();
-        let mut body = serde_json::json!({
-            "model": &config.model,
-            "messages": [{ "role": "user", "content": TEST_PROMPT }],
-            "stream": true,
-        });
-        set_chat_completion_token_limit(&mut body, &config, Some(1024));
+        for model in ["gpt-5-local", "gpt-6-luna"] {
+            config.model = model.to_string();
+            let mut body = serde_json::json!({
+                "model": &config.model,
+                "messages": [{ "role": "user", "content": TEST_PROMPT }],
+                "stream": true,
+            });
+            set_chat_completion_token_limit(&mut body, &config, Some(1024));
 
-        assert_eq!(body.get("max_tokens"), Some(&serde_json::json!(1024)));
-        assert!(body.get("max_completion_tokens").is_none());
+            assert_eq!(body.get("max_tokens"), Some(&serde_json::json!(1024)), "{model}");
+            assert!(body.get("max_completion_tokens").is_none(), "{model}");
+        }
 
         config.max_output_tokens = Some(32_768);
         let mut body = serde_json::json!({
@@ -8103,6 +8249,58 @@ mod tests {
         });
         set_chat_completion_token_limit(&mut body, &config, None);
         assert_eq!(body.get("max_tokens"), Some(&serde_json::json!(32_768)));
+    }
+
+    #[test]
+    fn openai_gpt6_chat_tool_effort_enforces_none_only_for_chat_tools() {
+        let mut config = AiConfig {
+            provider: AiProvider::Openai,
+            api_key: "super-secret-key-value".to_string(),
+            auth_method: AiAuthMethod::Bearer,
+            endpoint: "https://api.openai.com/v1/chat/completions".to_string(),
+            model: "gpt-6-luna".to_string(),
+            api_style: AiApiStyle::Completions,
+            enable_thinking: true,
+            max_output_tokens: None,
+            runtime_effort: None,
+            max_retries: Some(0),
+            ..serde_json::from_value::<AiConfig>(serde_json::json!({ "provider": "openai" })).unwrap()
+        };
+
+        // Default preset leaves runtime_effort unset -> tool calls pin reasoning_effort to "none".
+        let mut body = serde_json::json!({ "model": config.model, "tools": [] });
+        crate::ai_effort::apply_runtime_effort(&mut body, &config);
+        apply_openai_chat_tool_effort(&mut body, &config).unwrap();
+        assert_eq!(body["reasoning_effort"], "none");
+        assert!(body.get("temperature").is_none());
+
+        // Explicit non-none effort on Chat Completions tools is rejected before sending, without leaking keys.
+        config.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        let mut body = serde_json::json!({ "model": config.model, "tools": [] });
+        crate::ai_effort::apply_runtime_effort(&mut body, &config);
+        let error = apply_openai_chat_tool_effort(&mut body, &config).unwrap_err();
+        assert!(error.contains("reasoning_effort 'none'"), "{error}");
+        assert!(error.contains("/responses"), "{error}");
+        assert!(!error.contains("super-secret-key-value"), "{error}");
+
+        // Responses API supports reasoning with tools and must not be forced to none.
+        config.api_style = AiApiStyle::Responses;
+        let mut body = serde_json::json!({ "model": config.model, "tools": [] });
+        crate::ai_effort::apply_runtime_effort(&mut body, &config);
+        apply_openai_chat_tool_effort(&mut body, &config).unwrap();
+        assert_eq!(body["reasoning"]["effort"], "high");
+        assert!(body.get("reasoning_effort").is_none());
+
+        // Models outside the documented Chat Completions none-effort rule are untouched.
+        config.api_style = AiApiStyle::Completions;
+        config.model = "gpt-6.2-sol".to_string();
+        let mut body = serde_json::json!({ "model": config.model, "tools": [] });
+        apply_openai_chat_tool_effort(&mut body, &config).unwrap();
+        assert!(body.get("reasoning_effort").is_none());
+
+        assert_eq!(connection_probe_output_tokens(&config), 256);
+        config.model = "gpt-4o".to_string();
+        assert_eq!(connection_probe_output_tokens(&config), 16);
     }
 
     #[test]

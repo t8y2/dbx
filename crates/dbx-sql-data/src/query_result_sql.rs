@@ -11085,6 +11085,78 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn sqlserver_sequence_initializers_never_generate_replay_sql() {
+        for initializer in [
+            "DECLARE @id bigint = NEXT VALUE FOR dbo.ids",
+            "DECLARE @id bigint; SET @id = (nExT/**/VaLuE -- sequence\n FoR [dbo].[ids])",
+            "DECLARE @a int = 1, @id bigint = NEXT /* outer /* nested */ */ VALUE FOR dbo.ids",
+            "DECLARE @id bigint\nSELECT @id = NEXT VALUE FOR dbo.ids",
+            "SELECT @id = NEXT VALUE FOR dbo.ids",
+        ] {
+            let sql = format!("{initializer}; SELECT id FROM items WHERE id = @id");
+            let database_type = Some(DatabaseType::SqlServer);
+            assert_eq!(split_sql_server_variable_preamble(&sql), None, "{sql}");
+            let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+                original_sql: sql.clone(),
+                database_type,
+                result_columns: vec!["id".into()],
+                column_index: 0,
+                column: "id".into(),
+                direction: QuerySortDirection::Asc,
+                identifier_quote: None,
+                tie_breaker_column_indexes: vec![],
+            });
+            assert!(!sorted.ok && sorted.sql.is_none(), "{sql}");
+            let count = build_count_query_sql(CountQuerySqlOptions { original_sql: sql.clone(), database_type });
+            assert!(!count.ok && count.sql.is_none(), "{sql}");
+            for offset in [0, 10] {
+                let page = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                    original_sql: sql.clone(),
+                    database_type,
+                    limit: 10,
+                    offset,
+                });
+                assert!(!page.ok && page.sql.is_none(), "{sql}");
+                let plan = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
+                    sql: sql.clone(),
+                    query_base_sql: sql.clone(),
+                    database_type,
+                    pagination: QueryPagination { limit: 10, offset, session_id: None },
+                    use_agent_cursor: false,
+                    first_page_uses_actual_sql: false,
+                    force_agent_cursor: false,
+                    execution_hint: None,
+                    server_version: None,
+                    server_comment: None,
+                });
+                assert!(plan.count_sql.is_none() && plan.page_sql.is_none(), "{sql}");
+                assert_eq!(plan.pagination_error.is_some(), offset > 0, "{sql}");
+                assert_eq!(plan.sql_to_execute, if offset == 0 { sql.as_str() } else { "" });
+            }
+        }
+    }
+
+    #[test]
+    fn sqlserver_constant_initializers_keep_quoted_sequence_text_and_comments() {
+        for initializer in [
+            "DECLARE @id int = 42",
+            "DECLARE @id int;\nSET @id = 7 /* NEXT VALUE FOR dbo.ids */",
+            "DECLARE @id nvarchar(100) = N'it''s NEXT VALUE FOR dbo.ids; truly'",
+            "DECLARE @id int;\nSELECT @id = [NEXT VALUE FOR] FROM items",
+        ] {
+            let sql = format!("{initializer}; SELECT id FROM items WHERE id = @id");
+            let (preamble, query) = split_sql_server_variable_preamble(&sql).expect(initializer);
+            assert_eq!(preamble, format!("{initializer};"));
+            assert_eq!(query, "SELECT id FROM items WHERE id = @id");
+            let count = build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql,
+                database_type: Some(DatabaseType::SqlServer),
+            });
+            assert!(count.sql.unwrap().starts_with(&format!("{preamble}\nSELECT COUNT(*)")));
+        }
+    }
+
+    #[test]
     fn sqlserver_sorted_query_keeps_declare_and_set_preamble_outside_derived_table() {
         let sql = "DECLARE @so_num VARCHAR(50) = '07SO2608280001';\nSET @so_num = LTRIM(@so_num);\nSELECT * FROM esomaster WHERE SO_NUM = @so_num ORDER BY ID ASC;";
         let built = build_sorted_query_sql(SortedQuerySqlOptions {

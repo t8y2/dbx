@@ -2553,6 +2553,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Снять выделение со всех",
       selectColumnsBeforeInsert: "Сначала выберите хотя бы один столбец",
       tableAlias: "Псевдоним таблицы",
+      loadingMore: "Загрузка дополнительных вариантов…",
+      loadingMoreTables: "Загрузка таблиц…",
+      loadingMoreColumns: "Загрузка столбцов…",
       functionDescriptions: {
         COUNT: "Возвращает количество строк",
         SUM: "Возвращает сумму числового столбца",

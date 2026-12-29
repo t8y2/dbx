@@ -1939,6 +1939,9 @@ export default withEnglishFallback({
       deselectAllColumns: "Seçimi təmizlə",
       selectColumnsBeforeInsert: "Əvvəlcə ən azı bir sütun seçin",
       tableAlias: "Cədvəlin ləqəbi",
+      loadingMore: "Daha çox yüklənir…",
+      loadingMoreTables: "Daha çox cədvəl yüklənir…",
+      loadingMoreColumns: "Daha çox sütun yüklənir…",
       functionDescriptions: {
         COUNT: "Sətirlərin sayını qaytarır",
         SUM: "Ədədi sütunun cəmini qaytarır",

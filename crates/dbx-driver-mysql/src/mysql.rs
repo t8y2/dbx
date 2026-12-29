@@ -9830,7 +9830,11 @@ fn missing_statistics_column(error: &mysql_async::Error, column: &str) -> bool {
     let mysql_async::Error::Server(server) = error else { return false };
     let message = server.message.to_ascii_lowercase();
     match server.code {
-        1054 | 1105 => message.contains(&format!("unknown column '{column}'")),
+        // ER_BAD_FIELD_ERROR localizes the prose but quotes the rejected identifier first.
+        1054 => {
+            message.split_once('\'').and_then(|(_, rest)| rest.split_once('\'')).is_some_and(|(name, _)| name == column)
+        }
+        1105 => message.contains(&format!("unknown column '{column}'")),
         3009 | 4518 if server.state.eq_ignore_ascii_case("HY000") => {
             message.contains(&format!("column '{column}' not found"))
         }
@@ -14222,6 +14226,22 @@ mod tests {
         assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::Full));
         assert!(!mysql_statistics_column_is_unsupported(&order_error, MySqlStatisticsColumns::WithoutExpression));
         assert!(!missing_statistics_column(&permission_denied, "collation"));
+    }
+
+    #[test]
+    fn mysql_index_metadata_matches_only_the_rejected_column_in_localized_errors() {
+        let missing = |name: &str| {
+            completion_server_error(1054, "42S22", &format!("Unbekanntes Tabellenfeld '{name}' in 'field list'"))
+        };
+        assert!(mysql_statistics_expression_is_unsupported(&missing("EXPRESSION")));
+        assert!(mysql_statistics_column_is_unsupported(
+            &missing("INDEX_COMMENT"),
+            MySqlStatisticsColumns::WithoutExpression
+        ));
+        assert!(missing_statistics_column(&missing("IS_VISIBLE"), "is_visible"));
+        assert!(!mysql_statistics_expression_is_unsupported(&missing("EXPRESSION_EXTRA")));
+        let context = completion_server_error(1054, "42S22", "Unknown column 'id' in 'EXPRESSION'");
+        assert!(!mysql_statistics_expression_is_unsupported(&context));
     }
 
     #[test]

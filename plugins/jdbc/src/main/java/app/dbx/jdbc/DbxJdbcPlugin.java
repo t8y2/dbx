@@ -3304,6 +3304,17 @@ public final class DbxJdbcPlugin {
         if (quirks.useOracleMetadata()) {
             return oracleListSchemas(conn);
         }
+        if (catalog != null && usePrestoInformationSchemaTables(connection)) {
+            // Hetu 的 JDBC 元数据可能不返回 schema，按所选 catalog 查目录以保留空 schema 并避免跨库混入。
+            String sql = "SELECT schema_name FROM " + quoteAnsiIdentifier(catalog) +
+                ".information_schema.schemata ORDER BY schema_name";
+            try (PreparedStatement ps = conn.prepareStatement(sql); ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    addSchema(result, rs.getString(1), false);
+                }
+            }
+            return result;
+        }
         if (isZenithConnection(connection, conn)) {
             return zenithListSchemas(conn);
         }

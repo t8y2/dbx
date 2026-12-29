@@ -13115,6 +13115,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "ความสามารถ",
     mcpOpenCallHistory: "ดูประวัติการเรียก MCP",
     mcpAccessTreeTitle: "การควบคุมการเข้าถึง",
+    mcpAccessTreeOneTimeHint: "MCP รองรับเฉพาะการเชื่อมต่อที่บันทึกไว้ การเชื่อมต่อแบบใช้ครั้งเดียวจะไม่แสดงที่นี่และไม่สามารถเข้าถึงผ่าน MCP ได้",
     mcpAccessTreeDescription: "กำหนดสิทธิ์ให้กลุ่ม การเชื่อมต่อ และฐานข้อมูล การสืบทอดใช้ค่าจากระดับบน คอลัมน์สิทธิ์ที่มีผลแสดงสิทธิ์สุดท้ายและที่มา",
     mcpAccessTreeSummary: "มองเห็นการเชื่อมต่อ {visible}/{total} รายการ · การตั้งค่าเฉพาะ: {groups} กลุ่ม, {connections} การเชื่อมต่อ, {databases} ฐานข้อมูล",
     mcpAccessTreeScopeLabel: "การมองเห็นการเชื่อมต่อ",

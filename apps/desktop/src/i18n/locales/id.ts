@@ -10547,6 +10547,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "Kapabilitas",
     mcpOpenCallHistory: "Lihat riwayat panggilan MCP",
     mcpAccessTreeTitle: "Kontrol akses",
+    mcpAccessTreeOneTimeHint: "MCP hanya mendukung koneksi tersimpan. Koneksi sekali pakai tidak ditampilkan di sini dan tidak dapat diakses melalui MCP.",
     mcpAccessTreeDescription: "Atur izin untuk grup, koneksi, dan database. Warisi menggunakan pengaturan induk; izin efektif menampilkan hasil dan sumbernya.",
     mcpAccessTreeSummary: "{visible}/{total} koneksi terlihat · pengecualian: {groups} grup, {connections} koneksi, {databases} basis data",
     mcpAccessTreeScopeLabel: "Visibilitas koneksi",

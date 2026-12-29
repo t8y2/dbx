@@ -12885,6 +12885,7 @@ export default {
     mcpManagementCapabilities: "Capabilities",
     mcpOpenCallHistory: "View MCP call history",
     mcpAccessTreeTitle: "Access control",
+    mcpAccessTreeOneTimeHint: "MCP only supports saved connections. One-time connections are hidden here and unavailable through MCP.",
     mcpAccessTreeDescription: "Set permissions for groups, connections and databases. Inherit uses the parent setting; Effective shows the resulting permission and its source.",
     mcpAccessTreeSummary: "{visible}/{total} connections visible · exceptions: {groups} groups, {connections} connections, {databases} databases",
     mcpAccessTreeScopeLabel: "Connection visibility",

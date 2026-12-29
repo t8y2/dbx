@@ -11258,6 +11258,7 @@ export default withEnglishFallback({
     mcpManagementCapabilities: "기능",
     mcpOpenCallHistory: "MCP 호출 기록 보기",
     mcpAccessTreeTitle: "액세스 제어",
+    mcpAccessTreeOneTimeHint: "MCP는 저장된 연결만 지원합니다. 일회성 연결은 여기에 표시되지 않으며 MCP를 통해 사용할 수 없습니다.",
     mcpAccessTreeDescription: "그룹, 연결, 데이터베이스의 권한을 설정합니다. 상속은 상위 설정을 사용하며, 적용 권한 열에 최종 권한과 출처가 표시됩니다.",
     mcpAccessTreeSummary: "표시 가능한 연결 {visible}/{total} · 개별 설정: 그룹 {groups}개, 연결 {connections}개, 데이터베이스 {databases}개",
     mcpAccessTreeScopeLabel: "연결 공개 범위",

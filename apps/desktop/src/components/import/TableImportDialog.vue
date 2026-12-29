@@ -745,6 +745,10 @@ function importInferenceSample(currentPreview: api.TableImportPreview): unknown[
   return currentPreview.additionalInferenceRows?.length ? [...currentPreview.rows, ...currentPreview.additionalInferenceRows] : currentPreview.rows;
 }
 
+function suggestPreviewColumnTypes(source: api.TableImportPreview) {
+  return suggestImportTargetDataTypes(source.columns, importInferenceSample(source), structureDatabaseType.value, source.fileType === "sql", source.fileType === "excel");
+}
+
 function preparedImportSource(currentPreview: api.TableImportPreview): api.TableImportPreparedSource {
   return {
     fingerprint: currentPreview.sourceFingerprint,
@@ -789,7 +793,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value, currentPreview.fileType === "sql");
+  const suggested = suggestPreviewColumnTypes(currentPreview);
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -1202,7 +1206,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value, taskPreview.fileType === "sql"),
+          columnDataTypes: suggestPreviewColumnTypes(taskPreview),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -2134,7 +2138,7 @@ async function reloadBatchPreviews(change: "text" | "rows") {
       task.preview = nextPreview;
       task.skippedTargets = undefined;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value, nextPreview.fileType === "sql");
+      task.columnDataTypes = suggestPreviewColumnTypes(nextPreview);
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {

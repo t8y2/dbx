@@ -336,7 +336,7 @@ function mergeInferredType(current: ImportInferredType | null, next: ImportInfer
   return "text";
 }
 
-function inferColumnType(rows: unknown[][], sourceIndex: number, sqlSource: boolean): ImportInferredType {
+function inferColumnType(rows: unknown[][], sourceIndex: number, sqlSource: boolean, preserveNumericText: boolean): ImportInferredType {
   let inferred: ImportInferredType | null = null;
   for (const row of rows) {
     const value = row[sourceIndex];
@@ -344,6 +344,7 @@ function inferColumnType(rows: unknown[][], sourceIndex: number, sqlSource: bool
     if (sqlSource && sqlImportHexLiteral(value) !== null) return "binary";
     if (inferred === "text") continue;
     const valueType = inferValueType(value);
+    if (preserveNumericText && typeof value === "string" && (valueType === "integer" || valueType === "decimal")) return "text";
     if (valueType) inferred = mergeInferredType(inferred, valueType);
   }
   return inferred || "text";
@@ -397,8 +398,9 @@ export function importDataTypeForDatabase(inferredType: ImportInferredType, data
   }
 }
 
-export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType, sqlSource = false): Record<string, string> {
-  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index, sqlSource), databaseType)]));
+export function suggestImportTargetDataTypes(columns: string[], rows: unknown[][], databaseType?: DatabaseType, sqlSource = false, excelSource = false): Record<string, string> {
+  const preserveNumericText = excelSource && databaseType === "sqlserver";
+  return Object.fromEntries(columns.map((column, index) => [column, importDataTypeForDatabase(inferColumnType(rows, index, sqlSource, preserveNumericText), databaseType)]));
 }
 
 export function suggestDataTypeForGenerator(generator: string, databaseType?: DatabaseType): string {

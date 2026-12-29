@@ -258,6 +258,24 @@ describe("tableImport", () => {
     });
   });
 
+  it("keeps Excel numeric text distinct from actual numbers in SQL Server table plans", () => {
+    const columns = ["account", "code", "scale", "amount", "created_at"];
+    const rows = [
+      ["9223372036854775808", "0012", "1.20", 12.5, "2026-07-07 08:15:00"],
+      [12, null, "2e4", 5, null],
+    ];
+    expect(suggestImportTargetDataTypes(columns, rows, "sqlserver", false, true)).toEqual({
+      account: "NVARCHAR(MAX)",
+      code: "NVARCHAR(MAX)",
+      scale: "NVARCHAR(MAX)",
+      amount: "FLOAT",
+      created_at: "DATETIME2",
+    });
+    expect(suggestImportTargetDataTypes(["id"], [[42]], "sqlserver", false, true)).toEqual({ id: "BIGINT" });
+    expect(suggestImportTargetDataTypes(["id"], [["42"]], "sqlserver")).toEqual({ id: "BIGINT" });
+    expect(suggestImportTargetDataTypes(["id"], [["42"]], "mysql", false, true)).toEqual({ id: "BIGINT" });
+  });
+
   it("uses SQL Server FLOAT for inferred decimal columns", () => {
     expect(suggestImportTargetDataTypes(["id", "active", "amount", "created_at", "notes"], [[1001, true, "12.5", "2026-07-07 08:15:00", "invoice"]], "sqlserver")).toEqual({
       id: "BIGINT",

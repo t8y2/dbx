@@ -902,7 +902,6 @@ const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceC
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
-const editCompactSqlCompletionSources = ref(settingsStore.editorSettings.compactSqlCompletionSources);
 const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
 const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
@@ -950,6 +949,7 @@ const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
 const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnRight);
+const editColorizeConnectionSidebar = ref(settingsStore.editorSettings.colorizeConnectionSidebar);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
@@ -1001,6 +1001,7 @@ const editColorizeDataGridCellTypes = ref(settingsStore.editorSettings.colorizeD
 const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showIndexIndicatorsInHeader);
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
 const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
+const editHideColumnHeaderActions = ref(settingsStore.editorSettings.hideColumnHeaderActions);
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
 const editDataGridToolbarLayout = ref<DataGridToolbarLayout>(settingsStore.editorSettings.dataGridToolbarLayout);
@@ -1150,7 +1151,6 @@ const editSidebarActivation = ref(settingsStore.editorSettings.sidebarActivation
 const editSidebarColumnDoubleClickAction = ref(settingsStore.editorSettings.sidebarColumnDoubleClickAction);
 const editSidebarObjectDisplay = ref(settingsStore.editorSettings.sidebarObjectDisplay);
 const editSidebarSimpleHideIndexes = ref(settingsStore.editorSettings.sidebarSimpleHideIndexes);
-const editSidebarShowTreeTools = ref(settingsStore.editorSettings.sidebarShowTreeTools);
 const sidebarObjectDisplayHelp = ref<"grouped" | "simple" | null>(null);
 const dataTabReuseModeHelp = ref<DataTabReuseMode | null>(null);
 const editRoutineSourceOpenMode = ref(settingsStore.editorSettings.routineSourceOpenMode);
@@ -1198,6 +1198,7 @@ const tableHoverLookupModeDescription = computed(() => {
 const editClickTableNavigationTarget = ref<ClickTableNavigationTarget>(settingsStore.editorSettings.clickTableNavigationTarget);
 const editObjectBrowserAutoOpenDetailPanel = ref(settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel);
 const editAutoUpdateApp = ref(settingsStore.editorSettings.autoUpdateApp);
+const editDriverUpdateNotificationsEnabled = ref(settingsStore.editorSettings.driverUpdateNotificationsEnabled);
 const editAutoUpdateDrivers = ref(settingsStore.editorSettings.autoUpdateDrivers);
 const editAutoUpdateJdbc = ref(settingsStore.editorSettings.autoUpdateJdbc);
 const editAutoUpdateMcp = ref(settingsStore.editorSettings.autoUpdateMcp);
@@ -1523,7 +1524,6 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
-    compactSqlCompletionSources: editCompactSqlCompletionSources.value,
     completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
     completionMatchMode: editCompletionMatchMode.value,
@@ -1555,6 +1555,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
     queryResultsOnRight: editQueryResultsOnRight.value,
+    colorizeConnectionSidebar: editColorizeConnectionSidebar.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
     tabGroupMode: editTabGroupMode.value,
@@ -1579,6 +1580,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader.value,
     compactColumnHeaderActions: editCompactColumnHeaderActions.value,
     queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter.value,
+    hideColumnHeaderActions: editHideColumnHeaderActions.value,
     dataGridQuickEntry: editDataGridQuickEntry.value,
     dataGridFilterEditorView: editDataGridFilterEditorView.value,
     dataGridToolbarLayout: editDataGridToolbarLayout.value,
@@ -1629,7 +1631,6 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction.value,
     sidebarObjectDisplay: editSidebarObjectDisplay.value,
     sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes.value,
-    sidebarShowTreeTools: editSidebarShowTreeTools.value,
     routineSourceOpenMode: editRoutineSourceOpenMode.value,
     sidebarTableSearchEnabled: editSidebarTableSearchEnabled.value,
     sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly.value,
@@ -1660,6 +1661,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     updateNotificationsEnabled: editAutoUpdateApp.value,
     autoDownloadUpdates: editAutoUpdateApp.value,
     autoUpdateApp: editAutoUpdateApp.value,
+    driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled.value,
     autoUpdateDrivers: editAutoUpdateDrivers.value,
     autoUpdateJdbc: editAutoUpdateJdbc.value,
     autoUpdateMcp: editAutoUpdateMcp.value,
@@ -2421,7 +2423,6 @@ function syncEditorSettingsDraftFromStore() {
   editSequenceCompletionEnabled.value = settingsStore.editorSettings.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = settingsStore.editorSettings.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = settingsStore.editorSettings.selectFirstCompletionOnOpen;
-  editCompactSqlCompletionSources.value = settingsStore.editorSettings.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = settingsStore.editorSettings.completionAutoActivationDelayMs;
   editCompletionTriggerMode.value = settingsStore.editorSettings.completionTriggerMode;
   editCompletionMatchMode.value = settingsStore.editorSettings.completionMatchMode;
@@ -2453,6 +2454,7 @@ function syncEditorSettingsDraftFromStore() {
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
   editQueryResultsOnRight.value = settingsStore.editorSettings.queryResultsOnRight;
+  editColorizeConnectionSidebar.value = settingsStore.editorSettings.colorizeConnectionSidebar;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
@@ -2477,6 +2479,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowIndexIndicatorsInHeader.value = settingsStore.editorSettings.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = settingsStore.editorSettings.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = settingsStore.editorSettings.queryResultHeaderClickOpensFilter;
+  editHideColumnHeaderActions.value = settingsStore.editorSettings.hideColumnHeaderActions;
   editDataGridQuickEntry.value = settingsStore.editorSettings.dataGridQuickEntry;
   editDataGridFilterEditorView.value = settingsStore.editorSettings.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = settingsStore.editorSettings.dataGridToolbarLayout;
@@ -2528,7 +2531,6 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarColumnDoubleClickAction.value = settingsStore.editorSettings.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = settingsStore.editorSettings.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = settingsStore.editorSettings.sidebarSimpleHideIndexes;
-  editSidebarShowTreeTools.value = settingsStore.editorSettings.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = settingsStore.editorSettings.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = settingsStore.editorSettings.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly;
@@ -2558,6 +2560,7 @@ function syncEditorSettingsDraftFromStore() {
   editTableHoverLookupMode.value = settingsStore.editorSettings.tableHoverLookupMode;
   editClickTableNavigationTarget.value = settingsStore.editorSettings.clickTableNavigationTarget;
   editAutoUpdateApp.value = settingsStore.editorSettings.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = settingsStore.editorSettings.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = settingsStore.editorSettings.autoUpdateDrivers;
   editAutoUpdateJdbc.value = settingsStore.editorSettings.autoUpdateJdbc;
   editAutoUpdateMcp.value = settingsStore.editorSettings.autoUpdateMcp;
@@ -2656,7 +2659,6 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sequenceCompletionEnabled: editSequenceCompletionEnabled,
   sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically,
   selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen,
-  compactSqlCompletionSources: editCompactSqlCompletionSources,
   completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs,
   wordWrap: editWordWrap,
   showWhitespace: editShowWhitespace,
@@ -2684,6 +2686,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
   queryResultsOnRight: editQueryResultsOnRight,
+  colorizeConnectionSidebar: editColorizeConnectionSidebar,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
   tabGroupMode: editTabGroupMode,
@@ -2708,6 +2711,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showIndexIndicatorsInHeader: editShowIndexIndicatorsInHeader,
   compactColumnHeaderActions: editCompactColumnHeaderActions,
   queryResultHeaderClickOpensFilter: editQueryResultHeaderClickOpensFilter,
+  hideColumnHeaderActions: editHideColumnHeaderActions,
   dataGridQuickEntry: editDataGridQuickEntry,
   dataGridFilterEditorView: editDataGridFilterEditorView,
   dataGridToolbarLayout: editDataGridToolbarLayout,
@@ -2754,7 +2758,6 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarColumnDoubleClickAction: editSidebarColumnDoubleClickAction,
   sidebarObjectDisplay: editSidebarObjectDisplay,
   sidebarSimpleHideIndexes: editSidebarSimpleHideIndexes,
-  sidebarShowTreeTools: editSidebarShowTreeTools,
   routineSourceOpenMode: editRoutineSourceOpenMode,
   sidebarTableSearchEnabled: editSidebarTableSearchEnabled,
   sidebarSearchOpenedDatabasesOnly: editSidebarSearchOpenedDatabasesOnly,
@@ -2785,6 +2788,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   updateNotificationsEnabled: editAutoUpdateApp,
   autoDownloadUpdates: editAutoUpdateApp,
   autoUpdateApp: editAutoUpdateApp,
+  driverUpdateNotificationsEnabled: editDriverUpdateNotificationsEnabled,
   autoUpdateDrivers: editAutoUpdateDrivers,
   autoUpdateJdbc: editAutoUpdateJdbc,
   autoUpdateMcp: editAutoUpdateMcp,
@@ -3268,9 +3272,8 @@ async function persistSettings() {
   desktopCloseBehaviorResetPending.value = false;
   hasImportedSettingsPendingApply.value = false;
   if (sidebarObjectDisplayChanged) {
-    await Promise.all(connectionStore.connections.map((connection) => connectionStore.refreshNavigationPresentation(connection.id)));
-  }
-  if (sidebarTablePageSizeChanged) {
+    await connectionStore.refreshAllTree();
+  } else if (sidebarTablePageSizeChanged) {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
@@ -3375,7 +3378,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
     editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
     editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
-    editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
     editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
     editCompletionTriggerMode.value = DEFAULT_EDITOR_SETTINGS.completionTriggerMode;
     editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
@@ -3427,6 +3429,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
     editQueryResultsOnRight.value = DEFAULT_EDITOR_SETTINGS.queryResultsOnRight;
+    editColorizeConnectionSidebar.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
@@ -3450,7 +3453,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
     editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
     editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
-    editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
     editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
     editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
     editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3512,6 +3514,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
     editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
     editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+    editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
     editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
     editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
     editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3583,6 +3586,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSnippetTriggerKey.value = DEFAULT_EDITOR_SETTINGS.snippetTriggerKey;
   } else if (tab === "updates") {
     editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+    editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
     editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
     editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
     editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -3639,7 +3643,6 @@ function resetAllDefaults() {
   editSequenceCompletionEnabled.value = DEFAULT_EDITOR_SETTINGS.sequenceCompletionEnabled;
   editSortCompletionColumnsAlphabetically.value = DEFAULT_EDITOR_SETTINGS.sortCompletionColumnsAlphabetically;
   editSelectFirstCompletionOnOpen.value = DEFAULT_EDITOR_SETTINGS.selectFirstCompletionOnOpen;
-  editCompactSqlCompletionSources.value = DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources;
   editCompletionAutoActivationDelayMs.value = DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
   editCompletionMatchMode.value = DEFAULT_EDITOR_SETTINGS.completionMatchMode;
   editWordWrap.value = DEFAULT_EDITOR_SETTINGS.wordWrap;
@@ -3688,6 +3691,7 @@ function resetAllDefaults() {
   editShowIndexIndicatorsInHeader.value = DEFAULT_EDITOR_SETTINGS.showIndexIndicatorsInHeader;
   editCompactColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions;
   editQueryResultHeaderClickOpensFilter.value = DEFAULT_EDITOR_SETTINGS.queryResultHeaderClickOpensFilter;
+  editHideColumnHeaderActions.value = DEFAULT_EDITOR_SETTINGS.hideColumnHeaderActions;
   editDataGridQuickEntry.value = DEFAULT_EDITOR_SETTINGS.dataGridQuickEntry;
   editDataGridFilterEditorView.value = DEFAULT_EDITOR_SETTINGS.dataGridFilterEditorView;
   editDataGridToolbarLayout.value = DEFAULT_EDITOR_SETTINGS.dataGridToolbarLayout;
@@ -3739,7 +3743,6 @@ function resetAllDefaults() {
   editSidebarColumnDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarColumnDoubleClickAction;
   editSidebarObjectDisplay.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectDisplay;
   editSidebarSimpleHideIndexes.value = DEFAULT_EDITOR_SETTINGS.sidebarSimpleHideIndexes;
-  editSidebarShowTreeTools.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTreeTools;
   editRoutineSourceOpenMode.value = DEFAULT_EDITOR_SETTINGS.routineSourceOpenMode;
   editSidebarTableSearchEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarTableSearchEnabled;
   editSidebarSearchOpenedDatabasesOnly.value = DEFAULT_EDITOR_SETTINGS.sidebarSearchOpenedDatabasesOnly;
@@ -3768,6 +3771,7 @@ function resetAllDefaults() {
   editShowTableDdlHoverPreview.value = DEFAULT_EDITOR_SETTINGS.showTableDdlHoverPreview;
   editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
   editAutoUpdateApp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateApp;
+  editDriverUpdateNotificationsEnabled.value = DEFAULT_EDITOR_SETTINGS.driverUpdateNotificationsEnabled;
   editAutoUpdateDrivers.value = DEFAULT_EDITOR_SETTINGS.autoUpdateDrivers;
   editAutoUpdateJdbc.value = DEFAULT_EDITOR_SETTINGS.autoUpdateJdbc;
   editAutoUpdateMcp.value = DEFAULT_EDITOR_SETTINGS.autoUpdateMcp;
@@ -7133,7 +7137,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       }
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
-      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -7183,7 +7187,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
         const recordDownload = prepareManualSnippetSync(config, currentSnippetAccountConfig);
         const result = await snippetSyncDownload(config, snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
         const current = await recordDownload(result.summary, result.applySummary.encryptedSecretsPresent);
-        await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+        if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
         await applySyncedDesktopSettings(result.desktopSettings);
         await connectionStore.initFromDisk();
         await savedSqlStore.reloadFromStorage();
@@ -7221,7 +7225,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runS3Action("download", async () => {
       const config = currentS3Config();
       const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
-      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -7254,7 +7258,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
+    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
     await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();
@@ -9738,16 +9742,6 @@ onUnmounted(() => {
                   <Switch id="editor-select-first-completion-on-open" v-model="editSelectFirstCompletionOnOpen" class="mt-0.5" />
                 </div>
 
-                <div data-settings-search-id="editor-compact-sql-completion-sources" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="space-y-1">
-                    <Label for="editor-compact-sql-completion-sources">{{ t("settings.compactSqlCompletionSources") }}</Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.compactSqlCompletionSourcesDescription") }}
-                    </p>
-                  </div>
-                  <Switch id="editor-compact-sql-completion-sources" v-model="editCompactSqlCompletionSources" class="mt-0.5" />
-                </div>
-
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="editor-completion-auto-activation-delay">{{ t("settings.completionAutoActivationDelay") }}</Label>
@@ -10659,6 +10653,14 @@ onUnmounted(() => {
                 <Switch id="cross-window-tab-drag-preview" v-model="editCrossWindowTabDragPreviewEnabled" />
               </div>
 
+              <div data-settings-search-id="appearance-connection-sidebar-colors" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('appearance-connection-sidebar-colors')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="colorize-connection-sidebar">{{ t("settings.colorizeConnectionSidebar") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.colorizeConnectionSidebarDescription") }}</p>
+                </div>
+                <Switch id="colorize-connection-sidebar" v-model="editColorizeConnectionSidebar" />
+              </div>
+
               <div class="settings-item rounded-md border bg-muted/20 px-3 py-2">
                 <div :class="editColorizeConnectionTabs ? 'grid gap-4 md:grid-cols-2' : ''">
                   <div class="flex min-w-0 items-start justify-between gap-4">
@@ -11216,10 +11218,6 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
-              </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <Label for="sidebar-show-tree-tools">{{ t("settings.sidebarShowTreeTools") }}</Label>
-                <Switch id="sidebar-show-tree-tools" v-model="editSidebarShowTreeTools" />
               </div>
               <div v-if="editSidebarObjectDisplay === 'simple'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <Label for="sidebar-simple-hide-indexes">{{ t("settings.sidebarSimpleHideIndexes") }}</Label>
@@ -12315,7 +12313,14 @@ onUnmounted(() => {
                       {{ t("settings.compactColumnHeaderActionsDescription") }}
                     </p>
                   </div>
-                  <Switch id="compact-column-header-actions" v-model="editCompactColumnHeaderActions" />
+                  <Switch id="compact-column-header-actions" v-model="editCompactColumnHeaderActions" :disabled="editHideColumnHeaderActions" />
+                </div>
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="hide-column-header-actions">{{ t("settings.hideColumnHeaderActions") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.hideColumnHeaderActionsDescription") }}</p>
+                  </div>
+                  <Switch id="hide-column-header-actions" v-model="editHideColumnHeaderActions" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
@@ -15649,6 +15654,14 @@ LIMIT 100;</pre>
                   </div>
                 </div>
                 <p class="border-t pt-3 text-xs text-muted-foreground">{{ t("settings.updateRestartHint") }}</p>
+              </div>
+
+              <div data-settings-search-id="updates-driver-reminders" :class="['flex items-center justify-between gap-4 rounded-lg border p-4', settingsSearchTargetClass('updates-driver-reminders')]">
+                <div class="min-w-0 space-y-1">
+                  <Label for="driver-update-notifications">{{ t("settings.driverUpdateNotifications") }}</Label>
+                  <p class="text-sm text-muted-foreground">{{ t("settings.driverUpdateNotificationsDescription") }}</p>
+                </div>
+                <Switch id="driver-update-notifications" v-model="editDriverUpdateNotificationsEnabled" />
               </div>
 
               <div class="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-center sm:justify-between">

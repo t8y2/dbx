@@ -278,6 +278,398 @@ async fn duplicate_connection_preserves_secrets_ssh_and_sidebar_group() {
 }
 
 #[tokio::test]
+async fn update_connection_updates_jdbc_by_id_and_batch_refreshes_by_host_without_leaking_passwords() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let initial_policy = dbx_core::storage::McpGlobalPolicy {
+        read_only: false,
+        allow_dangerous_sql: false,
+        allowed_connection_ids: Some(vec![
+            "jdbc-oracle".to_string(),
+            "mysql-primary".to_string(),
+            "pg-primary".to_string(),
+        ]),
+        ..Default::default()
+    };
+    storage.save_mcp_global_policy(&initial_policy).await.expect("enable MCP write policy with scope");
+
+    let jdbc: ConnectionConfig = serde_json::from_value(json!({
+        "id": "jdbc-oracle",
+        "name": "Oracle Prod JDBC",
+        "note": "preserve jdbc metadata",
+        "db_type": "jdbc",
+        "driver_profile": "jdbc",
+        "host": "",
+        "port": 0,
+        "username": "ora_old",
+        "password": "ora-old-password",
+        "database": "ORCL",
+        "default_schema": "APP",
+        "connection_string": "jdbc:oracle:thin:@//10.10.0.5:1521/ORCLPDB1",
+        "jdbc_driver_class": "oracle.jdbc.OracleDriver",
+        "jdbc_driver_paths": ["/drivers/ojdbc11.jar"],
+        "save_password": true,
+        "ssl": true,
+        "transport_layers": [{
+            "type": "ssh",
+            "id": "bastion",
+            "name": "Bastion",
+            "enabled": true,
+            "host": "bastion.internal",
+            "port": 22,
+            "user": "ops",
+            "password": "ssh-keep-password",
+            "key_path": "/keys/ops",
+            "key_passphrase": "ssh-keep-passphrase",
+            "auth_method": "key+password"
+        }]
+    }))
+    .expect("jdbc connection");
+    let mysql: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-primary",
+        "name": "MySQL Shared Host",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "my_old",
+        "password": "my-old-password",
+        "database": "shop",
+        "save_password": true
+    }))
+    .expect("mysql connection");
+    let pg: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-primary",
+        "name": "Postgres Shared Host",
+        "db_type": "postgres",
+        "host": "10.10.0.5",
+        "port": 5432,
+        "username": "pg_old",
+        "password": "pg-old-password",
+        "database": "analytics",
+        "save_password": true
+    }))
+    .expect("postgres connection");
+    let out_of_scope: ConnectionConfig = serde_json::from_value(json!({
+        "id": "mysql-restricted",
+        "name": "MySQL Out Of Scope",
+        "db_type": "mysql",
+        "host": "10.10.0.5",
+        "port": 3306,
+        "username": "restricted_user",
+        "password": "restricted-secret-must-stay",
+        "database": "finance",
+        "save_password": true
+    }))
+    .expect("out-of-scope connection");
+    storage.save_connections(&[jdbc.clone(), mysql.clone(), pg.clone(), out_of_scope.clone()]).await.unwrap();
+
+    let sidebar = json!({
+        "groups": [{ "id": "prod", "name": "Production", "collapsed": false }],
+        "order": [{
+            "type": "group",
+            "id": "prod",
+            "children": [
+                { "type": "connection", "id": "jdbc-oracle" },
+                { "type": "connection", "id": "mysql-primary" }
+            ]
+        }, { "type": "connection", "id": "pg-primary" }, { "type": "connection", "id": "mysql-restricted" }]
+    });
+    storage.save_sidebar_layout(&sidebar).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Update JDBC connection by connection_id.
+    let jdbc_new_secret = "ora-rotated-secret-42";
+    let single_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "jdbc-oracle",
+                    "username": "ora_rotated",
+                    "password": jdbc_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("single update call");
+    assert_ne!(single_result.is_error, Some(true), "unexpected error: {:?}", single_result.content);
+    let single_text = &single_result.content[0].as_text().expect("text result").text;
+    assert!(single_text.contains("Oracle Prod JDBC"));
+    assert!(single_text.contains("ora_rotated"));
+    assert!(!single_text.contains(jdbc_new_secret), "raw password must never appear in tool text");
+    let single_structured = single_result.structured_content.as_ref().expect("structured result");
+    assert_eq!(single_structured["updated_count"], 1);
+    assert_eq!(single_structured["updated"][0]["id"], "jdbc-oracle");
+    assert_eq!(single_structured["updated"][0]["host"], "10.10.0.5");
+    assert_eq!(single_structured["updated"][0]["port"], 1521);
+    assert!(!single_structured.to_string().contains(jdbc_new_secret));
+
+    // 2) Batch update by host + optional port + optional database_type.
+    let mysql_new_secret = "mysql-rotated-secret-99";
+    let batch_result = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "port": 3306,
+                    "database_type": "mysql",
+                    "username": "my_rotated",
+                    "password": mysql_new_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("batch update call");
+    assert_ne!(batch_result.is_error, Some(true), "unexpected error: {:?}", batch_result.content);
+    let batch_text = &batch_result.content[0].as_text().expect("text result").text;
+    assert!(batch_text.contains("mysql-primary"));
+    assert!(!batch_text.contains("mysql-restricted"));
+    assert!(!batch_text.contains(mysql_new_secret), "raw password must never appear in batch output");
+    let batch_structured = batch_result.structured_content.as_ref().expect("structured batch result");
+    assert_eq!(batch_structured["updated_count"], 1);
+    assert_eq!(batch_structured["updated"][0]["id"], "mysql-primary");
+    assert!(!batch_structured.to_string().contains(mysql_new_secret));
+
+    // 3) Out-of-scope connection_id is blocked with CONNECTION_OUT_OF_SCOPE.
+    let out_of_scope_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "connection_id": "mysql-restricted",
+                    "password": "must-not-apply"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("out-of-scope update call");
+    assert_eq!(out_of_scope_res.is_error, Some(true));
+    assert!(out_of_scope_res.content[0].as_text().unwrap().text.contains("CONNECTION_OUT_OF_SCOPE"));
+
+    // 4) Switching to read-only policy immediately blocks updates.
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..initial_policy.clone() })
+        .await
+        .unwrap();
+    let ro_res = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.5",
+                    "password": "must-not-apply-ro"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("read-only update call");
+    assert_eq!(ro_res.is_error, Some(true));
+    assert!(ro_res.content[0].as_text().unwrap().text.contains("MCP_READ_ONLY"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // Verify persisted state on reopened storage.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+
+    let mut expected_jdbc = jdbc.clone();
+    expected_jdbc.username = "ora_rotated".to_string();
+    expected_jdbc.password = jdbc_new_secret.to_string();
+    assert_eq!(by_id("jdbc-oracle"), &expected_jdbc);
+
+    assert_eq!(by_id("mysql-primary").username, "my_rotated");
+    assert_eq!(by_id("mysql-primary").password, mysql_new_secret);
+    assert_eq!(by_id("pg-primary").username, "pg_old");
+    assert_eq!(by_id("pg-primary").password, "pg-old-password");
+    assert_eq!(by_id("mysql-restricted").username, "restricted_user");
+    assert_eq!(by_id("mysql-restricted").password, "restricted-secret-must-stay");
+    assert_eq!(reopened.load_sidebar_layout().await.unwrap(), Some(sidebar));
+}
+
+#[tokio::test]
+async fn update_connection_blocks_read_only_connection_group_and_empty_credentials_end_to_end() {
+    use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget, McpVisibilityMode};
+
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+
+    let writable: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-writable",
+        "name": "PG Writable",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_write",
+        "password": "p-write-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let conn_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-conn-ro",
+        "name": "PG Conn ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_conn_ro",
+        "password": "p-conn-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    let grp_ro: ConnectionConfig = serde_json::from_value(json!({
+        "id": "pg-grp-ro",
+        "name": "PG Group ReadOnly",
+        "db_type": "postgres",
+        "host": "10.10.0.9",
+        "port": 5432,
+        "username": "u_grp_ro",
+        "password": "p-grp-ro-initial",
+        "save_password": true
+    }))
+    .unwrap();
+    storage.save_connections(&[writable, conn_ro, grp_ro]).await.unwrap();
+    storage
+        .save_sidebar_layout(&json!({
+            "groups": [{ "id": "ro-group", "name": "ReadOnly Group", "collapsed": false }],
+            "order": [
+                { "type": "connection", "id": "pg-writable" },
+                { "type": "connection", "id": "pg-conn-ro" },
+                {
+                    "type": "group",
+                    "id": "ro-group",
+                    "children": [{ "type": "connection", "id": "pg-grp-ro" }]
+                }
+            ]
+        }))
+        .await
+        .unwrap();
+
+    let mut v2 = McpAccessPolicy {
+        default_access: McpAccessLevel::Write,
+        visibility: McpVisibilityMode::All,
+        ..Default::default()
+    };
+    v2.rules.insert(
+        McpRuleTarget::Connection { id: "pg-conn-ro".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    v2.rules.insert(
+        McpRuleTarget::Group { id: "ro-group".to_string() },
+        McpAccessRule { access: Some(McpAccessLevel::Read), ..Default::default() },
+    );
+    storage.save_mcp_access_policy(&v2).await.unwrap();
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1) Empty password and empty username must fail with INVALID_ARGUMENTS (single & batch).
+    for args in [
+        json!({ "connection_id": "pg-writable", "password": "" }),
+        json!({ "host": "10.10.0.9", "password": "" }),
+        json!({ "connection_id": "pg-writable", "username": "" }),
+        json!({ "host": "10.10.0.9", "username": "  " }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("empty credential call");
+        assert_eq!(res.is_error, Some(true));
+        assert!(res.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+    }
+
+    // 2) Single-connection updates on access=read connection and group-inherited access=read connection are rejected.
+    for args in [
+        json!({ "connection_id": "pg-conn-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Conn ReadOnly", "password": "blocked-secret" }),
+        json!({ "connection_id": "pg-grp-ro", "password": "blocked-secret" }),
+        json!({ "connection_name": "PG Group ReadOnly", "password": "blocked-secret" }),
+    ] {
+        let res = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_update_connection")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("read-only target call");
+        assert_eq!(res.is_error, Some(true));
+        let text = &res.content[0].as_text().unwrap().text;
+        assert!(text.contains("MCP_READ_ONLY"), "{text}");
+        assert!(!text.contains("blocked-secret"));
+    }
+
+    // 3) Host-batch updates ONLY writable connection and skips both read-only connections.
+    let batch_secret = "pg-batch-rotated-secret";
+    let batch = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_update_connection").with_arguments(
+                json!({
+                    "host": "10.10.0.9",
+                    "port": 5432,
+                    "username": "u_write_rotated",
+                    "password": batch_secret
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("host batch call");
+    assert_ne!(batch.is_error, Some(true), "unexpected batch error: {:?}", batch.content);
+    let batch_text = &batch.content[0].as_text().unwrap().text;
+    assert!(!batch_text.contains(batch_secret));
+    let structured = batch.structured_content.as_ref().expect("structured batch output");
+    assert_eq!(structured["updated_count"], 1);
+    assert_eq!(structured["updated"][0]["id"], "pg-writable");
+    assert_eq!(structured["skipped_count"], 2);
+    assert!(!structured.to_string().contains(batch_secret));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+
+    // 4) Reopen storage and confirm persisted secrets on read-only targets were never altered or cleared.
+    let reopened = dbx_core::persistence::test_storage::open(&db_path).await.expect("reopen storage");
+    let loaded = reopened.load_connections().await.expect("reload connections");
+    let by_id = |id: &str| loaded.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(by_id("pg-writable").username, "u_write_rotated");
+    assert_eq!(by_id("pg-writable").password, batch_secret);
+    assert_eq!(by_id("pg-conn-ro").username, "u_conn_ro");
+    assert_eq!(by_id("pg-conn-ro").password, "p-conn-ro-initial");
+    assert_eq!(by_id("pg-grp-ro").username, "u_grp_ro");
+    assert_eq!(by_id("pg-grp-ro").password, "p-grp-ro-initial");
+}
+
+#[tokio::test]
 async fn local_backend_picks_up_connections_added_after_startup_without_reload() {
     // Regression for issue #5428: after an agent connects to MCP, a connection created in the DBX
     // desktop UI is not reflected in the MCP server's AppState.configs in-memory cache, so the
@@ -743,4 +1135,668 @@ async fn call_query(client: &rmcp::service::RunningService<rmcp::RoleClient, ()>
     let text = result.content[0].as_text().expect("text result").text.clone();
     assert_ne!(result.is_error, Some(true), "MongoDB command failed: {text}");
     text
+}
+
+#[tokio::test]
+async fn local_backend_explain_query_returns_structured_sqlite_plan_and_blocks_writes() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("explain.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-explain",
+        "name": "sqlite-explain",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage
+        .save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy { read_only: true, ..Default::default() })
+        .await
+        .expect("save read-only policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    for ddl_or_seed in [
+        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)",
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, amount INTEGER)",
+        "CREATE INDEX idx_orders_user ON orders(user_id)",
+        "INSERT INTO users VALUES (1, 'Alice')",
+        "INSERT INTO orders VALUES (10, 1, 99)",
+    ] {
+        backend.execute_query(&connection, database, ddl_or_seed, None, None).await.expect("seed sqlite database");
+    }
+    let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1. Full table scan plan on users.
+    let full_scan = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT * FROM users",
+                    "timeout_secs": 10
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain full scan");
+    assert_ne!(full_scan.is_error, Some(true), "unexpected explain error: {:?}", full_scan.content);
+    let structured = full_scan.structured_content.as_ref().expect("structuredContent on dbx_explain_query");
+    assert_eq!(structured["mode"], json!("estimated"));
+    assert_eq!(structured["db_type"], json!("sqlite"));
+    assert_eq!(structured["format"], json!("json"));
+    assert_eq!(structured["summary"]["has_full_scan"], json!(true));
+    assert_eq!(structured["summary"]["tables"], json!(["users"]));
+    assert!(structured["raw_plan"].as_array().is_some_and(|rows| !rows.is_empty()));
+
+    // 2. Indexed lookup plan on orders.
+    let indexed = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_explain_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-explain",
+                    "sql": "SELECT id FROM orders WHERE user_id = 1"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("explain indexed lookup");
+    assert_ne!(indexed.is_error, Some(true), "unexpected explain error: {:?}", indexed.content);
+    let indexed_structured = indexed.structured_content.as_ref().expect("structuredContent");
+    assert_eq!(indexed_structured["summary"]["has_full_scan"], json!(false));
+    assert_eq!(indexed_structured["summary"]["indexes"], json!(["idx_orders_user"]));
+
+    // 3. Reject write / EXPLAIN ANALYZE / invalid timeout and confirm data is untouched.
+    for (args, expected_code) in [
+        (json!({ "connection_id": "sqlite-explain", "sql": "DELETE FROM users" }), "EXPLAIN_QUERY_REJECTED"),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "EXPLAIN ANALYZE SELECT * FROM users" }),
+            "EXPLAIN_QUERY_REJECTED",
+        ),
+        (
+            json!({ "connection_id": "sqlite-explain", "sql": "SELECT * FROM users", "timeout_secs": 0 }),
+            "INVALID_TIMEOUT",
+        ),
+    ] {
+        let rejected = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_explain_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_explain_query");
+        assert_eq!(rejected.is_error, Some(true));
+        let text = rejected.content[0].as_text().expect("error text").text.as_str();
+        assert!(text.contains(expected_code), "expected {expected_code}, got: {text}");
+    }
+
+    let check = backend
+        .execute_query(&connection, database, "SELECT COUNT(*) FROM users", None, None)
+        .await
+        .expect("count users");
+    assert_eq!(check.rows[0][0], json!(1), "dbx_explain_query must never mutate data");
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn local_backend_per_call_timeout_cancels_slow_sqlite_query_and_batch() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_data = directory.path().join("timeout.sqlite");
+    tokio::fs::write(&sqlite_data, b"").await.expect("create SQLite file");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open storage");
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-timeout",
+        "name": "sqlite-timeout",
+        "db_type": "sqlite",
+        "host": sqlite_data.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "query_timeout_secs": 60,
+        "ssl": false
+    }))
+    .expect("sqlite connection config");
+    storage.save_connections(std::slice::from_ref(&connection)).await.expect("save connection");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let database = connection.database.as_deref().expect("SQLite database path");
+    backend.execute_query(&connection, database, "SELECT 1", None, None).await.expect("initialize sqlite file");
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(32 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // Infinite recursive CTE triggers a real 1s per-call timeout and interrupts SQLite.
+    let slow_sql = "WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt) SELECT COUNT(*) FROM cnt";
+    let started = std::time::Instant::now();
+    let timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": slow_sql,
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_query");
+    assert_eq!(timed_out.is_error, Some(true));
+    let timeout_text = timed_out.content[0].as_text().expect("timeout text").text.as_str();
+    assert!(timeout_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {timeout_text}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "timeout took too long: {:?}", started.elapsed());
+
+    // A follow-up query must succeed promptly, proving SQLite was actually interrupted.
+    let follow_up = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 42 AS answer"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("follow-up query must not hang after interrupt")
+    .expect("call follow-up query");
+    assert_ne!(follow_up.is_error, Some(true), "follow-up failed: {:?}", follow_up.content);
+    assert!(follow_up.content[0].as_text().expect("follow-up text").text.contains("42"));
+
+    // Batch per-call timeout must interrupt the slow statement (either via
+    // per-statement timeout in structured `results` or via overall `QUERY_TIMEOUT`)
+    // and keep the connection healthy.
+    let batch_started = std::time::Instant::now();
+    let batch_timed_out = client
+        .peer()
+        .call_tool(
+            CallToolRequestParams::new("dbx_execute_batch").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": format!("SELECT 1; {slow_sql}"),
+                    "timeout_secs": 1
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        )
+        .await
+        .expect("call slow dbx_execute_batch");
+    let batch_text = batch_timed_out.content[0].as_text().expect("batch timeout text").text.as_str();
+    if batch_timed_out.is_error == Some(true) {
+        assert!(batch_text.contains("QUERY_TIMEOUT"), "expected QUERY_TIMEOUT, got: {batch_text}");
+    } else {
+        let structured = batch_timed_out.structured_content.as_ref().expect("structured batch results");
+        let results = structured["results"].as_array().expect("batch results array");
+        assert_eq!(results.len(), 2, "expected 2 statement results, got: {structured}");
+        assert!(results[0].get("execution_error").is_none(), "statement 1 should succeed: {structured}");
+        assert_eq!(results[1]["execution_error"], json!(true));
+        let stmt_error = results[1]["error_message"].as_str().expect("statement 2 timeout message");
+        assert!(
+            dbx_core::query::is_dbx_query_timeout_error(&stmt_error.to_ascii_lowercase()),
+            "expected timeout error for statement 2, got: {stmt_error}"
+        );
+    }
+    assert!(
+        batch_started.elapsed() < std::time::Duration::from_secs(5),
+        "batch timeout took too long: {:?}",
+        batch_started.elapsed()
+    );
+
+    let after_batch = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        client.peer().call_tool(
+            CallToolRequestParams::new("dbx_execute_query").with_arguments(
+                json!({
+                    "connection_id": "sqlite-timeout",
+                    "sql": "SELECT 99 AS after_batch"
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_else(Map::new),
+            ),
+        ),
+    )
+    .await
+    .expect("query after timed-out batch must not hang")
+    .expect("call query after batch");
+    assert_ne!(after_batch.is_error, Some(true), "after-batch query failed: {:?}", after_batch.content);
+    assert!(after_batch.content[0].as_text().expect("after-batch text").text.contains("99"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_server_cursor_stops_wide_sqlite_rows_when_first_page_is_one() {
+    let directory = tempdir().unwrap();
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_path = directory.path().join("wide.sqlite");
+    tokio::fs::write(&sqlite_path, b"").await.unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.unwrap();
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-wide", "name": "sqlite-wide", "db_type": "sqlite",
+        "host": sqlite_path.to_string_lossy(), "database": "main",
+        "port": 0, "username": "", "password": "", "ssl": false
+    }))
+    .unwrap();
+    storage.save_connections(&[connection]).await.unwrap();
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.unwrap();
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.unwrap());
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.unwrap();
+
+    // 第257行故意触发整数溢出。读取64 KiB宽行时，预算应在第256行停止，不能先读完再裁剪。
+    let args = json!({
+        "connection_id": "sqlite-wide",
+        "sql": "WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10000)
+                SELECT CASE WHEN n>256 THEN abs(-9223372036854775808) ELSE printf('%065536d',n) END AS payload FROM seq",
+        "max_rows": 1
+    });
+    let wide = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_execute_query").with_arguments(args.as_object().unwrap().clone()))
+        .await
+        .unwrap();
+    assert_ne!(wide.is_error, Some(true), "{:?}", wide.content);
+    let body = wide.structured_content.unwrap();
+    assert_eq!(body["result"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(body["result"]["rows"][0][0].as_str().unwrap().len(), 65536);
+    assert_eq!(body["rows_scanned"], 255);
+    assert!(body["next_cursor"].is_string());
+
+    client.cancel().await.unwrap();
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_server_cursor_pagination_is_deterministic_under_concurrent_sqlite_writes() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_a_path = directory.path().join("events_a.sqlite");
+    let sqlite_b_path = directory.path().join("events_b.sqlite");
+
+    // Seed live SQLite database A with 25 rows (deliberately no ORDER BY during reads)
+    // and a separate SQLite database B for cross-connection cursor isolation checks.
+    let writer_a = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_a_path.to_string_lossy())
+        .await
+        .expect("create sqlite A");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "CREATE TABLE events (id INTEGER PRIMARY KEY, label TEXT NOT NULL, version INTEGER NOT NULL)",
+    )
+    .await
+    .expect("create events table");
+    let values = (1..=25).map(|i| format!("({i}, 'initial-{i}', 1)")).collect::<Vec<_>>().join(", ");
+    dbx_core::db::sqlite::execute_query(&writer_a, &format!("INSERT INTO events (id, label, version) VALUES {values}"))
+        .await
+        .expect("seed 25 rows");
+
+    let writer_b = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_b_path.to_string_lossy())
+        .await
+        .expect("create sqlite B");
+    dbx_core::db::sqlite::execute_query(&writer_b, "CREATE TABLE dummy (x INTEGER)").await.expect("create dummy table");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let conn_a: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cursor-a",
+        "name": "events-a",
+        "db_type": "sqlite",
+        "host": sqlite_a_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection A");
+    let conn_b: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cursor-b",
+        "name": "events-b",
+        "db_type": "sqlite",
+        "host": sqlite_b_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection B");
+    storage.save_connections(&[conn_a, conn_b]).await.expect("save connections");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    // 1. Verify MCP tool JSON schema publishes optional `cursor` and `sql` as concrete strings.
+    let tools = client.peer().list_all_tools().await.expect("list MCP tools");
+    let execute_query_tool =
+        tools.iter().find(|tool| tool.name == "dbx_execute_query").expect("dbx_execute_query registered");
+    let properties = execute_query_tool.input_schema["properties"].as_object().expect("properties object");
+    assert_eq!(properties["cursor"]["type"], json!("string"));
+    assert_eq!(properties["sql"]["type"], json!("string"));
+    let required =
+        execute_query_tool.input_schema.get("required").and_then(Value::as_array).cloned().unwrap_or_default();
+    assert!(!required.iter().any(|field| field == "cursor"), "cursor must be optional");
+    assert!(!required.iter().any(|field| field == "sql"), "sql must be optional for cursor resume calls");
+
+    let call = |args: Value| {
+        let peer = client.peer().clone();
+        async move {
+            peer.call_tool(
+                CallToolRequestParams::new("dbx_execute_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_execute_query")
+        }
+    };
+
+    // 2. Page 1 WITHOUT `ORDER BY`: fetch 10 rows of 25.
+    let page1 = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT id, label, version FROM events",
+        "max_rows": 10
+    }))
+    .await;
+    assert_ne!(page1.is_error, Some(true), "page 1 failed: {:?}", page1.content);
+    let s1 = page1.structured_content.as_ref().expect("page 1 structuredContent");
+    assert_eq!(s1["has_more"], json!(true));
+    assert_eq!(s1["result"]["has_more"], json!(true));
+    assert_eq!(s1["rows_scanned"], json!(25));
+    assert!(s1.get("max_rows_clamped_to").is_none(), "unclamped max_rows must omit max_rows_clamped_to");
+    assert!(s1.get("cursor_unsupported").is_none());
+    let cursor1 = s1["next_cursor"].as_str().expect("page 1 next_cursor").to_string();
+    assert!(page1.content[0].as_text().unwrap().text.contains(&format!("next_cursor: {cursor1}")));
+
+    let mut collected: Vec<(i64, String, i64)> = Vec::new();
+    let push_rows = |structured: &Value, dst: &mut Vec<(i64, String, i64)>| {
+        for row in structured["result"]["rows"].as_array().expect("rows array") {
+            let id = row[0].as_i64().expect("integer id");
+            let label = row[1].as_str().expect("text label").to_string();
+            let version = row[2].as_i64().expect("integer version");
+            dst.push((id, label, version));
+        }
+    };
+    push_rows(s1, &mut collected);
+    assert_eq!(collected.len(), 10);
+
+    // 3. Perform concurrent INSERT, UPDATE, and DELETE mutations on the live SQLite table
+    //    between Page 1 and Page 2!
+    dbx_core::db::sqlite::execute_query(&writer_a, "DELETE FROM events WHERE id IN (1, 5, 11, 15, 22)")
+        .await
+        .expect("concurrent delete");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "UPDATE events SET label = 'mutated', version = 99 WHERE id IN (2, 12, 18, 25)",
+    )
+    .await
+    .expect("concurrent update");
+    dbx_core::db::sqlite::execute_query(
+        &writer_a,
+        "INSERT INTO events (id, label, version) VALUES (101, 'new-101', 2), (102, 'new-102', 2)",
+    )
+    .await
+    .expect("concurrent insert");
+
+    // 4. Reject cursor reuse with wrong connection_name without destroying cursor1.
+    let wrong_conn = call(json!({
+        "connection_name": "events-b",
+        "cursor": cursor1
+    }))
+    .await;
+    assert_eq!(wrong_conn.is_error, Some(true));
+    assert!(wrong_conn.content[0].as_text().unwrap().text.contains("CURSOR_CONNECTION_MISMATCH"));
+
+    // 5. Reject ambiguous cursor + sql call cleanly.
+    let conflict = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT 1",
+        "cursor": cursor1
+    }))
+    .await;
+    assert_eq!(conflict.is_error, Some(true));
+    assert!(conflict.content[0].as_text().unwrap().text.contains("INVALID_ARGUMENTS"));
+
+    // 6. Page 2: pass cursor WITHOUT sql and override page size to 8.
+    let page2 = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor1,
+        "max_rows": 8
+    }))
+    .await;
+    assert_ne!(page2.is_error, Some(true), "page 2 failed: {:?}", page2.content);
+    let s2 = page2.structured_content.as_ref().expect("page 2 structuredContent");
+    assert_eq!(s2["has_more"], json!(true));
+    assert_eq!(s2["rows_scanned"], json!(25));
+    let cursor2 = s2["next_cursor"].as_str().expect("page 2 next_cursor").to_string();
+    assert_ne!(cursor1, cursor2);
+    push_rows(s2, &mut collected);
+    assert_eq!(collected.len(), 18);
+
+    // 7. Page 3 (final page): fetch remaining 7 rows -> has_more=false, next_cursor omitted.
+    let page3 = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor2,
+        "max_rows": 10
+    }))
+    .await;
+    assert_ne!(page3.is_error, Some(true), "page 3 failed: {:?}", page3.content);
+    let s3 = page3.structured_content.as_ref().expect("page 3 structuredContent");
+    assert_eq!(s3["has_more"], json!(false));
+    assert_eq!(s3["result"]["has_more"], json!(false));
+    assert_eq!(s3["result"]["truncated"], json!(false));
+    assert!(s3.get("next_cursor").is_none(), "final page must omit next_cursor");
+    assert!(s3.get("cursor_unsupported").is_none());
+    assert_eq!(s3["rows_scanned"], json!(25));
+    push_rows(s3, &mut collected);
+
+    // Assert ZERO duplicate rows, ZERO missing rows, and ZERO post-snapshot mutations leaked!
+    assert_eq!(collected.len(), 25, "must read all 25 snapshot rows");
+    let mut ids: Vec<i64> = collected.iter().map(|(id, _, _)| *id).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        (1..=25).collect::<Vec<i64>>(),
+        "snapshot must contain exact IDs 1..=25 without duplicates or gaps"
+    );
+    for (id, label, version) in &collected {
+        assert_eq!(label, &format!("initial-{id}"), "row {id} must reflect initial snapshot, not concurrent update");
+        assert_eq!(*version, 1);
+    }
+
+    // 8. Reusing the consumed final cursor returns CURSOR_NOT_FOUND (cleaned up immediately).
+    let consumed = call(json!({
+        "connection_name": "events-a",
+        "cursor": cursor2
+    }))
+    .await;
+    assert_eq!(consumed.is_error, Some(true));
+    assert!(consumed.content[0].as_text().unwrap().text.contains("CURSOR_NOT_FOUND"));
+
+    // 9. Verify max_rows_clamped_to is reported ONLY when clamped (5000 -> 1000).
+    let clamped = call(json!({
+        "connection_name": "events-a",
+        "sql": "SELECT id FROM events",
+        "max_rows": 5000
+    }))
+    .await;
+    assert_ne!(clamped.is_error, Some(true), "clamped call failed: {:?}", clamped.content);
+    let sc = clamped.structured_content.as_ref().expect("clamped structuredContent");
+    assert_eq!(sc["max_rows_clamped_to"], json!(1000));
+    assert!(clamped.content[0].as_text().unwrap().text.contains("max_rows_clamped_to: 1000"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn execute_query_server_cursor_reports_cursor_unsupported_at_snapshot_cap_and_enforces_expiry_and_eviction() {
+    let directory = tempdir().expect("temporary data directory");
+    let db_path = directory.path().join("dbx.db");
+    let sqlite_path = directory.path().join("capped.sqlite");
+
+    let writer = dbx_core::db::sqlite::connect_path_create_if_missing(&sqlite_path.to_string_lossy())
+        .await
+        .expect("create sqlite");
+    dbx_core::db::sqlite::execute_query(&writer, "CREATE TABLE nums (n INTEGER PRIMARY KEY)")
+        .await
+        .expect("create nums");
+    let values = (1..=12).map(|i| format!("({i})")).collect::<Vec<_>>().join(", ");
+    dbx_core::db::sqlite::execute_query(&writer, &format!("INSERT INTO nums (n) VALUES {values}"))
+        .await
+        .expect("seed 12 rows");
+
+    let storage = dbx_core::persistence::test_storage::open(&db_path).await.expect("open isolated storage");
+    let conn: ConnectionConfig = serde_json::from_value(json!({
+        "id": "sqlite-cap",
+        "name": "capped-db",
+        "db_type": "sqlite",
+        "host": sqlite_path.to_string_lossy(),
+        "port": 0,
+        "username": "",
+        "password": "",
+        "database": "main",
+        "ssl": false
+    }))
+    .expect("connection");
+    storage.save_connections(&[conn]).await.expect("save connection");
+    storage.save_mcp_global_policy(&dbx_core::storage::McpGlobalPolicy::default()).await.expect("save policy");
+    drop(storage);
+
+    let backend = Arc::new(LocalBackend::open(&db_path).await.expect("open local backend"));
+    // Snapshot row cap = 6 (smaller than table's 12 rows), cursor cap = 2, short TTL = 80ms for real expiry test.
+    let cursors = dbx_mcp::QueryCursorStore::with_limits(
+        std::time::Duration::from_millis(80),
+        2,
+        6,
+        1024 * 1024,
+        4 * 1024 * 1024,
+    );
+    let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false).with_cursor_store(cursors);
+    let (server_transport, client_transport) = tokio::io::duplex(64 * 1024);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize client");
+
+    let call = |args: Value| {
+        let peer = client.peer().clone();
+        async move {
+            peer.call_tool(
+                CallToolRequestParams::new("dbx_execute_query")
+                    .with_arguments(args.as_object().cloned().unwrap_or_else(Map::new)),
+            )
+            .await
+            .expect("call dbx_execute_query")
+        }
+    };
+
+    // 1. Snapshot row cap hit (6 of 12 rows buffered): Page 1 yields cursor, Page 2 exhausts buffer and reports cursor_unsupported=true.
+    let p1 = call(json!({
+        "connection_name": "capped-db",
+        "sql": "SELECT n FROM nums ORDER BY n",
+        "max_rows": 4
+    }))
+    .await;
+    let s1 = p1.structured_content.as_ref().unwrap();
+    assert_eq!(s1["rows_scanned"], json!(6));
+    assert_eq!(s1["has_more"], json!(true));
+    assert!(s1.get("cursor_unsupported").is_none());
+    let c1 = s1["next_cursor"].as_str().unwrap().to_string();
+
+    let p2 = call(json!({
+        "connection_name": "capped-db",
+        "cursor": c1,
+        "max_rows": 4
+    }))
+    .await;
+    let s2 = p2.structured_content.as_ref().unwrap();
+    assert_eq!(s2["result"]["rows"], json!([[5], [6]]));
+    assert_eq!(s2["has_more"], json!(true));
+    assert_eq!(s2["cursor_unsupported"], json!(true));
+    assert!(s2.get("next_cursor").is_none());
+
+    // 2. Cursor-count cap (max=2) evicts oldest cleanly on live SQLite.
+    let cur_a = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let _cur_b = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cur_c = call(json!({ "connection_name": "capped-db", "sql": "SELECT n FROM nums", "max_rows": 2 }))
+        .await
+        .structured_content
+        .unwrap()["next_cursor"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evicted = call(json!({ "connection_name": "capped-db", "cursor": cur_a })).await;
+    assert_eq!(evicted.is_error, Some(true));
+    assert!(evicted.content[0].as_text().unwrap().text.contains("CURSOR_NOT_FOUND"));
+
+    // 3. Real TTL expiry returns CURSOR_EXPIRED.
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let expired_res = call(json!({
+        "connection_name": "capped-db",
+        "cursor": cur_c
+    }))
+    .await;
+    assert_eq!(expired_res.is_error, Some(true));
+    assert!(expired_res.content[0].as_text().unwrap().text.contains("CURSOR_EXPIRED"));
+
+    client.cancel().await.expect("close client");
+    server_task.abort();
 }

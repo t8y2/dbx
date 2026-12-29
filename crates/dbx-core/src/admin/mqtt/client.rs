@@ -1149,6 +1149,13 @@ impl MqttClient {
         self.message_history_operation.lock().await
     }
 
+    /// Remove expired live messages so a later, longer history window cannot restore them.
+    pub async fn prune_messages_before(&self, cutoff_ms: u64) {
+        if cutoff_ms > 0 {
+            self.message_buffer.write().await.retain(|message| message.received_at_ms >= cutoff_ms);
+        }
+    }
+
     /// 清空消息缓冲区
     pub async fn clear_messages(&self) {
         self.message_buffer.write().await.clear();
@@ -1386,6 +1393,7 @@ fn certificate_tls_configuration(auth: &MqttAuth, mode: MqttTlsVerificationMode)
             let key = rustls_pemfile::private_key(&mut key_reader)
                 .map_err(|e| format!("解析 MQTT 客户端私钥失败: {e}"))?
                 .ok_or("MQTT 客户端私钥文件不包含有效私钥")?;
+            let key = super::tls_key::normalize_client_private_key_for_rustls(key);
             builder.with_client_auth_cert(certs, key).map_err(|e| format!("构建 MQTT 客户端 TLS 配置失败: {e}"))?
         }
     };
@@ -1854,6 +1862,322 @@ mod tests {
 
         assert_eq!(missing_cert_error, "MQTT 证书认证缺少客户端证书路径");
         assert_eq!(missing_key_error, "MQTT 证书认证缺少客户端私钥路径");
+    }
+
+    #[test]
+    fn certificate_auth_accepts_ec_pkcs8_and_sec1_keys_without_optional_public_key() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, encode_ec_pkcs8_v1_der, encode_pem, encode_sec1_ec_private_key_der,
+            generate_ec_key_pair, TestEcCurve,
+        };
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::Ed25519KeyPair;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (p256_pair, p256_scalar, _) = generate_ec_key_pair(TestEcCurve::P256);
+        let (p384_pair, p384_scalar, _) = generate_ec_key_pair(TestEcCurve::P384);
+
+        let ca_path = temp.path().join("ca.crt");
+        let p256_cert_path = temp.path().join("client-p256.crt");
+        let p384_cert_path = temp.path().join("client-p384.crt");
+        std::fs::write(
+            &ca_path,
+            encode_pem("CERTIFICATE", &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-ca")),
+        )
+        .unwrap();
+        std::fs::write(
+            &p256_cert_path,
+            encode_pem(
+                "CERTIFICATE",
+                &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-client-p256"),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &p384_cert_path,
+            encode_pem(
+                "CERTIFICATE",
+                &build_self_signed_ec_cert_der(TestEcCurve::P384, &p384_pair, "dbx-mqtt-client-p384"),
+            ),
+        )
+        .unwrap();
+
+        let key_cases = [
+            (
+                "p256-pkcs8-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, false, None)),
+            ),
+            (
+                "p256-pkcs8-inner-params-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, true, None)),
+            ),
+            (
+                "p384-pkcs8-no-pubkey.key",
+                &p384_cert_path,
+                encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(TestEcCurve::P384, &p384_scalar, false, None)),
+            ),
+            (
+                "p256-sec1-no-pubkey.key",
+                &p256_cert_path,
+                encode_pem(
+                    "EC PRIVATE KEY",
+                    &encode_sec1_ec_private_key_der(&p256_scalar, Some(TestEcCurve::P256.curve_oid()), None),
+                ),
+            ),
+            (
+                "p384-sec1-no-pubkey.key",
+                &p384_cert_path,
+                encode_pem(
+                    "EC PRIVATE KEY",
+                    &encode_sec1_ec_private_key_der(&p384_scalar, Some(TestEcCurve::P384.curve_oid()), None),
+                ),
+            ),
+            (
+                "p256-pkcs8-with-pubkey.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", p256_pair.to_pkcs8v1().unwrap().as_ref()),
+            ),
+            (
+                "ed25519-pkcs8.key",
+                &p256_cert_path,
+                encode_pem("PRIVATE KEY", Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).unwrap().as_ref()),
+            ),
+        ];
+
+        for (file_name, cert_path, key_pem) in key_cases {
+            let key_path = temp.path().join(file_name);
+            std::fs::write(&key_path, key_pem).unwrap();
+
+            let auth = MqttAuth::Certificate {
+                username: String::new(),
+                password: String::new(),
+                ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                client_cert_path: Some(cert_path.to_string_lossy().into_owned()),
+                client_key_path: Some(key_path.to_string_lossy().into_owned()),
+            };
+
+            let tcp_verified =
+                build_transport(MqttTransport::Tcp, Some(MqttTlsVerificationMode::VerifyServerCert), &auth)
+                    .unwrap_or_else(|e| panic!("{file_name} (VerifyServerCert) 应成功构建 mTLS 配置: {e}"));
+            assert!(matches!(tcp_verified, Transport::Tls(TlsConfiguration::Rustls(_))));
+
+            let wss_insecure = build_transport(
+                MqttTransport::WebSocket,
+                Some(MqttTlsVerificationMode::SkipServerCertVerification),
+                &auth,
+            )
+            .unwrap_or_else(|e| panic!("{file_name} (SkipServerCertVerification) 应成功构建 mTLS 配置: {e}"));
+            assert!(matches!(wss_insecure, Transport::Wss(TlsConfiguration::Rustls(_))));
+        }
+    }
+
+    #[test]
+    fn certificate_auth_preserves_errors_for_invalid_and_encrypted_client_keys() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, encode_ec_pkcs8_v1_der, encode_pem, generate_ec_key_pair, TestEcCurve,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let (p256_pair, p256_scalar, _) = generate_ec_key_pair(TestEcCurve::P256);
+        let (_, _, other_public_key) = generate_ec_key_pair(TestEcCurve::P256);
+
+        let ca_path = temp.path().join("ca.crt");
+        let cert_path = temp.path().join("client.crt");
+        let cert_pem = encode_pem(
+            "CERTIFICATE",
+            &build_self_signed_ec_cert_der(TestEcCurve::P256, &p256_pair, "dbx-mqtt-invalid-key-test"),
+        );
+        std::fs::write(&ca_path, &cert_pem).unwrap();
+        std::fs::write(&cert_path, &cert_pem).unwrap();
+
+        let make_auth = |key_path: &std::path::Path| MqttAuth::Certificate {
+            username: String::new(),
+            password: String::new(),
+            ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+            client_cert_path: Some(cert_path.to_string_lossy().into_owned()),
+            client_key_path: Some(key_path.to_string_lossy().into_owned()),
+        };
+
+        // 1. 无效 DER 私钥应保留 rustls 原有错误前缀与详情
+        let invalid_key_path = temp.path().join("invalid.key");
+        std::fs::write(&invalid_key_path, encode_pem("PRIVATE KEY", &[0x30, 0x03, 0x01, 0x02, 0x03])).unwrap();
+        let invalid_err =
+            certificate_tls_configuration(&make_auth(&invalid_key_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert!(
+            invalid_err.starts_with("构建 MQTT 客户端 TLS 配置失败:")
+                && invalid_err.contains("failed to parse private key as RSA, ECDSA, or EdDSA"),
+            "unexpected error for invalid DER key: {invalid_err}"
+        );
+
+        // 2. 公钥点与私钥标量不一致的 EC PKCS#8 应继续被拒绝
+        let mismatched_key_path = temp.path().join("mismatched.key");
+        let mismatched_der = encode_ec_pkcs8_v1_der(TestEcCurve::P256, &p256_scalar, false, Some(&other_public_key));
+        std::fs::write(&mismatched_key_path, encode_pem("PRIVATE KEY", &mismatched_der)).unwrap();
+        let mismatched_err =
+            certificate_tls_configuration(&make_auth(&mismatched_key_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert!(
+            mismatched_err.starts_with("构建 MQTT 客户端 TLS 配置失败:"),
+            "unexpected error for mismatched EC key: {mismatched_err}"
+        );
+
+        // 3. PKCS#8 加密私钥应保留"不包含有效私钥"错误路径
+        let encrypted_pkcs8_path = temp.path().join("encrypted-pkcs8.key");
+        std::fs::write(
+            &encrypted_pkcs8_path,
+            encode_pem("ENCRYPTED PRIVATE KEY", &[0x30, 0x04, 0x04, 0x02, 0xaa, 0xbb]),
+        )
+        .unwrap();
+        let encrypted_pkcs8_err =
+            certificate_tls_configuration(&make_auth(&encrypted_pkcs8_path), MqttTlsVerificationMode::VerifyServerCert)
+                .err()
+                .unwrap();
+        assert_eq!(encrypted_pkcs8_err, "MQTT 客户端私钥文件不包含有效私钥");
+
+        // 4. 传统 PEM 加密头私钥应保留 PEM 解析错误路径
+        let legacy_encrypted_path = temp.path().join("legacy-encrypted.key");
+        std::fs::write(
+            &legacy_encrypted_path,
+            "-----BEGIN EC PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00112233445566778899AABBCCDDEEFF\n\nAAAA\n-----END EC PRIVATE KEY-----\n",
+        )
+        .unwrap();
+        let legacy_encrypted_err = certificate_tls_configuration(
+            &make_auth(&legacy_encrypted_path),
+            MqttTlsVerificationMode::VerifyServerCert,
+        )
+        .err()
+        .unwrap();
+        assert!(
+            legacy_encrypted_err.starts_with("解析 MQTT 客户端私钥失败:"),
+            "unexpected error for legacy encrypted PEM: {legacy_encrypted_err}"
+        );
+    }
+
+    async fn spawn_tls_v5_mock_broker(
+        server_cert_der: Vec<u8>,
+        server_key_pkcs8: Vec<u8>,
+        protocol_version: &'static rustls::SupportedProtocolVersion,
+        client_ca: Option<Vec<u8>>,
+        expect_handshake_success: bool,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use bytes::BytesMut;
+        use rumqttc::tokio_rustls::TlsAcceptor;
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_protocol_versions(&[protocol_version])
+            .unwrap();
+        let builder = if let Some(ca) = client_ca {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add(rustls::pki_types::CertificateDer::from(ca)).unwrap();
+            builder.with_client_cert_verifier(
+                rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider).build().unwrap(),
+            )
+        } else {
+            builder.with_no_client_auth()
+        };
+        let server_config = builder
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(server_cert_der)],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(server_key_pkcs8)),
+            )
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_config));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (tcp_stream, _) = listener.accept().await.unwrap();
+            let tls_result = acceptor.accept(tcp_stream).await;
+            if !expect_handshake_success {
+                assert!(tls_result.is_err(), "预期客户端拒绝证书导致 TLS 握手失败，但握手竟然成功了");
+                return;
+            }
+            let mut stream = tls_result.expect("TLS mock broker 握手应成功");
+            let frame = read_mqtt_frame(&mut stream).await.unwrap();
+            let mut bytes = BytesMut::from(&frame[..]);
+            let packet = rumqttc::v5::mqttbytes::v5::Packet::read(&mut bytes, Some(1024 * 1024)).unwrap();
+            assert!(matches!(packet, rumqttc::v5::mqttbytes::v5::Packet::Connect(_, _, _)));
+
+            let connack = rumqttc::v5::mqttbytes::v5::ConnAck {
+                session_present: false,
+                code: rumqttc::v5::mqttbytes::v5::ConnectReturnCode::Success,
+                properties: None,
+            };
+            let mut connack_bytes = BytesMut::new();
+            connack.write(&mut connack_bytes).unwrap();
+            stream.write_all(&connack_bytes).await.unwrap();
+            stream.flush().await.unwrap();
+
+            let disconnect = read_mqtt_frame(&mut stream).await.unwrap();
+            assert_eq!(disconnect, vec![0xe0, 0x00]);
+        });
+
+        (port, handle)
+    }
+
+    #[tokio::test]
+    async fn strict_mqtt_tls_rejects_v1_and_accepts_renewed_san_certificates() {
+        use super::super::tls_key::test_helpers::{
+            build_self_signed_ec_cert_der, build_test_certificate, encode_ec_pkcs8_v1_der, encode_pem,
+            generate_ec_key_pair, TestEcCurve,
+        };
+        let curve = TestEcCurve::P256;
+        let dir = tempfile::tempdir().unwrap();
+        let (ca, _, _) = generate_ec_key_pair(curve);
+        let root = build_self_signed_ec_cert_der(curve, &ca, "mqtt-test-ca");
+        let ca_path = dir.path().join("ca.pem");
+        std::fs::write(&ca_path, encode_pem("CERTIFICATE", &root)).unwrap();
+        let (server, scalar, public) = generate_ec_key_pair(curve);
+        let key = encode_ec_pkcs8_v1_der(curve, &scalar, false, Some(&public));
+        let (client, scalar, public) = generate_ec_key_pair(curve);
+        let client_cert = build_test_certificate(curve, &client, "client", &ca, "mqtt-test-ca", true, None);
+        let client_path = dir.path().join("client.pem");
+        let key_path = dir.path().join("client.key");
+        std::fs::write(&client_path, encode_pem("CERTIFICATE", &client_cert)).unwrap();
+        std::fs::write(
+            &key_path,
+            encode_pem("PRIVATE KEY", &encode_ec_pkcs8_v1_der(curve, &scalar, false, Some(&public))),
+        )
+        .unwrap();
+
+        for version in [&rustls::version::TLS12, &rustls::version::TLS13] {
+            for (v3, ip, mutual, accepted) in [
+                (false, None, false, false),
+                (true, None, false, false),
+                (true, Some([127, 0, 0, 2]), false, false),
+                (true, Some([127, 0, 0, 1]), false, true),
+                (true, Some([127, 0, 0, 1]), true, true),
+            ] {
+                let leaf = build_test_certificate(curve, &server, "127.0.0.1", &ca, "mqtt-test-ca", v3, ip);
+                let (port, broker) =
+                    spawn_tls_v5_mock_broker(leaf, key.clone(), version, mutual.then(|| root.clone()), accepted).await;
+                let mut config = mqtt_config(port, crate::mqtt::types::MqttProtocolVersion::V5);
+                config.tls = true;
+                config.tls_skip_verify = false;
+                config.auth = MqttAuth::Certificate {
+                    username: String::new(),
+                    password: String::new(),
+                    ca_cert_path: Some(ca_path.to_string_lossy().into_owned()),
+                    client_cert_path: mutual.then(|| client_path.to_string_lossy().into_owned()),
+                    client_key_path: mutual.then(|| key_path.to_string_lossy().into_owned()),
+                };
+                let result = crate::mqtt::service::test_connection(&config).await;
+                if accepted {
+                    assert_eq!(result.unwrap().protocol_version, "MQTT 5.0");
+                } else {
+                    assert!(result.is_err());
+                }
+                await_broker(broker).await;
+            }
+        }
     }
 
     #[tokio::test]
@@ -2593,7 +2917,7 @@ mod tests {
         assert_eq!(bytes_read, 0, "unexpected MQTT data after client cleanup");
     }
 
-    async fn read_mqtt_frame(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    async fn read_mqtt_frame<S: tokio::io::AsyncRead + Unpin>(stream: &mut S) -> std::io::Result<Vec<u8>> {
         use tokio::io::AsyncReadExt;
 
         let mut first = [0u8; 1];

@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
+import { areDdlTextPreferencesEqual, ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { useToast } from "@/composables/useToast";
@@ -61,8 +62,10 @@ import {
   detectDestructiveSchemaDiffStatements,
   groupDiffObjects,
   injectColumnRenameSql,
+  mergeSchemaDiffCompatibilityWarnings,
   schemaDiffDeployTargetSchema,
   normalizeDialectKind,
+  canRefreshSchemaSyncDatabaseName,
   databaseTypeToDialectKind,
   schemaDiffEngineDatabaseType,
   findSchemaDiffObject,
@@ -320,11 +323,7 @@ const generatedRollbackSql = ref("");
 const selectedPlanCurrent = ref(false);
 const selectedGenerationIssues = computed(() => selectedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
 const focusedGenerationIssues = computed(() => focusedRawPlan.value?.generationIssues.filter((issue) => issue.direction === deploySqlMode.value) ?? []);
-const tableDdlPreferences = ref({
-  includeDdlStorage: settingsStore.editorSettings.includeDdlStorage,
-  compactDdlSql: settingsStore.editorSettings.compactDdlSql,
-  separateDdlIndexes: settingsStore.editorSettings.separateDdlIndexes,
-});
+const tableDdlPreferences = ref<DdlTextPreferences>(ddlTextPreferencesFrom(settingsStore.editorSettings));
 const ddlPreferences = computed({
   get: () => (isOracleRoutineDeploy.value ? routineDeployment.value?.ddlPreferences : undefined) ?? tableDdlPreferences.value,
   set: (preferences) => {
@@ -372,14 +371,17 @@ const displayedSelectedObject = computed(() => {
   };
 });
 
-watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql, () => settingsStore.editorSettings.separateDdlIndexes, deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([include, compact, separate, dirty, confirming, busy]) => {
-  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
-  const indexesChanged = ddlPreferences.value.separateDdlIndexes !== separate;
-  const compactChanged = ddlPreferences.value.compactDdlSql !== compact;
-  ddlPreferences.value = { includeDdlStorage: include, compactDdlSql: compact, separateDdlIndexes: separate };
+// #16698: the dialog owns the three switches, so it applies them itself instead of
+// mirroring editor settings that no longer change when a switch moves.
+function applyDdlPreferences(next: DdlTextPreferences) {
+  const previous = ddlPreferences.value;
+  if (areDdlTextPreferencesEqual(previous, next)) return;
+  const indexesChanged = previous.separateDdlIndexes !== next.separateDdlIndexes;
+  const compactChanged = previous.compactDdlSql !== next.compactDdlSql;
+  ddlPreferences.value = next;
   if (isOracleRoutineDeploy.value) {
     const state = routineDeployment.value;
-    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: compact, regenerateGenerated: true });
+    if (compactChanged && state && canRegenerateOracleRoutineDeployment(state)) void validateOracleRoutineDeployment(state, undefined, { compactSql: next.compactDdlSql, regenerateGenerated: true });
     return;
   }
   if (indexesChanged) {
@@ -387,6 +389,12 @@ watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore
     void regenerateFocusedDeploySql();
     return;
   }
+  renderSelectedPlan();
+  renderFocusedPlan();
+}
+
+watch([deploySqlDirty, showConfirmDialog, deployIsBusy, isOracleRoutineDeploy], ([dirty, confirming, busy]) => {
+  if ((dirty && !isOracleRoutineDeploy.value) || confirming || busy || routineDdlOptionsLocked.value) return;
   renderSelectedPlan();
   renderFocusedPlan();
 });
@@ -399,6 +407,25 @@ const ignoreForeignKeyChecks = ref(false);
 const continueOnError = ref(false);
 const isMysqlDeployTarget = computed(() => targetEngineDbType.value === "mysql");
 const effectiveIgnoreForeignKeyChecks = computed(() => ignoreForeignKeyChecks.value && isMysqlDeployTarget.value);
+
+const canRefreshTargetPlan = computed(
+  () =>
+    !!lastDiffResult.value &&
+    !isOracleRoutineDeploy.value &&
+    canRefreshSchemaSyncDatabaseName(targetEngineDbType.value ?? getDbType(), {
+      dirty: deploySqlDirty.value,
+      confirming: showConfirmDialog.value,
+      busy: deployIsBusy.value,
+    }),
+);
+
+function refreshTargetPlan() {
+  if (!canRefreshTargetPlan.value) return;
+  void regenerateSelectedDeploySql({ preferenceOnly: true });
+  void regenerateFocusedDeploySql();
+}
+
+watch(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName, refreshTargetPlan);
 
 // Ticking the box rewrites the script through the plan generator, so the header
 // and trailer come from the same backend implementation the copy, export and
@@ -784,6 +811,9 @@ function applySchemaDiffSession(session: SchemaDiffSession | undefined): void {
   if (!session.result) return;
 
   step.value = "result";
+  if (session.targetServerVersion) {
+    targetDbVersion.value = session.targetServerVersion;
+  }
   if (appliedSessionResult === session.result) return;
   appliedSessionResult = session.result;
   rollbackSql.value = session.result.rollbackSyncSql ?? "";
@@ -962,8 +992,16 @@ watch(targetDbType, (dbType, previousDbType) => {
 // Auto-fetch target database version when connection/database changes
 watch(
   () => [targetConnectionId.value, targetDatabase.value, targetSchema.value, targetDbType.value] as const,
-  async ([connId, db, schema, dbType]) => {
+  async ([connId, db, schema, dbType], previous) => {
+    const previousConnId = previous?.[0];
     if (connId && db) {
+      const cachedVersion = store.getConfig(connId)?.database_info?.productVersion?.trim();
+      if (connId !== previousConnId) {
+        const sessionVersion = comparisonSession.value?.config.targetConnectionId === connId ? comparisonSession.value.targetServerVersion?.trim() : undefined;
+        targetDbVersion.value = sessionVersion || cachedVersion || null;
+      } else if (cachedVersion && !targetDbVersion.value) {
+        targetDbVersion.value = cachedVersion;
+      }
       const effectiveSchema = isSchemaAware(dbType as DatabaseType) ? schema : "";
       await fetchDbVersion(connId, db, effectiveSchema);
     } else {
@@ -971,6 +1009,12 @@ watch(
     }
   },
 );
+
+watch(targetDbVersion, (nextVersion, previousVersion) => {
+  if (!nextVersion || nextVersion === previousVersion || comparisonSession.value?.targetServerVersion) return;
+  if (step.value !== "result" && step.value !== "deploy-review") return;
+  refreshTargetPlan();
+});
 
 function getDbType(): DatabaseType {
   const targetConfig = store.getConfig(targetConnectionId.value);
@@ -1104,8 +1148,11 @@ function handleCompare(): SchemaDiffSession | undefined {
       targetSchema: target,
       sourceDbType,
       targetDbType,
+      sourceDriverProfile: sourceConfig?.driver_profile ?? undefined,
+      targetDriverProfile: targetConfig?.driver_profile ?? undefined,
       sourceEngineDbType: sourceEngineDbType.value,
       targetEngineDbType: targetEngineDbType.value,
+      targetServerVersion: targetDbVersion.value?.trim() || targetConfig?.database_info?.productVersion?.trim() || undefined,
       options,
       ignoreComments: ignoreComments.value,
       label: `${comparisonEndpointLabel(sourceConnectionId.value, sourceDatabase.value, source)} → ${comparisonEndpointLabel(targetConnectionId.value, targetDatabase.value, target)}`,
@@ -1168,17 +1215,28 @@ function rebuildDiffGroups() {
   routineDiffGroups.value = preserveExpanded(routineDiffGroups.value, routineObjects);
 }
 
+function getResolvedTargetServerVersion(): string | undefined {
+  const fromSession = comparisonSession.value?.targetServerVersion?.trim();
+  if (fromSession) return fromSession;
+  const fromQuery = targetDbVersion.value?.trim();
+  if (fromQuery) return fromQuery;
+  return store.getConfig(targetConnectionId.value)?.database_info?.productVersion?.trim() || undefined;
+}
+
 function buildSchemaSyncPlanOptions(options: SchemaDiffCompareOptions) {
   const engineDbType = targetEngineDbType.value ?? getDbType();
+  const targetServerVersion = getResolvedTargetServerVersion();
   return {
     databaseType: engineDbType,
     compareCharset: options.compareCharset,
-    targetSchema: schemaDiffDeployTargetSchema(getDbType(), targetDatabase.value, targetSchema.value),
+    ...(targetServerVersion ? { targetServerVersion } : {}),
+    targetSchema: schemaDiffDeployTargetSchema(engineDbType, targetDatabase.value, targetSchema.value),
     cascadeDelete: options.cascadeDelete,
     sourceDialect: options.sourceDialect ? normalizeDialectKind(options.sourceDialect) : sourceEngineDbType.value ? databaseTypeToDialectKind(sourceEngineDbType.value) : undefined,
     fieldMappings: options.fieldMappings,
     enableRollback: options.enableRollback,
     ignoreForeignKeyChecks: effectiveIgnoreForeignKeyChecks.value,
+    includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
     ...(ddlPreferences.value.separateDdlIndexes && (engineDbType === "oracle" || engineDbType === "oceanbase-oracle")
       ? {
           oracleDdl: {
@@ -1199,7 +1257,14 @@ function formatSchemaSyncPlan(plan: Awaited<ReturnType<typeof api.generateSchema
     forwardSql = injectColumnRenameSql(forwardSql, input.diffs, options.renameThreshold);
     if (nextRollbackSql) nextRollbackSql = injectColumnRenameSql(nextRollbackSql, input.diffs, options.renameThreshold, true);
   }
-  return { forwardSql, rollbackSql: nextRollbackSql, forwardCompleteness: plan.forwardCompleteness ?? "complete", rollbackCompleteness: plan.rollbackCompleteness ?? "complete", generationIssues: plan.generationIssues ?? [] };
+  return {
+    forwardSql,
+    rollbackSql: nextRollbackSql,
+    forwardCompleteness: plan.forwardCompleteness ?? "complete",
+    rollbackCompleteness: plan.rollbackCompleteness ?? "complete",
+    generationIssues: plan.generationIssues ?? [],
+    versionCompatibilityWarnings: plan.versionCompatibilityWarnings ?? [],
+  };
 }
 
 function clearSelectedDeploySql() {
@@ -1212,10 +1277,11 @@ function clearSelectedDeploySql() {
   missingRollbackObjects.value = [];
 }
 
-async function regenerateSelectedDeploySql() {
+async function regenerateSelectedDeploySql({ preferenceOnly = false } = {}) {
   const result = lastDiffResult.value;
   const generation = ++selectedDeploySqlGeneration;
-  selectedPlanCurrent.value = false;
+  // An edit made during a preference refresh must keep the displayed plan usable.
+  if (!preferenceOnly) selectedPlanCurrent.value = false;
   if (!result) {
     clearSelectedDeploySql();
     return;
@@ -1235,6 +1301,7 @@ async function regenerateSelectedDeploySql() {
     return;
   }
   if (componentUnmounted || generation !== selectedDeploySqlGeneration) return;
+  if (preferenceOnly && !canRefreshTargetPlan.value) return;
 
   const formatted = formatSchemaSyncPlan(plan, input, options);
   rollbackCompleteness.value = plan.rollbackCompleteness ?? "complete";
@@ -1629,7 +1696,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
   try {
     await store.ensureConnected(connectionId);
     const config = store.getConfig(connectionId);
-    const dbType = config?.db_type;
+    const dbType = schemaDiffEngineDatabaseType(config) ?? config?.db_type;
     let sql = "";
     switch (dbType) {
       case "postgres":
@@ -1637,6 +1704,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         sql = "SELECT version()";
         break;
       case "mysql":
+      case "goldendb":
         sql = "SELECT VERSION()";
         break;
       case "sqlite":
@@ -1646,14 +1714,17 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
         return;
     }
     const result = await api.executeQuery(connectionId, database, sql, schema || undefined);
+    if (targetConnectionId.value !== connectionId) return;
     if (result.rows && result.rows.length > 0) {
       targetDbVersion.value = String(result.rows[0][0]);
     } else {
       console.warn("[fetchDbVersion] No rows returned");
     }
   } catch (e) {
+    if (targetConnectionId.value !== connectionId) return;
     console.error("[fetchDbVersion] Failed to fetch version:", e);
-    targetDbVersion.value = null;
+    const cachedVersion = store.getConfig(connectionId)?.database_info?.productVersion?.trim();
+    targetDbVersion.value = cachedVersion || null;
   }
 }
 
@@ -1735,13 +1806,16 @@ const selectedCompatibilityWarnings = computed(() => {
   if (!lastDiffResult.value) return [];
   const input = selectSchemaDiffInput(lastDiffResult.value, diffObjects.value);
   const selectedColumns = new Set(input.diffs.flatMap((diff) => (diff.columns ?? []).map((column) => `${diff.name}\u0000${column.name}`)));
-  return compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const columnWarnings = compatibilityWarnings.value.filter((warning) => selectedColumns.has(`${warning.table}\u0000${warning.column}`));
+  const versionWarnings = deploySqlMode.value === "rollback" ? [] : (selectedRawPlan.value?.versionCompatibilityWarnings ?? lastDiffResult.value.versionCompatibilityWarnings ?? []);
+  return mergeSchemaDiffCompatibilityWarnings(columnWarnings, versionWarnings);
 });
 
 const targetConnectionInfo = computed(() => {
   const config = store.getConfig(targetConnectionId.value);
   if (!config) return null;
   return {
+    name: config.name || targetConnectionId.value,
     host: config.host || "-",
     port: config.port || "-",
     dbType: config.db_type || "-",
@@ -1751,7 +1825,13 @@ const targetConnectionInfo = computed(() => {
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent :class="['flex flex-col overflow-hidden dbx-schema-diff-dialog', isMaximized ? 'dbx-dialog-maximized min-w-0' : 'min-w-[800px] resize']" :portal-class="isMaximized ? 'p-0' : undefined" :style="dialogStyle" @interact-outside.prevent @escape-key-down="handleDialogEscape">
+    <DialogContent
+      :class="['flex flex-col overflow-hidden dbx-schema-diff-dialog', isMaximized ? 'dbx-dialog-maximized min-w-0' : 'min-w-[min(800px,calc(100vw-2rem))] resize']"
+      :portal-class="isMaximized ? 'p-0' : undefined"
+      :style="dialogStyle"
+      @interact-outside.prevent
+      @escape-key-down="handleDialogEscape"
+    >
       <Button variant="ghost" size="icon-sm" class="absolute top-2 right-10 z-10" @click="toggleMaximize">
         <Maximize2 v-if="!isMaximized" class="w-4 h-4" />
         <Minimize2 v-else class="w-4 h-4" />
@@ -1938,7 +2018,16 @@ const targetConnectionInfo = computed(() => {
               <Splitpanes horizontal class="min-h-0 flex-1" @resized="handleSplitpanesResized">
                 <Pane :size="splitpanesSize" min-size="20">
                   <div class="h-full overflow-auto">
-                    <SchemaDiffObjectTree :groups="tableDiffGroups" :selected-object-id="selectedTableObjectId" @toggle-group="handleToggleGroup" @toggle-group-selection="handleToggleGroupSelection" @toggle-object-selection="handleToggleObjectSelection" @select-object="handleSelectObject" />
+                    <SchemaDiffObjectTree
+                      :key="comparisonSession?.id"
+                      :table-search-text="comparisonSession?.tableSearchText"
+                      :groups="tableDiffGroups"
+                      :selected-object-id="selectedTableObjectId"
+                      @toggle-group="handleToggleGroup"
+                      @toggle-group-selection="handleToggleGroupSelection"
+                      @toggle-object-selection="handleToggleObjectSelection"
+                      @select-object="handleSelectObject"
+                    />
                   </div>
                 </Pane>
                 <Pane :size="100 - splitpanesSize" min-size="20">
@@ -2021,7 +2110,14 @@ const targetConnectionInfo = computed(() => {
 
         <!-- Deploy Review Step -->
         <template v-else-if="step === 'deploy-review'">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" class="px-3 py-2" />
+          <DdlStorageToggle
+            :database-type="targetEngineDbType"
+            :show-schema-toggle="false"
+            :preferences="ddlPreferences"
+            @update:preferences="applyDdlPreferences"
+            :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked"
+            class="px-3 py-2"
+          />
           <ul v-if="!isOracleRoutineDeploy && selectedGenerationIssues.length" role="alert" class="max-h-32 shrink-0 overflow-auto px-3 py-2 text-sm text-destructive">
             <li v-for="(issue, index) in selectedGenerationIssues" :key="index">{{ issue.table ? `${issue.table} / ` : "" }}{{ issue.name }}: {{ issue.reason }}</li>
           </ul>
@@ -2067,7 +2163,7 @@ const targetConnectionInfo = computed(() => {
       <!-- Footer -->
       <DialogFooter class="flex items-center justify-between">
         <div v-if="step === 'result'" class="flex items-center gap-2">
-          <DdlStorageToggle :database-type="targetEngineDbType" :preferences="ddlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
+          <DdlStorageToggle :database-type="targetEngineDbType" :show-schema-toggle="false" :preferences="ddlPreferences" @update:preferences="applyDdlPreferences" :disabled="(!isOracleRoutineDeploy && deploySqlDirty) || deployIsBusy || showConfirmDialog || routineDdlOptionsLocked" />
           <Button variant="outline" size="sm" @click="step = 'config'">
             <ArrowLeft class="w-3.5 h-3.5 mr-1" />
             {{ t("diff.prevStep") }}
@@ -2093,7 +2189,7 @@ const targetConnectionInfo = computed(() => {
 
       <!-- Deploy Confirm Dialog -->
       <Dialog v-model:open="showConfirmDialog">
-        <DialogContent class="sm:max-w-[520px]">
+        <DialogContent class="flex flex-col sm:max-w-[520px]">
           <DialogHeader>
             <DialogTitle class="flex items-center gap-2 text-destructive">
               <AlertTriangle class="h-5 w-5" />
@@ -2101,14 +2197,20 @@ const targetConnectionInfo = computed(() => {
             </DialogTitle>
           </DialogHeader>
 
-          <div class="py-2 space-y-3 min-w-0">
+          <div class="min-h-0 min-w-0 space-y-3 overflow-y-auto py-2">
             <p class="text-sm text-muted-foreground">{{ t("diff.deployConfirmMessage") }}</p>
 
-            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1">
-              <div v-if="targetConnectionInfo">
-                {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
-                <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
-              </div>
+            <div class="bg-muted p-3 rounded text-xs font-mono space-y-1 wrap-anywhere">
+              <template v-if="targetConnectionInfo">
+                <div>
+                  {{ t("transfer.targetConnection") }}:
+                  <span class="text-primary font-bold">{{ targetConnectionInfo.name }}</span>
+                </div>
+                <div>
+                  {{ t("diff.targetServer") }}: {{ targetConnectionInfo.host }}:{{ targetConnectionInfo.port }}
+                  <span class="text-muted-foreground">({{ targetConnectionInfo.dbType }})</span>
+                </div>
+              </template>
               <div v-if="targetDbVersion">{{ t("diff.dbVersion") }}: {{ targetDbVersion }}</div>
               <div>
                 {{ t("diff.targetDatabase") }}:

@@ -1894,6 +1894,7 @@ fn table_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows,
         execution_time_ms: start.elapsed().as_millis(),

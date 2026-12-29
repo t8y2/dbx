@@ -27,7 +27,11 @@ use crate::types::{
 
 mod mysql_charset;
 mod mysql_defaults;
+mod mysql_version_compat;
 pub use mysql_charset::{MysqlTableCharset, TableCharsetDiff};
+pub use mysql_version_compat::{
+    parse_mysql_server_version, MysqlServerFlavor, MysqlServerVersion, SchemaSyncVersionCompatibilityWarning,
+};
 mod oracle_indexes;
 mod oracle_routines;
 mod sqlserver_dependencies;
@@ -573,6 +577,8 @@ pub struct SchemaDiffPreparationOptions {
     pub field_mappings: Vec<FieldMapping>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub table_mappings: Vec<SchemaDiffTableMapping>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_server_version: Option<String>,
 }
 
 const fn default_compare_charset() -> bool {
@@ -634,6 +640,8 @@ pub struct SchemaDiffPreparation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub compatibility_warnings: Vec<ColumnCompatibilityWarning>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_compatibility_warnings: Vec<SchemaSyncVersionCompatibilityWarning>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permission_diffs: Vec<PermissionDiff>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_sync_sql: Option<String>,
@@ -649,6 +657,8 @@ pub struct SchemaSyncSqlPlan {
     pub forward_completeness: RollbackCompleteness,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generation_issues: Vec<SchemaSyncGenerationIssue>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_compatibility_warnings: Vec<SchemaSyncVersionCompatibilityWarning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rollback_sync_sql: Option<String>,
     pub rollback_completeness: RollbackCompleteness,
@@ -1732,6 +1742,15 @@ impl RollbackGraph {
         renames: &[RenameCandidate],
         dep_graph: &DependencyGraph,
     ) -> Self {
+        Self::for_target(forward_diffs, renames, dep_graph, None)
+    }
+
+    fn for_target(
+        forward_diffs: &[TableDiff],
+        renames: &[RenameCandidate],
+        dep_graph: &DependencyGraph,
+        target_mysql_version: Option<MysqlServerVersion>,
+    ) -> Self {
         let mut forward_nodes = Vec::new();
         let mut rollback_nodes = Vec::new();
         let consistency_issues = Vec::new();
@@ -1762,8 +1781,22 @@ impl RollbackGraph {
                 (None, None, None)
             };
 
+            // Invert only operations the forward plan can execute. A skipped replacement
+            // must never become a DROP (or DROP + CREATE) in the rollback script.
+            let mut table_diff = diff.clone();
+            if table_diff.diff_type == "modified" {
+                if let Some(indexes) = &mut table_diff.indexes {
+                    indexes.retain(|index| {
+                        !matches!(index.diff_type.as_str(), "added" | "modified")
+                            || !index.source.as_ref().is_some_and(|source| {
+                                unsupported_functional_index_version(source, target_mysql_version).is_some()
+                            })
+                    });
+                }
+            }
+            let rollback_diff = Self::invert_diff(&table_diff);
             forward_nodes.push(DiffNode {
-                table_diff: diff.clone(),
+                table_diff,
                 direction: DiffDirection::Forward,
                 dependency_order: order,
                 rename_source,
@@ -1771,7 +1804,6 @@ impl RollbackGraph {
                 rename_score,
             });
 
-            let rollback_diff = Self::invert_diff(diff);
             rollback_nodes.push(DiffNode {
                 table_diff: rollback_diff,
                 direction: DiffDirection::Rollback,
@@ -1953,6 +1985,16 @@ pub fn generate_rollback_sync_sql_with_missing(
     schema: Option<&str>,
     cascade_delete: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
+    generate_rollback_sync_sql_with_qualifier(rollback_graph, db_type, schema, cascade_delete, false)
+}
+
+fn generate_rollback_sync_sql_with_qualifier(
+    rollback_graph: &RollbackGraph,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    cascade_delete: bool,
+    qualify_unqualified: bool,
+) -> (String, Vec<MissingRollbackObject>) {
     let rollback_diffs: Vec<TableDiff> = rollback_graph.rollback_nodes.iter().map(|n| n.table_diff.clone()).collect();
     generate_schema_sync_sql_inner(
         &rollback_diffs,
@@ -1966,6 +2008,7 @@ pub fn generate_rollback_sync_sql_with_missing(
         None,
         &[],
         true,
+        qualify_unqualified,
     )
 }
 
@@ -2371,6 +2414,7 @@ impl Default for SchemaDiffPreparationOptions {
             resource_constraint: None,
             field_mappings: Vec::new(),
             table_mappings: Vec::new(),
+            target_server_version: None,
         }
     }
 }
@@ -2428,6 +2472,11 @@ impl SchemaDiffPreparationOptions {
 
     pub fn with_table_mappings(mut self, mappings: Vec<SchemaDiffTableMapping>) -> Self {
         self.table_mappings = mappings;
+        self
+    }
+
+    pub fn with_target_server_version(mut self, version: Option<String>) -> Self {
+        self.target_server_version = version;
         self
     }
 }
@@ -2539,7 +2588,12 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
     };
 
     let rollback_graph = if options.enable_rollback {
-        let mut graph = RollbackGraph::from_forward_diffs(&diffs, &rename_candidates, &dep_graph);
+        let mut graph = RollbackGraph::for_target(
+            &diffs,
+            &rename_candidates,
+            &dep_graph,
+            mysql_sync_target_version(options.database_type, options.target_server_version.as_deref()),
+        );
         let _ = graph.validate_consistency();
         Some(graph)
     } else {
@@ -2555,7 +2609,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
     let owner_diffs = diff_owners(&options.source_owners, &options.target_owners);
 
     for diff in &mut diffs {
-        let (sync_sql, _) = generate_schema_sync_sql_inner(
+        let (sync_sql, _, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
             std::slice::from_ref(diff),
             &[],
             &[],
@@ -2566,14 +2620,18 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
             options.cascade_delete,
             options.source_dialect,
             &options.field_mappings,
+            None,
+            &[],
             options.compare_charset,
+            false,
+            options.target_server_version.as_deref(),
         );
         if !sync_sql.is_empty() {
             diff.sync_sql = Some(sync_sql);
         }
     }
 
-    let (mut sync_sql, _) = generate_schema_sync_sql_inner(
+    let (mut sync_sql, _, version_compatibility_warnings) = generate_schema_sync_sql_inner_with_oracle_ddl(
         &diffs,
         if options.oracle_routines.is_some() { &[] } else { &function_diffs },
         &sequence_diffs,
@@ -2584,7 +2642,11 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
         options.cascade_delete,
         options.source_dialect,
         &options.field_mappings,
+        None,
+        &[],
         options.compare_charset,
+        false,
+        options.target_server_version.as_deref(),
     );
     if let Some(context) = &options.oracle_routines {
         for diff in &function_diffs {
@@ -2652,6 +2714,7 @@ pub fn prepare_schema_diff(options: SchemaDiffPreparationOptions) -> SchemaDiffP
         rename_candidates,
         rollback_graph,
         compatibility_warnings,
+        version_compatibility_warnings,
         permission_diffs,
         permission_sync_sql,
         dependency_graph: Some(dep_graph),
@@ -3048,7 +3111,12 @@ fn diff_schema(options: &SchemaDiffPreparationOptions) -> Vec<TableDiff> {
             options.ignore_column_name_case,
             compare_mysql_column_charset(options),
         );
-        let index_diffs = diff_indexes_with_options(&source.indexes, &target.indexes, options.ignore_column_name_case);
+        let index_diffs = diff_indexes_with_options(
+            &source.indexes,
+            &target.indexes,
+            options.ignore_column_name_case,
+            options.database_type == DatabaseType::SqlServer,
+        );
         let normalized_source_fks: Vec<ForeignKeyInfo> = source
             .foreign_keys
             .iter()
@@ -3357,6 +3425,16 @@ fn find_mysql_header_keyword(ddl: &str, keyword: &str, limit: usize) -> Option<u
         match bytes[index] {
             b'\'' | b'"' | b'`' => {
                 index = mysql_quoted_token_end(ddl, index);
+            }
+            b'#' | b'-'
+                if bytes[index] == b'#'
+                    || (bytes.get(index + 1) == Some(&b'-')
+                        && bytes.get(index + 2).is_some_and(|next| next.is_ascii_whitespace())) =>
+            {
+                index = ddl[index..].find('\n').map_or(limit, |offset| index + offset);
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index = ddl[index + 2..].find("*/").map_or(limit, |offset| index + 2 + offset + 2);
             }
             byte if byte.is_ascii_alphabetic() || byte == b'_' => {
                 let start = index;
@@ -4030,7 +4108,7 @@ fn column_add_position(columns: &[ColumnInfo], index: usize) -> ColumnAddPositio
 }
 
 pub fn diff_indexes(source: &[IndexInfo], target: &[IndexInfo]) -> Vec<IndexDiff> {
-    diff_indexes_with_options(source, target, false)
+    diff_indexes_with_options(source, target, false, false)
 }
 
 fn index_columns_equal(source: &IndexInfo, target: &IndexInfo, ignore_column_name_case: bool) -> bool {
@@ -4065,14 +4143,58 @@ fn index_name_is_server_generated(name: &str) -> bool {
     upper.starts_with("SQLITE_AUTOINDEX_")
 }
 
+fn normalized_index_key_directions(index: &IndexInfo) -> Option<Vec<String>> {
+    if index.key_directions.is_empty() || index.key_directions.len() != index.columns.len() {
+        return None;
+    }
+    let directions: Vec<String> =
+        index.key_directions.iter().map(|direction| direction.trim().to_ascii_uppercase()).collect();
+    directions.iter().all(|direction| matches!(direction.as_str(), "ASC" | "DESC")).then_some(directions)
+}
+
+/// Use the same ordered keys for table DDL, structured schema sync and standalone
+/// indexes. Older agents may omit direction metadata entirely.
+pub fn sqlserver_index_keys(index: &IndexInfo) -> Vec<String> {
+    let directions = normalized_index_key_directions(index).unwrap_or_default();
+    index
+        .columns
+        .iter()
+        .enumerate()
+        .map(|(position, name)| {
+            let key = quote_id(name, DatabaseType::SqlServer);
+            if directions.get(position).is_some_and(|direction| direction == "DESC") {
+                format!("{key} DESC")
+            } else {
+                key
+            }
+        })
+        .collect()
+}
+
+/// Sort directions are compared only when both sides expose aligned metadata;
+/// sources that do not report directions (legacy JDBC, older agents) keep the
+/// previous "equal" result instead of flagging a phantom index change.
+fn index_key_directions_equal(source: &IndexInfo, target: &IndexInfo) -> bool {
+    match (normalized_index_key_directions(source), normalized_index_key_directions(target)) {
+        (Some(source), Some(target)) => source == target,
+        _ => true,
+    }
+}
+
 /// Everything that identifies an index apart from its name. Used to pair up two indexes
 /// whose names differ only because the server generated them.
-fn index_signatures_equal(source: &IndexInfo, target: &IndexInfo, ignore_column_name_case: bool) -> bool {
+fn index_signatures_equal(
+    source: &IndexInfo,
+    target: &IndexInfo,
+    ignore_column_name_case: bool,
+    compare_key_directions: bool,
+) -> bool {
     source.is_unique == target.is_unique
         && source.index_type == target.index_type
         && source.filter == target.filter
         && source.column_opclasses == target.column_opclasses
         && source.key_options == target.key_options
+        && (!compare_key_directions || index_key_directions_equal(source, target))
         && index_columns_equal(source, target, ignore_column_name_case)
         && identifier_lists_equal(
             &source.included_columns.clone().unwrap_or_default(),
@@ -4089,6 +4211,7 @@ fn match_server_generated_indexes(
     source: &[IndexInfo],
     target: &[IndexInfo],
     ignore_column_name_case: bool,
+    compare_key_directions: bool,
 ) -> Vec<Option<usize>> {
     let source_names: HashSet<&str> = source.iter().map(|index| index.name.as_str()).collect();
     let target_names: HashSet<&str> = target.iter().map(|index| index.name.as_str()).collect();
@@ -4113,7 +4236,8 @@ fn match_server_generated_indexes(
             {
                 return None;
             }
-            index_signatures_equal(source_index, target_index, ignore_column_name_case).then_some(position)
+            index_signatures_equal(source_index, target_index, ignore_column_name_case, compare_key_directions)
+                .then_some(position)
         }) else {
             continue;
         };
@@ -4128,15 +4252,38 @@ fn diff_indexes_with_options(
     source: &[IndexInfo],
     target: &[IndexInfo],
     ignore_column_name_case: bool,
+    compare_key_directions: bool,
 ) -> Vec<IndexDiff> {
     let mut diffs = Vec::new();
     let target_map: HashMap<&str, &IndexInfo> = target.iter().map(|index| (index.name.as_str(), index)).collect();
     let source_map: HashMap<&str, &IndexInfo> = source.iter().map(|index| (index.name.as_str(), index)).collect();
-    let server_generated_pairs = match_server_generated_indexes(source, target, ignore_column_name_case);
+    let server_generated_pairs =
+        match_server_generated_indexes(source, target, ignore_column_name_case, compare_key_directions);
     let paired_targets: HashSet<usize> = server_generated_pairs.iter().flatten().copied().collect();
 
     for (source_position, source_index) in source.iter().enumerate() {
         if source_index.is_primary {
+            // Constraint names can be server-generated. Pair by role, and
+            // only compare sort order when the key columns themselves match.
+            if compare_key_directions {
+                if let Some(primary) = target.iter().find(|idx| idx.is_primary) {
+                    if index_columns_equal(source_index, primary, ignore_column_name_case)
+                        && !index_key_directions_equal(source_index, primary)
+                    {
+                        diffs.push(IndexDiff {
+                            diff_type: "modified".into(),
+                            name: source_index.name.clone(),
+                            source: Some(source_index.clone()),
+                            target: Some(primary.clone()),
+                            changes: vec![format!(
+                                "directions: {} → {}",
+                                primary.key_directions.join(", "),
+                                source_index.key_directions.join(", ")
+                            )],
+                        });
+                    }
+                }
+            }
             continue;
         }
         let Some(target_index) = target_map.get(source_index.name.as_str()) else {
@@ -4196,6 +4343,14 @@ fn diff_indexes_with_options(
             let src_str = source_index.column_opclasses.iter().map(fmt_opclass).collect::<Vec<_>>().join(", ");
             let tgt_str = target_index.column_opclasses.iter().map(fmt_opclass).collect::<Vec<_>>().join(", ");
             changes.push(format!("opclass: {} → {}", tgt_str, src_str));
+        }
+        if compare_key_directions
+            && index_columns_equal(source_index, target_index, ignore_column_name_case)
+            && !index_key_directions_equal(source_index, target_index)
+        {
+            let fmt_directions =
+                |index: &IndexInfo| normalized_index_key_directions(index).unwrap_or_default().join(", ");
+            changes.push(format!("directions: {} → {}", fmt_directions(target_index), fmt_directions(source_index)));
         }
         if !changes.is_empty() {
             diffs.push(IndexDiff {
@@ -4724,21 +4879,58 @@ fn column_modifier_tail(
     source_dialect: Option<DialectKind>,
     skip_default: bool,
 ) -> String {
+    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
+    column_modifier_tail_for_version(
+        profile,
+        col,
+        declared_type,
+        db_type,
+        source_dialect,
+        skip_default,
+        None,
+        "",
+        &mut ignored_report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn column_modifier_tail_for_version(
+    profile: &DdlDialectProfile,
+    col: &ColumnInfo,
+    declared_type: &str,
+    db_type: DatabaseType,
+    source_dialect: Option<DialectKind>,
+    skip_default: bool,
+    target_mysql_version: Option<MysqlServerVersion>,
+    table_name: &str,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> String {
     let not_null = if col.is_nullable { String::new() } else { " NOT NULL".to_string() };
     let default = if skip_default {
         String::new()
     } else {
         col.column_default.as_ref().map_or_else(String::new, |value| {
-            format!(
-                " DEFAULT {}",
-                default_literal(
-                    value,
+            let rendered = default_literal(
+                value,
+                declared_type,
+                effective_source_dialect(source_dialect, db_type),
+                col.extra.as_deref(),
+                col.is_nullable,
+            );
+            let adapted = if let Some(version) = target_mysql_version {
+                mysql_version_compat::adapt_rendered_column_default(
+                    &rendered,
                     declared_type,
-                    effective_source_dialect(source_dialect, db_type),
-                    col.extra.as_deref(),
-                    col.is_nullable
+                    col.is_nullable,
+                    version,
+                    table_name,
+                    &col.name,
+                    report,
                 )
-            )
+            } else {
+                Some(rendered)
+            };
+            adapted.map_or_else(String::new, |expr| format!(" DEFAULT {expr}"))
         })
     };
     if profile.column_default_precedes_not_null {
@@ -4772,33 +4964,96 @@ fn column_def_with_charset(
     source_dialect: Option<DialectKind>,
     include_charset: bool,
 ) -> String {
+    let mut ignored_report = mysql_version_compat::VersionCompatReport::default();
+    column_def_with_charset_for_version(
+        col,
+        db_type,
+        source_dialect,
+        include_charset,
+        None,
+        None,
+        "",
+        &mut ignored_report,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn column_def_with_charset_for_version(
+    col: &ColumnInfo,
+    db_type: DatabaseType,
+    source_dialect: Option<DialectKind>,
+    include_charset: bool,
+    target_mysql_version: Option<MysqlServerVersion>,
+    preferred_collation: Option<&str>,
+    table_name: &str,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> String {
     if db_type == DatabaseType::SqlServer {
         return sqlserver_column_definition(col, &col.data_type, source_dialect, None);
     }
     let profile = profile_for(db_type);
-    let mut definition = format!("{} {}", quote_id(&col.name, db_type), col.data_type);
+    let effective_type = if let Some(version) = target_mysql_version {
+        mysql_version_compat::adapt_column_data_type(&col.data_type, version, table_name, &col.name, report)
+    } else {
+        col.data_type.clone()
+    };
+    let mut definition = format!("{} {}", quote_id(&col.name, db_type), effective_type);
     if include_charset
         && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
-        && mysql_charset::supports_charset(&col.data_type)
+        && mysql_charset::supports_charset(&effective_type)
     {
         if let Some(character_set) = mysql_charset_value(col.character_set.as_deref()) {
-            definition.push_str(&format!(" CHARACTER SET {}", quote_id(character_set, db_type)));
+            let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(character_set, v));
+            let final_charset = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                mysql_version_compat::record_charset_or_collation_adaptation(
+                    "charset",
+                    character_set,
+                    mapped,
+                    v,
+                    table_name,
+                    &col.name,
+                    report,
+                );
+                mapped
+            } else {
+                character_set
+            };
+            definition.push_str(&format!(" CHARACTER SET {}", quote_id(final_charset, db_type)));
         }
         if let Some(collation) = mysql_charset_value(col.collation.as_deref()) {
-            definition.push_str(&format!(" COLLATE {}", quote_id(collation, db_type)));
+            let adapted = target_mysql_version
+                .and_then(|v| mysql_version_compat::adapt_collation_name(collation, v, preferred_collation));
+            let final_collation = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                mysql_version_compat::record_charset_or_collation_adaptation(
+                    "collation",
+                    collation,
+                    mapped,
+                    v,
+                    table_name,
+                    &col.name,
+                    report,
+                );
+                mapped
+            } else {
+                collation
+            };
+            definition.push_str(&format!(" COLLATE {}", quote_id(final_collation, db_type)));
         }
     }
     let generation = kingbase_generation_clause(col, db_type, source_dialect);
     if let Some(clause) = generation {
         definition.push_str(&format!(" {clause}"));
     }
-    definition.push_str(&column_modifier_tail(
+    definition.push_str(&column_modifier_tail_for_version(
         &profile,
         col,
-        &col.data_type,
+        &effective_type,
         db_type,
         source_dialect,
         generation.is_some(),
+        target_mysql_version,
+        table_name,
+        report,
     ));
     // Suffix-style auto-increment is only valid in MySQL-family ALTER clauses
     // (ADD/MODIFY/CHANGE). Other dialects' identity clauses are order-sensitive
@@ -4814,6 +5069,43 @@ fn column_def_with_charset(
         }
     }
     definition
+}
+
+/// Engines whose schema-diff `target_schema` is the selected database name.
+/// For these engines that qualifier is optional: the connection already points
+/// at the database, and "Include database name in generated SQL" decides
+/// whether deploy SQL repeats it.
+fn schema_diff_uses_optional_database_qualifier(db_type: DatabaseType) -> bool {
+    matches!(
+        db_type,
+        DatabaseType::Mysql
+            | DatabaseType::Doris
+            | DatabaseType::StarRocks
+            | DatabaseType::Goldendb
+            | DatabaseType::Sundb
+            | DatabaseType::Databend
+            | DatabaseType::Gbase
+    )
+}
+
+/// `None` keeps the historical schema-diff SQL, where a supplied MySQL-like
+/// database name still qualifies generated `ALTER`/`DROP` statements.
+/// `Some(false)` drops that optional database qualifier. `Some(true)` keeps it
+/// and also writes it onto native `CREATE` DDL that arrived unqualified.
+fn schema_sync_emit_schema(
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    include_database_name: Option<bool>,
+) -> Option<&str> {
+    if include_database_name == Some(false) && schema_diff_uses_optional_database_qualifier(db_type) {
+        None
+    } else {
+        schema
+    }
+}
+
+fn schema_sync_qualifies_unqualified_ddl(db_type: DatabaseType, include_database_name: Option<bool>) -> bool {
+    include_database_name == Some(true) && schema_diff_uses_optional_database_qualifier(db_type)
 }
 
 fn qualified_name(name: &str, db_type: DatabaseType, schema: Option<&str>) -> String {
@@ -4869,14 +5161,24 @@ fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
 /// unqualified name (e.g. MySQL DDL relying on the connection's current
 /// database) is left untouched, since it already resolves correctly wherever
 /// the sync script runs.
-fn rewrite_ddl_header_qualifier(ddl: &str, header_keywords: &[&str], schema: Option<&str>, qualified: &str) -> String {
+fn rewrite_ddl_header_qualifier(
+    ddl: &str,
+    header_keywords: &[&str],
+    schema: Option<&str>,
+    qualified: &str,
+    qualify_unqualified: bool,
+) -> String {
     let Some((ident_start, parsed)) = parse_ddl_header_name(ddl, header_keywords) else {
         return ddl.to_string();
     };
     let Some((schema_start, schema_end)) = parsed.schema_span else {
         // Unqualified name (e.g. MySQL DDL relying on the connection's
         // current database) already resolves correctly wherever the sync
-        // script runs — leave it untouched.
+        // script runs — leave it untouched unless the caller asked to write
+        // the optional database qualifier.
+        if qualify_unqualified && schema.map(str::trim).is_some_and(|schema| !schema.is_empty()) {
+            return format!("{}{}{}", &ddl[..ident_start], qualified, &ddl[parsed.end..]);
+        }
         return ddl.to_string();
     };
     let embedded_schema = strip_identifier_quotes(&ddl[schema_start..schema_end]);
@@ -4914,7 +5216,7 @@ fn rewrite_oracle_native_table_ddl(ddl: &str, schema: Option<&str>, qualified: &
     let source_schema = parse_ddl_header_name(ddl, TABLE_DDL_HEADER_KEYWORDS)
         .and_then(|(_, parsed)| parsed.schema_span)
         .map(|(start, end)| strip_identifier_quotes(&ddl[start..end]));
-    let rewritten = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, qualified);
+    let rewritten = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, qualified, false);
     let target_schema = schema.map(str::trim).filter(|schema| !schema.is_empty());
     match (source_schema, target_schema) {
         (Some(source), Some(target)) if source != target => {
@@ -5060,6 +5362,10 @@ fn strip_identifier_quotes(segment: &str) -> String {
     inner.replace(&format!("{last}{last}"), &last.to_string())
 }
 
+fn is_primary_index_diff(diff: &IndexDiff) -> bool {
+    diff.source.iter().chain(diff.target.iter()).any(|index| index.is_primary)
+}
+
 fn drop_index_sql(table_name: &str, index_name: &str, db_type: DatabaseType, schema: Option<&str>) -> String {
     let profile = profile_for(db_type);
     let table = qualified_name(table_name, db_type, schema);
@@ -5153,6 +5459,42 @@ fn postgres_index_column_sql(
     decorate_postgres_index_key(&base, opclass, key_options)
 }
 
+fn mysql_sync_target_version(db_type: DatabaseType, version: Option<&str>) -> Option<MysqlServerVersion> {
+    matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+        .then_some(())
+        .and_then(|()| version.and_then(parse_mysql_server_version))
+}
+
+fn unsupported_functional_index_version(
+    index: &IndexInfo,
+    target: Option<MysqlServerVersion>,
+) -> Option<MysqlServerVersion> {
+    target.filter(|version| {
+        !version.supports_functional_indexes()
+            && index.columns.iter().enumerate().any(|(i, column)| {
+                mysql_version_compat::is_mysql_functional_index_column(column, index.key_is_expression.get(i).copied())
+            })
+    })
+}
+
+fn create_index_sql_for_version(
+    table_name: &str,
+    index: &IndexInfo,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    target_mysql_version: Option<MysqlServerVersion>,
+    report: &mut mysql_version_compat::VersionCompatReport,
+) -> Option<String> {
+    let sql = create_index_sql(table_name, index, db_type, schema);
+    if let Some(version) = unsupported_functional_index_version(index, target_mysql_version) {
+        let comment =
+            mysql_version_compat::format_skipped_functional_index(table_name, &index.name, &sql, version, report);
+        report.comments.push(comment);
+        return None;
+    }
+    Some(sql)
+}
+
 pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseType, schema: Option<&str>) -> String {
     use crate::sql_dialect::ddl_profile::IndexTypePlacement;
     let profile = profile_for(db_type);
@@ -5167,33 +5509,37 @@ pub fn create_index_sql(table_name: &str, index: &IndexInfo, db_type: DatabaseTy
             index.name
         );
     }
-    let mut columns = index
-        .columns
-        .iter()
-        .enumerate()
-        .map(|(i, column)| {
-            if db_type == DatabaseType::Mysql {
-                mysql_index_column_sql(column)
-            } else if is_postgres_family_ddl(db_type) {
-                let opclass = index.column_opclasses.get(i).and_then(|opclass| opclass.as_deref());
-                let key_options = index
-                    .index_type
-                    .as_deref()
-                    .filter(|index_type| index_type.trim().eq_ignore_ascii_case("btree"))
-                    .and_then(|_| index.key_options.get(i).copied());
-                postgres_index_column_sql(
-                    column,
-                    index.key_is_expression.get(i).copied(),
-                    opclass,
-                    key_options,
-                    db_type,
-                )
-            } else {
-                quote_id(column, db_type)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut columns = if db_type == DatabaseType::SqlServer {
+        sqlserver_index_keys(index).join(", ")
+    } else {
+        index
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(i, column)| {
+                if db_type == DatabaseType::Mysql {
+                    mysql_index_column_sql(column)
+                } else if is_postgres_family_ddl(db_type) {
+                    let opclass = index.column_opclasses.get(i).and_then(|opclass| opclass.as_deref());
+                    let key_options = index
+                        .index_type
+                        .as_deref()
+                        .filter(|index_type| index_type.trim().eq_ignore_ascii_case("btree"))
+                        .and_then(|_| index.key_options.get(i).copied());
+                    postgres_index_column_sql(
+                        column,
+                        index.key_is_expression.get(i).copied(),
+                        opclass,
+                        key_options,
+                        db_type,
+                    )
+                } else {
+                    quote_id(column, db_type)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let source_index_type = index.index_type.as_deref().unwrap_or_default().trim();
     let index_type = if db_type == DatabaseType::SqlServer {
         match source_index_type.to_ascii_uppercase().as_str() {
@@ -6269,6 +6615,8 @@ fn native_create_routine_sql(definition: &str, qualified_name: &str) -> Option<S
     Some(format!("{} {qualified_name}{};", prefix.as_str(), &definition_after_verb[arguments_start..]))
 }
 
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 fn generate_create_table_sql(
     name: &str,
     columns: &[ColumnDiff],
@@ -6281,7 +6629,38 @@ fn generate_create_table_sql(
     field_mappings: &[FieldMapping],
     triggers: &[TriggerInfo],
 ) -> (String, Vec<MissingRollbackObject>) {
+    let (sql, missing, _) = generate_create_table_sql_for_version(
+        name,
+        columns,
+        indexes,
+        foreign_keys,
+        table_comment,
+        db_type,
+        schema,
+        source_dialect,
+        field_mappings,
+        triggers,
+        None,
+    );
+    (sql, missing)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_create_table_sql_for_version(
+    name: &str,
+    columns: &[ColumnDiff],
+    indexes: &[IndexDiff],
+    foreign_keys: &[ForeignKeyDiff],
+    table_comment: Option<&str>,
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    source_dialect: Option<DialectKind>,
+    field_mappings: &[FieldMapping],
+    triggers: &[TriggerInfo],
+    target_mysql_version: Option<MysqlServerVersion>,
+) -> (String, Vec<MissingRollbackObject>, mysql_version_compat::VersionCompatReport) {
     let mut lines = Vec::new();
+    let mut report = mysql_version_compat::VersionCompatReport::default();
     let target_dialect = DialectKind::from_database_type(db_type);
     let profile = profile_for(db_type);
     // Type rewrite: user mappings → profile type_map → DialectKind matrix → normalize.
@@ -6295,17 +6674,42 @@ fn generate_create_table_sql(
     };
     let table = qualified_name(name, db_type, schema);
 
-    let charset_clause = |col: &ColumnInfo, data_type: &str| {
+    let charset_clause = |col: &ColumnInfo, data_type: &str, report: &mut mysql_version_compat::VersionCompatReport| {
         let mut clause = String::new();
         if effective_source_dialect(source_dialect, db_type) == DialectKind::Mysql
             && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
             && mysql_charset::supports_charset(data_type)
         {
             if let Some(charset) = mysql_charset_value(col.character_set.as_deref()) {
-                clause.push_str(&format!(" CHARACTER SET {}", quote_id(charset, db_type)));
+                let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(charset, v));
+                let final_charset = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                    mysql_version_compat::record_charset_or_collation_adaptation(
+                        "charset", charset, mapped, v, name, &col.name, report,
+                    );
+                    mapped
+                } else {
+                    charset
+                };
+                clause.push_str(&format!(" CHARACTER SET {}", quote_id(final_charset, db_type)));
             }
             if let Some(collation) = mysql_charset_value(col.collation.as_deref()) {
-                clause.push_str(&format!(" COLLATE {}", quote_id(collation, db_type)));
+                let adapted =
+                    target_mysql_version.and_then(|v| mysql_version_compat::adapt_collation_name(collation, v, None));
+                let final_collation = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                    mysql_version_compat::record_charset_or_collation_adaptation(
+                        "collation",
+                        collation,
+                        mapped,
+                        v,
+                        name,
+                        &col.name,
+                        report,
+                    );
+                    mapped
+                } else {
+                    collation
+                };
+                clause.push_str(&format!(" COLLATE {}", quote_id(final_collation, db_type)));
             }
         }
         clause
@@ -6322,7 +6726,14 @@ fn generate_create_table_sql(
             continue;
         };
         let col_name = quote_id(&col.name, db_type);
-        let mapped_type = map_type(col);
+        let mapped_type = {
+            let base = map_type(col);
+            if let Some(version) = target_mysql_version {
+                mysql_version_compat::adapt_column_data_type(&base, version, name, &col.name, &mut report)
+            } else {
+                base
+            }
+        };
         if db_type == DatabaseType::SqlServer {
             col_defs.push(sqlserver_column_definition(col, &mapped_type, source_dialect, schema));
             if col.is_primary_key {
@@ -6359,8 +6770,18 @@ fn generate_create_table_sql(
                     mapped_type.as_str()
                 };
                 let mut def = format!("{} {}", col_name, effective_type);
-                def.push_str(&charset_clause(col, effective_type));
-                def.push_str(&column_modifier_tail(&profile, col, &mapped_type, db_type, source_dialect, skip_default));
+                def.push_str(&charset_clause(col, effective_type, &mut report));
+                def.push_str(&column_modifier_tail_for_version(
+                    &profile,
+                    col,
+                    &mapped_type,
+                    db_type,
+                    source_dialect,
+                    skip_default,
+                    target_mysql_version,
+                    name,
+                    &mut report,
+                ));
                 if profile.inline_column_comment {
                     if let Some(comment) = col.comment.as_deref().filter(|c| !c.is_empty()) {
                         def.push_str(&format!(" COMMENT {}", quote_string_literal(comment)));
@@ -6386,8 +6807,18 @@ fn generate_create_table_sql(
             }
             AutoIncColumnBuild::Normal { skip_default } => {
                 let mut def = format!("{} {}", col_name, mapped_type);
-                def.push_str(&charset_clause(col, &mapped_type));
-                def.push_str(&column_modifier_tail(&profile, col, &mapped_type, db_type, source_dialect, skip_default));
+                def.push_str(&charset_clause(col, &mapped_type, &mut report));
+                def.push_str(&column_modifier_tail_for_version(
+                    &profile,
+                    col,
+                    &mapped_type,
+                    db_type,
+                    source_dialect,
+                    skip_default,
+                    target_mysql_version,
+                    name,
+                    &mut report,
+                ));
                 if profile.inline_column_comment {
                     if let Some(comment) = col.comment.as_deref().filter(|c| !c.is_empty()) {
                         def.push_str(&format!(" COMMENT {}", quote_string_literal(comment)));
@@ -6424,6 +6855,14 @@ fn generate_create_table_sql(
     let mut create = format!("CREATE TABLE {} (\n", table);
     create.push_str(&format!("  {}", col_defs.join(",\n  ")));
 
+    if db_type == DatabaseType::SqlServer && effective_source_dialect(source_dialect, db_type) == DialectKind::SqlServer
+    {
+        if let Some(primary) =
+            indexes.iter().filter_map(|diff| diff.source.as_ref()).find(|idx| idx.is_primary && !idx.columns.is_empty())
+        {
+            pk_cols = sqlserver_index_keys(primary);
+        }
+    }
     if !pk_cols.is_empty() {
         create.push_str(&format!(",\n  PRIMARY KEY ({})", pk_cols.join(", ")));
     }
@@ -6457,7 +6896,7 @@ fn generate_create_table_sql(
         if idx.is_primary {
             continue;
         }
-        lines.push(create_index_sql(name, idx, db_type, schema));
+        lines.extend(create_index_sql_for_version(name, idx, db_type, schema, target_mysql_version, &mut report));
     }
     if !indexes.is_empty() {
         lines.push(String::new());
@@ -6498,9 +6937,22 @@ fn generate_create_table_sql(
 
     let (trigger_sql, missing) = generate_table_trigger_sql(name, triggers, db_type, schema, source_dialect);
     if !trigger_sql.is_empty() {
+        let trigger_sql = if let Some(version) = target_mysql_version {
+            let (adapted, trig_report) =
+                mysql_version_compat::adapt_mysql_general_ddl(&trigger_sql, name, version, None);
+            report.extend_from(trig_report);
+            adapted
+        } else {
+            trigger_sql
+        };
         lines.push(trigger_sql);
     }
-    (lines.join("\n"), missing)
+    if !report.comments.is_empty() {
+        let mut prefix = report.comments.clone();
+        prefix.extend(lines);
+        lines = prefix;
+    }
+    (lines.join("\n"), missing, report)
 }
 
 fn generate_table_trigger_sql(
@@ -6703,6 +7155,7 @@ pub fn generate_schema_sync_sql(
         source_dialect,
         field_mappings,
         true,
+        false,
     )
     .0
 }
@@ -6794,6 +7247,7 @@ pub fn generate_schema_sync_sql_plan_with_oracle_ddl(
         ignore_foreign_key_checks,
         oracle_ddl,
         true,
+        None,
     )
 }
 
@@ -6814,8 +7268,9 @@ pub fn generate_schema_sync_sql_plan_with_charset(
     ignore_foreign_key_checks: bool,
     oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
     compare_charset: bool,
+    include_database_name: Option<bool>,
 ) -> SchemaSyncSqlPlan {
-    let (sync_sql, forward_issues) = generate_schema_sync_sql_inner_with_oracle_ddl(
+    generate_schema_sync_sql_plan_with_target_options(
         diffs,
         function_diffs,
         sequence_diffs,
@@ -6826,36 +7281,136 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         cascade_delete,
         source_dialect,
         field_mappings,
+        enable_rollback,
+        ignore_foreign_key_checks,
+        oracle_ddl,
+        compare_charset,
+        include_database_name,
+        None,
+    )
+}
+
+/// Apply the comparison charset policy and target server version compatibility to forward SQL;
+/// rollback restores target metadata.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_schema_sync_sql_plan_with_target_version(
+    diffs: &[TableDiff],
+    function_diffs: &[FunctionDiff],
+    sequence_diffs: &[SequenceDiff],
+    rule_diffs: &[RuleDiff],
+    owner_diffs: &[OwnerDiff],
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    cascade_delete: bool,
+    source_dialect: Option<DialectKind>,
+    field_mappings: &[FieldMapping],
+    enable_rollback: bool,
+    ignore_foreign_key_checks: bool,
+    oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
+    compare_charset: bool,
+    target_server_version: Option<&str>,
+) -> SchemaSyncSqlPlan {
+    generate_schema_sync_sql_plan_with_target_options(
+        diffs,
+        function_diffs,
+        sequence_diffs,
+        rule_diffs,
+        owner_diffs,
+        db_type,
+        schema,
+        cascade_delete,
+        source_dialect,
+        field_mappings,
+        enable_rollback,
+        ignore_foreign_key_checks,
+        oracle_ddl,
+        compare_charset,
+        None,
+        target_server_version,
+    )
+}
+
+/// 库名前缀同时作用于正向和回滚脚本，目标版本兼容仅作用于正向脚本。
+#[allow(clippy::too_many_arguments)]
+pub fn generate_schema_sync_sql_plan_with_target_options(
+    diffs: &[TableDiff],
+    function_diffs: &[FunctionDiff],
+    sequence_diffs: &[SequenceDiff],
+    rule_diffs: &[RuleDiff],
+    owner_diffs: &[OwnerDiff],
+    db_type: DatabaseType,
+    schema: Option<&str>,
+    cascade_delete: bool,
+    source_dialect: Option<DialectKind>,
+    field_mappings: &[FieldMapping],
+    enable_rollback: bool,
+    ignore_foreign_key_checks: bool,
+    oracle_ddl: Option<&OracleSchemaSyncDdlSources>,
+    compare_charset: bool,
+    include_database_name: Option<bool>,
+    target_server_version: Option<&str>,
+) -> SchemaSyncSqlPlan {
+    // Comparison still receives the target database as `schema` so foreign keys
+    // can be remapped. Only the emitted SQL follows the database-name preference.
+    let emit_schema = schema_sync_emit_schema(db_type, schema, include_database_name);
+    let qualify_unqualified = schema_sync_qualifies_unqualified_ddl(db_type, include_database_name);
+    let (sync_sql, forward_issues, version_compatibility_warnings) = generate_schema_sync_sql_inner_with_oracle_ddl(
+        diffs,
+        function_diffs,
+        sequence_diffs,
+        rule_diffs,
+        owner_diffs,
+        db_type,
+        emit_schema,
+        cascade_delete,
+        source_dialect,
+        field_mappings,
         oracle_ddl.map(|sources| sources.forward.as_slice()),
         oracle_ddl.map_or(&[], |sources| sources.table_mappings.as_slice()),
         compare_charset,
+        qualify_unqualified,
+        target_server_version,
     );
     let sync_sql =
         if ignore_foreign_key_checks { wrap_script_with_foreign_key_checks(&sync_sql, db_type) } else { sync_sql };
 
     let (rollback_sync_sql, missing_rollback_objects) = if enable_rollback {
         let dependency_graph = DependencyGraph { nodes: HashMap::new(), topological_order: Vec::new() };
-        let rollback_graph = RollbackGraph::from_forward_diffs(diffs, &[], &dependency_graph);
+        let rollback_graph = RollbackGraph::for_target(
+            diffs,
+            &[],
+            &dependency_graph,
+            mysql_sync_target_version(db_type, target_server_version),
+        );
         let (sql, missing) = if let Some(sources) = oracle_ddl {
             let rollback_diffs =
                 rollback_graph.rollback_nodes.iter().map(|node| node.table_diff.clone()).collect::<Vec<_>>();
-            generate_schema_sync_sql_inner_with_oracle_ddl(
+            let (sql, missing, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
                 &rollback_diffs,
                 &[],
                 &[],
                 &[],
                 &[],
                 db_type,
-                schema,
+                emit_schema,
                 cascade_delete,
                 None,
                 &[],
                 Some(&sources.rollback),
                 &[],
                 true,
-            )
+                qualify_unqualified,
+                None,
+            );
+            (sql, missing)
         } else {
-            generate_rollback_sync_sql_with_missing(&rollback_graph, db_type, schema, cascade_delete)
+            generate_rollback_sync_sql_with_qualifier(
+                &rollback_graph,
+                db_type,
+                emit_schema,
+                cascade_delete,
+                qualify_unqualified,
+            )
         };
         let sql = if ignore_foreign_key_checks { wrap_script_with_foreign_key_checks(&sql, db_type) } else { sql };
         (Some(sql), missing)
@@ -6895,6 +7450,7 @@ pub fn generate_schema_sync_sql_plan_with_charset(
         sync_sql,
         forward_completeness,
         generation_issues,
+        version_compatibility_warnings,
         rollback_sync_sql,
         rollback_completeness,
         missing_rollback_objects,
@@ -7061,8 +7617,9 @@ fn generate_schema_sync_sql_inner(
     source_dialect: Option<DialectKind>,
     field_mappings: &[FieldMapping],
     compare_charset: bool,
+    qualify_unqualified: bool,
 ) -> (String, Vec<MissingRollbackObject>) {
-    generate_schema_sync_sql_inner_with_oracle_ddl(
+    let (sql, missing, _) = generate_schema_sync_sql_inner_with_oracle_ddl(
         diffs,
         function_diffs,
         sequence_diffs,
@@ -7076,7 +7633,10 @@ fn generate_schema_sync_sql_inner(
         None,
         &[],
         compare_charset,
-    )
+        qualify_unqualified,
+        None,
+    );
+    (sql, missing)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7094,11 +7654,15 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
     oracle_ddl: Option<&[OracleSchemaSyncTableDdl]>,
     table_mappings: &[SchemaDiffTableMapping],
     compare_charset: bool,
-) -> (String, Vec<MissingRollbackObject>) {
+    qualify_unqualified: bool,
+    target_server_version: Option<&str>,
+) -> (String, Vec<MissingRollbackObject>, Vec<SchemaSyncVersionCompatibilityWarning>) {
     let mut lines = Vec::new();
     let mut deferred_oracle_foreign_keys = Vec::new();
     let mut deferred_oracle_triggers = Vec::new();
     let mut missing_objects: Vec<MissingRollbackObject> = Vec::new();
+    let mut all_version_warnings: Vec<SchemaSyncVersionCompatibilityWarning> = Vec::new();
+    let target_mysql_version = mysql_sync_target_version(db_type, target_server_version);
     let profile = profile_for(db_type);
     // SQL Server has no DROP ... CASCADE syntax (related constraints are handled explicitly
     // by the comparison plan), and Oracle spells the clause `CASCADE CONSTRAINTS` — which
@@ -7132,7 +7696,32 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if diff.diff_type == "added" && diff.object_type.as_deref() == Some("view") {
             if let Some(ddl) = &diff.ddl {
                 if is_same_dialect || source_dialect.is_none() {
-                    let ddl = rewrite_ddl_header_qualifier(ddl, VIEW_DDL_HEADER_KEYWORDS, schema, &table);
+                    // MySQL 原生视图在 CREATE 与 VIEW 之间可能带有算法、定义者和安全选项。
+                    let body = ddl.trim_start();
+                    let mysql_header = if matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb)
+                        && starts_with_ignore_ascii_case(body, "CREATE")
+                        && body.as_bytes().get("CREATE".len()).is_some_and(u8::is_ascii_whitespace)
+                    {
+                        find_mysql_header_keyword(body, "VIEW", body.len()).map(|view| [&body[..view + "VIEW".len()]])
+                    } else {
+                        None
+                    };
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        mysql_header.as_ref().map_or(VIEW_DDL_HEADER_KEYWORDS, |header| header.as_slice()),
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
+                    let ddl = if let Some(version) = target_mysql_version {
+                        let (adapted, report) =
+                            mysql_version_compat::adapt_mysql_general_ddl(&ddl, target_name, version, None);
+                        lines.extend(report.comments);
+                        all_version_warnings.extend(report.warnings);
+                        adapted
+                    } else {
+                        ddl
+                    };
                     lines.push(format!("-- Create view: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
@@ -7152,6 +7741,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         if diff.diff_type == "added" && diff.object_type.as_deref() != Some("view") {
             let create_start = lines.len();
+            let mut used_native_ddl = false;
             if let Some(captured) = captured {
                 let trigger_snapshots = diff
                     .triggers
@@ -7198,7 +7788,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         .triggers
                         .as_ref()
                         .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                    let (generated, missing) = generate_create_table_sql(
+                    let (generated, missing, _) = generate_create_table_sql_for_version(
                         target_name,
                         diff.columns.as_ref().map_or(&[] as &[ColumnDiff], |columns| columns.as_slice()),
                         diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |indexes| indexes.as_slice()),
@@ -7211,6 +7801,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         None,
                         field_mappings,
                         &trigger_infos,
+                        None,
                     );
                     if !generated.is_empty() {
                         lines.push(generated);
@@ -7223,7 +7814,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     // rollback re-runs against, so the rewrite below is normally a
                     // no-op — kept for symmetry with the other native-DDL
                     // passthrough sites in case that invariant ever changes.
-                    let ddl = rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table);
+                    let ddl = rewrite_ddl_header_qualifier(
+                        ddl,
+                        TABLE_DDL_HEADER_KEYWORDS,
+                        schema,
+                        &table,
+                        qualify_unqualified,
+                    );
                     lines.push(format!("-- Recreate table from native target DDL: {}", diff.name));
                     lines.push(format!("{};", ddl.trim_end_matches(';')));
                     lines.push(String::new());
@@ -7239,17 +7836,24 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     let ddl = if db_type == DatabaseType::Oracle {
                         rewrite_oracle_native_table_ddl(ddl, schema, &table)
                     } else {
-                        rewrite_ddl_header_qualifier(ddl, TABLE_DDL_HEADER_KEYWORDS, schema, &table)
+                        rewrite_ddl_header_qualifier(
+                            ddl,
+                            TABLE_DDL_HEADER_KEYWORDS,
+                            schema,
+                            &table,
+                            qualify_unqualified,
+                        )
                     };
                     lines.push(format!("-- Create {}: {}", diff.object_type.as_deref().unwrap_or("table"), diff.name));
                     lines.push(format!("{};", ddl.trim_end().trim_end_matches(';')));
                     lines.push(String::new());
+                    used_native_ddl = true;
                 } else if let Some(cols) = &diff.columns {
                     let trigger_infos: Vec<TriggerInfo> = diff
                         .triggers
                         .as_ref()
                         .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                    let (gen, missing) = generate_create_table_sql(
+                    let (gen, missing, report) = generate_create_table_sql_for_version(
                         target_name,
                         cols,
                         diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |v| v.as_slice()),
@@ -7260,11 +7864,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                         source_dialect,
                         field_mappings,
                         &trigger_infos,
+                        target_mysql_version,
                     );
                     if !gen.is_empty() {
                         lines.push(gen);
                     }
                     missing_objects.extend(missing);
+                    all_version_warnings.extend(report.warnings);
                 }
             } else if has_structured_snapshot {
                 // Cross-dialect → generate CREATE TABLE from column info
@@ -7276,7 +7882,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     .triggers
                     .as_ref()
                     .map_or_else(Vec::new, |triggers| triggers.iter().filter_map(|t| t.source.clone()).collect());
-                let (gen, missing) = generate_create_table_sql(
+                let (gen, missing, report) = generate_create_table_sql_for_version(
                     target_name,
                     diff.columns.as_ref().map_or(&[] as &[ColumnDiff], |v| v.as_slice()),
                     diff.indexes.as_ref().map_or(&[] as &[IndexDiff], |v| v.as_slice()),
@@ -7287,11 +7893,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     source_dialect,
                     field_mappings,
                     &trigger_infos,
+                    target_mysql_version,
                 );
                 if !gen.is_empty() {
                     lines.push(gen);
                 }
                 missing_objects.extend(missing);
+                all_version_warnings.extend(report.warnings);
             }
             if !compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb) {
                 for sql in &mut lines[create_start..] {
@@ -7307,6 +7915,24 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             });
                         }
                     }
+                }
+            }
+            if used_native_ddl {
+                if let Some(version) = target_mysql_version {
+                    let mut table_report = mysql_version_compat::VersionCompatReport::default();
+                    for sql in &mut lines[create_start..] {
+                        if sql.trim_start().starts_with("--") || sql.trim().is_empty() {
+                            continue;
+                        }
+                        let (adapted, report) =
+                            mysql_version_compat::adapt_mysql_create_table_ddl(sql, target_name, version, None);
+                        *sql = adapted;
+                        table_report.extend_from(report);
+                    }
+                    if !table_report.comments.is_empty() {
+                        lines.splice(create_start..create_start, table_report.comments);
+                    }
+                    all_version_warnings.extend(table_report.warnings);
                 }
             }
             continue;
@@ -7325,6 +7951,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         let mut parts = Vec::new();
         let mut standalone_statements = Vec::new();
+        let mut alter_compat_report = mysql_version_compat::VersionCompatReport::default();
+        let preferred_table_collation = target_mysql_version.and_then(|_| {
+            diff.table_charset
+                .as_ref()
+                .and_then(|c| c.target.collation.clone())
+                .or_else(|| diff.target_ddl.as_deref().and_then(mysql_charset::table_default_collation))
+        });
         if let Some(foreign_keys) = &diff.foreign_keys {
             for fk in foreign_keys {
                 if fk.diff_type == "removed" || fk.diff_type == "modified" {
@@ -7335,6 +7968,19 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if db_type == DatabaseType::SqlServer {
             if let Some(indexes) = &diff.indexes {
                 for index in indexes {
+                    if is_primary_index_diff(index) {
+                        // A referenced primary key cannot be replaced as an ordinary
+                        // index. Keep it intact until dependent constraints are known.
+                        let reason = "SQL Server primary key changes require manual migration of dependent constraints";
+                        lines.push(format!("-- {reason}: {}", table.replace(['\r', '\n'], " ")));
+                        missing_objects.push(MissingRollbackObject {
+                            kind: "index".into(),
+                            name: index.name.clone(),
+                            table: Some(target_name.into()),
+                            reason: reason.into(),
+                        });
+                        continue;
+                    }
                     if index.diff_type == "removed" || (index.diff_type == "modified" && index.source.is_some()) {
                         // SQL Server will reject DROP/ALTER COLUMN while a changed
                         // index still depends on it. Drop changed indexes before
@@ -7377,8 +8023,16 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             // next comparison (#11802).
                             let include_charset = compare_charset
                                 && effective_source_dialect(source_dialect, db_type) == DialectKind::Mysql;
-                            let definition =
-                                column_def_with_charset(&convert_col(source), db_type, source_dialect, include_charset);
+                            let definition = column_def_with_charset_for_version(
+                                &convert_col(source),
+                                db_type,
+                                source_dialect,
+                                include_charset,
+                                target_mysql_version,
+                                preferred_table_collation.as_deref(),
+                                target_name,
+                                &mut alter_compat_report,
+                            );
                             // Oracle has no `COLUMN` keyword here: it parenthesizes the whole
                             // definition (`ADD (AMT NUMBER(12,2))`) instead.
                             parts.push(if profile.add_column_uses_column_keyword {
@@ -7455,9 +8109,23 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                             column.target.as_ref().and_then(|col| col.character_set.clone());
                                         mapped.collation = column.target.as_ref().and_then(|col| col.collation.clone());
                                     }
+                                    let preferred_col_collation = column
+                                        .target
+                                        .as_ref()
+                                        .and_then(|col| col.collation.as_deref())
+                                        .or(preferred_table_collation.as_deref());
                                     parts.push(format!(
                                         "  {modify_keyword} {}",
-                                        column_def_with_charset(&mapped, db_type, source_dialect, true)
+                                        column_def_with_charset_for_version(
+                                            &mapped,
+                                            db_type,
+                                            source_dialect,
+                                            true,
+                                            target_mysql_version,
+                                            preferred_col_collation,
+                                            target_name,
+                                            &mut alter_compat_report,
+                                        )
                                     ));
                                 }
                             } else {
@@ -7504,10 +8172,21 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                         mapped.collation = target_col.collation.clone();
                                     }
                                     let old_name = quote_id(&target_col.name, db_type);
+                                    let preferred_col_collation =
+                                        target_col.collation.as_deref().or(preferred_table_collation.as_deref());
                                     parts.push(format!(
                                         "  CHANGE COLUMN {} {}",
                                         old_name,
-                                        column_def_with_charset(&mapped, db_type, source_dialect, true,)
+                                        column_def_with_charset_for_version(
+                                            &mapped,
+                                            db_type,
+                                            source_dialect,
+                                            true,
+                                            target_mysql_version,
+                                            preferred_col_collation,
+                                            target_name,
+                                            &mut alter_compat_report,
+                                        )
                                     ));
                                 }
                                 RenameColumnSyntax::RenameColumn => {
@@ -7565,6 +8244,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         }
 
         if !standalone_statements.is_empty() || !parts.is_empty() {
+            lines.extend(alter_compat_report.comments);
+            all_version_warnings.extend(alter_compat_report.warnings);
             lines.push(format!("-- Alter table: {}", diff.name));
             lines.extend(standalone_statements);
             if !parts.is_empty() {
@@ -7615,13 +8296,48 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
         if compare_charset && matches!(db_type, DatabaseType::Mysql | DatabaseType::Goldendb) {
             if let Some(charset) = &diff.table_charset {
                 let mut clauses = Vec::new();
+                let mut charset_report = mysql_version_compat::VersionCompatReport::default();
                 if let Some(value) = mysql_charset_value(charset.source.character_set.as_deref()) {
-                    clauses.push(format!("DEFAULT CHARACTER SET {}", quote_id(value, db_type)));
+                    let adapted = target_mysql_version.and_then(|v| mysql_version_compat::adapt_charset_name(value, v));
+                    let final_value = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                        mysql_version_compat::record_charset_or_collation_adaptation(
+                            "charset",
+                            value,
+                            mapped,
+                            v,
+                            target_name,
+                            "",
+                            &mut charset_report,
+                        );
+                        mapped
+                    } else {
+                        value
+                    };
+                    clauses.push(format!("DEFAULT CHARACTER SET {}", quote_id(final_value, db_type)));
                 }
                 if let Some(value) = mysql_charset_value(charset.source.collation.as_deref()) {
-                    clauses.push(format!("COLLATE {}", quote_id(value, db_type)));
+                    let adapted = target_mysql_version.and_then(|v| {
+                        mysql_version_compat::adapt_collation_name(value, v, preferred_table_collation.as_deref())
+                    });
+                    let final_value = if let (Some(v), Some(mapped)) = (target_mysql_version, adapted.as_deref()) {
+                        mysql_version_compat::record_charset_or_collation_adaptation(
+                            "collation",
+                            value,
+                            mapped,
+                            v,
+                            target_name,
+                            "",
+                            &mut charset_report,
+                        );
+                        mapped
+                    } else {
+                        value
+                    };
+                    clauses.push(format!("COLLATE {}", quote_id(final_value, db_type)));
                 }
                 if !clauses.is_empty() {
+                    lines.extend(charset_report.comments);
+                    all_version_warnings.extend(charset_report.warnings);
                     lines.push(format!("ALTER TABLE {table} {};", clauses.join(" ")));
                 }
             }
@@ -7629,6 +8345,9 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
         if let Some(indexes) = &diff.indexes {
             for index in indexes {
+                if db_type == DatabaseType::SqlServer && is_primary_index_diff(index) {
+                    continue;
+                }
                 if let Some(captured) = captured {
                     if matches!(index.diff_type.as_str(), "added" | "removed" | "modified") {
                         let drops = matches!(index.diff_type.as_str(), "removed" | "modified");
@@ -7667,23 +8386,30 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                     }
                 }
                 match index.diff_type.as_str() {
-                    "added" => {
+                    "added" | "modified" => {
                         if let Some(source) = &index.source {
-                            lines.push(create_index_sql(target_name, source, db_type, schema));
-                        }
-                    }
-                    "removed" => {
-                        if db_type != DatabaseType::SqlServer {
-                            lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
-                        }
-                    }
-                    "modified" => {
-                        if let Some(source) = &index.source {
-                            if db_type != DatabaseType::SqlServer {
-                                lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
+                            let mut idx_report = mysql_version_compat::VersionCompatReport::default();
+                            let create = create_index_sql_for_version(
+                                target_name,
+                                source,
+                                db_type,
+                                schema,
+                                target_mysql_version,
+                                &mut idx_report,
+                            );
+                            lines.extend(idx_report.comments);
+                            all_version_warnings.extend(idx_report.warnings);
+                            if let Some(sql) = create {
+                                // SQL Server drops modified indexes before column changes.
+                                if index.diff_type == "modified" && db_type != DatabaseType::SqlServer {
+                                    lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
+                                }
+                                lines.push(sql);
                             }
-                            lines.push(create_index_sql(target_name, source, db_type, schema));
                         }
+                    }
+                    "removed" if db_type != DatabaseType::SqlServer => {
+                        lines.push(drop_index_sql(target_name, &index.name, db_type, schema));
                     }
                     _ => {}
                 }
@@ -7770,6 +8496,19 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             if db_type != DatabaseType::SqlServer {
                                 let name = qualified_name(&diff.name, db_type, schema);
                                 if let Some(sql) = native_create_routine_sql(&source.definition, &name) {
+                                    let sql = if let Some(version) = target_mysql_version {
+                                        let (adapted, report) = mysql_version_compat::adapt_mysql_general_ddl(
+                                            &sql, &diff.name, version, None,
+                                        );
+                                        if !report.comments.is_empty() {
+                                            let insert_at = lines.len().saturating_sub(1);
+                                            lines.splice(insert_at..insert_at, report.comments);
+                                        }
+                                        all_version_warnings.extend(report.warnings);
+                                        adapted
+                                    } else {
+                                        sql
+                                    };
                                     lines.push(sql);
                                     continue;
                                 }
@@ -7789,6 +8528,22 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                             if db_type == DatabaseType::SqlServer {
                                 lines.push(sqlserver_single_statement_batch(&function_sql));
                             } else {
+                                let function_sql = if let Some(version) = target_mysql_version {
+                                    let (adapted, report) = mysql_version_compat::adapt_mysql_general_ddl(
+                                        &function_sql,
+                                        &diff.name,
+                                        version,
+                                        None,
+                                    );
+                                    if !report.comments.is_empty() {
+                                        let insert_at = lines.len().saturating_sub(1);
+                                        lines.splice(insert_at..insert_at, report.comments);
+                                    }
+                                    all_version_warnings.extend(report.warnings);
+                                    adapted
+                                } else {
+                                    function_sql
+                                };
                                 lines.push(function_sql);
                             }
                         } else {
@@ -7904,7 +8659,7 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
     lines.extend(deferred_oracle_foreign_keys);
     lines.extend(deferred_oracle_triggers);
-    (lines.join("\n").trim().to_string(), missing_objects)
+    (lines.join("\n").trim().to_string(), missing_objects, all_version_warnings)
 }
 
 #[cfg(test)]
@@ -8001,6 +8756,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }
     }
 
@@ -8166,6 +8922,7 @@ mod tests {
             false,
             None,
             enabled,
+            None,
         )
     }
 
@@ -8249,6 +9006,7 @@ mod tests {
                 false,
                 None,
                 false,
+                None,
             );
             assert!(
                 plan.sync_sql.contains("varchar(128) CHARACTER SET `latin1` COLLATE `latin1_swedish_ci`"),
@@ -9722,6 +10480,155 @@ mod tests {
         let fk_sql = add_foreign_key_sql("events", &fk.into(), DatabaseType::SqlServer, Some("dbo"));
         assert!(fk_sql.contains("ON DELETE SET NULL ON UPDATE NO ACTION"), "FK actions: {fk_sql}");
         assert!(!fk_sql.contains("RESTRICT"), "SQL Server does not accept RESTRICT: {fk_sql}");
+    }
+
+    #[test]
+    fn sqlserver_create_index_sql_preserves_descending_key_direction() {
+        let index = IndexInfo {
+            owner: None,
+            key_directions: vec!["ASC".into(), "DESC".into()],
+            visibility: None,
+            key_metadata_complete: false,
+            name: "ix_events_tenant_created".into(),
+            columns: vec!["tenant_id".into(), "created_at".into()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".into()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        assert_eq!(
+            create_index_sql("events", &index, DatabaseType::SqlServer, Some("dbo")),
+            "CREATE NONCLUSTERED INDEX [ix_events_tenant_created] ON [dbo].[events] ([tenant_id], [created_at] DESC);"
+        );
+    }
+
+    #[test]
+    fn sqlserver_primary_index_preserves_key_order_and_never_drops_referenced_constraints() {
+        let mut primary = named_index("PK_source", &["a,b", "tenant]"], true);
+        primary.is_primary = true;
+        primary.key_directions = vec!["DESC".into(), "ASC".into()];
+        let added = TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("table".into()),
+            name: "accounts".into(),
+            columns: Some(
+                ["tenant]", "a,b"]
+                    .into_iter()
+                    .map(|name| ColumnDiff {
+                        diff_type: "added".into(),
+                        name: name.into(),
+                        source: Some(ColumnInfo { is_primary_key: true, ..column(name, "int", None) }),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    })
+                    .collect(),
+            ),
+            indexes: Some(vec![IndexDiff {
+                diff_type: "added".into(),
+                name: primary.name.clone(),
+                source: Some(primary.clone()),
+                target: None,
+                changes: vec![],
+            }]),
+            ..Default::default()
+        };
+        let render = |diff| {
+            generate_schema_sync_sql(
+                &[diff],
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::SqlServer,
+                Some("dbo"),
+                false,
+                Some(DialectKind::SqlServer),
+                &[],
+            )
+        };
+        let sql = render(added);
+        assert!(sql.contains("PRIMARY KEY ([a,b] DESC, [tenant]]])"), "{sql}");
+        assert!(!sql.contains("CREATE INDEX"), "{sql}");
+
+        let mut target = primary.clone();
+        target.name = "PK_target".into();
+        target.key_directions[0] = "ASC".into();
+        let changes = diff_indexes_with_options(&[primary], &[target], false, true);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].changes, ["directions: ASC, ASC → DESC, ASC"]);
+        let sql = render(TableDiff {
+            diff_type: "modified".into(),
+            object_type: Some("table".into()),
+            name: "accounts".into(),
+            indexes: Some(changes),
+            ..Default::default()
+        });
+        assert!(sql.contains("primary key changes require manual migration"), "{sql}");
+        assert!(!sql.contains("DROP") && !sql.contains("CREATE"), "{sql}");
+    }
+
+    #[test]
+    fn sqlserver_index_comparison_detects_direction_only_change() {
+        let mut source = IndexInfo {
+            owner: None,
+            key_directions: vec!["ASC".into(), "ASC".into()],
+            visibility: None,
+            key_metadata_complete: false,
+            name: "ix_events_tenant_created".into(),
+            columns: vec!["tenant_id".into(), "created_at".into()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("NONCLUSTERED".into()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+        let mut target = source.clone();
+        target.key_directions = vec!["ASC".into(), "DESC".into()];
+
+        let diffs = diff_indexes_with_options(&[source.clone()], &[target.clone()], false, true);
+
+        assert_eq!(diffs.len(), 1, "direction-only change should be reported: {diffs:?}");
+        assert_eq!(diffs[0].diff_type, "modified");
+        assert!(
+            diffs[0].changes.iter().any(|change| change.contains("directions")),
+            "changes should mention directions: {:?}",
+            diffs[0].changes
+        );
+        assert!(
+            diff_indexes_with_options(&[source.clone()], &[target], false, false).is_empty(),
+            "non-SQL-Server comparisons stay direction-agnostic"
+        );
+
+        let mut key_changed = source.clone();
+        key_changed.columns = vec!["tenant_id".into()];
+        key_changed.key_directions = vec!["ASC".into()];
+        let mut key_added = key_changed.clone();
+        key_added.columns = vec!["tenant_id".into(), "created_at".into()];
+        key_added.key_directions = vec!["ASC".into(), "ASC".into()];
+        let key_diffs = diff_indexes_with_options(&[key_changed], &[key_added], false, true);
+        assert_eq!(key_diffs.len(), 1);
+        assert!(
+            !key_diffs[0].changes.iter().any(|change| change.contains("directions")),
+            "key-list differences should not also report positional direction changes: {:?}",
+            key_diffs[0].changes
+        );
+
+        // Missing direction metadata on either side keeps the legacy equal result.
+        source.key_directions.clear();
+        assert!(diff_indexes_with_options(&[source], &[diffs[0].target.clone().unwrap()], false, true).is_empty());
     }
 
     #[test]
@@ -11530,6 +12437,7 @@ mod tests {
                     enum_values: None,
                     character_set: None,
                     collation: None,
+                    ..Default::default()
                 }),
                 target: None,
                 changes: Vec::new(),
@@ -11677,6 +12585,358 @@ mod tests {
         );
 
         assert!(sql.contains("CREATE TABLE `orders`"), "{sql}");
+    }
+
+    fn mysql_include_database_name_diffs() -> Vec<TableDiff> {
+        vec![
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("table".to_string()),
+                name: "t_only_src".to_string(),
+                ddl: Some("CREATE TABLE `t_only_src` (\n  `id` int NOT NULL\n)".to_string()),
+                ..TableDiff::default()
+            },
+            TableDiff {
+                diff_type: "modified".to_string(),
+                name: "t_changed".to_string(),
+                columns: Some(vec![ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "extra_col".to_string(),
+                    source: Some(column("extra_col", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                }]),
+                ..TableDiff::default()
+            },
+        ]
+    }
+
+    fn mysql_include_database_name_sql(include_database_name: Option<bool>) -> String {
+        generate_schema_sync_sql_plan_with_charset(
+            &mysql_include_database_name_diffs(),
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            Some("dbx_tgt"),
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            include_database_name,
+        )
+        .sync_sql
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_omits_database_name_when_preference_is_off() {
+        let sql = mysql_include_database_name_sql(Some(false));
+        assert!(sql.contains("CREATE TABLE `t_only_src`"), "{sql}");
+        assert!(sql.contains("ALTER TABLE `t_changed`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`t_only_src`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`t_changed`"), "{sql}");
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_qualifies_create_and_alter_when_preference_is_on() {
+        let sql = mysql_include_database_name_sql(Some(true));
+        assert!(sql.contains("CREATE TABLE `dbx_tgt`.`t_only_src`"), "{sql}");
+        assert!(sql.contains("ALTER TABLE `dbx_tgt`.`t_changed`"), "{sql}");
+    }
+
+    #[test]
+    fn mysql_target_version_applies_to_prepared_table_and_full_script() {
+        let mut options = mysql_charset_options(true).with_target_server_version(Some("5.7.44".into()));
+        options.target_schema = Some("dbx_tgt".into());
+        let prepared = prepare_schema_diff(options);
+        assert_eq!(prepared.diffs.len(), 1);
+        for sql in [prepared.sync_sql.as_str(), prepared.diffs[0].sync_sql.as_deref().unwrap()] {
+            assert!(sql.contains("ALTER TABLE `dbx_tgt`.`users`"), "{sql}");
+            assert!(sql.contains("COLLATE `utf8mb4_unicode_ci`"), "{sql}");
+            assert!(sql.contains("-- Compatibility (MySQL 5.7.44)"), "{sql}");
+        }
+        assert!(prepared.version_compatibility_warnings.iter().any(|w| w.table == "users" && w.column == "name"));
+    }
+
+    #[test]
+    fn mysql_target_version_skips_both_sides_of_an_unsupported_unique_index_replacement() {
+        let mut options = mysql_charset_options(false).with_target_server_version(Some("5.7.44".into()));
+        options.enable_rollback = true;
+        let existing = IndexInfo {
+            owner: None,
+            name: "uq_name".into(),
+            columns: vec!["name".into()],
+            is_unique: true,
+            is_primary: false,
+            index_type: None,
+            filter: None,
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+        let replacement = IndexInfo { columns: vec!["((lower(`name`)))".into()], ..existing.clone() };
+        options.source_details[0].indexes = vec![
+            replacement.clone(),
+            IndexInfo { name: "added_expr".into(), columns: vec!["(lower(`name`))".into()], ..replacement },
+            IndexInfo { name: "added_plain".into(), ..existing.clone() },
+        ];
+        options.target_details[0].indexes = vec![existing];
+
+        let prepared = prepare_schema_diff(options);
+        let generate = |version| {
+            generate_schema_sync_sql_plan_with_target_version(
+                &prepared.diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                None,
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                true,
+                false,
+                None,
+                false,
+                Some(version),
+            )
+        };
+        let legacy = generate("8.0.12");
+        for sql in [&prepared.sync_sql, prepared.diffs[0].sync_sql.as_ref().unwrap(), &legacy.sync_sql] {
+            assert!(sql.contains("Skipped incompatible functional index `uq_name`"), "{sql}");
+            assert!(sql.contains("Skipped incompatible functional index `added_expr`"), "{sql}");
+            assert!(!sql.contains("DROP INDEX `uq_name`"), "{sql}");
+            assert!(sql.contains("CREATE UNIQUE INDEX `added_plain`"), "{sql}");
+        }
+        for warnings in [&prepared.version_compatibility_warnings, &legacy.version_compatibility_warnings] {
+            assert!(warnings.iter().any(|w| w.column == "uq_name" && w.risk == "high"));
+        }
+        for sql in [prepared.rollback_sync_sql.unwrap(), legacy.rollback_sync_sql.unwrap()] {
+            assert!(!sql.contains("uq_name") && !sql.contains("added_expr"), "{sql}");
+            assert!(sql.contains("DROP INDEX `added_plain`"), "{sql}");
+        }
+        let supported = generate("8.0.13");
+        assert!(supported.sync_sql.contains("DROP INDEX `uq_name`"));
+        assert!(supported.sync_sql.contains("CREATE UNIQUE INDEX `uq_name`"));
+        assert!(supported.rollback_sync_sql.unwrap().contains("CREATE UNIQUE INDEX `uq_name`"));
+    }
+
+    #[test]
+    fn mysql_target_version_and_database_name_apply_together_without_downgrading_rollback() {
+        let mut diffs = mysql_include_database_name_diffs();
+        diffs[0].ddl =
+            Some("CREATE TABLE `t_only_src` (`code` char(36) COLLATE utf8mb4_0900_ai_ci DEFAULT (uuid()))".into());
+        diffs.push(TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("view".into()),
+            name: "v_codes".into(),
+            ddl: Some("CREATE VIEW `v_codes` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `t_only_src`".into()),
+            ..Default::default()
+        });
+        diffs.push(TableDiff {
+            diff_type: "removed".into(),
+            object_type: Some("table".into()),
+            name: "archive".into(),
+            target_ddl: Some("CREATE TABLE `archive` (`code` char(36) DEFAULT (uuid()))".into()),
+            ..Default::default()
+        });
+        for (preference, create_prefix, alter_prefix) in
+            [(Some(true), "`dbx_tgt`.", "`dbx_tgt`."), (Some(false), "", ""), (None, "", "`dbx_tgt`.")]
+        {
+            let plan = generate_schema_sync_sql_plan_with_target_options(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                Some("dbx_tgt"),
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                true,
+                false,
+                None,
+                true,
+                preference,
+                Some("5.7.44-log"),
+            );
+            let sql = plan.sync_sql;
+            assert!(
+                sql.contains(&format!(
+                    "CREATE TABLE {create_prefix}`t_only_src` (`code` char(36) COLLATE utf8mb4_unicode_ci)"
+                )),
+                "{sql}"
+            );
+            assert!(
+                sql.contains(&format!(
+                    "CREATE VIEW {create_prefix}`v_codes` AS SELECT `code` COLLATE utf8mb4_unicode_ci"
+                )),
+                "{sql}"
+            );
+            assert!(sql.contains(&format!("ALTER TABLE {alter_prefix}`t_changed`")), "{sql}");
+            assert!(plan.version_compatibility_warnings.iter().any(|w| w.table == "v_codes"));
+            assert!(plan.version_compatibility_warnings.iter().any(|w| w.source_type == "DEFAULT (uuid())"));
+            let rollback = plan.rollback_sync_sql.unwrap();
+            assert!(
+                rollback.contains(&format!("CREATE TABLE {create_prefix}`archive` (`code` char(36) DEFAULT (uuid()))")),
+                "{rollback}"
+            );
+            assert!(rollback.contains(&format!("ALTER TABLE {alter_prefix}`t_changed`")), "{rollback}");
+            assert!(!rollback.contains("-- Compatibility"), "{rollback}");
+        }
+    }
+
+    #[test]
+    fn mysql_target_version_rewrites_native_view_header_and_collation_together() {
+        let diffs = [TableDiff {
+            diff_type: "added".into(),
+            object_type: Some("view".into()),
+            name: "v_orders".into(),
+            ddl: Some(
+                "CREATE ALGORITHM=UNDEFINED /* VIEW src.fake */ DEFINER=`view`@`%` SQL SECURITY DEFINER VIEW `src`.`v_orders` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `shared`.`orders`".into(),
+            ),
+            ..Default::default()
+        }];
+        for (include, prefix) in [(true, "`dest`."), (false, "")] {
+            let plan = generate_schema_sync_sql_plan_with_target_options(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                Some("dest"),
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                Some(include),
+                Some("10.6.17-MariaDB"),
+            );
+            let sql = plan.sync_sql;
+            assert!(sql.contains("CREATE ALGORITHM=UNDEFINED /* VIEW src.fake */"), "{sql}");
+            assert!(sql.contains(&format!("DEFINER=`view`@`%` SQL SECURITY DEFINER VIEW {prefix}`v_orders` AS SELECT `code` COLLATE utf8mb4_unicode_ci FROM `shared`.`orders`")), "{sql}");
+            assert_eq!(plan.version_compatibility_warnings.len(), 1);
+        }
+    }
+
+    #[test]
+    fn postgres_schema_sync_sql_keeps_schema_when_database_name_preference_is_off() {
+        let diffs = vec![TableDiff {
+            diff_type: "modified".to_string(),
+            name: "t_changed".to_string(),
+            columns: Some(vec![ColumnDiff {
+                diff_type: "added".to_string(),
+                name: "extra_col".to_string(),
+                source: Some(column("extra_col", "integer", None)),
+                target: None,
+                changes: Vec::new(),
+                add_position: None,
+            }]),
+            ..TableDiff::default()
+        }];
+        let sql = generate_schema_sync_sql_plan_with_charset(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Postgres,
+            Some("public"),
+            false,
+            Some(DialectKind::Postgres),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some(false),
+        )
+        .sync_sql;
+        assert!(sql.contains("ALTER TABLE \"public\".\"t_changed\""), "{sql}");
+    }
+
+    #[test]
+    fn mysql_schema_sync_sql_keeps_cross_database_reference_when_preference_is_off() {
+        let diffs = vec![TableDiff {
+            diff_type: "added".to_string(),
+            object_type: Some("table".to_string()),
+            name: "orders".to_string(),
+            columns: Some(vec![
+                ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "id".to_string(),
+                    source: Some(column("id", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                },
+                ColumnDiff {
+                    diff_type: "added".to_string(),
+                    name: "region_id".to_string(),
+                    source: Some(column("region_id", "int", None)),
+                    target: None,
+                    changes: Vec::new(),
+                    add_position: None,
+                },
+            ]),
+            foreign_keys: Some(vec![ForeignKeyDiff {
+                diff_type: "added".to_string(),
+                name: "orders_region_fk".to_string(),
+                source: Some(
+                    ForeignKeyInfo {
+                        name: "orders_region_fk".into(),
+                        column: "region_id".into(),
+                        ref_schema: Some("shared_lookup_db".into()),
+                        ref_table: "external_lookup".into(),
+                        ref_column: "id".into(),
+                        on_update: None,
+                        on_delete: None,
+                    }
+                    .into(),
+                ),
+                target: None,
+                changes: Vec::new(),
+            }]),
+            ..TableDiff::default()
+        }];
+        let sql = generate_schema_sync_sql_plan_with_charset(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            Some("dbx_tgt"),
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some(false),
+        )
+        .sync_sql;
+        assert!(sql.contains("CREATE TABLE `orders`"), "{sql}");
+        assert!(!sql.contains("`dbx_tgt`.`orders`"), "{sql}");
+        assert!(sql.contains("REFERENCES `shared_lookup_db`.`external_lookup`"), "{sql}");
     }
 
     #[test]
@@ -15275,6 +16535,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }];
         let t = vec![ColumnInfo {
             name: "c".into(),
@@ -15295,6 +16556,7 @@ mod tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }];
         let diffs = diff_columns_with_options(&s, &t, false, false, false, 0.5);
         assert_eq!(diffs.len(), 1, "all changes in one diff");
@@ -15500,6 +16762,7 @@ mod tests {
             resource_constraint: None,
             field_mappings: vec![],
             table_mappings: vec![],
+            target_server_version: None,
         };
         let result = prepare_schema_diff(options);
         result.sync_sql
@@ -18025,6 +19288,7 @@ mod dependency_scan_tests {
             enum_values: None,
             character_set: None,
             collation: None,
+            ..Default::default()
         }
     }
 
@@ -18508,5 +19772,264 @@ mod dependency_scan_tests {
                 order.len()
             );
         }
+    }
+
+    #[test]
+    fn mysql8_to_mysql57_schema_sync_plan_adapts_alter_create_index_view_and_emits_warnings() {
+        let mut new_col = column("nickname", "varchar(64)");
+        new_col.comment = Some("COLLATE utf8mb4_0900_ai_ci".to_string());
+        new_col.character_set = Some("utf8mb4".to_string());
+        new_col.collation = Some("utf8mb4_0900_ai_ci".to_string());
+        new_col.column_default = Some("uuid()".to_string());
+        new_col.extra = Some("DEFAULT_GENERATED".to_string());
+        new_col.is_nullable = false;
+
+        let mut secret_col = column("token", "varchar(64)");
+        secret_col.character_set = Some("utf8mb4".to_string());
+        secret_col.collation = Some("utf8mb4_0900_as_cs".to_string());
+
+        let mut legacy_col = column("legacy_code", "varchar(32)");
+        legacy_col.character_set = Some("utf8mb3".to_string());
+        legacy_col.collation = Some("utf8mb3_general_ci".to_string());
+
+        let functional_idx = IndexInfo {
+            owner: None,
+            name: "idx_lower_nickname".to_string(),
+            columns: vec!["((lower(`nickname`)))".to_string()],
+            is_unique: false,
+            is_primary: false,
+            filter: None,
+            index_type: Some("BTREE".to_string()),
+            included_columns: None,
+            comment: None,
+            key_directions: Vec::new(),
+            key_is_expression: vec![true],
+            visibility: None,
+            key_metadata_complete: false,
+            column_opclasses: Vec::new(),
+            key_options: Vec::new(),
+            constraint_backed: false,
+        };
+
+        let diffs = vec![
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("table".to_string()),
+                name: "orders".to_string(),
+                ddl: Some(
+                    "CREATE TABLE `orders` (\n  `id` char(36) COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT (uuid()),\n  `code` varchar(64) COLLATE utf8mb3_general_ci DEFAULT 'COLLATE utf8mb4_0900_ai_ci',\n  PRIMARY KEY (`id`),\n  KEY `idx_code` (`code`) /*!80000 INVISIBLE */,\n  KEY `idx_expr` ((lower(`code`)))\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+                        .to_string(),
+                ),
+                ..Default::default()
+            },
+            TableDiff {
+                diff_type: "modified".to_string(),
+                object_type: Some("table".to_string()),
+                name: "users".to_string(),
+                target_ddl: Some(
+                    "CREATE TABLE `users` (`id` bigint NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci"
+                        .to_string(),
+                ),
+                columns: Some(vec![
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "nickname".to_string(),
+                        source: Some(new_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "token".to_string(),
+                        source: Some(secret_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                    ColumnDiff {
+                        diff_type: "added".to_string(),
+                        name: "legacy_code".to_string(),
+                        source: Some(legacy_col),
+                        target: None,
+                        changes: vec![],
+                        add_position: None,
+                    },
+                ]),
+                indexes: Some(vec![IndexDiff {
+                    diff_type: "added".to_string(),
+                    name: "idx_lower_nickname".to_string(),
+                    source: Some(functional_idx),
+                    target: None,
+                    changes: vec![],
+                }]),
+                table_charset: Some(TableCharsetDiff {
+                    source: MysqlTableCharset {
+                        character_set: Some("utf8mb4".to_string()),
+                        collation: Some("utf8mb4_0900_ai_ci".to_string()),
+                    },
+                    target: MysqlTableCharset {
+                        character_set: Some("utf8mb4".to_string()),
+                        collation: Some("utf8mb4_general_ci".to_string()),
+                    },
+                }),
+                ..Default::default()
+            },
+            TableDiff {
+                diff_type: "added".to_string(),
+                object_type: Some("view".to_string()),
+                name: "v_orders".to_string(),
+                ddl: Some(
+                    "CREATE VIEW `v_orders` AS SELECT `code` COLLATE utf8mb4_0900_ai_ci FROM `orders`".to_string(),
+                ),
+                ..Default::default()
+            },
+        ];
+
+        // Target MySQL 5.7.44 -> full compatibility adaptation + warnings, forward remains executable.
+        let plan_57 = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some("5.7.44-log"),
+        );
+        assert_eq!(plan_57.forward_completeness, RollbackCompleteness::Complete);
+        assert!(!plan_57.version_compatibility_warnings.is_empty());
+        assert!(plan_57.sync_sql.contains("-- Compatibility (MySQL 5.7.44):"), "{}", plan_57.sync_sql);
+        // Existing target table collation (utf8mb4_general_ci) is matched for ADD COLUMN & ALTER TABLE!
+        assert!(
+            plan_57.sync_sql.contains("ADD COLUMN `nickname` varchar(64) CHARACTER SET `utf8mb4` COLLATE `utf8mb4_general_ci` NOT NULL COMMENT 'COLLATE utf8mb4_0900_ai_ci'"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // Case-sensitive 0900_as_cs must map to utf8mb4_bin even when target table is general_ci.
+        assert!(
+            plan_57.sync_sql.contains("ADD COLUMN `token` varchar(64) CHARACTER SET `utf8mb4` COLLATE `utf8mb4_bin`"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57
+                .sync_sql
+                .contains("ADD COLUMN `legacy_code` varchar(32) CHARACTER SET `utf8` COLLATE `utf8_general_ci`"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57
+                .sync_sql
+                .contains("ALTER TABLE `users` DEFAULT CHARACTER SET `utf8mb4` COLLATE `utf8mb4_general_ci`;"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // Functional index must be commented out, not emitted as failing SQL.
+        assert!(
+            plan_57.sync_sql.contains("-- Skipped incompatible functional index `idx_lower_nickname`:"),
+            "{}",
+            plan_57.sync_sql
+        );
+        assert!(
+            plan_57.sync_sql.contains("SELECT `code` COLLATE utf8mb4_unicode_ci FROM `orders`;"),
+            "{}",
+            plan_57.sync_sql
+        );
+        // String literal inside DEFAULT must stay untouched.
+        assert!(plan_57.sync_sql.contains("DEFAULT 'COLLATE utf8mb4_0900_ai_ci'"), "{}", plan_57.sync_sql);
+
+        // Target MySQL 8.0.36 -> untouched preservation, ZERO warnings!
+        let plan_80 = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            true,
+            Some("8.0.36"),
+        );
+        assert!(plan_80.version_compatibility_warnings.is_empty());
+        assert!(!plan_80.sync_sql.contains("-- Compatibility"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("COLLATE=utf8mb4_0900_ai_ci"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("DEFAULT (uuid())"), "{}", plan_80.sync_sql);
+        assert!(plan_80.sync_sql.contains("CREATE INDEX `idx_lower_nickname`"), "{}", plan_80.sync_sql);
+
+        // Spoofed OceanBase / TiDB / StarRocks banners -> untouched preservation!
+        for spoofed in ["5.7.25-OceanBase_CE-v4.2.1.0", "5.7.25-TiDB-v7.5.1", "5.1.0"] {
+            let plan = generate_schema_sync_sql_plan_with_target_version(
+                &diffs,
+                &[],
+                &[],
+                &[],
+                &[],
+                DatabaseType::Mysql,
+                None,
+                false,
+                Some(DialectKind::Mysql),
+                &[],
+                false,
+                false,
+                None,
+                true,
+                Some(spoofed),
+            );
+            assert_eq!(plan.sync_sql, plan_80.sync_sql, "spoofed banner {spoofed} should remain untouched");
+            assert!(plan.version_compatibility_warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn compare_charset_disabled_still_adapts_non_charset_mysql8_features_without_spurious_collation_warnings() {
+        let diffs = vec![TableDiff {
+            diff_type: "added".to_string(),
+            object_type: Some("table".to_string()),
+            name: "items".to_string(),
+            ddl: Some(
+                "CREATE TABLE `items` (\n  `id` char(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT (uuid()),\n  PRIMARY KEY (`id`)\n) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"
+                    .to_string(),
+            ),
+            ..Default::default()
+        }];
+        let plan = generate_schema_sync_sql_plan_with_target_version(
+            &diffs,
+            &[],
+            &[],
+            &[],
+            &[],
+            DatabaseType::Mysql,
+            None,
+            false,
+            Some(DialectKind::Mysql),
+            &[],
+            false,
+            false,
+            None,
+            false,
+            Some("5.7.44"),
+        );
+        let executable_sql: String =
+            plan.sync_sql.lines().filter(|line| !line.trim_start().starts_with("--")).collect::<Vec<_>>().join("\n");
+        assert!(!executable_sql.contains("COLLATE"), "{executable_sql}");
+        assert!(!executable_sql.contains("DEFAULT (uuid())"), "{executable_sql}");
+        assert!(plan.sync_sql.contains("-- Compatibility (MySQL 5.7.44):"), "{}", plan.sync_sql);
+        assert!(!plan.version_compatibility_warnings.iter().any(|w| w.source_type == "utf8mb4_0900_ai_ci"));
+        assert!(plan.version_compatibility_warnings.iter().any(|w| w.source_type == "DEFAULT (uuid())"));
     }
 }

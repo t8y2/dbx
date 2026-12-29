@@ -40,6 +40,11 @@ describe("sqlFormatterConfig shortcut storage", () => {
     });
   });
 
+  it("does not register a PostgreSQL question-mark parameter when positional parameters are disabled", () => {
+    const settings = { paramTypes: { positional: false } };
+    expect(sqlFormatterOptions(settings, "postgres").paramTypes).toEqual(sqlFormatterOptions(settings).paramTypes);
+  });
+
   it("recognizes DBX positional and named parameter syntaxes by default", () => {
     expect(sqlFormatterOptions({}).paramTypes).toEqual({
       positional: true,
@@ -62,6 +67,22 @@ describe("sqlFormatterConfig shortcut storage", () => {
     expect(result).toEqual(expect.objectContaining({ ok: true }));
     if (result.ok) expect(result.settings.fromClauseLayout).toBe("sameLine");
     expect(JSON.parse(serializeSqlFormatterConfig({ fromClauseLayout: "sameLine" })).options.fromClauseLayout).toBe("sameLine");
+  });
+
+  it("defaults caseWhenLayout to auto, accepts inline/newLine, and omits it from sql-formatter options", () => {
+    const defaultConfig = JSON.parse(serializeSqlFormatterConfig({}));
+    expect(defaultConfig.options.caseWhenLayout).toBe("auto");
+
+    for (const caseWhenLayout of ["inline", "newLine"] as const) {
+      const parsed = parseSqlFormatterConfig(JSON.stringify({ version: 2, formatter: "sql-formatter", options: { caseWhenLayout } }));
+      expect(parsed).toEqual(expect.objectContaining({ ok: true }));
+      if (parsed.ok) expect(parsed.settings.caseWhenLayout).toBe(caseWhenLayout);
+      expect(JSON.parse(serializeSqlFormatterConfig({ caseWhenLayout })).options.caseWhenLayout).toBe(caseWhenLayout);
+    }
+
+    const invalid = parseSqlFormatterConfig(JSON.stringify({ version: 2, formatter: "sql-formatter", options: { caseWhenLayout: "invalid" } }));
+    expect(invalid).toEqual({ ok: false, message: "Invalid formatter option value: caseWhenLayout." });
+    expect("caseWhenLayout" in sqlFormatterOptions({ caseWhenLayout: "inline" })).toBe(false);
   });
 
   it("defaults empty-line preservation off and serializes an explicit opt-in", () => {
@@ -119,6 +140,14 @@ describe("sqlFormatterConfig layout style", () => {
     const parsed = parseSqlFormatterConfig(serializeSqlFormatterConfig({ layoutStyle: "classic" }));
     expect(parsed).toEqual(expect.objectContaining({ ok: true }));
     if (parsed.ok) expect(parsed.settings.layoutStyle).toBe("classic");
+  });
+
+  it("round-trips the DataGrip layout style", () => {
+    const serialized = JSON.parse(serializeSqlFormatterConfig({ layoutStyle: "datagrip" }));
+    expect(serialized.options.layoutStyle).toBe("datagrip");
+    const parsed = parseSqlFormatterConfig(serializeSqlFormatterConfig({ layoutStyle: "datagrip" }));
+    expect(parsed).toEqual(expect.objectContaining({ ok: true }));
+    if (parsed.ok) expect(parsed.settings.layoutStyle).toBe("datagrip");
   });
 
   it("rejects a layout style outside the accepted values", () => {

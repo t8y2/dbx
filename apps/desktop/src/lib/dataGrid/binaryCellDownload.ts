@@ -65,6 +65,11 @@ export function isBinaryColumnFormat(value: unknown): value is BinaryColumnForma
   return BINARY_COLUMN_FORMATS.some((format) => format === value);
 }
 
+export function isBinaryFormattableColumnType(columnType?: string | null): boolean {
+  const type = (columnType ?? "").trim();
+  return !!type && (BINARY_STRING_TYPE_RE.test(type) || ORACLE_RAW_TYPE_RE.test(type));
+}
+
 export function formatBinaryColumnValue(value: CellValue, format: BinaryColumnFormat): string | undefined {
   const bytes = parseBinaryCellBytes(value, "binary");
   if (!bytes) return undefined;
@@ -270,6 +275,7 @@ export function canImportBinaryCellFile(databaseType?: DatabaseType, columnType?
   const type = (columnType ?? "").trim();
   if (databaseType === "postgres") return isByteaCellColumnType(type);
   if (databaseType === "mysql") return MYSQL_FILE_IMPORT_TYPE_RE.test(type);
+  if (databaseType === "oracle" || databaseType === "oceanbase-oracle") return type.toUpperCase() === "BLOB";
   return false;
 }
 
@@ -487,7 +493,9 @@ function binaryCellDisplayLabel(columnType?: string): string {
 
 export function formatBinaryCellByteSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} bytes`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  const kb = (bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0);
+  // Compared after rounding, so 1,048,575 bytes reads "1.0 MB", not "1024 KB".
+  if (Number(kb) < 1024) return `${kb} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 

@@ -20,6 +20,32 @@ export function agentProtocolQueryResultMaxRows(maxRows: number | undefined): nu
   return maxRows ?? MAX_QUERY_RESULT_MAX_ROWS;
 }
 
+/**
+ * Resolves the effective query-result row cap, honoring an explicit per-query
+ * override only when the user confirmed raising an enabled global cap.
+ */
+export function resolveQueryResultMaxRows(enabled: boolean | undefined, value: unknown, override?: unknown): number | undefined {
+  const configured = effectiveQueryResultMaxRows(enabled, value);
+  if (configured === undefined) return undefined;
+  if (override === undefined || override === null) return configured;
+  const parsedOverride = Number(override);
+  if (!Number.isFinite(parsedOverride) || parsedOverride < 1) return configured;
+  return Math.max(configured, normalizeQueryResultMaxRows(parsedOverride));
+}
+
+export function effectiveDataGridPageSize(pageSize: number, maxRows: number | undefined): number {
+  return maxRows === undefined ? pageSize : Math.min(pageSize, maxRows);
+}
+
+/**
+ * Caps a single page's requested row limit against an enabled row cap while
+ * leaving discrete server-side SQL offsets unclamped (#16521).
+ */
+export function capSinglePagePaginationLimit<T extends { limit: number; offset: number }>(pagination: T, maxRows: number | undefined): T {
+  if (maxRows === undefined || pagination.limit <= maxRows) return pagination;
+  return { ...pagination, limit: maxRows };
+}
+
 export function limitQueryPagination<T extends { limit: number; offset: number }>(pagination: T, maxRows: number | undefined): T {
   if (maxRows === undefined) return pagination;
   const requestedOffset = Math.max(0, pagination.offset);

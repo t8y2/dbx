@@ -14,10 +14,11 @@ export const DBX_TDENGINE_TBNAME_COLUMN = "tbname";
  * string; before that probe lands the connection degrades on first
  * rejection and is remembered per session.
  */
-export function postgresTupleLocatorUnsupportedEngine(connection: Pick<ConnectionConfig, "db_type" | "database_info"> | undefined): boolean {
-  if (connection?.db_type !== "postgres") return false;
-  const version = `${connection.database_info?.productName ?? ""} ${connection.database_info?.productVersion ?? ""}`.toLowerCase();
-  return version.includes("greenplum") || version.includes("cloudberry") || version.includes("hologres");
+export function postgresTupleLocatorUnsupportedEngine(connection: (Pick<ConnectionConfig, "db_type" | "database_info"> & Partial<Pick<ConnectionConfig, "driver_profile" | "driver_label">>) | undefined): boolean {
+  if (!connection) return false;
+  if (connection.db_type !== "postgres" && connection.db_type !== "jdbc" && connection.db_type !== "plugin") return false;
+  const fingerprint = `${connection.driver_profile ?? ""} ${connection.driver_label ?? ""} ${connection.database_info?.productName ?? ""} ${connection.database_info?.productVersion ?? ""} ${connection.database_info?.serverComment ?? ""}`.toLowerCase();
+  return fingerprint.includes("greenplum") || fingerprint.includes("cloudberry") || fingerprint.includes("hologres");
 }
 
 export function isViewTableType(tableType?: string): boolean {
@@ -287,6 +288,26 @@ export function isSalesforceExistingRowReadonlyColumn(databaseType: DatabaseType
   if (databaseType !== "salesforce") return false;
   if (primaryKeys.some((key) => key.toLowerCase() === column.toLowerCase())) return true;
   return parseSalesforceColumnExtra(findColumnInfoByName(columns, column)?.extra)?.updateable === false;
+}
+
+/**
+ * Whether a column is a database-computed / generated column whose values are
+ * derived by the engine and cannot be written directly in INSERT/UPDATE.
+ * Identity columns (`GENERATED ... AS IDENTITY`) are writable on insert/override
+ * and therefore excluded here.
+ */
+export function isComputedOrGeneratedColumnInfo(column: Pick<ColumnInfo, "extra"> | undefined): boolean {
+  const extra = (column?.extra ?? "").trim().toLowerCase();
+  if (!extra) return false;
+  if (extra === "computed" || extra.startsWith("computed ")) return true;
+  if (/^as\s*\(/.test(extra)) return true;
+  if (/\b(?:virtual|stored|persistent)\s+generated\b/.test(extra)) return true;
+  if (extra.includes("generated always as") && !extra.includes("identity")) return true;
+  return false;
+}
+
+export function isComputedOrGeneratedReadonlyColumn(column: string, columns: ColumnInfo[] = []): boolean {
+  return isComputedOrGeneratedColumnInfo(findColumnInfoByName(columns, column));
 }
 
 /** New Salesforce rows: fields describe reports as `createable: false` (Id, CreatedDate, …) cannot be set on insert. */

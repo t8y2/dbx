@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   canEditStructuredTriggerDraft,
+  canEditKingbaseAutoIncrement,
   cloneColumnDraftAsNew,
   combineDataTypeForDatabase,
   combineDataTypeForDatabaseWithLengthUnit,
@@ -111,73 +112,90 @@ describe("tableStructureEditorState", () => {
     });
   });
 
+  it("shows the length, precision and scale of Informix columns", () => {
+    const columns = [
+      { data_type: "CHAR", character_maximum_length: 8 },
+      { data_type: "LVARCHAR", character_maximum_length: 2048 },
+      { data_type: "DECIMAL", numeric_precision: 12, numeric_scale: 2 },
+      { data_type: "DECIMAL", numeric_precision: 16 },
+      { data_type: "MONEY", numeric_precision: 16, numeric_scale: 2 },
+      { data_type: "INTEGER" },
+    ].map((column, index) => ({ name: `value_${index}`, is_nullable: true, column_default: null, is_primary_key: false, ...column }));
+    expect(createColumnDrafts(columns, "informix").map((column) => column.dataType)).toEqual(["CHAR(8)", "LVARCHAR(2048)", "DECIMAL(12,2)", "DECIMAL(16)", "MONEY(16,2)", "INTEGER"]);
+    const money = { name: "price", data_type: "MONEY", is_nullable: true, column_default: null, is_primary_key: false, numeric_precision: 19, numeric_scale: 4 };
+    expect(createColumnDrafts([money], "gbase8s")[0]?.dataType).toBe("MONEY(19,4)");
+    expect(createColumnDrafts([money], "sqlserver")[0]?.dataType).toBe("MONEY");
+  });
+
   describe("DuckDB type parameters", () => {
-    it.each([
-      "TINYINT",
-      "INT1",
-      "SMALLINT",
-      "INT2",
-      "SHORT",
-      "INT16",
-      "INTEGER",
-      "INT",
-      "INT4",
-      "SIGNED",
-      "INTEGRAL",
-      "INT32",
-      "BIGINT",
-      "INT8",
-      "LONG",
-      "OID",
-      "INT64",
-      "HUGEINT",
-      "INT128",
-      "UTINYINT",
-      "UINT8",
-      "USMALLINT",
-      "UINT16",
-      "UINTEGER",
-      "UINT32",
-      "UBIGINT",
-      "UINT64",
-      "UHUGEINT",
-      "UINT128",
-      "REAL",
-      "FLOAT4",
-      "DOUBLE",
-      "DOUBLE PRECISION",
-      "FLOAT8",
-      "BOOLEAN",
-      "BOOL",
-      "LOGICAL",
-      "BLOB",
-      "BYTEA",
-      "BINARY",
-      "VARBINARY",
-      "BIT",
-      "BITSTRING",
-      "VARINT",
-      "BIGNUM",
-      "DATE",
-      "TIME",
-      "TIME WITHOUT TIME ZONE",
-      "TIME WITH TIME ZONE",
-      "TIMETZ",
-      "TIMESTAMPTZ",
-      "TIMESTAMP WITH TIME ZONE",
-      "TIMESTAMP_S",
-      "TIMESTAMP_MS",
-      "TIMESTAMP_NS",
-      "UUID",
-      "GUID",
-      "JSON",
-      "INTERVAL",
-    ])("does not populate, expose, or save modifiers for %s", (baseType) => {
-      expect(getDefaultLengthForType("duckdb", baseType)).toBe("");
-      expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(true);
-      expect(dataTypeLengthInputValue("duckdb", `${baseType}(11)`)).toBe("");
-      expect(combineDataTypeForDatabase("duckdb", baseType, "11")).toBe(baseType);
-      expect(combineDataTypeForDatabase("duckdb", baseType.toLowerCase(), "10,2")).toBe(baseType.toLowerCase());
+    it("does not populate, expose, or save modifiers for %s", () => {
+      for (const baseType of [
+        "TINYINT",
+        "INT1",
+        "SMALLINT",
+        "INT2",
+        "SHORT",
+        "INT16",
+        "INTEGER",
+        "INT",
+        "INT4",
+        "SIGNED",
+        "INTEGRAL",
+        "INT32",
+        "BIGINT",
+        "INT8",
+        "LONG",
+        "OID",
+        "INT64",
+        "HUGEINT",
+        "INT128",
+        "UTINYINT",
+        "UINT8",
+        "USMALLINT",
+        "UINT16",
+        "UINTEGER",
+        "UINT32",
+        "UBIGINT",
+        "UINT64",
+        "UHUGEINT",
+        "UINT128",
+        "REAL",
+        "FLOAT4",
+        "DOUBLE",
+        "DOUBLE PRECISION",
+        "FLOAT8",
+        "BOOLEAN",
+        "BOOL",
+        "LOGICAL",
+        "BLOB",
+        "BYTEA",
+        "BINARY",
+        "VARBINARY",
+        "BIT",
+        "BITSTRING",
+        "VARINT",
+        "BIGNUM",
+        "DATE",
+        "TIME",
+        "TIME WITHOUT TIME ZONE",
+        "TIME WITH TIME ZONE",
+        "TIMETZ",
+        "TIMESTAMPTZ",
+        "TIMESTAMP WITH TIME ZONE",
+        "TIMESTAMP_S",
+        "TIMESTAMP_MS",
+        "TIMESTAMP_NS",
+        "UUID",
+        "GUID",
+        "JSON",
+        "INTERVAL",
+      ]) {
+        expect(getDefaultLengthForType("duckdb", baseType)).toBe("");
+        expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(true);
+        expect(dataTypeLengthInputValue("duckdb", `${baseType}(11)`)).toBe("");
+        expect(combineDataTypeForDatabase("duckdb", baseType, "11")).toBe(baseType);
+        expect(combineDataTypeForDatabase("duckdb", baseType.toLowerCase(), "10,2")).toBe(baseType.toLowerCase());
+      }
     });
 
     it("uses FLOAT mantissa precision instead of MySQL precision and scale", () => {
@@ -193,25 +211,27 @@ describe("tableStructureEditorState", () => {
       }
     });
 
-    it.each([
-      ["DECIMAL", "10,2"],
-      ["NUMERIC", "38,0"],
-      ["DEC", "12,3"],
-      ["VARCHAR", "255"],
-      ["CHAR", "1"],
-      ["CHARACTER", "20"],
-      ["CHARACTER VARYING", "20"],
-      ["BPCHAR", "20"],
-      ["STRING", "20"],
-      ["TEXT", "20"],
-      ["NVARCHAR", "20"],
-      ["TIMESTAMP", "9"],
-      ["DATETIME", "3"],
-      ["TIMESTAMP_US", "3"],
-    ])("preserves supported %s parameters", (baseType, params) => {
-      expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(false);
-      expect(combineDataTypeForDatabase("duckdb", baseType, params)).toBe(`${baseType}(${params})`);
-      expect(dataTypeLengthInputValue("duckdb", `${baseType}(${params})`)).toBe(params);
+    it("preserves supported %s parameters", () => {
+      for (const [baseType, params] of [
+        ["DECIMAL", "10,2"],
+        ["NUMERIC", "38,0"],
+        ["DEC", "12,3"],
+        ["VARCHAR", "255"],
+        ["CHAR", "1"],
+        ["CHARACTER", "20"],
+        ["CHARACTER VARYING", "20"],
+        ["BPCHAR", "20"],
+        ["STRING", "20"],
+        ["TEXT", "20"],
+        ["NVARCHAR", "20"],
+        ["TIMESTAMP", "9"],
+        ["DATETIME", "3"],
+        ["TIMESTAMP_US", "3"],
+      ]) {
+        expect(isDataTypeLengthDisabled("duckdb", baseType)).toBe(false);
+        expect(combineDataTypeForDatabase("duckdb", baseType, params)).toBe(`${baseType}(${params})`);
+        expect(dataTypeLengthInputValue("duckdb", `${baseType}(${params})`)).toBe(params);
+      }
     });
 
     it("normalizes stale scalar metadata without rewriting compound or user-defined types", () => {
@@ -582,6 +602,28 @@ describe("tableStructureEditorState", () => {
     expect(source?.extra.onUpdateCurrentTimestamp).toBe(true);
   });
 
+  it("round trips a Kingbase MySQL primary key without inferring AUTO_INCREMENT from defaults", () => {
+    const [key, other] = createColumnDrafts(
+      [
+        { name: "id", data_type: "int", is_nullable: false, column_default: null, is_primary_key: true, extra: "AUTO_INCREMENT" },
+        { name: "code", data_type: "bigint", is_nullable: false, column_default: null, is_primary_key: true, extra: null },
+      ],
+      "kingbase",
+    );
+    expect(key!.extra).toEqual({ autoIncrement: true });
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!])).toBe(true);
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    key!.extra.autoIncrement = false;
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!])).toBe(false);
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(true);
+    other!.name = "renamed_code";
+    expect(canEditKingbaseAutoIncrement(other!, [key!, other!], other!)).toBe(true);
+    expect(canEditKingbaseAutoIncrement(key!, [key!, other!], other!)).toBe(false);
+    other!.defaultValue = "nextval('code_seq')";
+    expect(canEditKingbaseAutoIncrement(other!, [other!, key!])).toBe(false);
+    expect(parseExtraToColumnExtra("auto_increment", "postgres")).toEqual({});
+  });
+
   it("parses Kingbase SQLServer compatibility identity metadata", () => {
     expect(parseExtraToColumnExtra("identity(10, 2)", "kingbase")).toEqual({
       autoIncrement: true,
@@ -729,11 +771,13 @@ describe("tableStructureEditorState", () => {
     expect(combineDataTypeForDatabaseWithLengthUnit("dameng", "varchar2", "255", "")).toBe("varchar2(255)");
   });
 
-  it.each(["oracle", "oceanbase-oracle"] as const)("separates and reconstructs %s character length units", (databaseType) => {
-    expect(dataTypeLengthInputValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("255");
-    expect(dataTypeLengthUnitValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("CHAR");
-    expect(combineDataTypeForDatabaseWithLengthUnit(databaseType, "VARCHAR2", "64", "BYTE")).toBe("VARCHAR2(64 BYTE)");
-    expect(getDataTypeLengthUnitOptions(databaseType, "NVARCHAR2(10)")).toEqual([]);
+  it("separates and reconstructs %s character length units", () => {
+    for (const databaseType of ["oracle", "oceanbase-oracle"] as const) {
+      expect(dataTypeLengthInputValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("255");
+      expect(dataTypeLengthUnitValue(databaseType, "VARCHAR2(255 CHAR)")).toBe("CHAR");
+      expect(combineDataTypeForDatabaseWithLengthUnit(databaseType, "VARCHAR2", "64", "BYTE")).toBe("VARCHAR2(64 BYTE)");
+      expect(getDataTypeLengthUnitOptions(databaseType, "NVARCHAR2(10)")).toEqual([]);
+    }
   });
 
   it("does not reinterpret unsupported length parameters or dialects", () => {
@@ -785,13 +829,15 @@ describe("tableStructureEditorState", () => {
     expect(restored?.original?.data_type).toBe("VARCHAR2(255 BYTE)");
   });
 
-  it.each(["oracle", "oceanbase-oracle"] as const)("keeps a saved %s length unit when refreshed metadata omits it", (databaseType) => {
-    const [legacyAgentDraft] = createColumnDrafts([{ name: "DISPLAY_NAME", data_type: "VARCHAR2(255)", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], databaseType);
+  it("keeps a saved %s length unit when refreshed metadata omits it", () => {
+    for (const databaseType of ["oracle", "oceanbase-oracle"] as const) {
+      const [legacyAgentDraft] = createColumnDrafts([{ name: "DISPLAY_NAME", data_type: "VARCHAR2(255)", is_nullable: true, column_default: null, is_primary_key: false, extra: null }], databaseType);
 
-    const [restored] = restoreCharacterLengthUnitsAfterSave(databaseType, [legacyAgentDraft!], new Map([["display_name", "VARCHAR2(255 CHAR)"]]));
+      const [restored] = restoreCharacterLengthUnitsAfterSave(databaseType, [legacyAgentDraft!], new Map([["display_name", "VARCHAR2(255 CHAR)"]]));
 
-    expect(restored?.dataType).toBe("VARCHAR2(255 CHAR)");
-    expect(restored?.original?.data_type).toBe("VARCHAR2(255 CHAR)");
+      expect(restored?.dataType).toBe("VARCHAR2(255 CHAR)");
+      expect(restored?.original?.data_type).toBe("VARCHAR2(255 CHAR)");
+    }
   });
 
   it("does not add MySQL display lengths when choosing SQLite-family types", () => {
@@ -1078,6 +1124,48 @@ describe("tableStructureEditorState", () => {
     expect(isSqlServerIdentityCompatibleDataType("decimal(10)")).toBe(true);
     expect(isSqlServerIdentityCompatibleDataType("varchar(255)")).toBe(false);
     expect(isSqlServerIdentityCompatibleDataType("numeric(18, 2)")).toBe(false);
+  });
+
+  it("hydrates SQL Server identity seed, increment, and current value cleanly without dirty drift", () => {
+    const [populated, fresh] = createColumnDrafts(
+      [
+        {
+          name: "id",
+          data_type: "bigint",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: true,
+          extra: "identity(10,2)",
+          identity_seed: "10",
+          identity_increment: "2",
+          identity_current: "42",
+        },
+        {
+          name: "seq_id",
+          data_type: "int",
+          is_nullable: false,
+          column_default: null,
+          is_primary_key: false,
+          extra: "identity(1,1)",
+          identity_seed: "1",
+          identity_increment: "1",
+          identity_current: null,
+        },
+      ],
+      "sqlserver",
+    );
+
+    expect(populated!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 10, increment: 2, currentValue: "42" },
+    });
+    expect(JSON.stringify(populated!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(populated!.original!.extra, "sqlserver", populated!.original)));
+
+    expect(fresh!.extra).toEqual({
+      autoIncrement: true,
+      identity: { seed: 1, increment: 1 },
+    });
+    expect(JSON.stringify(fresh!.extra)).toBe(JSON.stringify(parseExtraToColumnExtra(fresh!.original!.extra, "sqlserver", fresh!.original)));
   });
 
   it("limits Dameng identity columns to supported data types", () => {

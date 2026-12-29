@@ -231,6 +231,7 @@ async fn live_postgres_partition_operations_execute() {
     let create = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(dbx_core::models::connection::DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![operation(
@@ -253,6 +254,7 @@ async fn live_postgres_partition_operations_execute() {
     let detach = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(dbx_core::models::connection::DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![
@@ -314,6 +316,7 @@ async fn live_postgres_create_partitioned_table_executes() {
         triggers: Vec::new(),
         table_comment: None,
         original_table_comment: None,
+        original_mysql_engine: None,
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
@@ -321,8 +324,10 @@ async fn live_postgres_create_partitioned_table_executes() {
         foreign_table: false,
         table_type: None,
         is_gaussdb_m_mode: false,
+        identifier_quote: None,
         table_collation: None,
         primary_key_name: None,
+        primary_key_columns: None,
         primary_key_change: None,
         oracle_foreign_key_changes: None,
         oracle_constraint_changes: None,
@@ -344,6 +349,7 @@ async fn live_postgres_create_partitioned_table_executes() {
     let add = build_table_partition_operation_sql(TablePartitionSqlOptions {
         database_type: Some(DatabaseType::Postgres),
         driver_profile: None,
+        identifier_quote: None,
         schema: Some(schema.clone()),
         table_name: "sales".to_string(),
         operations: vec![TablePartitionOperation {

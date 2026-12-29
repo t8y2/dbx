@@ -110,6 +110,121 @@ impl AgentFixture {
 }
 
 #[tokio::test]
+async fn dameng_partition_pages_continue_after_short_and_full_agent_results() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    std::fs::write(fixture.control_path("dameng-partitions"), "success").unwrap();
+    let table = super::get_table_partitioning_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap();
+    assert_eq!(table.partitions.len(), 2001);
+    assert_eq!(table.partitions.last().unwrap().name, "P2001");
+    assert_eq!(table.partitions[0].children.len(), 5001);
+    assert_eq!(table.partitions[0].children.last().unwrap().name, "SP5001");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn dameng_partition_fallback_is_owner_scoped_and_errors_are_not_empty_tables() {
+    let fixture = AgentFixture::new(DatabaseType::Dameng).await;
+    let control = fixture.control_path("dameng-partitions");
+    std::fs::write(&control, "fallback").unwrap();
+    let status =
+        super::table_partition_status_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap();
+    assert!(status.is_partitioned_parent);
+    let other = super::table_partition_status_core(&fixture.state, "conn", "configured", "other", "T").await.unwrap();
+    assert!(!other.is_partitioned_parent);
+    for mode in ["stalled", "timeout", "lost"] {
+        std::fs::write(&control, mode).unwrap();
+        let error =
+            super::get_table_partitioning_core(&fixture.state, "conn", "configured", "fixture", "T").await.unwrap_err();
+        let expected = match mode {
+            "stalled" => "truncated",
+            "timeout" => "timeout",
+            _ => "connection",
+        };
+        assert!(error.contains(expected), "{mode}: {error}");
+    }
+    std::fs::remove_file(&control).unwrap();
+    std::fs::write(fixture.control_path("statistics"), "timeout").unwrap();
+    assert!(super::table_partition_status_core(&fixture.state, "conn", "configured", "fixture", "T").await.is_err());
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_preserve_agent_names_and_match_comments_exactly() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    fixture.state.configs.write().await.get_mut("conn").unwrap().show_system_schemas = true;
+    std::fs::write(fixture.control_path("schema-comments"), "sys").unwrap();
+
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(
+        schemas.iter().map(|s| (s.name.as_str(), s.comment.as_deref())).collect::<Vec<_>>(),
+        [
+            ("Sales", Some("销售数据")),
+            ("sales", None),
+            ("empty", None),
+            ("blank", None),
+            ("plain", None),
+            ("sys_catalog", None),
+        ]
+    );
+    let calls = fixture.requests("list_schemas");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["params"]["show_system_schemas"], true);
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 1);
+    assert_eq!(queries[0]["params"]["database"], "configured");
+    let sql = queries[0]["params"]["sql"].as_str().unwrap();
+    assert!(sql.contains("sys_catalog.sys_description"));
+    assert!(sql.contains("d.objoid = n.oid") && sql.contains("d.objsubid = 0"));
+    assert!(sql.contains("d.classoid = 'sys_catalog.sys_namespace'::regclass"));
+
+    let names = super::list_schemas_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(names, schemas.into_iter().map(|s| s.name).collect::<Vec<_>>());
+    assert_eq!(fixture.requests("execute_query").len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_fall_back_to_pg_when_sys_join_returns_no_rows() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("schema-comments"), "pg").unwrap();
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(schemas[0].comment.as_deref(), Some("销售数据"));
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    let sql = queries[1]["params"]["sql"].as_str().unwrap();
+    assert!(sql.contains("pg_catalog.pg_description"));
+    assert!(sql.contains("d.classoid = 'pg_catalog.pg_namespace'::regclass"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_keep_names_when_both_catalogs_are_unavailable() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("schema-comments"), "unavailable").unwrap();
+    let schemas = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap();
+    assert_eq!(
+        schemas.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["Sales", "sales", "empty", "blank", "plain"]
+    );
+    assert!(schemas.iter().all(|s| s.comment.is_none()));
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    assert!(queries[0]["params"]["sql"].as_str().unwrap().contains("sys_catalog.sys_description"));
+    assert!(queries[1]["params"]["sql"].as_str().unwrap().contains("pg_catalog.pg_description"));
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn kingbase_schema_infos_do_not_retry_a_timed_out_session_as_another_catalog() {
+    let fixture = AgentFixture::new(DatabaseType::Kingbase).await;
+    std::fs::write(fixture.control_path("statistics"), "timeout").unwrap();
+    let error = super::list_schema_infos_core(&fixture.state, "conn", "configured").await.unwrap_err();
+    assert!(error.contains("fixture timeout"), "{error}");
+    assert_eq!(fixture.requests("execute_query").len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn sundb_whole_schema_export_writes_sequences_before_dependent_tables() {
     let fixture = AgentFixture::new(DatabaseType::Sundb).await;
     std::fs::write(fixture.control_path("sundb-export"), "").unwrap();
@@ -570,7 +685,7 @@ async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_qu
     let sql = queries[0]["params"]["sql"].as_str().unwrap();
     assert!(sql.contains("sys.extended_properties"), "{sql}");
     assert!(sql.contains("N'MS_Description'"), "{sql}");
-    assert!(sql.contains("QUOTENAME('dbo') + '.' + QUOTENAME('orders')"), "{sql}");
+    assert!(sql.contains("QUOTENAME(N'dbo') + N'.' + QUOTENAME(N'orders')"), "{sql}");
     assert_eq!(queries[0]["params"]["database"], "sales");
     fixture.shutdown().await;
 }
@@ -653,6 +768,38 @@ async fn oceanbase_statistics_routes_through_agent_and_preserves_foreground() {
 }
 
 #[tokio::test]
+async fn vastbase_statistics_scopes_the_query_and_preserves_unknown_estimates() {
+    let fixture = AgentFixture::new(DatabaseType::Vastbase).await;
+    for (schema, expected_schema, schema_filter) in
+        [("", "public", "n.nspname = E'public'"), (r"Sales'\ops", r"Sales'\ops", r"n.nspname = E'Sales''\\ops'")]
+    {
+        std::fs::write(
+            fixture.control_path("statistics-rows.json"),
+            json!([["unanalysed", expected_schema, null, 4096], ["empty", expected_schema, 0, 8192]]).to_string(),
+        )
+        .unwrap();
+
+        let rows = list_object_statistics_core(&fixture.state, "conn", "configured", schema).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "unanalysed");
+        assert_eq!(rows[0].schema.as_deref(), Some(expected_schema));
+        assert_eq!(rows[0].estimated_rows, None);
+        assert_eq!(rows[0].total_bytes, Some(4096));
+        assert_eq!(rows[1].estimated_rows, Some(0));
+
+        let queries = fixture.requests("execute_query");
+        let query = &queries.last().unwrap()["params"];
+        assert_eq!(query["database"], "configured");
+        let sql = query["sql"].as_str().unwrap();
+        assert!(sql.contains(schema_filter), "{sql}");
+        assert!(sql.contains("WHEN c.reltuples >= 0 THEN CAST(c.reltuples AS BIGINT)"), "{sql}");
+        assert!(sql.contains("pg_catalog.pg_total_relation_size(c.oid)"), "{sql}");
+    }
+    assert_eq!(fixture.requests("execute_query").len(), 2);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn statistics_sql_error_and_timeout_clean_up_without_replaying() {
     for failure in ["sql", "timeout"] {
         let fixture = AgentFixture::new(DatabaseType::Dameng).await;
@@ -662,7 +809,13 @@ async fn statistics_sql_error_and_timeout_clean_up_without_replaying() {
         let error = list_object_statistics_core(&fixture.state, "conn", "configured", "APP").await.unwrap_err();
 
         assert!(error.contains(&format!("fixture {failure}")), "{error}");
-        assert_eq!(fixture.requests("execute_query").len(), 2);
+        let queries = fixture.requests("execute_query");
+        let plan = super::dameng_object_statistics_query_plan("APP");
+        let expected = if failure == "timeout" { 1 } else { plan.len() };
+        assert_eq!(queries.len(), expected);
+        for (query, (_, sql, _)) in queries.iter().zip(plan) {
+            assert_eq!(query["params"]["sql"], sql);
+        }
         assert_eq!(fixture.requests("open_session").len(), 2);
         fixture.wait_for_requests("close_session", 1).await;
         fixture.assert_only_foreground_remains(&foreground).await;
@@ -680,7 +833,10 @@ async fn statistics_connection_retry_replaces_only_ephemeral_session() {
 
     assert_eq!(result[0].estimated_rows, Some(12));
     assert_eq!(fixture.requests("open_session").len(), 3);
-    assert_eq!(fixture.requests("execute_query").len(), 3);
+    let queries = fixture.requests("execute_query");
+    assert_eq!(queries.len(), 2);
+    assert_ne!(queries[0]["params"]["agentSessionId"], queries[1]["params"]["agentSessionId"]);
+    assert_eq!(queries[0]["params"]["sql"], queries[1]["params"]["sql"]);
     fixture.wait_for_requests("close_session", 2).await;
     fixture.assert_only_foreground_remains(&foreground).await;
     fixture.shutdown().await;
@@ -874,5 +1030,32 @@ async fn tdengine_child_listing_drops_rows_from_an_agent_that_ignores_the_scope(
         list_table_children_core(&fixture.state, "conn", "configured", "", "meters", None, None).await.unwrap();
 
     assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0"]);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn oracle_table_reads_reuse_only_metadata_sessions_until_idle() {
+    let fixture = AgentFixture::new(DatabaseType::Oracle).await;
+    let state = &fixture.state;
+    state.configs.write().await.get_mut("conn").unwrap().idle_timeout_secs = 1;
+    let key = state.get_or_create_pool_for_session("conn", None, None).await.unwrap();
+    let workload = fixture.pool(&key).await;
+
+    for _ in 0..2 {
+        super::list_tables_core(state, "conn", "configured", "HR", None, None, None, None, None).await.unwrap();
+    }
+    let tables = fixture.requests("list_tables");
+    let opens = fixture.requests("open_session");
+    assert_eq!(tables.len(), 2);
+    assert_eq!(opens.len(), 2);
+    let session = &tables[0]["params"]["agentSessionId"];
+    assert!(session.is_string());
+    assert_eq!(session, &tables[1]["params"]["agentSessionId"]);
+    assert_ne!(session, &opens[0]["params"]["agentSessionId"]);
+    assert_eq!(session, &opens[1]["params"]["agentSessionId"]);
+
+    fixture.wait_for_requests("close_session", 1).await;
+    assert!(Arc::ptr_eq(&workload, &fixture.pool(&key).await));
+    assert_eq!(state.connection_pools_snapshot().await.len(), 1);
     fixture.shutdown().await;
 }

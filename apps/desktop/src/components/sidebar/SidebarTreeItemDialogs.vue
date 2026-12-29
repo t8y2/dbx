@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
+import type { DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import OracleViewRenamePreview from "@/components/objects/OracleViewRenamePreview.vue";
 import OracleRoutineRenamePreview from "@/components/objects/OracleRoutineRenamePreview.vue";
 import OracleTableRenamePreview from "@/components/objects/OracleTableRenamePreview.vue";
 import OraclePackageSaveAsDialog from "@/components/objects/OraclePackageSaveAsDialog.vue";
-import { structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
+import { structurePreviewDdlPreferences, structurePreviewDdlStorageType } from "./sidebarTreeDialogState";
 import { computed, toRefs, watch } from "vue";
-import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload } from "@lucide/vue";
+import { AlertTriangle, Check, Loader2, Clipboard, Plus, Trash2, Upload, X } from "@lucide/vue";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,6 +18,14 @@ import { SidebarMongoIndexManagerDialog } from "./sidebarAsyncDialogs";
 
 const props = defineProps<{ controller: Record<string, any> }>();
 const emit = defineEmits<{ closed: [] }>();
+
+// #16698: the preview body and these switches now share one local source, so flipping
+// a switch re-renders this preview without rewriting the editor defaults every other
+// DDL surface reads.
+const previewDdlPreferences = structurePreviewDdlPreferences;
+function updatePreviewDdlPreferences(preferences: DdlTextPreferences) {
+  structurePreviewDdlPreferences.value = preferences;
+}
 const {
   node,
   t,
@@ -581,17 +590,20 @@ watch(
       <DialogHeader>
         <DialogTitle>{{ structurePreviewTitle || t("contextMenu.exportStructure") }}</DialogTitle>
       </DialogHeader>
-      <div class="grid gap-3">
-        <div v-if="isLoadingStructurePreview" class="flex items-center gap-2 text-sm text-muted-foreground">
+      <div class="h-[56vh] min-h-64">
+        <div v-if="isLoadingStructurePreview" class="flex h-full items-center justify-center gap-2 rounded bg-muted/40 p-3 text-sm text-muted-foreground">
           <Loader2 class="h-4 w-4 animate-spin" />
           <span>{{ t("contextMenu.exportStructureLoading") }}</span>
         </div>
-        <p v-else-if="structurePreviewError" class="text-sm text-destructive">{{ structurePreviewError }}</p>
-        <pre v-else class="max-h-[56vh] min-h-64 overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
+        <div v-else-if="structurePreviewError" class="h-full overflow-auto rounded bg-muted/40 p-3 text-sm text-destructive">{{ structurePreviewError }}</div>
+        <pre v-else class="h-full overflow-auto rounded bg-muted p-3 text-xs whitespace-pre-wrap" v-html="highlight(structurePreviewSql)"></pre>
       </div>
       <DialogFooter>
-        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" class="mr-auto" />
-        <Button variant="outline" @click="showStructurePreviewDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <DdlStorageToggle :database-type="structurePreviewDdlStorageType" :disabled="isLoadingStructurePreview" :preferences="previewDdlPreferences" @update:preferences="updatePreviewDdlPreferences" class="mr-auto" />
+        <Button variant="outline" @click="showStructurePreviewDialog = false">
+          <X class="h-4 w-4" />
+          {{ t("dangerDialog.cancel") }}
+        </Button>
         <Button variant="outline" :disabled="isLoadingStructurePreview || !structurePreviewSql" @click="copyStructurePreview">
           <Clipboard class="h-4 w-4" />
           {{ t("contextMenu.copyStructure") }}

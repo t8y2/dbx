@@ -1,0 +1,8 @@
+# The in-process mutex in duckdb_worker_process.rs only serializes libtest.
+# Nextest runs each test in a separate process, so serialize these workers here too.
+[test-groups.duckdb-workers]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(=duckdb_worker_process)'
+test-group = 'duckdb-workers'

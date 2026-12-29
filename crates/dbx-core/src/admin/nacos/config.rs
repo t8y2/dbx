@@ -38,6 +38,14 @@ pub enum NacosVersionMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
+pub enum NacosNamespaceDiscovery {
+    #[default]
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub enum NacosApiPlane {
     #[default]
     Admin,
@@ -86,12 +94,14 @@ pub struct NacosAdminConfig {
     /// server root, so the client may fall back to the root (#14527).
     #[serde(skip)]
     pub context_path_implied: bool,
-    /// Namespace IDs supplied for an official Nacos ordinary user that cannot
-    /// call the namespace or authorization management APIs. They define the
-    /// discoverable scope; Nacos still authorizes every configuration and
-    /// naming request.
+    /// Explicit namespace IDs for manual discovery, or the ordinary-user
+    /// fallback when directory access is denied. Nacos still authorizes every
+    /// configuration and naming request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub managed_namespaces: Vec<String>,
+    /// Explicit IDs are used without a namespace-directory request in manual mode.
+    #[serde(default)]
+    pub namespace_discovery: NacosNamespaceDiscovery,
     /// Optional r-nacos authenticated-console address. This is separate from
     /// the OpenAPI server address because r-nacos exposes console-only APIs
     /// (including config history plus config type and description metadata) on
@@ -164,6 +174,10 @@ pub fn take_transient_passwords(config: &mut ConnectionConfig) -> NacosTransient
 pub struct NacosConnectOverride {
     pub host: String,
     pub port: u16,
+    /// 用户配置的逻辑地址（`host` 或 `host:port`）。设置后，请求的 `Host` 头保持该值，
+    /// 不会泄漏本地转发端口，依赖完整 Host 的网关和重定向因此不受影响。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logical_authority: Option<String>,
 }
 
 pub fn default_page_size() -> u32 {
@@ -199,6 +213,7 @@ impl NacosAdminConfig {
                 context_path: "/nacos".to_string(),
                 context_path_implied: true,
                 managed_namespaces: Vec::new(),
+                namespace_discovery: Default::default(),
                 rnacos_console_addr: String::new(),
                 rnacos_history_enabled: None,
                 rnacos_console_auth: NacosRNacosConsoleAuth::Inherit,
@@ -248,6 +263,9 @@ impl NacosAdminConfig {
             }
         }
         self.managed_namespaces = managed_namespaces;
+        if self.namespace_discovery == NacosNamespaceDiscovery::Manual && self.managed_namespaces.is_empty() {
+            return Err("Manual namespace discovery requires at least one namespace ID".to_string());
+        }
         self.rnacos_console_addr = if self.rnacos_console_addr.trim().is_empty() {
             String::new()
         } else {
@@ -273,7 +291,7 @@ impl NacosAdminConfig {
     }
 
     pub fn with_connect_override(mut self, host: &str, port: u16) -> Self {
-        self.connect_override = Some(NacosConnectOverride { host: host.to_string(), port });
+        self.connect_override = Some(NacosConnectOverride { host: host.to_string(), port, logical_authority: None });
         self
     }
 
@@ -289,6 +307,36 @@ impl NacosAdminConfig {
         self.server_addr = url.to_string().trim_end_matches('/').to_string();
         self.connect_override = None;
         Ok(self)
+    }
+
+    /// Route the main Nacos connection to a forwarded endpoint (SSH/proxy/HTTP
+    /// tunnel) without rewriting the logical server address. Keeping the
+    /// original host preserves the TLS SNI, certificate verification and the
+    /// `Host` header for HTTPS servers behind name-based gateways. Only IP
+    /// literals can be used as a DNS override; anything else falls back to
+    /// rewriting the URL host.
+    pub fn with_forwarded_endpoint(self, host: &str, port: u16) -> Result<Self, String> {
+        let mut url =
+            reqwest::Url::parse(&self.server_addr).map_err(|e| format!("Nacos server address is invalid: {e}"))?;
+        // A DNS override only applies to domain names: IP-literal servers (and non-IP
+        // transport targets) keep the original behaviour of rewriting the URL host.
+        let original_is_domain =
+            url.host_str().is_some_and(|h| h.trim_matches(['[', ']']).parse::<std::net::IpAddr>().is_err());
+        if !original_is_domain || host.parse::<std::net::IpAddr>().is_err() {
+            return self.with_server_endpoint(host, port);
+        }
+        let logical_authority = match (url.host_str(), url.port()) {
+            (Some(domain), Some(logical_port)) => format!("{domain}:{logical_port}"),
+            (Some(domain), None) => domain.to_string(),
+            (None, _) => return self.with_server_endpoint(host, port),
+        };
+        url.set_port(Some(port)).map_err(|_| format!("Nacos server address port is invalid: {port}"))?;
+        let mut next = self.with_connect_override(host, port);
+        next.server_addr = url.to_string().trim_end_matches('/').to_string();
+        if let Some(over) = next.connect_override.as_mut() {
+            over.logical_authority = Some(logical_authority);
+        }
+        Ok(next)
     }
 
     pub fn with_rnacos_console_endpoint(mut self, host: &str, port: u16) -> Result<Self, String> {
@@ -412,6 +460,7 @@ mod tests {
             write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
+            mysql_connection_limit: 0,
             idle_disconnect_secs: 0,
             keepalive_interval_secs: default_keepalive_interval_secs(),
             ssl: false,
@@ -797,6 +846,36 @@ mod tests {
     }
 
     #[test]
+    fn with_forwarded_endpoint_keeps_domain_host_and_sets_connect_override() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "https://nacos.example.com",
+            "auth": { "kind": "none" }
+        }));
+
+        let parsed =
+            NacosAdminConfig::from_connection(&cfg).unwrap().with_forwarded_endpoint("127.0.0.1", 49152).unwrap();
+
+        assert_eq!(parsed.server_addr, "https://nacos.example.com:49152");
+        let over = parsed.connect_override.expect("domain servers keep the host and override the connection");
+        assert_eq!((over.host.as_str(), over.port), ("127.0.0.1", 49152));
+        assert_eq!(over.logical_authority.as_deref(), Some("nacos.example.com"));
+    }
+
+    #[test]
+    fn with_forwarded_endpoint_rewrites_ip_literal_servers() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "https://192.168.2.51:10840",
+            "auth": { "kind": "none" }
+        }));
+
+        let parsed =
+            NacosAdminConfig::from_connection(&cfg).unwrap().with_forwarded_endpoint("127.0.0.1", 49152).unwrap();
+
+        assert_eq!(parsed.server_addr, "https://127.0.0.1:49152");
+        assert!(parsed.connect_override.is_none());
+    }
+
+    #[test]
     fn with_rnacos_console_endpoint_rewrites_only_host_and_port() {
         let cfg = connection_with_external(serde_json::json!({
             "serverAddr": "https://192.168.2.51:8848",
@@ -808,5 +887,40 @@ mod tests {
             NacosAdminConfig::from_connection(&cfg).unwrap().with_rnacos_console_endpoint("127.0.0.1", 49153).unwrap();
 
         assert_eq!(parsed.rnacos_console_addr, "https://127.0.0.1:49153/gateway");
+    }
+
+    #[test]
+    fn manual_namespace_discovery_accepts_explicit_ids_without_authentication() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "http://127.0.0.1:8848",
+            "namespaceDiscovery": "manual",
+            "managedNamespaces": [" prod ", "prod", "pre"],
+            "auth": { "kind": "none" }
+        }));
+        let parsed = NacosAdminConfig::from_connection(&cfg).unwrap();
+        assert_eq!(parsed.namespace_discovery, NacosNamespaceDiscovery::Manual);
+        assert_eq!(parsed.managed_namespaces, vec!["prod", "pre"]);
+    }
+
+    #[test]
+    fn manual_namespace_discovery_requires_a_nonempty_scope() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "http://127.0.0.1:8848",
+            "namespaceDiscovery": "manual",
+            "managedNamespaces": [" "]
+        }));
+        assert!(NacosAdminConfig::from_connection(&cfg).unwrap_err().contains("at least one namespace ID"));
+    }
+
+    #[test]
+    fn legacy_connections_keep_automatic_namespace_discovery() {
+        let cfg = connection_with_external(serde_json::json!({
+            "serverAddr": "http://127.0.0.1:8848",
+            "managedNamespaces": ["prod"]
+        }));
+        assert_eq!(
+            NacosAdminConfig::from_connection(&cfg).unwrap().namespace_discovery,
+            NacosNamespaceDiscovery::Automatic
+        );
     }
 }

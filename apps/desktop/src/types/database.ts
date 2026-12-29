@@ -1,6 +1,7 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
 import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DdlDisplayMode, DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
@@ -151,7 +152,7 @@ export interface ConnectionConfig {
   id: string;
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
-  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle" | "redshift";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -191,6 +192,7 @@ export interface ConnectionConfig {
   write_timeout_secs?: number;
   write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
+  mysql_connection_limit?: number;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
   manual_transaction_timeout_secs?: number;
@@ -210,7 +212,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: "service_name" | "sid" | "tns";
+  oracle_connection_type?: "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name" | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -289,6 +291,11 @@ export interface DatabaseConnectionInfo {
   driverName?: string;
   driverVersion?: string;
   jdbcVersion?: string;
+}
+
+export interface ConnectionConnectResult {
+  id: string;
+  oracleConnectVariant?: Exclude<ConnectionConfig["oracle_connection_type"], "tns">;
 }
 
 export interface ConnectionTestResult {
@@ -1078,6 +1085,12 @@ export interface JdbcPluginStatus {
   path: string;
 }
 
+export interface SqlServerDatabaseStatus {
+  state: number | null;
+  user_access: number | null;
+  is_read_only: boolean | null;
+}
+
 export interface DatabaseInfo {
   name: string;
   size_bytes?: number | null;
@@ -1088,6 +1101,7 @@ export interface DatabaseInfo {
   default_collation?: string | null;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibility_mode?: string | null;
+  sqlserver_status?: SqlServerDatabaseStatus;
 }
 
 export interface DatabaseStorageInfo {
@@ -1597,6 +1611,9 @@ export interface ColumnInfo {
   enum_values?: string[] | null;
   character_set?: string | null;
   collation?: string | null;
+  identity_seed?: string | null;
+  identity_increment?: string | null;
+  identity_current?: string | null;
 }
 
 export interface SqlServerColumnMetadata extends ColumnInfo {
@@ -1619,9 +1636,9 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
-  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  /** Parallel to `columns`: MySQL or Oracle-family key ordering (`ASC` or `DESC`). */
   key_directions?: string[] | null;
-  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  /** MySQL or Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
   visibility?: string | null;
   /** True only when expression, direction and visibility metadata are aligned and complete. */
   key_metadata_complete?: boolean;
@@ -1861,6 +1878,9 @@ export interface QueryResult {
   /** Manual-transaction UX marker for the same dialects: set on the synthetic
    *  successful result of an empty/whitespace/comments-only manual script. */
   manual_transaction_no_statement?: true;
+  /** Set on every preserved result when a failed statement ends the manual
+   *  transaction session. The error result reports the separate rollback outcome. */
+  manual_transaction_session_ended?: true;
   /** MySQL auto-commit tab session state reported by the backend for this
    *  execution: true = the tab connection still holds a transaction the user
    *  opened explicitly (`BEGIN` / `START TRANSACTION`) and DBX kept it open;
@@ -1886,6 +1906,8 @@ export interface QueryResult {
   local_column_filters?: Record<string, string[]>;
   /** Manually hidden columns survive DataGrid component eviction when switching tabs. */
   local_hidden_column_keys?: string[];
+  /** Current row index to original result index. Absent until a local sort. */
+  local_sort?: { order: number[]; column: string; columnIndex: number; direction: "asc" | "desc" };
   /**
    * Database type name for each column, parallel to `columns`. Optional and may
    * be shorter/empty when a driver cannot supply types (schemaless stores,
@@ -1928,6 +1950,8 @@ export interface QueryResult {
     value_ref?: string;
     pending_decode?: boolean;
   }>;
+  /** Missing means unknown storage types. An empty list confirms no BLOBs. */
+  raw_blob_cells?: Array<{ row_index: number; column_index: number; hex: string | null }>;
   /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
   raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
   /** Frontend-only original result connection, independent of the currently active tab. */
@@ -1949,8 +1973,11 @@ export interface QueryResult {
     ordinaryReadSafe: boolean;
   };
   session_id?: string | null;
-  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
+  /** Frontend-only owner of a manual transaction's result, including retained runs. */
   manual_transaction_session_id?: string;
+  mysql_source_session_token?: string;
+  /** Frontend-only logical session paired with the server's physical-session token. */
+  mysqlSourceClientSessionId?: string;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;
@@ -1980,6 +2007,23 @@ export interface QueryResult {
   /** 结果集来源的对象名（通常为表名），关闭“结果集名称包含数据库名”时用于展示短名称。 */
   sourceName?: string;
   sourceStatement?: string;
+  /**
+   * Leading T-SQL batch variable declarations/assignments (`DECLARE`/`SET`/`SELECT @... = ...`)
+   * from the same `GO` batch that must stay outside the query when re-executing `sourceStatement`
+   * independently (post-edit reload, database sort, pagination, export).
+   */
+  sourcePreamble?: string;
+  /** Execution target of this statement, independent of the editor's current database. */
+  sourceExecutionTarget?: MultiDbExecutionTarget;
+  /** Original execution target of the whole batch, stored on its first result. */
+  batchExecutionTarget?: MultiDbExecutionTarget;
+  /**
+   * The result came from a batch that could not be attributed to one source
+   * statement (e.g. a mixed T-SQL batch or a partial result after rollback). Without
+   * a safe single-statement replay target, per-result actions must not fall
+   * back to the whole submitted script.
+   */
+  sourceStatementAmbiguous?: true;
   /** Absolute offsets in the editor document at execution time. */
   sourceFrom?: number;
   sourceTo?: number;
@@ -2002,6 +2046,8 @@ export interface BatchStatementExecutionItem {
   from: number;
   to: number;
   status: BatchStatementExecutionStatus;
+  /** Wall-clock time the statement started running; drives the live elapsed display while it is `running`. */
+  startedAt?: number;
   executionTimeMs?: number;
   affectedRows?: number;
   error?: string;
@@ -2014,6 +2060,8 @@ export interface BatchSqlExecution {
   mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;
+  /** The submitted SQL was an explicit editor selection, so its retry must not inherit a document comment (#17237). */
+  manualSelection?: boolean;
   completed: number;
   total: number;
   startedAt: number;
@@ -2039,7 +2087,168 @@ export interface QueryResultSourceColumnRef {
   tableName?: string;
 }
 
-export interface QueryResultRun {
+// Payload objects may be shared by a tab, its active run and a batch.
+// Dropping a cache owner must not mutate rows retained by another owner.
+export interface ResultPayload {
+  result?: QueryResult;
+  results?: QueryResult[];
+  tableMeta?: {
+    schema?: string;
+    tableName: string;
+    tableType?: string;
+    catalog?: string;
+    database?: string;
+    columns: ColumnInfo[];
+    primaryKeys: string[];
+    /** PostgreSQL table access method (`pg_am.amname`); non-`heap` storage rejects the ctid tuple locator. */
+    accessMethod?: string;
+    /** User-declared row identifier columns, used only when no automatic stable identifier exists. */
+    virtualPrimaryKeys?: string[];
+    /** Physical primary keys used for table-open default sorting; excludes unique and synthetic row identifiers. */
+    physicalPrimaryKeys?: string[];
+  };
+  queryAnalysis?: {
+    catalog?: string;
+    catalogQuoted?: boolean;
+    schema?: string;
+    schemaQuoted?: boolean;
+    tableName: string;
+    tableNameQuoted?: boolean;
+    tableAlias?: string;
+    selectStar: boolean;
+    editableSourceKey?: string;
+    multiSource?: boolean;
+    allowInsert?: boolean;
+    allowDelete?: boolean;
+    allowInsertDelete?: boolean;
+    distinct?: boolean;
+    sources?: {
+      key: string;
+      catalog?: string;
+      catalogQuoted?: boolean;
+      schema?: string;
+      schemaQuoted?: boolean;
+      tableName: string;
+      tableNameQuoted?: boolean;
+      alias?: string;
+    }[];
+    columns: {
+      sourceName?: string;
+      sourceNameQuoted?: boolean;
+      sourceQualifier?: string;
+      sourceKey?: string;
+      star?: boolean;
+      resultName: string;
+      resultNameQuoted?: boolean;
+      expression: string;
+    }[];
+    groupByColumns?: {
+      sourceName?: string;
+      sourceNameQuoted?: boolean;
+      sourceQualifier?: string;
+      sourceKey?: string;
+      star?: boolean;
+      resultName: string;
+      resultNameQuoted?: boolean;
+      expression: string;
+    }[];
+  };
+  querySourceColumns?: Array<string | undefined>;
+  queryWriteTargets?: Array<{ tableMeta: NonNullable<ResultPayload["tableMeta"]>; sourceColumns: Array<string | undefined> }>;
+  /**
+   * Column comments for a multi-source query result (e.g. JOIN), indexed by
+   * result-column ordinal (projection order). Each entry is the comment of the
+   * single base column that result column resolves to; `undefined` when the
+   * column is ambiguous (e.g. an unqualified name present in several sources)
+   * or cannot be resolved back to a base column, so the grid shows no comment
+   * instead of a wrong one. Populated even when the result is not editable
+   * (e.g. multi-table JOIN), so joined results still show column comments.
+   */
+  resultColumnComments?: Array<string | undefined>;
+  /**
+   * Display-only column type labels for multi-source (or otherwise enriched)
+   * query results, indexed by result-column ordinal. Built from resolved base
+   * column metadata so headers can show declared length/precision (e.g.
+   * `varchar(50)`) even when ResultSet `column_types` only carry bare type
+   * names. `undefined` entries fall back to ResultSet / single-table metadata.
+   */
+  resultColumnTypeLabels?: Array<string | undefined>;
+  /**
+   * Display-only result-column to source mapping for multi-source results,
+   * indexed by result-column ordinal. Each entry carries the source identity
+   * (sourceKey + canonical source column name), so comments resolve per source
+   * instead of first-source-wins on name clashes. Unlike querySourceColumns it
+   * is also populated for multi-source results that are not editable, and must
+   * never be used for row identity or editing.
+   */
+  queryDisplaySourceColumns?: Array<QueryResultSourceColumnRef | undefined>;
+  queryEditabilityReason?: "not-select" | "cte" | "set-operation" | "aggregation" | "external-source" | "complex-source" | "computed-columns" | "no-table" | "no-primary-key" | "primary-key-not-returned" | "aliased-columns" | "metadata-unavailable";
+  mongoEditTarget?: {
+    collection: string;
+    idColumn: "_id";
+  };
+}
+
+/** Only old snapshots carry these parallel arrays. New sorts store one permutation per result. */
+export interface LegacyResultSort {
+  resultLocalSortOriginalRows?: QueryResult["rows"];
+  resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
+  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
+  resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
+  resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
+}
+
+export interface ResultViewState extends LegacyResultSort {
+  resultBaseSql?: string;
+  /** Fingerprint of the complete editor document when the displayed result started. */
+  resultEditorFingerprint?: string;
+  resultSortedSql?: string;
+  resultSortColumn?: string;
+  resultSortColumnIndex?: number;
+  resultSortDirection?: "asc" | "desc";
+  resultSortMode?: "database" | "local";
+  orderByInput?: string;
+  /**
+   * Structured (sort builder) ORDER BY applied on top of `orderByInput`. Kept as
+   * a sibling field so the manual input stays editable while store-side SQL
+   * rebuilds (refresh/export/restore) still reproduce the composite sort.
+   */
+  structuredOrderByInput?: string;
+  resultPageSql?: string;
+  resultPageLimit?: number;
+  resultPageOffset?: number;
+  /**
+   * Pagination of the execution that actually produced (or extended) the
+   * displayed result. `resultPageLimit`/`resultPageOffset` deliberately stay on
+   * the logical first page so a later refresh never re-runs only the appended
+   * tail segment; this pair mirrors the segment that ran instead, which the grid
+   * needs to show the SQL behind the current rows after "load all".
+   */
+  resultExecutedPageLimit?: number;
+  resultExecutedPageOffset?: number;
+  resultQueryResultMaxRowsOverride?: number;
+  resultCountSql?: string;
+  resultTotalRowCount?: number;
+  resultTotalRowCountLoading?: boolean;
+  activeResultIndex?: number;
+  /** Distinguishes successive result payloads that reuse the current result slot. */
+  resultGridRevision?: string;
+  /** Changes when the dataset is replaced, survives append and disk restore. */
+  resultViewGeneration?: string;
+  resultColumnWidthRevision?: string;
+}
+
+export interface ResultResidency {
+  resultSessionId?: string;
+  resultClientSessionId?: string;
+  resultAccessedAt?: number;
+  resultEstimatedBytes?: number;
+  resultCacheKey?: string;
+  resultCacheState?: "memory" | "disk" | "missing";
+  resultEvicted?: boolean;
+}
+
+export interface QueryResultRun extends ResultPayload, ResultViewState, ResultResidency {
   id: string;
   /** Source connection retained when the editor switches to another connection. */
   connectionId?: string;
@@ -2054,8 +2263,6 @@ export interface QueryResultRun {
    * 为假时 title 只是系统默认的 `Run N`，结果标签应改用来源名显示。
    */
   customTitle?: boolean;
-  /** Distinguishes successive result payloads that reuse the same run slot. */
-  resultGridRevision?: string;
   /**
    * 结果来源（库名.表名 / 表名），随批次一起保存。
    * 非活动批次的结果 payload 会被回收，因此结果标签命名不能依赖 payload。
@@ -2064,57 +2271,8 @@ export interface QueryResultRun {
   sourceName?: string;
   /** Identifies whether sourceLabel came from a parsed object source or a SQL preamble comment. */
   sourceLabelKind?: QueryResultSourceLabelKind;
-  /**
-   * Logical-result identity for the tab-switch view snapshot cache. Distinct
-   * from `resultGridRevision` (the grid remount key): this one changes on every
-   * dataset replacement, including in-place refresh, and is preserved across
-   * disk eviction/restore. See `dataGridViewStateCache.ts`.
-   */
-  resultViewGeneration?: string;
-  /** Identifies the latest successful refresh for automatic column sizing. */
-  resultColumnWidthRevision?: string;
-  result?: QueryResult;
-  results?: QueryResult[];
-  activeResultIndex?: number;
+  /** Ephemeral per-statement progress for the latest multi-statement execution. */
   batchSqlExecution?: BatchSqlExecution;
-  resultBaseSql?: string;
-  /** Fingerprint of the complete editor document when this result run started. */
-  resultEditorFingerprint?: string;
-  resultSortedSql?: string;
-  resultSortColumn?: string;
-  resultSortColumnIndex?: number;
-  resultSortDirection?: "asc" | "desc";
-  resultSortMode?: "database" | "local";
-  resultLocalSortOriginalRows?: QueryResult["rows"];
-  resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
-  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
-  resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
-  resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
-  orderByInput?: string;
-  resultPageSql?: string;
-  resultPageLimit?: number;
-  resultPageOffset?: number;
-  resultExecutedPageLimit?: number;
-  resultExecutedPageOffset?: number;
-  resultCountSql?: string;
-  resultTotalRowCount?: number;
-  resultTotalRowCountLoading?: boolean;
-  resultSessionId?: string;
-  resultClientSessionId?: string;
-  resultAccessedAt?: number;
-  resultEstimatedBytes?: number;
-  resultCacheKey?: string;
-  resultCacheState?: "memory" | "disk" | "missing";
-  resultEvicted?: boolean;
-  queryAnalysis?: QueryTab["queryAnalysis"];
-  querySourceColumns?: QueryTab["querySourceColumns"];
-  queryWriteTargets?: QueryTab["queryWriteTargets"];
-  resultColumnComments?: QueryTab["resultColumnComments"];
-  resultColumnTypeLabels?: QueryTab["resultColumnTypeLabels"];
-  queryDisplaySourceColumns?: QueryTab["queryDisplaySourceColumns"];
-  queryEditabilityReason?: QueryTab["queryEditabilityReason"];
-  mongoEditTarget?: QueryTab["mongoEditTarget"];
-  tableMeta?: QueryTab["tableMeta"];
   multiDbExecution?: MultiDbResultRunExecution;
 }
 
@@ -2200,6 +2358,7 @@ export interface SqlUnknownQualifier {
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
+  direct_table_sources_only?: boolean;
 }
 
 export interface SqlReferenceAnalysis {
@@ -2357,6 +2516,7 @@ export interface TreeNode {
   database?: string;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
+  sqlServerStatus?: SqlServerDatabaseStatus;
   catalog?: string;
   catalogType?: string;
   linkedServer?: string;
@@ -2459,6 +2619,7 @@ export interface PgPartitionNode {
   isLeaf: boolean;
   rowEstimate?: number;
   totalBytes?: number;
+  tablespace?: string;
   children: PgPartitionNode[];
 }
 
@@ -2569,6 +2730,7 @@ export interface TableStructureEditorDraft {
   includeDdlStorage?: boolean;
   compactDdlSql?: boolean;
   separateDdlIndexes?: boolean;
+  includeDdlSchema?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
@@ -2593,6 +2755,8 @@ export interface TableStructureEditorDraft {
   originalTableOwner?: string;
   columns: import("@/lib/table/tableStructureEditorSql").EditableStructureColumn[];
   indexes: import("@/lib/table/tableStructureEditorSql").EditableStructureIndex[];
+  /** Ordered primary-key column draft ids (#17603); omitted by older drafts. */
+  primaryKeyOrder?: string[];
   foreignKeys: import("@/lib/table/tableStructureEditorSql").EditableStructureForeignKey[];
   constraints?: ConstraintInfo[];
   existingPrimaryKey?: NonNullable<import("@/lib/table/tableStructureEditorSql").BuildTableStructureChangeSqlOptions["primaryKeyChange"]>;
@@ -2699,7 +2863,9 @@ export interface TabUiState {
   page?: Record<string, TabPageUiState>;
 }
 
-export type DatabaseSearchScope = "data" | "structure";
+export type DatabaseSearchScope = "data" | "structure" | "source";
+export type DatabaseSourceKind = "PROCEDURE" | "VIEW" | "FUNCTION";
+export type DatabaseSourceFilter = DatabaseSourceKind | "ALL";
 
 export interface DatabaseSearchResultItem {
   id: string;
@@ -2709,7 +2875,7 @@ export interface DatabaseSearchResultItem {
   matchedColumns: string[];
   preview: string;
   whereInput: string;
-  /** Present for structure-scope hits (column name / comment search). */
+  sourceKind?: DatabaseSourceKind;
   searchScope?: DatabaseSearchScope;
   columnName?: string;
   columnComment?: string;
@@ -2724,6 +2890,7 @@ export interface DatabaseSearchTableTask {
 export interface DatabaseSearchTabState {
   keyword: string;
   searchScope?: DatabaseSearchScope;
+  sourceFilter?: DatabaseSourceFilter;
   selectedObjects?: string[];
   perTableLimit: number;
   progressDone: number;
@@ -2737,7 +2904,15 @@ export interface DatabaseSearchTabState {
   activePerTableLimit: number;
 }
 
-export interface QueryTab {
+export interface DdlViewerColumn {
+  name: string;
+  quoted: boolean;
+}
+
+export interface QueryTab extends ResultPayload, ResultViewState, ResultResidency {
+  /** Ephemeral per-statement progress for the latest multi-statement execution. */
+  batchSqlExecution?: BatchSqlExecution;
+
   isDefaultQuery?: boolean;
   id: string;
   /** Stable creation time used when tabs are displayed in creation order. */
@@ -2796,58 +2971,9 @@ export interface QueryTab {
   externalSqlFileMissing?: boolean;
   originalSql?: string;
   lastExecutedSql?: string;
-  resultBaseSql?: string;
-  /** Fingerprint of the complete editor document when the displayed result started. */
-  resultEditorFingerprint?: string;
-  resultSortedSql?: string;
-  resultSortColumn?: string;
-  resultSortColumnIndex?: number;
-  resultSortDirection?: "asc" | "desc";
-  resultSortMode?: "database" | "local";
-  resultLocalSortOriginalRows?: QueryResult["rows"];
-  resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
-  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
-  resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
-  resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
-  orderByInput?: string;
-  /**
-   * Structured (sort builder) ORDER BY applied on top of `orderByInput`. Kept as
-   * a sibling field so the manual input stays editable while store-side SQL
-   * rebuilds (refresh/export/restore) still reproduce the composite sort.
-   */
-  structuredOrderByInput?: string;
-  resultPageSql?: string;
-  resultPageLimit?: number;
-  resultPageOffset?: number;
-  /**
-   * Pagination of the execution that actually produced (or extended) the
-   * displayed result. `resultPageLimit`/`resultPageOffset` deliberately stay on
-   * the logical first page so a later refresh never re-runs only the appended
-   * tail segment; this pair mirrors the segment that ran instead, which the grid
-   * needs to show the SQL behind the current rows after "load all".
-   */
-  resultExecutedPageLimit?: number;
-  resultExecutedPageOffset?: number;
-  resultCountSql?: string;
-  resultTotalRowCount?: number;
-  resultTotalRowCountLoading?: boolean;
-  resultSessionId?: string;
-  resultClientSessionId?: string;
   /** Ephemeral UI progress for sequential Elasticsearch cursor requests. */
   resultPageJumpProgress?: QueryPageJumpProgress;
-  resultAccessedAt?: number;
-  resultEstimatedBytes?: number;
-  resultCacheKey?: string;
-  resultCacheState?: "memory" | "disk" | "missing";
   pinned?: boolean;
-  result?: QueryResult;
-  results?: QueryResult[];
-  activeResultIndex?: number;
-  /** Distinguishes successive result payloads that reuse the current result slot. */
-  resultGridRevision?: string;
-  /** Logical-result identity for the tab-switch view snapshot cache; see QueryResultRun. */
-  resultViewGeneration?: string;
-  resultColumnWidthRevision?: string;
   resultRuns?: QueryResultRun[];
   activeResultRunId?: string;
   /** Undefined inherits the default on open; false preserves an explicit per-tab opt-out. */
@@ -2865,8 +2991,6 @@ export interface QueryTab {
   redisMonitorActive?: boolean;
   isCancelling?: boolean;
   queryExecutionStartedAt?: number;
-  /** Ephemeral per-statement progress for the latest multi-statement execution. */
-  batchSqlExecution?: BatchSqlExecution;
   editorViewport?: {
     scrollTop: number;
     scrollLeft: number;
@@ -2897,6 +3021,10 @@ export interface QueryTab {
   liveQueryMessages?: QueryMessage[];
   /** Ephemeral result run targeted by the current execution; null means a new run is being produced. */
   executingResultRunId?: string | null;
+  /** Explicit new result tab, kept out of saved runs until the request publishes a result. */
+  pendingResultRun?: QueryResultRun & { previousRunId?: string; parallel?: boolean };
+  /** In-flight editor reads with independent sessions. Never persisted as results. */
+  parallelResultRuns?: QueryResultRun[];
   isExplaining?: boolean;
   explainExecutionId?: string;
   /** Per-run connection session for explain flows that require session state. */
@@ -2938,6 +3066,7 @@ export interface QueryTab {
     | "processlist"
     | "sqlserver-trace"
     | "pl-debug"
+    | "pl-routine"
     | "mysql-dashboard"
     | "postgres-dashboard"
     | "xugu-dashboard"
@@ -2946,6 +3075,7 @@ export interface QueryTab {
     | "plugin-workbench"
     | "plugin-filesystem"
     | "database-search";
+  routineExecutionTarget?: { connectionId: string; database: string; schema?: string | null; objectType: string; objectName: string; packageName?: string | null };
   pluginWorkbench?: {
     /** Host command that created this tab; distinct commands can share a workbench. */
     commandId?: string;
@@ -2980,6 +3110,8 @@ export interface QueryTab {
   structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
+  /** Runtime-only monotonically increasing token requesting a clean-only reload after batch structure refresh. */
+  structureForceSyncVersion?: number;
   structureInitialTarget?: TableStructureEditorTarget;
   /** Runtime-only request to locate an object in the existing read-only properties. */
   objectPropertiesRequest?: {
@@ -3012,6 +3144,8 @@ export interface QueryTab {
     filter?: ObjectBrowserFilter;
     searchQuery?: string;
     viewport?: ObjectBrowserViewport;
+    /** Per-tab DDL switches for the structure preview; the editor settings only seed them. */
+    ddlPreferences?: DdlTextPreferences;
   };
   /** Opened to view object source, including objects without editable source metadata. */
   sourceView?: boolean;
@@ -3029,10 +3163,19 @@ export interface QueryTab {
     schema?: string;
     explicitOwner?: string;
     tableName: string;
+    column?: DdlViewerColumn;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
     displaySource?: string;
+    /** Per-tab DDL display mode (#16751); the editor settings only seed it when the tab opens. */
+    displayMode?: DdlDisplayMode;
+    /** Runtime cache of the raw DDL returned by the backend so toggling display mode never re-queries the DB. */
+    originalSource?: string;
+    /** Runtime cache of the lazily formatted DDL for this tab. */
+    formattedSource?: string;
     separateIndexes?: boolean;
+    /** Per-tab DDL switches (#16698); the editor settings only seed them when the tab opens. */
+    preferences?: DdlTextPreferences;
   };
   /**
    * 「先出 tab 再加载」的中间态：DDL 新标签已经可见，但 DDL 还在路上
@@ -3052,6 +3195,13 @@ export interface QueryTab {
     name: string;
     objectType: ObjectSourceKind;
     signature?: string;
+    /**
+     * 对象草稿：标签页来自侧边栏的「新建」模板，数据库里还没有这个对象。此时 `name`
+     * 只是模板的占位名（`new_procedure`），不代表任何已有对象——用户从没选中过它。
+     * 草稿只创建、不替换：保存只发 CREATE，运行前也不做替换准备；保存成功后
+     * `saveObjectSourceTab` 把标签页改绑到刚创建的对象并去掉本标记。
+     */
+    draft?: boolean;
   };
   /**
    * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
@@ -3061,10 +3211,13 @@ export interface QueryTab {
    * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
    * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
    */
+  objectSourceEditorRevision?: number;
   objectSourceCompileErrors?: {
     name: string;
     objectType: ObjectSourceKind;
-    messages: { attribute: string; line: number; position: number; text: string }[];
+    editorRevision?: number;
+    executionId?: string;
+    messages: { attribute: string; line: number; position: number; text: string; unlocated?: boolean }[];
   };
   /**
    * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次
@@ -3116,21 +3269,6 @@ export interface QueryTab {
     };
   };
   tableComment?: string | null;
-  tableMeta?: {
-    schema?: string;
-    tableName: string;
-    tableType?: string;
-    catalog?: string;
-    database?: string;
-    columns: ColumnInfo[];
-    primaryKeys: string[];
-    /** PostgreSQL table access method (`pg_am.amname`); non-`heap` storage rejects the ctid tuple locator. */
-    accessMethod?: string;
-    /** User-declared row identifier columns, used only when no automatic stable identifier exists. */
-    virtualPrimaryKeys?: string[];
-    /** Physical primary keys used for table-open default sorting; excludes unique and synthetic row identifiers. */
-    physicalPrimaryKeys?: string[];
-  };
   tableMetaUpdatedAt?: number;
   /** 该 tab 的 tableMeta 是哪个连接元数据代次下写入的：disconnect / 关闭数据库 /
    * 死池重连等生命周期边界会让该代次递增，代次失配视同冷缓存（issue #6623 / PR #6640）。 */
@@ -3138,90 +3276,14 @@ export interface QueryTab {
   pendingDataChangeCount?: number;
   /** Ephemeral editor draft that has not yet been applied to the data grid. */
   hasPendingDataEditorDraft?: boolean;
+  /** Ephemeral nested editor draft (e.g. Oracle trigger Full Source dialog) inside a structure tab. */
+  hasPendingNestedDraft?: boolean;
   /** 冷缓存打开表数据时元数据仍在途：行标识未知，编辑/保存必须等待其落地 */
   tableMetaPending?: boolean;
   /** 取消请求单调计数：isCancelling 是瞬态的（取消失败/查询先完成会被清），
    * 需要跨越 executeTabSql 生命周期判断"执行期间用户是否请求过停止"时比对它 */
   cancelRequestCount?: number;
   tableInfoTab?: TableInfoTab;
-  queryAnalysis?: {
-    catalog?: string;
-    catalogQuoted?: boolean;
-    schema?: string;
-    schemaQuoted?: boolean;
-    tableName: string;
-    tableNameQuoted?: boolean;
-    tableAlias?: string;
-    selectStar: boolean;
-    editableSourceKey?: string;
-    multiSource?: boolean;
-    allowInsert?: boolean;
-    allowDelete?: boolean;
-    allowInsertDelete?: boolean;
-    distinct?: boolean;
-    sources?: {
-      key: string;
-      catalog?: string;
-      catalogQuoted?: boolean;
-      schema?: string;
-      schemaQuoted?: boolean;
-      tableName: string;
-      tableNameQuoted?: boolean;
-      alias?: string;
-    }[];
-    columns: {
-      sourceName?: string;
-      sourceNameQuoted?: boolean;
-      sourceQualifier?: string;
-      sourceKey?: string;
-      star?: boolean;
-      resultName: string;
-      expression: string;
-    }[];
-    groupByColumns?: {
-      sourceName?: string;
-      sourceNameQuoted?: boolean;
-      sourceQualifier?: string;
-      sourceKey?: string;
-      star?: boolean;
-      resultName: string;
-      expression: string;
-    }[];
-  };
-  querySourceColumns?: Array<string | undefined>;
-  queryWriteTargets?: Array<{ tableMeta: NonNullable<QueryTab["tableMeta"]>; sourceColumns: Array<string | undefined> }>;
-  /**
-   * Column comments for a multi-source query result (e.g. JOIN), indexed by
-   * result-column ordinal (projection order). Each entry is the comment of the
-   * single base column that result column resolves to; `undefined` when the
-   * column is ambiguous (e.g. an unqualified name present in several sources)
-   * or cannot be resolved back to a base column, so the grid shows no comment
-   * instead of a wrong one. Populated even when the result is not editable
-   * (e.g. multi-table JOIN), so joined results still show column comments.
-   */
-  resultColumnComments?: Array<string | undefined>;
-  /**
-   * Display-only column type labels for multi-source (or otherwise enriched)
-   * query results, indexed by result-column ordinal. Built from resolved base
-   * column metadata so headers can show declared length/precision (e.g.
-   * `varchar(50)`) even when ResultSet `column_types` only carry bare type
-   * names. `undefined` entries fall back to ResultSet / single-table metadata.
-   */
-  resultColumnTypeLabels?: Array<string | undefined>;
-  /**
-   * Display-only result-column to source mapping for multi-source results,
-   * indexed by result-column ordinal. Each entry carries the source identity
-   * (sourceKey + canonical source column name), so comments resolve per source
-   * instead of first-source-wins on name clashes. Unlike querySourceColumns it
-   * is also populated for multi-source results that are not editable, and must
-   * never be used for row identity or editing.
-   */
-  queryDisplaySourceColumns?: Array<QueryResultSourceColumnRef | undefined>;
-  queryEditabilityReason?: "not-select" | "cte" | "set-operation" | "aggregation" | "external-source" | "complex-source" | "computed-columns" | "no-table" | "no-primary-key" | "primary-key-not-returned" | "aliased-columns" | "metadata-unavailable";
-  mongoEditTarget?: {
-    collection: string;
-    idColumn: "_id";
-  };
   /**
    * MongoDB query tabs only. "sql" compiles the editor text to a mongo-shell
    * command before the existing execution path runs it. Absent means shell.
@@ -3232,7 +3294,6 @@ export interface QueryTab {
   mongoBucket?: {
     bucketName: string;
   };
-  resultEvicted?: boolean;
   whereInput?: string;
   previewSql?: string;
   /** Session restore truncated this tab's SQL because it exceeded the persistence cap. */
@@ -3308,6 +3369,8 @@ export interface SavedSqlFile {
   updatedAt: string;
 }
 
+export type SavedSqlTargetUpdate = Pick<SavedSqlFile, "id" | "connectionId" | "database" | "catalog" | "schema" | "folderId" | "orderIndex" | "updatedAt">;
+
 export interface SavedSqlLibrary {
   folders: SavedSqlFolder[];
   files: SavedSqlFile[];
@@ -3317,6 +3380,7 @@ export interface SavedSqlLibrary {
 export type TransferPackageDraft = Pick<OracleRoutinePlanDraft, "identity" | "sourceName" | "sql" | "packageBodySource" | "packageContract" | "confirmPackagePair"> & { reviewedTargetDraft?: boolean };
 
 export interface TransferTaskConfig {
+  createTargetDatabase?: boolean;
   sourceConnectionId: string;
   /** Undefined means the connection's built-in/default catalog. */
   sourceCatalog?: string;
@@ -3334,6 +3398,9 @@ export interface TransferTaskConfig {
   targetTableNameCase: TransferTableNameCase;
   targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
+  /** Omit NOT NULL constraints on non-primary-key columns when creating target tables. */
+  stripNotNull?: boolean;
+  transactionPerTable?: boolean;
   /** 0 selects a batch size automatically. */
   batchSize: number;
   /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */

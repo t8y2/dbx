@@ -44,6 +44,7 @@ function fileContainsCommonDependency(path, moduleExists, readModuleFile) {
 const nativeDriverDirectories = {
   cassandra: "cassandra-go",
   duckdb: "duckdb",
+  "duckdb-2": "duckdb-2",
   hive: "hive-go",
   argo: "argo-go",
   oracle: "oracle-go",
@@ -64,8 +65,11 @@ const nativeDriverDirectories = {
 const crateNativeDriverDirectories = {
   "sqlite-worker": "crates/dbx-sqlite-worker",
 };
-const nativeDriverModules = new Set(["cassandra", "duckdb", "hive", "argo", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "cnosdb", "etcd", "etcd2", "sqlite-worker"]);
+const nativeDriverModules = new Set(["cassandra", "duckdb", "duckdb-2", "hive", "argo", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "cnosdb", "etcd", "etcd2", "sqlite-worker"]);
 const nativeDriverSharedPaths = {
+  // duckdb-2 compiles the same source tree from ../duckdb, so any driver change
+  // must publish both engines.
+  "duckdb-2": ["agents/drivers/duckdb"],
   hive: ["agents/go-common/go-gssapi", "agents/go-common/gohive", "agents/go-common/gosasl"],
   argo: ["agents/go-common/go-gssapi", "agents/go-common/gohive", "agents/go-common/gosasl"],
   zookeeper: ["agents/go-common/go-gssapi", "agents/go-common/gosasl"],
@@ -118,7 +122,7 @@ function classifyModules(versions, options) {
     .filter(({ module }) => module);
 }
 
-export function evaluateAgentVersionBump({ versions, prevVersions = versions, changedFiles, legacyStandaloneModules = new Set(), moduleExists = existsSync, readModuleFile = (path) => readFileSync(path, "utf8"), skipBump = false, manualVersionsChanged = changedFiles.includes(VERSIONS_PATH) }) {
+export function evaluateAgentVersionBump({ versions, prevVersions = versions, changedFiles, legacyStandaloneModules = new Set(), moduleExists = existsSync, readModuleFile = (path) => readFileSync(path, "utf8"), skipBump = false, previousReleaseMissing = false, manualVersionsChanged = changedFiles.includes(VERSIONS_PATH) }) {
   const nextVersions = { ...versions };
   const logs = [];
   let changed = false;
@@ -134,6 +138,16 @@ export function evaluateAgentVersionBump({ versions, prevVersions = versions, ch
 
   if (skipBump) {
     logs.push("Skipping automatic module version bump for migrated first release; versions.json was carried over from dbx-agents.");
+    for (const { moduleName, module } of resolvedModules) {
+      changedModules.push(moduleName);
+      if (module.javaBuild) javaModules.push(moduleName);
+      if (module.nativeBuild) nativeModules.push(moduleName);
+    }
+    return { changed, versions: nextVersions, prevVersions, logs, changedModules, javaModules, nativeModules, reusedModules };
+  }
+
+  if (previousReleaseMissing) {
+    logs.push("Previous release is missing; all modules will be rebuilt from source at their current versions.");
     for (const { moduleName, module } of resolvedModules) {
       changedModules.push(moduleName);
       if (module.javaBuild) javaModules.push(moduleName);
@@ -244,8 +258,8 @@ export function resolveAgentReleaseBaseline({ prevTag, headRef = "HEAD", gitOutp
   };
 }
 
-export function shouldBuildAgentJre(changedFiles, migratedFirstRelease = false) {
-  return migratedFirstRelease || changedFiles.some((file) => JRE_BUILD_PATHS.has(file));
+export function shouldBuildAgentJre(changedFiles, migratedFirstRelease = false, previousReleaseMissing = false) {
+  return migratedFirstRelease || previousReleaseMissing || changedFiles.some((file) => JRE_BUILD_PATHS.has(file));
 }
 
 function parseArgs(argv) {
@@ -254,6 +268,7 @@ function parseArgs(argv) {
     prevTag: "",
     prevVersionsFile: "",
     skipBump: false,
+    previousReleaseMissing: false,
     write: false,
   };
 
@@ -269,6 +284,8 @@ function parseArgs(argv) {
       options.prevVersionsFile = argv[++index] ?? "";
     } else if (arg === "--migrated-first-release") {
       options.migratedFirstRelease = (argv[++index] ?? "") === "true";
+    } else if (arg === "--previous-release-missing") {
+      options.previousReleaseMissing = (argv[++index] ?? "") === "true";
     } else {
       throw new Error(`Unexpected argument: ${arg}`);
     }
@@ -326,6 +343,7 @@ function main() {
     changedFiles,
     legacyStandaloneModules,
     skipBump: options.skipBump,
+    previousReleaseMissing: options.previousReleaseMissing,
     manualVersionsChanged,
   });
 
@@ -338,7 +356,7 @@ function main() {
     writeFileSync(VERSIONS_PATH, versionsJson);
   }
   console.log(versionsJson);
-  const buildJre = shouldBuildAgentJre(baseline.changedFiles, options.migratedFirstRelease);
+  const buildJre = shouldBuildAgentJre(baseline.changedFiles, options.migratedFirstRelease, options.previousReleaseMissing);
   outputStepValues(result, baseline, options.migratedFirstRelease, buildJre);
 }
 

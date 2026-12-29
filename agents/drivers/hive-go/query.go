@@ -44,7 +44,7 @@ func (server *server) executeQuery(options queryOptions) (queryResult, error) {
 	ctx, cancel := queryContext(options.TimeoutSecs)
 	server.setActiveOperation(cancel)
 	defer server.clearActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, effectiveSchema(options)); err != nil {
+	if err := server.applySchemaContext(ctx, connection, options.Database, options.Schema); err != nil {
 		return queryResult{}, err
 	}
 	rows, affected, hasResultSet, err := executeHiveStatement(ctx, connection, sqlText, options.FetchSize)
@@ -104,7 +104,7 @@ func (server *server) executeQueryPage(options queryOptions, requestedPageSize i
 	}
 	ctx, cancel := queryContext(options.TimeoutSecs)
 	server.setActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, effectiveSchema(options)); err != nil {
+	if err := server.applySchemaContext(ctx, connection, options.Database, options.Schema); err != nil {
 		server.clearActiveOperation(cancel)
 		return queryPageResult{}, err
 	}
@@ -215,7 +215,7 @@ func (server *server) fetchQueryPage(sessionID string, requestedPageSize int) (q
 
 func (server *server) readQuerySessionPage(ctx context.Context, state *querySession, pageSize int) ([][]any, bool, bool, error) {
 	state.lastAccessed = time.Now()
-	values := make([][]any, 0, min(pageSize, state.remaining))
+	values := make([][]any, 0, minOf(pageSize, state.remaining))
 	if state.pending != nil && state.remaining > 0 {
 		values = append(values, state.pending)
 		state.pending = nil
@@ -307,7 +307,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 	ctx, cancel := queryContext(intParam(params, "timeoutSecs"))
 	server.setActiveOperation(cancel)
 	defer server.clearActiveOperation(cancel)
-	if err := server.applySchemaContext(ctx, connection, firstNonEmpty(stringParam(params, "schema"), stringParam(params, "database"))); err != nil {
+	if err := server.applySchemaContext(ctx, connection, server.executionDatabase(params), stringParam(params, "schema")); err != nil {
 		return queryResult{}, err
 	}
 
@@ -326,7 +326,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 					return queryResult{}, execErr
 				}
 				count, _ := result.RowsAffected()
-				affected += max(count, 0)
+				affected += maxOf(count, 0)
 			}
 			if err := tx.Commit(); err != nil {
 				return queryResult{}, err
@@ -350,7 +350,7 @@ func (server *server) executeStatements(params map[string]json.RawMessage, trans
 			return queryResult{}, err
 		}
 		count, _ := result.RowsAffected()
-		affected += max(count, 0)
+		affected += maxOf(count, 0)
 	}
 	return emptyQueryResult(affected, started), nil
 }
@@ -381,8 +381,21 @@ func emptyQueryResult(affected int64, started time.Time) queryResult {
 	}
 }
 
-func (server *server) applySchemaContext(ctx context.Context, connection *sql.Conn, schema string) error {
-	schema = strings.TrimSpace(schema)
+func (server *server) applySchemaContext(ctx context.Context, connection *sql.Conn, database, schema string) error {
+	if server.config.isKyuubiTrino() {
+		if strings.TrimSpace(schema) == "" {
+			if strings.TrimSpace(database) == "" {
+				return nil
+			}
+			// Trino cannot USE a catalog alone. Its metadata schema keeps
+			// SHOW SCHEMAS and schema-qualified queries in this catalog
+			// without inheriting the previous session's business schema.
+			schema = "information_schema"
+		}
+		_, err := connection.ExecContext(ctx, "USE "+server.qualifiedName(database, schema))
+		return err
+	}
+	schema = firstNonEmpty(schema, database)
 	if schema == "" || strings.EqualFold(schema, server.config.Database) {
 		return nil
 	}
@@ -409,7 +422,7 @@ func queryColumnMetadata(rows *sql.Rows) ([]string, []string, error) {
 }
 
 func readSQLRows(rows *sql.Rows, columnTypes []string, limit int) ([][]any, bool, error) {
-	values := make([][]any, 0, min(limit, defaultFetchSize))
+	values := make([][]any, 0, minOf(limit, defaultFetchSize))
 	for len(values) < limit {
 		row, ok, err := nextSQLRow(rows, columnTypes)
 		if err != nil {
@@ -488,7 +501,7 @@ func executeHiveStatement(
 	}
 	var nonQuery *gohive.NonQueryResult
 	if errors.As(err, &nonQuery) {
-		return nil, max(nonQuery.AffectedRows, 0), false, nil
+		return nil, maxOf(nonQuery.AffectedRows, 0), false, nil
 	}
 	return nil, 0, false, err
 }
@@ -517,10 +530,6 @@ func (server *server) effectiveFetchSize() int {
 		return server.config.FetchSize
 	}
 	return defaultFetchSize
-}
-
-func effectiveSchema(options queryOptions) string {
-	return firstNonEmpty(options.Schema, options.Database)
 }
 
 func trimStatementSQL(sqlText string) string {

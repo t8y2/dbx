@@ -1,4 +1,20 @@
-import type { QueryResult } from "@/types/database";
+import type { QueryResult, QueryTab } from "@/types/database";
+import { hasShortDataGridSqlPage } from "@/lib/dataGrid/dataGridPagination";
+
+/** A SQL LIMIT can exhaust the driver while leaving more rows in the original query. */
+export function isBatchResultIncomplete(result: QueryResult, tab: QueryTab): boolean {
+  if (result.truncated || result.has_more || result.page_has_more) return true;
+  const page = result.sqlPage;
+  const active = tab.result === result;
+  const offset = page?.offset ?? (active ? tab.resultPageOffset : undefined) ?? 0;
+  if (offset > 0) return true;
+  if (result.page_has_more === false) return false;
+  const total = active ? tab.resultTotalRowCount : undefined;
+  if (total !== undefined) return total > result.rows.length;
+  if (page?.exactQueryRowBound !== undefined && result.rows.length >= page.exactQueryRowBound) return false;
+  const limit = page?.executedLimit ?? (active ? (tab.resultExecutedPageLimit ?? tab.resultPageLimit) : undefined);
+  return limit !== undefined && !hasShortDataGridSqlPage({ rowCount: result.rows.length, executedPageLimit: limit, executedPageOffset: page?.executedOffset ?? (active ? tab.resultExecutedPageOffset : undefined) });
+}
 
 /** The extra row proves availability but must never enter the displayed result. */
 export function trimQueryPageProbe<T extends QueryResult>(result: T, pageLimit: number): T {
@@ -12,6 +28,7 @@ export function trimQueryPageProbe<T extends QueryResult>(result: T, pageLimit: 
     spatial_values: result.spatial_values?.slice(0, pageLimit),
     large_value_cells: result.large_value_cells?.filter((cell) => cell.row_index < pageLimit),
     raw_key_cells: result.raw_key_cells?.filter((cell) => cell.row_index < pageLimit),
+    raw_blob_cells: result.raw_blob_cells?.filter((cell) => cell.row_index < pageLimit),
     // Keep discarded preview refs owned by the result until its normal cleanup.
     large_value_refs: result.large_value_refs,
   };
@@ -31,6 +48,7 @@ export function stripPaginationRowNumber(result: QueryResult, column: string | u
     spatial_columns: result.spatial_columns?.filter((column) => column.column_index < index),
     large_value_cells: result.large_value_cells?.filter((cell) => cell.column_index < index),
     raw_key_cells: result.raw_key_cells?.filter((cell) => cell.column_index < index),
+    raw_blob_cells: result.raw_blob_cells?.filter((cell) => cell.column_index < index),
     hidden_column_indexes: result.hidden_column_indexes?.filter((columnIndex) => columnIndex < index),
   };
 }

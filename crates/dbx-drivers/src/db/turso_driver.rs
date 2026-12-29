@@ -7,10 +7,11 @@ use super::{
     apply_http_proxy, apply_tls_certificates_for_driver, binary_value_to_json, http_client_builder,
     with_connection_timeout,
 };
-use crate::sql::starts_with_executable_sql_keyword;
+use crate::models::connection::DatabaseType;
+use crate::sql::{split_sql_statements_for_database, starts_with_executable_sql_keyword};
 use crate::types::{
-    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, TableInfo,
-    TriggerInfo,
+    ColumnInfo, DatabaseInfo, ForeignKeyInfo, IndexInfo, ObjectSource, ObjectSourceKind, QueryResult, RawBlobCell,
+    TableInfo, TriggerInfo,
 };
 
 #[derive(Clone)]
@@ -376,14 +377,14 @@ pub async fn execute_query_with_max_rows(
 
     // Split multi-statement SQL: each statement in the pipeline is part of a
     // single implicit transaction, so BEGIN/INSERT/COMMIT must travel together.
-    let statements: Vec<&str> = split_sql_statements(sql);
+    let statements = split_sql_statements(sql);
     let is_reader = statements.len() == 1
-        && starts_with_executable_sql_keyword(statements[0], &["SELECT", "PRAGMA", "EXPLAIN", "WITH"]);
+        && starts_with_executable_sql_keyword(&statements[0], &["SELECT", "PRAGMA", "EXPLAIN", "WITH"]);
 
     // Single-statement transaction control: Turso pipelines are implicitly
     // auto-committed, so standalone BEGIN/COMMIT/ROLLBACK are no-ops.
     let is_tx_control = statements.len() == 1
-        && starts_with_executable_sql_keyword(statements[0], &["BEGIN", "COMMIT", "ROLLBACK", "START", "END"]);
+        && starts_with_executable_sql_keyword(&statements[0], &["BEGIN", "COMMIT", "ROLLBACK", "START", "END"]);
 
     if is_tx_control {
         return Ok(QueryResult {
@@ -393,6 +394,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: 0,
@@ -408,10 +410,10 @@ pub async fn execute_query_with_max_rows(
     }
 
     if is_reader {
-        let result = query_inner(client, statements[0]).await?;
+        let result = query_inner(client, &statements[0]).await?;
         Ok(query_result_from_turso_result(result, start.elapsed().as_millis(), max_rows))
     } else if statements.len() == 1 {
-        let affected_rows = execute_inner(client, statements[0]).await?;
+        let affected_rows = execute_inner(client, &statements[0]).await?;
         Ok(QueryResult {
             columns: vec![],
             column_types: Vec::new(),
@@ -419,6 +421,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows,
@@ -433,6 +436,7 @@ pub async fn execute_query_with_max_rows(
         })
     } else {
         // Batch multiple statements into a single pipeline for transactional integrity
+        let statements: Vec<&str> = statements.iter().map(String::as_str).collect();
         let result_set = send_pipeline_batch(client, &statements).await?;
         let affected = result_set.affected_row_count.unwrap_or(0);
         Ok(QueryResult {
@@ -442,6 +446,7 @@ pub async fn execute_query_with_max_rows(
             column_sortables: vec![],
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -457,37 +462,10 @@ pub async fn execute_query_with_max_rows(
     }
 }
 
-/// Split SQL text on statement boundaries (naive split on `;` that respects
-/// basic quoting; sufficient for the multi-statement batching use case).
-fn split_sql_statements(sql: &str) -> Vec<&str> {
-    let trimmed = sql.trim();
-    if trimmed.is_empty() {
-        return vec![];
-    }
-    let mut stmts: Vec<&str> = Vec::new();
-    let mut start = 0;
-    let bytes = trimmed.as_bytes();
-    let mut in_single = false;
-    let mut in_double = false;
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
-            b'\'' if !in_double => in_single = !in_single,
-            b'"' if !in_single => in_double = !in_double,
-            b';' if !in_single && !in_double => {
-                let stmt = trimmed[start..i].trim();
-                if !stmt.is_empty() {
-                    stmts.push(stmt);
-                }
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let last = trimmed[start..].trim();
-    if !last.is_empty() && last != ";" {
-        stmts.push(last);
-    }
-    stmts
+/// Split SQL text with the shared SQLite-family splitter, which keeps
+/// `CREATE TRIGGER ... BEGIN ...; END;` bodies in one statement.
+fn split_sql_statements(sql: &str) -> Vec<String> {
+    split_sql_statements_for_database(sql, DatabaseType::Turso)
 }
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
@@ -569,15 +547,35 @@ async fn send_pipeline_batch(client: &TursoClient, statements: &[&str]) -> Resul
 struct TursoExtractedResult {
     columns: Vec<String>,
     values: Vec<Vec<serde_json::Value>>,
+    raw_blob_cells: Option<Vec<RawBlobCell>>,
     #[allow(dead_code)]
     rows_written: Option<u64>,
 }
 
 fn extract_result(result_set: TursoResultSet) -> TursoExtractedResult {
     let columns: Vec<String> = result_set.cols.iter().map(|c| c.name.clone()).collect();
-    let values: Vec<Vec<serde_json::Value>> =
-        result_set.rows.into_iter().map(|row| row.into_iter().map(turso_value_to_json).collect()).collect();
-    TursoExtractedResult { columns, values, rows_written: result_set.rows_written }
+    let mut locators = super::SqliteBlobLocators::default();
+    let values = result_set
+        .rows
+        .into_iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            row.into_iter()
+                .enumerate()
+                .map(|(column_index, value)| {
+                    if value.value_type == "blob" {
+                        let (display, bytes) =
+                            value.base64.as_deref().map(hrana_blob_to_json).unwrap_or((serde_json::Value::Null, None));
+                        locators.record(row_index, column_index, bytes.as_deref());
+                        display
+                    } else {
+                        turso_value_to_json(value)
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    TursoExtractedResult { columns, values, raw_blob_cells: locators.finish(), rows_written: result_set.rows_written }
 }
 
 fn turso_value_to_json(v: TursoValue) -> serde_json::Value {
@@ -597,17 +595,16 @@ fn turso_value_to_json(v: TursoValue) -> serde_json::Value {
             .value
             .map(|val| serde_json::Value::String(val.as_str().unwrap_or("").to_string()))
             .unwrap_or(serde_json::Value::Null),
-        "blob" => v.base64.as_deref().map(hrana_blob_to_json).unwrap_or(serde_json::Value::Null),
         "null" => serde_json::Value::Null,
         _ => v.value.unwrap_or(serde_json::Value::Null),
     }
 }
 
-fn hrana_blob_to_json(encoded: &str) -> serde_json::Value {
-    STANDARD_NO_PAD
-        .decode(encoded.trim_end_matches('='))
-        .map(|bytes| binary_value_to_json(&bytes))
-        .unwrap_or_else(|_| serde_json::Value::String(encoded.to_string()))
+fn hrana_blob_to_json(encoded: &str) -> (serde_json::Value, Option<Vec<u8>>) {
+    match STANDARD_NO_PAD.decode(encoded.trim_end_matches('=')) {
+        Ok(bytes) => (binary_value_to_json(&bytes), Some(bytes)),
+        Err(_) => (serde_json::Value::String(encoded.to_string()), None),
+    }
 }
 
 fn query_result_from_turso_result(
@@ -619,6 +616,9 @@ fn query_result_from_turso_result(
     let truncated = result.values.len() > row_limit;
     if truncated {
         result.values.truncate(row_limit);
+        if let Some(cells) = &mut result.raw_blob_cells {
+            cells.retain(|cell| cell.row_index < row_limit);
+        }
     }
     QueryResult {
         columns: result.columns,
@@ -627,6 +627,7 @@ fn query_result_from_turso_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: result.raw_blob_cells,
         spatial_values: vec![],
         rows: result.values,
         affected_rows: 0,
@@ -692,6 +693,7 @@ mod tests {
                 vec![serde_json::json!(1), serde_json::json!("Ada")],
                 vec![serde_json::json!(2), serde_json::json!("Linus")],
             ],
+            raw_blob_cells: Some(Vec::new()),
             rows_written: None,
         };
 
@@ -723,6 +725,24 @@ mod tests {
         assert_eq!(split_sql_statements("  ;  "), Vec::<&str>::new());
         assert_eq!(split_sql_statements("SELECT 'a;b' AS x"), vec!["SELECT 'a;b' AS x"]);
         assert_eq!(split_sql_statements("SELECT \"a;b\" AS x; SELECT 2"), vec!["SELECT \"a;b\" AS x", "SELECT 2"]);
+    }
+
+    #[test]
+    fn split_sql_statements_keeps_trigger_body_together() {
+        let trigger = "CREATE TRIGGER orders_audit AFTER INSERT ON orders\nBEGIN\n  INSERT INTO audit VALUES (NEW.id);\n  UPDATE stats SET n = n + 1;\nEND;";
+        let sql =
+            format!("CREATE TABLE orders(id INTEGER PRIMARY KEY);\n{trigger}\nINSERT INTO orders DEFAULT VALUES;");
+        assert_eq!(
+            split_sql_statements(&sql),
+            vec!["CREATE TABLE orders(id INTEGER PRIMARY KEY)", trigger, "INSERT INTO orders DEFAULT VALUES"]
+        );
+    }
+
+    #[test]
+    fn split_sql_statements_keeps_trigger_with_quoted_end_identifier_together() {
+        let trigger =
+            "CREATE TRIGGER t AFTER INSERT ON a BEGIN INSERT INTO [END] VALUES (1); DELETE FROM `BEGIN`; END;";
+        assert_eq!(split_sql_statements(&format!("{trigger} SELECT 1;")), vec![trigger, "SELECT 1"]);
     }
 
     #[test]
@@ -776,7 +796,7 @@ mod tests {
                         "rows": [[
                             { "type": "float", "value": 1.5 },
                             { "type": "integer", "value": "42" },
-                            { "type": "text", "value": "abc" },
+                            { "type": "text", "value": "0xcafe" },
                             { "type": "blob", "base64": "yv4" },
                             { "type": "null" }
                         ]]
@@ -792,24 +812,29 @@ mod tests {
             .and_then(|result| result.response)
             .and_then(|response| response.result)
             .expect("Hrana pipeline response should contain a result set");
-        let result = extract_result(result_set);
+        let result = query_result_from_turso_result(extract_result(result_set), 0, None);
 
         assert_eq!(
-            result.values,
+            result.rows,
             vec![vec![
                 serde_json::json!(1.5),
                 serde_json::json!(42),
-                serde_json::json!("abc"),
+                serde_json::json!("0xcafe"),
                 serde_json::json!("0xcafe"),
                 serde_json::Value::Null,
             ]]
+        );
+        assert!(result.raw_key_cells.is_empty());
+        assert_eq!(
+            result.raw_blob_cells,
+            Some(vec![RawBlobCell { row_index: 0, column_index: 3, hex: Some("cafe".into()) }])
         );
     }
 
     #[test]
     fn turso_blob_decoder_handles_padding_and_invalid_input() {
-        assert_eq!(hrana_blob_to_json("yv4="), serde_json::json!("0xcafe"));
-        assert_eq!(hrana_blob_to_json("not base64"), serde_json::json!("not base64"));
+        assert_eq!(hrana_blob_to_json("yv4="), (serde_json::json!("0xcafe"), Some(vec![0xca, 0xfe])));
+        assert_eq!(hrana_blob_to_json("not base64"), (serde_json::json!("not base64"), None));
     }
 
     #[test]
@@ -840,6 +865,7 @@ mod tests {
         let result = TursoExtractedResult {
             columns: vec!["sql".to_string()],
             values: vec![vec![serde_json::json!("CREATE TABLE t (id INTEGER)")]],
+            raw_blob_cells: Some(Vec::new()),
             rows_written: None,
         };
         assert_eq!(first_string_cell(result).unwrap(), "CREATE TABLE t (id INTEGER)");
@@ -847,7 +873,12 @@ mod tests {
 
     #[test]
     fn first_string_cell_empty_returns_error() {
-        let result = TursoExtractedResult { columns: vec!["sql".to_string()], values: vec![], rows_written: None };
+        let result = TursoExtractedResult {
+            columns: vec!["sql".to_string()],
+            values: vec![],
+            raw_blob_cells: Some(Vec::new()),
+            rows_written: None,
+        };
         assert!(first_string_cell(result).is_err());
     }
 
@@ -868,6 +899,7 @@ mod tests {
         let result = TursoExtractedResult {
             columns: vec!["x".to_string()],
             values: vec![vec![serde_json::json!(1)], vec![serde_json::json!(2)]],
+            raw_blob_cells: Some(Vec::new()),
             rows_written: None,
         };
 

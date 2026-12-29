@@ -149,7 +149,7 @@ func configureRuntimeParallelism() {
 		}
 	}
 	if strings.TrimSpace(os.Getenv("GOMAXPROCS")) == "" {
-		runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
+		runtime.GOMAXPROCS(minOf(runtime.NumCPU(), 4))
 	}
 }
 
@@ -398,13 +398,13 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		result, err := server.listDatabases()
 		return result, false, err
 	case "list_schemas":
-		result, err := server.listSchemas(stringSliceParam(params, "visible_schemas"))
+		result, err := server.listSchemas(stringParam(params, "database"), stringSliceParam(params, "visible_schemas"))
 		return result, false, err
 	case "list_tables":
-		result, err := server.listTables(stringParam(params, "schema"), metadataListConstraintsFromParams(params))
+		result, err := server.listTables(stringParam(params, "database"), stringParam(params, "schema"), metadataListConstraintsFromParams(params))
 		return result, false, err
 	case "get_table_comment":
-		result, err := server.getTableComment(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getTableComment(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"))
 		return result, false, err
 	case "list_objects":
 		result, err := server.listObjects(
@@ -424,7 +424,7 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		result, err := server.completionAssistantSearch(input)
 		return result, false, err
 	case "get_columns":
-		result, err := server.getColumns(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getColumns(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"))
 		return result, false, err
 	case "list_indexes":
 		return []indexInfo{}, false, nil
@@ -443,16 +443,16 @@ func (server *server) dispatch(method string, params map[string]json.RawMessage)
 		)
 		return result, false, err
 	case "get_table_ddl":
-		result, err := server.getTableDDL(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := server.getTableDDL(stringParam(params, "database"), stringParam(params, "schema"), stringParam(params, "table"), firstNonEmpty(stringParam(params, "object_type"), stringParam(params, "objectType")))
 		return result, false, err
 	case "get_explain_info":
-		result, err := server.getExplainInfo(stringParam(params, "sql"))
+		result, err := server.getExplainInfo(params)
 		return map[string]any{"plan": result, "has_actual_stats": false}, false, err
 	case "execute_query":
-		result, err := server.executeQuery(queryOptionsFromParams(params))
+		result, err := server.executeQuery(server.queryOptionsFromParams(params))
 		return result, false, err
 	case "execute_query_page", "start_table_read":
-		result, err := server.executeQueryPage(queryOptionsFromParams(params), intParam(params, "pageSize"))
+		result, err := server.executeQueryPage(server.queryOptionsFromParams(params), intParam(params, "pageSize"))
 		return result, false, err
 	case "fetch_query_page", "fetch_table_read_page":
 		result, err := server.fetchQueryPage(stringParam(params, "sessionId"), intParam(params, "pageSize"))
@@ -564,10 +564,20 @@ func (server *server) cancelActiveQuery() {
 	}
 }
 
-func queryOptionsFromParams(params map[string]json.RawMessage) queryOptions {
+// Resolve the configured catalog only at the execution RPC boundary. Internal
+// metadata queries must not change the session or depend on USE permissions.
+func (server *server) executionDatabase(params map[string]json.RawMessage) string {
+	database := stringParam(params, "database")
+	if server.config.isKyuubiTrino() {
+		return firstNonEmpty(database, server.config.Database)
+	}
+	return database
+}
+
+func (server *server) queryOptionsFromParams(params map[string]json.RawMessage) queryOptions {
 	return queryOptions{
 		SQL:         stringParam(params, "sql"),
-		Database:    stringParam(params, "database"),
+		Database:    server.executionDatabase(params),
 		Schema:      stringParam(params, "schema"),
 		MaxRows:     intParam(params, "maxRows"),
 		FetchSize:   intParam(params, "fetchSize"),

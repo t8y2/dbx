@@ -13,6 +13,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
+import com.dbx.agent.PartitionInfo;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.TriggerInfo;
 import com.dbx.agent.test.JdbcMetadataSqlFake;
@@ -1053,6 +1054,111 @@ class DamengAgentMetadataTest {
     }
 
     @Test
+    void restrictedSchemaBrowserFallsBackToTablesForExactTriggerDiscovery() {
+        assertSchemaBrowserFallback(new SQLException("没有[SYS.ALL_OBJECTS]对象的查询权限", "28000", -5504));
+    }
+
+    @Test
+    void schemaBrowserFallsBackToTablesWhenAllObjectsViewIsMissing() {
+        assertSchemaBrowserFallback(missingCatalogViewError("ALL_OBJECTS"));
+    }
+
+    private static void assertSchemaBrowserFallback(SQLException catalogError) {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "APPXDATA", "other owner"),
+                List.of("B", "TABLE", "APP_DATA", "visible"),
+                List.of("C", "TRIGGER", "APP_DATA", "not a JDBC table")
+            ),
+            null, catalogError
+        ));
+        String request = """
+            {"id":1,"method":"list_objects","params":{"schema":"APP_DATA","identity_mode":"exact",
+             "object_types":["TABLE","VIEW","MATERIALIZED_VIEW","PROCEDURE","FUNCTION","TRIGGER",
+                             "SEQUENCE","PACKAGE","PACKAGE_BODY","TYPE","TYPE_BODY"]}}
+            """;
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request)).getAsJsonObject();
+        Assertions.assertFalse(response.has("error"), response.toString());
+        ObjectInfo[] objects = new Gson().fromJson(response.get("result"), ObjectInfo[].class);
+        Assertions.assertEquals(1, objects.length);
+        Assertions.assertEquals("B", objects[0].getName());
+        Assertions.assertEquals("APP_DATA", objects[0].getSchema());
+        Assertions.assertEquals("TABLE", objects[0].getObject_type());
+        Assertions.assertEquals("visible", objects[0].getComment());
+        Assertions.assertEquals(List.of("catalog=null,schema=APP\\_DATA,table=%,types=null"), calls);
+    }
+
+    @Test
+    void restrictedExactDiscoveryFiltersOwnerBeforePaging() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls,
+            List.of(
+                List.of("A", "TABLE", "app", "keep"),
+                List.of("B", "TABLE", "APP", "skip"),
+                List.of("C", "TABLE", "APP", "keep"),
+                List.of("D", "TABLE", "APP", "keep")
+            ),
+            null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        List<ObjectInfo> page = agent.listObjects("APP",
+            new MetadataListConstraints("keep", 1, 1, List.of("TABLE", "TRIGGER")), MetadataReadOptions.EXACT);
+        Assertions.assertEquals(List.of("D"), page.stream().map(ObjectInfo::getName).toList());
+    }
+
+    @Test
+    void restrictedExactReadsOutsideMixedTriggerDiscoveryStillRequireDictionary() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), null, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        for (List<String> types : List.of(List.of("TRIGGER"), List.of("TABLE"), List.of("TRIGGER", "PROCEDURE"),
+                List.of("TABLE", "TRIGGER", "INDEX"))) {
+            Assertions.assertThrows(RuntimeException.class, () -> agent.listObjects("APP",
+                new MetadataListConstraints(null, null, null, types), MetadataReadOptions.EXACT));
+        }
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotFallbackForMissingUserTable() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        SQLException missingTable = missingCatalogViewError("APP.ORDERS");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, missingTable));
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        Assertions.assertSame(missingTable, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+    }
+
+    @Test
+    void exactMixedDiscoveryDoesNotHideTimeoutOrJdbcFailure() {
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        MetadataListConstraints mixed = new MetadataListConstraints(null, null, null, List.of("TABLE", "TRIGGER"));
+        SQLException timeout = new SQLException("ALL_OBJECTS timed out", "HYT00");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(new ArrayList<>(), calls, List.of(), null, timeout));
+        Assertions.assertSame(timeout, Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT)).getCause());
+        Assertions.assertTrue(calls.isEmpty());
+
+        SQLException failure = new SQLException("getTables failed");
+        TestSupport.setPrivateConnection(agent, restrictedTableConnection(
+            new ArrayList<>(), calls, List.of(), failure, "没有[ALL_OBJECTS]对象的查询权限"
+        ));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class,
+            () -> agent.listObjects("APP", mixed, MetadataReadOptions.EXACT));
+        Assertions.assertSame(failure, error.getCause());
+        Assertions.assertEquals(1, error.getSuppressed().length);
+    }
+
+    @Test
     void appliesConstraintsToRestrictedSchemaObjectFallback() {
         DamengAgent agent = new DamengAgent();
         TestSupport.setPrivateConnection(agent, restrictedTableConnection(
@@ -1365,6 +1471,9 @@ class DamengAgentMetadataTest {
                         }
                         return defaultValue(statementMethod.getReturnType());
                     });
+                }
+                if (sql.contains("SYS.SYSTEXTS")) {
+                    return metadataStatement(List.of());
                 }
                 if (sql.contains("ALL_VIEWS")) {
                     return metadataStatement(List.of(List.of("SELECT 2 AS ID FROM DUAL")));
@@ -1703,6 +1812,43 @@ class DamengAgentMetadataTest {
 
         Assertions.assertTrue(source.getSource().startsWith("CREATE OR REPLACE PACKAGE BODY"), source.getSource());
         Assertions.assertTrue(source.isEditable());
+    }
+
+    @Test
+    void viewFallbackPreservesOriginalDefinitionBeforeNormalizedBody() {
+        DamengAgent agent = new DamengAgent();
+        List<String> sqls = new ArrayList<>();
+        List<String> params = new ArrayList<>();
+        String ddl = "/* app */ create or replace view APP.V_ACTIVE_USERS as\n"
+            + "select id from users\n-- where retired = 0";
+        TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+            missingDbmsMetadataPackageError(), sqls, List.of(), null,
+            List.of(List.of(ddl), List.of("SELECT ID FROM USERS")), null, params));
+
+        ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+
+        Assertions.assertEquals(ddl, source.getSource());
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS"), params);
+        String sql = sqls.stream().filter(q -> q.contains("SYS.SYSTEXTS")).findFirst().orElseThrow();
+        Assertions.assertTrue(sql.contains("OBJECT_TYPE = 'VIEW'") && sql.contains("SEQNO = 0"), sql);
+        Assertions.assertEquals(ddl, agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+        Assertions.assertEquals(List.of("APP", "V_ACTIVE_USERS", "APP", "V_ACTIVE_USERS"), params);
+        Assertions.assertTrue(sqls.stream().noneMatch(q -> q.contains("FROM ALL_VIEWS")));
+    }
+
+    @Test
+    void viewFallbackRejectsOtherDeclarationsAndHandlesMissingSystemTexts() {
+        for (SQLException error : new SQLException[] {null, missingCatalogViewError("SYS.SYSTEXTS")}) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, catalogFallbackConnection(
+                missingDbmsMetadataPackageError(), new ArrayList<>(), List.of(), null,
+                List.of(List.of("CREATE TABLE APP.V_ACTIVE_USERS(ID INT)")), error));
+            ObjectSource source = agent.getObjectSource("APP", "V_ACTIVE_USERS", "VIEW");
+            Assertions.assertTrue(source.getSource().contains("SELECT 1 AS ID FROM DUAL"));
+            Assertions.assertEquals("CREATE VIEW \"APP\".\"V_ACTIVE_USERS\" AS SELECT 1 AS ID FROM DUAL;",
+                agent.getTableDdl("APP", "V_ACTIVE_USERS"));
+            Assertions.assertFalse(source.isEditable());
+        }
     }
 
     @Test
@@ -2229,6 +2375,107 @@ class DamengAgentMetadataTest {
             }
             if ("close".equals(name) || "isClosed".equals(name)) {
                 return "isClosed".equals(name) ? Boolean.FALSE : null;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
+    void fallsBackToExactJdbcColumnsWhenDm8CannotResolveTypeWithLength() {
+        SQLException failure = new SQLException("第17 行附近出现错误:\n无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            Assertions.assertArrayEquals(new Object[]{null, "APP!_1", "T!%A", "%"}, args);
+            List<String> labels = List.of("TABLE_SCHEM", "TABLE_NAME", "COLUMN_NAME", "TYPE_NAME", "COLUMN_SIZE",
+                "DECIMAL_DIGITS", "IS_NULLABLE", "COLUMN_DEF", "IS_AUTOINCREMENT", "REMARKS");
+            Object[][] rows = {
+                {"APPX1", "T%A", "OTHER_OWNER"}, {"APP_1", "TBA", "OTHER_TABLE"},
+                {"APP_1", "T%A", "ID", "INT", 10, 0, "NO", null, "NO", "编号"},
+                {"APP_1", "T%A", "LABEL", "VARCHAR2", 32, 7, "YES", "'默认'", "NO", "标签"},
+                {"APP_1", "T%A", "AMOUNT", "DECIMAL", 12, 2, "NO", "0", "NO", "金额"},
+                {"APP_1", "T%A", "CODE", "VARCHAR", 16, 0, "YES", null, "NO", "编码"}
+            };
+            int[] index = {-1};
+            return proxy(ResultSet.class, (read, key) -> switch (read.getName()) {
+                case "next" -> ++index[0] < rows.length;
+                case "getString", "getObject" -> rows[index[0]][labels.indexOf(key[0])];
+                default -> defaultValue(read.getReturnType());
+            });
+        }));
+
+        List<ColumnInfo> columns = agent.getColumns("APP_1", "T%A");
+        Assertions.assertEquals(List.of("ID", "LABEL", "AMOUNT", "CODE"), columns.stream().map(ColumnInfo::getName).toList());
+        Assertions.assertTrue(columns.get(0).getIs_primary_key());
+        Assertions.assertEquals("identity", columns.get(0).getExtra());
+        Assertions.assertFalse(columns.get(0).getIs_nullable());
+        Assertions.assertTrue(columns.get(1).getIs_nullable());
+        Assertions.assertEquals("VARCHAR2(32 CHAR)", columns.get(1).getData_type());
+        Assertions.assertEquals(32, columns.get(1).getCharacter_maximum_length());
+        Assertions.assertEquals("'默认'", columns.get(1).getColumn_default());
+        Assertions.assertEquals("标签", columns.get(1).getComment());
+        Assertions.assertEquals("DECIMAL(12,2)", columns.get(2).getData_type());
+        Assertions.assertEquals(12, columns.get(2).getNumeric_precision());
+        Assertions.assertEquals(2, columns.get(2).getNumeric_scale());
+        Assertions.assertEquals("VARCHAR(16 BYTE)", columns.get(3).getData_type());
+    }
+
+    @Test
+    void doesNotRetryUnrelatedColumnErrors() {
+        for (SQLException failure : List.of(
+            new SQLException("无法解析的成员访问表达式[OTHER_FUNCTION]", "22000", -2207),
+            new SQLException("SF_GET_TYPE_WITH_LENGTH", "42000", -2106),
+            new SQLNonTransientConnectionException("SF_GET_TYPE_WITH_LENGTH", "08006", -2207)
+        )) {
+            DamengAgent agent = new DamengAgent();
+            TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+                throw new AssertionError("不应重试 JDBC 列查询");
+            }));
+            RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+            Assertions.assertSame(failure, error.getCause());
+        }
+    }
+
+    @Test
+    void keepsOriginalColumnErrorWhenJdbcCannotSeeTheTable() {
+        SQLException failure = new SQLException("无法解析的成员访问表达式[SF_GET_TYPE_WITH_LENGTH]", "22000", -2207);
+        DamengAgent agent = new DamengAgent();
+        List<String> calls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> {
+            calls.add(method.getName());
+            return metadataResultSet(List.of());
+        }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertEquals(List.of("getColumns"), calls);
+        Assertions.assertSame(failure, error.getCause());
+    }
+
+    @Test
+    void preservesBothErrorsWhenJdbcColumnFallbackFails() {
+        SQLException failure = new SQLException("字典查询失败");
+        failure.setNextException(new SQLException("Cannot resolve [sf_get_type_with_length]", "22000", -2207));
+        SQLException jdbcFailure = new SQLException("JDBC 列查询失败");
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, columnFailureConnection(failure, (method, args) -> { throw jdbcFailure; }));
+        RuntimeException error = Assertions.assertThrows(RuntimeException.class, () -> agent.getColumns("APP", "T"));
+        Assertions.assertSame(jdbcFailure, error.getCause());
+        Assertions.assertArrayEquals(new Throwable[]{failure}, jdbcFailure.getSuppressed());
+    }
+
+    private static Connection columnFailureConnection(SQLException failure, MethodHandler getColumns) {
+        DatabaseMetaData metadata = proxy(DatabaseMetaData.class, (method, args) -> switch (method.getName()) {
+            case "getSearchStringEscape" -> "!";
+            case "getColumns" -> getColumns.handle(method, args);
+            default -> defaultValue(method.getReturnType());
+        });
+        return proxy(Connection.class, (method, args) -> {
+            if ("getMetaData".equals(method.getName())) return metadata;
+            if ("prepareStatement".equals(method.getName())) {
+                String sql = (String) args[0];
+                if (sql.contains("ALL_TAB_COLUMNS")) return failingMetadataStatement(failure);
+                if (sql.contains("ALL_CONS_COLUMNS") || sql.contains("SYS.SYSCOLUMNS")) {
+                    return metadataStatement(List.of(List.of("ID")));
+                }
+                return metadataStatement(List.of());
             }
             return defaultValue(method.getReturnType());
         });
@@ -3833,7 +4080,8 @@ class DamengAgentMetadataTest {
                     return value == null ? null : value.toString();
                 }
                 return switch (((String) args[0]).toUpperCase()) {
-                    case "TABLE_NAME", "TABLE_SCHEM", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_NAME", "OBJECT_NAME" -> string(rows, index[0], 0);
+                    case "TABLE_SCHEM" -> string(rows, index[0], rows.get(index[0]).size() == 4 ? 2 : 0);
                     case "TABLE_TYPE", "OBJECT_TYPE" -> string(rows, index[0], 1);
                     case "COLUMN_NAME" -> string(rows, index[0], 0);
                     case "DATA_TYPE" -> string(rows, index[0], 1);
@@ -3873,6 +4121,246 @@ class DamengAgentMetadataTest {
             if ("close".equals(name)) {
                 onClose.run();
                 return null;
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    @Test
+    void listsPartitionsAndSubpartitionsReadingLongHighValueFirst() {
+        DamengAgent agent = new DamengAgent();
+        List<String> executedSqls = new ArrayList<>();
+        List<String> readColumns = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            readColumns,
+            "APP",
+            null,
+            null
+        ));
+
+        List<PartitionInfo> partitions = agent.listPartitions("APP", "SALES");
+        List<PartitionInfo> subpartitions = agent.listSubpartitions("APP", "SALES");
+
+        Assertions.assertEquals(2, partitions.size());
+        Assertions.assertEquals(new PartitionInfo("P2025", 1, "DATETIME'2026-01-01 00:00:00'", "RANGE", "\"SALE_DATE\", \"REGION\""), partitions.get(0));
+        Assertions.assertEquals(new PartitionInfo("PMAX", 2, "MAXVALUE", "RANGE", "\"SALE_DATE\", \"REGION\""), partitions.get(1));
+        Assertions.assertEquals(2, subpartitions.size());
+        Assertions.assertEquals(new PartitionInfo("P2025_SP1", 1, "'EAST'", "LIST", "\"TENANT\""), subpartitions.get(0));
+        Assertions.assertEquals(new PartitionInfo("P2025_SP2", 2, "DEFAULT", "LIST", "\"TENANT\""), subpartitions.get(1));
+        Assertions.assertEquals("HIGH_VALUE", readColumns.get(0), readColumns.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("ALL_TAB_PARTITIONS")), executedSqls.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("ALL_TAB_SUBPARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void resolvesBlankSchemaBeforeListingPartitionsAndExposesViaRpc() {
+        DamengAgent agent = new DamengAgent();
+        List<String> executedSqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "APP",
+            null,
+            null
+        ));
+
+        JsonObject request = new JsonObject();
+        request.addProperty("id", 7);
+        request.addProperty("method", AgentProtocol.METHOD_LIST_PARTITIONS);
+        request.add("params", JsonParser.parseString("{\"schema\":\"\",\"table\":\"SALES\"}"));
+        JsonObject response = JsonParser.parseString(AgentRpcTestSupport.handleRequest(agent, request.toString())).getAsJsonObject();
+
+        Assertions.assertFalse(response.has("error"), response.toString());
+        Assertions.assertEquals(2, response.getAsJsonArray("result").size());
+        Assertions.assertEquals("P2025", response.getAsJsonArray("result").get(0).getAsJsonObject().get("name").getAsString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA')")), executedSqls.toString());
+    }
+
+    @Test
+    void fallsBackToUserPartitionViewsWhenAllViewsAreDeniedForOwnSchema() {
+        DamengAgent agent = new DamengAgent();
+        setConnectedUsername(agent, "APP");
+        List<String> executedSqls = new ArrayList<>();
+        SQLException permissionDenied = new SQLException("权限不足", "28000", -5669);
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "APP",
+            permissionDenied,
+            null
+        ));
+
+        List<PartitionInfo> partitions = agent.listPartitions("APP", "SALES");
+        List<PartitionInfo> subpartitions = agent.listSubpartitions("APP", "SALES");
+
+        Assertions.assertEquals(List.of("P2025", "PMAX"), partitions.stream().map(PartitionInfo::name).toList());
+        Assertions.assertEquals("\"SALE_DATE\", \"REGION\"", partitions.get(0).partition_key());
+        Assertions.assertEquals(List.of("P2025_SP1", "P2025_SP2"), subpartitions.stream().map(PartitionInfo::name).toList());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("USER_TAB_PARTITIONS")), executedSqls.toString());
+        Assertions.assertTrue(executedSqls.stream().anyMatch(sql -> sql.contains("USER_TAB_SUBPARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void returnsEmptyPartitionsWhenAllViewsAreDeniedForAnotherSchema() {
+        DamengAgent agent = new DamengAgent();
+        setConnectedUsername(agent, "OTHER_USER");
+        List<String> executedSqls = new ArrayList<>();
+        SQLException missingView = new SQLException("无效的表或视图名[ALL_TAB_PARTITIONS]", "42000", -2106);
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            executedSqls,
+            new ArrayList<>(),
+            "OTHER_USER",
+            missingView,
+            null
+        ));
+
+        Assertions.assertTrue(agent.listPartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(executedSqls.stream().noneMatch(sql -> sql.contains("USER_TAB_PARTITIONS")), executedSqls.toString());
+    }
+
+    @Test
+    void propagatesConnectionErrorsAndSkipsLegacyDm6Partitions() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(
+            new ArrayList<>(),
+            new ArrayList<>(),
+            "APP",
+            new SQLNonTransientConnectionException("connection closed", "08003"),
+            null
+        ));
+
+        Assertions.assertThrows(RuntimeException.class, () -> agent.listPartitions("APP", "SALES"));
+
+        List<String> legacySqls = new ArrayList<>();
+        TestSupport.setPrivateConnection(agent, partitionMetadataConnection(legacySqls, new ArrayList<>(), "APP", null, null));
+        setLegacyJdbcMetadata(agent, true);
+        Assertions.assertTrue(agent.listPartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(agent.listSubpartitions("APP", "SALES").isEmpty());
+        Assertions.assertTrue(legacySqls.isEmpty(), legacySqls.toString());
+    }
+
+    private static Connection partitionMetadataConnection(
+        List<String> executedSqls,
+        List<String> readColumns,
+        String currentSchema,
+        SQLException allViewsError,
+        SQLException userViewsError
+    ) {
+        return proxy(Connection.class, (method, args) -> {
+            String name = method.getName();
+            if ("isClosed".equals(name)) {
+                return false;
+            }
+            if ("createStatement".equals(name)) {
+                return proxy(Statement.class, (stmtMethod, stmtArgs) -> {
+                    if ("executeQuery".equals(stmtMethod.getName())) {
+                        String sql = (String) stmtArgs[0];
+                        executedSqls.add(sql);
+                        return singleColumnResultSet(currentSchema == null ? List.of() : List.of(currentSchema));
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            if ("prepareStatement".equals(name)) {
+                String sql = (String) args[0];
+                executedSqls.add(sql);
+                List<String> bound = new ArrayList<>();
+                return proxy(PreparedStatement.class, (stmtMethod, stmtArgs) -> {
+                    String stmtName = stmtMethod.getName();
+                    if ("setString".equals(stmtName)) {
+                        bound.add((String) stmtArgs[1]);
+                        return null;
+                    }
+                    if ("executeQuery".equals(stmtName)) {
+                        if (allViewsError != null && (sql.contains("ALL_TAB_PARTITIONS")
+                            || sql.contains("ALL_TAB_SUBPARTITIONS")
+                            || sql.contains("ALL_PART_KEY_COLUMNS")
+                            || sql.contains("ALL_SUBPART_KEY_COLUMNS"))) {
+                            throw allViewsError;
+                        }
+                        if (userViewsError != null && (sql.contains("USER_TAB_PARTITIONS")
+                            || sql.contains("USER_TAB_SUBPARTITIONS"))) {
+                            throw userViewsError;
+                        }
+                        if (sql.contains("_PART_KEY_COLUMNS")) {
+                            return singleColumnResultSet(List.of("SALE_DATE", "REGION"));
+                        }
+                        if (sql.contains("_SUBPART_KEY_COLUMNS")) {
+                            return singleColumnResultSet(List.of("TENANT"));
+                        }
+                        if (sql.contains("_TAB_PARTITIONS")) {
+                            return partitionRowsResultSet(
+                                List.of(
+                                    List.of(new LongText("DATETIME'2026-01-01 00:00:00'", "TRUNCATED"), "P2025", 1, "RANGE"),
+                                    List.of(new LongText("MAXVALUE", "TRUNCATED"), "PMAX", 2, "RANGE")
+                                ),
+                                readColumns
+                            );
+                        }
+                        if (sql.contains("_TAB_SUBPARTITIONS")) {
+                            return partitionRowsResultSet(
+                                List.of(
+                                    List.of(new LongText("'EAST'", "TRUNCATED"), "P2025_SP1", 1, "LIST"),
+                                    List.of(new LongText("DEFAULT", "TRUNCATED"), "P2025_SP2", 2, "LIST")
+                                ),
+                                readColumns
+                            );
+                        }
+                        return singleColumnResultSet(List.of());
+                    }
+                    return defaultValue(stmtMethod.getReturnType());
+                });
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    private static ResultSet singleColumnResultSet(List<String> values) {
+        int[] index = { -1 };
+        return proxy(ResultSet.class, (method, args) -> {
+            String name = method.getName();
+            if ("next".equals(name)) {
+                index[0] += 1;
+                return index[0] < values.size();
+            }
+            if ("getString".equals(name)) {
+                return values.get(index[0]);
+            }
+            return defaultValue(method.getReturnType());
+        });
+    }
+
+    private static ResultSet partitionRowsResultSet(List<List<Object>> rows, List<String> readColumns) {
+        int[] index = { -1 };
+        boolean[] otherColumnRead = { false };
+        return proxy(ResultSet.class, (method, args) -> {
+            String name = method.getName();
+            if ("next".equals(name)) {
+                index[0] += 1;
+                otherColumnRead[0] = false;
+                return index[0] < rows.size();
+            }
+            if ("getString".equals(name)) {
+                String col = String.valueOf(args[0]).toUpperCase();
+                readColumns.add(col);
+                if ("HIGH_VALUE".equals(col)) {
+                    Object raw = rows.get(index[0]).get(0);
+                    if (raw instanceof LongText longText) {
+                        return otherColumnRead[0] ? longText.truncated : longText.full;
+                    }
+                    return raw == null ? null : raw.toString();
+                }
+                otherColumnRead[0] = true;
+                return switch (col) {
+                    case "NAME" -> string(rows, index[0], 1);
+                    case "PARTITION_TYPE" -> string(rows, index[0], 3);
+                    default -> null;
+                };
+            }
+            if ("getInt".equals(name)) {
+                otherColumnRead[0] = true;
+                return ((Number) rows.get(index[0]).get(2)).intValue();
             }
             return defaultValue(method.getReturnType());
         });

@@ -19,25 +19,44 @@ use crate::startup_cleanup::{StartupChildExit, StartupCleanupGuard};
 
 type PendingAgentResponse = tokio::sync::oneshot::Sender<Result<Value, String>>;
 
+// Borrow large parameter batches instead of rebuilding the entire JSON tree for the envelope.
+fn serialize_agent_request(id: u64, method: &str, params: &Value) -> serde_json::Result<String> {
+    #[derive(Serialize)]
+    struct Request<'a> {
+        jsonrpc: &'static str,
+        id: u64,
+        method: &'a str,
+        params: &'a Value,
+    }
+    serde_json::to_string(&Request { jsonrpc: "2.0", id, method, params })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RuntimeCallPolicy {
     CancelSession,
     PlDebug,
 }
 
+/// The read that failed, without its reason: the reason is [`AGENT_STARTUP_EOF_TAIL`].
+const AGENT_STARTUP_EOF_PREFIX: &str = "Failed to read startup line from agent: ";
+/// How long the retry veto waits for the stderr collector thread, mirroring the
+/// grace the rendered report gives the process.
+const AGENT_STDERR_DRAIN_GRACE_MS: u64 = 1_000;
+/// The half of the premature-EOF wording both the producer and the classifier use.
+const AGENT_STARTUP_EOF_TAIL: &str = "end of stream";
+
 const PL_DEBUG_REQUEST_QUEUED: u8 = 0;
 const PL_DEBUG_REQUEST_SENDING: u8 = 1;
 const PL_DEBUG_REQUEST_ABANDONED: u8 = 2;
 const PL_DEBUG_MAX_IN_FLIGHT: usize = 8;
 
-struct PlDebugRequestGuard {
+struct RuntimeRequestGuard {
     id: u64,
     pending: Arc<Mutex<HashMap<u64, PendingAgentResponse>>>,
     dispatch: Arc<AtomicU8>,
-    permit: Arc<tokio::sync::OwnedSemaphorePermit>,
 }
 
-impl PlDebugRequestGuard {
+impl RuntimeRequestGuard {
     fn abandon(&self) -> AgentOperationOutcome {
         match self.dispatch.swap(PL_DEBUG_REQUEST_ABANDONED, Ordering::AcqRel) {
             PL_DEBUG_REQUEST_QUEUED => AgentOperationOutcome::NotStarted,
@@ -46,7 +65,7 @@ impl PlDebugRequestGuard {
     }
 }
 
-impl Drop for PlDebugRequestGuard {
+impl Drop for RuntimeRequestGuard {
     fn drop(&mut self) {
         self.abandon();
         if let Ok(mut pending) = self.pending.lock() {
@@ -68,7 +87,7 @@ pub struct AgentRuntimeClient {
     child_reaped: Arc<AtomicBool>,
     process_exit_confirmed: AtomicBool,
     startup_exit: Option<StartupChildExit>,
-    stdin: Arc<Mutex<BufWriter<ChildStdin>>>,
+    stdin: Arc<tokio::sync::Mutex<BufWriter<ChildStdin>>>,
     pending: Arc<Mutex<HashMap<u64, PendingAgentResponse>>>,
     stderr_tail: Arc<Mutex<StderrTail>>,
     next_id: AtomicU64,
@@ -78,8 +97,47 @@ pub struct AgentRuntimeClient {
     pl_debug_in_flight: Arc<tokio::sync::Semaphore>,
 }
 
+mod ordinary_routine;
+
+pub(crate) enum AgentRuntimeStartupError {
+    Startup(String),
+    UnsupportedProtocol(String),
+}
+
+impl From<String> for AgentRuntimeStartupError {
+    fn from(message: String) -> Self {
+        Self::Startup(message)
+    }
+}
+
+impl From<AgentRuntimeStartupError> for String {
+    fn from(error: AgentRuntimeStartupError) -> Self {
+        match error {
+            AgentRuntimeStartupError::Startup(message) | AgentRuntimeStartupError::UnsupportedProtocol(message) => {
+                message
+            }
+        }
+    }
+}
+
+impl AgentRuntimeStartupError {
+    fn unsupported_protocol(launch: &AgentLaunchSpec) -> Self {
+        Self::UnsupportedProtocol(with_launch_command(
+            "Agent runtime does not support multi_session protocol v2".to_owned(),
+            &launch_display(launch),
+        ))
+    }
+}
+
 impl AgentRuntimeClient {
     pub async fn spawn(launch: AgentLaunchSpec, app_version: &str) -> Result<Arc<Self>, String> {
+        Self::spawn_classified(launch, app_version).await.map_err(Into::into)
+    }
+
+    pub(crate) async fn spawn_classified(
+        launch: AgentLaunchSpec,
+        app_version: &str,
+    ) -> Result<Arc<Self>, AgentRuntimeStartupError> {
         Self::spawn_internal(launch, app_version, None, None).await
     }
 
@@ -88,7 +146,7 @@ impl AgentRuntimeClient {
         app_version: &str,
         deadline: Instant,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_internal(launch, app_version, Some(deadline), None).await
+        Self::spawn_internal(launch, app_version, Some(deadline), None).await.map_err(Into::into)
     }
 
     pub(crate) async fn spawn_before_observed(
@@ -97,7 +155,7 @@ impl AgentRuntimeClient {
         deadline: Instant,
         startup: &StartupCleanupGuard,
     ) -> Result<Arc<Self>, String> {
-        Self::spawn_internal(launch, app_version, Some(deadline), Some(startup)).await
+        Self::spawn_internal(launch, app_version, Some(deadline), Some(startup)).await.map_err(Into::into)
     }
 
     async fn spawn_internal(
@@ -105,10 +163,14 @@ impl AgentRuntimeClient {
         app_version: &str,
         deadline: Option<Instant>,
         startup: Option<&StartupCleanupGuard>,
-    ) -> Result<Arc<Self>, String> {
+    ) -> Result<Arc<Self>, AgentRuntimeStartupError> {
         let ReadyAgentProcess { child, stdin, stdout, stderr_tail, startup_exit } = match deadline {
-            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup).await?,
-            None => spawn_ready_agent_process(&launch).await?,
+            Some(deadline) => spawn_ready_agent_process_before(&launch, deadline, startup)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
+            None => spawn_ready_agent_process(&launch)
+                .await
+                .map_err(|error| with_agent_startup_trust_hint(error, &launch))?,
         };
 
         let runtime = Arc::new(Self {
@@ -117,7 +179,7 @@ impl AgentRuntimeClient {
             child_reaped: Arc::new(AtomicBool::new(false)),
             process_exit_confirmed: AtomicBool::new(false),
             startup_exit,
-            stdin: Arc::new(Mutex::new(stdin)),
+            stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             stderr_tail,
             next_id: AtomicU64::new(0),
@@ -134,7 +196,9 @@ impl AgentRuntimeClient {
         let mut startup_guard = RuntimeStartupGuard(deadline.map(|_| runtime.clone()));
         runtime.start_response_reader(stdout);
         let handshake_timeout = match deadline {
-            Some(deadline) => startup_remaining(deadline)?.min(Duration::from_secs(RPC_TIMEOUT_SECS)),
+            Some(deadline) => startup_remaining(deadline)
+                .map_err(|cause| with_launch_command(cause, &launch_display(&launch)))?
+                .min(Duration::from_secs(RPC_TIMEOUT_SECS)),
             None => Duration::from_secs(RPC_TIMEOUT_SECS),
         };
         let handshake = match runtime
@@ -147,26 +211,31 @@ impl AgentRuntimeClient {
             .await
         {
             Ok(handshake) => handshake,
-            Err(error) if is_unsupported_handshake_error(&error.to_string()) => {
+            Err(AgentCallError::Structured { message, .. } | AgentCallError::Legacy { message, .. })
+                if is_unsupported_handshake_error(&message) =>
+            {
                 runtime.kill();
-                return Err("Agent runtime does not support multi_session protocol v2".to_string());
+                return Err(AgentRuntimeStartupError::unsupported_protocol(&launch));
             }
             Err(error) => {
                 runtime.kill();
-                return Err(error.into_legacy_string());
+                return Err(with_launch_command(error.into_legacy_string(), &launch_display(&launch)).into());
             }
         };
         if handshake.protocol_version < 2 || !handshake.supports(AgentCapability::MultiSession) {
             runtime.kill();
-            return Err("Agent runtime does not support multi_session protocol v2".to_string());
+            return Err(AgentRuntimeStartupError::unsupported_protocol(&launch));
         }
         if let Some(deadline) = deadline {
-            startup_remaining(deadline)?;
+            startup_remaining(deadline).map_err(|cause| with_launch_command(cause, &launch_display(&launch)))?;
         }
         startup_guard.0.take();
         let runtime = Arc::try_unwrap(runtime).map_err(|runtime| {
             runtime.kill();
-            "Agent runtime initialization is still referenced".to_string()
+            with_launch_command(
+                "Agent runtime initialization is still referenced".to_string(),
+                &launch_display(&launch),
+            )
         })?;
         Ok(Arc::new(Self { handshake, ..runtime }))
     }
@@ -266,94 +335,101 @@ impl AgentRuntimeClient {
             None
         };
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-        let request = serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let request_line = serde_json::to_string(&request)
+        let request_line = serialize_agent_request(id, method, &params)
             .map_err(|e| AgentCallError::Transport { message: format!("Failed to serialize JSON-RPC request: {e}") })?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         self.pending
             .lock()
             .map_err(|_| AgentCallError::Transport { message: "Agent pending response lock poisoned".to_string() })?
             .insert(id, sender);
-        let pl_request = permit.map(|permit| PlDebugRequestGuard {
+        let request = RuntimeRequestGuard {
             id,
             pending: self.pending.clone(),
             dispatch: Arc::new(AtomicU8::new(PL_DEBUG_REQUEST_QUEUED)),
-            permit,
-        });
-        let write_task = if let Some(request) = &pl_request {
-            let stdin = self.stdin.clone();
+        };
+        let deadline = timeout_duration.map(|duration| started + duration);
+        let stage = agent_error_stage(method);
+        let write = {
             let dispatch = request.dispatch.clone();
-            let permit = request.permit.clone();
             let token = cancel_token.clone();
-            let deadline = timeout_duration.map(|duration| started + duration);
-            let stage = agent_error_stage(method);
-            Some(tokio::task::spawn_blocking(move || {
-                // A timed-out write still owns its capacity until the actual writer
-                // returns. Queued requests may not start sending after abandonment.
-                let _permit = permit;
-                let mut writer = stdin
-                    .lock()
-                    .map_err(|_| AgentCallError::Transport { message: "Agent stdin lock poisoned".to_string() })?;
-                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-                    return Err(AgentCallError::Timeout {
-                        stage,
-                        operation_outcome: AgentOperationOutcome::NotStarted,
-                    });
-                }
-                if token.as_ref().is_some_and(CancellationToken::is_cancelled)
-                    || dispatch
-                        .compare_exchange(
-                            PL_DEBUG_REQUEST_QUEUED,
-                            PL_DEBUG_REQUEST_SENDING,
-                            Ordering::AcqRel,
-                            Ordering::Acquire,
-                        )
-                        .is_err()
-                {
-                    return Err(AgentCallError::Canceled {
-                        stage,
-                        operation_outcome: AgentOperationOutcome::NotStarted,
-                    });
-                }
-                write_runtime_request(&mut writer, &request_line)
-                    .map_err(|message| AgentCallError::Transport { message })
-            }))
-        } else {
-            let write_result = self
-                .stdin
-                .lock()
-                .map_err(|_| "Agent stdin lock poisoned".to_string())
-                .and_then(|mut writer| write_runtime_request(&mut writer, &request_line));
-            if let Err(err) = write_result {
-                self.pending.lock().expect("agent pending response lock poisoned").remove(&id);
-                return Err(AgentCallError::Transport { message: err });
+            let permit = permit.clone();
+            async move {
+                let mut writer = self.stdin.clone().lock_owned().await;
+                tokio::task::spawn_blocking(move || {
+                    // A write in progress owns the pipe and its admission permit
+                    // until the frame is flushed, even if the response waiter leaves.
+                    let _permit = permit;
+                    if policy == RuntimeCallPolicy::PlDebug
+                        && deadline.is_some_and(|deadline| Instant::now() >= deadline)
+                    {
+                        return Err(AgentCallError::Timeout {
+                            stage,
+                            operation_outcome: AgentOperationOutcome::NotStarted,
+                        });
+                    }
+                    if token.as_ref().is_some_and(CancellationToken::is_cancelled)
+                        || dispatch
+                            .compare_exchange(
+                                PL_DEBUG_REQUEST_QUEUED,
+                                PL_DEBUG_REQUEST_SENDING,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            )
+                            .is_err()
+                    {
+                        return Err(AgentCallError::Canceled {
+                            stage,
+                            operation_outcome: AgentOperationOutcome::NotStarted,
+                        });
+                    }
+                    write_runtime_request(&mut writer, &request_line)
+                        .map_err(|message| AgentCallError::Transport { message })
+                })
+                .await
+                .map_err(|error| AgentCallError::Transport { message: format!("Agent write task failed: {error}") })?
             }
-            None
         };
 
         let receive = async {
-            if let Some(write_task) = write_task {
-                write_task.await.map_err(|error| AgentCallError::Transport {
-                    message: format!("Agent write task failed: {error}"),
-                })??;
-            }
             receiver
                 .await
                 .map_err(|_| AgentCallError::Transport { message: "Agent response channel closed".to_string() })?
                 .map_err(|message| AgentCallError::Transport { message })
         };
-        let timeout_duration = if policy == RuntimeCallPolicy::PlDebug {
+        // A cleanup request must reach the Agent even if another session is
+        // writing a large frame. Its acknowledgment budget starts after flush.
+        let cancel_session = method == AgentMethod::CancelSession.as_str();
+        let receive = async {
+            write.await?;
+            if cancel_session {
+                if let Some(duration) = timeout_duration {
+                    return tokio::time::timeout(duration, receive).await.map_err(|_| AgentCallError::Timeout {
+                        stage,
+                        operation_outcome: AgentOperationOutcome::Unknown,
+                    })?;
+                }
+            }
+            receive.await
+        };
+        let wait_duration = if cancel_session {
+            None
+        } else if policy == RuntimeCallPolicy::PlDebug {
             timeout_duration.map(|duration| duration.saturating_sub(started.elapsed()))
         } else {
             timeout_duration
         };
-        let wait_outcome =
-            || pl_request.as_ref().map(PlDebugRequestGuard::abandon).unwrap_or_else(|| agent_operation_outcome(method));
-        let response = match (timeout_duration, cancel_token) {
+        let wait_outcome = || {
+            let outcome = request.abandon();
+            let sent = outcome != AgentOperationOutcome::NotStarted;
+            let classified =
+                if !sent || policy == RuntimeCallPolicy::PlDebug { outcome } else { agent_operation_outcome(method) };
+            (classified, sent)
+        };
+        let response = match (wait_duration, cancel_token) {
             (Some(duration), Some(token)) => tokio::select! {
                 _ = token.cancelled() => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Canceled {
                         stage: agent_error_stage(method),
                         operation_outcome,
@@ -362,8 +438,8 @@ impl AgentRuntimeClient {
                 result = tokio::time::timeout(duration, receive) => match result {
                     Ok(result) => result,
                     Err(_) => {
-                        let operation_outcome = wait_outcome();
-                        self.cancel_session_request_for_method(method, &params, policy).await;
+                        let (operation_outcome, sent) = wait_outcome();
+                        self.cancel_session_request_for_method(method, &params, policy, sent).await;
                         Err(AgentCallError::Timeout {
                             stage: agent_error_stage(method),
                             operation_outcome,
@@ -374,15 +450,15 @@ impl AgentRuntimeClient {
             (Some(duration), None) => match tokio::time::timeout(duration, receive).await {
                 Ok(result) => result,
                 Err(_) => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Timeout { stage: agent_error_stage(method), operation_outcome })
                 }
             },
             (None, Some(token)) => tokio::select! {
                 _ = token.cancelled() => {
-                    let operation_outcome = wait_outcome();
-                    self.cancel_session_request_for_method(method, &params, policy).await;
+                    let (operation_outcome, sent) = wait_outcome();
+                    self.cancel_session_request_for_method(method, &params, policy, sent).await;
                     Err(AgentCallError::Canceled {
                         stage: agent_error_stage(method),
                         operation_outcome,
@@ -392,9 +468,6 @@ impl AgentRuntimeClient {
             },
             (None, None) => receive.await,
         };
-        if response.is_err() {
-            self.pending.lock().expect("agent pending response lock poisoned").remove(&id);
-        }
         let response = response?;
         if policy == RuntimeCallPolicy::PlDebug && method.starts_with("pl_debug_") {
             if let Some(error) = response.get("error") {
@@ -412,8 +485,14 @@ impl AgentRuntimeClient {
         )
     }
 
-    async fn cancel_session_request_for_method(&self, method: &str, params: &Value, policy: RuntimeCallPolicy) {
-        if policy == RuntimeCallPolicy::CancelSession && method != AgentMethod::CancelSession.as_str() {
+    async fn cancel_session_request_for_method(
+        &self,
+        method: &str,
+        params: &Value,
+        policy: RuntimeCallPolicy,
+        sent: bool,
+    ) {
+        if sent && policy == RuntimeCallPolicy::CancelSession && method != AgentMethod::CancelSession.as_str() {
             self.cancel_session_request(params).await;
         }
     }
@@ -599,6 +678,10 @@ async fn wait_for_shared_agent_reaper(child_reaped: Arc<AtomicBool>) {
     }
 }
 
+fn take_agent_result(mut response: Value) -> Option<Value> {
+    response.get_mut("result").map(Value::take)
+}
+
 fn decode_agent_response<T: DeserializeOwned>(
     response: Value,
     strict_structured_errors: bool,
@@ -607,12 +690,12 @@ fn decode_agent_response<T: DeserializeOwned>(
     if let Some(err) = response.get("error") {
         return Err(parse_agent_call_error(err, strict_structured_errors, expected_session_id));
     }
-    let result = response.get("result").ok_or_else(|| AgentCallError::ContractViolation {
+    let result = take_agent_result(response).ok_or_else(|| AgentCallError::ContractViolation {
         rpc_code: None,
         message: "Agent response missing both 'result' and 'error'".to_string(),
         reason: ContractViolationReason::MissingResultOrError,
     })?;
-    serde_json::from_value(result.clone()).map_err(|e| AgentCallError::ContractViolation {
+    serde_json::from_value(result).map_err(|e| AgentCallError::ContractViolation {
         rpc_code: None,
         message: format!("Failed to deserialize agent result: {e}"),
         reason: ContractViolationReason::InvalidResult,
@@ -1140,6 +1223,9 @@ fn fail_pending_requests(pending: &Arc<Mutex<HashMap<u64, PendingAgentResponse>>
 }
 
 pub const AGENT_PROTOCOL_VERSION: u32 = 2;
+/// Internal marker appended to startup failures that security software may cause.
+/// Desktop clients strip it and render a localized hint with the directory path.
+pub const AGENT_STARTUP_TRUST_DIR_MARKER: &str = "DBX_AGENT_STARTUP_TRUST_DIR:";
 const RPC_TIMEOUT_SECS: u64 = 30;
 const STARTUP_TIMEOUT_SECS: u64 = 15;
 const STDERR_TAIL_LINES: usize = 20;
@@ -1193,6 +1279,7 @@ pub struct AgentDriverClient {
 /// shared Agent runtime after the pool has been removed from routing.
 pub struct PooledAgentClient {
     client: tokio::sync::Mutex<AgentDriverClient>,
+    _tunnel_listener: Option<tokio_util::sync::DropGuard>,
     shared_runtime: Option<Arc<AgentRuntimeClient>>,
     agent_session_id: Option<String>,
     identifier_quote: Option<String>,
@@ -1206,11 +1293,18 @@ impl PooledAgentClient {
         let identifier_quote = client.identifier_quote.clone();
         Self {
             client: tokio::sync::Mutex::new(client),
+            _tunnel_listener: None,
             shared_runtime,
             agent_session_id,
             identifier_quote,
             compatibility_mode: None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_tunnel_listener(mut self, listener: Option<tokio_util::sync::DropGuard>) -> Self {
+        self._tunnel_listener = listener;
+        self
     }
 
     pub fn with_compatibility_mode(mut self, mode: Option<String>) -> Self {
@@ -1275,19 +1369,28 @@ impl PooledAgentClient {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Hash)]
 pub struct AgentLaunchSpec {
     pub program: PathBuf,
-    pub args: Vec<String>,
+    args: Vec<String>,
+    // Only the Java builder knows which arguments DBX produced. Generic
+    // launches are opaque, including values that look like a JAR or JVM flag.
+    configured_java_args: Option<std::ops::Range<usize>>,
     pub working_dir: Option<PathBuf>,
     /// Extra environment variables handed to the agent process.
     ///
     /// This is part of the launch *identity*, not just the launch mechanics:
-    /// [`crate::agent_runtime::shared_runtime_key`] hashes it, so two launches
+    /// [`crate::agent_runtime::shared_runtime_key`] includes it, so two launches
     /// that differ only in `env` get separate agent processes. That is what
     /// makes process-scoped Oracle Client settings (`NLS_LANG`) safe to set per
     /// connection instead of leaking across connections that share a process.
     pub env: Vec<(String, String)>,
+}
+
+impl fmt::Debug for AgentLaunchSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("AgentLaunchSpec").field(&launch_display(self)).finish()
+    }
 }
 
 /// The Java launcher cannot open a jar through a verbatim path: `java -jar
@@ -1346,7 +1449,7 @@ fn java_compatible_path(path: &Path) -> PathBuf {
 
 impl AgentLaunchSpec {
     pub fn new(program: impl Into<PathBuf>) -> Self {
-        Self { program: program.into(), args: Vec::new(), working_dir: None, env: Vec::new() }
+        Self { program: program.into(), ..Self::default() }
     }
 
     pub fn java_jar(java_path: impl Into<PathBuf>, jar_path: impl AsRef<Path>) -> Self {
@@ -1360,17 +1463,28 @@ impl AgentLaunchSpec {
     ) -> Self {
         let jar_path = jar_path.as_ref();
         let launch_jar_path = java_compatible_path(jar_path);
+        let (args, configured_java_args) = build_agent_java_args(
+            &launch_jar_path.to_string_lossy(),
+            std::env::var(AGENT_JAVA_OPTS_ENV).ok().as_deref(),
+            extra_java_args,
+        );
         Self {
             program: java_path.into(),
-            args: agent_java_args_with_extra_args(&launch_jar_path.to_string_lossy(), extra_java_args),
-            working_dir: jar_path.parent().map(Path::to_path_buf),
+            args,
+            configured_java_args: Some(configured_java_args),
+            working_dir: java_agent_working_dir(jar_path),
             env: Vec::new(),
         }
     }
 
     pub fn with_args(mut self, args: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.args = args.into_iter().map(Into::into).collect();
+        self.configured_java_args = None;
         self
+    }
+
+    pub(crate) fn args(&self) -> &[String] {
+        &self.args
     }
 
     pub fn with_working_dir(mut self, working_dir: impl Into<PathBuf>) -> Self {
@@ -1422,6 +1536,8 @@ pub enum AgentCapability {
     ZooKeeperEndpointRoutes,
     ExactMetadataIdentityV1,
     BlobBindStatementsV1,
+    PlRoutineInspectV1,
+    PlRoutineExecuteV2,
     Connect,
     TestConnection,
     Metadata,
@@ -1452,6 +1568,7 @@ pub enum AgentCapability {
     NativeJobSessionV1,
     NativeJobLegacyObV1,
     DatapumpV1,
+    QueryPageBytesV1,
     MultiSession,
     StructuredErrorV1,
 }
@@ -1534,7 +1651,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 38] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1566,6 +1683,9 @@ impl AgentCapability {
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
         Self::DatapumpV1,
+        Self::QueryPageBytesV1,
+        Self::PlRoutineInspectV1,
+        Self::PlRoutineExecuteV2,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1577,10 +1697,13 @@ impl AgentCapability {
             Self::ZooKeeperEndpointRoutes => "zookeeper_endpoint_routes",
             Self::ExactMetadataIdentityV1 => "exact_metadata_identity_v1",
             Self::BlobBindStatementsV1 => "blob_bind_statements_v1",
+            Self::PlRoutineInspectV1 => "pl_routine_inspect_v1",
+            Self::PlRoutineExecuteV2 => "pl_routine_execute_v2",
             Self::NativeJobLegacyV1 => "native_job_legacy_v1",
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
             Self::DatapumpV1 => "datapump_v1",
+            Self::QueryPageBytesV1 => "query_page_bytes_v1",
             Self::Connect => "connect",
             Self::TestConnection => "test_connection",
             Self::Metadata => "metadata",
@@ -1622,6 +1745,7 @@ pub enum AgentMethod {
     ValidateSession,
     CancelSession,
     TestConnection,
+    ChangeExpiredPassword,
     ValidateConnection,
     ConnectionInfo,
     ListDatabases,
@@ -1634,6 +1758,9 @@ pub enum AgentMethod {
     GetObjectSource,
     GetColumns,
     GetCustomTypeDetails,
+    PlRoutineInspect,
+    PlRoutineExecute,
+    PlRoutineCancel,
     PlDebugInspect,
     ListIndexes,
     ListForeignKeys,
@@ -1668,7 +1795,7 @@ pub enum AgentMethod {
 }
 
 impl AgentMethod {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Handshake,
         Self::Connect,
         Self::OpenSession,
@@ -1676,6 +1803,7 @@ impl AgentMethod {
         Self::ValidateSession,
         Self::CancelSession,
         Self::TestConnection,
+        Self::ChangeExpiredPassword,
         Self::ValidateConnection,
         Self::ConnectionInfo,
         Self::ListDatabases,
@@ -1727,6 +1855,7 @@ impl AgentMethod {
             Self::ValidateSession => "validate_session",
             Self::CancelSession => "cancel_session",
             Self::TestConnection => "test_connection",
+            Self::ChangeExpiredPassword => "change_expired_password",
             Self::ValidateConnection => "validate_connection",
             Self::ConnectionInfo => "connection_info",
             Self::ListDatabases => "list_databases",
@@ -1740,6 +1869,9 @@ impl AgentMethod {
             Self::GetTableDdl => "get_table_ddl",
             Self::GetColumns => "get_columns",
             Self::GetCustomTypeDetails => "get_type_details",
+            Self::PlRoutineInspect => "pl_routine_inspect",
+            Self::PlRoutineExecute => "pl_routine_execute",
+            Self::PlRoutineCancel => "pl_routine_cancel",
             Self::PlDebugInspect => "pl_debug_inspect",
             Self::ListIndexes => "list_indexes",
             Self::ListForeignKeys => "list_foreign_keys",
@@ -2019,6 +2151,7 @@ impl AgentKvMethod {
 struct StderrTail {
     lines: VecDeque<String>,
     capacity: usize,
+    finished: bool,
 }
 
 impl Default for StderrTail {
@@ -2029,7 +2162,17 @@ impl Default for StderrTail {
 
 impl StderrTail {
     fn with_capacity(capacity: usize) -> Self {
-        Self { lines: VecDeque::with_capacity(capacity), capacity }
+        Self { lines: VecDeque::with_capacity(capacity), capacity, finished: false }
+    }
+
+    /// Marks the tail as drained: the collector reached EOF, so no line can
+    /// arrive later and a snapshot is final.
+    fn mark_finished(&mut self) {
+        self.finished = true;
+    }
+
+    fn finished(&self) -> bool {
+        self.finished
     }
 
     fn push_line(&mut self, line: String) {
@@ -2113,35 +2256,42 @@ async fn spawn_ready_agent_process_before(
     deadline: Instant,
     startup: Option<&StartupCleanupGuard>,
 ) -> Result<ReadyAgentProcess, String> {
-    startup_remaining(deadline)?;
+    startup_remaining(deadline).map_err(|cause| with_launch_command(cause, &launch_display(launch)))?;
     match spawn_ready_agent_process_once_internal(launch, Some(deadline), startup).await {
         Ok(process) => Ok(process),
-        Err(error) if is_retryable_agent_startup_error(&error) => {
+        Err(failure) if failure.retryable => {
             let delay = Duration::from_millis(AGENT_STARTUP_RETRY_DELAY_MS);
-            if startup_remaining(deadline)? <= delay {
-                return Err("Agent startup deadline exceeded".to_string());
+            if startup_remaining(deadline).map_err(|cause| with_launch_command(cause, &launch_display(launch)))?
+                <= delay
+            {
+                return Err(with_launch_command(
+                    "Agent startup deadline exceeded".to_string(),
+                    &launch_display(launch),
+                ));
             }
             tokio::time::sleep(delay).await;
-            startup_remaining(deadline)?;
-            spawn_ready_agent_process_once_internal(launch, Some(deadline), startup).await
+            startup_remaining(deadline).map_err(|cause| with_launch_command(cause, &launch_display(launch)))?;
+            spawn_ready_agent_process_once_internal(launch, Some(deadline), startup)
+                .await
+                .map_err(|failure| failure.message)
         }
-        Err(error) => Err(error),
+        Err(failure) => Err(failure.message),
     }
 }
 
 async fn spawn_ready_agent_process(launch: &AgentLaunchSpec) -> Result<ReadyAgentProcess, String> {
     match spawn_ready_agent_process_once(launch).await {
         Ok(process) => Ok(process),
-        Err(error) if is_retryable_agent_startup_error(&error) => {
-            log::warn!("[agent] process exited before startup handshake; retrying once: {error}");
+        Err(failure) if failure.retryable => {
+            log::warn!("[agent] process exited before startup handshake; retrying once: {}", failure.message);
             tokio::time::sleep(Duration::from_millis(AGENT_STARTUP_RETRY_DELAY_MS)).await;
-            spawn_ready_agent_process_once(launch).await
+            spawn_ready_agent_process_once(launch).await.map_err(|failure| failure.message)
         }
-        Err(error) => Err(error),
+        Err(failure) => Err(failure.message),
     }
 }
 
-async fn spawn_ready_agent_process_once(launch: &AgentLaunchSpec) -> Result<ReadyAgentProcess, String> {
+async fn spawn_ready_agent_process_once(launch: &AgentLaunchSpec) -> Result<ReadyAgentProcess, AgentStartupFailure> {
     spawn_ready_agent_process_once_internal(launch, None, None).await
 }
 
@@ -2149,9 +2299,9 @@ async fn spawn_ready_agent_process_once_internal(
     launch: &AgentLaunchSpec,
     deadline: Option<Instant>,
     startup: Option<&StartupCleanupGuard>,
-) -> Result<ReadyAgentProcess, String> {
+) -> Result<ReadyAgentProcess, AgentStartupFailure> {
     if let Some(deadline) = deadline {
-        startup_remaining(deadline)?;
+        startup_remaining(deadline).map_err(|cause| startup_deadline_failure(cause, launch))?;
     }
     let mut child = ChildStartupGuard {
         child: Some(spawn_agent_process(launch)?),
@@ -2165,7 +2315,9 @@ async fn spawn_ready_agent_process_once_internal(
     start_stderr_collector(child_stderr, stderr_tail.clone());
 
     let startup_timeout = match deadline {
-        Some(deadline) => startup_remaining(deadline)?.min(Duration::from_secs(STARTUP_TIMEOUT_SECS)),
+        Some(deadline) => startup_remaining(deadline)
+            .map_err(|cause| startup_deadline_failure(cause, launch))?
+            .min(Duration::from_secs(STARTUP_TIMEOUT_SECS)),
         None => Duration::from_secs(STARTUP_TIMEOUT_SECS),
     };
     let mut stdout = BufReader::new(child_stdout);
@@ -2188,24 +2340,33 @@ async fn spawn_ready_agent_process_once_internal(
 
     let stdout = match startup_result {
         Ok(Ok(Ok(stdout))) => stdout,
-        Ok(Ok(Err(error))) => return Err(child.startup_error(error, &stderr_tail)),
+        Ok(Ok(Err(cause))) => {
+            // Drain first: the veto and the report must read the same tail, and
+            // `startup_error` only waits for the collector when no deadline is
+            // armed.
+            let retryable = agent_startup_is_retryable_after_draining(&cause, &stderr_tail, deadline).await;
+            let message = child.startup_error(cause, &stderr_tail);
+            return Err(startup_failure(retryable, message, launch));
+        }
         Ok(Err(error)) => {
-            return Err(child.startup_error(format!("Agent startup task failed: {error}"), &stderr_tail));
+            let message = child.startup_error(format!("Agent startup task failed: {error}"), &stderr_tail);
+            return Err(startup_failure(false, message, launch));
         }
         Err(_) => {
-            return Err(child.startup_error(
+            let message = child.startup_error(
                 if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     "Agent startup deadline exceeded".to_string()
                 } else {
                     format!("Agent startup timed out ({STARTUP_TIMEOUT_SECS}s)")
                 },
                 &stderr_tail,
-            ));
+            );
+            return Err(startup_failure(false, message, launch));
         }
     };
 
     if let Some(deadline) = deadline {
-        startup_remaining(deadline)?;
+        startup_remaining(deadline).map_err(|cause| startup_deadline_failure(cause, launch))?;
     }
     Ok(ReadyAgentProcess {
         child: child.child.take().expect("startup child already transferred"),
@@ -2226,8 +2387,93 @@ fn clean_up_failed_agent_startup(error: String, child: &mut Child, stderr_tail: 
 }
 
 fn is_retryable_agent_startup_error(error: &str) -> bool {
-    error.contains("Failed to read startup line from agent: end of stream")
-        && !error.contains(AGENT_JAVA_TOO_OLD_MESSAGE)
+    // Anchored to the producer's own wording: a cause such as `Agent did not send
+    // ready signal, got: {"detail": "… end of stream"}` embeds agent output and
+    // must not read as a premature EOF.
+    error.strip_prefix(AGENT_STARTUP_EOF_PREFIX).is_some_and(|rest| rest.starts_with(AGENT_STARTUP_EOF_TAIL))
+}
+
+/// Decides whether one more spawn could succeed.
+///
+/// The cause decides: only a premature EOF may be retried. The stderr tail can
+/// veto that decision when it names a deterministic failure (an old runtime),
+/// but it can never turn a non-retryable cause into a retry — the tail, like the
+/// rendered command, is text the agent process controls.
+fn agent_startup_is_retryable(cause: &str, stderr_tail: &Arc<Mutex<StderrTail>>) -> bool {
+    if !is_retryable_agent_startup_error(cause) {
+        return false;
+    }
+    agent_process_error_hint(&stderr_tail_snapshot(stderr_tail).snapshot()).is_none()
+}
+
+/// Decides whether one more spawn could succeed, after the stderr collector
+/// has finished filling the tail.
+///
+/// `start_stderr_collector` owns its own thread and `startup_error` waits for it
+/// only when no deadline is armed — and the retry path always arms one. Without
+/// this bounded wait a deterministic failure (an old runtime) would be classified
+/// from a tail that is still empty and retried once, which is exactly what the
+/// veto exists to prevent. The collector marks the tail finished at EOF, so this
+/// waits for that signal rather than for a fixed grace period, and yields to the
+/// executor while it waits.
+async fn agent_startup_is_retryable_after_draining(
+    cause: &str,
+    stderr_tail: &Arc<Mutex<StderrTail>>,
+    deadline: Option<Instant>,
+) -> bool {
+    // A cause that can never be retried does not need the tail: a live agent keeps
+    // its stderr open, so waiting would burn the whole grace period for a `false`
+    // that is already known.
+    if !is_retryable_agent_startup_error(cause) {
+        return false;
+    }
+    let grace_deadline = Instant::now() + Duration::from_millis(AGENT_STDERR_DRAIN_GRACE_MS);
+    // A child can close stdout while keeping stderr open. The diagnostic
+    // grace period must share the caller's budget with startup and retries.
+    let drain_deadline = deadline.map_or(grace_deadline, |end| end.min(grace_deadline));
+    while !stderr_tail_finished(stderr_tail) {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(10))).await;
+    }
+    agent_startup_is_retryable(cause, stderr_tail)
+}
+
+/// A startup failure, classified before any diagnostic text is appended.
+///
+/// The cause is the only thing that can *grant* a retry: the rendered command
+/// contains argv that a custom `agent-launch.json` controls, so a path that
+/// happens to read "end of stream" must not decide whether the agent is
+/// respawned. The stderr tail may still veto a retry it can prove pointless.
+struct AgentStartupFailure {
+    message: String,
+    retryable: bool,
+}
+
+/// A startup failure is only actionable when the report says which program and
+/// which jar actually ran: a stale jar, a custom launch config and a second data
+/// directory all look identical from the stderr tail alone.
+fn startup_failure(retryable: bool, message: String, launch: &AgentLaunchSpec) -> AgentStartupFailure {
+    AgentStartupFailure { retryable, message: with_launch_command(message, &launch_display(launch)) }
+}
+
+/// A deadline miss is never retried, but it still names the command that ran.
+fn startup_deadline_failure(cause: String, launch: &AgentLaunchSpec) -> AgentStartupFailure {
+    AgentStartupFailure { retryable: false, message: with_launch_command(cause, &launch_display(launch)) }
+}
+
+impl From<String> for AgentStartupFailure {
+    fn from(message: String) -> Self {
+        Self { retryable: false, message }
+    }
+}
+
+impl From<&str> for AgentStartupFailure {
+    fn from(message: &str) -> Self {
+        Self { retryable: false, message: message.to_string() }
+    }
 }
 
 /// Outcome of one blocking agent RPC read: the restored stdout reader, the
@@ -2374,14 +2620,8 @@ impl AgentDriverClient {
         self.next_id += 1;
         let id = self.next_id;
 
-        let request = serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params,
-        });
-        let request_line =
-            serde_json::to_string(&request).map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
+        let request_line = serialize_agent_request(id, method, &params)
+            .map_err(|e| format!("Failed to serialize JSON-RPC request: {e}"))?;
 
         // A dedicated SQL Server query must remain cancellable even before
         // the Agent consumes its JSON request. Keep other clients unchanged.
@@ -2467,9 +2707,8 @@ impl AgentDriverClient {
             let response_id = agent_json_rpc_response_id(&resp);
             let result = if let Some(err) = resp.get("error") {
                 Err(format_agent_rpc_error(err))
-            } else if let Some(result_val) = resp.get("result") {
-                serde_json::from_value::<T>(result_val.clone())
-                    .map_err(|e| format!("Failed to deserialize agent result: {e}"))
+            } else if let Some(result_val) = take_agent_result(resp) {
+                serde_json::from_value::<T>(result_val).map_err(|e| format!("Failed to deserialize agent result: {e}"))
             } else {
                 Err(format!("Agent response missing both 'result' and 'error': {line}"))
             };
@@ -3850,6 +4089,18 @@ impl AgentDriverClient {
                 || self.session_exact_metadata_identity != Some(false))
     }
 
+    pub async fn inspect_pl_routine(&mut self, target: Value) -> Result<Value, String> {
+        if !self.supports_capability(AgentCapability::PlRoutineInspectV1) {
+            return Err("This agent does not support ordinary routine signature inspection".into());
+        }
+        self.call_with_timeout(
+            "pl_routine_inspect",
+            serde_json::json!({ "target": target }),
+            Some(Duration::from_secs(30)),
+        )
+        .await
+    }
+
     /// Send a shutdown message to the agent and wait for the process to exit.
     pub async fn shutdown(&mut self) {
         if self.shared_runtime.is_some() {
@@ -3962,6 +4213,8 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
         AgentCapability::ZooKeeperEndpointRoutes
             | AgentCapability::ExactMetadataIdentityV1
             | AgentCapability::BlobBindStatementsV1
+            | AgentCapability::PlRoutineInspectV1
+            | AgentCapability::PlRoutineExecuteV2
             | AgentCapability::Kv
             | AgentCapability::KvTtl
             | AgentCapability::KvCas
@@ -3982,6 +4235,7 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
             | AgentCapability::DatapumpV1
+            | AgentCapability::QueryPageBytesV1
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -4089,8 +4343,13 @@ fn agent_java_args_with_extra(jar_path: &str, extra_opts: Option<&str>) -> Vec<S
     agent_java_args_with_extra_opts(jar_path, extra_opts, &[])
 }
 
-fn agent_java_args_with_extra_args(jar_path: &str, extra_java_args: &[String]) -> Vec<String> {
-    agent_java_args_with_extra_opts(jar_path, std::env::var(AGENT_JAVA_OPTS_ENV).ok().as_deref(), extra_java_args)
+#[cfg(test)]
+fn agent_java_args_with_extra_opts(
+    jar_path: &str,
+    extra_opts: Option<&str>,
+    extra_java_args: &[String],
+) -> Vec<String> {
+    build_agent_java_args(jar_path, extra_opts, extra_java_args).0
 }
 
 pub fn validate_dameng_java_system_properties(options: &[String]) -> Result<(), String> {
@@ -4114,11 +4373,11 @@ fn java_system_property_error(index: usize) -> String {
     )
 }
 
-fn agent_java_args_with_extra_opts(
+fn build_agent_java_args(
     jar_path: &str,
     extra_opts: Option<&str>,
     extra_java_args: &[String],
-) -> Vec<String> {
+) -> (Vec<String>, std::ops::Range<usize>) {
     // Java 8 and older reject the module flags below while starting up
     // ("Unrecognized option: --add-opens=..."), so the agent dies before it can
     // load a class and the real diagnosis (agent bytecode needs Java 21) is
@@ -4178,16 +4437,18 @@ fn agent_java_args_with_extra_opts(
 
     // Hive/Kerberos JDBC drivers read JAAS and krb5 settings during JVM startup,
     // so users need a process-level escape hatch before the agent jar is loaded.
+    let configured_start = args.len();
     if let Some(extra) = extra_opts {
         args.extend(parse_agent_java_opts(extra));
     }
     args.extend(extra_java_args.iter().map(|arg| arg.trim()).filter(|arg| !arg.is_empty()).map(str::to_string));
+    let configured_end = args.len();
 
     args.push("--add-opens=java.sql/java.sql=ALL-UNNAMED".to_string());
 
     args.extend(["-XX:TieredStopAtLevel=1", "-XX:+UseSerialGC", "-jar", jar_path].into_iter().map(str::to_string));
 
-    args
+    (args, configured_start..configured_end)
 }
 
 fn parse_agent_java_opts(opts: &str) -> Vec<String> {
@@ -4231,13 +4492,98 @@ fn agent_jar_path_matches_key(jar_path: &str, key: &str) -> bool {
     Path::new(jar_path).components().any(|component| component.as_os_str().to_string_lossy() == key)
 }
 
+/// Informix JDBC encodes `System.getProperty("user.dir")` with strict ISO-8859-1
+/// during ASF handshake (`Connection.encodeEnvPInfo`), failing with `-23103`
+/// before any bytes are sent when the agent working directory contains non-ASCII
+/// characters (for example, a CJK Windows user profile). Keep `-jar` pointing at
+/// the real jar path and start the JVM from an existing ASCII directory so even
+/// previously downloaded Informix agent jars connect cleanly.
+fn java_agent_working_dir(jar_path: &Path) -> Option<PathBuf> {
+    let parent = jar_path.parent()?;
+    if !agent_jar_path_matches_key(&jar_path.to_string_lossy(), "informix") || parent.to_string_lossy().is_ascii() {
+        return Some(parent.to_path_buf());
+    }
+    let plain_parent = java_compatible_path(parent);
+    Some(
+        ascii_working_dir_fallback(&plain_parent, &ascii_working_dir_candidates())
+            .unwrap_or_else(|| parent.to_path_buf()),
+    )
+}
+
+fn ascii_working_dir_candidates() -> Vec<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates = vec![std::env::temp_dir()];
+        if let Some(system_root) = std::env::var_os("SystemRoot") {
+            candidates.push(PathBuf::from(system_root).join("Temp"));
+        }
+        candidates
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        vec![std::env::temp_dir()]
+    }
+}
+
+fn ascii_working_dir_fallback(parent: &Path, candidates: &[PathBuf]) -> Option<PathBuf> {
+    for candidate in candidates {
+        if !candidate.as_os_str().is_empty() && candidate.to_string_lossy().is_ascii() && candidate.is_dir() {
+            return Some(candidate.clone());
+        }
+    }
+    parent
+        .ancestors()
+        .find(|ancestor| !ancestor.as_os_str().is_empty() && ancestor.to_string_lossy().is_ascii())
+        .map(Path::to_path_buf)
+}
+
+/// Renders declared paths and DBX-generated arguments, never arbitrary argv.
 fn launch_display(launch: &AgentLaunchSpec) -> String {
-    let mut parts = vec![launch.program.to_string_lossy().to_string()];
-    parts.extend(launch.args.iter().cloned());
-    parts.join(" ")
+    let mut command = quote_launch_argument(&launch.program.to_string_lossy());
+    for (index, argument) in launch.args.iter().enumerate() {
+        command.push(' ');
+        if launch.configured_java_args.as_ref().is_some_and(|configured| !configured.contains(&index)) {
+            command.push_str(&quote_launch_argument(argument));
+        } else {
+            command.push_str("***");
+        }
+    }
+    if let Some(working_dir) = &launch.working_dir {
+        use std::fmt::Write as _;
+        let _ = write!(command, " (working directory: {})", quote_launch_argument(&working_dir.to_string_lossy()));
+    }
+    command
+}
+
+/// Quotes an argument and escapes control characters so one diagnostic is one line.
+fn quote_launch_argument(value: &str) -> String {
+    let escaped: String = value
+        .chars()
+        .map(|character| match character {
+            '"' => "\\\"".to_string(),
+            '\n' => "\\n".to_string(),
+            '\r' => "\\r".to_string(),
+            '\t' => "\\t".to_string(),
+            character if character.is_control() => format!("\\u{{{:x}}}", character as u32),
+            character => character.to_string(),
+        })
+        .collect();
+    let needs_quotes = value.is_empty()
+        || value.chars().any(|character| character.is_whitespace() || character.is_control() || character == '"');
+    if needs_quotes {
+        format!("\"{escaped}\"")
+    } else {
+        escaped
+    }
 }
 
 fn spawn_agent_process(launch: &AgentLaunchSpec) -> Result<Child, String> {
+    // Record the resolved command even on the happy path: when a user reports a
+    // startup failure, this line says which program and which jar were used.
+    // Building it is only worth it when the line is actually recorded.
+    if log::log_enabled!(log::Level::Debug) {
+        log::debug!("[agent] launching {}", launch_display(launch));
+    }
     match agent_command(launch).spawn() {
         Ok(child) => Ok(child),
         Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -4316,6 +4662,11 @@ fn read_agent_line<R: BufRead>(reader: &mut R, context: &str) -> Result<String, 
     read_agent_line_with_limit(reader, context, MAX_AGENT_RESPONSE_BYTES)
 }
 
+/// The error of a stream that ended before the agent said anything.
+fn agent_eof_error(context: &str) -> String {
+    format!("Failed to read {context} from agent: {AGENT_STARTUP_EOF_TAIL}")
+}
+
 fn read_agent_line_with_limit<R: BufRead>(
     reader: &mut R,
     context: &str,
@@ -4340,7 +4691,7 @@ fn read_agent_line_with_limit<R: BufRead>(
         }
     }
     if bytes.is_empty() {
-        return Err(format!("Failed to read {context} from agent: end of stream"));
+        return Err(agent_eof_error(context));
     }
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -4409,7 +4760,15 @@ fn start_stderr_collector(stderr: ChildStderr, stderr_tail: Arc<Mutex<StderrTail
                 }
             }
         }
+        if let Ok(mut tail) = stderr_tail.lock() {
+            tail.mark_finished();
+        }
     });
+}
+
+/// Reports whether the stderr collector already reached EOF.
+fn stderr_tail_finished(stderr_tail: &Arc<Mutex<StderrTail>>) -> bool {
+    stderr_tail.lock().map(|tail| tail.finished()).unwrap_or(true)
 }
 
 fn child_exit_status(child: &mut Child) -> Option<String> {
@@ -4460,6 +4819,15 @@ fn format_agent_process_error(base: &str, exit_status: Option<String>, stderr_ta
     parts.join(". ")
 }
 
+/// Append the resolved command line to a startup failure.
+///
+/// The JVM reports "could not find or load main class" without naming the jar or
+/// the runtime it was handed, and a driver directory override can change both.
+/// Repeating the command line makes the failure self-explanatory.
+fn with_launch_command(error: String, command: &str) -> String {
+    format!("{error}. launch command: {command}")
+}
+
 fn is_agent_rpc_response_error(message: &str) -> bool {
     message.trim_start().starts_with("Agent RPC error (")
 }
@@ -4481,6 +4849,39 @@ fn agent_process_error_hint(stderr: &str) -> Option<&'static str> {
 
 fn format_agent_startup_error(base: &str, child: &mut Child, stderr_tail: &Arc<Mutex<StderrTail>>) -> String {
     format_agent_process_error(base, child_exit_status_after_short_wait(child), &stderr_tail_snapshot(stderr_tail))
+}
+
+/// Startup failures that can be caused by security software scanning, blocking,
+/// or quarantining the agent runtime/driver files while the process is launched.
+fn is_agent_startup_interference_error(error: &str) -> bool {
+    // Errors that already carry stderr have concrete JVM/driver diagnostics and keep their own hint.
+    if error.contains("recent stderr:") {
+        return false;
+    }
+    if error.contains("Agent startup timed out") || error.contains("Failed to spawn agent process") {
+        return true;
+    }
+    // A silent exit before the ready line has no JVM/driver diagnostics to show.
+    error.contains("Failed to read startup line from agent: end of stream")
+}
+
+/// Launch specs resolved from AgentManager keep their files under `<agents_dir>/drivers/<key>`.
+fn agent_store_dir_for_launch(launch: &AgentLaunchSpec) -> Option<PathBuf> {
+    let drivers_dir = launch.working_dir.as_deref()?.parent()?;
+    if drivers_dir.file_name()? != "drivers" {
+        return None;
+    }
+    drivers_dir.parent().map(Path::to_path_buf)
+}
+
+pub(crate) fn with_agent_startup_trust_hint(error: String, launch: &AgentLaunchSpec) -> String {
+    if error.contains(AGENT_STARTUP_TRUST_DIR_MARKER) || !is_agent_startup_interference_error(&error) {
+        return error;
+    }
+    let Some(agent_dir) = agent_store_dir_for_launch(launch) else {
+        return error;
+    };
+    format!("{error}\n{AGENT_STARTUP_TRUST_DIR_MARKER}{}", agent_dir.display())
 }
 
 impl AgentDriverClient {
@@ -4533,25 +4934,26 @@ mod tests {
     #[cfg(target_os = "windows")]
     use super::java_compatible_path;
     use super::{
-        agent_close_query_session_params, agent_error_from_legacy, agent_handshake_params, agent_java_args,
-        agent_java_args_with_extra, agent_java_args_with_extra_opts, agent_object_source_params,
+        agent_close_query_session_params, agent_eof_error, agent_error_from_legacy, agent_handshake_params,
+        agent_java_args, agent_java_args_with_extra, agent_java_args_with_extra_opts, agent_object_source_params,
         agent_object_source_params_with_identity, agent_object_source_params_with_relation, agent_process_error_hint,
-        agent_proxy_env_vars, agent_schema_params, agent_schema_table_params, agent_supports_capability,
-        agent_transaction_params, append_legacy_error_context, decode_agent_response, format_agent_process_error,
-        format_agent_startup_error, is_agent_rpc_response_error, is_retryable_agent_startup_error,
-        is_unsupported_handshake_error, legacy_agent_call_error, mongo_collection_params, mongo_database_params,
-        mongo_document_id_params, parse_agent_java_opts, read_agent_json_response, read_agent_line,
-        read_agent_line_with_limit, start_stderr_collector, validate_dameng_java_system_properties, AgentCallError,
-        AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext, AgentErrorStage, AgentHandshake,
-        AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome, AgentRuntimeClient,
-        AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams, AgentTableReadStartParams,
-        MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
-        AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        agent_proxy_env_vars, agent_schema_params, agent_schema_table_params, agent_startup_is_retryable,
+        agent_supports_capability, agent_transaction_params, append_legacy_error_context, decode_agent_response,
+        format_agent_process_error, format_agent_startup_error, is_agent_rpc_response_error,
+        is_retryable_agent_startup_error, is_unsupported_handshake_error, launch_display, legacy_agent_call_error,
+        mongo_collection_params, mongo_database_params, mongo_document_id_params, parse_agent_java_opts,
+        read_agent_json_response, read_agent_line, read_agent_line_with_limit, start_stderr_collector,
+        stderr_tail_finished, validate_dameng_java_system_properties, with_agent_startup_trust_hint,
+        with_launch_command, AgentCallError, AgentCapability, AgentDriverClient, AgentErrorCategory, AgentErrorContext,
+        AgentErrorStage, AgentHandshake, AgentKvMethod, AgentLaunchSpec, AgentMethod, AgentOperationOutcome,
+        AgentRuntimeClient, AgentSessionDisposition, AgentTableReadCloseParams, AgentTableReadPageParams,
+        AgentTableReadStartParams, MongoAgentMethod, StderrTail, AGENT_JAVA_TOO_OLD_MESSAGE, AGENT_PROTOCOL_VERSION,
+        AGENT_STARTUP_TRUST_DIR_MARKER, AGENT_STDOUT_NOISE_SAMPLE_CHARS, MAX_CONSECUTIVE_AGENT_STDOUT_NOISE_LINES,
+        STDERR_TAIL_LINES,
     };
     use crate::agent_recovery::{RecoveryDecision, RecoveryPolicy, RecoveryScope};
     use std::io::Cursor;
     use std::io::Write;
-    #[cfg(target_os = "windows")]
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::atomic::Ordering;
@@ -4862,6 +5264,19 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn agent_response_moves_nested_results_and_distinguishes_missing_from_null() {
+        use serde_json::{json, Value};
+        let response = json!({"result": [["hello", null]], "id": 1});
+        let ptr = response["result"][0][0].as_str().unwrap().as_ptr();
+        let rows = decode_agent_response::<Vec<Vec<Option<String>>>>(response, false, None).unwrap();
+        assert_eq!(rows[0][0].as_ref().unwrap().as_ptr(), ptr);
+        assert_eq!(rows[0][1], None);
+        assert_eq!(decode_agent_response::<Value>(json!({"result": null}), false, None).unwrap(), Value::Null);
+        assert!(decode_agent_response::<Value>(json!({}), false, None).is_err());
+        assert!(decode_agent_response::<Value>(json!({"error":{"message":"bad"}, "result":1}), false, None).is_err());
+    }
+
+    #[test]
     fn strict_structured_error_rejects_missing_fields_unknown_enums_and_session_mismatch() {
         let base = serde_json::json!({
             "contractVersion": 1,
@@ -5087,6 +5502,50 @@ for line in sys.stdin:
         let args = agent_java_args("/tmp/dbx/drivers/highgo/agent.jar");
 
         assert!(!args.iter().any(|arg| arg == "-Djava.net.preferIPv4Stack=true"));
+    }
+
+    #[test]
+    fn informix_java_launch_uses_ascii_working_dir_when_jar_path_is_non_ascii() {
+        let non_ascii_jar = PathBuf::from("/Users")
+            .join("测试用户")
+            .join(".dbx")
+            .join("agents")
+            .join("drivers")
+            .join("informix")
+            .join("agent.jar");
+        let spec = AgentLaunchSpec::java_jar("java", &non_ascii_jar);
+
+        let working_dir = spec.working_dir.as_deref().expect("working_dir should be set");
+        assert!(working_dir.to_string_lossy().is_ascii(), "expected ASCII working_dir, got {working_dir:?}");
+        assert_ne!(working_dir, non_ascii_jar.parent().unwrap());
+        let jar = spec.args.iter().position(|arg| arg == "-jar").expect("agent jar marker should be present");
+        assert_eq!(Path::new(&spec.args[jar + 1]), non_ascii_jar.as_path());
+    }
+
+    #[test]
+    fn informix_java_launch_keeps_ascii_jar_parent_and_other_agents_keep_non_ascii_parent() {
+        let ascii_informix = PathBuf::from("/tmp/dbx/drivers/informix/agent.jar");
+        assert_eq!(AgentLaunchSpec::java_jar("java", &ascii_informix).working_dir.as_deref(), ascii_informix.parent());
+
+        let non_ascii_other = PathBuf::from("/Users/测试用户/.dbx/agents/drivers/highgo/agent.jar");
+        assert_eq!(
+            AgentLaunchSpec::java_jar("java", &non_ascii_other).working_dir.as_deref(),
+            non_ascii_other.parent()
+        );
+    }
+
+    #[test]
+    fn ascii_working_dir_fallback_skips_non_ascii_candidates_and_falls_back_to_ascii_ancestor() {
+        let parent = PathBuf::from("/Users").join("测试用户").join(".dbx").join("drivers").join("informix");
+        let non_ascii_temp = PathBuf::from("/Users").join("测试用户").join("Temp");
+
+        let fallback = super::ascii_working_dir_fallback(&parent, &[non_ascii_temp]);
+        assert_eq!(fallback.as_deref(), Some(Path::new("/Users")));
+
+        // The process temp directory can itself contain the affected non-ASCII username.
+        let existing_ascii = Path::new(std::path::MAIN_SEPARATOR_STR);
+        let preferred = super::ascii_working_dir_fallback(&parent, &[existing_ascii.to_path_buf()]);
+        assert_eq!(preferred.as_deref(), Some(existing_ascii));
     }
 
     #[test]
@@ -5455,14 +5914,136 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn startup_interference_errors_carry_the_agent_store_dir_for_trust_hints() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-test").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let expected_marker = format!("{AGENT_STARTUP_TRUST_DIR_MARKER}{}", store.display());
+
+        let timeout = with_agent_startup_trust_hint("Agent startup timed out (15s)".to_string(), &launch);
+        assert!(timeout.starts_with("Agent startup timed out (15s)\n"));
+        assert!(timeout.ends_with(&expected_marker), "unexpected message: {timeout}");
+
+        let spawn_failure =
+            with_agent_startup_trust_hint("Failed to spawn agent process java: Access is denied".to_string(), &launch);
+        assert!(spawn_failure.ends_with(&expected_marker), "unexpected message: {spawn_failure}");
+
+        let silent_exit =
+            with_agent_startup_trust_hint("Failed to read startup line from agent: end of stream".to_string(), &launch);
+        assert!(silent_exit.ends_with(&expected_marker), "unexpected message: {silent_exit}");
+
+        // Adding the hint twice must stay idempotent.
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &launch), timeout);
+    }
+
+    #[test]
+    fn startup_trust_hint_skips_diagnosed_and_non_agent_store_launches() {
+        let store = std::env::temp_dir().join("dbx-startup-trust-hint-skipped").join("agents");
+        let launch = AgentLaunchSpec::java_jar(
+            store.join("jre-21").join("bin").join("java"),
+            store.join("drivers").join("mongodb").join("agent.jar"),
+        );
+        let diagnosed = "Agent requires Java 21, but DBX started it with an older Java runtime.";
+        assert_eq!(with_agent_startup_trust_hint(diagnosed.to_string(), &launch), diagnosed);
+
+        let with_stderr = "Agent startup timed out (15s). recent stderr:\njava.lang.OutOfMemoryError";
+        assert_eq!(with_agent_startup_trust_hint(with_stderr.to_string(), &launch), with_stderr);
+
+        let timeout = "Agent startup timed out (15s)".to_string();
+        let arbitrary = AgentLaunchSpec::new("python").with_working_dir(store.join("scripts"));
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &arbitrary), timeout);
+        let no_working_dir = AgentLaunchSpec::new("python");
+        assert_eq!(with_agent_startup_trust_hint(timeout.clone(), &no_working_dir), timeout);
+    }
+
+    #[test]
     fn startup_retry_only_accepts_premature_eof_without_java_version_failure() {
         assert!(is_retryable_agent_startup_error(
             "Failed to read startup line from agent: end of stream. agent process exited with exit code: 2"
         ));
+        // The launch command is appended to startup failures; it must not hide
+        // the premature-EOF marker the retry decision is based on.
+        assert!(is_retryable_agent_startup_error(&with_launch_command(
+            "Failed to read startup line from agent: end of stream".to_string(),
+            "java -jar agent.jar",
+        )));
         assert!(!is_retryable_agent_startup_error("Agent startup timed out (15s)"));
+        // Tied to the producer, not to a copy of its wording.
+        assert!(is_retryable_agent_startup_error(&agent_eof_error("startup line")));
         assert!(!is_retryable_agent_startup_error(&format!(
             "{AGENT_JAVA_TOO_OLD_MESSAGE}. details: Failed to read startup line from agent: end of stream"
         )));
+    }
+
+    #[tokio::test]
+    async fn stderr_collector_marks_the_tail_finished_at_eof() {
+        let mut child = test_shell_command(
+            "echo agent-stderr-line >&2; exit 1",
+            "[Console]::Error.WriteLine('agent-stderr-line'); exit 1",
+        )
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+        let stderr_tail = Arc::new(Mutex::new(StderrTail::with_capacity(STDERR_TAIL_LINES)));
+        start_stderr_collector(child.stderr.take().unwrap(), stderr_tail.clone());
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !stderr_tail_finished(&stderr_tail) && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        assert!(stderr_tail_finished(&stderr_tail), "the collector must signal EOF");
+        let snapshot = stderr_tail.lock().unwrap().snapshot();
+        assert!(snapshot.contains("agent-stderr-line"), "{snapshot}");
+        let _ = child.wait();
+    }
+
+    #[tokio::test]
+    async fn armed_startup_failure_reports_the_runtime_hint_that_vetoed_the_retry() {
+        // Production always spawns with a deadline, and there `startup_error`
+        // does not wait for the stderr tail: the report only names the old
+        // runtime if the drain ran before it was rendered.
+        let test_id = uuid::Uuid::new_v4();
+        let script = std::env::temp_dir().join(format!("dbx-agent-armed-startup-{test_id}.py"));
+        let counter = std::env::temp_dir().join(format!("dbx-agent-armed-startup-{test_id}.count"));
+        std::fs::write(
+            &script,
+            "import pathlib, sys\n\
+             counter = pathlib.Path(sys.argv[1])\n\
+             counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n\
+             sys.stderr.write('java.lang.UnsupportedClassVersionError: class file version 65.0')\n\
+             sys.stderr.flush()\n\
+             sys.exit(1)\n",
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&counter);
+        let launch = AgentLaunchSpec::new(test_python())
+            .with_args(vec![script.to_string_lossy().to_string(), counter.to_string_lossy().to_string()]);
+
+        let error = AgentRuntimeClient::spawn_before(launch, "test", Instant::now() + Duration::from_secs(30))
+            .await
+            .err()
+            .unwrap();
+
+        let attempts = std::fs::read_to_string(&counter).unwrap().trim().to_string();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&counter);
+        assert!(error.contains(AGENT_JAVA_TOO_OLD_MESSAGE), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
+        assert_eq!(attempts, "1", "a deterministic JVM failure must not be retried: {error}");
+    }
+
+    #[test]
+    fn startup_is_not_retried_when_the_tail_reports_an_old_runtime() {
+        let tail = Arc::new(Mutex::new(StderrTail::with_capacity(STDERR_TAIL_LINES)));
+        tail.lock().unwrap().push_line(
+            "java.lang.UnsupportedClassVersionError: com/dbx/agent/iris/IrisAgent has been compiled by a more recent version of the Java Runtime".to_string(),
+        );
+
+        assert!(is_retryable_agent_startup_error(&agent_eof_error("startup line")));
+        assert!(!agent_startup_is_retryable(&agent_eof_error("startup line"), &tail));
     }
 
     #[tokio::test]
@@ -5628,6 +6209,30 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn dedicated_startup_deadline_bounds_stderr_drain_after_stdout_eof() {
+        // The process is still alive when the ready reader sees EOF. Waiting
+        // the full one-second stderr grace would overrun the original deadline.
+        let launch =
+            AgentLaunchSpec::new(test_python()).with_args(["-u", "-c", "import os, time; os.close(1); time.sleep(30)"]);
+        let (startup, cleanup) = crate::startup_cleanup::StartupCleanup::new_pair();
+        let deadline = Instant::now() + Duration::from_millis(350);
+        let result = tokio::time::timeout(
+            Duration::from_millis(900),
+            AgentRuntimeClient::spawn_before_observed(launch, "test", deadline, &startup),
+        )
+        .await;
+        drop(startup);
+        tokio::time::timeout(Duration::from_secs(3), cleanup.wait_until_settled()).await.unwrap();
+        assert_eq!(cleanup.snapshot().children_started, 1);
+        assert_eq!(cleanup.snapshot().children_exited, 1);
+
+        let error = result.expect("stderr drain exceeded the startup budget").err().expect("agent never sent ready");
+        assert!(error.starts_with("Agent startup deadline exceeded"), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
+        assert!(!error.contains("time.sleep"), "{error}");
+    }
+
+    #[tokio::test]
     async fn dedicated_startup_expired_deadline_never_launches() {
         let error = AgentRuntimeClient::spawn_before(
             AgentLaunchSpec::new("dbx-nonexistent-startup-test"),
@@ -5637,7 +6242,196 @@ for line in sys.stdin:
         .await
         .err()
         .unwrap();
-        assert_eq!(error, "Agent startup deadline exceeded");
+        assert!(error.starts_with("Agent startup deadline exceeded"), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn startup_failure_reports_the_command_that_ran() {
+        let launch = AgentLaunchSpec::new(test_python()).with_args([
+            "-u",
+            "-c",
+            "import sys\nsys.stderr.write('Error: Could not find or load main class com.dbx.agent.iris.IrisAgent\\n')\nsys.exit(1)\n",
+        ]);
+        let error = AgentRuntimeClient::spawn(launch, "test").await.err().expect("startup should fail");
+        let (_, command) = error.split_once("launch command: ").expect("startup error should name the command");
+        assert!(command.starts_with(test_python()), "command should start with the agent program: {command}");
+        assert!(!command.contains("-c"), "command must hide configured arguments: {command}");
+        assert!(error.contains("com.dbx.agent.iris.IrisAgent"), "stderr tail should still be reported: {error}");
+    }
+
+    #[test]
+    fn launch_display_hides_both_sources_of_configured_java_options() {
+        let jar = "drivers/dameng/agent.jar";
+        let (args, configured) = super::build_agent_java_args(
+            jar,
+            Some("'-Dservice.key=env-configured' -jar env-configured.jar"),
+            &["--add-opens=java.base/connection-configured=ALL-UNNAMED".to_owned()],
+        );
+        assert_eq!(
+            &args[configured.clone()],
+            [
+                "-Dservice.key=env-configured",
+                "-jar",
+                "env-configured.jar",
+                "--add-opens=java.base/connection-configured=ALL-UNNAMED",
+            ]
+        );
+        let launch = AgentLaunchSpec { args, configured_java_args: Some(configured), ..AgentLaunchSpec::new("java") };
+        let display = launch_display(&launch);
+        assert!(display.contains("-jar drivers/dameng/agent.jar"), "{display}");
+        assert!(display.contains("--add-opens=java.base/java.net=ALL-UNNAMED"), "{display}");
+        assert!(!display.contains("env-configured") && !display.contains("connection-configured"), "{display}");
+    }
+
+    #[test]
+    fn launch_display_does_not_trust_replacements_for_dbx_generated_arguments() {
+        let launch = AgentLaunchSpec::java_jar("java", "drivers/oracle/agent.jar")
+            .with_args(["-jar", "private.jar", "--add-opens=java.base/private=ALL-UNNAMED"])
+            .with_env([("KEY".to_string(), "private-env".to_string())]);
+
+        assert_eq!(launch_display(&launch), "java *** *** *** (working directory: drivers/oracle)");
+        assert!(!format!("{launch:?}").contains("private"));
+    }
+
+    #[test]
+    fn launch_display_escapes_control_characters() {
+        let launch = AgentLaunchSpec::new("java\nbin").with_working_dir("drivers\ntab\tdir");
+        let display = launch_display(&launch);
+
+        assert_eq!(display, "\"java\\nbin\" (working directory: \"drivers\\ntab\\tdir\")");
+    }
+
+    #[tokio::test]
+    async fn startup_failure_does_not_retry_when_java_is_too_old() {
+        // The JVM fix is deterministic, so a premature EOF caused by it must not
+        // be retried: the hint lives in the stderr tail, not in the cause.
+        let test_id = uuid::Uuid::new_v4();
+        let script = std::env::temp_dir().join(format!("dbx-agent-java-old-{test_id}.py"));
+        let counter = std::env::temp_dir().join(format!("dbx-agent-java-old-{test_id}.count"));
+        std::fs::write(
+            &script,
+            "import pathlib, sys\n\
+             counter = pathlib.Path(sys.argv[1])\n\
+             counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n\
+             sys.stderr.write('java.lang.UnsupportedClassVersionError: com/dbx/agent/Agent has been compiled by a more recent version of the Java Runtime (class file version 65.0), this version of the Java Runtime only recognizes class file versions up to 52.0\\n')\n\
+             sys.exit(1)\n",
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&counter);
+        let launch = AgentLaunchSpec::new(test_python())
+            .with_args(vec![script.to_string_lossy().to_string(), counter.to_string_lossy().to_string()]);
+
+        let error = match AgentDriverClient::spawn(launch).await {
+            Ok(_) => panic!("a java-too-old agent must not start"),
+            Err(error) => error,
+        };
+
+        let attempts = std::fs::read_to_string(&counter).unwrap().trim().to_string();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&counter);
+        assert!(error.contains(AGENT_JAVA_TOO_OLD_MESSAGE), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
+        assert_eq!(attempts, "1", "a deterministic JVM failure must not be retried: {error}");
+    }
+
+    #[tokio::test]
+    async fn startup_failure_does_not_retry_because_stderr_contains_the_marker() {
+        let test_id = uuid::Uuid::new_v4();
+        let script = std::env::temp_dir().join(format!("dbx-agent-stderr-marker-{test_id}.py"));
+        let counter = std::env::temp_dir().join(format!("dbx-agent-stderr-marker-{test_id}.count"));
+        std::fs::write(
+            &script,
+            "import pathlib, sys\n\
+             counter = pathlib.Path(sys.argv[1])\n\
+             counter.write_text(str(int(counter.read_text()) + 1) if counter.exists() else '1')\n\
+             sys.stderr.write('Failed to read startup line from agent: end of stream\\n')\n\
+             sys.stderr.flush()\n\
+             print('{\"ready\": false}', flush=True)\n\
+             sys.stdin.read()\n",
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&counter);
+        let launch = AgentLaunchSpec::new(test_python())
+            .with_args(vec![script.to_string_lossy().to_string(), counter.to_string_lossy().to_string()]);
+
+        let error = match AgentDriverClient::spawn(launch).await {
+            Ok(_) => panic!("a not-ready agent must not start"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("launch command:"), "{error}");
+        let attempts = std::fs::read_to_string(&counter).unwrap().trim().to_string();
+        let _ = std::fs::remove_file(&script);
+        let _ = std::fs::remove_file(&counter);
+        assert_eq!(attempts, "1", "only the cause may decide whether the agent is retried: {error}");
+    }
+
+    #[tokio::test]
+    async fn startup_failure_does_not_retry_because_the_command_contains_the_marker() {
+        // A custom argument is masked. On Unix the same marker (including
+        // the colon) can also appear in a visible working directory.
+        let test_id = uuid::Uuid::new_v4();
+        let script_path = std::env::temp_dir().join(format!("dbx-agent-startup-marker-{test_id}.py"));
+        let counter_path = std::env::temp_dir().join(format!("dbx-agent-startup-marker-{test_id}.count"));
+        std::fs::write(
+            &script_path,
+            r#"import json, pathlib, sys
+counter_path = pathlib.Path(sys.argv[1])
+attempt = int(counter_path.read_text()) + 1 if counter_path.exists() else 1
+counter_path.write_text(str(attempt))
+print(json.dumps({'ready': False}), flush=True)
+sys.stdin.read()
+"#,
+        )
+        .unwrap();
+
+        let launch = AgentLaunchSpec::new(test_python()).with_args(vec![
+            script_path.to_string_lossy().to_string(),
+            counter_path.to_string_lossy().to_string(),
+            "-jar".to_string(),
+            "Failed to read startup line from agent: end of stream.jar".to_string(),
+        ]);
+        #[cfg(unix)]
+        let directory = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let launch = {
+            let cwd = directory.path().join(agent_eof_error("startup line"));
+            std::fs::create_dir(&cwd).unwrap();
+            launch.with_working_dir(cwd)
+        };
+
+        let error = match AgentDriverClient::spawn(launch).await {
+            Ok(_) => panic!("the launch should fail: the agent never reports ready"),
+            Err(error) => error,
+        };
+
+        let (_, command) = error.split_once("launch command: ").expect("startup must report the command");
+        assert!(!command.contains("end of stream.jar"), "{error}");
+        #[cfg(unix)]
+        assert!(command.contains(&agent_eof_error("startup line")), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(&counter_path).unwrap(),
+            "1",
+            "a command that looks like a premature EOF must not trigger a retry: {error}"
+        );
+        let _ = std::fs::remove_file(script_path);
+        let _ = std::fs::remove_file(counter_path);
+    }
+
+    #[test]
+    fn launch_display_quotes_paths_with_spaces_and_names_the_working_directory() {
+        let launch = AgentLaunchSpec::java_jar("java path/bin", "data dir/agent.jar");
+        let display = launch_display(&launch);
+        assert!(display.starts_with("\"java path/bin\" "), "{display}");
+        assert!(display.ends_with(" -jar \"data dir/agent.jar\" (working directory: \"data dir\")"), "{display}");
+    }
+
+    #[test]
+    fn launch_display_names_the_working_directory_of_a_relative_jar() {
+        let launch = AgentLaunchSpec::java_jar("java", "agent.jar").with_working_dir("drivers/iris");
+        let display = launch_display(&launch);
+        assert!(display.ends_with(" -jar agent.jar (working directory: drivers/iris)"), "{display}");
     }
 
     #[tokio::test]
@@ -6747,7 +7541,10 @@ for line in sys.stdin:
             Err(error) => error,
         };
 
-        assert_eq!(error, "Agent runtime does not support multi_session protocol v2");
+        // A jar too old for the current protocol is the failure this diagnostic
+        // exists for, so it names the command too.
+        assert!(error.starts_with("Agent runtime does not support multi_session protocol v2"), "{error}");
+        assert!(error.contains("launch command:"), "{error}");
         let _ = std::fs::remove_file(script_path);
     }
 
@@ -6909,6 +7706,20 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn serializes_agent_request_with_bound_parameters() {
+        let params = serde_json::json!({
+            "agentSessionId": "session",
+            "boundStatements": [{"parameters": ["中文\n\"'", null, true, 1234]}],
+        });
+        let line = super::serialize_agent_request(42, "execute_batch", &params).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line).unwrap(),
+            serde_json::json!({"jsonrpc":"2.0", "id":42, "method":"execute_batch", "params":params})
+        );
+    }
+
+    #[test]
     fn builds_agent_handshake_request_params() {
         let params = agent_handshake_params("0.5.13");
 
@@ -6954,6 +7765,7 @@ for line in sys.stdin:
         let bound = vec![dbx_types::types::BlobBoundStatement {
             preview_sql: previews[0].clone(),
             sql: "UPDATE t SET b=?".into(),
+            parameters: Vec::new(),
             blob_parameters: vec!["00ff80".into()],
         }];
         let error = client
@@ -7031,7 +7843,10 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
-        assert_eq!(AgentCapability::ALL.len(), 35);
+        assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
+        assert_eq!(AgentCapability::PlRoutineInspectV1.as_str(), "pl_routine_inspect_v1");
+        assert_eq!(AgentCapability::PlRoutineExecuteV2.as_str(), "pl_routine_execute_v2");
+        assert_eq!(AgentCapability::ALL.len(), 38);
     }
 
     #[test]
@@ -7412,6 +8227,21 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn ordinary_routine_inspection_requires_explicit_support() {
+        let capability = AgentCapability::PlRoutineInspectV1;
+        let mut handshake = AgentHandshake {
+            protocol_version: 2,
+            agent_protocol_version: 2,
+            capabilities: vec!["metadata".into()],
+            pl_debug: None,
+        };
+        assert!(!agent_supports_capability(None, capability));
+        assert!(!agent_supports_capability(Some(&handshake), capability));
+        handshake.capabilities.push("pl_routine_inspect_v1".into());
+        assert!(agent_supports_capability(Some(&handshake), capability));
+    }
+
+    #[test]
     fn exact_metadata_identity_requires_explicit_process_support() {
         assert!(!agent_supports_capability(None, AgentCapability::ExactMetadataIdentityV1));
         let mut handshake = AgentHandshake {
@@ -7514,6 +8344,7 @@ for line in sys.stdin:
             AgentCapability::Ddl,
             AgentCapability::MultiSession,
             AgentCapability::StructuredErrorV1,
+            AgentCapability::QueryPageBytesV1,
         ]
         .iter()
         .map(|capability| capability.as_str())
@@ -7523,7 +8354,7 @@ for line in sys.stdin:
     fn multi_session_capabilities() -> Vec<&'static str> {
         default_sql_capabilities()
             .into_iter()
-            .filter(|capability| *capability != AgentCapability::StructuredErrorV1.as_str())
+            .filter(|capability| !matches!(*capability, "structured_error_v1" | "query_page_bytes_v1"))
             .collect()
     }
 }

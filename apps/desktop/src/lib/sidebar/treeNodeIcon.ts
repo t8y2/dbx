@@ -25,8 +25,9 @@ export function getTreeNodeIconInfo(node: TreeNode): TreeNodeIconInfo | null {
       return { icon: Network, colorClass: "text-blue-500" };
     case "linked-server":
       return { icon: Server, colorClass: "text-blue-400" };
-    case "linked-server-catalog":
     case "linked-server-schema":
+      return { icon: node.isExpanded ? FolderOpen : FolderClosed, colorClass: "text-sky-400" };
+    case "linked-server-catalog":
     case "mq-tenant":
       return { icon: FolderOpen, colorClass: "text-sky-400" };
     case "doris-catalog":

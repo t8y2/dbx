@@ -11,8 +11,9 @@ use dbx_core::{
     agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
     connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
     db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
+    document_ops::CollectionInfo,
     history::HistoryEntry,
-    mcp_policy::{connection_group_paths, McpConnectionGroupPath},
+    mcp_policy::{connection_group_layout, McpConnectionGroupPath, McpGroupLayout},
     models::connection::{ConnectionConfig, DatabaseType},
     storage::{DesktopSettings, McpGlobalPolicy, McpGlobalPolicyState, Storage},
 };
@@ -24,7 +25,9 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use crate::{
     mongo::MongoCommand,
-    transaction::{MysqlTransactionIo, TransactionOwner, TransactionOwnerConfig, TransactionOwnerRegistry},
+    transaction::{
+        MysqlTransactionIo, SqlServerTransactionIo, TransactionOwner, TransactionOwnerConfig, TransactionOwnerRegistry,
+    },
 };
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -78,6 +81,13 @@ fn parse_legacy_mcp_allow_writes(value: &str) -> Option<bool> {
 
 fn effective_mcp_policy(state: McpGlobalPolicyState) -> McpGlobalPolicy {
     effective_mcp_policy_with_legacy_allow_writes(state, legacy_mcp_allow_writes())
+}
+
+/// When `DBX_MCP_ALLOW_WRITES=0` forces a read-only CLI run, treat the policy
+/// as configured so `resolve_plugin_connection` cannot widen a writable plugin
+/// connection back up to `Write` on a fresh install with no saved MCP policy.
+fn effective_mcp_policy_configured(configured: bool, legacy_allow_writes: Option<bool>) -> bool {
+    legacy_allow_writes == Some(false) || configured
 }
 
 fn effective_mcp_access_policy(
@@ -159,6 +169,16 @@ pub struct BatchStatementResult {
     pub transaction_outcome: Option<crate::transaction::TransactionOutcome>,
 }
 
+/// Result of executing a SQL query through [`DbxBackend::execute_query_for_cursor`].
+pub struct QueryToolExecution {
+    pub tool_result: ToolResult,
+    pub query_result: Option<dbx_core::db::QueryResult>,
+    /// True when the backend executed with the server-side cursor snapshot
+    /// budget (so `query_result.rows` holds the full snapshot prefix up to
+    /// `snapshot_max_rows`). False when the backend only returned a single page.
+    pub snapshot_buffered: bool,
+}
+
 fn is_false(value: &bool) -> bool {
     !*value
 }
@@ -169,6 +189,15 @@ pub(crate) fn native_mysql_transaction_connection(connection: &ConnectionConfig)
             let profile = profile.trim();
             profile.is_empty() || profile.eq_ignore_ascii_case("mysql")
         })
+}
+
+pub(crate) fn native_transaction_connection(connection: &ConnectionConfig) -> bool {
+    native_mysql_transaction_connection(connection)
+        || (connection.db_type == DatabaseType::SqlServer
+            && connection.driver_profile.as_deref().is_none_or(|profile| {
+                let profile = profile.trim();
+                profile.is_empty() || profile.eq_ignore_ascii_case("sqlserver")
+            }))
 }
 
 fn transaction_operation_timeout(
@@ -290,6 +319,13 @@ impl DbxBackend for UnavailableBackend {
         Err(self.reason.clone())
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        _update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        Err(self.reason.clone())
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         _source_id: &str,
@@ -347,6 +383,9 @@ pub trait DbxBackend: Send + Sync {
             .map(|(connection_id, names)| (connection_id, McpConnectionGroupPath { ids: Vec::new(), names }))
             .collect())
     }
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
+        Ok(McpGroupLayout { connections: self.load_connection_group_details().await?, ..Default::default() })
+    }
     async fn execute_agent_tool(
         &self,
         connection: &ConnectionConfig,
@@ -369,6 +408,25 @@ pub trait DbxBackend: Send + Sync {
         permissions: AgentSqlPermissions,
     ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
         (self.execute_agent_tool(connection, database, "execute_query", arguments, permissions).await, None)
+    }
+    /// Runs `execute_query` with a bounded snapshot row budget so the MCP
+    /// server can paginate deterministically with server-side cursors.
+    ///
+    /// Backends that do not override this fall back to `execute_query_agent_tool`
+    /// with `snapshot_buffered = false`, signalling that truncated single-page
+    /// results cannot hold a server-side cursor (`cursor_unsupported: true`).
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let _ = snapshot_max_rows;
+        let (tool_result, query_result) =
+            self.execute_query_agent_tool(connection, database, arguments, permissions).await;
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
     #[cfg(feature = "mq-admin")]
     async fn send_message(
@@ -401,6 +459,19 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, sql, max_rows, timeout_secs);
         Err("SQL queries are not supported by this backend.".to_string())
     }
+    /// Acquire a read-only estimated execution plan for `sql` without executing
+    /// the statement (`mode = "estimated"` only; never `EXPLAIN ANALYZE`).
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let _ = (connection, database, schema, sql, timeout_secs);
+        Err("Execution plan inspection is not supported by this backend.".to_string())
+    }
     async fn open_transaction_owner(
         &self,
         connection: &ConnectionConfig,
@@ -408,7 +479,7 @@ pub trait DbxBackend: Send + Sync {
         client_session_id: &str,
     ) -> Result<Arc<TransactionOwner>, String> {
         let _ = (connection, database, client_session_id);
-        Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL connection.".to_string())
+        Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL or SQL Server connection.".to_string())
     }
     /// Execute a multi-statement SQL script, returning one result per statement.
     ///
@@ -428,6 +499,15 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, schema, sql, options);
         Err("SQL batch execution is not supported by this backend.".to_string())
     }
+    /// Backends without a local pool can only use metadata for the selected database.
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        let info = connection.database_info.as_ref()?;
+        let known_database = info.current_database.as_deref().or(connection.database.as_deref());
+        if known_database.unwrap_or_default() != database {
+            return None;
+        }
+        info.compatibility_mode.clone()
+    }
     /// Dialect-aware execution plan for a batch script, computed the way the core
     /// will split it (including the SQL Server agent `GO`-batch splitter), so the
     /// MCP pre-check's transaction-entry decision never diverges from the core.
@@ -443,6 +523,10 @@ pub trait DbxBackend: Send + Sync {
         dbx_core::sql::sql_execution_plan_for_database(sql, connection.db_type)
     }
     async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String>;
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String>;
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -535,6 +619,12 @@ pub trait DbxBackend: Send + Sync {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
         Err(DBX_NOT_RUNNING_MESSAGE.to_string())
+    }
+    /// Best-effort hint that schema-changing SQL executed, so a running
+    /// desktop UI can drop its in-memory object metadata/DDL caches and
+    /// refresh the visible tree. Headless and Web backends ignore it.
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        let _ = (connection_id, database, sql);
     }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
@@ -662,6 +752,132 @@ impl std::fmt::Debug for WebBackend {
 }
 
 impl WebBackend {
+    async fn execute_web_query_tool(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        tool_name: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_byte_limit: Option<usize>,
+    ) -> (ToolResult, Option<dbx_core::db::QueryResult>) {
+        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
+        let result = async {
+            if tool_name != "execute_query" {
+                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
+            }
+            if connection.db_type == DatabaseType::MongoDb {
+                return Err(
+                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
+                );
+            }
+            self.ensure_connected(connection).await?;
+            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+
+            // Replicate the confirmed-SQL binding check here because the
+            // /api/query/execute endpoint performs its own risk checks but
+            // does NOT receive the confirmed_write_sql binding from the MCP
+            // layer.  Without this, a CLI/MCP agent could execute a different
+            // write/DDL statement after a single user confirmation.
+            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
+                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
+            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
+                if let Some(ref confirmed) = permissions.confirmed_write_sql {
+                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
+                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
+                    if normalized != normalized_confirmed {
+                        return Err(format!(
+                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
+                             Confirmed: {}\n\
+                             Attempted: {}",
+                            confirmed, sql,
+                        ));
+                    }
+                }
+            }
+
+            // Clamp page size to the published max_rows ceiling; when cursor
+            // snapshot buffering is enabled, request up to the bounded snapshot
+            // row cap so the MCP server can paginate deterministically without
+            // re-running SQL.
+            let max_rows = arguments
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
+            // Web接口没有逐行预算能力协商，远端只请求当前页，并在本地限制响应体大小。
+            let mut body =
+                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
+            if let Some(bytes) = snapshot_byte_limit {
+                body["maxResultBytes"] = json!(bytes);
+            }
+            // Stateful MCP sessions pin every query to the same backend pool.
+            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
+                body["clientSessionId"] = json!(client_session_id);
+            }
+            // The query timeout is resolved once here and carried on every
+            // request: policy > connection effective timeout (see
+            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
+            // global MCP policy value injected by the server; an absent value
+            // means inherit the connection's setting.
+            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
+                arguments.get("timeout_secs").and_then(Value::as_u64),
+                Some(connection),
+            ));
+            let mut response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
+            let query_result: dbx_core::db::QueryResult = if let Some(limit) = snapshot_byte_limit {
+                let mut bytes = Vec::new();
+                while let Some(chunk) =
+                    response.chunk().await.map_err(|error| format!("Invalid query response: {error}"))?
+                {
+                    if chunk.len() > limit.saturating_sub(bytes.len()) {
+                        return Err(
+                            "Web query page exceeds the byte limit. Reduce max_rows or select fewer columns.".into()
+                        );
+                    }
+                    bytes.extend_from_slice(&chunk);
+                }
+                let result =
+                    serde_json::from_slice(&bytes).map_err(|error| format!("Invalid query response: {error}"))?;
+                let mut page = dbx_core::query::truncate_result_with_max_rows(result, Some(max_rows));
+                page.spatial_values.truncate(page.rows.len());
+                page.deferred_large_value_cells.retain(|cell| cell.row_index < page.rows.len());
+                page.session_id = None;
+                page
+            } else {
+                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?
+            };
+            let content = match explicit_cell_window {
+                Some(window) => format_query_result_as_text(&query_result, max_rows, window)?,
+                None => format_query_result(&query_result, max_rows),
+            };
+            Ok((content, query_result))
+        }
+        .await;
+        match result {
+            Ok((content, query_result)) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content,
+                    is_error: false,
+                    explain_data: None,
+                },
+                Some(query_result),
+            ),
+            Err(error) => (
+                ToolResult {
+                    tool_call_id: format!("mcp-{tool_name}"),
+                    tool_name: tool_name.to_string(),
+                    content: format!("Error: {error}"),
+                    is_error: true,
+                    explain_data: None,
+                },
+                None,
+            ),
+        }
+    }
+
     pub fn new(base_url: String, password: String) -> Result<Self, String> {
         let (proxy, no_proxy) = standard_web_proxy(&base_url);
         let tls_skip_verify = std::env::var("DBX_WEB_INSECURE_SKIP_VERIFY")
@@ -825,6 +1041,27 @@ impl WebBackend {
         }
     }
 
+    async fn list_mongo_collections(&self, connection_id: &str, database: &str) -> Result<Vec<CollectionInfo>, String> {
+        let values: Vec<Value> = self
+            .request(
+                reqwest::Method::POST,
+                "/api/mongo/list-collections",
+                Some(json!({ "connectionId": connection_id, "database": database })),
+            )
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid collection list response: {error}"))?;
+        Ok(values
+            .iter()
+            .filter_map(|value| {
+                let name = value.as_str().or_else(|| value.get("name").and_then(Value::as_str))?;
+                let kind = value.get("kind").and_then(Value::as_str).map(ToOwned::to_owned);
+                Some(CollectionInfo { name: name.to_owned(), kind, ..CollectionInfo::default() })
+            })
+            .collect())
+    }
+
     async fn ensure_connected(&self, connection: &ConnectionConfig) -> Result<(), String> {
         let mut connected = self.connected.lock().await;
         if connected.get(&connection.id) == Some(connection) {
@@ -851,6 +1088,22 @@ fn plugin_lacks_mcp_surface(err: &str) -> bool {
 /// aligned with the AI surface's discovery timeout so one hung sidecar
 /// cannot stall `tools/list` beyond a few seconds.
 const PLUGIN_TOOLS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+// Generated desktop configurations carry only the profile policy. Explicit
+// DBX_SECRET_KEY_FILE / DBX_SECRET_KEY still take precedence in SecretCodec.
+fn local_key_policy(
+    data_dir: &Path,
+    hint: Option<&std::ffi::OsStr>,
+) -> Result<dbx_core::persistence::secret_codec::SecretKeyPolicy, String> {
+    use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+    match hint {
+        Some(value) if value == "platform" => Ok(SecretKeyPolicy::PlatformDefault),
+        Some(value) if value == "managed" => Ok(SecretKeyPolicy::ManagedDataDir),
+        Some(_) => Err("Invalid DBX_LOCAL_KEY_POLICY: expected platform or managed".into()),
+        None if managed_key_path(data_dir).is_file() => Ok(SecretKeyPolicy::ManagedDataDir),
+        None => Ok(SecretKeyPolicy::PlatformDefault),
+    }
+}
 
 impl LocalBackend {
     async fn notify_connections_changed(&self) {
@@ -927,28 +1180,25 @@ impl LocalBackend {
         // Keychain/credential-store key. Preflight only reads that provider;
         // it never provisions a key or migrates legacy credentials.
         let data_dir = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut storage = Storage::open_unmigrated(path).await?.with_secret_key_creation(false);
-        if dbx_core::persistence::secret_codec::managed_key_path(data_dir).is_file() {
-            storage =
-                storage.with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
-        }
+        let policy = local_key_policy(data_dir, std::env::var_os("DBX_LOCAL_KEY_POLICY").as_deref())?;
+        let storage =
+            Storage::open_unmigrated(path).await?.with_secret_key_policy(policy).with_secret_key_creation(false);
         let migration = storage.inspect_data_migration().await?;
         if !migration.is_ready() {
-            // The migration wizard may have already completed on Desktop with
-            // the key provisioned in the OS keychain, which a keyring-less
-            // CLI/MCP build cannot read. Pointing those users back at the
-            // wizard loops forever, so separate the two failure shapes.
-            let migration_data_remaining = migration.database_plaintext_count > 0
-                || migration.sync_credential_count > 0
-                || migration.legacy_json_files.iter().any(|file| file.exists);
-            if !migration_data_remaining && !migration.key_provider_available {
+            // Use the same decision as Desktop, including interrupted attempts
+            // and profiles which never needed a legacy migration.
+            if migration.key_recovery_required {
+                let code = migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE");
+                let advice = match code {
+                    "SECRET_RECORD_UNREADABLE" | "SECRET_STORE_READ_FAILED" => {
+                        "Check the credential database in DBX Desktop. Keep the original database and key."
+                    }
+                    "KEYRING_ACCESS_FAILED" => "Check access to the credential store in this process's login session.",
+                    _ => "Check the active DBX data directory, original key and account in DBX Desktop.",
+                };
                 return Err(format!(
-                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({}). \
-                     If the data security upgrade was completed in DBX Desktop, its key may live in the OS \
-                     keychain: use an MCP/CLI build with OS keychain support, or expose the key to headless \
-                     tools via the DBX_SECRET_KEY_FILE / DBX_SECRET_KEY environment variables. Otherwise open \
-                     DBX Desktop or Web to complete the data security upgrade first.",
-                    migration.error_code.as_deref().unwrap_or("KEY_PROVIDER_UNAVAILABLE")
+                    "SECRET_KEY_UNAVAILABLE: this process cannot read the DBX data encryption key ({code}). Key source: {}. {advice}",
+                    migration.key_source
                 ));
             }
             return Err("DATA_MIGRATION_REQUIRED: open DBX Desktop or Web to complete the data security upgrade".into());
@@ -1085,13 +1335,9 @@ impl LocalBackend {
         // Validate the saved provider before starting its transport. Keep the
         // logical endpoint intact for SSH host-key checks and let the shared
         // host transport resolve profiles, proxy chains and tunnel reuse.
-        let mut lifecycle = self.state.plugin_host.connection_params_standalone(config)?;
+        self.state.plugin_host.validate_connection_provider(config)?;
         let endpoint = self.state.plugin_connection_endpoint(&config.id, config).await?;
-        lifecycle["runtime"] = json!({ "host": endpoint.host, "port": endpoint.port });
-        if let Some(proxy) = endpoint.proxy {
-            lifecycle["runtime"]["proxy"] = serde_json::to_value(proxy).map_err(|error| error.to_string())?;
-        }
-        Ok(lifecycle)
+        self.state.plugin_host.connection_params(config, &endpoint.host, endpoint.port, endpoint.proxy.as_ref())
     }
 
     /// Opt-in, parallel `mcp/tools` discovery for the external surface:
@@ -1366,7 +1612,9 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
-        self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true)
+        let configured =
+            self.state.storage.load_enforced_mcp_policy().await.map(|state| state.configured).unwrap_or(true);
+        effective_mcp_policy_configured(configured, legacy_mcp_allow_writes())
     }
 
     async fn list_plugin_mcp_tools(&self) -> Result<Vec<crate::plugin_tools::PluginToolProvider>, String> {
@@ -1462,12 +1710,16 @@ impl DbxBackend for LocalBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         self.state
             .storage
             .load_sidebar_layout()
             .await?
             .as_ref()
-            .map(connection_group_paths)
+            .map(connection_group_layout)
             .transpose()
             .map(Option::unwrap_or_default)
     }
@@ -1521,6 +1773,36 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        let schema = arguments.get("schema").and_then(|value| value.as_str()).map(ToOwned::to_owned);
+        let call = ToolCall {
+            id: "mcp-execute_query".to_string(),
+            name: "execute_query".to_string(),
+            arguments,
+            provider_payload: None,
+        };
+        let (tool_result, query_result) = agent_tools::execute_query_tool_with_snapshot_limit(
+            &call,
+            &self.state,
+            &connection.id,
+            database,
+            schema.as_deref(),
+            &connection.db_type,
+            permissions,
+            snapshot_max_rows,
+        )
+        .await;
+        let snapshot_buffered = !tool_result.is_error && query_result.is_some();
+        QueryToolExecution { tool_result, query_result, snapshot_buffered }
+    }
+
     #[cfg(feature = "mq-admin")]
     async fn send_message(
         &self,
@@ -1555,8 +1837,8 @@ impl DbxBackend for LocalBackend {
         database: &str,
         client_session_id: &str,
     ) -> Result<Arc<TransactionOwner>, String> {
-        if !native_mysql_transaction_connection(connection) {
-            return Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL connection."
+        if !native_transaction_connection(connection) {
+            return Err("TRANSACTION_UNSUPPORTED: fixed-session transactions require a native local MySQL or SQL Server connection."
                 .to_string());
         }
         let lifecycle = self.state.connection_lifecycle_snapshot(&connection.id);
@@ -1568,7 +1850,27 @@ impl DbxBackend for LocalBackend {
         let pool_database = (!database.trim().is_empty()).then_some(database);
         let pool_key =
             self.state.get_or_create_pool_for_session(&connection.id, pool_database, Some(client_session_id)).await?;
-        let pool = match self.state.pool_handle(&pool_key).await {
+        let mut owner_config = self.transaction_owner_config;
+        owner_config.operation_timeout = transaction_operation_timeout(connection, owner_config.operation_timeout);
+        let pool = self.state.pool_handle(&pool_key).await;
+        if connection.db_type == DatabaseType::SqlServer {
+            // A native SQL Server pool is one Arc<Mutex<Client>>. Remove it
+            // from routing and stop its keepalive before taking ownership.
+            // Dropping the client now guarantees a physical disconnect.
+            let isolated =
+                self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await?;
+            let Some(dbx_core::connection::PoolKind::SqlServer(client)) = pool.filter(|_| isolated) else {
+                return Err("TRANSACTION_UNSUPPORTED: a dedicated native SQL Server connection is required.".into());
+            };
+            let io = tokio::time::timeout(dbx_core::db::connection_timeout(), async {
+                SqlServerTransactionIo::new(client.lock_owned().await, database).await
+            })
+            .await
+            .map_err(|_| "SQL Server transaction session initialization timed out.".to_string())??;
+            let owner = TransactionOwner::spawn_with_resource_permit(io, owner_config, resource_permit);
+            return self.finalize_transaction_owner(&connection.id, lifecycle, owner).await;
+        }
+        let pool = match pool {
             Some(dbx_core::connection::PoolKind::Mysql(pool, dbx_core::connection::MysqlMode::Normal)) => pool,
             _ => {
                 let _ = self.state.close_client_session_pool(&connection.id, pool_database, client_session_id).await;
@@ -1584,8 +1886,6 @@ impl DbxBackend for LocalBackend {
                 return Err(format!("Failed to acquire the fixed MySQL session connection: {error}"));
             }
         };
-        let mut owner_config = self.transaction_owner_config;
-        owner_config.operation_timeout = transaction_operation_timeout(connection, owner_config.operation_timeout);
         let owner = TransactionOwner::spawn_with_resource_permit(
             MysqlTransactionIo::new(
                 conn,
@@ -1643,13 +1943,32 @@ impl DbxBackend for LocalBackend {
         .await
     }
 
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&self.state, request).await
+    }
+
     async fn execute_batch(
         &self,
         connection: &ConnectionConfig,
         database: &str,
         schema: Option<&str>,
         sql: &str,
-        options: dbx_core::query::QueryExecutionOptions,
+        mut options: dbx_core::query::QueryExecutionOptions,
     ) -> Result<Vec<BatchStatementResult>, String> {
         if let Some(wait) = self.detached_write_wait(&connection.id, sql, options.timeout_secs).await {
             let state = self.state.clone();
@@ -1675,21 +1994,76 @@ impl DbxBackend for LocalBackend {
                 Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
             };
         }
+        // Register the batch execution so cancellation (dropped MCP request) or
+        // read-query timeouts immediately interrupt the underlying database
+        // driver (SQLite interrupt handle, MySQL KILL QUERY, etc.).
+        let execution_id = format!("mcp-batch-exec-{}", uuid::Uuid::new_v4());
+        let registered = self.state.running_queries.register_task(
+            execution_id.clone(),
+            dbx_core::query_cancel::RunningTaskMetadata::query(
+                connection.id.clone(),
+                database.to_string(),
+                options.client_session_id.clone(),
+            ),
+        );
+        let cancel_token = registered.token();
+        let is_read_only_batch =
+            !dbx_core::query::statement_outlives_read_timeout_budget(sql, Some(connection.db_type));
+        struct BatchCancelOnDrop {
+            running_queries: dbx_core::query_cancel::RunningQueries,
+            execution_id: Option<String>,
+        }
+        impl Drop for BatchCancelOnDrop {
+            fn drop(&mut self) {
+                if let Some(execution_id) = self.execution_id.take() {
+                    let _ = self.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        let mut cancel_guard = BatchCancelOnDrop {
+            running_queries: self.state.running_queries.clone(),
+            execution_id: is_read_only_batch.then(|| execution_id.clone()),
+        };
+        let batch_deadline_secs = is_read_only_batch.then_some(options.timeout_secs).flatten().filter(|secs| *secs > 0);
+        options.execution_id = Some(execution_id.clone());
         // The multi-statement executor dispatches across every database engine
         // and produces a very large future. Boxing it keeps the async-trait
         // implementation below Rust's type-layout recursion limit (query depth
         // overflow reported at this async block) without changing behaviour.
-        let results = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+        let batch_future = Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
             &self.state,
             &connection.id,
             database,
             sql,
             schema,
-            None,
+            Some(cancel_token),
             options,
-        ))
-        .await?;
+        ));
+        let executed = match batch_deadline_secs {
+            Some(secs) => match tokio::time::timeout(Duration::from_secs(secs), batch_future).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                    Err(format!("Query timed out after {secs} seconds"))
+                }
+            },
+            None => batch_future.await,
+        };
+        if is_read_only_batch {
+            if let Err(ref error) = executed {
+                if dbx_core::query::is_dbx_query_timeout_error(&error.to_ascii_lowercase()) {
+                    let _ = self.state.running_queries.cancel(&execution_id);
+                }
+            }
+        }
+        cancel_guard.execution_id = None;
+        drop(registered);
+        let results = executed?;
         Ok(results.into_iter().map(BatchStatementResult::from).collect())
+    }
+
+    async fn sql_file_compatibility_mode(&self, connection: &ConnectionConfig, database: &str) -> Option<String> {
+        dbx_core::data::sql_file_import::sql_file_compatibility_mode(&self.state, &connection.id, database).await
     }
 
     async fn execution_plan(
@@ -1716,6 +2090,30 @@ impl DbxBackend for LocalBackend {
         self.state.configs.write().await.insert(config.id.clone(), config.clone());
         self.notify_connections_changed().await;
         Ok(config)
+    }
+
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let outcome = self.state.storage.update_connection_credentials_for_mcp(update).await?;
+        if !outcome.updated_configs.is_empty() {
+            let mut configs = self.state.configs.write().await;
+            for config in &outcome.updated_configs {
+                configs.insert(config.id.clone(), config.clone());
+                self.state.session_credentials.clear_connection(&config.id);
+            }
+            drop(configs);
+            for config in &outcome.updated_configs {
+                self.transaction_owners.invalidate_connection(&config.id);
+                self.state.remove_connection_pools_detached(&config.id).await;
+                self.state.nacos_registry.drop_connection(&config.id).await;
+                #[cfg(feature = "mq-admin")]
+                self.state.mq_registry.drop_connection(&config.id).await;
+            }
+            self.notify_connections_changed().await;
+        }
+        Ok(outcome.result)
     }
 
     async fn duplicate_connection_for_mcp(
@@ -1895,6 +2293,24 @@ impl DbxBackend for LocalBackend {
             Err(response.text().await.unwrap_or_else(|_| "DBX bridge request failed.".to_string()))
         }
     }
+
+    async fn notify_metadata_changed(&self, connection_id: &str, database: &str, sql: &str) {
+        // Persisted object caches were already invalidated by the core query
+        // path; the desktop renderer still holds in-memory copies. Never delay
+        // or fail the MCP result when no desktop bridge is listening.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.bridge_request(
+                "/metadata-changed",
+                json!({
+                    "connection_id": connection_id,
+                    "database": database,
+                    "sql": sql,
+                }),
+            ),
+        )
+        .await;
+    }
 }
 
 #[async_trait]
@@ -1925,6 +2341,9 @@ impl DbxBackend for WebBackend {
     }
 
     async fn mcp_policy_configured(&self) -> bool {
+        if legacy_mcp_allow_writes() == Some(false) {
+            return true;
+        }
         // Same source as `load_mcp_global_policy` and as LocalBackend: the
         // enforced global policy state's `configured` flag. Transport or
         // parse failures count as configured — unreadable hides, never widens.
@@ -2012,13 +2431,17 @@ impl DbxBackend for WebBackend {
     }
 
     async fn load_connection_group_details(&self) -> Result<HashMap<String, McpConnectionGroupPath>, String> {
+        Ok(self.load_connection_group_layout().await?.connections)
+    }
+
+    async fn load_connection_group_layout(&self) -> Result<McpGroupLayout, String> {
         let layout = self
             .request(reqwest::Method::GET, "/api/layout/sidebar", None)
             .await?
             .json::<Option<Value>>()
             .await
             .map_err(|error| format!("Invalid sidebar layout response: {error}"))?;
-        layout.as_ref().map(connection_group_paths).transpose().map(Option::unwrap_or_default)
+        layout.as_ref().map(connection_group_layout).transpose().map(Option::unwrap_or_default)
     }
 
     async fn execute_agent_tool(
@@ -2029,81 +2452,23 @@ impl DbxBackend for WebBackend {
         arguments: Value,
         permissions: AgentSqlPermissions,
     ) -> ToolResult {
-        let explicit_cell_window = QueryCellWindow::explicit_from_arguments(&arguments);
-        let result = async {
-            if tool_name != "execute_query" {
-                return Err(format!("Unsupported DBX Web agent tool: {tool_name}"));
-            }
-            if connection.db_type == DatabaseType::MongoDb {
-                return Err(
-                    "MongoDB shell commands in DBX Web mode are not implemented by the Rust MCP yet.".to_string()
-                );
-            }
-            self.ensure_connected(connection).await?;
-            let sql = arguments.get("sql").and_then(Value::as_str).ok_or("Missing SQL query")?;
+        self.execute_web_query_tool(connection, database, tool_name, arguments, permissions, None).await.0
+    }
 
-            // Replicate the confirmed-SQL binding check here because the
-            // /api/query/execute endpoint performs its own risk checks but
-            // does NOT receive the confirmed_write_sql binding from the MCP
-            // layer.  Without this, a CLI/MCP agent could execute a different
-            // write/DDL statement after a single user confirmation.
-            let risk = dbx_core::sql_risk::classify_sql_risk_for_database(sql, connection.db_type)
-                .map_err(|error| format!("SQL risk classification failed: {error}"))?;
-            if risk != dbx_core::sql_risk::SqlRisk::ReadOnly {
-                if let Some(ref confirmed) = permissions.confirmed_write_sql {
-                    let normalized = agent_tools::normalize_sql_for_confirmation(sql);
-                    let normalized_confirmed = agent_tools::normalize_sql_for_confirmation(confirmed);
-                    if normalized != normalized_confirmed {
-                        return Err(format!(
-                            "Blocked: the executed SQL does not match the user-confirmed SQL.\n\
-                             Confirmed: {}\n\
-                             Attempted: {}",
-                            confirmed, sql,
-                        ));
-                    }
-                }
-            }
-
-            // Clamp here too: the Web backend does not go through the in-process
-            // `execute_tool` clamp, so an unclamped value would bypass the
-            // published max_rows ceiling. `maxRows` also bounds how many rows the
-            // route fetches, not just how many are rendered.
-            let max_rows = arguments
-                .get("limit")
-                .and_then(Value::as_u64)
-                .unwrap_or(100)
-                .clamp(1, agent_tools::MAX_EXECUTE_QUERY_ROWS as u64) as usize;
-            let mut body =
-                json!({ "connectionId": connection.id, "database": database, "sql": sql, "maxRows": max_rows });
-            // Stateful MCP sessions pin every query to the same backend pool.
-            if let Some(client_session_id) = arguments.get("client_session_id").and_then(Value::as_str) {
-                body["clientSessionId"] = json!(client_session_id);
-            }
-            // The query timeout is resolved once here and carried on every
-            // request: policy > connection effective timeout (see
-            // `agent_query_timeout_secs`). `arguments["timeout_secs"]` holds the
-            // global MCP policy value injected by the server; an absent value
-            // means inherit the connection's setting.
-            body["timeoutSecs"] = json!(agent_tools::agent_query_timeout_secs(
-                arguments.get("timeout_secs").and_then(Value::as_u64),
-                Some(connection),
-            ));
-            let response = self.request(reqwest::Method::POST, "/api/query/execute", Some(body)).await?;
-            let query_result: dbx_core::db::QueryResult =
-                response.json().await.map_err(|error| format!("Invalid query response: {error}"))?;
-            match explicit_cell_window {
-                Some(window) => format_query_result_as_text(&query_result, max_rows, window),
-                None => Ok(format_query_result(&query_result, max_rows)),
-            }
-        }
-        .await;
-        ToolResult {
-            tool_call_id: format!("mcp-{tool_name}"),
-            tool_name: tool_name.to_string(),
-            content: result.as_ref().cloned().unwrap_or_else(|error| format!("Error: {error}")),
-            is_error: result.is_err(),
-            explain_data: None,
-        }
+    async fn execute_query_for_cursor(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        arguments: Value,
+        permissions: AgentSqlPermissions,
+        _snapshot_max_rows: usize,
+    ) -> QueryToolExecution {
+        use dbx_core::db::QuerySnapshotBudget;
+        let bytes = QuerySnapshotBudget::current().map_or(QuerySnapshotBudget::MAX_BYTES, |b| b.remaining_bytes);
+        let (tool_result, query_result) = self
+            .execute_web_query_tool(connection, database, "execute_query", arguments, permissions, Some(bytes))
+            .await;
+        QueryToolExecution { tool_result, query_result, snapshot_buffered: false }
     }
 
     #[cfg(feature = "mq-admin")]
@@ -2166,6 +2531,31 @@ impl DbxBackend for WebBackend {
         .json()
         .await
         .map_err(|error| format!("Invalid query response: {error}"))
+    }
+
+    async fn explain_query(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: Option<&str>,
+        sql: &str,
+        timeout_secs: Option<u64>,
+    ) -> Result<dbx_core::query::plugin_plan::PluginPlanResult, String> {
+        self.ensure_connected(connection).await?;
+        let request = dbx_core::query::plugin_plan::PluginPlanRequest {
+            connection_id: connection.id.clone(),
+            database: (!database.trim().is_empty()).then(|| database.to_string()),
+            schema: schema.map(str::trim).filter(|value| !value.is_empty()).map(str::to_string),
+            sql: sql.to_string(),
+            mode: dbx_core::query::plugin_plan::PLUGIN_PLAN_MODE_ESTIMATED.to_string(),
+            timeout_ms: timeout_secs.map(|secs| secs.saturating_mul(1000)),
+        };
+        let body = serde_json::to_value(&request).map_err(|error| error.to_string())?;
+        self.request(reqwest::Method::POST, "/api/query/plugin-estimated-plan", Some(body))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid estimated plan response: {error}"))
     }
 
     async fn execute_batch(
@@ -2246,6 +2636,25 @@ impl DbxBackend for WebBackend {
             .map_err(|error| format!("Invalid MCP connection response: {error}"))
     }
 
+    async fn update_connection_credentials_for_mcp(
+        &self,
+        update: dbx_core::storage::McpConnectionCredentialUpdate,
+    ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+        let result: dbx_core::storage::McpUpdateConnectionsResult = self
+            .request(reqwest::Method::POST, "/api/connection/mcp/update", Some(json!(update)))
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid MCP connection update response: {error}"))?;
+        if !result.updated.is_empty() {
+            let mut connected = self.connected.lock().await;
+            for item in &result.updated {
+                connected.remove(&item.id);
+            }
+        }
+        Ok(result)
+    }
+
     async fn duplicate_connection_for_mcp(
         &self,
         source_id: &str,
@@ -2288,31 +2697,16 @@ impl DbxBackend for WebBackend {
     ) -> Result<Vec<TableInfo>, String> {
         self.ensure_connected(connection).await?;
         if connection.db_type == DatabaseType::MongoDb {
-            let values: Vec<Value> = self
-                .request(
-                    reqwest::Method::POST,
-                    "/api/mongo/list-collections",
-                    Some(json!({ "connectionId": connection.id, "database": database })),
-                )
-                .await?
-                .json()
-                .await
-                .map_err(|error| format!("Invalid collection list response: {error}"))?;
-            return Ok(values
+            let collections = self.list_mongo_collections(&connection.id, database).await?;
+            return Ok(collections
                 .into_iter()
-                .filter_map(|value| {
-                    let name = value
-                        .as_str()
-                        .map(ToOwned::to_owned)
-                        .or_else(|| value.get("name").and_then(Value::as_str).map(ToOwned::to_owned))?;
-                    Some(TableInfo {
-                        name,
-                        table_type: "COLLECTION".to_string(),
-                        valid: None,
-                        comment: None,
-                        parent_schema: None,
-                        parent_name: None,
-                    })
+                .map(|collection| TableInfo {
+                    name: collection.name,
+                    table_type: "COLLECTION".to_string(),
+                    valid: None,
+                    comment: None,
+                    parent_schema: None,
+                    parent_name: None,
                 })
                 .collect());
         }
@@ -2545,6 +2939,10 @@ impl DbxBackend for WebBackend {
                     .await
                     .map_err(|error| format!("Invalid MongoDB listDatabases response: {error}"))?;
                 dbx_core::mongo_ops::mongo_show_databases_query_result(result.documents, 100)
+            }
+            MongoCommand::ShowCollections => {
+                let collections = self.list_mongo_collections(connection_id, database).await?;
+                Ok(dbx_core::mongo_ops::mongo_show_collections_query_result(collections, 100))
             }
             MongoCommand::RunCommand { .. } => {
                 Err("MongoDB runCommand is not available through the DBX MCP backend".to_string())
@@ -3125,6 +3523,7 @@ fn query_result(columns: Vec<String>, rows: Vec<Vec<Value>>, affected_rows: u64)
         column_sortables: Vec::new(),
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values: vec![],
         rows,
         affected_rows,
@@ -3262,6 +3661,7 @@ fn infer_document_columns(documents: &[Value]) -> Vec<ColumnInfo> {
             character_set: None,
             collation: None,
             metadata_capabilities: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -3419,6 +3819,19 @@ mod unavailable_backend_tests {
         assert_eq!(backend.load_connections().await.unwrap_err(), REASON);
         assert_eq!(backend.remove_connection_for_mcp("any").await.unwrap_err(), REASON);
         assert_eq!(backend.duplicate_connection_for_mcp("source", "copy", "Copy").await.unwrap_err(), REASON);
+        assert_eq!(
+            backend
+                .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                    target: dbx_core::storage::McpConnectionCredentialTarget::ConnectionId {
+                        connection_id: "source".to_string(),
+                    },
+                    username: Some("next".to_string()),
+                    password: None,
+                })
+                .await
+                .unwrap_err(),
+            REASON
+        );
         assert_eq!(backend.add_connection_for_mcp(sample_connection()).await.unwrap_err(), REASON);
     }
 
@@ -3447,6 +3860,7 @@ mod unavailable_backend_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dbx_core::mcp_policy::connection_group_paths;
     use dbx_core::models::connection::TransportLayerConfig;
     use std::{
         io::{Read, Write},
@@ -3635,6 +4049,130 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn plugin_mcp_endpoint_only_plugin_tunnels_and_rewrites_endpoint() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_dir = plugins_dir.join("io.github.t8y2.s3");
+        std::fs::create_dir_all(&plugin_dir).unwrap();
+        std::fs::write(plugin_dir.join("unused.exe"), b"").unwrap();
+        std::fs::write(
+            plugin_dir.join("manifest.json"),
+            json!({
+                "manifest_version": 1,
+                "id": "io.github.t8y2.s3",
+                "name": "S3 Browser",
+                "version": "0.1.19",
+                "publisher": "t8y2",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": {
+                    "protocol_versions": [1],
+                    "transport": "stdio-framed",
+                    "executable": "unused.exe"
+                } },
+                "contributions": [{
+                    "type": "connection-provider",
+                    "id": "io.github.t8y2.s3.connection",
+                    "database_type": "s3",
+                    "capabilities": ["test", "connect", "disconnect"],
+                    "fields": [
+                        {
+                            "key": "endpoint_protocol",
+                            "label": "Endpoint protocol",
+                            "type": "select",
+                            "default": "https",
+                            "binding": "config",
+                            "options": [
+                                { "value": "https", "label": "HTTPS" },
+                                { "value": "http", "label": "HTTP" }
+                            ]
+                        },
+                        {
+                            "key": "endpoint",
+                            "label": "Endpoint host",
+                            "type": "text",
+                            "default": "s3.amazonaws.com",
+                            "binding": "config"
+                        }
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let storage = dbx_core::persistence::test_storage::open(&dir.path().join("dbx.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir_and_app_version(storage, plugins_dir, "0.7.0");
+        let backend = LocalBackend::from_app_state(Arc::new(state), dir.path().to_path_buf());
+
+        let proxy = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let mut config = mutation_test_connection();
+        config.db_type = DatabaseType::Plugin;
+        config.host = String::new();
+        config.port = 0;
+        config.plugin_id = Some("io.github.t8y2.s3".to_string());
+        config.plugin_connection_provider = Some("io.github.t8y2.s3.connection".to_string());
+        config.plugin_connection_type = Some("s3".to_string());
+        config.external_config = Some(json!({
+            "endpoint_protocol": "http",
+            "endpoint": "minio.internal:9000"
+        }));
+        config.transport_layers = serde_json::from_value(json!([{
+            "type": "proxy", "id": "test-proxy", "enabled": true,
+            "proxy_type": "socks5", "host": "127.0.0.1", "port": proxy_port
+        }]))
+        .unwrap();
+
+        let fake_proxy = tokio::spawn(async move {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 2];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting[0], 5);
+                let mut methods = vec![0; greeting[1] as usize];
+                stream.read_exact(&mut methods).await.unwrap();
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut request = [0; 4];
+                stream.read_exact(&mut request).await.unwrap();
+                assert_eq!(&request[..3], &[5, 1, 0]);
+                assert_eq!(request[3], 3);
+                let len = stream.read_u8().await.unwrap();
+                let mut host = vec![0; len as usize];
+                stream.read_exact(&mut host).await.unwrap();
+                assert_eq!(host, b"minio.internal");
+                assert_eq!(stream.read_u16().await.unwrap(), 9000);
+                stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 80]).await.unwrap();
+                let mut req = [0; 4];
+                stream.read_exact(&mut req).await.unwrap();
+                assert_eq!(&req, b"HEAD");
+                stream.write_all(b"OK\r\n").await.unwrap();
+            })
+            .await
+            .expect("S3 proxy tunnel was not exercised");
+        });
+
+        let lifecycle = backend.plugin_tool_lifecycle(&config).await.unwrap();
+        let runtime = &lifecycle["runtime"];
+        assert!(runtime.get("proxy").is_none());
+        assert_eq!(runtime["host"], "127.0.0.1");
+        let local_port = u16::try_from(runtime["port"].as_u64().unwrap()).unwrap();
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint"], format!("127.0.0.1:{local_port}"));
+        assert_eq!(lifecycle["connection"]["external_config"]["endpoint_protocol"], "http");
+        assert_eq!(config.external_config.as_ref().unwrap()["endpoint"], "minio.internal:9000");
+
+        let mut client = tokio::net::TcpStream::connect(("127.0.0.1", local_port)).await.unwrap();
+        client.write_all(b"HEAD").await.unwrap();
+        let mut reply = [0; 4];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"OK\r\n");
+        drop(client);
+        fake_proxy.await.unwrap();
+        backend.state.reset_connection_transport_for_config(&config.id, &config).await;
+    }
+
     #[test]
     fn connection_summary_preserves_notes() {
         let mut config = mutation_test_connection();
@@ -3725,6 +4263,81 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn web_backend_update_connection_credentials_posts_and_clears_connected_cache() {
+        let captured = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+        let captured_for_route = captured.clone();
+        let app = axum::Router::new()
+            .route(
+                "/api/auth/check",
+                axum::routing::get(|| async {
+                    axum::Json(json!({ "authenticated": true, "required": false, "setup_required": false }))
+                }),
+            )
+            .route(
+                "/api/connection/mcp/update",
+                axum::routing::post(move |axum::Json(payload): axum::Json<Value>| {
+                    let captured = captured_for_route.clone();
+                    async move {
+                        captured.lock().await.push(payload);
+                        axum::Json(json!({
+                            "updated": [{
+                                "id": "conn-1",
+                                "name": "Primary",
+                                "dbType": "mysql",
+                                "host": "10.0.0.12",
+                                "port": 3306,
+                                "database": "app",
+                                "username": "rotator",
+                                "usernameUpdated": true,
+                                "passwordUpdated": true
+                            }],
+                            "skipped": []
+                        }))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.connected.lock().await.insert("conn-1".to_string(), mutation_test_connection());
+        backend.connected.lock().await.insert("conn-2".to_string(), mutation_test_connection());
+
+        let result = backend
+            .update_connection_credentials_for_mcp(dbx_core::storage::McpConnectionCredentialUpdate {
+                target: dbx_core::storage::McpConnectionCredentialTarget::Host {
+                    host: "10.0.0.12".to_string(),
+                    port: Some(3306),
+                    db_type: Some(DatabaseType::Mysql),
+                },
+                username: Some("rotator".to_string()),
+                password: Some("rotated-remote-secret".to_string()),
+            })
+            .await
+            .expect("web backend update succeeds");
+
+        assert_eq!(result.updated.len(), 1);
+        assert_eq!(result.updated[0].id, "conn-1");
+        assert_eq!(result.updated[0].username, "rotator");
+        let connected = backend.connected.lock().await;
+        assert!(!connected.contains_key("conn-1"), "updated connection must be evicted from connected cache");
+        assert!(connected.contains_key("conn-2"), "unrelated connected connection stays cached");
+        drop(connected);
+
+        let sent = captured.lock().await;
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["target"]["mode"], "host");
+        assert_eq!(sent[0]["target"]["host"], "10.0.0.12");
+        assert_eq!(sent[0]["target"]["port"], 3306);
+        assert_eq!(sent[0]["target"]["dbType"], "mysql");
+        assert_eq!(sent[0]["username"], "rotator");
+        assert_eq!(sent[0]["password"], "rotated-remote-secret");
+
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn local_connection_mutations_succeed_when_desktop_fails_or_stalls() {
         for stall in [false, true] {
             let data_dir = tempfile::tempdir().unwrap();
@@ -3802,6 +4415,15 @@ mod tests {
     }
 
     #[test]
+    fn legacy_read_only_override_prevents_unconfigured_plugin_write_widening() {
+        assert!(effective_mcp_policy_configured(false, Some(false)));
+        assert!(effective_mcp_policy_configured(true, Some(false)));
+        assert!(!effective_mcp_policy_configured(false, None));
+        assert!(!effective_mcp_policy_configured(false, Some(true)));
+        assert!(effective_mcp_policy_configured(true, None));
+    }
+
+    #[test]
     fn legacy_allow_writes_parser_fails_closed_for_unknown_values() {
         assert_eq!(parse_legacy_mcp_allow_writes("1"), Some(true));
         assert_eq!(parse_legacy_mcp_allow_writes("yes"), Some(false));
@@ -3868,6 +4490,83 @@ mod tests {
         .unwrap();
         assert_eq!(connection.db_type, DatabaseType::Solr);
         assert_eq!(connection.port, 8983);
+    }
+
+    // Configure DBX_LIVE_SQLSERVER_TRANSACTION_JSON with a ConnectionConfig for
+    // an isolated writable test database. One unique dbo table is created and
+    // dropped. A second physical connection verifies persistence and lock release.
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_TRANSACTION_JSON for a disposable SQL Server database"]
+    async fn sqlserver_live_transaction_owner_round_trip() {
+        use crate::transaction::{TransactionOutcome, TransactionState};
+        use dbx_core::persistence::secret_codec::SecretKeyPolicy;
+
+        async fn run(owner: &Arc<TransactionOwner>, sql: &str) -> Vec<Vec<Value>> {
+            owner.acquire().await.unwrap().query(sql, None).await.unwrap().result.rows
+        }
+
+        let config = std::env::var("DBX_LIVE_SQLSERVER_TRANSACTION_JSON").unwrap();
+        let mut connection: ConnectionConfig = serde_json::from_str(&config).unwrap();
+        assert_eq!(connection.db_type, DatabaseType::SqlServer);
+        let database = connection.database.clone().filter(|name| !name.is_empty()).unwrap();
+        connection.query_timeout_secs = 10;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("dbx.db");
+        let storage = Storage::open_with_secret_key_policy(&path, SecretKeyPolicy::ManagedDataDir).await.unwrap();
+        storage.add_connection_for_mcp(connection.clone()).await.unwrap();
+        drop(storage);
+        let mut backend = LocalBackend::open(&path).await.unwrap();
+        let observer = backend.open_transaction_owner(&connection, &database, "observer").await.unwrap();
+        let table = format!("dbo.dbx_test_{}", uuid::Uuid::new_v4().simple());
+        run(&observer, &format!("CREATE TABLE {table} (v INT NOT NULL PRIMARY KEY)")).await;
+        let cleanup = format!("DROP TABLE {table}");
+        let check = observer.clone();
+        let exercise = tokio::spawn(async move {
+            let owner = backend.open_transaction_owner(&connection, &database, "writer").await.unwrap();
+            let status = "SELECT @@SPID, @@TRANCOUNT, XACT_STATE()";
+            let spid = run(&owner, status).await[0][0].clone();
+            assert_ne!(run(&check, status).await[0][0], spid);
+            let insert = format!("INSERT INTO {table} (v) VALUES (1)");
+            let values = format!("SELECT v FROM {table}");
+            let column =
+                format!("SELECT name FROM sys.columns WHERE object_id=OBJECT_ID('{table}') AND name='test_col'");
+
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            run(&owner, &insert).await;
+            assert_eq!(run(&owner, &values).await[0][0], 1);
+            run(&owner, &format!("ALTER TABLE {table} ADD test_col INT NULL")).await;
+            assert_eq!(run(&owner, &column).await[0][0], "test_col");
+            assert_eq!(run(&owner, status).await[0], [spid, json!(1), json!(1)]);
+            owner.acquire().await.unwrap().rollback().await.unwrap();
+            assert!(run(&check, &values).await.is_empty());
+            assert!(run(&check, &column).await.is_empty());
+
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            run(&owner, &insert).await;
+            owner.acquire().await.unwrap().commit().await.unwrap();
+            assert_eq!(run(&check, &values).await[0][0], 1);
+            owner.acquire().await.unwrap().begin().await.unwrap();
+            let duplicate = owner.acquire().await.unwrap().query(&insert, None).await.unwrap_err();
+            assert_eq!(duplicate.state, TransactionState::Active);
+            assert_eq!(run(&owner, status).await[0][1], 1);
+            let update = format!("UPDATE {table} SET v=2");
+            run(&owner, &update).await;
+            assert_eq!(owner.close().await.unwrap().outcome, Some(TransactionOutcome::RolledBack));
+            assert_eq!(run(&check, &values).await[0][0], 1);
+
+            backend.transaction_owner_config.idle_ttl = Duration::from_secs(1);
+            let idle = backend.open_transaction_owner(&connection, &database, "expiry").await.unwrap();
+            idle.acquire().await.unwrap().begin().await.unwrap();
+            run(&idle, &update).await;
+            tokio::time::timeout(Duration::from_secs(15), idle.wait_closed()).await.unwrap();
+            assert_eq!(idle.status().outcome, Some(TransactionOutcome::RolledBack));
+            assert_eq!(run(&check, &values).await[0][0], 1);
+            backend
+        })
+        .await;
+        run(&observer, &cleanup).await;
+        observer.close().await.unwrap();
+        exercise.unwrap();
     }
 
     #[test]
@@ -4278,6 +4977,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn web_cursor_requests_one_page_and_stops_on_oversized_responses() {
+        use axum::{routing::post, Json, Router};
+        use dbx_core::db::QuerySnapshotBudget;
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (send, mut requests) = tokio::sync::mpsc::channel(2);
+        let router = Router::new().route(
+            "/api/query/execute",
+            post(move |Json(body): Json<Value>| {
+                let send = send.clone();
+                async move {
+                    send.send(body).await.unwrap();
+                    // 模拟忽略maxRows的旧服务，客户端也必须守住单页上限。
+                    let mut result = scalar_query_result("payload", json!("x".repeat(65536)));
+                    result.rows.push(vec![json!("extra")]);
+                    result.spatial_values = vec![vec![Some(4326)], vec![Some(3857)]];
+                    Json(result)
+                }
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let backend = WebBackend::new(format!("http://{address}"), String::new()).unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = mutation_test_connection();
+        backend.connected.lock().await.insert(connection.id.clone(), connection.clone());
+
+        for bytes in [128 * 1024, 1024] {
+            let query = backend.execute_query_for_cursor(
+                &connection,
+                "postgres",
+                json!({ "sql": "SELECT payload FROM items", "limit": 1 }),
+                AgentSqlPermissions::default(),
+                10_000,
+            );
+            let execution = QuerySnapshotBudget::new(10_000, bytes).scope(query).await;
+            let request = requests.recv().await.unwrap();
+            assert_eq!(request["maxRows"], 1);
+            assert_eq!(request["maxResultBytes"], bytes);
+            assert!(!execution.snapshot_buffered);
+            if bytes == 1024 {
+                assert!(execution.tool_result.is_error);
+                assert!(execution.tool_result.content.contains("byte limit"));
+                assert!(execution.query_result.is_none());
+            } else {
+                assert!(!execution.tool_result.is_error);
+                let page = execution.query_result.unwrap();
+                assert_eq!(page.rows.len(), 1);
+                assert_eq!(page.spatial_values, vec![vec![Some(4326)]]);
+                assert!(page.truncated);
+            }
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn web_execute_agent_tool_carries_resolved_timeout_secs_in_body() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -4449,6 +5204,7 @@ mod tests {
                     timestamp: None,
                     end_timestamp: None,
                     sort_order: None,
+                    keyword: None,
                 },
             )
             .await
@@ -5532,6 +6288,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn local_backend_reports_credential_failure_without_migrating_or_disclosing_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dbx.db");
+        let storage = Storage::open_unmigrated(&path)
+            .await
+            .unwrap()
+            .with_secret_key_policy(dbx_core::persistence::secret_codec::SecretKeyPolicy::ManagedDataDir);
+        storage.set_secret("portable", "password", "private-test-value").await.unwrap();
+        let key = dbx_core::persistence::secret_codec::managed_key_path(dir.path());
+        let original = std::fs::read(&key).unwrap();
+        std::fs::write(&key, "ab".repeat(32)).unwrap();
+        let error = LocalBackend::open(&path).await.err().unwrap();
+        assert!(error.starts_with("SECRET_KEY_UNAVAILABLE") && error.contains("SECRET_KEY_MISMATCH"));
+        assert!(error.contains("managed_data_dir"));
+        assert!(!error.contains("private-test-value") && !error.contains(&*dir.path().to_string_lossy()));
+        std::fs::write(key, original).unwrap();
+        assert!(LocalBackend::open(&path).await.is_ok());
+    }
+
+    #[test]
+    fn local_backend_honors_desktop_policy_and_preserves_legacy_detection() {
+        use dbx_core::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+        let dir = tempfile::tempdir().unwrap();
+        let resolve = |hint: Option<&str>| super::local_key_policy(dir.path(), hint.map(std::ffi::OsStr::new));
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert_eq!(resolve(Some("managed")).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        let path = managed_key_path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "ab".repeat(32)).unwrap();
+        assert_eq!(resolve(None).unwrap(), SecretKeyPolicy::ManagedDataDir);
+        assert_eq!(resolve(Some("platform")).unwrap(), SecretKeyPolicy::PlatformDefault);
+        assert!(resolve(Some("unknown")).is_err());
+    }
+
+    #[tokio::test]
     async fn local_backend_uses_portable_data_directory_key() {
         let data_dir = tempfile::tempdir().unwrap();
         let database_path = data_dir.path().join("dbx.db");
@@ -5812,6 +6603,12 @@ mod tests {
         }
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("unused".to_string())
         }
         async fn duplicate_connection_for_mcp(
             &self,

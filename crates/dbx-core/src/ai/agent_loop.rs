@@ -8,6 +8,7 @@ use tokio::sync::Notify;
 
 use crate::agent_events::{AgentEvent, ToolApprovalOutcome, ToolCall, ToolDefinition, ToolResult};
 use crate::agent_tools;
+use crate::ai::web_search;
 use crate::ai::{self, AiCompletionRequest, AiConfig, AiMessage, AiProvider, AiStreamChunk, AiTaskContract};
 use crate::ai_cli_agent::CliAgentCommandSpec;
 use crate::connection::AppState;
@@ -125,6 +126,9 @@ pub struct AgentLoopContext {
     /// skill-free run for tools that have nothing to resolve, and would put them
     /// in front of a model with no listing to look at (ADR Decision 10).
     pub allow_skills: bool,
+    /// Web search snapshot for this run. `None` keeps the tool table, system
+    /// prompt and network behaviour identical to a run without web search.
+    pub web_search: Option<Arc<web_search::WebSearchService>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,11 +418,22 @@ pub async fn run_agent_loop(
 /// this table (ADR Decision 10). Ask and agent mode both get them: the gate is
 /// the listing, not the mode, because reading a skill is read-only by
 /// construction.
+fn cancelled_tool_result(tool_call: &ToolCall, content: &str) -> ToolResult {
+    ToolResult {
+        tool_call_id: tool_call.id.clone(),
+        tool_name: tool_call.name.clone(),
+        content: content.to_string(),
+        is_error: true,
+        explain_data: None,
+    }
+}
+
 fn run_tools(
     db_type: DatabaseType,
     sql_permissions: &agent_tools::AgentSqlPermissions,
     is_agent_mode: bool,
     allow_skills: bool,
+    web_capabilities: Option<web_search::SearchCapabilities>,
 ) -> Vec<ToolDefinition> {
     let mut tools = if is_agent_mode {
         agent_tools::all_tools(db_type, sql_permissions.clone())
@@ -427,6 +442,9 @@ fn run_tools(
     };
     if allow_skills {
         tools.extend(skill_tools::tool_definitions());
+    }
+    if let Some(capabilities) = web_capabilities {
+        tools.extend(web_search::tools::tool_definitions(&capabilities));
     }
     tools
 }
@@ -484,6 +502,8 @@ async fn run_agent_loop_inner(
                 .map(|config| config.name.clone())
                 .unwrap_or_else(|| agent_ctx.connection_id.clone())
         };
+        let plugin_enabled_tools =
+            crate::plugin_mcp::cli_readonly_external_tool_names(&agent_ctx.state, &agent_ctx.connection_id).await;
         let options = crate::ai_cli_agent::CliAgentRunOptions {
             connection_id: agent_ctx.connection_id.clone(),
             connection_name,
@@ -495,6 +515,7 @@ async fn run_agent_loop_inner(
             allow_dangerous: agent_ctx.sql_permissions.allow_dangerous,
             confirmed_write_sql: agent_ctx.sql_permissions.confirmed_write_sql.clone(),
             mcp_server_command: agent_ctx.cli_mcp_server_command.clone(),
+            plugin_enabled_tools,
         };
         if matches!(config.provider, AiProvider::ClaudeCodeCli) {
             let prompt = crate::ai_claude_code_cli::build_claude_code_prompt(
@@ -587,7 +608,9 @@ async fn run_agent_loop_inner(
         .await;
     }
     let mut sql_permissions = agent_ctx.sql_permissions.clone();
-    let mut tools = run_tools(agent_ctx.db_type, &sql_permissions, is_agent_mode, agent_ctx.allow_skills);
+    let web_capabilities = agent_ctx.web_search.as_ref().map(|service| service.capabilities());
+    let mut tools =
+        run_tools(agent_ctx.db_type, &sql_permissions, is_agent_mode, agent_ctx.allow_skills, web_capabilities);
     // Plugin tools join agent runs only; ask mode keeps its database-only
     // read tools. The conversation target is authoritative: opening a plugin
     // connection does not authorize the agent, so only explicitly attached
@@ -607,6 +630,10 @@ async fn run_agent_loop_inner(
     tools.extend(plugin_tool_set.definitions());
     let plugin_system_prompt = plugin_tool_set.prompt_section().map(|section| format!("{system_prompt}\n\n{section}"));
     let system_prompt = plugin_system_prompt.as_deref().unwrap_or(system_prompt);
+    let web_system_prompt = web_capabilities
+        .is_some_and(|capabilities| capabilities.search || capabilities.fetch)
+        .then(|| format!("{system_prompt}\n\n{}", web_search::tools::WEB_SEARCH_PROMPT_SECTION));
+    let system_prompt = web_system_prompt.as_deref().unwrap_or(system_prompt);
     let task_contract = task_contract.cloned();
     let mut conversation_messages: Vec<AiMessage> = messages.to_vec();
     let mut final_text = String::new();
@@ -944,15 +971,37 @@ async fn run_agent_loop_inner(
             .collect();
         let parallel_results = join_all(parallel_futures).await;
 
-        // Run sequential group one-by-one
+        // Run sequential group one-by-one. Cancellation checked before each
+        // call (and returned as control flow by web tools) stops the rest of
+        // the batch: consumed cancel permits would otherwise be invisible to
+        // the next loop iteration's probe, letting a cancelled run continue.
         let mut sequential_results = Vec::with_capacity(sequential_indices.len());
+        let mut batch_cancelled = false;
         for &i in &sequential_indices {
             let tc = make_tc(&collected_tool_calls[i]);
+            if !batch_cancelled && cancelled.notified().now_or_never().is_some() {
+                batch_cancelled = true;
+            }
+            if batch_cancelled {
+                sequential_results.push(cancelled_tool_result(&tc, "Cancelled before the tool ran."));
+                continue;
+            }
             let result = match plugin_calls.remove(&i) {
                 Some(Ok(prepared)) => {
                     plugin_tools::execute_plugin_tool(&state2, agent_ctx.host_runtime.as_ref(), &tc, &prepared).await
                 }
                 Some(Err(not_executed)) => not_executed,
+                // Web tools run outside the database path entirely: no
+                // connection lock, no SQL permissions, own timeout/budget.
+                None if web_search::tools::is_web_tool(&tc.name) => {
+                    match web_search::tools::execute_tool(&tc, agent_ctx.web_search.as_ref(), cancelled).await {
+                        web_search::tools::WebToolOutcome::Finished(result) => result,
+                        web_search::tools::WebToolOutcome::Cancelled => {
+                            batch_cancelled = true;
+                            cancelled_tool_result(&tc, "Cancelled while the web request was running.")
+                        }
+                    }
+                }
                 None => {
                     let execution_permissions = sequential_tool_permissions(&tc, db_type, &mut sql_permissions);
                     agent_tools::execute_tool_scoped(
@@ -999,6 +1048,11 @@ async fn run_agent_loop_inner(
                 tool_call_id: Some(tc.id.clone()),
                 tool_calls: Vec::new(),
             });
+        }
+        if batch_cancelled {
+            final_text = accumulated_text;
+            loop_exit = LoopExit::Cancelled;
+            break;
         }
     }
 
@@ -1813,7 +1867,16 @@ fn compact_tool_result_for_context(tool_name: &str, content: &str) -> String {
     // does: its answer is a body page plus a file listing, which can still cross the
     // budget, and compacting it would throw away the middle of the page the paging
     // exists to deliver.
-    if matches!(tool_name, skill_tools::USE_SKILL_TOOL | skill_tools::READ_SKILL_FILE_TOOL) {
+    // Web tools bound their own output (fetch/snippet caps plus the run's shared
+    // char budget) and head/tail compaction would discard the middle of a fetched
+    // page or a result list, so they pass through like the skill tools.
+    if matches!(
+        tool_name,
+        skill_tools::USE_SKILL_TOOL
+            | skill_tools::READ_SKILL_FILE_TOOL
+            | web_search::tools::WEB_SEARCH_TOOL
+            | web_search::tools::WEB_FETCH_TOOL
+    ) {
         return content.to_string();
     }
 
@@ -2359,6 +2422,7 @@ mod tests {
             session_id: None,
             host_runtime: None,
             allow_skills: false,
+            web_search: None,
         };
         let scope =
             plugin_tool_connection_scope(ctx.state.as_ref(), &ctx.connection_id, &ctx.plugin_connection_ids).await;
@@ -2384,6 +2448,7 @@ mod tests {
             session_id: session_id.map(str::to_string),
             host_runtime: None,
             allow_skills: false,
+            web_search: None,
         };
         (temp_dir, ctx)
     }
@@ -2470,7 +2535,7 @@ mod tests {
     fn skill_tools_ship_only_with_a_skill_listing() {
         let permissions = agent_tools::AgentSqlPermissions::default();
         for is_agent_mode in [false, true] {
-            let plain = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, false);
+            let plain = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, false, None);
             let unchanged = if is_agent_mode {
                 agent_tools::all_tools(DatabaseType::Postgres, permissions.clone())
             } else {
@@ -2478,7 +2543,7 @@ mod tests {
             };
             assert_eq!(describe(&plain), describe(&unchanged), "a skill-free request must keep its old tool table");
 
-            let with_skills = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, true);
+            let with_skills = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, true, None);
             let listed = describe(&with_skills);
             assert_eq!(
                 listed.len(),
@@ -2490,6 +2555,50 @@ mod tests {
             assert!(names.contains(&skill_tools::READ_SKILL_FILE_TOOL), "{names:?}");
             // Appending must not disturb the tools that were already there.
             assert_eq!(&listed[..plain.len()], &describe(&plain)[..]);
+        }
+    }
+
+    #[test]
+    fn web_tools_register_only_when_the_run_enables_web_search() {
+        let permissions = agent_tools::AgentSqlPermissions::default();
+        let names = |tools: &[ToolDefinition]| tools.iter().map(|tool| tool.name.to_string()).collect::<Vec<_>>();
+        for is_agent_mode in [false, true] {
+            let plain = run_tools(DatabaseType::Postgres, &permissions, is_agent_mode, false, None);
+            let plain_names = names(&plain);
+            for tool in [web_search::tools::WEB_SEARCH_TOOL, web_search::tools::WEB_FETCH_TOOL] {
+                assert!(!plain_names.iter().any(|name| name == tool), "web tool leaked into a plain run");
+            }
+
+            let both = run_tools(
+                DatabaseType::Postgres,
+                &permissions,
+                is_agent_mode,
+                false,
+                Some(web_search::SearchCapabilities { search: true, fetch: true, max_results: 5 }),
+            );
+            let both_names = names(&both);
+            assert_eq!(both.len(), plain.len() + 2);
+            assert!(both_names.iter().any(|name| name == web_search::tools::WEB_SEARCH_TOOL));
+            assert!(both_names.iter().any(|name| name == web_search::tools::WEB_FETCH_TOOL));
+            assert_eq!(&both_names[..plain.len()], &plain_names[..], "existing tools must not move");
+
+            let search_only = run_tools(
+                DatabaseType::Postgres,
+                &permissions,
+                is_agent_mode,
+                false,
+                Some(web_search::SearchCapabilities { search: true, fetch: false, max_results: 5 }),
+            );
+            let search_only_names = names(&search_only);
+            assert_eq!(search_only.len(), plain.len() + 1);
+            assert!(search_only_names.iter().any(|name| name == web_search::tools::WEB_SEARCH_TOOL));
+            assert!(!search_only_names.iter().any(|name| name == web_search::tools::WEB_FETCH_TOOL));
+            // Web tools are sequential: they must not take the parallel path
+            // where database read tools run concurrently.
+            for tool in both.iter().filter(|tool| tool.name.starts_with("web_")) {
+                assert!(!tool.parallel_ok);
+                assert!(tool.read_only);
+            }
         }
     }
 
@@ -2976,5 +3085,224 @@ mod tests {
         };
         let answer = "你好！我是 DBX 的数据库助手。有什么可以帮你的吗？";
         assert_eq!(validate_final_answer(Some(&contract), answer), FinalAnswerCheck::Satisfied);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_cli_run_receives_authorized_readonly_sftp_tools_in_enabled_tools() {
+        use crate::ai::{AiApiStyle, AiAuthMethod, AiReasoningLevel};
+        use crate::models::connection::ConnectionConfig;
+        use crate::storage::{McpGlobalPolicy, PluginMcpAccessLevel, PluginMcpGrant};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let plugin_root = plugins_dir.join("io.dbx.ssh");
+        std::fs::create_dir_all(plugin_root.join("bin")).unwrap();
+        std::fs::write(plugin_root.join("bin").join("ssh-backend"), b"fake").unwrap();
+        std::fs::write(
+            plugin_root.join("manifest.json"),
+            serde_json::to_vec(&json!({
+                "manifest_version": 1,
+                "id": "io.dbx.ssh",
+                "name": "SSH Terminal",
+                "version": "1.2.0",
+                "publisher": "dbx",
+                "engines": { "dbx": ">=0.1.0", "host_api": "^1.0" },
+                "entrypoints": { "backend": { "executable": "bin/ssh-backend" } },
+                "contributions": [{
+                    "type": "mcp",
+                    "id": "io.dbx.ssh.mcp",
+                    "external_tools": true,
+                    "toolsets": [{ "id": "files", "title": "SFTP" }],
+                    "tools": {
+                        "sftp_stat": { "toolset": "files", "access": "read" },
+                        "sftp_list_dir": { "toolset": "files", "access": "read" },
+                        "sftp_write_file": { "toolset": "files", "access": "write" },
+                        "ssh_exec": { "access": "full" }
+                    }
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let storage = crate::persistence::test_storage::open(&dir.path().join("state.db")).await.unwrap();
+        let state = Arc::new(AppState::new_with_plugin_and_agent_dir_and_app_version(
+            storage,
+            plugins_dir,
+            dir.path().join("agents"),
+            "1.0.0",
+        ));
+
+        let ssh_allowed: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-1",
+            "name": "Prod SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.1",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        let ssh_denied: ConnectionConfig = serde_json::from_value(json!({
+            "id": "ssh-2",
+            "name": "Blocked SSH",
+            "db_type": "plugin",
+            "plugin_id": "io.dbx.ssh",
+            "host": "10.0.0.2",
+            "port": 22,
+            "username": "ops",
+            "password": "",
+            "database": ""
+        }))
+        .unwrap();
+        state.storage.save_connections(&[ssh_allowed.clone(), ssh_denied.clone()]).await.unwrap();
+        state.configs.write().await.insert(ssh_allowed.id.clone(), ssh_allowed);
+        state.configs.write().await.insert(ssh_denied.id.clone(), ssh_denied);
+        // Even with a Full external grant saved, Codex CLI must only receive read-only SFTP tools.
+        state
+            .storage
+            .save_plugin_mcp_grant(
+                "io.dbx.ssh",
+                PluginMcpGrant {
+                    external: true,
+                    ceiling: PluginMcpAccessLevel::Full,
+                    approved_tools: [
+                        ("sftp_stat".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_list_dir".to_string(), PluginMcpAccessLevel::Read),
+                        ("sftp_write_file".to_string(), PluginMcpAccessLevel::Write),
+                        ("ssh_exec".to_string(), PluginMcpAccessLevel::Full),
+                    ]
+                    .into(),
+                    disabled_tools: Vec::new(),
+                },
+            )
+            .await
+            .unwrap();
+        state
+            .storage
+            .save_mcp_global_policy(&McpGlobalPolicy {
+                allowed_connection_ids: Some(vec!["ssh-1".to_string()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        let captured_args = dir.path().join("codex-args.txt");
+        let fake_codex = dir.path().join("codex");
+        std::fs::write(
+            &fake_codex,
+            format!(
+                "#!/bin/sh\n\
+                 printf '%s\\n' \"$@\" > \"{}\"\n\
+                 cat >/dev/null\n\
+                 printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"id\":\"m1\",\"type\":\"agent_message\",\"text\":\"ok\"}}}}'\n\
+                 printf '%s\\n' '{{\"type\":\"turn.completed\"}}'\n",
+                captured_args.display()
+            ),
+        )
+        .unwrap();
+        let mut permissions = std::fs::metadata(&fake_codex).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&fake_codex, permissions).unwrap();
+
+        let config = AiConfig {
+            provider: AiProvider::CodexCli,
+            api_key: String::new(),
+            auth_method: AiAuthMethod::Bearer,
+            endpoint: String::new(),
+            model: "default".to_string(),
+            models: Vec::new(),
+            api_style: AiApiStyle::Completions,
+            custom_headers: Default::default(),
+            proxy_enabled: false,
+            proxy_url: String::new(),
+            skip_tls_verify: false,
+            enable_thinking: true,
+            reasoning_level: AiReasoningLevel::Default,
+            max_output_tokens: None,
+            runtime_effort: None,
+            context_window: None,
+            max_retries: None,
+            codex_cli_path: Some(fake_codex.to_string_lossy().to_string()),
+            codex_cli_env: Default::default(),
+            claude_code_cli_path: None,
+            claude_code_cli_env: Default::default(),
+            pi_agent_cli_path: None,
+            pi_agent_cli_env: Default::default(),
+            opencode_cli_path: None,
+            opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
+            cursor_cli_path: None,
+            cursor_cli_env: Default::default(),
+            grok_cli_path: None,
+            grok_cli_env: Default::default(),
+            codebuddy_cli_path: None,
+            codebuddy_cli_env: Default::default(),
+            qoder_cli_path: None,
+            qoder_cli_env: Default::default(),
+        };
+        let messages = vec![AiMessage {
+            role: "user".to_string(),
+            content: "check /etc/hosts".to_string(),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }];
+
+        let run_for = |connection_id: &str| {
+            let state = state.clone();
+            let config = config.clone();
+            let messages = messages.clone();
+            let captured_args = captured_args.clone();
+            let connection_id = connection_id.to_string();
+            async move {
+                let ctx = AgentLoopContext {
+                    state,
+                    connection_id,
+                    database: String::new(),
+                    selected_databases: Vec::new(),
+                    plugin_connection_ids: Vec::new(),
+                    schema: None,
+                    db_type: DatabaseType::Plugin,
+                    cli_mcp_server_command: None,
+                    sql_permissions: agent_tools::AgentSqlPermissions::default(),
+                    max_agent_turns: DEFAULT_MAX_AGENT_TURNS,
+                    prompt_cache_key: None,
+                    session_id: None,
+                    host_runtime: None,
+                    allow_skills: false,
+                    web_search: None,
+                };
+                let answer = run_agent_loop(&config, "sys", &messages, &ctx, |_| {}, &Notify::new(), None, None, true)
+                    .await
+                    .unwrap();
+                assert_eq!(answer, "ok");
+                std::fs::read_to_string(&captured_args).unwrap()
+            }
+        };
+
+        let allowed_args = run_for("ssh-1").await;
+        let enabled_line = allowed_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(enabled_line.contains("\"dbx_list_connections\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_stat\""), "{enabled_line}");
+        assert!(enabled_line.contains("\"dbx_ssh__sftp_list_dir\""), "{enabled_line}");
+        assert!(!enabled_line.contains("sftp_write_file"), "{enabled_line}");
+        assert!(!enabled_line.contains("ssh_exec"), "{enabled_line}");
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_SCOPE_CONNECTION_ID=\"ssh-1\""));
+        assert!(allowed_args.lines().any(|line| line == "mcp_servers.dbx.env.DBX_MCP_ALLOW_WRITES=\"0\""));
+
+        let denied_args = run_for("ssh-2").await;
+        let denied_enabled_line = denied_args
+            .lines()
+            .find(|line| line.starts_with("mcp_servers.dbx.enabled_tools="))
+            .expect("enabled_tools override present");
+        assert!(!denied_enabled_line.contains("dbx_ssh__"), "{denied_enabled_line}");
     }
 }

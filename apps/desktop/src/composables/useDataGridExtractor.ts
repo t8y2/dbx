@@ -22,6 +22,7 @@ import {
   type DataGridExtractWarningCode,
   type DataGridValueFormat,
   type DataGridSmartSingleColumnFormat,
+  type DataGridSmartMultiColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import type { DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
@@ -75,8 +76,10 @@ interface UseDataGridExtractorOptions {
   allColumnComments?: ComputedRef<Array<string | undefined> | undefined>;
   extractorOptions?: ComputedRef<DataGridExtractorOptions>;
   smartSingleColumnFormat?: ComputedRef<DataGridSmartSingleColumnFormat>;
+  smartMultiColumnFormat?: ComputedRef<DataGridSmartMultiColumnFormat>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   identifierQuote?: ComputedRef<string | undefined>;
+  compatibilityMode?: ComputedRef<string | undefined>;
   tableMeta: ComputedRef<DataGridTableMeta | undefined>;
   database?: ComputedRef<string | undefined>;
   /** Editor setting "Include database name in generated SQL". When false, SQL extractors omit optional schema/database qualifiers. */
@@ -104,7 +107,9 @@ interface UseDataGridExtractorOptions {
   spatialValues?: ComputedRef<QueryResult["spatial_values"] | undefined>;
   canCopySqlInsert: (request: DataGridExtractRequest) => boolean;
   buildMongoInsert: (extractorOptions: DataGridExtractorOptions, rowLimit?: number) => Promise<string | undefined>;
-  buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number) => Promise<string | undefined>;
+  /** Snapshot rows synchronously before the context menu clears its right-click target. */
+  captureMongoUpdateRows?: () => unknown;
+  buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number, capturedRows?: unknown) => Promise<string | undefined>;
   canBuildMongoUpdate?: (request: DataGridExtractRequest) => boolean;
 }
 
@@ -367,6 +372,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       extractor,
       databaseType: descriptor.category === "sql" || extractor === "php" ? options.databaseType.value : undefined,
       identifierQuote: descriptor.category === "sql" ? options.identifierQuote?.value : undefined,
+      compatibilityMode: descriptor.category === "sql" && options.databaseType.value === "kingbase" ? options.compatibilityMode?.value : undefined,
       tableMeta,
       sourceTableName: options.tableMeta.value?.tableName,
       columns,
@@ -541,18 +547,19 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return selectionData() !== null;
   }
 
-  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat = options.smartSingleColumnFormat?.value ?? "default"): DataGridCopyExtractorId | null {
+  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat = options.smartSingleColumnFormat?.value ?? "default", multiColumnFormat = options.smartMultiColumnFormat?.value ?? "default"): DataGridCopyExtractorId | null {
     const request = buildRequest("raw", extractorOptions);
     if (!request) return null;
     const columnCount = request.selectedColumnIndexes.length;
-    if (preference === "smart" && columnCount === 1 && singleColumnFormat !== "default" && canCopyWithExtractor(singleColumnFormat, extractorOptions)) return singleColumnFormat;
+    const smartFormat = columnCount === 1 ? singleColumnFormat : multiColumnFormat;
+    if (preference === "smart" && smartFormat !== "default" && canCopyWithExtractor(smartFormat, extractorOptions)) return smartFormat;
     return resolveDataGridCopyPreference(preference, request.rows.length * columnCount);
   }
 
-  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number) {
+  async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number, capturedMongoUpdateRows?: unknown) {
     if (options.databaseType.value !== "mongodb") return undefined;
     if (extractor !== "sql-inserts" && extractor !== "sql-updates") return undefined;
-    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, rowLimit)) ?? "");
+    const text = extractor === "sql-inserts" ? ((await options.buildMongoInsert(request.options, rowLimit)) ?? "") : ((await options.buildMongoUpdate?.(request, rowLimit, capturedMongoUpdateRows)) ?? "");
     return { text, mimeType: "application/javascript", fileExtension: "js", rowCount: rowLimit ?? request.rows.length, columnCount: request.selectedColumnIndexes.length, warnings: undefined, omittedColumns: undefined };
   }
 
@@ -562,14 +569,17 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     maxRows?: number,
     fullResult?: QueryResult,
     transposedMarkdown?: TransposedMarkdownExport,
+    destination: "clipboard" | "file" = "clipboard",
   ): Promise<ResolvedDataGridExtraction | null> {
     if (options.allowExtractor?.(extractor) === false) return null;
     const initialRequest = buildRequest(extractor, extractorOptions, fullResult, transposedMarkdown);
     if (!initialRequest) return null;
+    const capturedMongoUpdateRows = extractor === "sql-updates" && options.databaseType.value === "mongodb" ? options.captureMongoUpdateRows?.() : undefined;
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
     const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
-    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit);
-    const result = mongoResult ?? (await api.extractDataGridSelection(request));
+    const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit, capturedMongoUpdateRows);
+    const extractionRequest = destination === "file" ? { ...request, destination: "file" as const } : request;
+    const result = mongoResult ?? (await api.extractDataGridSelection(extractionRequest));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
     return { initialRequest, request, result };
   }
@@ -641,9 +651,9 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return extractor ? copyWithExtractor(extractor, extractorOptions, isSessionValid) : false;
   }
 
-  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat): Promise<DataGridExtractPreview> {
+  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, multiColumnFormat?: DataGridSmartMultiColumnFormat): Promise<DataGridExtractPreview> {
     if (hasUnsupportedDiscreteSelection.value) throw new Error(t("grid.copyExtractorUnsupportedSelection"));
-    const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat);
+    const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat, multiColumnFormat);
     if (!extractor) throw new Error(t("grid.copyExtractorEmptySelection"));
     return previewWithExtractor(extractor, extractorOptions);
   }
@@ -689,6 +699,9 @@ function isAutoGeneratedColumn(column: string, tableMeta: DataGridTableMeta | un
 }
 
 function isComputedColumn(column: string, tableMeta: DataGridTableMeta | undefined): boolean {
-  const extra = columnExtra(column, tableMeta);
+  const extra = columnExtra(column, tableMeta).trim();
+  if (!extra) return false;
+  if (extra === "computed" || extra.startsWith("computed ") || /^as\s*\(/.test(extra)) return true;
+  if (/\b(?:virtual|stored|persistent)\s+generated\b/.test(extra)) return true;
   return extra.includes("generated always as") && !extra.includes("identity");
 }

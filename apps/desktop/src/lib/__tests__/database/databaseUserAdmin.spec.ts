@@ -9,6 +9,8 @@ import {
   getDatabaseUserAdminProvider,
   kingbaseShowGrantsSql,
   kingbaseUserAdminProvider,
+  mysqlCreateUserSql,
+  mysqlLimitsFromResult,
   mysqlPrivilegeSelectionFromGrants,
   nativeMysqlUserAdminProvider,
   postgresTableGrantsResult,
@@ -299,4 +301,13 @@ describe("database user admin providers", () => {
     expect(sql).not.toContain("pg_catalog");
     expect(sql).not.toContain("pg_roles");
   });
+});
+
+it("uses native MySQL resource options only for configured limits", () => {
+  const account = { user: "app", host: "%", password: "pwd" };
+  const resourceLimits = { max_user_connections: "1", max_connections: "60", max_questions: "2000", max_updates: "30" };
+  expect(mysqlCreateUserSql({ ...account, resourceLimits })).toBe("CREATE USER 'app'@'%' IDENTIFIED BY 'pwd' WITH MAX_USER_CONNECTIONS 1 MAX_CONNECTIONS_PER_HOUR 60 MAX_QUERIES_PER_HOUR 2000 MAX_UPDATES_PER_HOUR 30;");
+  expect(mysqlCreateUserSql({ ...account, resourceLimits: { max_user_connections: "0", max_connections: "0", max_questions: "0", max_updates: "0" } })).toBe(mysqlCreateUserSql(account));
+  expect(() => mysqlCreateUserSql({ ...account, resourceLimits: { ...resourceLimits, max_updates: "1;" } })).toThrow();
+  expect(mysqlLimitsFromResult({ columns: ["max_questions"], rows: [[1]] } as Parameters<typeof mysqlLimitsFromResult>[0])).toBeUndefined();
 });

@@ -54,6 +54,13 @@ function forward<K extends keyof Backend>(name: K, logErrorDetails = true): Back
 // ---------------------------------------------------------------------------
 
 // PL/SQL debugger
+export const plRoutineSupports = forward("plRoutineSupports", false);
+export const plRoutineInspect = forward("plRoutineInspect", false);
+export const plRoutineExecute = forward("plRoutineExecute", false);
+export const plRoutineStatus = forward("plRoutineStatus", false);
+export const plRoutineCancel = forward("plRoutineCancel", false);
+export const plRoutineGetResultPage = forward("plRoutineGetResultPage", false);
+export const plRoutineReleaseResults = forward("plRoutineReleaseResults", false);
 export const plDebugBootstrap = forward("plDebugBootstrap", false);
 export const plDebugInspect = forward("plDebugInspect", false);
 export const plDebugCompile = forward("plDebugCompile", false);
@@ -65,6 +72,7 @@ export const plDebugHeartbeat = forward("plDebugHeartbeat", false);
 export const plDebugOperation = forward("plDebugOperation", false);
 export const plDebugOperate = forward("plDebugOperate", false);
 export const plDebugRead = forward("plDebugRead", false);
+export const plDebugDiscardResults = forward("plDebugDiscardResults", false);
 
 // Connection
 export const testConnection = forward("testConnection");
@@ -79,6 +87,7 @@ export const salesforceOauthRefresh = forward("salesforceOauthRefresh");
 export const salesforceOauthPasswordLogin = forward("salesforceOauthPasswordLogin");
 export const salesforceCurrentUser = forward("salesforceCurrentUser");
 export const connectDb = forward("connectDb");
+export const connectDbWithInfo = forward("connectDbWithInfo");
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");
@@ -203,8 +212,10 @@ export const loadSavedSqlFile = forward("loadSavedSqlFile");
 export const saveSavedSqlFolder = forward("saveSavedSqlFolder");
 export const deleteSavedSqlFolder = forward("deleteSavedSqlFolder");
 export const saveSavedSqlFile = forward("saveSavedSqlFile");
+export const updateSavedSqlTargets = forward("updateSavedSqlTargets");
 export const saveDefaultQueryContent = forward("saveDefaultQueryContent");
 export const deleteSavedSqlFile = forward("deleteSavedSqlFile");
+export const restoreSavedSqlFileLocation = forward("restoreSavedSqlFileLocation");
 export const savedSqlStorageDir = forward("savedSqlStorageDir");
 export const openSavedSqlStorageDir = forward("openSavedSqlStorageDir");
 export const revealPathInFileManager = forward("revealPathInFileManager");
@@ -218,6 +229,8 @@ export const isSqliteDatabaseFile = forward("isSqliteDatabaseFile");
 export const backupSqliteDatabase = forward("backupSqliteDatabase");
 export const restoreSqliteDatabase = forward("restoreSqliteDatabase");
 export const syncSavedSqlDirectory = forward("syncSavedSqlDirectory");
+export const copySavedSqlFilesToClipboard = forward("copySavedSqlFilesToClipboard");
+export const copyFilePathsToClipboard = forward("copyFilePathsToClipboard");
 
 // Schema
 export const listDatabases = forward("listDatabases");
@@ -228,6 +241,7 @@ export const getSqlServerCompletionContext = forward("getSqlServerCompletionCont
 export const listDorisCatalogs = forward("listDorisCatalogs");
 export const listDorisCatalogDatabases = forward("listDorisCatalogDatabases");
 export const listSqlServerLinkedServers = forward("listSqlServerLinkedServers");
+export const listSqlServerSidebarDatabases = forward("listSqlServerSidebarDatabases");
 export const listSqlServerLinkedServerCatalogs = forward("listSqlServerLinkedServerCatalogs");
 export const listSqlServerLinkedServerSchemas = forward("listSqlServerLinkedServerSchemas");
 export const listSqlServerLinkedServerTables = forward("listSqlServerLinkedServerTables");
@@ -260,6 +274,7 @@ export const buildOracleTypeManagementSql = forward("buildOracleTypeManagementSq
 export const verifyOracleTypeData = forward("verifyOracleTypeData");
 export const prepareOracleTypeEvolution = forward("prepareOracleTypeEvolution");
 export const getColumns = forward("getColumns");
+export const getTableMetadataBatch = forward("getTableMetadataBatch");
 export const getPluginTableMetadata = forward("getPluginTableMetadata");
 export const getAllColumns = forward("getAllColumns");
 export const getSqlServerColumnMetadata = forward("getSqlServerColumnMetadata");
@@ -278,6 +293,7 @@ export const listDorisPartitions = forward("listDorisPartitions");
 export const listInvalidIndexes = forward("listInvalidIndexes");
 export const listSubpartitions = forward("listSubpartitions");
 export const getTableDdl = forward("getTableDdl");
+export const loadSchemaDiffMetadata = forward("loadSchemaDiffMetadata");
 export const getTableDisplayDdl = forward("getTableDisplayDdl");
 export const listFunctions = forward("listFunctions");
 export const loadSchemaDiffRoutines = forward("loadSchemaDiffRoutines");
@@ -373,6 +389,7 @@ export const buildDropSchemaSql = forward("buildDropSchemaSql");
 export const buildDuplicateTableStructureSql = forward("buildDuplicateTableStructureSql");
 export const buildCopyTableDataSql = forward("buildCopyTableDataSql");
 export const buildExecutableObjectSourceStatements = forward("buildExecutableObjectSourceStatements");
+export const buildNewObjectSourceStatements = forward("buildNewObjectSourceStatements");
 export const validateOracleExecutableObjectSource = forward("validateOracleExecutableObjectSource");
 export const prepareOracleTriggerSql = forward("prepareOracleTriggerSql");
 export const fingerprintOracleRoutineObjectSource = forward("fingerprintOracleRoutineObjectSource");
@@ -431,6 +448,9 @@ export const saveAiChatSelection = forward("saveAiChatSelection");
 export const loadAiChatSelection = forward("loadAiChatSelection");
 export const saveAiConfig = forward("saveAiConfig");
 export const loadAiConfig = forward("loadAiConfig");
+export const loadWebSearchConfig = forward("loadWebSearchConfig");
+export const loadWebSearchStatus = forward("loadWebSearchStatus");
+export const saveWebSearchConfig = forward("saveWebSearchConfig");
 export const saveAiConfigs = forward("saveAiConfigs");
 export const loadAiConfigs = forward("loadAiConfigs");
 export const setDefaultAiConfig = forward("setDefaultAiConfig");
@@ -492,6 +512,7 @@ export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions"
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
 export const webdavSyncTest = forward("webdavSyncTest");
+export const openTemporaryWorkspace = forward("openTemporaryWorkspace");
 export const migrationStatus = forward("migrationStatus");
 export const migrationStart = forward("migrationStart");
 export const migrationRetry = forward("migrationRetry");
@@ -526,6 +547,7 @@ export const forgetSnippetSavedPassphrase = forward("forgetSnippetSavedPassphras
 export const snippetSyncSettings = forward("snippetSyncSettings");
 export const snippetSyncInspect = forward("snippetSyncInspect");
 export const saveSnippetSyncId = forward("saveSnippetSyncId");
+export const initializeSnippetSyncId = forward("initializeSnippetSyncId");
 export const retrySnippetLegacyCleanup = forward("retrySnippetLegacyCleanup");
 export const snippetSyncUpload = forward("snippetSyncUpload");
 export const snippetSyncDownload = forward("snippetSyncDownload");
@@ -646,6 +668,8 @@ export const sortTablesByFkDependency = forward("sortTablesByFkDependency");
 
 // Table File Import
 export const previewTableImportFile = forward("previewTableImportFile");
+export const previewTableImportWriteSql = forward("previewTableImportWriteSql");
+export const previewTableImportCreateSql = forward("previewTableImportCreateSql");
 export const importTableFile = forward("importTableFile");
 export const cancelTableImport = forward("cancelTableImport");
 export const releaseTableImportSource = forward("releaseTableImportSource");
@@ -732,6 +756,7 @@ export const redisJsonSet = forward("redisJsonSet");
 export const redisCheckJsonModule = forward("redisCheckJsonModule");
 export const redisSetTtl = forward("redisSetTtl");
 export const redisSetExpireAt = forward("redisSetExpireAt");
+export const redisTransferKeys = forward("redisTransferKeys", false);
 export const redisSetKeysTtl = forward("redisSetKeysTtl");
 export const redisSetKeysExpireAt = forward("redisSetKeysExpireAt");
 export const redisDeleteKeys = forward("redisDeleteKeys");
@@ -900,6 +925,7 @@ export const mqCreateTopic = forward("mqCreateTopic");
 export const mqDeleteTopic = forward("mqDeleteTopic");
 export const mqUpdatePartitions = forward("mqUpdatePartitions");
 export const mqGetTopicStats = forward("mqGetTopicStats");
+export const mqGetTopicMessageCounts = forward("mqGetTopicMessageCounts");
 export const mqGetTopicInternalStats = forward("mqGetTopicInternalStats");
 export const mqListExchanges = forward("mqListExchanges");
 export const mqListExchangesPage = forward("mqListExchangesPage");
@@ -1175,6 +1201,8 @@ export type {
   RedisKeyInfo,
   RedisKeyMetadata,
   RedisKeysExpiryResult,
+  RedisTransfer,
+  RedisTransferResult,
   RedisListItem,
   RedisSetItem,
   RedisStreamConsumer,
@@ -1260,6 +1288,7 @@ export type {
   TransferStructureOperation,
   TransferStructureOperationKind,
   TransferOwnershipPreview,
+  TransferPreviewProgress,
   TableImportMode,
   TableImportConflictPolicy,
   TableImportStatus,
@@ -1268,7 +1297,9 @@ export type {
   TableImportTextEncoding,
   TableImportColumnMapping,
   TableImportParseOptions,
+  TableImportCreateTablePreviewRequest,
   TableImportPreviewRequest,
+  TableImportSqlPreviewRequest,
   TableImportPreview,
   TableImportPreparedSource,
   TableImportRequest,
@@ -1318,6 +1349,7 @@ export const mqttListTopics = forward("mqttListTopics");
 export const mqttListSavedTopicConfigs = forward("mqttListSavedTopicConfigs");
 export const mqttGetTopicTree = forward("mqttGetTopicTree");
 export const mqttGetMessages = forward("mqttGetMessages");
+export const mqttMessageRetentionMinutes = forward("mqttMessageRetentionMinutes");
 export const mqttClearMessages = forward("mqttClearMessages");
 export const mqttDeleteMessage = forward("mqttDeleteMessage");
 

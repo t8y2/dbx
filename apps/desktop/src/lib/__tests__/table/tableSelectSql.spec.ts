@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { encodeSqlServerLinkedSchema } from "@/lib/database/sqlServerLinkedServers";
-import { qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
+import { buildDamengPartitionSelectSql, qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier, quoteTableIdentifier, quoteTableIdentifierIfNeeded, requiresEagerTableMetadataForDataOpen, tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
 
 describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
   it("prefixes external catalog for Doris (no schema)", () => {
@@ -26,6 +26,20 @@ describe("qualifiedTableName — Doris/StarRocks multi-catalog", () => {
 
   it("escapes embedded backticks in catalog and table identifiers", () => {
     expect(qualifiedTableName({ databaseType: "doris", catalog: "a`b", schema: "c`d", tableName: "e`f" })).toBe("`a``b`.`c``d`.`e``f`");
+  });
+});
+
+describe("qualifiedTableName — TDengine", () => {
+  it("keeps the selected database for templates and copied SQL even when optional qualifiers are off", () => {
+    const meta = { database: " metrics ", tableName: "meter`01" };
+    expect(tableMetaWithoutOptionalDatabaseQualifier(meta, "tdengine", false)).toBe(meta);
+    for (const databaseType of ["tdengine", "jdbc"] as const) {
+      const options = { ...meta, databaseType, driverProfile: " TDENGINE ", includeDatabaseName: false };
+      expect(qualifiedTableName(options)).toBe("`metrics`.`meter``01`");
+      expect(qualifiedTableName({ ...options, database: " ", schema: "fallback" })).toBe("`fallback`.`meter``01`");
+      expect(qualifiedTableName({ ...options, tableName: "meters", quoteIdentifiers: false })).toBe("metrics.meters");
+    }
+    expect(qualifiedTableName({ databaseType: "tdengine", tableName: "meters" })).toBe("`meters`");
   });
 });
 
@@ -464,5 +478,13 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableDataIdentifier("kingbase", "AUTHORIZATION", '"')).toBe('"AUTHORIZATION"');
     expect(quoteTableDataIdentifier("kingbase", "COLLATE", "`")).toBe("`COLLATE`");
     expect(quoteTableDataIdentifier("kingbase", "a`b", "`")).toBe("`a``b`");
+  });
+});
+
+describe("buildDamengPartitionSelectSql", () => {
+  it("builds Dameng PARTITION and SUBPARTITION SELECT queries with safe identifier quoting", () => {
+    expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025" })).toBe('SELECT * FROM "APP"."SALES_ORDERS" PARTITION ("P2025");');
+    expect(buildDamengPartitionSelectSql({ schema: "APP", tableName: "SALES_ORDERS", partitionName: "P2025_EAST", isSubpartition: true })).toBe('SELECT * FROM "APP"."SALES_ORDERS" SUBPARTITION ("P2025_EAST");');
+    expect(buildDamengPartitionSelectSql({ tableName: 'T"1', partitionName: 'P"1' })).toBe('SELECT * FROM "T""1" PARTITION ("P""1");');
   });
 });

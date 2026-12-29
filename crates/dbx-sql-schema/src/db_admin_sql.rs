@@ -2767,6 +2767,8 @@ mod tests {
     fn drop_transport_supports_sequences_packages_and_package_bodies() {
         for (database, object_type, expected) in [
             ("oracle", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
+            ("oceanbase-oracle", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
+            ("dameng", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("postgres", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("kingbase", "SEQUENCE", r#"DROP SEQUENCE "Mixed Owner"."My""Object";"#),
             ("oracle", "PACKAGE", r#"DROP PACKAGE "Mixed Owner"."My""Object";"#),
@@ -4029,6 +4031,7 @@ mod tests {
                 triggers: Vec::new(),
                 table_comment: None,
                 original_table_comment: None,
+                original_mysql_engine: None,
                 mysql_engine: None,
                 mysql_auto_increment_value: None,
                 transwarp_create: None,
@@ -4036,8 +4039,10 @@ mod tests {
                 foreign_table: false,
                 table_type: None,
                 is_gaussdb_m_mode: false,
+                identifier_quote: None,
                 table_collation: None,
                 primary_key_name: None,
+                primary_key_columns: None,
                 primary_key_change: None,
                 oracle_foreign_key_changes: None,
                 oracle_constraint_changes: None,

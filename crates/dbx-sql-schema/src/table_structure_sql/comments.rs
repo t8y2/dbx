@@ -1,6 +1,6 @@
 use super::dialect::{capabilities_for, database_label, dialect_label, StructureDialect};
 use super::types::TableStructureSqlOptions;
-use super::util::{clean, qualified_table, quote_string};
+use super::util::{clean, qualified_table_with, quote_string};
 use crate::models::connection::DatabaseType;
 
 pub(super) fn build_table_comment_sql(options: &TableStructureSqlOptions, warnings: &mut Vec<String>) -> Vec<String> {
@@ -18,7 +18,12 @@ pub(super) fn build_table_comment_sql(options: &TableStructureSqlOptions, warnin
         return Vec::new();
     }
     let dialect = capabilities.dialect;
-    let table = qualified_table(dialect, options.schema.as_deref(), &options.table_name);
+    let table = qualified_table_with(
+        dialect,
+        options.schema.as_deref(),
+        &options.table_name,
+        options.identifier_quote.as_deref(),
+    );
     let quoted = quote_string(&clean(new_comment));
     if options.database_type == Some(DatabaseType::Transwarp) {
         return vec![format!("ALTER TABLE {table} SET TBLPROPERTIES ('comment' = {quoted});")];
@@ -268,14 +273,17 @@ mod tests {
             triggers: Vec::new(),
             table_comment: Some("港口资料".to_string()),
             original_table_comment: None,
+            original_mysql_engine: None,
             mysql_engine: None,
             mysql_auto_increment_value: None,
             transwarp_create: None,
             partitioned: false,
             table_type: None,
             is_gaussdb_m_mode: false,
+            identifier_quote: None,
             table_collation: None,
             primary_key_name: None,
+            primary_key_columns: None,
             primary_key_change: None,
             oracle_foreign_key_changes: None,
             oracle_constraint_changes: None,

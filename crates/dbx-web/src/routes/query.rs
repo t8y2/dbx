@@ -406,6 +406,9 @@ pub struct PrepareDataGridSaveRequest {
     pub options: dbx_core::data_grid_sql::DataGridSaveStatementOptions,
     #[serde(default)]
     pub driver_profile: Option<String>,
+    /// `生成 SQL 时为标识符添加引号`; absent keeps the historical always-quoted SQL.
+    #[serde(default)]
+    pub quote_identifiers: Option<bool>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -734,6 +737,7 @@ pub async fn execute_multi(
                 page_size: req.page_size,
                 row_offset: req.row_offset,
                 max_result_bytes: req.max_result_bytes,
+                agent_export_page_bytes: None,
                 result_key_columns: req.result_key_columns,
                 table_data_preview: req.table_data_preview,
                 catalog: req.catalog,
@@ -1163,7 +1167,7 @@ pub async fn build_sorted_query_sql(
 pub async fn build_explain_sql(
     Json(req): Json<BuildExplainSqlRequest>,
 ) -> Json<dbx_core::query_execution_sql::ExplainSqlBuildResult> {
-    Json(dbx_core::query_execution_sql::build_explain_sql(req.options))
+    Json(dbx_core::query_execution_sql::build_editor_explain_sql(req.options))
 }
 
 #[derive(Deserialize)]
@@ -1223,14 +1227,30 @@ pub async fn get_plugin_plan_capabilities(
     Ok(Json(capabilities))
 }
 
-/// Plugin Host API: read-only estimated plan acquisition. The request carries
-/// the original SQL only; the host generates and owns the EXPLAIN.
+/// Plugin Host & MCP API: read-only estimated plan acquisition. The request
+/// carries the original SQL only; the host generates and owns the EXPLAIN.
 pub async fn get_plugin_estimated_plan(
     State(state): State<Arc<WebState>>,
-    Json(request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
+    headers: HeaderMap,
+    Json(mut request): Json<dbx_core::query::plugin_plan::PluginPlanRequest>,
 ) -> Result<Json<dbx_core::query::plugin_plan::PluginPlanResult>, AppError> {
-    let result =
-        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?;
+    let result = if super::mcp_policy::is_mcp_request(&headers) {
+        let database = super::mcp_policy::ensure_sql(
+            &state,
+            &headers,
+            &request.connection_id,
+            request.database.as_deref().unwrap_or_default(),
+            &request.sql,
+            false,
+        )
+        .await?;
+        request.database = (!database.is_empty()).then_some(database);
+        dbx_core::query::plugin_plan::explain_estimated_plan_for_mcp(&state.app, request)
+            .await
+            .map_err(AppError::from)?
+    } else {
+        dbx_core::query::plugin_plan::explain_estimated_plan(&state.app, request).await.map_err(AppError::from)?
+    };
     Ok(Json(result))
 }
 
@@ -1449,6 +1469,12 @@ pub async fn build_executable_object_source_statements(
     dbx_core::object_source_sql::build_executable_object_source_statements(req.input).map(Json).map_err(AppError::from)
 }
 
+pub async fn build_new_object_source_statements(
+    Json(req): Json<BuildExecutableObjectSourceRequest>,
+) -> Result<Json<dbx_core::object_source_sql::NewObjectSourceStatements>, AppError> {
+    dbx_core::object_source_sql::build_new_object_source_statements(req.input).map(Json).map_err(AppError::from)
+}
+
 pub async fn build_oracle_type_management_sql(
     Json(input): Json<dbx_core::db::OracleTypeManagementSqlInput>,
 ) -> Result<Json<dbx_core::db::OracleTypeManagementSqlResult>, AppError> {
@@ -1619,7 +1645,11 @@ pub async fn analyze_editable_query_editability(
 pub async fn prepare_data_grid_save(
     Json(req): Json<PrepareDataGridSaveRequest>,
 ) -> Json<dbx_core::data_grid_sql::DataGridSavePreparation> {
-    Json(dbx_core::data_grid_sql::prepare_data_grid_save_for_driver_profile(req.options, req.driver_profile.as_deref()))
+    Json(dbx_core::data_grid_sql::prepare_data_grid_save_with_identifier_quotes(
+        req.options,
+        req.driver_profile.as_deref(),
+        req.quote_identifiers.unwrap_or(true),
+    ))
 }
 
 #[utoipa::path(
@@ -2006,6 +2036,7 @@ mod tests {
                 column_sortables: vec![],
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![vec![serde_json::json!("relation customer_orders does not exist")]],
                 affected_rows: 0,
@@ -2027,9 +2058,11 @@ mod tests {
             server_message: false,
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
+            manual_transaction_session_ended: false,
             auto_commit_open_transaction: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
+            mysql_source_session_token: None,
         };
 
         let response = execute_multi_response(vec![result], 17).unwrap();

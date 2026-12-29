@@ -1265,6 +1265,13 @@ mod tests {
             Ok(config)
         }
 
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
+        }
+
         async fn duplicate_connection_for_mcp(
             &self,
             _source_id: &str,
@@ -1287,6 +1294,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: Vec::new(),
             affected_rows,
@@ -1373,6 +1381,13 @@ mod tests {
 
         async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
             Ok(config)
+        }
+
+        async fn update_connection_credentials_for_mcp(
+            &self,
+            _update: dbx_core::storage::McpConnectionCredentialUpdate,
+        ) -> Result<dbx_core::storage::McpUpdateConnectionsResult, String> {
+            Err("not exercised".to_string())
         }
 
         async fn duplicate_connection_for_mcp(
@@ -1465,6 +1480,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: Vec::new(),
             affected_rows: 1,
@@ -1527,6 +1543,7 @@ mod tests {
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![serde_json::from_str(value).unwrap()]],
             affected_rows: 0,

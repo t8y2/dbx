@@ -62,12 +62,13 @@ type connectParams struct {
 }
 
 type queryOptions struct {
-	SQL         string `json:"sql"`
-	Database    string `json:"database"`
-	Schema      string `json:"schema"`
-	MaxRows     int    `json:"maxRows"`
-	FetchSize   int    `json:"fetchSize"`
-	TimeoutSecs int    `json:"timeoutSecs"`
+	ReturnAllResults bool   `json:"returnAllResults"`
+	SQL              string `json:"sql"`
+	Database         string `json:"database"`
+	Schema           string `json:"schema"`
+	MaxRows          int    `json:"maxRows"`
+	FetchSize        int    `json:"fetchSize"`
+	TimeoutSecs      int    `json:"timeoutSecs"`
 }
 
 type completionAssistantRequest struct {
@@ -151,7 +152,9 @@ type server struct {
 	catalogOIDUnsupported           bool
 	infoColumnTypeUnsupported       bool
 	infoUdtNameUnsupported          bool
+	infoExtraUnsupported            bool
 	indexOrdinalityUnsupported      bool
+	indexOrdinalityCastUnsupported  bool
 	indexKeyCountUnsupported        bool
 	triggerPrettyUnsupported        bool
 	triggerInternalUnsupported      bool
@@ -471,6 +474,10 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		if err := decodeParams(params, &opts); err != nil {
 			return nil, false, err
 		}
+		if opts.ReturnAllResults {
+			results, err := s.executeReadResults(opts, trimStatementSQL(opts.SQL), time.Now(), true)
+			return results, false, err
+		}
 		result, err := s.executeQuery(opts)
 		return result, false, err
 	case "execute_query_page", "start_table_read":
@@ -528,7 +535,9 @@ func (s *server) connect(cp connectParams) error {
 	s.catalogOIDUnsupported = false
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
+	s.infoExtraUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -733,7 +742,9 @@ func (s *server) disconnect() error {
 	s.catalogOIDUnsupported = false
 	s.infoColumnTypeUnsupported = false
 	s.infoUdtNameUnsupported = false
+	s.infoExtraUnsupported = false
 	s.indexOrdinalityUnsupported = false
+	s.indexOrdinalityCastUnsupported = false
 	s.indexKeyCountUnsupported = false
 	s.triggerPrettyUnsupported = false
 	s.triggerInternalUnsupported = false
@@ -844,11 +855,20 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
-// executeReadQuery runs one read-only statement and fully drains its result.
-func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
-	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (queryResult, error) {
+	results, err := s.executeReadResults(opts, sqlText, start, false)
 	if err != nil {
 		return queryResult{}, err
+	}
+	return results[0], nil
+}
+
+// Only the multi-result RPC opts into collecting subsequent sets. The
+// single-result and paged contracts retain their original response shapes.
+func (s *server) executeReadResults(opts queryOptions, sqlText string, start time.Time, all bool) (results []queryResult, resultErr error) {
+	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+	if err != nil {
+		return nil, err
 	}
 	defer func() {
 		// gokb surfaces errors raised after the first result set (e.g. a
@@ -858,7 +878,9 @@ func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.
 		if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
 			resultErr = closeErr
 		}
-		result.Messages = messages.drain()
+		if len(results) > 0 {
+			results[0].Messages = messages.drain()
+		}
 		restore()
 		s.releaseConn(conn)
 		s.endOperation(cancel)
@@ -867,9 +889,36 @@ func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.
 	if maxRows <= 0 {
 		maxRows = defaultMaxRows
 	}
-	result, err = readRows(rows, maxRows)
-	result.ExecutionTimeMS = time.Since(start).Milliseconds()
-	return result, err
+	for {
+		result, err := readRows(rows, maxRows)
+		if err != nil {
+			return nil, err
+		}
+		if len(result.Columns) > 0 || len(results) == 0 {
+			results = append(results, result)
+		}
+		if !all || len(result.Columns) == 0 {
+			break
+		}
+		// gokb discovers the next RowDescription only when Next has
+		// consumed every row in the current set. A limit bounds what we
+		// keep, not how much of the wire response we must drain.
+		if result.Truncated {
+			for rows.Next() {
+			}
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+		}
+		if !rows.NextResultSet() {
+			if err := rows.Err(); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
+	results[0].ExecutionTimeMS = time.Since(start).Milliseconds()
+	return results, nil
 }
 
 // isGokbProtocolDesync reports whether gokb aborted the connection because
@@ -905,6 +954,21 @@ func (s *server) queryRowsWithMessages(sqlText string, schema string, timeoutSec
 	conn, ctx, cancel, err := s.operationConn(schema, timeoutSecs)
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
+	}
+	// The pool can replace its physical connection during a session. Bind the
+	// resolved type to the connection that will return these rows (paged or not).
+	if s.mode.sysBitOID != 0 {
+		err = conn.Raw(func(raw any) error {
+			if typed, ok := raw.(interface{ SetSysBitOID(uint32) }); ok {
+				typed.SetSysBitOID(s.mode.sysBitOID)
+			}
+			return nil
+		})
+		if err != nil {
+			s.releaseConn(conn)
+			s.endOperation(cancel)
+			return nil, nil, nil, nil, nil, err
+		}
 	}
 	messages, restore, err := captureQueryMessages(conn)
 	if err != nil {
@@ -1148,9 +1212,65 @@ func columnTypeNames(rows *sql.Rows) []string {
 	}
 	result := make([]string, len(types))
 	for i, columnType := range types {
-		result[i] = columnType.DatabaseTypeName()
+		result[i] = kingbaseResultTypeName(columnType.DatabaseTypeName())
 	}
 	return result
+}
+
+// kingbaseResultTypeNames maps the type names the driver reports, which are
+// PostgreSQL internal names such as int8, to the SQL names the DDL view prints
+// (e.g. bigint), so a query result and its table DDL agree on the same column
+// (issue #16626). Only names the two sides spell differently appear here, and
+// every target is one of kingbaseDataTypes, the type vocabulary the DDL and the
+// table editor share, so the three cannot drift apart again.
+//
+// date, time and timestamp are deliberately absent: normalizeValue decides how
+// a time.Time is formatted by comparing the type name against exactly those
+// words (isKingbaseTimezoneLessDateTime / isKingbaseTimeOnlyType), so the driver
+// spelling has to stay intact.
+//
+// Arrays are handled in kingbaseResultTypeName, which maps the element type and
+// keeps the array marker. User-defined, enum and composite types are left as
+// the driver reports them: the DDL prints them schema-qualified (public.myenum),
+// which needs the catalog rather than a name table, so that stays out of scope
+// here.
+var kingbaseResultTypeNames = map[string]string{
+	"bool":        "boolean",
+	"bpchar":      "character",
+	"float4":      "real",
+	"float8":      "double precision",
+	"int2":        "smallint",
+	"int4":        "integer",
+	"int8":        "bigint",
+	"timetz":      "time with time zone",
+	"timestamptz": "timestamp with time zone",
+	"varbit":      "bit varying",
+	"varchar":     "character varying",
+}
+
+func kingbaseResultTypeName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	lower := strings.ToLower(trimmed)
+	// The driver reports an array as its element type with a leading underscore
+	// (_int4); catalog queries and the DDL print the element type followed by
+	// []. Map the element type and keep the array marker so both views agree.
+	bracketArray := strings.HasSuffix(lower, "[]")
+	array := bracketArray
+	base := strings.TrimSuffix(lower, "[]")
+	if strings.HasPrefix(base, "_") && !bracketArray {
+		base = base[1:]
+		array = true
+	}
+	if mapped, ok := kingbaseResultTypeNames[base]; ok {
+		if array {
+			return mapped + "[]"
+		}
+		return mapped
+	}
+	if array && !bracketArray {
+		return base + "[]"
+	}
+	return trimmed
 }
 
 func (s *server) executeTransaction(params map[string]json.RawMessage) (result queryResult, resultErr error) {
@@ -1975,12 +2095,36 @@ func normalizeValue(value any, columnTypeName string) any {
 }
 
 func isKingbaseTimezoneLessDateTime(columnTypeName string) bool {
-	switch normalizedKingbaseColumnType(columnTypeName) {
-	case "DATE", "TIMESTAMP":
+	switch normalizedKingbaseTemporalType(columnTypeName) {
+	case "DATE", "TIMESTAMP", "TIMESTAMPWITHOUTTIMEZONE", "DATETIME", "DATETIMEWITHOUTTIMEZONE":
 		return true
 	default:
 		return false
 	}
+}
+
+// normalizedKingbaseTemporalType removes schema qualification, spaces and precision
+// modifiers such as `(6)` while keeping the `without time zone` wording. gokb can
+// return `datetime` from MySQL-compatible Kingbase and `timestamp(3) without time
+// zone` from PostgreSQL-compatible mode; both are wall-clock columns.
+func normalizedKingbaseTemporalType(columnTypeName string) string {
+	normalized := normalizedKingbaseColumnType(columnTypeName)
+	if index := strings.LastIndexByte(normalized, '.'); index >= 0 {
+		normalized = normalized[index+1:]
+	}
+	for {
+		open := strings.IndexByte(normalized, '(')
+		if open < 0 {
+			break
+		}
+		closeOffset := strings.IndexByte(normalized[open:], ')')
+		if closeOffset < 0 {
+			normalized = normalized[:open]
+			break
+		}
+		normalized = normalized[:open] + normalized[open+closeOffset+1:]
+	}
+	return normalized
 }
 
 // isKingbaseTimeOnlyType matches the type names a "time" column can carry: the
@@ -2008,7 +2152,7 @@ func isKingbaseBitType(columnTypeName string) bool {
 		return false
 	}
 	switch normalized {
-	case "BIT", "VARBIT", "BITVARYING":
+	case "BIT", "SYS.BIT", "VARBIT", "BITVARYING":
 		return true
 	}
 	return strings.HasPrefix(normalized, "BIT(") || strings.HasPrefix(normalized, "VARBIT(") || strings.HasPrefix(normalized, "BITVARYING(")
@@ -2172,7 +2316,31 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func errorResponse(id json.RawMessage, err error) response {
-	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: err.Error()}}
+	return response{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: -1, Message: rpcErrorMessage(err)}}
+}
+
+// rpcErrorMessage keeps the server-reported cursor position from Kingbase's
+// PostgreSQL-compatible error packet. gokb exposes the Position field on its
+// typed error, but its Error() string intentionally contains only the primary
+// message. The position is part of the user-facing diagnostic because DBX can
+// map it back to the SQL editor.
+func rpcErrorMessage(err error) string {
+	if err == nil {
+		return "unknown error"
+	}
+	message := err.Error()
+	var driverErr *gokb.Error
+	if !errors.As(err, &driverErr) {
+		return message
+	}
+	position := strings.TrimSpace(driverErr.Position)
+	if position == "" || strings.Contains(strings.ToLower(message), "position:") {
+		return message
+	}
+	if _, parseErr := strconv.ParseUint(position, 10, 32); parseErr != nil {
+		return message
+	}
+	return message + "\n  Position: " + position
 }
 
 func trimStatementSQL(sqlText string) string {

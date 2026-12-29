@@ -478,6 +478,14 @@ fn query_result(
     if truncated {
         result.rows.truncate(row_limit);
     }
+    let mut locators = super::SqliteBlobLocators::default();
+    for (row_index, row) in result.rows.iter().enumerate() {
+        for (column_index, value) in row.iter().enumerate() {
+            if let Some(bytes) = super::sqlite_blob_bytes_from_json(value) {
+                locators.record(row_index, column_index, Some(&bytes));
+            }
+        }
+    }
     QueryResult {
         columns: result.columns,
         column_types: Vec::new(),
@@ -485,6 +493,7 @@ fn query_result(
         column_sortables: vec![],
         spatial_columns: vec![],
         raw_key_cells: Vec::new(),
+        raw_blob_cells: locators.finish(),
         spatial_values: vec![],
         rows: result.rows,
         affected_rows,
@@ -624,6 +633,20 @@ mod tests {
         let result = query_result(raw, 0, 5, Some(1));
         assert_eq!(result.rows, vec![vec![serde_json::json!(1)]]);
         assert!(result.truncated);
+    }
+
+    #[test]
+    fn retains_blob_locators_for_raw_byte_arrays() {
+        let raw = D1RawResult {
+            columns: vec!["id".to_string()],
+            rows: vec![vec![serde_json::json!([0, 171, 255])], vec![serde_json::json!("[0,171,255]")]],
+        };
+        let result = query_result(raw, 0, 0, None);
+        assert_eq!(result.rows[0][0], serde_json::json!([0, 171, 255]));
+        assert_eq!(
+            result.raw_blob_cells,
+            Some(vec![crate::types::RawBlobCell { row_index: 0, column_index: 0, hex: Some("00abff".into()) }])
+        );
     }
 
     #[test]

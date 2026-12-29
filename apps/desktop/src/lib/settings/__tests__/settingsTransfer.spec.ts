@@ -24,18 +24,28 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
-  it.each([{ names: null }, { names: [] }, { names: ["created_at"] }])("round-trips common column visibility with $names", ({ names }) => {
-    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
-    expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+  it("preserves enabled caps from upstream and current exports", () => {
+    const cap = { exportRowLimitEnabled: true, exportRowLimit: 42000 };
+    expect(parseSettingsTransferFile(fileWith(cap))).toMatchObject({ ok: true, value: { editorSettings: cap } });
+    expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...cap }))).toMatchObject({ ok: true, value: { editorSettings: cap } });
   });
 
-  it.each([false, true])("round-trips database activation auto-expansion %s as a navigation preference", (enabled) => {
-    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.value.editorSettings.sidebarAutoExpandOnDatabaseActivation).toBe(enabled);
-    expect(transferCategoryForKey("sidebarAutoExpandOnDatabaseActivation")).toBe("navigation");
-    for (const invalid of ["false", 0, null]) {
-      expect(parseSettingsTransferFile(fileWith({ sidebarAutoExpandOnDatabaseActivation: invalid })).ok).toBe(false);
+  it("round-trips common column visibility with $names", () => {
+    for (const { names } of [{ names: null }, { names: [] }, { names: ["created_at"] }]) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
+      expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+    }
+  });
+
+  it("round-trips database activation auto-expansion %s as a navigation preference", () => {
+    for (const enabled of [false, true]) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.sidebarAutoExpandOnDatabaseActivation).toBe(enabled);
+      expect(transferCategoryForKey("sidebarAutoExpandOnDatabaseActivation")).toBe("navigation");
+      for (const invalid of ["false", 0, null]) {
+        expect(parseSettingsTransferFile(fileWith({ sidebarAutoExpandOnDatabaseActivation: invalid })).ok).toBe(false);
+      }
     }
   });
 
@@ -57,6 +67,25 @@ describe("settingsTransfer", () => {
     expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
   });
 
+  it("keeps grid connection colors opt-in and transfers the preference with grid settings", () => {
+    expect(DEFAULT_EDITOR_SETTINGS.dataGridConnectionColors).toBe(false);
+    expect(EDITOR_SETTINGS_DRAFT_KEYS).toContain("dataGridConnectionColors");
+    expect(transferCategoryForKey("dataGridConnectionColors")).toBe("data");
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridConnectionColors: true }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { dataGridConnectionColors: true } } });
+    expect(parseSettingsTransferFile(fileWith({ dataGridConnectionColors: "false" })).ok).toBe(false);
+  });
+
+  it("round-trips data grid row padding and rejects values outside the supported choices", () => {
+    expect(transferCategoryForKey("dataGridRowPadding")).toBe("data");
+    for (const dataGridRowPadding of ["auto", 0, 5, 12] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, dataGridRowPadding }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.dataGridRowPadding).toBe(dataGridRowPadding);
+    }
+    for (const invalid of [-1, 13, 1.5, "0", null]) expect(parseSettingsTransferFile(fileWith({ dataGridRowPadding: invalid })).ok).toBe(false);
+  });
+
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarHoverEnabled: false, sidebarHoverDelay: 750 }));
     expect(result.ok).toBe(true);
@@ -65,6 +94,17 @@ describe("settingsTransfer", () => {
     expect(transferCategoryForKey("sidebarHoverDelay")).toBe("navigation");
     expect(parseSettingsTransferFile(fileWith({ sidebarHoverEnabled: "false" })).ok).toBe(false);
     for (const invalid of [0, 99, 2001, 500.5, "500", null]) expect(parseSettingsTransferFile(fileWith({ sidebarHoverDelay: invalid })).ok).toBe(false);
+  });
+
+  it("round-trips duplicateTabTitleMode values including none and rejects invalid values", () => {
+    for (const mode of ["ordinal", "connection", "none"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, duplicateTabTitleMode: mode }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.duplicateTabTitleMode).toBe(mode);
+      expect(transferCategoryForKey("duplicateTabTitleMode")).toBe("navigation");
+    }
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: "hidden" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ duplicateTabTitleMode: false })).ok).toBe(false);
   });
 
   it("does not export or reactivate the retired global user visibility setting", () => {
@@ -203,6 +243,15 @@ describe("settingsTransfer", () => {
     if (result.ok) return;
     expect(result.error.code).toBe("invalid-fields");
     expect(result.error.detail).toContain("updateDownloadSource");
+  });
+
+  it("imports the single-line snippet preference only as a boolean editor setting", () => {
+    const result = parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: true }));
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.editorSettings.snippetCompletionSingleLine).toBe(true);
+    expect(result.value.categories).toEqual(["editor"]);
+    expect(parseSettingsTransferFile(fileWith({ snippetCompletionSingleLine: "true" })).ok).toBe(false);
   });
 
   it("round-trips table completion schema qualification as an editor setting", () => {
@@ -398,6 +447,7 @@ describe("settingsTransfer", () => {
       expect(transferCategoryForKey(key), key).toBeDefined();
     }
     expect(transferCategoryForKey("ddlOpenMode")).toBe("editor");
+    expect(transferCategoryForKey("ddlDisplayMode")).toBe("editor");
     expect(transferCategoryForKey("notARealSetting")).toBeUndefined();
   });
 
@@ -542,6 +592,25 @@ describe("settingsTransfer", () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.error.detail).toContain("customThemes");
+  });
+
+  it("round-trips optional schema and alias custom theme colors and rejects wrong types (#16599)", () => {
+    const base = DEFAULT_EDITOR_SETTINGS.customThemes[0];
+    const validTheme = {
+      ...base,
+      id: "t1",
+      name: "T1",
+      colors: { ...base.colors, schema: "#89b4fa", alias: "#f5c2e7" },
+    };
+    const serialized = serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, customThemes: [validTheme], activeCustomThemeId: validTheme.id });
+    const parsed = parseSettingsTransferFile(serialized);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.value.editorSettings.customThemes).toEqual([validTheme]);
+
+    const badSchema = parseSettingsTransferFile(fileWith({ customThemes: [{ ...base, id: "t1", name: "T1", colors: { ...base.colors, schema: 42 } }] }));
+    expect(badSchema.ok).toBe(false);
+    const badAlias = parseSettingsTransferFile(fileWith({ customThemes: [{ ...base, id: "t1", name: "T1", colors: { ...base.colors, alias: {} } }] }));
+    expect(badAlias.ok).toBe(false);
   });
 
   it("rejects null custom theme items instead of crashing", () => {
@@ -689,6 +758,29 @@ describe("settingsTransfer", () => {
     const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("preserves clauseNewline layout style in application backups", () => {
+    const sqlFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, layoutStyle: "clauseNewline" as const };
+    const result = parseSettingsTransferFile(fileWith({ sqlFormatter }));
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.value.editorSettings.sqlFormatter).toEqual(sqlFormatter);
+  });
+
+  it("imports older formatter backups missing caseWhenLayout and preserves explicit values", () => {
+    const legacy: Record<string, unknown> = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter };
+    delete legacy.caseWhenLayout;
+    const legacyResult = parseSettingsTransferFile(fileWith({ sqlFormatter: legacy }));
+    expect(legacyResult.ok).toBe(true);
+    if (legacyResult.ok) expect(legacyResult.value.editorSettings.sqlFormatter?.caseWhenLayout).toBe("auto");
+
+    const inlineFormatter = { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "inline" as const };
+    const inlineResult = parseSettingsTransferFile(fileWith({ sqlFormatter: inlineFormatter }));
+    expect(inlineResult.ok).toBe(true);
+    if (inlineResult.ok) expect(inlineResult.value.editorSettings.sqlFormatter).toEqual(inlineFormatter);
+
+    const invalidResult = parseSettingsTransferFile(fileWith({ sqlFormatter: { ...DEFAULT_EDITOR_SETTINGS.sqlFormatter, caseWhenLayout: "compact" } }));
+    expect(invalidResult.ok).toBe(false);
   });
 
   it("accepts and transfers sql variable syntax overrides with boolean flags", () => {

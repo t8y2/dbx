@@ -258,11 +258,16 @@ profiles:
   - id: polardb
     dbType: mysql
     label: PolarDB
-    pickerLabel: PolarDB (MySQL)
     icon: polardb
     port: 3306
     user: root
     category: domestic
+  - id: polardb-postgres
+    dbType: postgres
+    label: PolarDB (PostgreSQL)
+    icon: polardb
+    port: 5432
+    user: postgres
   - id: greatsql
     dbType: mysql
     label: GreatSQL

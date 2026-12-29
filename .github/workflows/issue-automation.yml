@@ -1,0 +1,135 @@
+name: Issue Automation
+
+# issue/评论相关的自动化合并为单个 workflow、单个 job，避免同一事件触发多个独立
+# job、每个 job 各占一台 runner：
+# - 垃圾内容扫描（issue 或评论创建/编辑）
+# - 数据库标签与标题整理（issue opened/edited/reopened）
+# - 相似 Issue 建议（issue opened）
+# - /claim、/unclaim、/close 命令（issue 评论）
+# push 到 main 时仍单独执行数据库标签同步。
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  push:
+    branches: [main]
+    paths:
+      - .github/scripts/database-issue-catalog.mjs
+      - .github/scripts/label-issue-database.mjs
+      - .github/workflows/issue-automation.yml
+      - apps/desktop/src/types/database.ts
+      - crates/dbx-core/assets/database-drivers.manifest.json
+  workflow_dispatch:
+
+concurrency:
+  # 同一 issue 的事件串行处理；issue-claim 命令不能被打断，因此不启用 cancel-in-progress。
+  group: issue-automation-${{ github.event.issue.number || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    # 只在有事可做时占用 runner：
+    # - issues 事件（非 PR）总是有标签整理；
+    # - issue_comment 仅当发送者不是机器人/owner（需要扫描），或评论是 issue 上的命令。
+    if: >-
+      ${{ (github.event_name == 'issues' && !github.event.issue.pull_request) ||
+          (github.event_name == 'issue_comment' &&
+           ((github.event.sender.type != 'Bot' && github.event.sender.login != github.repository_owner) ||
+            (!github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&
+             (contains(github.event.comment.body, '/claim') ||
+              contains(github.event.comment.body, '/unclaim') ||
+              contains(github.event.comment.body, '/close'))))) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+
+      # 与原先 Spam Comment Guard 的 job 级条件一致：跳过机器人与 owner。
+      # 命中恶意内容会删除评论或 issue，后续步骤通过 deleted 输出跳过。
+      - name: Scan for malicious content
+        id: spam
+        if: ${{ github.event.sender.type != 'Bot' && github.event.sender.login != github.repository_owner }}
+        env:
+          # owner PAT：GITHUB_TOKEN 非 admin 删不掉别人的评论/Issue，必须用 owner 令牌
+          GH_TOKEN: ${{ secrets.PROJECT_AUTOMATION_TOKEN }}
+        run: |
+          result="$(node .github/scripts/spam-comment-guard.mjs)"
+          printf '%s\n' "$result"
+          printf 'deleted=%s\n' "$(printf '%s' "$result" | jq -r 'if .action == "deleted" then "true" else "false" end')" >> "$GITHUB_OUTPUT"
+
+      # 相似 Issue 建议与 issue 命令都需要 bot 身份写评论，合并为一次 token 创建。
+      - name: Create DBX bot token
+        id: app-token
+        if: >-
+          ${{ steps.spam.outputs.deleted != 'true' &&
+              ((github.event_name == 'issues' && github.event.action == 'opened') ||
+               (github.event_name == 'issue_comment' && github.event.action == 'created' &&
+                !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&
+                (contains(github.event.comment.body, '/claim') ||
+                 contains(github.event.comment.body, '/unclaim') ||
+                 contains(github.event.comment.body, '/close')))) }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.DBX_BOT_APP_ID }}
+          private-key: ${{ secrets.DBX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: dbx
+          permission-issues: write
+          permission-pull-requests: read
+
+      - name: Triage issue labels and title
+        if: ${{ github.event_name == 'issues' && steps.spam.outputs.deleted != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/label-issue-database.mjs
+
+      - name: Suggest similar issues
+        if: ${{ github.event_name == 'issues' && github.event.action == 'opened' &&
+              steps.spam.outputs.deleted != 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: node .github/scripts/suggest-similar-issues.mjs
+
+      - name: Handle issue command
+        if: >-
+          ${{ github.event_name == 'issue_comment' && github.event.action == 'created' &&
+              !github.event.issue.pull_request && github.event.comment.user.type != 'Bot' &&
+              (contains(github.event.comment.body, '/claim') ||
+               contains(github.event.comment.body, '/unclaim') ||
+               contains(github.event.comment.body, '/close')) &&
+              steps.spam.outputs.deleted != 'true' }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_USER: ${{ github.event.comment.user.login }}
+          COMMENT_USER_TYPE: ${{ github.event.comment.user.type }}
+        run: node .github/scripts/issue-commands.mjs
+
+  sync:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22.23.4
+
+      - name: Synchronize database labels
+        run: node .github/scripts/label-issue-database.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_DATABASE_LABELS: "1"

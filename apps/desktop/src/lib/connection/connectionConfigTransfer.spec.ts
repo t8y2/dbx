@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig, SidebarLayout, TunnelProfile } from "@/types/database";
 import { buildConnectionConfigBundle, parseConnectionConfigObject, prepareConnectionConfigImport, scrubConnectionForPlaintextExport, scrubTunnelProfileForPlaintextExport, selectConnectionConfigBundle, snapshotConnectionsForExport } from "./connectionConfigTransfer";
+import { connectionNeedsPasswordPrompt } from "./connectionPassword";
 import { sqlServerAuthentication } from "./sqlServerAuthentication";
 
 function conn(id: string, name: string, extras: Partial<ConnectionConfig> = {}): ConnectionConfig {
@@ -212,6 +213,27 @@ describe("connectionConfigTransfer", () => {
   it("parses legacy arrays and dbx-config payloads without inventing a layout", () => {
     expect(parseConnectionConfigObject([conn("a", "A")])).toEqual({ connections: [conn("a", "A")] });
     expect(parseConnectionConfigObject({ format: "dbx-config", connections: [conn("a", "A")] })).toEqual({ connections: [conn("a", "A")] });
+  });
+
+  it("marks a plaintext-exported connection whose password was stripped as requiring a password after import", () => {
+    const source = conn("plain", "Plain", { db_type: "postgres", port: 5432, save_password: true });
+    const exported = scrubConnectionForPlaintextExport(source);
+    const serialized = JSON.stringify(buildConnectionConfigBundle([exported], null, []));
+    const imported = prepareConnectionConfigImport(parseConnectionConfigObject(JSON.parse(serialized)), [], [], () => "imported-plain").connections[0];
+
+    expect(exported.password).toBe("");
+    expect(imported.password).toBe("");
+    expect(imported.save_password).toBe(false);
+    expect(connectionNeedsPasswordPrompt(imported)).toBe(true);
+  });
+
+  it("keeps the passwordless connection flag when a plaintext export had no password to strip", () => {
+    const exported = scrubConnectionForPlaintextExport(conn("no-password", "Trust", { db_type: "postgres", port: 5432, password: "", save_password: true }));
+
+    expect(exported.password).toBe("");
+    expect(exported.save_password).toBe(true);
+    expect(connectionNeedsPasswordPrompt({ ...exported, save_password: false })).toBe(true);
+    expect(connectionNeedsPasswordPrompt(exported)).toBe(false);
   });
 
   it("remaps ordinary import IDs on collision and updates tunnel/layout references", () => {

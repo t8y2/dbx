@@ -191,6 +191,27 @@ test("preserves explicitly quoted Oracle-compatible identifier case", () => {
   assert.equal(qualifiedTableName({ databaseType: "oracle", schema: candidate?.schema, tableName: candidate?.tableName ?? "" }), '"App"."Order_Items"');
 });
 
+test("preserves authoritative metadata schema casing for qualified Oracle-compatible navigation", () => {
+  const sql = "select * from dmhr.employee";
+  assert.deepEqual(
+    queryTableNavigationTargetAtSqlPosition(
+      {
+        connectionId: "conn-1",
+        database: "",
+        databaseType: "dameng",
+        sql,
+        position: sql.indexOf("employee"),
+      },
+      { name: "employee", schema: "dmhr", type: "table" },
+    ),
+    {
+      name: "employee",
+      schema: "dmhr",
+      type: "table",
+    },
+  );
+});
+
 test("folds PostgreSQL unquoted identifiers without changing quoted names", () => {
   const unquotedSql = "select * from Reporting.Users";
   const quotedSql = 'select * from "Reporting"."Users"';
@@ -264,6 +285,11 @@ test("uses source actions for views and materialized views", () => {
   assert.deepEqual(queryContextObjectActions("view"), expected);
   assert.deepEqual(queryContextObjectActions("materialized_view"), expected);
   assert.deepEqual(queryContextObjectActions("table"), ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions("table", { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions(undefined, { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "import-data", "view-ddl"]);
+  assert.deepEqual(queryContextObjectActions("view", { canImportData: true }), expected);
+  assert.deepEqual(queryContextObjectActions("materialized_view", { canImportData: true }), expected);
+  assert.deepEqual(queryContextObjectActions("function", { canImportData: true }), ["view-data", "peek-table-structure", "edit-table-structure", "view-ddl"]);
 });
 
 test("falls back to the candidate database and schema when no table is loaded", () => {

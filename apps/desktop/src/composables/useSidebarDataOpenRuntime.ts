@@ -408,9 +408,9 @@ export function useSidebarDataOpenRuntime() {
 
       const limit = tableOpenPageLimit(settingsStore.editorSettings.tableOpenPageSize, dataTabTarget);
       const shouldRefreshTableMeta = !cachedTableMeta;
-      // On a cold MySQL open, give the SELECT first use of the pool. The
-      // driver bounds cells from wire metadata until the schema is available.
-      const deferTableMetaRefresh = effectiveDbType === "dameng" || isMysqlHttpTunnel || sharedMysqlRead;
+      // Sharing the MySQL pool does not replace SQL-side large-value previews.
+      // Read column types and a key before fetching potentially unbounded cells.
+      const deferTableMetaRefresh = effectiveDbType === "dameng" || isMysqlHttpTunnel;
       if (cachedTableMeta) {
         openDataLog("info", "metadata:cache-hit", {
           traceId,
@@ -432,7 +432,7 @@ export function useSidebarDataOpenRuntime() {
       const preview = shouldRefreshTableMeta && (mysqlPreview || oraclePreview) ? createTablePreview(effectiveDbType, isActive) : undefined;
       const metadataRefresh = shouldRefreshTableMeta && !deferTableMetaRefresh ? refreshTableMetaInBackground(tabId, false, preview?.onColumnsReady) : undefined;
       let firstPageMetadata: TablePreviewMetadata | undefined;
-      if (!sharedMysqlRead && !cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
+      if (!cachedTableMeta && (requiresEagerTableMetadataForDataOpen(effectiveDbType) || defaultSortMode !== "none")) {
         if (effectiveDbType === "dameng") await refreshTableMetaInBackground(tabId);
         if (preview && metadataRefresh) {
           firstPageMetadata = await Promise.race([preview.ready, metadataRefresh.then(() => undefined)]);
@@ -585,7 +585,7 @@ export function useSidebarDataOpenRuntime() {
       logPhase("execute-tab-sql", { tabId });
       if (shouldRefreshTableMeta && deferTableMetaRefresh && canApplyTableMetadata(tabId)) {
         void refreshTableMetaInBackground(tabId);
-        logPhase("metadata-started", { tabId, deferredForTransport: sharedMysqlRead ? "mysql_shared" : isMysqlHttpTunnel ? "mysql_http" : "driver" });
+        logPhase("metadata-started", { tabId, deferredForTransport: isMysqlHttpTunnel ? "mysql_http" : "driver" });
       }
     } catch (e: any) {
       // 准备阶段（连接/元数据/SQL 构建）的失败仍按执行身份判定所有权：同页签

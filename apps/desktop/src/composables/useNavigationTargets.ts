@@ -1,7 +1,7 @@
 import { canShareMysqlTableRead } from "@/lib/table/mysqlTableOpen";
 import * as api from "@/lib/backend/api";
 import { connectionObjectTreeNodeSchema, effectiveDatabaseTypeForConnection, metadataSchemaForConnection } from "@/lib/database/jdbcDialect";
-import { canPreviewOracleTable, createTablePreview, getCachedTableMetadata, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
+import { canPreviewOracleTable, createTablePreview, invalidateTableMetadataCache, loadTableMetadata, type TablePreviewMetadata, type TableMetadataLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { canApplyDataTabMetadata, canReuseActiveMongoTab, type DataTabReuseMode } from "@/lib/sidebar/dataTabOpenPolicy";
 import { isNoSnapshotErrorResult, isQueryExecutionErrorResult } from "@/lib/query/queryResultError";
 import { buildTableSelectSql, requiresEagerTableMetadataForDataOpen } from "@/lib/table/tableSelectSql";
@@ -249,11 +249,9 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     let firstPage: TablePreviewMetadata | undefined;
     const sortMode = settingsStore.editorSettings.tableOpenSortMode ?? "none";
     const sharedMysqlRead = canShareMysqlTableRead(config, effectiveDbType, targetTab, targetTableType, sortMode, whereInput, savedOrderBy);
-    if (sharedMysqlRead) {
-      eagerMetadata = getCachedTableMetadata(metadataRequest);
-    } else if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
+    if (requiresEagerTableMetadataForDataOpen(effectiveDbType) || sortMode !== "none") {
       try {
-        const preview = canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
+        const preview = sharedMysqlRead || canPreviewOracleTable(config, effectiveDbType, targetTableType, sortMode, whereInput, savedQuery?.orderBy) ? createTablePreview(effectiveDbType, () => isPreparationCurrent() && isCurrentGeneration()) : undefined;
         const loading = loadTableMetadata({ ...metadataRequest, onColumnsReady: preview?.onColumnsReady });
         const ready = preview ? await Promise.race([loading, preview.ready]) : await loading;
         if ("metadata" in ready) eagerMetadata = ready;
@@ -298,15 +296,19 @@ async function openTableTarget(target: NavigationTarget, options: NavigationOpen
     if (!isPreparationCurrent() || !isCurrentGeneration()) return;
     queryStore.updateSql(tabId, sql);
     if (!firstPage)
-      queryStore.setTableMeta(tabId, {
-        schema: tableSchema,
-        catalog: target.catalog,
-        database: target.database,
-        tableName: target.tableName,
-        tableType: targetTableType,
-        columns: eagerColumns,
-        primaryKeys: eagerPrimaryKeys,
-      });
+      queryStore.setTableMeta(
+        tabId,
+        {
+          schema: tableSchema,
+          catalog: target.catalog,
+          database: target.database,
+          tableName: target.tableName,
+          tableType: targetTableType,
+          columns: eagerColumns,
+          primaryKeys: eagerPrimaryKeys,
+        },
+        { rowIdentityPending: effectiveDbType === "mysql" && eagerMetadata?.metadata.rowIdentityResolved === false && !eagerPrimaryKeys.length },
+      );
     firstExecuteStarted = true;
     // 取消计数快照：isCancelling 是瞬态的（取消失败/查询先完成会被清掉），
     // 比对计数才能跨越 executeTabSql 生命周期识别"执行期间用户请求过停止"

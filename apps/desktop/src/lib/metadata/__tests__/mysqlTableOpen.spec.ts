@@ -18,7 +18,8 @@ const openers = {
   navigation: () => useNavigationTargets({ showDatabaseSearchDialog: { value: false }, showDiagramDialog: { value: false }, showFieldLineageDialog: { value: false } }).openTableTarget(target),
 };
 
-function mockServer() {
+function mockServer(declaredKey = false) {
+  const selections: Array<{ columnTypes?: string[]; largeValuePreviewSize?: number; primaryKeys?: string[] }> = [];
   const requests: string[] = [];
   const executions: Array<{ clientSessionId?: string; maxResultBytes?: number; resultKeyColumns?: string[] }> = [];
   let release!: () => void;
@@ -31,20 +32,28 @@ function mockServer() {
     const path = String(input).split("?")[0];
     requests.push(path);
     if (path === "/api/connection/prewarm") return prewarm();
-    if (path === "/api/query/build-table-select-sql") return Response.json("SELECT * FROM items LIMIT 1000");
+    if (path === "/api/query/build-table-select-sql") {
+      selections.push(JSON.parse(String(init?.body)).options);
+      return Response.json("SELECT * FROM items LIMIT 1000");
+    }
     if (path === "/api/query/prepare-pagination-plan") return Response.json({ sqlToExecute: "SELECT * FROM items LIMIT 1000", pageSql: "SELECT * FROM items LIMIT 1000", pageLimit: 1000, pageOffset: 0, useAgentResultSession: false });
     if (path === "/api/query/execute-multi") {
       executions.push(JSON.parse(String(init?.body)));
       return Response.json([{ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
     }
     if (path === "/api/schema/columns") {
-      await barrier;
-      return Response.json([{ name: "id", data_type: "int", is_primary_key: false, is_nullable: false }]);
+      return Response.json([
+        { name: "id", data_type: "int", is_primary_key: declaredKey, is_nullable: false },
+        { name: "payload", data_type: "longblob", is_primary_key: false, is_nullable: true },
+      ]);
     }
-    if (path === "/api/schema/indexes") return indexes();
+    if (path === "/api/schema/indexes") {
+      await barrier;
+      return indexes();
+    }
     return Response.json(null);
   });
-  return { requests, executions, release, indexes, prewarm };
+  return { requests, selections, executions, release, indexes, prewarm };
 }
 
 beforeEach(() => {
@@ -61,15 +70,17 @@ afterEach(() => {
 });
 
 describe.each(Object.entries(openers))("MySQL %s", (_, open) => {
-  it("publishes the shared first page before reading metadata, then enables edits without a second SELECT", async () => {
-    const server = mockServer();
+  it("uses a declared key for SQL previews before indexes finish, then enables edits without a second SELECT", async () => {
+    const server = mockServer(true);
     const store = useQueryStore();
     const opening = open();
-    await vi.waitFor(() => expect(server.requests).toContain("/api/schema/columns"));
+    await vi.waitFor(() => expect(server.executions).toHaveLength(1));
     const tab = store.tabs[0]!;
     expect(tab.result?.rows).toEqual([[1]]);
     expect(tab.tableMetaPending).toBe(true);
-    expect(server.requests.indexOf("/api/query/execute-multi")).toBeLessThan(server.requests.indexOf("/api/schema/columns"));
+    expect(server.selections[0]).toMatchObject({ columnTypes: ["int", "longblob"], primaryKeys: ["id"] });
+    expect(server.selections[0].largeValuePreviewSize).toBeGreaterThan(0);
+    expect(server.executions[0].resultKeyColumns).toEqual(["id"]);
     expect(server.executions[0].clientSessionId).toBeUndefined();
     expect(server.executions[0].maxResultBytes).toBeGreaterThan(0);
     server.release();
@@ -85,13 +96,25 @@ describe.each(Object.entries(openers))("MySQL %s", (_, open) => {
     expect(server.requests).not.toContain("/api/connection/prewarm");
   });
 
+  it("waits for index discovery when a large column needs a key for SQL previews", async () => {
+    const server = mockServer();
+    const opening = open();
+    await vi.waitFor(() => expect(server.requests).toContain("/api/schema/indexes"));
+    expect(server.selections).toHaveLength(0);
+    server.release();
+    await opening;
+    expect(server.selections[0]).toMatchObject({ columnTypes: ["int", "longblob"], primaryKeys: ["id"] });
+    expect(server.selections[0].largeValuePreviewSize).toBeGreaterThan(0);
+    expect(server.executions[0].clientSessionId).toBeUndefined();
+  });
+
   it("keeps the page read-only when index discovery fails without a declared key", async () => {
     const server = mockServer();
     server.indexes.mockResolvedValue(Response.json("unavailable", { status: 500 }));
     server.release();
     await open();
     const tab = useQueryStore().tabs[0]!;
-    await vi.waitFor(() => expect(tab.tableMeta?.columns).toHaveLength(1));
+    await vi.waitFor(() => expect(tab.tableMeta?.columns).toHaveLength(2));
     expect(tab.tableMetaPending).toBe(true);
     expect(tab.result?.rows).toEqual([[1]]);
   });

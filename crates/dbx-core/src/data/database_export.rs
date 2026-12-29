@@ -20,10 +20,10 @@ use crate::sql::{SqlParsingOptions, SqlStatementSplitter};
 use crate::sql_dialect::{qualified_table_name, row_limit_clause, uses_single_row_insert_statements};
 use crate::transfer::{
     format_ch_array_sql_literal, format_pg_array_sql_literal, format_postgres_vector_sql_literal,
-    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_generated_always_identity_extra,
-    is_postgres_vector_type, keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote,
-    quote_identifier, quote_identifier_with_explicit_quote, quote_postgres_string_literal,
-    wrap_dameng_identity_insert_sql_for_table,
+    is_identity_column_extra, is_mysql_generated_column_extra, is_postgres_computed_column_extra,
+    is_postgres_generated_always_identity_extra, is_postgres_generated_column_extra, is_postgres_vector_type,
+    keyset_pagination_sql_with_identifier_quote, qualified_table_with_explicit_quote, quote_identifier,
+    quote_identifier_with_explicit_quote, quote_postgres_string_literal, wrap_dameng_identity_insert_sql_for_table,
 };
 use crate::types::{ObjectSourceKind, SpatialColumn, SqlExportColumnSelection};
 use dbx_sql::value_literals::format_pg_array_text;
@@ -1298,8 +1298,8 @@ fn is_sqlserver_binary_export_column(database_type: Option<DatabaseType>, column
 /// `timestamp`/`rowversion` counters and computed columns both reject supplied
 /// values ("Cannot insert an explicit value into a timestamp column" / "Cannot
 /// insert a value into the computed column"), so INSERT scripts (grid copy, SQL
-/// export) must omit them, the same way tsvector columns are omitted for
-/// PostgreSQL (issue #10764).
+/// export) must omit them, the same way generated columns are omitted for
+/// PostgreSQL and MySQL (issue #10764).
 fn is_sqlserver_non_insertable_export_column(
     database_type: Option<DatabaseType>,
     column_type: Option<&str>,
@@ -2194,9 +2194,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         );
     }
     if insert_columns.is_empty() {
-        // Only fail when the exclusion itself removed the last insertable column;
-        // emptiness caused by other omission rules (e.g. generated columns) keeps
-        // the silent empty result.
+        // Explicitly excluding every writable column remains an error.
         let had_insertable_without_exclusion = options.columns.iter().enumerate().any(|(index, column)| {
             let column_type = export_column_type(&options.column_types, index, options.database_type, &spatial_columns);
             is_export_insert_column(
@@ -2208,6 +2206,11 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
         });
         if had_insertable_without_exclusion {
             return Err("No insertable columns remain after excluding columns from the export.".to_string());
+        }
+        if options.database_type == Some(DatabaseType::Postgres)
+            && options.column_extras.iter().any(|extra| is_postgres_generated_column_extra(extra.as_deref()))
+        {
+            return Ok(vec![format!("INSERT INTO {table} DEFAULT VALUES;"); options.rows.len()]);
         }
         return Ok(Vec::new());
     }
@@ -2250,7 +2253,7 @@ pub(crate) fn build_export_insert_statements_excluding_with_dialect(
     // `.sql` files stay readable in plain text editors. Statements that hold a
     // single tuple keep the compact `VALUES (..);` form, which also preserves
     // the "one INSERT per row" output of the single-row insert mode.
-    let overriding = if options.database_type == Some(DatabaseType::Postgres)
+    let overriding = if matches!(options.database_type, Some(DatabaseType::Postgres | DatabaseType::Kingbase))
         && insert_columns.iter().any(|(index, _, _)| {
             is_postgres_generated_always_identity_extra(
                 options.column_extras.get(*index).and_then(|value| value.as_deref()),
@@ -2590,16 +2593,6 @@ mod sql_export_projection_tests {
     }
 }
 
-fn is_postgres_tsvector_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
-    database_type == Some(DatabaseType::Postgres)
-        && column_type
-            .map(|column_type| {
-                let normalized = column_type.trim().trim_matches('"').to_ascii_lowercase();
-                normalized == "tsvector" || normalized.ends_with(".tsvector")
-            })
-            .unwrap_or(false)
-}
-
 fn is_export_insert_column(
     database_type: Option<DatabaseType>,
     column: &str,
@@ -2607,9 +2600,10 @@ fn is_export_insert_column(
     column_extra: Option<&str>,
 ) -> bool {
     !is_internal_export_column(database_type, column)
-        && !is_postgres_tsvector_export_column(database_type, column_type)
         && !is_sqlserver_non_insertable_export_column(database_type, column_type, column_extra)
+        && (database_type != Some(DatabaseType::Postgres) || !is_postgres_generated_column_extra(column_extra))
         && (database_type != Some(DatabaseType::Mysql) || !is_mysql_generated_column_extra(column_extra))
+        && (database_type != Some(DatabaseType::Kingbase) || !is_postgres_computed_column_extra(column_extra))
 }
 
 fn is_postgres_json_export_column(database_type: Option<DatabaseType>, column_type: Option<&str>) -> bool {
@@ -4252,15 +4246,15 @@ fn write_database_export_rows_with_mode<W: Write>(
         })
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
-    if insert_indices.is_empty() {
+    if insert_indices.is_empty() && *db_type != DatabaseType::Postgres {
         return Ok(());
     }
     let filtered_columns;
     let filtered_column_types;
     let filtered_column_extras;
     let filtered_rows;
-    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.len()
-        == columns.len()
+    let (insert_columns, insert_column_types, insert_column_extras, insert_rows) = if insert_indices.is_empty()
+        || insert_indices.len() == columns.len()
     {
         (columns, column_types, column_extras, rows)
     } else {
@@ -5835,6 +5829,22 @@ async fn export_database_sql_core_inner(
         .await
 }
 
+async fn database_export_identifier_quote(
+    state: &crate::connection::AppState,
+    connection_id: &str,
+    pool_key: &str,
+    db_type: &DatabaseType,
+) -> Result<Option<String>, String> {
+    // 金仓的兼容模式由实际导出连接决定，建连时驱动已缓存标识符引号
+    if *db_type == DatabaseType::Kingbase {
+        return Ok(match state.pool_handle(pool_key).await {
+            Some(PoolKind::Agent(client)) => client.identifier_quote().map(str::to_owned),
+            _ => None,
+        });
+    }
+    crate::transfer::opengauss_pool_identifier_quote(state, connection_id, pool_key, db_type).await
+}
+
 async fn export_database_sql_core_inner_with_phases(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
@@ -5873,9 +5883,7 @@ async fn export_database_sql_core_inner_with_phases(
 
     // All schemas in a dump use the compatibility mode of this database.
     if database_quote.is_none() {
-        *database_quote =
-            crate::transfer::opengauss_pool_identifier_quote(state, &request.connection_id, &pool_key, &db_type)
-                .await?;
+        *database_quote = database_export_identifier_quote(state, &request.connection_id, &pool_key, &db_type).await?;
     }
     let identifier_quote = database_quote.as_deref();
 
@@ -6650,7 +6658,10 @@ async fn export_database_sql_core_inner_with_phases(
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
                     // pg_get_tabledef can be supplemented with PG-style COMMENT statements.
-                    let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, identifier_quote);
+                    // 金仓驱动已按兼容模式生成 DDL，不能将双引号字符串当作 PG 标识符改写
+                    let pg_quote = identifier_quote
+                        .filter(|_| matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss));
+                    let ddl = crate::transfer::opengauss::quote_postgres_ddl(&ddl, pg_quote);
                     writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
@@ -11273,6 +11284,61 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         );
     }
 
+    #[tokio::test]
+    async fn kingbase_database_export_uses_the_selected_pools_identifier_quote() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = test_app_state(dir.path()).await;
+        let db_type = DatabaseType::Kingbase;
+        let columns = ["a`b".to_string()];
+        let table = "config_info_aggr";
+        let schema = "nacos_config";
+        for (pool_key, quote, qualified, column) in [
+            ("mysql", Some("`"), "`nacos_config`.`config_info_aggr`", "`a``b`"),
+            ("postgres", Some("\""), r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+            ("unknown", None, r#""nacos_config"."config_info_aggr""#, r#""a`b""#),
+        ] {
+            let mut client = crate::db::agent_driver::AgentDriverClient::test_stub();
+            client.set_identifier_quote(quote.map(str::to_owned));
+            state
+                .update_connection_pools(|pools| {
+                    pools.insert(pool_key.to_string(), PoolKind::agent(client));
+                })
+                .await;
+            let resolved = super::database_export_identifier_quote(&state, "kb", pool_key, &db_type).await.unwrap();
+            let sql = crate::transfer::keyset_pagination_sql_with_identifier_quote(
+                &columns,
+                table,
+                schema,
+                &db_type,
+                &columns,
+                &[],
+                10,
+                resolved.as_deref(),
+            );
+            assert!(sql.starts_with(&format!("SELECT {column} FROM {qualified} ORDER BY {column} ASC ")), "{sql}");
+
+            let mut file = Vec::new();
+            write_database_export_rows_with_mode(
+                &mut file,
+                &[vec![json!(1)]],
+                &columns,
+                &[Some("int".into())],
+                &[None],
+                table,
+                schema,
+                &db_type,
+                resolved.as_deref(),
+                SqlInsertDialect::Source,
+                SqlInsertMode::default(),
+                false,
+                None,
+                false,
+            )
+            .unwrap();
+            assert_eq!(String::from_utf8(file).unwrap(), format!("INSERT INTO {qualified} ({column}) VALUES (1);\n"));
+        }
+    }
+
     #[test]
     fn opengauss_b_database_export_quotes_stream_and_insert_identifiers() {
         let db_type = DatabaseType::OpenGauss;
@@ -12270,7 +12336,7 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
     }
 
     #[test]
-    fn postgres_tsvector_columns_are_omitted_from_sql_insert_export() {
+    fn postgres_tsvector_columns_are_preserved_when_not_generated() {
         let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
             database_type: Some(DatabaseType::Postgres),
             identifier_quote: None,
@@ -12279,16 +12345,131 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
             qualified_table_name: None,
             columns: vec!["id".to_string(), "title".to_string(), "search_vector".to_string()],
             column_types: vec![Some("integer".to_string()), Some("text".to_string()), Some("tsvector".to_string())],
-            column_extras: Vec::new(),
+            column_extras: vec![None, None, None],
             spatial_columns: Vec::new(),
             spatial_values: Vec::new(),
-            rows: vec![vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            rows: vec![
+                vec![json!(1), json!("Hello"), json!("'hello':1A")],
+                vec![json!(2), json!("Escaped"), json!("'back\\\\slash':3B 'o''clock':1,2A")],
+                vec![json!(3), json!("Empty"), json!("")],
+                vec![json!(4), json!("Missing"), Value::Null],
+            ],
             batch_size: Some(10),
             preserve_original_language: false,
         })
         .unwrap();
 
-        assert_eq!(statements, vec!["INSERT INTO \"public\".\"articles\" (\"id\", \"title\") VALUES (1, 'Hello');"]);
+        assert_eq!(
+            statements,
+            vec![
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES\n\
+                 (1, 'Hello', '''hello'':1A'),\n\
+                 (2, 'Escaped', E'''back\\\\\\\\slash'':3B ''o''''clock'':1,2A'),\n\
+                 (3, 'Empty', ''),\n\
+                 (4, 'Missing', NULL);"
+            ]
+        );
+
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &[vec![json!(1), json!("Hello"), json!("'hello':1A")]],
+            &["id".to_string(), "title".to_string(), "search_vector".to_string()],
+            &[Some("integer".to_string()), Some("text".to_string()), Some("tsvector".to_string())],
+            &[],
+            "articles",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"articles\" (\"id\", \"title\", \"search_vector\") VALUES (1, 'Hello', '''hello'':1A');\n"
+        );
+    }
+
+    #[test]
+    fn postgres_generated_columns_are_omitted_from_sql_insert_export_while_identity_stays() {
+        let columns =
+            vec!["id".to_string(), "title".to_string(), "search_vector".to_string(), "title_upper".to_string()];
+        let column_types = vec![
+            Some("integer".to_string()),
+            Some("text".to_string()),
+            Some("tsvector".to_string()),
+            Some("text".to_string()),
+        ];
+        let column_extras = vec![
+            Some("generated always as identity".to_string()),
+            None,
+            Some("generated always as (to_tsvector('simple', title)) stored".to_string()),
+            Some("generated always as (upper(title)) virtual".to_string()),
+        ];
+        let rows = vec![vec![json!(1), json!("Hello"), json!("'hello':1"), json!("HELLO")]];
+
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Postgres),
+            identifier_quote: None,
+            schema: Some("public".to_string()),
+            table_name: Some("articles".to_string()),
+            qualified_table_name: None,
+            columns: columns.clone(),
+            column_types: column_types.clone(),
+            column_extras: column_extras.clone(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: rows.clone(),
+            batch_size: Some(10),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                "INSERT INTO \"public\".\"articles\" (\"id\", \"title\") OVERRIDING SYSTEM VALUE VALUES (1, 'Hello');"
+            ]
+        );
+
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &rows,
+            &columns,
+            &column_types,
+            &column_extras,
+            "articles",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"articles\" (\"id\", \"title\") OVERRIDING SYSTEM VALUE VALUES (1, 'Hello');\n"
+        );
+    }
+
+    #[test]
+    fn postgres_generated_only_table_preserves_every_row_in_sql_dump() {
+        let mut exported = Vec::new();
+        write_database_export_rows(
+            &mut exported,
+            &[vec![json!(1)], vec![json!(1)]],
+            &["computed".to_string()],
+            &[Some("integer".to_string())],
+            &[Some("generated always as (1) stored".to_string())],
+            "generated_only",
+            "public",
+            &DatabaseType::Postgres,
+            SqlInsertDialect::Source,
+        )
+        .unwrap();
+
+        assert_eq!(
+            String::from_utf8(exported).unwrap(),
+            "INSERT INTO \"public\".\"generated_only\" DEFAULT VALUES;\n".repeat(2)
+        );
     }
 
     #[test]
@@ -13436,6 +13617,23 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
                 }
             }
         }
+    }
+
+    #[test]
+    fn kingbase_identity_export_preserves_explicit_values_like_postgres() {
+        // #17542: KingbaseES accepts OVERRIDING SYSTEM VALUE for GENERATED
+        // ALWAYS identity columns, so an exported Kingbase INSERT carries it.
+        let options = serde_json::from_value(json!({
+            "databaseType": "kingbase", "schema": "public", "tableName": "users",
+            "columns": ["id", "double_id", "name"], "columnTypes": ["bigint", "bigint", "text"],
+            "columnExtras": ["generated always as identity", "GENERATED ALWAYS AS (id * 2) STORED", null],
+            "rows": [[42, 84, "Ada"]]
+        }))
+        .unwrap();
+        assert_eq!(
+            build_export_sql_insert(options).unwrap(),
+            "INSERT INTO \"public\".\"users\" (\"id\", \"name\") OVERRIDING SYSTEM VALUE VALUES (42, 'Ada');"
+        );
     }
 
     #[test]

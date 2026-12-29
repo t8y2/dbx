@@ -164,6 +164,20 @@ pub async fn install_jdbc_compatibility_runtime_with_progress(
     id: &str,
     progress: impl Fn(AgentProgressEvent),
 ) -> Result<Vec<JdbcDriverInfo>, String> {
+    install_compatibility_files_with_progress(plugins_root, id, progress).await?;
+    list_after_install(plugins_root).await
+}
+
+async fn list_after_install(plugins_root: &Path) -> Result<Vec<JdbcDriverInfo>, String> {
+    let root = plugins_root.to_path_buf();
+    tokio::task::spawn_blocking(move || list_jdbc_drivers(&root)).await.map_err(|err| err.to_string())?
+}
+
+pub async fn install_compatibility_files_with_progress(
+    plugins_root: &Path,
+    id: &str,
+    progress: impl Fn(AgentProgressEvent),
+) -> Result<(), String> {
     let runtime = runtime_for_id(CATALOG, id)?;
     let root = plugins_root.to_path_buf();
     let check_root = root.clone();
@@ -240,13 +254,22 @@ pub async fn install_jdbc_compatibility_runtime_from_file(
     id: &str,
     file_path: &str,
 ) -> Result<Vec<JdbcDriverInfo>, String> {
+    install_compatibility_files_from_file(plugins_root, id, file_path).await?;
+    list_after_install(plugins_root).await
+}
+
+pub async fn install_compatibility_files_from_file(
+    plugins_root: &Path,
+    id: &str,
+    file_path: &str,
+) -> Result<(), String> {
     let runtime = runtime_for_id(CATALOG, id)?;
     let root = plugins_root.to_path_buf();
     let path = PathBuf::from(file_path);
     tokio::task::spawn_blocking(move || install_package(&root, &path, &runtime)).await.map_err(|err| err.to_string())?
 }
 
-fn install_package(plugins_root: &Path, path: &Path, runtime: &Runtime) -> Result<Vec<JdbcDriverInfo>, String> {
+fn install_package(plugins_root: &Path, path: &Path, runtime: &Runtime) -> Result<(), String> {
     {
         let _lock = lock_plugin_store(plugins_root)?;
         require_plugin(plugins_root)?;
@@ -301,8 +324,7 @@ fn install_package(plugins_root: &Path, path: &Path, runtime: &Runtime) -> Resul
         &maven_dir.join(id),
         &plugins_root.join("jdbc").join(format!(".compat-backup-{}", uuid::Uuid::new_v4())),
         |from, to| std::fs::rename(from, to),
-    )?;
-    list_jdbc_drivers(plugins_root)
+    )
 }
 
 // Compatibility packages are bounded below ZIP64 limits and deliberately use
@@ -585,7 +607,8 @@ mod tests {
         std::fs::create_dir_all(&unrelated).unwrap();
         std::fs::write(unrelated.join("keep.txt"), b"keep").unwrap();
         let (package, runtime) = fixture(temp.path(), |_| {}, None, false);
-        let drivers = install_package(&root, &package, &runtime).unwrap();
+        install_package(&root, &package, &runtime).unwrap();
+        let drivers = list_jdbc_drivers(&root).unwrap();
         assert!(drivers.iter().any(|driver| driver.name == "test.jar"));
         let bundles = list_jdbc_maven_bundles(&root).unwrap();
         let installed = bundles.iter().find(|bundle| bundle.coordinate == runtime.coordinate).unwrap();
@@ -732,6 +755,13 @@ mod tests {
         let path = dir.join("manifest.json");
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert_eq!(list_jdbc_maven_bundles(temp.path()).unwrap().len(), 1);
+        assert_eq!(desktop::list_drivers(temp.path()).unwrap().len(), artifacts.len());
+        // A self-consistent subset is still not the complete catalog runtime.
+        manifest["artifacts"].as_array_mut().unwrap().pop();
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(desktop::list_maven_bundles(temp.path()).unwrap().is_empty());
+        assert!(desktop::list_drivers(temp.path()).unwrap().is_empty());
+        manifest["artifacts"] = serde_json::json!(artifacts);
         manifest["artifacts"][0]["path"] = "/other/location.jar".into();
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         assert!(list_jdbc_maven_bundles(temp.path()).unwrap().is_empty());
@@ -832,7 +862,8 @@ mod tests {
             false,
         );
         runtime.artifacts.push(Artifact { file_name: "dependency.jar".into(), size: second.len() as u64, sha256: sha });
-        let drivers = install_package(&root, &package, &runtime).unwrap();
+        install_package(&root, &package, &runtime).unwrap();
+        let drivers = desktop::list_drivers(&root).unwrap();
         assert_eq!(drivers.len(), 2);
         assert!(drivers.iter().all(|driver| Path::new(&driver.path).exists()));
     }
@@ -899,6 +930,33 @@ mod tests {
         assert!(list_jdbc_maven_bundles(&root).unwrap().is_empty());
         assert_eq!(std::fs::read(&unrelated).unwrap(), b"other driver");
         assert!(root.join(".install.lock").is_file());
+    }
+
+    #[tokio::test]
+    async fn desktop_driver_mutations_share_the_plugin_store_lock() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("plugins");
+        let drivers = jdbc_drivers_dir(&root);
+        std::fs::create_dir_all(&drivers).unwrap();
+        let old = drivers.join("old.jar");
+        let new = temp.path().join("new.jar");
+        std::fs::write(&old, b"old").unwrap();
+        std::fs::write(&new, b"new").unwrap();
+        let lock = lock_plugin_store(&root).unwrap();
+        let import_root = root.clone();
+        let mut import =
+            tokio::task::spawn_blocking(move || import_driver_files(&import_root, &[new.to_str().unwrap().into()]));
+        let mut delete = tokio::task::spawn_blocking(move || remove_driver_file(&root, old.to_str().unwrap()));
+        let wait = Duration::from_millis(100);
+        assert!(tokio::time::timeout(wait, &mut import).await.is_err());
+        assert!(tokio::time::timeout(wait, &mut delete).await.is_err());
+        assert!(drivers.join("old.jar").exists());
+        assert!(!drivers.join("new.jar").exists());
+        drop(lock);
+        import.await.unwrap().unwrap();
+        delete.await.unwrap().unwrap();
+        assert!(!drivers.join("old.jar").exists());
+        assert!(drivers.join("new.jar").exists());
     }
 
     #[tokio::test]

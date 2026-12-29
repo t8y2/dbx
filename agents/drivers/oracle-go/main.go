@@ -399,13 +399,14 @@ type completionAssistantResponse struct {
 }
 
 type queryOptions struct {
-	SQL         string `json:"sql"`
-	Database    string `json:"database"`
-	Schema      string `json:"schema"`
-	MaxRows     int    `json:"maxRows"`
-	FetchSize   int    `json:"fetchSize"`
-	TimeoutSecs int    `json:"timeoutSecs"`
-	DeferLOBs   bool   `json:"deferLobs"`
+	SQL          string `json:"sql"`
+	Database     string `json:"database"`
+	Schema       string `json:"schema"`
+	MaxRows      int    `json:"maxRows"`
+	FetchSize    int    `json:"fetchSize"`
+	MaxPageBytes int    `json:"maxPageBytes"`
+	TimeoutSecs  int    `json:"timeoutSecs"`
+	DeferLOBs    bool   `json:"deferLobs"`
 	// ReportCompilationErrors is opt-in because SQL file imports and transfers
 	// legitimately create objects that stay INVALID until their dependencies exist.
 	ReportCompilationErrors bool `json:"reportCompilationErrors"`
@@ -519,6 +520,7 @@ type querySession struct {
 	columnTypes    []string
 	pending        []any
 	remaining      int
+	maxPageBytes   int
 	outputIdentity any
 }
 
@@ -765,6 +767,7 @@ type runtimeServer struct {
 	plNativeEntries  map[string]*plDebugNativeEntry
 	plMetadataBusy   bool
 	plCompileEntries map[string]*plDebugNativeCompileEntry
+	routineCalls     ordinaryRoutineCalls
 }
 
 func main() {
@@ -804,9 +807,25 @@ func runOracleAgent(input io.Reader, output, diagnostics io.Writer, runtime *run
 			}
 			return
 		}
+		finishRoutine := func() {}
+		if requestEnvelope.Method == "pl_routine_execute" && !runtime.plDebugRuntime {
+			var registrationErr error
+			finishRoutine, registrationErr = runtime.routineCalls.accept(requestEnvelope.Params)
+			if registrationErr != nil {
+				encoderMu.Lock()
+				err := encoder.Encode(errorResponse(requestEnvelope.ID, registrationErr, requestEnvelope.Method, stringParam(requestEnvelope.Params, "agentSessionId")))
+				encoderMu.Unlock()
+				if err != nil {
+					fmt.Fprintf(diagnostics, "failed to write response: %v\n", err)
+					return
+				}
+				continue
+			}
+		}
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
+			defer finishRoutine()
 			resp, shouldShutdown := runtime.handleLine(line)
 			encoderMu.Lock()
 			err := encoder.Encode(resp)
@@ -890,6 +909,9 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		value, err := r.dispatchNativeDebug(method, params)
 		return value, false, err
 	}
+	if r.plDebugRuntime && (method == "pl_routine_inspect" || method == "pl_routine_execute" || method == "pl_routine_cancel") {
+		return nil, false, errors.New("ordinary routine inspection requires a workload session")
+	}
 	switch method {
 	case "handshake":
 		if r.plDebugRuntime {
@@ -903,7 +925,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -937,6 +959,14 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		return map[string]bool{"ok": true}, false, nil
+	case "pl_routine_execute":
+		return r.runOrdinaryRoutine(params)
+	case "pl_routine_cancel":
+		key, err := parseOrdinaryRoutineKey(params)
+		if err != nil {
+			return nil, false, err
+		}
+		return map[string]any{"routineExecutionId": key.operation, "requested": r.routineCalls.cancel(key)}, false, nil
 	case "cancel_session":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("use the original PL/SQL operation cancellation")
@@ -950,6 +980,11 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 	case "test_connection":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("dedicated PL/SQL runtime cannot open test connections")
+		}
+		return newServer().dispatch(method, params)
+	case "change_expired_password":
+		if r.plDebugRuntime {
+			return nil, false, errors.New("dedicated PL/SQL runtime cannot reset expired passwords")
 		}
 		return newServer().dispatch(method, params)
 	case "shutdown":
@@ -1183,7 +1218,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1202,6 +1237,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		}
 		defer db.Close()
 		return map[string]bool{"ok": true}, false, nil
+	case "change_expired_password":
+		var cp connectParams
+		if err := decodeParams(params, &cp); err != nil {
+			return nil, false, err
+		}
+		newPassword := stringParam(params, "new_password")
+		if newPassword == "" {
+			newPassword = stringParam(params, "newPassword")
+		}
+		if newPassword == "" {
+			return nil, false, errors.New("new password cannot be empty")
+		}
+		return map[string]bool{"ok": true}, false, changeExpiredPassword(cp, newPassword, 15*time.Second)
 	case "validate_connection":
 		if s.db == nil {
 			return nil, false, errors.New("not connected")
@@ -1280,6 +1328,9 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return result, false, err
 	case "pl_debug_resolve_target":
 		preview, err := s.previewNativeTarget(params)
+		return preview, false, err
+	case "pl_routine_inspect":
+		preview, err := s.plRoutineInspect(params)
 		return preview, false, err
 	case "execute_query":
 		var opts queryOptions
@@ -3735,7 +3786,8 @@ ORDER BY ac.CONSTRAINT_NAME, acc.POSITION`, []any{schema, table})
 			order = append(order, name)
 		}
 		if column.Valid && column.String != "" {
-			if !position.Valid || position.Int64 != int64(len(item.Columns)+1) {
+			// CHECK 的列由表达式引用，ALL_CONS_COLUMNS.POSITION 可以为空
+			if (!position.Valid && kind != "C") || (position.Valid && position.Int64 != int64(len(item.Columns)+1)) {
 				item.OracleMetadata.MetadataComplete = false
 			}
 			item.Columns = append(item.Columns, column.String)
@@ -5153,7 +5205,10 @@ func (s *server) runPagedOracleSelect(sqlText string, opts queryOptions, pageSiz
 		if maxRows <= 0 {
 			maxRows = defaultMaxRows
 		}
-		session := &querySession{rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows, outputIdentity: s.currentDBMSOutputIdentity()}
+		session := &querySession{
+			rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows,
+			maxPageBytes: opts.MaxPageBytes, outputIdentity: s.currentDBMSOutputIdentity(),
+		}
 		result, err := readQuerySessionPage(session, pageSize)
 		result.ExecutionTimeMS = time.Since(start).Milliseconds()
 		if err != nil {
@@ -5214,7 +5269,7 @@ func oraclePagedRetrySQL(sqlText string, loadColumns oracleColumnMetaLoader, err
 func (s *server) fetchQueryPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.sessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Query session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -5263,7 +5318,7 @@ func (s *server) startTableRead(opts queryOptions, pageSize int) (queryPageResul
 func (s *server) fetchTableReadPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.tableReadSessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Table read session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -5335,19 +5390,28 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 		pageSize = defaultMaxRows
 	}
 	result = queryPageResult{Columns: session.columns, ColumnTypes: session.columnTypes, Rows: [][]any{}, SessionID: nil, HasMore: false}
-	for len(result.Rows) < pageSize && session.remaining > 0 {
-		if session.pending != nil {
-			result.Rows = append(result.Rows, session.pending)
+	pageBytes := int64(0)
+	for len(result.Rows) < pageSize && session.remaining > 0 &&
+		(session.maxPageBytes <= 0 || pageBytes < int64(session.maxPageBytes)) {
+		row := session.pending
+		if row != nil {
 			session.pending = nil
-			session.remaining--
-			continue
+		} else {
+			if !session.rows.Next() {
+				return result, session.rows.Err()
+			}
+			row, err = scanRow(session.rows, len(session.columns), session.columnTypes)
+			if err != nil {
+				return queryPageResult{}, err
+			}
 		}
-		if !session.rows.Next() {
-			return result, session.rows.Err()
-		}
-		row, err := scanRow(session.rows, len(session.columns), session.columnTypes)
-		if err != nil {
-			return queryPageResult{}, err
+		if session.maxPageBytes > 0 {
+			pageBytes = addPageBytes(pageBytes, pageRowBytes(row))
+			if len(result.Rows) > 0 && pageBytes > int64(session.maxPageBytes) {
+				session.pending = row
+				result.HasMore = true
+				return result, nil
+			}
 		}
 		result.Rows = append(result.Rows, row)
 		session.remaining--
@@ -5359,7 +5423,7 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 	// A full page is enough evidence that another page may exist. Do not read
 	// one extra row just to decide has_more: with a prefetch boundary this
 	// forces another Oracle round trip before the first page can be displayed.
-	if len(result.Rows) >= pageSize {
+	if len(result.Rows) >= pageSize || (session.maxPageBytes > 0 && pageBytes >= int64(session.maxPageBytes)) {
 		result.HasMore = true
 		return result, nil
 	}

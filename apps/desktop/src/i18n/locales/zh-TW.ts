@@ -888,6 +888,7 @@ export default withEnglishFallback({
       revoke: "撤銷目錄存取",
       revokeFailed: "撤銷目錄存取失敗：{message}",
       needsConfirmation: "需要重新確認",
+      revokeNotPersisted: "授權記錄未能從磁碟刪除，目前仍然有效",
     },
   },
   auth: {

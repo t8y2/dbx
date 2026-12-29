@@ -478,6 +478,7 @@ export default withEnglishFallback({
       revoke: "Cofnij dostęp do katalogu",
       revokeFailed: "Nie udało się cofnąć dostępu do katalogu: {message}",
       needsConfirmation: "Wymaga ponownego potwierdzenia",
+      revokeNotPersisted: "Nie udało się usunąć rekordu autoryzacji z dysku; nadal obowiązuje",
     },
   },
   auth: {

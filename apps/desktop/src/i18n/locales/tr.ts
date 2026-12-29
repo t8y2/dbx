@@ -167,6 +167,7 @@ export default withEnglishFallback({
       revoke: "Dizin erişimini kaldır",
       revokeFailed: "Dizin erişimi kaldırılamadı: {message}",
       needsConfirmation: "Yeniden onay gerekli",
+      revokeNotPersisted: "Yetki kaydı diskten silinemedi; şu anda hâlâ geçerli.",
     },
   },
   cellTransform: {

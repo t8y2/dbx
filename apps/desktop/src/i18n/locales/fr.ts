@@ -775,6 +775,7 @@ export default withEnglishFallback({
       revoke: "Révoquer l'accès au répertoire",
       revokeFailed: "Échec de la révocation de l'accès au répertoire : {message}",
       needsConfirmation: "Nécessite une nouvelle confirmation",
+      revokeNotPersisted: "L'enregistrement d'autorisation n'a pas pu être supprimé du disque ; il est toujours actif actuellement.",
     },
   },
   auth: {

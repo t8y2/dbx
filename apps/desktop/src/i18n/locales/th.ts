@@ -972,6 +972,7 @@ export default withEnglishFallback({
       revoke: "เพิกถอนการเข้าถึงโฟลเดอร์",
       revokeFailed: "เพิกถอนการเข้าถึงโฟลเดอร์ไม่สำเร็จ: {message}",
       needsConfirmation: "ต้องยืนยันอีกครั้ง",
+      revokeNotPersisted: "ไม่สามารถลบบันทึกการอนุญาตออกจากดิสก์ได้ บันทึกยังคงมีผลอยู่ในขณะนี้",
     },
   },
   auth: {

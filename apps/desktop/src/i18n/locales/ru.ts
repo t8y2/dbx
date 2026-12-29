@@ -879,6 +879,7 @@ export default withEnglishFallback({
       revoke: "Отозвать доступ к папке",
       revokeFailed: "Не удалось отозвать доступ к папке: {message}",
       needsConfirmation: "Требуется повторное подтверждение",
+      revokeNotPersisted: "Не удалось удалить запись разрешения с диска; она по-прежнему действительна",
     },
   },
   auth: {

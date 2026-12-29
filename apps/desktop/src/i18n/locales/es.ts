@@ -904,6 +904,7 @@ export default withEnglishFallback({
       revoke: "Revocar acceso al directorio",
       revokeFailed: "Error al revocar el acceso al directorio: {message}",
       needsConfirmation: "Requiere nueva confirmación",
+      revokeNotPersisted: "No se pudo eliminar el registro de autorización del disco; actualmente sigue vigente",
     },
   },
   auth: {

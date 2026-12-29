@@ -9009,6 +9009,9 @@ export default withEnglishFallback({
     sourceDataEditor: "Éditeur de données",
   },
   sqlParameters: {
+    oracleRulesTitle: "Paramètres temporels Oracle personnalisés",
+    oracleRulesHelp: "Utilisez {slot} pour la valeur automatiquement entre guillemets avec DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ ou CAST.",
+    oracleRulesInvalid: "Utilisez un nom de type unique et une conversion temporelle valide.",
     title: "Paramètres SQL",
     description: "Renseignez les valeurs des espaces réservés du modèle SQL. DBX les remplace avant d'exécuter le SQL.",
     name: "Paramètre",

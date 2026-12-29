@@ -8643,6 +8643,9 @@ export default withEnglishFallback({
     sourceDataEditor: "데이터 편집기",
   },
   sqlParameters: {
+    oracleRulesTitle: "Oracle 사용자 지정 시간 매개변수",
+    oracleRulesHelp: "DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ 또는 CAST에서 자동으로 따옴표가 추가될 값에는 {slot}을 사용하세요.",
+    oracleRulesInvalid: "고유한 유형 이름과 유효한 시간 변환을 사용하세요.",
     title: "SQL 매개변수",
     description: "SQL 템플릿 자리표시자의 값을 입력하세요. DBX가 SQL을 실행하기 전에 대체합니다.",
     name: "매개변수",

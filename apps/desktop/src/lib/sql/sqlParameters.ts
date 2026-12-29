@@ -1,3 +1,4 @@
+import { validOracleParameterRule, type OracleParameterRule } from "@/lib/sql/oracleParameterRules";
 import type { DatabaseType } from "@/types/database";
 import { collectSqlDatabaseLinkStarts } from "@/lib/sql/sqlDatabaseLinks";
 import { isSqlKeyword } from "@/lib/sql/sqlNavigation";
@@ -5,7 +6,7 @@ import { readSqlBracedParameterAt as readSqlBracedParameterCore } from "@/lib/sq
 import { isOracleSubstitutionDatabase } from "@/lib/sql/sqlVariableSyntax";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 
-export type SqlParameterValueKind = "string" | "number" | "boolean" | "null" | "raw";
+export type SqlParameterValueKind = "string" | "number" | "boolean" | "null" | "raw" | "date" | "timestamp" | `oracle:${string}`;
 
 export interface SqlParameterInput {
   kind: SqlParameterValueKind;
@@ -61,6 +62,7 @@ type TriggerPseudoRecordName = "new" | "old" | "parent" | "eventinfo";
 export type SqlStatementSyntaxDialect = "mysql" | "postgres" | "sqlserver" | "oracle" | "clickhouse" | "soql";
 
 export interface SqlParameterOptions {
+  oracleParameterRules?: readonly OracleParameterRule[];
   databaseType?: DatabaseType;
   /** Database-level compatibility mode, for example openGauss A/B/C/PG. */
   compatibilityMode?: string;
@@ -297,7 +299,7 @@ export function substituteSqlParameters(sql: string, values: Record<string, SqlP
     }
     // Embedded placeholders stay inside the surrounding SQL string, so their value
     // must be escaped as text instead of being wrapped in a second SQL literal.
-    const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input);
+    const literal = occurrence.replacement === "string-fragment" ? sqlParameterStringFragment(input) : occurrence.replacement === "quoted-string" ? sqlParameterQuotedString(input) : sqlParameterLiteral(input, options);
     if (needsAtComparisonSeparator(sql, occurrence, literal, input.kind)) result += " ";
     result += literal;
     cursor = occurrence.end;
@@ -456,12 +458,22 @@ function decodeMyBatisXmlComparisonEntities(sql: string, databaseType?: Database
   return result + sql.slice(cursor);
 }
 
-export function sqlParameterLiteral(input: SqlParameterInput): string {
+export function sqlParameterLiteral(input: SqlParameterInput, options?: SqlParameterOptions): string {
   if (input.kind === "null") return "NULL";
   const raw = input.value;
   if (input.kind === "raw") return raw.trim() || "NULL";
   if (input.kind === "number") return raw.trim() || "NULL";
   if (input.kind === "boolean") return normalizeBooleanLiteral(raw);
+  if (isOracleSubstitutionDatabase(options?.databaseType, options?.compatibilityMode)) {
+    if (input.kind === "timestamp" || input.kind === "date") return raw.trim() ? `${input.kind.toUpperCase()} ${quoteSqlString(raw.trim())}` : "NULL";
+    if (input.kind.startsWith("oracle:")) {
+      const rule = options?.oracleParameterRules?.find((entry) => `oracle:${entry.name}` === input.kind);
+      if (validOracleParameterRule(rule)) {
+        // A function replacement keeps $&, $`, and $' in user text literal.
+        return raw.trim() ? rule.template.replace("{value}", () => quoteSqlString(raw)) : "NULL";
+      }
+    }
+  }
   return quoteSqlString(raw);
 }
 

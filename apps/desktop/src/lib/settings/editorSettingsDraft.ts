@@ -233,6 +233,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "snippets",
   "sqlShortcuts",
   "sqlVariableSubstitutionEnabled",
+  "oracleParameterRules",
   "sqlVariableSyntaxOverrides",
   "continueOnErrorOnBatch",
   "clickTableNavigationTarget",

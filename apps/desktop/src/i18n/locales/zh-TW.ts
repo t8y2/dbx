@@ -7698,6 +7698,9 @@ export default withEnglishFallback({
     confirm: "執行",
   },
   sqlParameters: {
+    oracleRulesTitle: "Oracle 自訂時間參數",
+    oracleRulesHelp: "用 {slot} 表示自動加引號的值。支援 DATE、TIMESTAMP、TO_DATE、TO_TIMESTAMP、TO_TIMESTAMP_TZ 和 CAST。",
+    oracleRulesInvalid: "請使用唯一的類型名稱和有效的時間轉換規則。",
     preserveQuotedBracedParameters: "保留單引號字串中的範本預留位置",
     title: "SQL 參數",
     description: "為 SQL 模板佔位符填寫參數值，DBX 會在執行前替換為 SQL 字面量。",

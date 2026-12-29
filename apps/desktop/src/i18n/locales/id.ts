@@ -8014,6 +8014,9 @@ export default withEnglishFallback({
     sourceDataEditor: "Editor data",
   },
   sqlParameters: {
+    oracleRulesTitle: "Parameter waktu Oracle khusus",
+    oracleRulesHelp: "Gunakan {slot} untuk nilai yang diberi tanda kutip otomatis dengan DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ atau CAST.",
+    oracleRulesInvalid: "Gunakan nama jenis unik dan konversi waktu yang valid.",
     title: "Parameter SQL",
     description: "Isi nilai untuk placeholder template SQL. DBX akan menggantinya sebelum menjalankan SQL.",
     name: "Parameter",

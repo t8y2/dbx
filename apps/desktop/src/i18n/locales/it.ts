@@ -8613,6 +8613,9 @@ export default withEnglishFallback({
     confirm: "Esegui",
   },
   sqlParameters: {
+    oracleRulesTitle: "Parametri temporali Oracle personalizzati",
+    oracleRulesHelp: "Usa {slot} per il valore tra apici automatici con DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ o CAST.",
+    oracleRulesInvalid: "Usa un nome di tipo univoco e una conversione temporale valida.",
     title: "Parametri SQL",
     description: "Compila i valori per i segnaposto del template SQL. DBX li sostituisce prima di eseguire l'SQL.",
     name: "Parametro",

@@ -10083,6 +10083,9 @@ export default withEnglishFallback({
     sourceDataEditor: "Редактор данных",
   },
   sqlParameters: {
+    oracleRulesTitle: "Пользовательские параметры времени Oracle",
+    oracleRulesHelp: "Используйте {slot} для значения в автоматических кавычках с DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ или CAST.",
+    oracleRulesInvalid: "Укажите уникальное имя типа и допустимое преобразование времени.",
     title: "Параметры SQL",
     description: "Заполните значения для заполнителей шаблона SQL. DBX подставит их перед выполнением SQL.",
     name: "Параметр",

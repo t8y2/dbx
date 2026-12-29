@@ -7344,6 +7344,9 @@ export default withEnglishFallback({
     sourceDataEditor: "Məlumat redaktoru",
   },
   sqlParameters: {
+    oracleRulesTitle: "Fərdi Oracle vaxt parametrləri",
+    oracleRulesHelp: "DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ və ya CAST ilə avtomatik dırnaqlanan dəyər üçün {slot} istifadə edin.",
+    oracleRulesInvalid: "Unikal növ adı və düzgün vaxt çevirməsi istifadə edin.",
     title: "SQL parametrləri",
     description: "SQL şablonunun yer tutucuları üçün dəyərləri doldurun. DBX SQL-i icra etməzdən əvvəl onları əvəz edir.",
     name: "Parametr",

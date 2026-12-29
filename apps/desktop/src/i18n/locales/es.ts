@@ -8816,6 +8816,9 @@ export default withEnglishFallback({
     confirm: "Ejecutar",
   },
   sqlParameters: {
+    oracleRulesTitle: "Parámetros temporales personalizados de Oracle",
+    oracleRulesHelp: "Use {slot} para el valor entre comillas automáticas con DATE, TIMESTAMP, TO_DATE, TO_TIMESTAMP, TO_TIMESTAMP_TZ o CAST.",
+    oracleRulesInvalid: "Use un nombre de tipo único y una conversión temporal válida.",
     title: "Parámetros SQL",
     description: "Completa valores para marcadores de plantilla SQL. DBX los reemplaza antes de ejecutar el SQL.",
     name: "Parámetro",

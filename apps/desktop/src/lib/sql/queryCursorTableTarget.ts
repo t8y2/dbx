@@ -1,3 +1,5 @@
+import { physicalColumnNavigationSource } from "@/lib/sql/semantic/model";
+import type { SqlSemanticModel } from "@/lib/sql/semantic/types";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { connectionObjectTreeNodeSchema, connectionUsesConnectionRootSchemaMode, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
 import { extractIdentifierPartsAt, isSqlKeyword, sqlObjectNavigationTarget, type ExtractedSqlIdentifierPart, type SqlObjectNavigationTarget, type SqlObjectNavigationType } from "@/lib/sql/sqlNavigation";
@@ -71,7 +73,22 @@ export function queryTableCandidateAtSqlPosition(input: QueryTableCandidateAtPos
   return queryTableCandidateFromIdentifierParts(input, extractQualifiedIdentifierPartsAt(input.sql, input.position));
 }
 
-export function queryTableCandidateFromIdentifierParts(input: Omit<QueryTableCandidateAtPositionInput, "sql" | "position">, identifiers: readonly ExtractedSqlIdentifierPart[]): QueryCursorTableCandidate | null {
+export function queryColumnDdlTarget(input: Omit<QueryTableCandidateAtPositionInput, "sql" | "position">, model: SqlSemanticModel): SqlObjectNavigationTarget | null {
+  const { sql, cursor: position } = model;
+  const parts = extractQualifiedIdentifierPartsAt(sql, position);
+  const column = parts[parts.length - 1];
+  if (!column) return null;
+  const source = physicalColumnNavigationSource(model, parts.length > 1);
+  if (!source?.qualifiedName) return null;
+  const table = queryTableCandidateFromIdentifierParts(
+    input,
+    source.qualifiedName.parts.map((part) => ({ value: part.name, quoted: !!part.quote })),
+  );
+  if (!table) return null;
+  return { name: table.tableName, database: table.database, schema: table.schema, ddlColumn: { name: column.value, quoted: column.quoted } };
+}
+
+function queryTableCandidateFromIdentifierParts(input: Omit<QueryTableCandidateAtPositionInput, "sql" | "position">, identifiers: readonly ExtractedSqlIdentifierPart[]): QueryCursorTableCandidate | null {
   const dialect = sqlSemanticDialectFor({ databaseType: input.databaseType });
   // View-data SQL quotes resolved names, so fold only unquoted input exactly as the database does before quoting it again.
   const parts = identifiers.map((part) => dialect.normalizeIdentifier(part.value, part.quoted));

@@ -3928,6 +3928,8 @@ export function getSqlCompletionContext(sql: string, cursor: number, options: Sq
   };
 }
 
+// Match the SQL identifier alphabet used by the tokenizer. A second @ starts a system variable.
+const SQLSERVER_LOCAL_VARIABLE = /^@[\p{ID_Start}_$#][\p{ID_Continue}@$#]*$/u;
 const SQLSERVER_DECLARATION_BOUNDARY_KEYWORDS = new Set(["alter", "begin", "create", "declare", "delete", "drop", "end", "exec", "execute", "go", "if", "insert", "merge", "print", "raiserror", "return", "select", "set", "throw", "update", "while", "with"]);
 
 function collectSqlServerLocalVariables(sql: string, cursor: number, options: SqlSemanticBuildOptions): string[] | undefined {
@@ -3950,7 +3952,7 @@ function collectSqlServerLocalVariables(sql: string, cursor: number, options: Sq
   const variables: string[] = [];
   const seen = new Set<string>();
   const addVariable = (variable: string) => {
-    if (!/^@[A-Za-z_@$#][\w@$#]*$/u.test(variable) || variable.startsWith("@@")) return;
+    if (!SQLSERVER_LOCAL_VARIABLE.test(variable)) return;
     const key = variable.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
@@ -3972,7 +3974,7 @@ function collectSqlServerLocalVariables(sql: string, cursor: number, options: Sq
         break;
       }
       if (expectVariable) {
-        if (token.kind === "word" && /^@[A-Za-z_@$#][\w@$#]*$/u.test(token.text) && !token.text.startsWith("@@")) {
+        if (token.kind === "word" && SQLSERVER_LOCAL_VARIABLE.test(token.text)) {
           const next = tokens[declarationIndex + 1];
           if (next && next.text !== "," && next.text !== ";") {
             addVariable(token.text);

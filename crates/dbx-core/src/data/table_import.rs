@@ -6882,7 +6882,7 @@ async fn execute_import_statement(
     statement_count: &mut usize,
 ) -> Result<crate::db::QueryResult, String> {
     let started_at = Instant::now();
-    let result = execute_on_pool(state, pool_key, sql).await;
+    let result = Box::pin(execute_on_pool(state, pool_key, sql)).await;
     *db_write_ms += started_at.elapsed().as_millis();
     *statement_count += 1;
     result

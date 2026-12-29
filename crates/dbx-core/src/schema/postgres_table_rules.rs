@@ -53,3 +53,33 @@ fn rule_ddl(schema: &str, table: &str, name: &str, enabled: &str, definition: &s
         pg_ident(name)
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn postgres_table_rules_restore_exact_names_state_and_multi_action_sql() {
+        let rule = r#"CREATE RULE "log""it" AS ON INSERT TO "tenant.a"." Log " DO ALSO (NOTIFY a; NOTIFY b;);"#;
+        assert_eq!(rule_ddl("tenant.a", " Log ", "log\"it", "O", rule).unwrap(), rule);
+        for (state, action) in [("D", "DISABLE"), ("R", "ENABLE REPLICA"), ("A", "ENABLE ALWAYS")] {
+            let ddl = rule_ddl("tenant.a", " Log ", "log\"it", state, rule).unwrap();
+            assert_eq!(ddl, format!("{rule}\nALTER TABLE ONLY \"tenant.a\".\" Log \" {action} RULE \"log\"\"it\";"));
+        }
+    }
+
+    #[test]
+    fn postgres_table_rules_reject_missing_definitions_and_unknown_states() {
+        assert!(rule_ddl("s", "t", "r", "O", "  ").is_err());
+        assert!(rule_ddl("s", "t", "r", "?", "CREATE RULE r AS ON DELETE TO t DO NOTHING").is_err());
+    }
+
+    #[test]
+    fn postgres_table_rules_limit_deparsing_to_selected_tables_and_preserve_qualification() {
+        assert!(TABLE_RULES_SQL.contains("n.nspname = $1 AND c.relname = ANY($2::pg_catalog.text[])"));
+        assert!(TABLE_RULES_SQL.contains("c.relkind IN ('r', 'p', 'f') AND r.ev_type <> '1'"));
+        assert!(TABLE_RULES_SQL.contains("pg_catalog.set_config('search_path', '', true)"));
+        assert!(TABLE_RULES_SQL.contains("pg_catalog.pg_get_ruledef(r.oid, false)"));
+        assert!(TABLE_RULES_SQL.contains("ORDER BY c.relname, r.rulename"));
+    }
+}

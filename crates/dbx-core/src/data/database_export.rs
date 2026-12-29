@@ -9530,6 +9530,22 @@ mod tests {
     }
 
     #[test]
+    fn postgres_table_rules_follow_data_without_changing_the_actions_or_state() {
+        let data = "INSERT INTO app.t VALUES (1);\n";
+        let mut script = data.as_bytes().to_vec();
+        let rule = "CREATE RULE mirror AS ON INSERT TO app.t DO (NOTIFY a; NOTIFY b;);";
+        let state = "ALTER TABLE ONLY app.t DISABLE RULE mirror;";
+        super::write_postgres_table_rules(&mut script, vec![format!("{rule}\n{state}")], "rule-restore").unwrap();
+        let script = String::from_utf8(script).unwrap();
+        assert_eq!(script, format!("{data}{rule}\n{state}\n\n"));
+        let statements = crate::sql::split_sql_statements_for_database(&script, DatabaseType::Postgres);
+        assert_eq!(
+            statements,
+            vec![data.trim_end_matches([';', '\n']), rule.trim_end_matches(';'), state.trim_end_matches(';')]
+        );
+    }
+
+    #[test]
     fn postgres_database_export_defers_table_triggers_without_splitting_function_bodies() {
         let ddl = "CREATE TABLE \"public\".\"work_log\" (\n  \"id\" bigint,\n  \"note\" text DEFAULT ';'::text\n);\n\nCREATE INDEX \"idx_work_log\" ON \"public\".\"work_log\" (\"id\");\n\nCREATE TRIGGER trg_work_log BEFORE INSERT OR UPDATE ON public.work_log FOR EACH ROW EXECUTE FUNCTION fn_work_log_update();";
 
@@ -13663,6 +13679,8 @@ COMMENT ON TABLE "s"."t" IS 'kept';"#
         let tail = vec![
             "CREATE FUNCTION a.answer() RETURNS integer AS $body$\nBEGIN\n  PERFORM 1;\n  RETURN 42;\nEND\n$body$ LANGUAGE plpgsql;".to_string(),
             "CREATE INDEX item_id ON z.items (id);".to_string(),
+            "CREATE RULE mirror AS ON INSERT TO z.items DO ALSO (NOTIFY a; NOTIFY b;);".to_string(),
+            "ALTER TABLE z.items DISABLE RULE mirror;".to_string(),
         ];
         let phases = [&prefix, &views, &tail].iter().map(|units| format!("{}\n", units.join("\n"))).collect();
         let units = prefix.into_iter().chain(views).chain(tail).collect();

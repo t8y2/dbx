@@ -6399,6 +6399,49 @@ END PKG1;"#;
     }
 
     #[test]
+    fn postgres_table_rule_keeps_multiple_actions_in_one_restore_statement() {
+        let rule = "CREATE RULE log_change AS ON INSERT TO app.items DO ALSO (
+    INSERT INTO app.audit VALUES (new.id, ');');
+
+    NOTIFY changed;
+)";
+        let sql = format!("{rule};\nALTER TABLE app.items DISABLE RULE log_change;");
+        let expected = vec![rule, "ALTER TABLE app.items DISABLE RULE log_change"];
+        let options = SqlParsingOptions::for_database_type(DatabaseType::Postgres);
+        let mut splitter = SqlStatementSplitter::with_options(options);
+        let mut statements = Vec::new();
+        for ch in sql.chars() {
+            statements.extend(splitter.push_chunk(&ch.to_string()));
+        }
+        statements.extend(splitter.finish());
+        assert_eq!(statements, expected);
+        let ranges = split_sql_statement_ranges_with_options(&sql, options);
+        assert_eq!(ranges.iter().map(|range| range.text.as_str()).collect::<Vec<_>>(), expected);
+        assert_eq!(
+            super::find_statement_at_cursor_for_database(&sql, sql.find("NOTIFY").unwrap(), DatabaseType::Postgres),
+            rule
+        );
+        assert_eq!(
+            split_sql_statements_for_database("SELECT (1; SELECT 2;", DatabaseType::Postgres),
+            vec!["SELECT (1", "SELECT 2"]
+        );
+    }
+
+    #[test]
+    fn postgres_table_rule_only_groups_rule_actions_in_postgres() {
+        let sql = "/* ddl */ CREATE OR REPLACE RULE r AS ON UPDATE TO items DO (NOTIFY a; NOTIFY b;);";
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::Postgres), vec![sql.trim_end_matches(';')]);
+        assert_eq!(split_sql_statements_for_database(sql, DatabaseType::Mysql).len(), 3);
+        assert_eq!(
+            split_sql_statements_for_database(
+                "CREATE RULE r AS ON INSERT TO t DO NOTHING; SELECT 1;",
+                DatabaseType::Postgres
+            ),
+            vec!["CREATE RULE r AS ON INSERT TO t DO NOTHING", "SELECT 1"]
+        );
+    }
+
+    #[test]
     fn keeps_postgres_e_string_newlines_inside_batch_statement() {
         let sql = "SELECT version();\n\nCREATE TABLE dbx_test (\n    delimiter VARCHAR(32) DEFAULT E'\\n\\n'\n);";
 

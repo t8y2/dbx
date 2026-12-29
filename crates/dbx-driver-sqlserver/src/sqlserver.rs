@@ -3508,7 +3508,9 @@ fn escape_like_literal(value: &str) -> String {
 }
 
 fn sqlserver_visible_object_predicate() -> &'static str {
-    "(o.is_ms_shipped = 0 OR s.name = 'cdc')"
+    // System databases (master, model, msdb, tempdb) ship their own tables and
+    // views with is_ms_shipped = 1, so hiding them leaves those databases empty.
+    "(o.is_ms_shipped = 0 OR s.name = 'cdc' OR DB_NAME() IN ('master', 'model', 'msdb', 'tempdb'))"
 }
 
 fn sqlserver_hidden_schema_names() -> &'static [&'static str] {
@@ -3887,18 +3889,41 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     } else {
         None
     };
+    let raw_extra = row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty());
+    let extra = sqlserver_column_extra(raw_extra, is_computed, computed_clause.as_deref());
     let column = ColumnInfo {
         name: row.get::<&str, _>(0).unwrap_or("").to_string(),
         data_type,
         is_nullable: row.get::<&str, _>(2).unwrap_or("NO") == "YES",
         column_default: row.get::<&str, _>(3).map(|s| s.to_string()),
         is_primary_key: row.get::<i32, _>(4).unwrap_or(0) == 1,
-        extra: row.get::<&str, _>(9).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
+        extra,
         comment: row.get::<&str, _>(10).filter(|s: &&str| !s.is_empty()).map(|s: &str| s.to_string()),
         numeric_precision: num_prec,
         numeric_scale: num_scale,
         character_maximum_length: max_len,
         enum_values: None,
+        identity_seed: row
+            .try_get::<&str, _>(17)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_increment: row
+            .try_get::<&str, _>(18)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        identity_current: row
+            .try_get::<&str, _>(19)
+            .ok()
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         ..Default::default()
     };
     SqlServerColumnMetadata {
@@ -3911,20 +3936,75 @@ fn sqlserver_column_metadata_from_row(row: &Row) -> SqlServerColumnMetadata {
     }
 }
 
+fn sqlserver_column_extra(raw_extra: Option<&str>, is_computed: bool, computed_clause: Option<&str>) -> Option<String> {
+    if is_computed {
+        if let Some(clause) = computed_clause.map(str::trim).filter(|clause| !clause.is_empty()) {
+            return Some(format!("computed {clause}"));
+        }
+        return Some("computed".to_string());
+    }
+    raw_extra.map(str::to_string)
+}
+
+fn is_wrapped_by_outer_parens(value: &str) -> bool {
+    if !value.starts_with('(') || !value.ends_with(')') {
+        return false;
+    }
+    let mut depth = 0i32;
+    let mut in_single_quote = false;
+    let mut in_bracket = false;
+    let mut chars = value.char_indices().peekable();
+    while let Some((index, ch)) = chars.next() {
+        if in_single_quote {
+            if ch == '\'' {
+                if chars.peek().is_some_and(|(_, next)| *next == '\'') {
+                    chars.next();
+                } else {
+                    in_single_quote = false;
+                }
+            }
+            continue;
+        }
+        if in_bracket {
+            if ch == ']' {
+                if chars.peek().is_some_and(|(_, next)| *next == ']') {
+                    chars.next();
+                } else {
+                    in_bracket = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single_quote = true,
+            '[' => in_bracket = true,
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 && index != value.len() - 1 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// SQL Server stores a computed column's definition as the normalized parse
 /// tree (`(CONVERT([binary](32),hashbytes('SHA2_256',[c])))`) in
 /// `sys.computed_columns`. `CREATE TABLE` needs `AS (<expression>)`, so the
-/// stored text is reused verbatim when it is already parenthesized (SQL Server
-/// always wraps the full expression) and wrapped otherwise. `PERSISTED` is
-/// part of the column definition and has to travel with the expression —
-/// `data_type` only carries the derived result type, which must not be written
-/// into the script.
+/// stored text is reused verbatim when it is already wrapped by a single pair
+/// of outer parentheses and wrapped otherwise. `PERSISTED` is part of the
+/// column definition and has to travel with the expression — `data_type` only
+/// carries the derived result type, which must not be written into the script.
 fn sqlserver_computed_column_clause(definition: &str, is_persisted: bool) -> Option<String> {
     let definition = definition.trim();
     if definition.is_empty() {
         return None;
     }
-    let expression = if definition.starts_with('(') { definition.to_string() } else { format!("({definition})") };
+    let expression =
+        if is_wrapped_by_outer_parens(definition) { definition.to_string() } else { format!("({definition})") };
     Some(if is_persisted { format!("AS {expression} PERSISTED") } else { format!("AS {expression}") })
 }
 
@@ -3943,7 +4023,7 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, c.scale) AS DATETIME_PRECISION, \
          CASE \
            WHEN c.is_computed = 1 THEN 'computed' \
-           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(38), ic.seed_value) + ',' + CONVERT(VARCHAR(38), ic.increment_value) + ')' \
+           WHEN ic.column_id IS NOT NULL THEN 'identity(' + CONVERT(VARCHAR(40), ic.seed_value) + ',' + CONVERT(VARCHAR(40), ic.increment_value) + ')' \
            ELSE NULL \
          END AS COLUMN_EXTRA, \
          ep.value AS COLUMN_COMMENT, \
@@ -3952,7 +4032,10 @@ const SQLSERVER_COLUMN_METADATA_SELECT: &str = "c.name AS COLUMN_NAME, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')) AS IS_HIDDEN, \
          CONVERT(INT, COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')) AS GENERATED_ALWAYS_TYPE, \
          cc.definition AS COMPUTED_DEFINITION, \
-         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED";
+         CONVERT(INT, ISNULL(cc.is_persisted, 0)) AS IS_PERSISTED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT, \
+         CASE WHEN ic.column_id IS NOT NULL THEN CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT";
 
 fn sqlserver_columns_sql(schema: &str, table: &str) -> String {
     let table_name = sqlserver_nstring_literal(table);
@@ -4840,14 +4923,14 @@ pub async fn execute_batch_with_max_rows_metadata_stopping(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
-    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, sqlserver_can_stop_at_row_limit(sql)).await
+    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, true).await
 }
 
 async fn execute_batch_with_max_rows_metadata_inner(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
-    stop_at_row_limit: bool,
+    allow_stop_at_row_limit: bool,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -4879,7 +4962,10 @@ async fn execute_batch_with_max_rows_metadata_inner(
         )]);
     }
 
-    if is_single_sqlserver_select(sql) {
+    // The projection rewrite wraps the entire SQL and reads only the first
+    // result. Require the same single-query proof as early stream termination.
+    if sqlserver_can_stop_at_row_limit(sql) {
+        let stop_at_row_limit = allow_stop_at_row_limit;
         match sqlserver_unsafe_type_query(client, sql).await {
             Ok(Some(query)) => {
                 let (result, messages) = capture_sqlserver_messages(async {
@@ -5591,15 +5677,15 @@ mod tests {
         requires_simple_query_batch, restore_sqlserver_blank_column_names, restore_sqlserver_legacy_probe_output_names,
         restore_sqlserver_spatial_column_types, restore_sqlserver_unsafe_column_types, server_messages_query_result,
         sqlserver_batch_can_use_execute, sqlserver_batch_metadata_chunks, sqlserver_batch_table_key,
-        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_columns_sql, sqlserver_columns_sql_for_tables,
-        sqlserver_completion_assistant_sql, sqlserver_computed_column_clause, sqlserver_constraints_sql,
-        sqlserver_dml_output_returns_rows, sqlserver_done_trace_event, sqlserver_filter_definition_error,
-        sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables, sqlserver_hidden_schema_names,
-        sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables, sqlserver_legacy_indexes_sql,
-        sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe, sqlserver_legacy_probe_with_nonce,
-        sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql, sqlserver_list_schemas_sql,
-        sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias, sqlserver_query_messages,
-        sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
+        sqlserver_bulk_token_row, sqlserver_cell_to_json, sqlserver_column_extra, sqlserver_columns_sql,
+        sqlserver_columns_sql_for_tables, sqlserver_completion_assistant_sql, sqlserver_computed_column_clause,
+        sqlserver_constraints_sql, sqlserver_dml_output_returns_rows, sqlserver_done_trace_event,
+        sqlserver_filter_definition_error, sqlserver_foreign_keys_sql, sqlserver_foreign_keys_sql_for_tables,
+        sqlserver_hidden_schema_names, sqlserver_indexes_sql, sqlserver_indexes_sql_for_tables,
+        sqlserver_legacy_indexes_sql, sqlserver_legacy_indexes_sql_for_tables, sqlserver_legacy_probe,
+        sqlserver_legacy_probe_with_nonce, sqlserver_legacy_wildcard_metadata_query, sqlserver_list_objects_sql,
+        sqlserver_list_schemas_sql, sqlserver_list_tables_sql, sqlserver_narrow_i32, sqlserver_probe_explicit_alias,
+        sqlserver_query_messages, sqlserver_query_transport_for_engine_edition, sqlserver_query_transport_for_request,
         sqlserver_referential_action, sqlserver_schema_name_predicate, sqlserver_spatial_marker,
         sqlserver_split_name_list, sqlserver_supports_session_database_switch, sqlserver_synonym_target_sql,
         sqlserver_table_comment_sql, sqlserver_table_objects_sql, sqlserver_temporal_metadata_sql,
@@ -7395,8 +7481,26 @@ mod tests {
     #[test]
     fn sqlserver_computed_column_clause_wraps_a_bare_expression() {
         assert_eq!(sqlserver_computed_column_clause(" [a] + [b] ", false).as_deref(), Some("AS ([a] + [b])"));
+        assert_eq!(
+            sqlserver_computed_column_clause("([a] + [b]) * ([c] + [d])", true).as_deref(),
+            Some("AS (([a] + [b]) * ([c] + [d])) PERSISTED")
+        );
         assert_eq!(sqlserver_computed_column_clause("   ", true), None);
         assert_eq!(sqlserver_computed_column_clause("", false), None);
+    }
+
+    #[test]
+    fn sqlserver_column_extra_carries_computed_definition_and_persisted_flag() {
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE]) PERSISTED")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE]) PERSISTED")
+        );
+        assert_eq!(
+            sqlserver_column_extra(Some("computed"), true, Some("AS ([QTY]*[PRICE])")).as_deref(),
+            Some("computed AS ([QTY]*[PRICE])")
+        );
+        assert_eq!(sqlserver_column_extra(Some("computed"), true, None).as_deref(), Some("computed"));
+        assert_eq!(sqlserver_column_extra(Some("identity(1,1)"), false, None).as_deref(), Some("identity(1,1)"));
     }
 
     #[test]
@@ -7407,6 +7511,19 @@ mod tests {
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsComputed')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'IsHidden')"));
         assert!(sql.contains("COLUMNPROPERTY(c.object_id, c.name, 'GeneratedAlwaysType')"));
+    }
+
+    #[test]
+    fn sqlserver_columns_sql_reads_identity_seed_increment_and_last_value() {
+        let sql = sqlserver_columns_sql("dbo", "orders");
+
+        assert!(sql.contains(
+            "LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id"
+        ));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.seed_value) ELSE NULL END AS IDENTITY_SEED"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.increment_value) ELSE NULL END AS IDENTITY_INCREMENT"));
+        assert!(sql.contains("CONVERT(VARCHAR(40), ic.last_value) ELSE NULL END AS IDENTITY_CURRENT"));
+        assert!(!sql.contains("TRY_CAST"));
     }
 
     #[test]
@@ -7738,9 +7855,24 @@ mod tests {
     fn sqlserver_metadata_allows_cdc_system_shipped_objects() {
         let predicate = sqlserver_visible_object_predicate();
 
-        assert_eq!(predicate, "(o.is_ms_shipped = 0 OR s.name = 'cdc')");
+        assert_eq!(
+            predicate,
+            "(o.is_ms_shipped = 0 OR s.name = 'cdc' OR DB_NAME() IN ('master', 'model', 'msdb', 'tempdb'))"
+        );
         assert!(sqlserver_list_tables_sql("cdc", None, Some(200), None).contains(predicate));
         assert!(sqlserver_list_objects_sql("cdc").contains(predicate));
+    }
+
+    #[test]
+    fn sqlserver_metadata_shows_system_shipped_objects_in_system_databases() {
+        let predicate = sqlserver_visible_object_predicate();
+
+        assert!(predicate.contains("DB_NAME() IN ('master', 'model', 'msdb', 'tempdb')"));
+        assert!(sqlserver_list_tables_sql("dbo", None, Some(200), None).contains(predicate));
+        assert!(sqlserver_table_objects_sql("dbo", None, Some(200), None).contains(predicate));
+        assert!(sqlserver_list_objects_sql("dbo").contains(predicate));
+        assert!(super::sqlserver_object_statistics_dmv_sql("dbo").contains(predicate));
+        assert!(super::sqlserver_object_statistics_catalog_sql("dbo").contains(predicate));
     }
 
     #[test]
@@ -9271,6 +9403,44 @@ mod tests {
         assert!(rewritten.sql.contains("CAST("));
         assert!(rewritten.sql.contains("AS NVARCHAR(MAX))"));
         assert!(rewritten.sql.contains("FROM dbo.t"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_implicit_batch_keeps_all_special_type_results() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        for (expression, expected_variant) in [
+            ("CAST(1 AS sql_variant)", Some(serde_json::json!(1))),
+            ("CAST(N'中文' AS sql_variant)", Some(serde_json::json!("中文"))),
+            ("CAST(CAST(12.34 AS decimal(4, 2)) AS sql_variant)", Some(serde_json::json!("12.34"))),
+            (
+                "CAST(CAST(-0.12345678901234567890123456789012345678 AS decimal(38, 38)) AS sql_variant)",
+                Some(serde_json::json!("-0.12345678901234567890123456789012345678")),
+            ),
+            ("CAST(NULL AS sql_variant)", Some(serde_json::Value::Null)),
+            ("geometry::Point(1, 2, 0)", None),
+            ("hierarchyid::Parse('/1/')", None),
+        ] {
+            let mut client =
+                super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            let single = format!("SELECT {expression} AS value");
+            let batch = format!("{single} SELECT 7 AS second_result");
+            let single_result = super::execute_batch_with_max_rows(&mut client, &single, Some(200)).await.unwrap();
+            assert_eq!(single_result[0].rows.len(), 1, "{expression}");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{expression}");
+            if let Some(expected) = expected_variant {
+                assert_eq!(results[0].rows, vec![vec![expected]], "{expression}");
+            } else {
+                assert!(results[0].rows[0][0].as_str().is_some_and(|value| value.starts_with("0x")), "{expression}");
+            }
+            assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
+        }
     }
 
     #[tokio::test]

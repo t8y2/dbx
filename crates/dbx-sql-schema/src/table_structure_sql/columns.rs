@@ -8,16 +8,18 @@ use super::column_alter::{
     build_postgres_existing_column_sql, build_questdb_existing_column_sql, build_saphana_existing_column_sql,
     build_sqlite_existing_column_sql, build_sqlserver_drop_default_constraint_sql, build_sqlserver_existing_column_sql,
     build_sundb_existing_column_sql, build_xugu_existing_column_sql, dameng_drops_identity, has_column_extra_change,
-    has_existing_column_attribute_change, validate_dameng_existing_identity_change,
+    has_existing_column_attribute_change, sqlserver_column_needs_computed_rebuild,
+    validate_dameng_existing_identity_change,
 };
 use super::column_format::{
-    column_definition, column_definition_with, has_dameng_identity, is_dameng_identity_compatible_type,
-    is_mysql_character_data_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
-    original_mysql_generated_clause, original_mysql_generated_values,
+    column_definition, column_definition_with, has_dameng_identity, has_sqlserver_identity,
+    is_dameng_identity_compatible_type, is_mysql_character_data_type, is_sqlserver_computed_column_draft,
+    is_sqlserver_identity_compatible_type, normalize_mysql_generated_storage, original_is_mysql_generated_column,
+    original_mysql_generated_clause, original_mysql_generated_values, validate_sqlserver_computed_column,
 };
 use super::comments::build_sqlserver_column_comment_sql_for_profile;
 use super::dialect::{capabilities_for, database_label, is_oracle_like, supports_named_primary_key, StructureDialect};
-use super::indexes::has_existing_index_change;
+use super::indexes::has_existing_index_change_for_database;
 use super::types::{ColumnInfo, EditableStructureColumn, TableStructureSqlOptions};
 use super::util::{
     clean, is_protected_manticore_id_column, normalize_default, original_comment, original_default,
@@ -131,6 +133,22 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             return Vec::new();
         }
     }
+    if dialect == StructureDialect::SqlServer {
+        let identity_columns: Vec<_> = active_columns.iter().filter(|column| has_sqlserver_identity(column)).collect();
+        if identity_columns.len() > 1
+            || identity_columns.iter().any(|column| {
+                column.original.is_none()
+                    && column
+                        .extra
+                        .as_ref()
+                        .and_then(|extra| extra.identity.as_ref())
+                        .and_then(|identity| identity.increment)
+                        == Some(0)
+            })
+        {
+            return Vec::new();
+        }
+    }
     if is_oracle_like(dialect)
         && active_columns.is_empty()
         && options.columns.iter().any(|column| column.marked_for_drop)
@@ -150,16 +168,21 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
         } else {
             HashSet::new()
         };
-    let mysql_primary_key_change = if options.database_type == Some(DatabaseType::Mysql) && !options.is_gaussdb_m_mode {
-        primary_key_change(options)
-    } else {
-        None
-    };
+    let kingbase_mysql = super::column_format::kingbase_mysql(options.database_type, identifier_quote);
+    let mysql_primary_key_change =
+        if (options.database_type == Some(DatabaseType::Mysql) && !options.is_gaussdb_m_mode) || kingbase_mysql {
+            primary_key_change(options)
+        } else {
+            None
+        };
     // MySQL validates AUTO_INCREMENT against the statement's final index layout. Keep the
     // dependent column and key clauses together so no implicit commit exposes an invalid middle state.
-    let mysql_coalesced_primary_key_change = mysql_primary_key_change
-        .as_ref()
-        .filter(|change| options.columns.iter().any(|column| mysql_auto_increment_touches_primary_key(column, change)));
+    // Explicit key replacement joins the same single-ALTER path even without AUTO_INCREMENT, so
+    // the DROP and ADD of a pure key reorder can never be split across two implicit commits.
+    let mysql_coalesced_primary_key_change = mysql_primary_key_change.as_ref().filter(|change| {
+        (explicit_primary_key_order(options).is_some() && !change.old_ids.is_empty())
+            || options.columns.iter().any(|column| mysql_auto_increment_touches_primary_key(column, change))
+    });
     let mut mysql_primary_key_column_clauses = Vec::new();
     let mut statements = Vec::new();
     // DM8 owns identity at table level, so remove the old identity before any per-column ADD,
@@ -213,7 +236,11 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 warnings.push(format!("Adding columns is not supported for {database_label} from this editor."));
                 continue;
             }
+            if dialect == StructureDialect::SqlServer && validate_sqlserver_computed_column(column).is_some() {
+                continue;
+            }
             if dialect == StructureDialect::SqlServer
+                && !is_sqlserver_computed_column_draft(column)
                 && has_sqlserver_identity(column)
                 && !is_sqlserver_identity_compatible_type(&column.data_type)
             {
@@ -321,6 +348,8 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             continue;
         }
 
+        let coalesce_with_key = mysql_coalesced_primary_key_change
+            .is_some_and(|change| mysql_auto_increment_touches_primary_key(column, change));
         match dialect {
             StructureDialect::Spark => {
                 statements.extend(super::column_alter::build_spark_column_sql(&table, column, warnings))
@@ -339,9 +368,7 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 } else {
                     build_mysql_existing_column_clause(effective_column, position)
                 };
-                if mysql_coalesced_primary_key_change
-                    .is_some_and(|change| mysql_auto_increment_touches_primary_key(column, change))
-                {
+                if coalesce_with_key {
                     mysql_primary_key_column_clauses.push(clause);
                 } else {
                     statements.push(format!("ALTER TABLE {table} {clause};"));
@@ -350,7 +377,14 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
             StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, column)),
             StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, column, "")),
             StructureDialect::Postgres => {
-                statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote))
+                if coalesce_with_key {
+                    mysql_primary_key_column_clauses.push(build_mysql_existing_column_clause(column, ""));
+                } else if kingbase_mysql && super::column_alter::kingbase_auto_increment_changed(column) {
+                    let clause = build_mysql_existing_column_clause(column, "");
+                    statements.push(format!("ALTER TABLE {table} {clause};"));
+                } else {
+                    statements.extend(build_postgres_existing_column_sql(&table, column, identifier_quote));
+                }
             }
             StructureDialect::Oracle => {
                 if options.database_type == Some(crate::models::connection::DatabaseType::Iris) {
@@ -378,14 +412,27 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
                 if has_position_change { &position_clause } else { "" },
             )),
             StructureDialect::Informix => statements.extend(build_informix_existing_column_sql(&table, column)),
-            StructureDialect::SqlServer => statements.extend(build_sqlserver_existing_column_sql(
-                &table,
-                column,
-                options.schema.as_deref(),
-                &options.table_name,
-                options.driver_profile.as_deref(),
-                warnings,
-            )),
+            StructureDialect::SqlServer => {
+                if sqlserver_column_needs_computed_rebuild(column) {
+                    let dependencies = sqlserver_computed_rebuild_dependencies(options, &original.name);
+                    if !dependencies.is_empty() {
+                        warnings.push(format!(
+                            "Cannot rebuild SQL Server computed column \"{}\": drop dependent index or foreign key ({}) first.",
+                            original.name,
+                            dependencies.join(", ")
+                        ));
+                        continue;
+                    }
+                }
+                statements.extend(build_sqlserver_existing_column_sql(
+                    &table,
+                    column,
+                    options.schema.as_deref(),
+                    &options.table_name,
+                    options.driver_profile.as_deref(),
+                    warnings,
+                ))
+            }
             StructureDialect::Sqlite => statements.extend(build_sqlite_existing_column_sql(&table, column, warnings)),
             #[cfg(feature = "duckdb-sidecar")]
             StructureDialect::DuckDb => statements.extend(build_duckdb_existing_column_sql(&table, column)),
@@ -405,12 +452,30 @@ pub(super) fn build_column_sql(options: &TableStructureSqlOptions, warnings: &mu
         }
         clauses.append(&mut mysql_primary_key_column_clauses);
         if !change.new_names.is_empty() {
-            let pk_list = change
-                .new_names
+            let ordered_index = options
+                .indexes
                 .iter()
-                .map(|name| quote_ident(StructureDialect::Mysql, name))
-                .collect::<Vec<_>>()
-                .join(", ");
+                .filter_map(|index| index.original.as_ref())
+                .find(|original| {
+                    original.is_primary && (!original.key_directions.is_empty() || original.visibility.is_some())
+                })
+                .filter(|_| options.database_type == Some(DatabaseType::Mysql) && !change.old_ids.is_empty());
+            let pk_list = if let Some(primary) = ordered_index {
+                let Some(keys) = replacement_primary_key_parts(options, primary, StructureDialect::Mysql)
+                    .filter(|_| primary.key_metadata_complete)
+                else {
+                    warnings.push("Cannot rebuild the MySQL primary key with incomplete key metadata. Refresh the table structure and try again.".to_string());
+                    return Vec::new();
+                };
+                keys
+            } else {
+                change
+                    .new_names
+                    .iter()
+                    .map(|name| quote_ident_with(StructureDialect::Mysql, name, options.identifier_quote.as_deref()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             // A pure add may carry a user-supplied constraint name (stored as the
             // MySQL primary key index symbol). Replacing an existing key keeps the
             // anonymous form: MySQL cannot DROP a PK by symbol, so a rename would
@@ -441,6 +506,118 @@ fn appears_in_add_primary_key(column: &EditableStructureColumn) -> bool {
     column.is_primary_key && !column.marked_for_drop
 }
 
+/// Explicit ordered primary-key column list, present only when the caller
+/// supplied the field. `Some` always opts into strict validation; only `None`
+/// keeps the legacy table-order behaviour.
+fn explicit_primary_key_order(options: &TableStructureSqlOptions) -> Option<&[String]> {
+    options.primary_key_columns.as_deref()
+}
+
+fn primary_key_columns_mismatch_warning() -> String {
+    "Primary key column order does not match the current primary key columns. Refresh the table structure and try again."
+        .to_string()
+}
+
+/// Active primary-key members ordered by the explicit `primary_key_columns`
+/// list when one is supplied.
+///
+/// The list must name every active member exactly once by its exact draft SQL
+/// name (the same spelling the caller submits in `columns`), without blank
+/// entries: a stale, partial or loosely matched list is refused instead of
+/// silently emitting a different key order. Without an explicit list the
+/// historical table-order behaviour is preserved.
+pub(super) fn ordered_primary_key_columns(
+    options: &TableStructureSqlOptions,
+) -> Result<Vec<&EditableStructureColumn>, String> {
+    let members: Vec<&EditableStructureColumn> =
+        options.columns.iter().filter(|column| appears_in_add_primary_key(column)).collect();
+    let Some(order) = explicit_primary_key_order(options) else {
+        return Ok(members);
+    };
+    if order.len() != members.len() || order.iter().any(|name| clean(name).is_empty()) {
+        return Err(primary_key_columns_mismatch_warning());
+    }
+    let mut used = vec![false; members.len()];
+    let mut ordered = Vec::with_capacity(order.len());
+    for name in order {
+        // Explicit requests come from the same normalized names as `columns`;
+        // metadata compatibility matching belongs only to the persisted index map.
+        let matched = members
+            .iter()
+            .enumerate()
+            .find(|(index, column)| !used[*index] && column.name == *name)
+            .map(|(index, column)| (index, *column));
+        let Some((index, column)) = matched else {
+            return Err(primary_key_columns_mismatch_warning());
+        };
+        used[index] = true;
+        ordered.push(column);
+    }
+    Ok(ordered)
+}
+
+/// Draft column ids of the persisted primary-key members in the database's
+/// real key order. Prefers the introspected PRIMARY index columns (ordered by
+/// the server); falls back to the original table positions when no usable
+/// primary index metadata is present, matching the legacy table order.
+pub(super) fn original_primary_key_order_ids(options: &TableStructureSqlOptions) -> Vec<&str> {
+    let original_pk_columns: Vec<&EditableStructureColumn> =
+        options.columns.iter().filter(|column| was_primary_key_column(column)).collect();
+    if original_pk_columns.is_empty() {
+        return Vec::new();
+    }
+    if let Some(ordered) = options
+        .indexes
+        .iter()
+        .filter_map(|index| index.original.as_ref())
+        .find(|original| original.is_primary && !original.columns.is_empty())
+        .and_then(|primary| map_primary_index_column_ids(primary, &original_pk_columns))
+    {
+        return ordered;
+    }
+    let mut fallback = original_pk_columns;
+    fallback.sort_by_key(|column| column.original_position.unwrap_or(usize::MAX));
+    fallback.into_iter().map(|column| column.id.as_str()).collect()
+}
+
+fn map_primary_index_column_ids<'a>(
+    primary: &super::types::IndexInfo,
+    original_pk_columns: &[&'a EditableStructureColumn],
+) -> Option<Vec<&'a str>> {
+    if primary.columns.len() != original_pk_columns.len() {
+        return None;
+    }
+    let mut used = vec![false; original_pk_columns.len()];
+    let mut ordered = Vec::with_capacity(primary.columns.len());
+    for name in &primary.columns {
+        let target = clean(name);
+        let matched = original_pk_columns
+            .iter()
+            .enumerate()
+            .find(|(index, column)| {
+                !used[*index] && column.original.as_ref().is_some_and(|original| original.name == *name)
+            })
+            .or_else(|| {
+                original_pk_columns.iter().enumerate().find(|(index, column)| {
+                    !used[*index] && column.original.as_ref().is_some_and(|original| clean(&original.name) == target)
+                })
+            })
+            .or_else(|| {
+                original_pk_columns.iter().enumerate().find(|(index, column)| {
+                    !used[*index]
+                        && column
+                            .original
+                            .as_ref()
+                            .is_some_and(|original| clean(&original.name).eq_ignore_ascii_case(&target))
+                })
+            })?;
+        let (index, column) = matched;
+        used[index] = true;
+        ordered.push(column.id.as_str());
+    }
+    Some(ordered)
+}
+
 struct PrimaryKeyChange<'a> {
     old_ids: HashSet<&'a str>,
     new_ids: HashSet<&'a str>,
@@ -458,23 +635,79 @@ fn primary_key_change(options: &TableStructureSqlOptions) -> Option<PrimaryKeyCh
         .filter(|column| was_primary_key_column(column))
         .map(|column| column.id.as_str())
         .collect();
-    let new_ids: HashSet<&str> = options
-        .columns
-        .iter()
-        .filter(|column| appears_in_add_primary_key(column))
-        .map(|column| column.id.as_str())
-        .collect();
-    if old_ids == new_ids {
+    let new_columns = ordered_primary_key_columns(options).ok()?;
+    let new_ids: HashSet<&str> = new_columns.iter().map(|column| column.id.as_str()).collect();
+    // A pure reorder of an unchanged key is a real DDL change, but only when the
+    // draft explicitly carries a key order: legacy payloads derive the order from
+    // the physical table columns, and moving those columns is not a PK edit.
+    let order_changed = explicit_primary_key_order(options).is_some()
+        && old_ids == new_ids
+        && !old_ids.is_empty()
+        && original_primary_key_order_ids(options)
+            != new_columns.iter().map(|column| column.id.as_str()).collect::<Vec<_>>();
+    if old_ids == new_ids && !order_changed {
         return None;
     }
 
-    let new_names = options
+    let new_names = new_columns.iter().map(|column| column.name.as_str()).collect();
+    Some(PrimaryKeyChange { old_ids, new_ids, new_names })
+}
+
+/// Whether the primary-key ALTER will execute on a MyISAM table.
+///
+/// MyISAM supports AUTO_INCREMENT in a later key part (a grouped sequence),
+/// while InnoDB requires it to lead a key. The ALTER statements run before an
+/// engine change commits, so the persisted engine decides; only a persisted
+/// MyISAM table that is not being converted to another engine gets the
+/// relaxed rule. Unknown engines fail closed under the InnoDB rule.
+fn mysql_alter_allows_grouped_auto_increment(options: &TableStructureSqlOptions) -> bool {
+    let current_myisam =
+        options.original_mysql_engine.as_deref().is_some_and(|engine| engine.trim().eq_ignore_ascii_case("MyISAM"));
+    if !current_myisam {
+        return false;
+    }
+    !options.mysql_engine.as_deref().is_some_and(|engine| !engine.trim().eq_ignore_ascii_case("MyISAM"))
+}
+
+/// MySQL/InnoDB requires an AUTO_INCREMENT column to lead some index. When the
+/// draft sends an explicit key order, refuse a primary key that would leave an
+/// AUTO_INCREMENT key column without a leading key: the ALTER would fail with
+/// ERROR 1075, and coalescing the clauses cannot fix that final state. A draft
+/// that runs on MyISAM accepts the grouped key-part rule instead.
+fn mysql_auto_increment_primary_key_order_error(
+    options: &TableStructureSqlOptions,
+    change: &PrimaryKeyChange<'_>,
+) -> Option<String> {
+    if options.database_type != Some(DatabaseType::Mysql) || options.is_gaussdb_m_mode {
+        return None;
+    }
+    if explicit_primary_key_order(options).is_none() || change.new_names.is_empty() {
+        return None;
+    }
+    let grouped = mysql_alter_allows_grouped_auto_increment(options);
+    options
         .columns
         .iter()
-        .filter(|column| appears_in_add_primary_key(column))
-        .map(|column| column.name.as_str())
-        .collect();
-    Some(PrimaryKeyChange { old_ids, new_ids, new_names })
+        .filter(|column| {
+            appears_in_add_primary_key(column)
+                && column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false))
+        })
+        .find(|column| {
+            let leads_primary = change.new_names.first().is_some_and(|first| {
+                clean(first).eq_ignore_ascii_case(&clean(&column.name))
+            }) || (grouped
+                && change
+                    .new_names
+                    .iter()
+                    .any(|name| clean(name).eq_ignore_ascii_case(&clean(&column.name))));
+            !leads_primary && !mysql_column_leads_kept_index(options, column)
+        })
+        .map(|column| {
+            format!(
+                "AUTO_INCREMENT column \"{}\" must lead the primary key or another kept index. MySQL/InnoDB rejects this primary key order (ERROR 1075); move the column first or lead an index with it.",
+                column.name
+            )
+        })
 }
 
 fn unsupported_primary_key_change_warning(options: &TableStructureSqlOptions, change: &PrimaryKeyChange<'_>) -> String {
@@ -492,15 +725,21 @@ pub(super) fn validate_primary_key_change_scope(options: &TableStructureSqlOptio
         return vec![format!("Primary key column \"{}\" cannot be dropped from this editor.", original.name)];
     }
 
+    if let Err(message) = ordered_primary_key_columns(options) {
+        return vec![message];
+    }
+
     let Some(change) = primary_key_change(options) else { return Vec::new() };
     let capabilities = capabilities_for(options.database_type, options.driver_profile.as_deref());
     let supported =
         if change.old_ids.is_empty() { capabilities.add_primary_key } else { capabilities.alter_primary_key };
-    if supported {
-        Vec::new()
-    } else {
-        vec![unsupported_primary_key_change_warning(options, &change)]
+    if !supported {
+        return vec![unsupported_primary_key_change_warning(options, &change)];
     }
+    if let Some(warning) = mysql_auto_increment_primary_key_order_error(options, &change) {
+        return vec![warning];
+    }
+    Vec::new()
 }
 
 fn mysql_auto_increment_touches_primary_key(column: &EditableStructureColumn, change: &PrimaryKeyChange<'_>) -> bool {
@@ -532,18 +771,21 @@ fn mysql_orphans_auto_increment_column(
 /// swaps two column names cannot credit one column's index to the other.
 ///
 /// This applies the InnoDB rule that the auto column must *lead* an index. MyISAM also accepts
-/// it in a later position of a multi-column index; DBX has no engine information here, so such
-/// a table loses AUTO_INCREMENT rather than every InnoDB table keeping an invalid one.
+/// it in a later position of a multi-column index; a persisted MyISAM table that keeps its
+/// engine accepts grouped keys, while an unknown engine fails closed under the InnoDB rule.
 fn mysql_column_leads_kept_index(options: &TableStructureSqlOptions, column: &EditableStructureColumn) -> bool {
     let Some(original_name) = column.original.as_ref().map(|original| original.name.as_str()) else {
         return false;
     };
+    let grouped = mysql_alter_allows_grouped_auto_increment(options);
     options.indexes.iter().any(|index| {
         !index.marked_for_drop
-            && !has_existing_index_change(index)
+            && !has_existing_index_change_for_database(index, options.database_type)
             && index.original.as_ref().is_some_and(|original| {
                 !original.is_primary
-                    && original.columns.first().is_some_and(|first| clean(first).eq_ignore_ascii_case(original_name))
+                    && original.columns.iter().enumerate().any(|(position, name)| {
+                        (grouped || position == 0) && clean(name).eq_ignore_ascii_case(original_name)
+                    })
             })
     })
 }
@@ -556,6 +798,38 @@ fn without_auto_increment(column: &EditableStructureColumn) -> EditableStructure
     cleared
 }
 
+/// Keep sort directions attached to the persisted column identity even when
+/// a draft renames and reorders a composite primary key in the same change.
+fn replacement_primary_key_parts(
+    options: &TableStructureSqlOptions,
+    primary: &super::types::IndexInfo,
+    dialect: StructureDialect,
+) -> Option<String> {
+    let original: Vec<_> = options.columns.iter().filter(|column| was_primary_key_column(column)).collect();
+    let ids = map_primary_index_column_ids(primary, &original)?;
+    if ids.len() != primary.key_directions.len()
+        || primary.key_directions.iter().any(|dir| !matches!(dir.as_str(), "ASC" | "DESC"))
+    {
+        return None;
+    }
+    let mut keys = Vec::new();
+    for column in ordered_primary_key_columns(options).ok()? {
+        let name = quote_ident_with(dialect, &column.name, options.identifier_quote.as_deref());
+        let direction = if was_primary_key_column(column) {
+            let position = ids.iter().position(|id| *id == column.id)?;
+            &primary.key_directions[position]
+        } else {
+            "ASC"
+        };
+        if dialect == StructureDialect::Mysql && direction == "ASC" {
+            keys.push(name);
+        } else {
+            keys.push(format!("{name} {direction}"));
+        }
+    }
+    Some(keys.join(", "))
+}
+
 pub(super) fn build_primary_key_sql(
     options: &TableStructureSqlOptions,
     dialect: StructureDialect,
@@ -564,8 +838,10 @@ pub(super) fn build_primary_key_sql(
 ) -> Vec<String> {
     let capabilities = capabilities_for(options.database_type, options.driver_profile.as_deref());
 
-    // Membership by draft id (set equality): pure rename / local reorder of the same key
-    // columns is not a PK change. A draft that drops a PK column is also rejected here.
+    // Membership by draft id (set equality) plus the explicit key order when the
+    // draft carries one: a pure rename of the same key columns is not a PK change,
+    // but a reorder against the persisted key order is. A draft that drops a PK
+    // column is also rejected here.
     let Some(change) = primary_key_change(options) else { return Vec::new() };
 
     let supported =
@@ -577,14 +853,14 @@ pub(super) fn build_primary_key_sql(
 
     // PostgreSQL and SQL Server replace the persisted primary key by constraint name (neither
     // engine has a dependable default naming rule), so the name must come from index metadata.
-    let persisted_primary_key_name = match options.database_type {
+    let persisted_primary_key = match options.database_type {
         Some(DatabaseType::Postgres) | Some(DatabaseType::SqlServer) if !change.old_ids.is_empty() => {
             let mut primary_indexes = options
                 .indexes
                 .iter()
                 .filter_map(|index| index.original.as_ref().filter(|original| original.is_primary));
             match (primary_indexes.next(), primary_indexes.next()) {
-                (Some(primary_index), None) if !primary_index.name.is_empty() => Some(primary_index.name.as_str()),
+                (Some(primary_index), None) if !primary_index.name.is_empty() => Some(primary_index),
                 _ => {
                     let engine = if options.database_type == Some(DatabaseType::SqlServer) {
                         "SQL Server"
@@ -601,6 +877,24 @@ pub(super) fn build_primary_key_sql(
         _ => None,
     };
 
+    let persisted_primary_key_name = persisted_primary_key.map(|index| index.name.as_str());
+    let mut sqlserver_definition = None;
+    if dialect == StructureDialect::SqlServer && options.primary_key_columns.is_some() && !change.new_names.is_empty() {
+        if let Some(primary) = persisted_primary_key {
+            sqlserver_definition =
+                primary.index_type.as_deref().filter(|kind| matches!(*kind, "CLUSTERED" | "NONCLUSTERED")).and_then(
+                    |kind| {
+                        replacement_primary_key_parts(options, primary, dialect).map(|keys| format!("{kind} ({keys})"))
+                    },
+                );
+            if sqlserver_definition.is_none() {
+                warnings.push(
+                    "Cannot rebuild the SQL Server primary key without its index type and column directions. Refresh the table structure and try again.".to_string(),
+                );
+                return Vec::new();
+            }
+        }
+    }
     let mut statements = Vec::new();
     if !change.old_ids.is_empty() {
         let Some(drop_sql) = drop_primary_key_statement(dialect, table, options, persisted_primary_key_name) else {
@@ -615,12 +909,15 @@ pub(super) fn build_primary_key_sql(
 
     if !change.new_names.is_empty() {
         let identifier_quote = options.identifier_quote.as_deref();
-        let pk_list = change
-            .new_names
-            .iter()
-            .map(|name| quote_ident_with(dialect, name, identifier_quote))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let definition = sqlserver_definition.unwrap_or_else(|| {
+            let pk_list = change
+                .new_names
+                .iter()
+                .map(|name| quote_ident_with(dialect, name, identifier_quote))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("({pk_list})")
+        });
         // DM8: ADD [CONSTRAINT name] PRIMARY KEY; anonymous form matches Navicat/DBeaver/MySQL editors.
         // A pure add (no previous key to replace) may carry a user-supplied name; a replacement
         // keeps the persisted name so Postgres/SqlServer DROP + ADD stays on the same constraint.
@@ -631,7 +928,7 @@ pub(super) fn build_primary_key_sql(
                 .map(|name| format!("CONSTRAINT {} ", quote_ident_with(dialect, name, identifier_quote)))
                 .unwrap_or_default()
         };
-        statements.push(format!("ALTER TABLE {table} ADD {constraint}PRIMARY KEY ({pk_list});"));
+        statements.push(format!("ALTER TABLE {table} ADD {constraint}PRIMARY KEY {definition};"));
     }
 
     statements
@@ -702,36 +999,35 @@ fn drop_primary_key_statement(
     }
 }
 
-fn has_sqlserver_identity(column: &EditableStructureColumn) -> bool {
-    column.extra.as_ref().is_some_and(|extra| extra.auto_increment.unwrap_or(false) || extra.identity.is_some())
-}
-
-fn is_sqlserver_identity_compatible_type(data_type: &str) -> bool {
-    let trimmed = data_type.trim();
-    let (base_type, params) = match trimmed.find('(') {
-        Some(open_index) => {
-            let close_index = trimmed.rfind(')').unwrap_or(trimmed.len());
-            (&trimmed[..open_index], trimmed.get(open_index + 1..close_index).unwrap_or(""))
+fn sqlserver_computed_rebuild_dependencies(options: &TableStructureSqlOptions, column_name: &str) -> Vec<String> {
+    let mut dependencies = Vec::new();
+    for index in &options.indexes {
+        let Some(original) = index.original.as_ref() else {
+            continue;
+        };
+        if original.is_primary {
+            continue;
         }
-        None => (trimmed, ""),
-    };
-    let normalized = base_type.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
-    if matches!(normalized.as_str(), "tinyint" | "smallint" | "int" | "integer" | "bigint") {
-        return true;
+        let references_column = original
+            .columns
+            .iter()
+            .chain(original.included_columns.iter().flatten())
+            .any(|candidate| clean(candidate).eq_ignore_ascii_case(column_name));
+        if references_column && !dependencies.iter().any(|existing| existing == &original.name) {
+            dependencies.push(original.name.clone());
+        }
     }
-    if !matches!(normalized.as_str(), "decimal" | "numeric") {
-        return false;
+    for fk in &options.foreign_keys {
+        let Some(original) = fk.original.as_ref() else {
+            continue;
+        };
+        let references_column =
+            original.column.split(',').any(|candidate| clean(candidate).eq_ignore_ascii_case(column_name));
+        if references_column && !dependencies.iter().any(|existing| existing == &original.name) {
+            dependencies.push(original.name.clone());
+        }
     }
-    let normalized_params = params.split_whitespace().collect::<String>();
-    if normalized_params.is_empty() {
-        return true;
-    }
-    let parts = normalized_params.split(',').collect::<Vec<_>>();
-    match parts.as_slice() {
-        [precision] => precision.parse::<u32>().is_ok(),
-        [precision, scale] => precision.parse::<u32>().is_ok() && *scale == "0",
-        _ => false,
-    }
+    dependencies
 }
 
 pub(super) fn build_add_column_sql(

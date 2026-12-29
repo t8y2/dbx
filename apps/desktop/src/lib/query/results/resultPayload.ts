@@ -88,6 +88,7 @@ export function releaseResultObjectPayload(result: QueryResult): void {
   result.sourceQualifier = undefined;
   result.sourceName = undefined;
   result.sourceStatement = undefined;
+  result.sourcePreamble = undefined;
 }
 
 export function assignDisplayedResult(tab: QueryTab, result: QueryResult) {

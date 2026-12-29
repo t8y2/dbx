@@ -5345,6 +5345,37 @@ fn sqlserver_reseed_existing_identity_column_emits_dbcc_checkident_without_alter
 }
 
 #[test]
+fn sqlserver_reseed_preserves_identity_parameters_omitted_by_the_editor() {
+    for legacy in [false, true] {
+        for current in ["42", "100"] {
+            let mut id =
+                existing_sqlserver_identity_column(9007199254740993, -9007199254740993, Some("42"), Some(current));
+            if legacy {
+                let original = id.original.as_mut().unwrap();
+                original.identity_seed = None;
+                original.identity_increment = None;
+            }
+            let identity = id.extra.as_mut().unwrap().identity.as_mut().unwrap();
+            identity.seed = None;
+            identity.increment = None;
+            let result =
+                build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id.clone()]));
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            if current == "42" {
+                assert!(result.statements.is_empty());
+            } else {
+                assert_eq!(result.statements, vec!["DBCC CHECKIDENT (N'[dbo].[orders]', RESEED, 100);"]);
+            }
+
+            id.extra.as_mut().unwrap().identity.as_mut().unwrap().increment = Some(1);
+            let changed =
+                build_table_structure_change_sql(sqlserver_structure_options(Some("dbo"), "orders", vec![id]));
+            assert!(changed.warnings.iter().any(|warning| warning.contains("Changing SQL Server IDENTITY")));
+        }
+    }
+}
+
+#[test]
 fn sqlserver_reseed_supports_zero_negative_and_previously_null_identity_values() {
     for (orig, draft, expected) in [
         (Some("42"), Some("0"), "0"),

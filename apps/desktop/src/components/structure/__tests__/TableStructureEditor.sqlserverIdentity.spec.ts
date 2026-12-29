@@ -313,6 +313,21 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
     document.body.innerHTML = "";
   });
 
+  it.each([false, true])("displays exact read-only identity parameters outside the safe integer range (legacy %s)", async (legacy) => {
+    const columns = sqlserverColumns();
+    const seed = "9007199254740993";
+    const increment = "-9007199254740993";
+    Object.assign(columns[0], {
+      extra: legacy ? `identity(${seed},${increment})` : "identity(1,1)",
+      identity_seed: legacy ? null : seed,
+      identity_increment: legacy ? null : increment,
+    });
+
+    const root = await mountSqlServerEditor(columns);
+    expect(root.querySelector<HTMLInputElement>("[data-sqlserver-identity-seed]")!.value).toBe(seed);
+    expect(root.querySelector<HTMLInputElement>("[data-sqlserver-identity-increment]")!.value).toBe(increment);
+  });
+
   it("displays existing seed, increment, and current identity value while keeping seed/increment read-only", async () => {
     const root = await mountSqlServerEditor(sqlserverColumns("42"));
 
@@ -391,7 +406,7 @@ describe("TableStructureEditor SQL Server identity metadata and reseed", () => {
   it("allows editing seed/increment on new SQL Server columns and enforces one identity column per table", async () => {
     const root = await mountSqlServerEditor([], true);
 
-    const checkboxes = Array.from(root.querySelectorAll<HTMLInputElement>('td [data-structure-extended-properties] input[type="checkbox"]'));
+    const checkboxes = Array.from(root.querySelectorAll<HTMLInputElement>("[data-sqlserver-identity-checkbox]"));
     expect(checkboxes).toHaveLength(2);
     expect(checkboxes[0].disabled).toBe(false);
     expect(checkboxes[1].disabled).toBe(false);

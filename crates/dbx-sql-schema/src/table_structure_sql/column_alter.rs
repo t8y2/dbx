@@ -283,7 +283,7 @@ fn original_has_identity(extra: &str) -> bool {
     extra.to_lowercase().contains("identity")
 }
 
-fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> {
+fn sqlserver_identity_values(extra: &str) -> Option<(Option<&str>, Option<&str>)> {
     let lower = extra.to_lowercase();
     let identity_index = lower.find("identity")?;
     let after_identity = extra.get(identity_index + "identity".len()..)?.trim_start();
@@ -292,16 +292,16 @@ fn sqlserver_identity_values(extra: &str) -> Option<(Option<i64>, Option<i64>)> 
     }
     let close_index = after_identity.find(')')?;
     let args = &after_identity[1..close_index];
-    let mut parts = args.split(',').map(|part| part.trim().parse::<i64>().ok());
-    Some((parts.next().flatten(), parts.next().flatten()))
+    let mut parts = args.split(',').map(str::trim);
+    Some((parts.next(), parts.next()))
 }
 
 fn sqlserver_identity_matches_original(identity: &super::types::ColumnIdentity, original_extra: &str) -> bool {
     let Some((original_seed, original_increment)) = sqlserver_identity_values(original_extra) else {
         return false;
     };
-    identity.seed.unwrap_or(1) == original_seed.unwrap_or(1)
-        && identity.increment.unwrap_or(1) == original_increment.unwrap_or(1)
+    identity.seed.unwrap_or(1) == original_seed.and_then(|s| s.parse().ok()).unwrap_or(1)
+        && identity.increment.unwrap_or(1) == original_increment.and_then(|s| s.parse().ok()).unwrap_or(1)
 }
 
 fn parse_i64_after_phrase(value: &str, lower: &str, phrase: &str) -> Option<i64> {
@@ -1223,28 +1223,18 @@ fn sqlserver_identity_matches_original_column(
     identity: &super::types::ColumnIdentity,
     original: &super::types::ColumnInfo,
 ) -> bool {
-    let fallback = original.extra.as_deref().and_then(sqlserver_identity_values);
-    let seed_matches = match original.identity_seed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(orig_seed) => match orig_seed.parse::<i64>() {
-            Ok(parsed) => identity.seed.unwrap_or(1) == parsed,
-            Err(_) => identity.seed.is_none(),
-        },
-        None => match fallback {
-            Some((orig_seed, _)) => identity.seed.unwrap_or(1) == orig_seed.unwrap_or(1),
-            None => identity.seed.unwrap_or(1) == 1,
-        },
+    // The editor omits read-only parameters outside JavaScript's safe integer range.
+    // Only an explicit draft value can change the definition of an existing column.
+    let matches = |draft: Option<i64>, structured: Option<&str>, legacy: Option<&str>| {
+        let Some(value) = draft else {
+            return true;
+        };
+        let raw = structured.map(str::trim).filter(|s| !s.is_empty()).or(legacy);
+        raw.unwrap_or("1").parse::<i64>() == Ok(value)
     };
-    let increment_matches = match original.identity_increment.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(orig_inc) => match orig_inc.parse::<i64>() {
-            Ok(parsed) => identity.increment.unwrap_or(1) == parsed,
-            Err(_) => identity.increment.is_none(),
-        },
-        None => match fallback {
-            Some((_, orig_inc)) => identity.increment.unwrap_or(1) == orig_inc.unwrap_or(1),
-            None => identity.increment.unwrap_or(1) == 1,
-        },
-    };
-    seed_matches && increment_matches
+    let (seed, increment) = original.extra.as_deref().and_then(sqlserver_identity_values).unwrap_or_default();
+    matches(identity.seed, original.identity_seed.as_deref(), seed)
+        && matches(identity.increment, original.identity_increment.as_deref(), increment)
 }
 
 fn normalize_sqlserver_identity_reseed_value(raw: &str) -> Result<String, ()> {

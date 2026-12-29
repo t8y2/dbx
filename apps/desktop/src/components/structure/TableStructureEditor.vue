@@ -169,7 +169,7 @@ import {
   type TablePartitionSqlOptions,
 } from "@/lib/table/tableStructureEditorSql";
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
-import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
+import { isSqlServerIdentityReseedInputValid, isSqlServerIdentityReseedModified, parseSqlServerIdentityInfo, translateSqlServerIdentityWarning } from "@/lib/table/sqlServerIdentity";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
@@ -5738,17 +5738,11 @@ function sqlServerIdentityCheckboxTitle(column: EditableStructureColumn): string
 }
 
 function sqlServerIdentitySeedDisplay(column: EditableStructureColumn): string {
-  if (column.original) {
-    return column.original.identity_seed?.trim() || column.extra.identity?.seed?.toString() || "1";
-  }
-  return column.extra.identity?.seed?.toString() ?? "1";
+  return parseSqlServerIdentityInfo(column.original)?.seed ?? column.extra.identity?.seed?.toString() ?? "1";
 }
 
 function sqlServerIdentityIncrementDisplay(column: EditableStructureColumn): string {
-  if (column.original) {
-    return column.original.identity_increment?.trim() || column.extra.identity?.increment?.toString() || "1";
-  }
-  return column.extra.identity?.increment?.toString() ?? "1";
+  return parseSqlServerIdentityInfo(column.original)?.increment ?? column.extra.identity?.increment?.toString() ?? "1";
 }
 
 function sqlServerIdentityOriginalCurrent(column: EditableStructureColumn): string | null {
@@ -10321,7 +10315,14 @@ watch(
                               <!-- SQL Server: IDENTITY -->
                               <template v-else-if="structureDialect === 'sqlserver'">
                                 <label :class="[structurePropertyLabelClass, 'shrink-0']" :title="sqlServerIdentityCheckboxTitle(column)">
-                                  <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
+                                  <input
+                                    data-sqlserver-identity-checkbox
+                                    :checked="isSqlServerIdentityChecked(column)"
+                                    type="checkbox"
+                                    :class="[structureCheckboxClass, 'shrink-0']"
+                                    :disabled="!canEditSqlServerIdentity(column)"
+                                    @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)"
+                                  />
                                   <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
                                 </label>
                                 <template v-if="isSqlServerIdentityChecked(column)">

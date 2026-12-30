@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import PostgresForeignTableOptionsEditor from "@/components/structure/PostgresForeignTableOptionsEditor.vue";
+import { readGaussTableInfo } from "@/lib/database/gaussdbTableInfo";
 import { buildPostgresForeignTableOptions, emptyPostgresForeignTableDraft, restorePostgresForeignTableDraft, supportsPostgresForeignTableCreation } from "@/lib/table/postgresForeignTable";
 import { Compartment } from "@codemirror/state";
 import { keymap as codeMirrorKeymap } from "@codemirror/view";
@@ -131,7 +132,7 @@ import { loadSqlFunctionHighlight } from "@/lib/editor/codemirrorSqlFunctionHigh
 import { useToast } from "@/composables/useToast";
 import { fetchNamespaceOptionsForConnection, fetchCatalogNamespaceOptions, namespaceOptionsAreSchemas, normalizedQueryTabCatalog, selectedQueryCatalogName } from "@/composables/useDatabaseOptions";
 import { schemaOptionsForConnection } from "@/composables/useSchemaOptions";
-import { connectionIsDorisFamilyCatalogCapable, isSchemaAware } from "@/lib/database/databaseFeatureSupport";
+import { canReadTableOwner, connectionIsDorisFamilyCatalogCapable, isSchemaAware } from "@/lib/database/databaseFeatureSupport";
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
 import { type SqlHighlighter, createShikiSqlHighlighter } from "@/lib/sql/sqlHighlighter";
 import { joinSqlStatementsForScript } from "@/lib/sql/sqlBatchScript";
@@ -2424,7 +2425,7 @@ function columnTypeFilterLabel(column: EditableStructureColumn): string {
   // ClickHouse wrappers carry the actual type: Nullable(Date) and Nullable(String)
   // represent different options even though their outer type is the same.
   const type = dbType === "clickhouse" ? column.dataType : dataTypeBaseInputValue(dbType, column.dataType);
-  return gaussdbMDataTypeDisplayName(type).trim();
+  return gaussdbDataTypeDisplayName(type).trim();
 }
 
 function matchesColumnTypeFilter(column: EditableStructureColumn): boolean {
@@ -2606,7 +2607,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
     case "name":
       return column.name;
     case "type":
-      return gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType.value, column.dataType));
+      return gaussdbDataTypeDisplayName(dataTypeBaseInputValue(databaseType.value, column.dataType));
     case "length": {
       if (isMysqlEnumDataType(databaseType.value, column.dataType)) return (column.enumValues ?? []).join(", ");
       if (isPostgresGeometryDataType(databaseType.value, column.dataType)) {
@@ -2828,13 +2829,16 @@ const mysqlTableEngineOptions = ref<string[]>([]);
 const mysqlTableEngineLoading = ref(false);
 const mysqlTableEngineLoadError = ref("");
 const tableOwner = ref("");
+const gaussSchemaOwner = ref("");
+const gaussCompatibility = ref("");
 const originalTableOwner = ref("");
 const tableOwnerLoading = ref(false);
 const tableOwnerLoadError = ref("");
 const tableOwnerRoles = ref<string[]>([]);
 const tableOwnerRolesLoading = ref(false);
 const tableOwnerRolesLoadError = ref("");
-const supportsTableOwner = computed(() => !isCreateMode.value && databaseType.value === "postgres");
+const showTableOwner = computed(() => !isCreateMode.value && canReadTableOwner(databaseType.value, connection.value));
+const canEditTableOwner = computed(() => !isCreateMode.value && databaseType.value === "postgres");
 const primaryKeyName = ref("");
 const existingPrimaryKeyDraft = ref<ExistingPrimaryKeyChange>();
 const existingPrimaryKeyPlan = shallowRef<OceanbasePrimaryKeyPlan>();
@@ -3915,7 +3919,7 @@ function hasPendingStructureChanges(includeExistingPrimaryKey = true, includeOra
     partitionOperations.value.length > 0 ||
     mysqlTableEngine.value.toLowerCase() !== originalMysqlTableEngine.value.toLowerCase() ||
     (canBuildMysqlAutoIncrement.value && mysqlAutoIncrementValue.value !== originalMysqlAutoIncrementValue.value) ||
-    (supportsTableOwner.value && tableOwner.value.trim() !== originalTableOwner.value.trim())
+    (canEditTableOwner.value && tableOwner.value.trim() !== originalTableOwner.value.trim())
   );
 }
 
@@ -3985,12 +3989,15 @@ function dataTypeTooltip(option: string): string | undefined {
   return undefined;
 }
 
-function gaussdbMDataTypeDisplayName(option: string): string {
+function gaussdbDataTypeDisplayName(option: string): string {
   if (databaseType.value === "gaussdb") {
     const conn = connection.value;
     if (conn?.driver_profile?.toLowerCase() === "gaussdb-m") {
       return gaussdbMTypeDisplayName(option);
     }
+    // The native PG protocol reports the long alias. Change the label only,
+    // retaining the original type and length in the draft and DDL comparison.
+    return option.replace(/^character\s+varying(?=\s*(?:\(|$))/i, "varchar");
   }
   return option;
 }
@@ -4479,7 +4486,7 @@ async function refreshSqlPreview() {
             : tableCharsetChange
               ? api.buildTableStructureChangeSql(options, undefined, tableCharsetChange)
               : api.buildTableStructureChangeSql(options),
-      supportsTableOwner.value
+      canEditTableOwner.value
         ? api.buildTableOwnerChangeSql({
             databaseType: databaseType.value,
             ...(options.identifierQuote !== undefined ? { identifierQuote: options.identifierQuote } : {}),
@@ -4676,6 +4683,8 @@ function resetState() {
   mysqlTableEngineLoadError.value = "";
   mysqlTableDefaultCollation.value = "";
   tableOwner.value = "";
+  gaussSchemaOwner.value = "";
+  gaussCompatibility.value = "";
   originalTableOwner.value = "";
   tableOwnerLoadRequestId += 1;
   tableOwnerLoading.value = false;
@@ -4907,17 +4916,30 @@ async function loadTableOwner(force = false, preserveDraft = false) {
   const schema = metadataSchema.value;
   const tableName = props.tableName;
   const catalog = props.catalog;
-  if (!supportsTableOwner.value || !connectionId || !database || !schema || !tableName) return;
+  if (!showTableOwner.value || !connectionId || !database || !schema || !tableName) return;
   const requestId = ++tableOwnerLoadRequestId;
+  gaussSchemaOwner.value = "";
+  gaussCompatibility.value = "";
   tableOwnerLoading.value = true;
   tableOwnerLoadError.value = "";
   try {
     await store.ensureConnected(connectionId);
-    const result = await loadObjectMetadataFacet({ connectionId, database, schema, tableName, catalog, queryTimeoutSecs: store.getConfig(connectionId)?.query_timeout_secs }, "owner", () => api.getTableOwner(connectionId, database, schema, tableName), { force });
     if (requestId !== tableOwnerLoadRequestId) return;
-    const owner = result.value || "";
+    let owner: string;
+    if (databaseType.value === "gaussdb") {
+      if (!showTableOwner.value) return;
+      const info = await readGaussTableInfo(connectionId, database, schema, tableName);
+      if (requestId !== tableOwnerLoadRequestId) return;
+      gaussSchemaOwner.value = info.schemaOwner;
+      gaussCompatibility.value = info.compatibility;
+      owner = info.owner || "";
+    } else {
+      const result = await loadObjectMetadataFacet({ connectionId, database, schema, tableName, catalog, queryTimeoutSecs: store.getConfig(connectionId)?.query_timeout_secs }, "owner", () => api.getTableOwner(connectionId, database, schema, tableName), { force });
+      if (requestId !== tableOwnerLoadRequestId) return;
+      owner = result.value || "";
+    }
     originalTableOwner.value = owner;
-    if (!preserveDraft) tableOwner.value = owner;
+    if (!preserveDraft || !canEditTableOwner.value) tableOwner.value = owner;
     loadedMetadataFacets.add("owner");
   } catch (error: any) {
     if (requestId !== tableOwnerLoadRequestId) return;
@@ -4930,7 +4952,7 @@ async function loadTableOwner(force = false, preserveDraft = false) {
 async function loadTableOwnerRoles() {
   const connectionId = props.connectionId;
   const database = props.database;
-  if (!supportsTableOwner.value || !connectionId || !database) return;
+  if (!canEditTableOwner.value || !connectionId || !database) return;
   const requestId = ++tableOwnerRolesLoadRequestId;
   tableOwnerRolesLoading.value = true;
   tableOwnerRolesLoadError.value = "";
@@ -9014,8 +9036,8 @@ onActivated(() => {
   observeStructureHorizontalScroller();
   void loadDynamicDataTypeOptions();
   void loadCharsetMetadata();
-  if (supportsTableOwner.value && !loadedMetadataFacets.has("owner")) void loadTableOwner(false, props.draft?.tableOwner !== undefined);
-  if (supportsTableOwner.value && !tableOwnerRolesLoading.value && tableOwnerRoles.value.length === 0 && !tableOwnerRolesLoadError.value) void loadTableOwnerRoles();
+  if (showTableOwner.value && !loadedMetadataFacets.has("owner")) void loadTableOwner(false, props.draft?.tableOwner !== undefined);
+  if (canEditTableOwner.value && !tableOwnerRolesLoading.value && tableOwnerRoles.value.length === 0 && !tableOwnerRolesLoadError.value) void loadTableOwnerRoles();
   if (supportsMysqlEngine.value && !mysqlTableEngineLoading.value && mysqlTableEngineOptions.value.length === 0 && !mysqlTableEngineLoadError.value) {
     void loadMysqlTableEngine(props.draft?.mysqlTableEngine !== undefined);
   }
@@ -9794,12 +9816,13 @@ watch(
       </div>
     </div>
 
-    <div v-if="supportsTableOwner" class="flex shrink-0 items-center gap-2">
+    <div v-if="showTableOwner" class="flex shrink-0 items-center gap-2">
       <label class="flex shrink-0 items-center gap-1 font-medium text-muted-foreground">
         <UserRound :class="structureIconClass" />
         {{ t("structureEditor.owner") }}
       </label>
       <SearchableSelect
+        v-if="canEditTableOwner"
         v-model="tableOwner"
         :options="tableOwnerOptions"
         :placeholder="t('structureEditor.ownerPlaceholder')"
@@ -9813,6 +9836,7 @@ watch(
         :trigger-class="[structureMonoControlClass, 'w-[220px] max-w-[220px]']"
         data-owner-select
       />
+      <span v-else-if="tableOwner && !tableOwnerLoading && !tableOwnerLoadError" class="max-w-[220px] truncate font-mono" :title="tableOwner">{{ tableOwner }}</span>
       <Loader2 v-if="tableOwnerLoading" :class="[structureIconClass, 'animate-spin text-muted-foreground']" />
       <Tooltip v-else-if="tableOwnerLoadError">
         <TooltipTrigger as-child>
@@ -9826,6 +9850,11 @@ watch(
         </TooltipTrigger>
         <TooltipContent>{{ t("structureEditor.ownerRolesLoadFailed", { message: tableOwnerRolesLoadError }) }}</TooltipContent>
       </Tooltip>
+      <template v-if="databaseType === 'gaussdb'">
+        <span v-if="gaussSchemaOwner" class="text-muted-foreground">{{ t("common.schema") }} · {{ t("structureEditor.owner") }}</span>
+        <span v-if="gaussSchemaOwner" class="max-w-[180px] truncate font-mono" :title="gaussSchemaOwner">{{ gaussSchemaOwner }}</span>
+        <span v-if="gaussCompatibility" class="text-muted-foreground" title="pg_database.datcompatibility">{{ gaussCompatibility }}</span>
+      </template>
     </div>
 
     <div v-if="loading" class="flex min-h-0 flex-1 items-center justify-center gap-2 text-[length:var(--structure-font-size)] text-muted-foreground">
@@ -10389,7 +10418,7 @@ watch(
                               </span>
                             </div>
                           </td>
-                          <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
+                          <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbDataTypeDisplayName(column.dataType) || undefined">
                             <SearchableSelect
                               v-if="!isColumnTypeDisabled(column)"
                               :defer-popup="embeddedShell"
@@ -10401,7 +10430,7 @@ watch(
                               :loading-text="t('common.loading')"
                               :allow-custom="true"
                               :option-tooltip="dataTypeTooltip"
-                              :display-name="gaussdbMDataTypeDisplayName"
+                              :display-name="gaussdbDataTypeDisplayName"
                               :trigger-class="[structureControlClass, 'w-full']"
                               :content-style="structureDensityStyle"
                               item-class="text-[length:var(--structure-font-size)]"
@@ -10417,7 +10446,7 @@ watch(
                             <Input
                               v-else
                               :model-value="
-                                isSqlServerComputedChecked(column) ? (column.dataType ? gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType)) : t('structureEditor.computedTypeAuto')) : gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))
+                                isSqlServerComputedChecked(column) ? (column.dataType ? gaussdbDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType)) : t('structureEditor.computedTypeAuto')) : gaussdbDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))
                               "
                               :title="isSqlServerComputedChecked(column) ? t('structureEditor.sqlServerComputedTypeHint') : undefined"
                               :class="[structureControlClass, 'w-full']"

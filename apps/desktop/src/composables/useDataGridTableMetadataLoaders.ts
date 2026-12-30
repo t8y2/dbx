@@ -1,3 +1,5 @@
+import { readGaussTableInfo } from "@/lib/database/gaussdbTableInfo";
+import { canReadTableOwner } from "@/lib/database/databaseFeatureSupport";
 import { computed, getCurrentScope, onScopeDispose, ref, watch, type ComputedRef, type Ref } from "vue";
 import * as api from "@/lib/backend/api";
 import { isSchemaAware } from "@/lib/database/databaseCapabilities";
@@ -218,14 +220,17 @@ export function useDataGridTableMetadataLoaders(options: DataGridTableMetadataLo
   }
 
   async function fetchTableOwner(force = false) {
-    if (options.resolvedDatabaseType.value !== "postgres" || !props.connectionId || !props.database || !props.tableMeta?.schema || !props.tableMeta.tableName) return;
+    if (!props.connectionId || !props.database || !props.tableMeta?.schema || !props.tableMeta.tableName || !canReadTableOwner(options.resolvedDatabaseType.value, options.connectionStore.getConfig(props.connectionId))) return;
     const request = tableRequest();
     if (!request) return;
+    const gauss = options.resolvedDatabaseType.value === "gaussdb";
     const requestGeneration = ++state.tableOwnerRequestGeneration.value;
     state.tableOwnerLoading.value = true;
     state.tableOwnerError.value = "";
     try {
-      const result = await loadObjectMetadataFacet(request, "owner", () => api.getTableOwner(request.connectionId, request.database, request.schema, request.tableName), { force });
+      const result = await loadObjectMetadataFacet(request, "owner", async () => (gauss ? (await readGaussTableInfo(request.connectionId, request.database, request.schema, request.tableName)).owner : api.getTableOwner(request.connectionId, request.database, request.schema, request.tableName)), {
+        force,
+      });
       if (requestGeneration !== state.tableOwnerRequestGeneration.value) return;
       state.tableOwner.value = result.value;
     } catch (error: any) {

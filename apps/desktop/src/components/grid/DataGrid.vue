@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import QueryTimingDetails from "./QueryTimingDetails.vue";
+import { canReadTableOwner } from "@/lib/database/databaseFeatureSupport";
 import { applyTableDdlPreviewPreferences } from "@/lib/sql/ddlDisplay";
 import { ddlTextPreferencesFrom, type DdlTextPreferences } from "@/lib/sql/ddlTextPreferences";
 import { sqlFormatDialectForDbType } from "@/lib/sql/sqlFormatter";
@@ -15452,7 +15453,7 @@ const tableOverviewComment = ref<string | null>(null);
 const tableOverviewLoading = ref(false);
 const tableOverviewLoaded = ref(false);
 const tableOverviewRequestGeneration = ref(0);
-const canShowTableOwner = computed(() => resolvedDatabaseType.value === "postgres" && !!props.connectionId && !!props.database && !!props.tableMeta?.schema && !!props.tableMeta?.tableName);
+const canShowTableOwner = computed(() => canReadTableOwner(resolvedDatabaseType.value, resolvedConnectionConfig.value) && !!props.connectionId && !!props.database && !!props.tableMeta?.schema && !!props.tableMeta?.tableName);
 
 function scrollDdlSearchMatchIntoView(match: HTMLElement) {
   const pre = ddlPreRef.value;

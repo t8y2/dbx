@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     name: "Dameng",
     db_type: "dameng",
     driver_label: "Dameng",
+    driver_profile: "",
   },
   ensureConnected: vi.fn(),
   connectionIdentifierQuote: vi.fn(),
@@ -325,7 +326,7 @@ function draftWithColumns(count: number) {
 }
 
 async function mountEditor(
-  databaseType: "mysql" | "sqlserver" | "postgres" | "sqlite" | "oracle" | "oceanbase-oracle" | "iris" | "dameng" | "duckdb" | "informix" | "clickhouse" | "saphana" | "kingbase",
+  databaseType: "mysql" | "sqlserver" | "postgres" | "gaussdb" | "sqlite" | "oracle" | "oceanbase-oracle" | "iris" | "dameng" | "duckdb" | "informix" | "clickhouse" | "saphana" | "kingbase",
   isPrimaryKey = false,
   options: {
     database?: string;
@@ -1486,6 +1487,51 @@ describe("TableStructureEditor metadata loading", () => {
     await vi.waitFor(() => expect(mocks.loadObjectMetadataFacet).toHaveBeenCalledTimes(expectedFacets.length));
     expect(mocks.loadObjectMetadataFacet.mock.calls.map((call) => call[1]).sort()).toEqual([...expectedFacets].sort());
     expect(mocks.loadObjectDdl).not.toHaveBeenCalled();
+  });
+
+  it("shows the native GaussDB owner read-only without requesting an owner change", async () => {
+    mocks.executeQuery.mockResolvedValue({ rows: [["app_user", "schema_owner", "PG"]] });
+    const root = await mountEditor("gaussdb");
+    await vi.waitFor(() => expect(root.textContent).toContain("app_user"));
+    expect(mocks.getTableOwner).not.toHaveBeenCalled();
+    expect(root.querySelector("[data-owner-select]")).toBeNull();
+    expect(mocks.buildTableOwnerChangeSql).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["A", "Oracle (A)"],
+    ["PG", "PostgreSQL (PG)"],
+  ])("shows GaussDB schema owner and %s compatibility without changing the column draft", async (mode, label) => {
+    mocks.executeQuery.mockResolvedValue({ rows: [["app_user", "sys_owner", mode]] });
+    const state = draft();
+    state.columns[0]!.dataType = "character varying(60)";
+    state.columns[0]!.original.data_type = "character varying(60)";
+    const root = await mountEditor("gaussdb", false, { draftOverride: state });
+    await vi.waitFor(() => expect(root.textContent).toContain("sys_owner"));
+    expect(root.textContent).toContain(label);
+    expect(root.querySelector(".structure-column-data-type")?.getAttribute("title")).toBe("varchar(60)");
+    expect(state.columns[0]!.dataType).toBe("character varying(60)");
+    expect(mocks.executeQuery.mock.calls.find((call) => call[2].includes("datcompatibility"))?.[2]).toContain("n.nspname = E'SYSDBA'");
+  });
+
+  it("keeps table ownership visible when the GaussDB system catalog is unavailable", async () => {
+    mocks.executeQuery.mockRejectedValue(new Error("catalog unavailable"));
+    const root = await mountEditor("gaussdb");
+    await vi.waitFor(() => expect(root.textContent).toContain("app_user"));
+    expect(root.textContent).not.toContain("Oracle (A)");
+    expect(root.textContent).not.toContain("PostgreSQL (PG)");
+  });
+
+  it("does not read a PostgreSQL table owner for the GaussDB M driver", async () => {
+    mocks.connection.driver_profile = "GAUSSDB-M";
+    try {
+      const root = await mountEditor("gaussdb");
+      expect(root.textContent).not.toContain("app_user");
+      expect(mocks.loadObjectMetadataFacet.mock.calls.map((call) => call[1])).not.toContain("owner");
+      expect(mocks.executeQuery.mock.calls.some((call) => call[2].includes("datcompatibility"))).toBe(false);
+    } finally {
+      mocks.connection.driver_profile = "";
+    }
   });
 
   it("preserves exact PostgreSQL owner names and includes an owner change in the SQL preview", async () => {

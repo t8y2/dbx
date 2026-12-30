@@ -4,6 +4,11 @@ import { canEditTableStructure } from "@/lib/table/tableStructureCapabilities";
 import { CLEARABLE_QUERY_SCHEMA_TYPES, DATABASE_OBJECT_TREE_TYPES, DATABASE_SCHEMA_QUALIFIED_TYPES, FETCH_FIRST_TYPES, PG_LIKE_STRUCTURE_TYPES, PG_VACUUM_TYPES, SCHEMA_AWARE_TYPES, SHOW_SYSTEM_DATABASES_TYPES, SINGLE_DATABASE_TYPES, TREE_SCHEMA_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { supportsRegisteredConnectionScopedQueryExecution, supportsRegisteredQueryTargetDatabaseListing, usesRegisteredConnectionOnlyQueryTarget } from "@/lib/database/sqlExecutionTargetRegistry";
 
+/** The native GaussDB connection uses the PostgreSQL metadata pool. The M profile uses JDBC. */
+export function canReadTableOwner(dbType: DatabaseType | undefined, connection?: Pick<ConnectionConfig, "db_type" | "driver_profile">): boolean {
+  return dbType === "postgres" || (dbType === "gaussdb" && connection?.db_type === "gaussdb" && connection.driver_profile?.trim().toLowerCase() !== "gaussdb-m");
+}
+
 export function isSchemaAware(dbType?: DatabaseType): boolean {
   return !!dbType && SCHEMA_AWARE_TYPES.has(dbType);
 }

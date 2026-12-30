@@ -251,3 +251,52 @@ describe("DataTransferDialog saved task switching", () => {
     expect(state.isConfigDirty).toBe(false);
   });
 });
+
+describe("local SQL file export from transfer", () => {
+  afterEach(() => localStorage.clear());
+
+  it("keeps the source selection by database and schema and opens an exact table export without a target connection", async () => {
+    const state = mountDialog();
+    const loading = state.loadTaskIntoForm(savedTask("sql", "spxtdb1"));
+    await releaseAll();
+    await loading;
+    state.targetConnectionId = "";
+    await settle();
+    state.treeSelection = { TABLE: ["other", "tbq_cx_list_result"] };
+    state.saveSqlTables();
+    state.treeSelection = {};
+    state.restoreSqlTables();
+    expect(state.selectedTableList).toEqual(["other", "tbq_cx_list_result"]);
+    state.openSqlExport();
+    expect(useConnectionStore().databaseExportSource).toEqual({
+      connectionId: "pg",
+      database: "spxtdb1",
+      schema: "ld",
+      objects: [
+        { objectType: "TABLE", name: "other" },
+        { objectType: "TABLE", name: "tbq_cx_list_result" },
+      ],
+    });
+    const another = state.loadTaskIntoForm(savedTask("sql2", "spxtdb2"));
+    await releaseAll();
+    await another;
+    expect(state.hasSavedSqlTables).toBe(false);
+  });
+
+  it("does not silently export filtered tables or broaden a stale selection", async () => {
+    const state = mountDialog();
+    const loading = state.loadTaskIntoForm(savedTask("sql", "spxtdb1"));
+    await releaseAll();
+    await loading;
+    state.saveSqlTables();
+    state.tableFilters = { tbq_cx_list_result: "id > 1" };
+    state.openSqlExport();
+    expect(useConnectionStore().databaseExportSource).toBeNull();
+    state.objectGroups = { TABLE: ["other"] };
+    state.treeSelection = {};
+    state.restoreSqlTables();
+    expect(state.selectedTableList).toEqual([]);
+    state.openSqlExport();
+    expect(useConnectionStore().databaseExportSource).toBeNull();
+  });
+});

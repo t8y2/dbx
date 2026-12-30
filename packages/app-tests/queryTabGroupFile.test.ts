@@ -30,3 +30,25 @@ it("reopens a named group repeatedly as independent disconnected drafts in the c
     expect(tab.externalSqlPath).toBeUndefined();
   }
 });
+
+it("keeps duplicate titles distinct when reopening old groups with a shared suffix", () => {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  onTestFinished(() => {
+    disposePinia(pinia);
+    setActivePinia(undefined);
+  });
+  const store = useQueryStore();
+  const group = {
+    name: "财务",
+    tabs: [
+      { title: "同名", sql: "SELECT 1" },
+      { title: "同名", sql: "SELECT 2" },
+    ],
+  };
+  openQueryTabGroup(store, group);
+  openQueryTabGroup(store, group);
+  expect(new Set(store.tabs.map((tab) => tab.title)).size).toBe(4);
+  expect(store.tabs.every((tab) => tab.titleSuffix === group.name)).toBe(true);
+  expect(store.tabs.map((tab) => tab.sql)).toEqual(["SELECT 1", "SELECT 2", "SELECT 1", "SELECT 2"]);
+});

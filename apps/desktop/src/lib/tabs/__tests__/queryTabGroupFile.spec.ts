@@ -21,3 +21,9 @@ it("rejects invalid groups as a whole and drops untrusted routing fields", () =>
   }
   expect(parseQueryTabGroup("{")).toBeNull();
 });
+
+it("checks the length of the trimmed group name", () => {
+  const group = { format: "dbx-query-group", version: 1, name: "  12345678  ", tabs: [{ title: "Report", sql: "SELECT 1" }] };
+  expect(parseQueryTabGroup(JSON.stringify(group))?.name).toBe("12345678");
+  expect(parseQueryTabGroup(JSON.stringify({ ...group, name: " 123456789 " }))).toBeNull();
+});

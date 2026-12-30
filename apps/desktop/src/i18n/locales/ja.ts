@@ -14448,6 +14448,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "ブロック元",
+    sqlServerScope: "表示可能なユーザーセッションごとに実行時間が最も長い要求を表示します。他のセッションやロックの表示には追加の権限が必要な場合があります。",
     oracleSerial: "シリアル番号",
     oracleAuditSession: "監査セッション ID",
     oracleLogonTime: "ログイン時刻",

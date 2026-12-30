@@ -5521,6 +5521,8 @@ export default withEnglishFallback({
     noInstalled: "Brak zainstalowanych rozszerzeń.",
   },
   processList: {
+    sqlServerBlocker: "Sesja blokująca",
+    sqlServerScope: "Dla każdej widocznej sesji pokazano najdłużej trwające żądanie. Inne sesje lub blokady mogą wymagać dodatkowych uprawnień.",
     transactionTitle: "Aktywne transakcje",
     transactionScope: "Tylko SYSDBA. Odczytuje aktywne transakcje z SYSTEM; bezczynne sesje nie są wyświetlane.",
     transactionRequiresSysdba: "Zarządzanie transakcjami Xugu wymaga połączenia SYSDBA do odpytania SYSTEM. Uprawnienie DBA bazy biznesowej nie jest równoważne SYSDBA.",

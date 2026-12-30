@@ -6198,6 +6198,8 @@ export default withEnglishFallback({
     noInstalled: "Aucune extension installée.",
   },
   processList: {
+    sqlServerBlocker: "Session bloquante",
+    sqlServerScope: "Chaque session visible affiche sa requête active la plus longue. Les autres sessions et verrous peuvent nécessiter des droits supplémentaires.",
     transactionTitle: "Transactions actives",
     transactionScope: "SYSDBA uniquement. Lit les transactions actives depuis SYSTEM ; les sessions inactives ne sont pas listées.",
     transactionRequiresSysdba: "La gestion des transactions Xugu nécessite une connexion SYSDBA pour interroger SYSTEM. Un droit DBA sur une base métier n'équivaut pas à SYSDBA.",

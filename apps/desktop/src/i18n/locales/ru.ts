@@ -6391,6 +6391,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "Блокирующий сеанс",
+    sqlServerScope: "Для каждого видимого сеанса показан самый долгий активный запрос. Для просмотра других сеансов и блокировок могут потребоваться дополнительные права.",
     oracleSerial: "Серийный номер",
     oracleAuditSession: "ID сеанса аудита",
     oracleLogonTime: "Время входа",

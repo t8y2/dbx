@@ -5474,6 +5474,8 @@ export default withEnglishFallback({
     noInstalled: "Belum ada ekstensi yang terinstal.",
   },
   processList: {
+    sqlServerBlocker: "Sesi pemblokir",
+    sqlServerScope: "Setiap sesi pengguna yang terlihat menampilkan permintaan aktif terlama. Sesi lain dan kunci mungkin memerlukan izin tambahan.",
     transactionTitle: "Transaksi Aktif",
     transactionScope: "Hanya SYSDBA. Membaca transaksi aktif dari SYSTEM; sesi yang idle tidak ditampilkan.",
     transactionRequiresSysdba: "Manajemen transaksi Xugu memerlukan koneksi SYSDBA untuk melakukan kueri ke SYSTEM. Hak DBA pada database bisnis tidak setara dengan SYSDBA.",

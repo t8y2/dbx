@@ -5125,6 +5125,8 @@ export default withEnglishFallback({
     noInstalled: "Heç bir genişləndirmə quraşdırılmayıb.",
   },
   processList: {
+    sqlServerBlocker: "Bloklayan sessiya",
+    sqlServerScope: "Yalnız görünən istifadəçi sessiyaları və hər sessiyanın ən uzun sürən sorğusu göstərilir. Digər sessiya və kilidlər üçün əlavə icazə tələb oluna bilər.",
     batchCancel: "Seçilmiş sorğuları ləğv et ({count})",
     batchNeedsSession: "Cari sessiya məlum deyil. Yeniləyin və yenidən cəhd edin.",
     selectAll: "Cari filtrdə yüklənmiş uyğun sessiyaları seç",

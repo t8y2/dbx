@@ -6565,6 +6565,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "เซสชันที่บล็อก",
+    sqlServerScope: "แสดงคำขอที่ทำงานนานที่สุดในแต่ละเซสชันผู้ใช้ที่มองเห็นได้ การดูเซสชันอื่นหรือล็อกอาจต้องใช้สิทธิ์เพิ่มเติม",
     oracleSerial: "หมายเลขซีเรียล",
     oracleAuditSession: "ID เซสชันตรวจสอบ",
     oracleLogonTime: "เวลาเข้าสู่ระบบ",

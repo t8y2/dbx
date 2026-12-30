@@ -14422,6 +14422,8 @@ export default withEnglishFallback({
     },
   },
   processList: {
+    sqlServerBlocker: "Sessão bloqueadora",
+    sqlServerScope: "Cada sessão visível mostra a solicitação ativa mais longa. Outras sessões ou bloqueios podem exigir permissões adicionais.",
     oracleSerial: "Número de série",
     oracleAuditSession: "ID da sessão de auditoria",
     oracleLogonTime: "Horário de login",

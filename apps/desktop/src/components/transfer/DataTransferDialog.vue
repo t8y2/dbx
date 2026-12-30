@@ -551,7 +551,10 @@ const sourceDatabaseName = computed(() => decodedDatabase(sourceConnectionId.val
 const targetDatabaseName = computed(() => decodedDatabase(targetConnectionId.value, targetDatabase.value));
 const renameOptions = shallowRef<string[]>([]);
 const loadingRenameOptions = ref(false);
-const canPickTargetTable = computed(() => !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && !pendingDatabase.value && !isMongoConnection(targetConnectionId.value));
+const canPickTargetTable = computed(() => {
+  if (!targetConnectionId.value || !isTransferDatabaseSelected(targetDatabase.value) || pendingDatabase.value || isMongoConnection(targetConnectionId.value) || restoringTaskScopes.value) return false;
+  return !isSchemaAware(store.getConfig(targetConnectionId.value)?.db_type) || !!targetSchema.value;
+});
 watch([renameDialogOpen, canPickTargetTable, targetConnectionId, targetDatabaseName, targetSchema, targetCatalog], async ([visible, available, connectionId, database, schema, catalog], _, onCleanup) => {
   renameOptions.value = [];
   loadingRenameOptions.value = visible && available;
@@ -732,6 +735,11 @@ async function loadSchemas(connectionId: string, database: string, side: "source
       targetSchema.value = database;
     }
     return;
+  }
+  if (side === "target") {
+    // 切库后不能再用原库的模式加载目标表。
+    targetSchemas.value = [];
+    targetSchema.value = "";
   }
   try {
     const schemas = transferSchemasForDatabase(transferDatabaseTypeForConnection(store.getConfig(connectionId)), await api.listSchemas(connectionId, database));

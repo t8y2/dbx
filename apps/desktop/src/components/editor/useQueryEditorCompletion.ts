@@ -26,6 +26,7 @@ import {
   recordCompletionSelection,
   shouldAutoOpenSqlCompletion,
   sqlWhitespaceCompletionContext,
+  tokenizeSqlCompletionStatement,
   shouldChainSqlCompletionAfterAccept,
   extractCteDefinitions,
 } from "@/lib/sql/sqlCompletion";
@@ -61,7 +62,7 @@ import { completionReplacementTo, shouldResolveSqlColumnCompletion } from "@/lib
 import { completionLabelPresentation } from "@/lib/editor/sqlCompletionPresentation";
 import { loadRoutineParameters } from "@/lib/table/routineParameters";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
-import { currentExecutableStatementRange } from "@/lib/sql/sqlStatementRanges";
+import { currentExecutableStatementRange, statementParsingDatabaseType } from "@/lib/sql/sqlStatementRanges";
 import { isSchemaAware, normalizeDorisExternalCatalogName, shouldShowDorisCatalogTree, supportsDatabaseNameCompletion } from "@/lib/database/databaseFeatureSupport";
 import { sqlSnippetDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { oracleDatabaseLinkCompletionItems } from "@/lib/sql/oracleDatabaseLinkCompletion";
@@ -655,10 +656,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       dispatch(transaction) {
         const ranges = transaction.newSelection.ranges.filter((range) => state.sliceDoc(range.from, range.to) === "DBX_ALIAS");
         if (!ranges.length) return;
-        const statement = currentExecutableStatementRange(sqlDocumentText(state.doc), from, props.databaseType);
+        const options = sqlCompletionDialectOptions();
+        const databaseType = statementParsingDatabaseType(options.databaseType ?? options.dialect, options.parameterOptions);
+        const statement = currentExecutableStatementRange(sqlDocumentText(state.doc), from, databaseType, options.parameterOptions);
         if (!statement) return;
-        const dialect = props.databaseType ?? props.dialect;
-        const tokens = tokenizeSqlSemantic(statement.sql, dialect, { mysqlBackslashEscape: dialect === "mysql" || dialect === "doris" });
+        const tokens = tokenizeSqlCompletionStatement(statement.sql, databaseType, options.parameterOptions);
         const positions = new Set(ranges.map((range) => range.from));
         for (const [index, token] of tokens.entries()) {
           const start = statement.from + token.span.start;

@@ -3428,12 +3428,16 @@ function detectStatementKind(previousStatements: string): SqlStatementKind {
 
 const STATEMENT_VERB_KEYWORDS = new Set(["select", "insert", "update", "delete", "merge"]);
 
-function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): boolean {
-  const tokens = tokenizeSqlSemantic(beforeCursor, resolveSqlDialectId({ databaseType }), {
+export function tokenizeSqlCompletionStatement(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions) {
+  return tokenizeSqlSemantic(sql, resolveSqlDialectId({ databaseType }), {
     mysqlDashCommentRequiresWhitespace: !!databaseType && MYSQL_DASH_COMMENT_DIALECTS.has(databaseType),
     mysqlBackslashEscape: !!databaseType && BACKSLASH_ESCAPE_STRING_DIALECTS.has(databaseType),
     parameterOptions,
-  }).filter((token) => token.kind !== "comment");
+  });
+}
+
+function isInSelectQueryContext(beforeCursor: string, databaseType?: DatabaseType, parameterOptions?: SqlBracedParameterOptions): boolean {
+  const tokens = tokenizeSqlCompletionStatement(beforeCursor, databaseType, parameterOptions).filter((token) => token.kind !== "comment");
   const verbByDepth = new Map<number, string>();
   let currentDepth = 0;
   let previous: (typeof tokens)[number] | undefined;

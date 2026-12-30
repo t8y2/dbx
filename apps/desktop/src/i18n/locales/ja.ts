@@ -7676,6 +7676,8 @@ export default withEnglishFallback({
     selectDatabase: "データベースを選択",
     selectSchema: "スキーマを選択",
     allSchemas: "データベース全体（すべてのスキーマ）",
+    multiDatabase: "複数データベースの関係図",
+    multiDatabaseHint: "この接続のデータベースを 2 つ以上選び、外部キーを読み取り専用で表示します。",
     selectedSchemasCount: "{count}個のスキーマを選択",
     deselectAllSchemas: "選択をクリア",
     onlyThisSchema: "このスキーマのみ",

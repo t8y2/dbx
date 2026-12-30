@@ -6866,6 +6866,8 @@ export default withEnglishFallback({
     relationshipKindInferred: "Wywnioskowana",
     relationshipReadOnlyFk: "Ta relacja pochodzi z klucza obcego bazy danych i nie może być tutaj edytowana.",
     relationshipUpdated: "Relacja zaktualizowana",
+    multiDatabase: "Diagram wielu baz danych",
+    multiDatabaseHint: "Wybierz co najmniej dwie bazy danych, aby wyświetlić klucze obce tego połączenia w trybie tylko do odczytu.",
   },
   etcd: {
     adminPermissionRequired: "Ten widok etcd wymaga roli root.",

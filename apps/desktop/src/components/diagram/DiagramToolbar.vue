@@ -49,6 +49,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "set-connection", value: string): void;
   (e: "set-database", value: string): void;
+  (e: "multi-database"): void;
   (e: "set-schema", value: string): void;
   (e: "set-selected-schemas", value: string[]): void;
   (e: "update:table-search", value: string): void;
@@ -121,6 +122,9 @@ function connectionIconType(id: string) {
       </SelectContent>
     </Select>
 
+    <Button v-if="!isSchemaAware && databases.length > 1" variant="outline" size="sm" class="h-8 shrink-0 px-2 text-xs" :disabled="loadingDatabases || loadingDiagram" @click="emit('multi-database')">
+      {{ t("diagram.multiDatabase") }}
+    </Button>
     <DiagramSchemaSelect v-if="isSchemaAware" :schemas="schemas" :selected-schemas="selectedSchemas || (schema ? [schema] : [])" :loading="loadingSchemas" :disabled="!schemas.length || loadingSchemas" @update:selected-schemas="(value: string[]) => emit('set-selected-schemas', value)" />
 
     <div class="relative min-w-40 flex-1">

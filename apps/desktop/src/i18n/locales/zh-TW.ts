@@ -6777,6 +6777,8 @@ export default withEnglishFallback({
     selectDatabase: "選擇資料庫",
     selectSchema: "選擇 Schema",
     allSchemas: "整個資料庫（所有 Schema）",
+    multiDatabase: "多資料庫關聯圖",
+    multiDatabaseHint: "選擇至少兩個資料庫，以唯讀模式檢視目前連線中的外鍵關聯。",
     selectedSchemasCount: "已選取 {count} 個 Schema",
     deselectAllSchemas: "清除選取",
     onlyThisSchema: "僅此 Schema",

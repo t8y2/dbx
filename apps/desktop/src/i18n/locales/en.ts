@@ -8454,6 +8454,8 @@ export default {
     selectDatabase: "Select database",
     selectSchema: "Select schema",
     allSchemas: "Entire database (All schemas)",
+    multiDatabase: "Multi-database diagram",
+    multiDatabaseHint: "Select at least two databases to view foreign keys on this connection in read-only mode.",
     selectedSchemasCount: "{count} schemas selected",
     deselectAllSchemas: "Clear selection",
     onlyThisSchema: "Only",

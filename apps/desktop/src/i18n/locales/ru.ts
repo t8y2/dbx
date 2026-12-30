@@ -8045,6 +8045,8 @@ export default withEnglishFallback({
     selectDatabase: "Выберите базу данных",
     selectSchema: "Выберите схему",
     allSchemas: "Вся база данных (все схемы)",
+    multiDatabase: "Диаграмма нескольких баз",
+    multiDatabaseHint: "Выберите хотя бы две базы этого подключения для просмотра внешних ключей без редактирования.",
     selectedSchemasCount: "Выбрано схем: {count}",
     deselectAllSchemas: "Снять выделение",
     onlyThisSchema: "Только",

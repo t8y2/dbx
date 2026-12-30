@@ -6846,6 +6846,8 @@ export default withEnglishFallback({
     relationshipKindInferred: "Disimpulkan",
     relationshipReadOnlyFk: "Relasi ini berasal dari kunci asing database dan tidak dapat diedit di sini.",
     relationshipUpdated: "Relasi diperbarui",
+    multiDatabase: "Diagram beberapa basis data",
+    multiDatabaseHint: "Pilih setidaknya dua basis data untuk melihat kunci asing pada koneksi ini dalam mode hanya baca.",
   },
   etcd: {
     adminPermissionRequired: "Tampilan etcd ini memerlukan peran root.",

@@ -8418,6 +8418,8 @@ export default withEnglishFallback({
     selectDatabase: "选择数据库",
     selectSchema: "选择模式",
     allSchemas: "整个数据库 (全部模式)",
+    multiDatabase: "多库关系图",
+    multiDatabaseHint: "选择至少两个数据库，只读查看当前连接中的外键关系。",
     selectedSchemasCount: "已选 {count} 个模式",
     deselectAllSchemas: "清空选择",
     onlyThisSchema: "仅选",

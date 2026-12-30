@@ -7550,6 +7550,8 @@ export default withEnglishFallback({
     selectDatabase: "데이터베이스 선택",
     selectSchema: "스키마 선택",
     allSchemas: "전체 데이터베이스(모든 스키마)",
+    multiDatabase: "다중 데이터베이스 관계도",
+    multiDatabaseHint: "이 연결에서 두 개 이상의 데이터베이스를 선택하여 외래 키를 읽기 전용으로 봅니다.",
     selectedSchemasCount: "스키마 {count}개 선택됨",
     deselectAllSchemas: "선택 지우기",
     onlyThisSchema: "이 스키마만",

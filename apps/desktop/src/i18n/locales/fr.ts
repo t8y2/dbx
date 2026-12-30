@@ -7643,6 +7643,8 @@ export default withEnglishFallback({
     selectDatabase: "Sélectionner une base de données",
     selectSchema: "Sélectionner un schéma",
     allSchemas: "Base de données entière (tous les schémas)",
+    multiDatabase: "Diagramme multibase",
+    multiDatabaseHint: "Sélectionnez au moins deux bases de cette connexion pour voir les clés étrangères en lecture seule.",
     selectedSchemasCount: "{count} schémas sélectionnés",
     deselectAllSchemas: "Effacer la sélection",
     onlyThisSchema: "Uniquement",

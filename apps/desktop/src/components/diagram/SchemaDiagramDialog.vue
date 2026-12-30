@@ -76,6 +76,7 @@ import LayerNode from "./LayerNode.vue";
 import RelationshipEdge from "./RelationshipEdge.vue";
 import MatchPanel from "./MatchPanel.vue";
 import DiagramToolbar from "./DiagramToolbar.vue";
+import MultiDatabaseDiagram from "./MultiDatabaseDiagram.vue";
 import LayerPanel from "./LayerPanel.vue";
 import ResizerHandle from "./ResizerHandle.vue";
 import ZoomControls from "./ZoomControls.vue";
@@ -405,6 +406,10 @@ const showLayersPanel = ref(true);
 const showManualAdd = ref(false);
 const showCreateTableDialog = ref(false);
 const showSyncDialog = ref(false);
+const showMultiDatabase = ref(false);
+watch([open, connectionId, () => props.prefillCatalog, databases], () => {
+  showMultiDatabase.value = false;
+});
 const inspectorTarget = ref<InspectorTarget>(null);
 
 function syncHighlightEdgeId() {
@@ -1543,7 +1548,25 @@ async function setSelectedSchemas(values: string[]) {
   if (diagramReady.value) await loadDiagram();
 }
 
-function diagramTableSource({ connectionId, database, catalog }: Pick<FocusedDiagramLoadRequest, "connectionId" | "database" | "catalog">) {
+async function readDiagramDatabase(database: string, active: () => boolean) {
+  const id = connectionId.value;
+  const catalog = props.prefillCatalog;
+  if (!id || isSchemaAware.value || !databases.value.includes(database)) return [];
+  await store.ensureConnected(id);
+  if (!active()) return [];
+  const list = await api.listTables(id, database, database, undefined, undefined, undefined, undefined, catalog);
+  const candidates = list.filter((table) => table.table_type !== "VIEW" && table.table_type !== "MATERIALIZED_VIEW").map((table) => ({ name: table.name, schema: database, comment: table.comment ?? null }));
+  return loadDiagramTableBatches(candidates, {
+    ...diagramTableSource({ connectionId: id, database, catalog }, true),
+    active,
+    keepFailed: false,
+    onError: (_table, error) => {
+      throw error;
+    },
+  });
+}
+
+function diagramTableSource({ connectionId, database, catalog }: Pick<FocusedDiagramLoadRequest, "connectionId" | "database" | "catalog">, strict = false) {
   const config = store.getConfig(connectionId);
   return {
     connectionId,
@@ -1553,7 +1576,10 @@ function diagramTableSource({ connectionId, database, catalog }: Pick<FocusedDia
     async readOne(table: TableCandidate) {
       const [columns, foreignKeys, indexes] = await Promise.all([
         tableReads.getColumns(connectionId, database, table.schema, table.name, catalog),
-        tableReads.listForeignKeys(connectionId, database, table.schema, table.name, catalog).catch(() => []),
+        tableReads.listForeignKeys(connectionId, database, table.schema, table.name, catalog).catch((error) => {
+          if (strict) throw error;
+          return [];
+        }),
         tableReads.listIndexes(connectionId, database, table.schema, table.name, catalog).catch(() => []),
       ]);
       return { columns, foreignKeys, indexes };
@@ -2353,6 +2379,7 @@ async function exportDiagram(format: DiagramExportFormat) {
 const isSpacePressed = ref(false);
 
 function handleKeydown(e: KeyboardEvent) {
+  if (showMultiDatabase.value) return;
   if (e.key === "Escape" && inspectorTarget.value) {
     e.preventDefault();
     inspectorTarget.value = null;
@@ -2536,6 +2563,7 @@ onUnmounted(() => {
         :can-sync-to-database="canSyncStructure"
         @set-connection="setConnection"
         @set-database="setDatabase"
+        @multi-database="showMultiDatabase = true"
         @set-schema="setSchema"
         @set-selected-schemas="setSelectedSchemas"
         @update:table-search="(value) => (tableSearch = value)"
@@ -2554,6 +2582,7 @@ onUnmounted(() => {
         @add-tables="openPicker"
         @sync-to-database="showSyncDialog = true"
       />
+      <MultiDatabaseDiagram v-if="showMultiDatabase" :database="database" :databases="databases" :read="readDiagramDatabase" @close="showMultiDatabase = false" />
       <Dialog
         :open="picker"
         @update:open="

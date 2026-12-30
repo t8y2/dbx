@@ -6177,6 +6177,8 @@ export default withEnglishFallback({
     relationshipKindInferred: "Təxmin edilən",
     relationshipReadOnlyFk: "Bu əlaqə verilənlər bazasının xarici açarından yaranır və burada redaktə edilə bilməz.",
     relationshipUpdated: "Əlaqə yeniləndi",
+    multiDatabase: "Bir neçə verilənlər bazasının diaqramı",
+    multiDatabaseHint: "Bu əlaqədə xarici açarlara yalnız oxu rejimində baxmaq üçün ən azı iki verilənlər bazası seçin.",
   },
   etcd: {
     adminPermissionRequired: "Bu etcd görünüşü root rolunu tələb edir.",

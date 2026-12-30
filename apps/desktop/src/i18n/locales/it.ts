@@ -7279,6 +7279,8 @@ export default withEnglishFallback({
     selectDatabase: "Seleziona database",
     selectSchema: "Seleziona schema",
     allSchemas: "Intero database (tutti gli schemi)",
+    multiDatabase: "Diagramma di più database",
+    multiDatabaseHint: "Seleziona almeno due database di questa connessione per vedere le chiavi esterne in sola lettura.",
     selectedSchemasCount: "{count} schemi selezionati",
     deselectAllSchemas: "Cancella selezione",
     onlyThisSchema: "Solo",

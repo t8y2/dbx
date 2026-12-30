@@ -8301,6 +8301,8 @@ export default withEnglishFallback({
     selectDatabase: "เลือกฐานข้อมูล",
     selectSchema: "เลือก Schema",
     allSchemas: "ทั้งฐานข้อมูล (ทุก Schema)",
+    multiDatabase: "แผนภาพหลายฐานข้อมูล",
+    multiDatabaseHint: "เลือกอย่างน้อยสองฐานข้อมูลในการเชื่อมต่อนี้เพื่อดูความสัมพันธ์ของคีย์นอกแบบอ่านอย่างเดียว",
     selectedSchemasCount: "เลือกแล้ว {count} Schemas",
     deselectAllSchemas: "ล้างการเลือก",
     onlyThisSchema: "เฉพาะ",

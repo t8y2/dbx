@@ -7481,6 +7481,8 @@ export default withEnglishFallback({
     selectDatabase: "Seleccionar base de datos",
     selectSchema: "Seleccionar esquema",
     allSchemas: "Base de datos completa (todos los esquemas)",
+    multiDatabase: "Diagrama de varias bases",
+    multiDatabaseHint: "Selecciona al menos dos bases de esta conexión para ver las claves externas en modo de solo lectura.",
     selectedSchemasCount: "{count} esquemas seleccionados",
     deselectAllSchemas: "Borrar selección",
     onlyThisSchema: "Solo",

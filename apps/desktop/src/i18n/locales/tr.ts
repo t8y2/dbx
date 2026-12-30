@@ -6077,6 +6077,8 @@ export default withEnglishFallback({
     relationshipKindInferred: "Çıkarsanmış",
     relationshipReadOnlyFk: "Bu ilişki bir veritabanı yabancı anahtarından gelir ve burada düzenlenemez.",
     relationshipUpdated: "İlişki güncellendi",
+    multiDatabase: "Çoklu veritabanı diyagramı",
+    multiDatabaseHint: "Bu bağlantıdaki yabancı anahtarları salt okunur modda görüntülemek için en az iki veritabanı seçin.",
   },
   etcd: {
     prefixPlaceholder: "Anahtar yolu ara, örn. /app/ veya service",

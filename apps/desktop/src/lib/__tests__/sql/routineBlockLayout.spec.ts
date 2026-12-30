@@ -273,3 +273,14 @@ describe("首关键字右对齐的嵌套声明和语句设置", () => {
     expect(await formatSqlText(result, dialect, settings)).toBe(result);
   });
 });
+
+it("自定义规则下内嵌SQL沿用独立查询布局，字符串和注释中的逗号与AND不变", async () => {
+  const query = "SELECT id, qty FROM items WHERE label = 'A, AND B' /* keep, AND */ AND qty > 1;";
+  const settings = { indentStyle: "tabularRightFirstKeyword", customRulesEnabled: true, collapseShortStatements: false, commaPosition: "before", logicalOperatorNewline: "none", useTabs: true } as const;
+  const source = "CREATE PROCEDURE p IS BEGIN " + query + " END;";
+  const expected = await formatSqlText(query, "oracle", settings);
+  const result = await formatSqlText(source, "oracle", settings);
+  expect(result).toContain("\n\t" + expected.replaceAll("\n", "\n\t"));
+  expect(tokenStream(result, "oracle")).toEqual(tokenStream(source, "oracle"));
+  expect(await formatSqlText(result, "oracle", settings)).toBe(result);
+});

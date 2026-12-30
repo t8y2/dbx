@@ -907,6 +907,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     }
   };
 
+  const finishLayout = (text: string, custom: boolean) => (custom ? normalizeLikeOperatorCase(text, normalizedSettings, dialect) : applySqlFormatterLayout(text, normalizedSettings, dialect));
   let appliedCustomRules = false;
   const finalizeFormattedSql = (formatted: string): string => {
     if (normalizedSettings.customRulesEnabled && !appliedCustomRules) {
@@ -917,7 +918,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
     const restoredDelimiterBlocks = restoreMysqlDelimiterBlocks(restoredDuckDbAliases, delimiterBlocksProtection.blocks, delimiterBlocksProtection.namespace);
     const restoredPartitionValues = restoreDorisPartitionValues(restoredDelimiterBlocks, partitionValuesProtection.values, partitionValuesProtection.namespace);
     const restoredDatabaseLinks = restoreSqlDatabaseLinks(restoredPartitionValues, databaseLinkProtection.markers);
-    const laidOut = appliedCustomRules ? normalizeLikeOperatorCase(restoredDatabaseLinks, normalizedSettings, dialect) : applySqlFormatterLayout(restoredDatabaseLinks, normalizedSettings, dialect);
+    const laidOut = finishLayout(restoredDatabaseLinks, appliedCustomRules);
     const restored = emptyLineProtection ? restoreProtectedEmptyLines(laidOut, emptyLineProtection.markers) : laidOut;
     return commentProtection.markers.size ? restored.replace(/\/\*[+!]?__DBX_PRESERVE_BLOCK_COMMENT_\d+_\d+__\*\//g, (marker) => commentProtection.markers.get(marker) ?? marker) : restored;
   };
@@ -992,7 +993,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
         const links = protectSqlDatabaseLinks(statement, dialect);
         const custom = normalizedSettings.customRulesEnabled ? await formatSqlLayout({ sql: links.sql, language, dialectOptions: resolvedDialect, cfg: formatterOptions, options: { ...layoutOptions, rules: normalizedSettings } }) : null;
         const aligned = custom ?? (await formatTabular(links.sql));
-        return aligned === null ? null : restoreSqlDatabaseLinks(aligned, links.markers);
+        return aligned === null ? null : finishLayout(restoreSqlDatabaseLinks(aligned, links.markers), custom !== null);
       });
     }
     return routineComments?.restore(indented) ?? indented;

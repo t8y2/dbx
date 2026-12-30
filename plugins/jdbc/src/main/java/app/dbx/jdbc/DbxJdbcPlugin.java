@@ -88,6 +88,9 @@ public final class DbxJdbcPlugin {
             + "(?:FUNCTION|PROCEDURE|TRIGGER|PACKAGE(?:\\s+BODY)?|TYPE(?:\\s+BODY)?))\\b",
         Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
+    private static final Pattern ORACLE_RETURN_RESULT = Pattern.compile(
+        "\\bDBMS_SQL\\s*\\.\\s*RETURN_RESULT\\s*\\(", Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern ORACLE_PLSQL_BLOCK_END = Pattern.compile("\\bEND\\s*;\\s*$", Pattern.CASE_INSENSITIVE);
     private static final Pattern ORACLE_NAMED_PLSQL_BLOCK_END = Pattern.compile(
         "\\bEND\\s+([A-Z0-9_$#]+)\\s*;\\s*$",
@@ -1741,6 +1744,17 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks
     ) throws SQLException {
         try {
+            if (isOracleConnection(connection) && isAnonymousOracleBlock(sql)
+                && ORACLE_RETURN_RESULT.matcher(stripCommentsAndLiterals(sql)).find()) {
+                // 匿名块可能先返回更新计数，沿用原语句读取第一个隐式游标，避免重复执行过程。
+                boolean hasResult = statement.execute(sql);
+                int count = hasResult ? -1 : statement.getUpdateCount();
+                while (!hasResult) {
+                    hasResult = statement.getMoreResults();
+                    if (!hasResult && statement.getUpdateCount() == -1) return new ExecutedStatement(null, count);
+                }
+                return new ExecutedStatement(statement.getResultSet(), -1);
+            }
             return executeStatementForResult(statement, sql, quirks);
         } catch (SQLException error) {
             if (isHive2RoutinesConnection(connection)
@@ -2958,6 +2972,11 @@ public final class DbxJdbcPlugin {
         // A standalone `/` line is the SQL*Plus command that runs a PL/SQL unit; the
         // driver needs only the unit itself.
         return isOraclePlSqlBlock(beforeSlash) ? beforeSlash : sql;
+    }
+
+    private static boolean isAnonymousOracleBlock(String sql) {
+        String keyword = firstSqlKeyword(sql);
+        return "BEGIN".equals(keyword) || "DECLARE".equals(keyword);
     }
 
     private static boolean isOraclePlSqlBlock(String sql) {

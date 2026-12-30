@@ -895,7 +895,7 @@ export function useSqlExecution(deps: {
       sql,
       execution_time_ms: executionTimeMs,
       success,
-      error: failure ? (failure.error ? translateBackendError(t, failure.error, failure.rows?.[0]?.[0]) : String(failure.rows?.[0]?.[0] ?? "")) : undefined,
+      error: failure ? translateBackendError(t, failure.error ?? String(failure.rows?.[0]?.[0] ?? ""), failure.rows?.[0]?.[0]) : undefined,
       activity_kind: classifySqlActivityKind(sql),
       operation: primarySqlOperation(sql),
       affected_rows: success ? currentTab.result?.affected_rows : undefined,
@@ -911,7 +911,7 @@ export function useSqlExecution(deps: {
       tabId: tab.id,
       // Same text the history entry records, so the panel shows the database's
       // own words rather than a second, drifting translation of them.
-      ...(failure ? { errorMessage: failure.error ? translateBackendError(t, failure.error, failure.rows?.[0]?.[0]) : String(failure.rows?.[0]?.[0] ?? "") } : {}),
+      ...(failure ? { errorMessage: translateBackendError(t, failure.error ?? String(failure.rows?.[0]?.[0] ?? ""), failure.rows?.[0]?.[0]) } : {}),
     };
   }
 
@@ -1197,7 +1197,7 @@ export function useSqlExecution(deps: {
       }
       focusSqlServerDataResult(executionTabId, connection.db_type, latest);
       const failure = firstQueryExecutionError(latest);
-      const errorMessage = failure ? (failure.error ? translateBackendError(t, failure.error, failure.rows?.[0]?.[0]) : String(failure.rows?.[0]?.[0] ?? t("common.failed"))) : undefined;
+      const errorMessage = failure ? translateBackendError(t, failure.error ?? String(failure.rows?.[0]?.[0] ?? t("common.failed")), failure.rows?.[0]?.[0]) : undefined;
       const success = !failure;
       // The produced result travels back with the target status so the dialog can
       // union every target's rows into the merged multi-source view. Snapshot it

@@ -267,11 +267,32 @@ function usableFallbackDetail(value: unknown): string | undefined {
   return detail;
 }
 
+// Keep the original database diagnostic available for troubleshooting. Match
+// only an Oracle diagnostic at the start, never an ORA string inside SQL.
+function oracleExplanation(t: BackendErrorTranslate, message: string, adapterCode?: string): string | null {
+  const code = adapterCode?.match(/^ORA-\d{5}$/i)?.[0] ?? message.match(/^\s*(?:\[?(?:Oracle|OCI)\]?:?\s+)?(ORA-\d{5})(?:\s*[:：]|\s*$)/i)?.[1];
+  if (!code) return null;
+  const explanations: Record<string, string> = {
+    "ORA-00942": "backendErrors.oracleObjectMissing",
+    "ORA-00904": "backendErrors.oracleInvalidIdentifier",
+    "ORA-00001": "backendErrors.oracleUniqueConstraint",
+    "ORA-01031": "backendErrors.oracleInsufficientPrivileges",
+    "ORA-00933": "backendErrors.oracleInvalidCommand",
+    "ORA-01722": "backendErrors.oracleInvalidNumber",
+  };
+  const key = explanations[code.toUpperCase()];
+  if (!key) return null;
+  const explanation = t(key);
+  return explanation && explanation !== key ? explanation : null;
+}
+
 /**
  * Resolves a raw backend message through the known-message catalog, or `null` when the message is
  * not one the UI knows how to phrase.
  */
 function translateKnownMessage(t: BackendErrorTranslate, message: string): string | null {
+  const explanation = oracleExplanation(t, message);
+  if (explanation) return explanation + "\n\n" + message;
   const exactKey = exactMessageKeys[message];
   if (exactKey) return t(exactKey);
 
@@ -322,7 +343,9 @@ function translateStructuredBackendError(t: BackendErrorTranslate, error: Backen
   }
   const rawAdapterCode = error.diagnostics?.adapterCode;
   const adapterCode = typeof rawAdapterCode === "string" && /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/.test(rawAdapterCode) ? rawAdapterCode : undefined;
-  const diagnosticDetail = detail && adapterCode ? `[${adapterCode}] ${detail}` : (detail ?? adapterCode);
+  const diagnosticDetail = detail && adapterCode && !detail.startsWith(`[${adapterCode}] `) ? `[${adapterCode}] ${detail}` : (detail ?? adapterCode);
+  const explanation = oracleExplanation(t, detail ?? "", adapterCode);
+  if (explanation && diagnosticDetail && !diagnosticDetail.startsWith(explanation + "\n\n")) return [summary, explanation, diagnosticDetail].filter((part, index, all) => all.indexOf(part) === index).join("\n\n");
   return diagnosticDetail && diagnosticDetail !== summary ? `${summary}\n\n${diagnosticDetail}` : summary;
 }
 

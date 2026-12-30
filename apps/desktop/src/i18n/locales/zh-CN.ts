@@ -4663,6 +4663,13 @@ export default withEnglishFallback({
     mcpLearnMore: "了解更多",
   },
   backendErrors: {
+    oracleObjectMissing: "表或视图不存在，或当前用户无权访问。",
+    oracleInvalidIdentifier: "标识符无效，请检查列名、别名和引号。",
+    oracleUniqueConstraint: "违反唯一约束，请检查重复的键值。",
+    oracleInsufficientPrivileges: "当前用户权限不足。",
+    oracleInvalidCommand: "SQL 命令未正确结束，请检查子句和分隔符。",
+    oracleInvalidNumber: "无法转换为有效的数字。",
+
     plDebug: {
       admissionRejected: "本次请求未登记。请刷新调试状态后重试。",
     },

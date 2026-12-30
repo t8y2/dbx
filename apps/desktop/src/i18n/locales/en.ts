@@ -4741,6 +4741,13 @@ export default {
     mcpLearnMore: "Learn more",
   },
   backendErrors: {
+    oracleObjectMissing: "The table or view is missing or inaccessible.",
+    oracleInvalidIdentifier: "Invalid identifier. Check column names, aliases and quoting.",
+    oracleUniqueConstraint: "A unique constraint was violated. Check for duplicate keys.",
+    oracleInsufficientPrivileges: "Insufficient privileges for this operation.",
+    oracleInvalidCommand: "SQL command not properly ended. Check clauses and delimiters.",
+    oracleInvalidNumber: "A value could not be converted to a number.",
+
     plDebug: {
       admissionRejected: "This request was not registered. Refresh the debug state before trying again.",
     },

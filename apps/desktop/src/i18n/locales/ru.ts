@@ -13621,6 +13621,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "В DuckDB ссылки $name раскрываются через встроенные объявления переменных.",
     dataGridAutoLoadTableText: "Автоматически загружать полный текст текущей страницы",
     dataGridAutoLoadTableTextDescription: "При просмотре данных таблицы автоматически загружать полное содержимое длинных текстов на текущей странице. На больших страницах это может увеличить время загрузки и потребление памяти.",
+    inactiveTabDoubleClickClose: "Показывать кнопку закрытия неактивной вкладки при наведении, двойной щелчок — закрыть",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

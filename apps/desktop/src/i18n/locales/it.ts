@@ -12015,6 +12015,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "In DuckDB, espandi i riferimenti $name tramite dichiarazioni di variabili inline.",
     dataGridAutoLoadTableText: "Carica automaticamente il testo completo della pagina corrente",
     dataGridAutoLoadTableTextDescription: "Quando si sfogliano i dati della tabella, carica automaticamente il contenuto completo del testo lungo della pagina corrente. Con pagine grandi, i tempi di caricamento e l'utilizzo di memoria potrebbero aumentare.",
+    inactiveTabDoubleClickClose: "Passando il mouse su una scheda inattiva viene mostrato il pulsante di chiusura; doppio clic per chiuderla",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

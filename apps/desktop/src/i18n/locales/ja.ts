@@ -12437,6 +12437,7 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB では、インライン変数宣言によって $name 参照を展開します。",
     dataGridAutoLoadTableText: "現在のページの全文を自動読み込み",
     dataGridAutoLoadTableTextDescription: "テーブルデータを閲覧する際、現在のページの長いテキストの全内容を自動的に読み込みます。ページが大きい場合、読み込み時間とメモリ使用量が増加する可能性があります。",
+    inactiveTabDoubleClickClose: "ホバーで非アクティブタブの閉じるボタンを表示、ダブルクリックで閉じる",
   },
   driverStore: {
     jreDirRemoveFailed: "古い JRE ディレクトリを削除できませんでした: {path}（元のエラー: {error}）",

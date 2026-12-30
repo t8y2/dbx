@@ -62,7 +62,8 @@ export function parseInnodbStatus(result: QueryResult) {
     const match = pattern.exec(pool);
     return match ? Number(match[1]) : undefined;
   };
-  const writes = /^Pending writes:\s*LRU (\d+), flush list (\d+), single page (\d+)/m.exec(pool);
+  // MariaDB 仅报告前两项，MySQL 还会单列单页写入数。
+  const writes = /^Pending writes:\s*LRU (\d+), flush list (\d+)(?:, single page (\d+))?[ \t]*$/m.exec(pool);
   const hit = /^Buffer pool hit rate\s+(\d+)\s*\/\s*(\d+)/m.exec(pool);
   const deadlock = sections.indexOf("LATEST DETECTED DEADLOCK");
   return {
@@ -72,7 +73,7 @@ export function parseInnodbStatus(result: QueryResult) {
     free: metric(/^Free buffers\s+(\d+)/m),
     dirty: metric(/^Modified db pages\s+(\d+)/m),
     reads: metric(/^Pending reads\s+(\d+)/m),
-    writes: writes ? Number(writes[1]) + Number(writes[2]) + Number(writes[3]) : undefined,
+    writes: writes ? Number(writes[1]) + Number(writes[2]) + Number(writes[3] ?? 0) : undefined,
     hit: hit && Number(hit[2]) > 0 ? (100 * Number(hit[1])) / Number(hit[2]) : undefined,
   };
 }

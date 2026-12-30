@@ -2,6 +2,16 @@ import { describe, it, expect } from "vitest";
 import { parseInnodbStatus } from "@/lib/database/mysqlServerStatus";
 
 describe("InnoDB 状态快照", () => {
+  it.each([
+    ["LRU 2, flush list 5", 7],
+    ["LRU 0, flush list 0", 0],
+    ["LRU 2, flush list 5, single page 3", 10],
+    ["LRU 2, flush list 5, single page", undefined],
+  ])("兼容 MariaDB 和 MySQL 待写入队列：%s", (counters, expected) => {
+    const raw = "----------------------\nBUFFER POOL AND MEMORY\n----------------------\nPending writes: " + counters + "\n";
+    expect(parseInnodbStatus({ columns: ["Status"], rows: [[raw]], affected_rows: 0, execution_time_ms: 1 })?.writes).toBe(expected);
+  });
+
   it("按列名定位，多行死锁记录不跨区，按实际分母换算命中率", () => {
     const raw = `=====================================
 INNODB MONITOR OUTPUT

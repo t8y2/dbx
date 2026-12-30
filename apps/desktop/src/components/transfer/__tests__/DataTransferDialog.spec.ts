@@ -51,7 +51,7 @@ vi.mock("@/components/ui/dialog", async () => {
 });
 
 let app: App;
-function mountDialog(source = "source", prefillSchema?: string) {
+function mountDialog(source = "source", prefillSchema?: string, target = "target") {
   const open = ref(true);
   app = createApp(() =>
     h(DataTransferDialog, {
@@ -60,7 +60,8 @@ function mountDialog(source = "source", prefillSchema?: string) {
       prefillConnectionId: source,
       prefillSchema,
       prefillDatabase: source === "pg" ? "db" : undefined,
-      prefillTargetConnectionId: "target",
+      prefillTargetConnectionId: target,
+      prefillTargetDatabase: target === "pg" ? "db" : undefined,
       prefillTables: ["orders"],
     }),
   );
@@ -210,4 +211,35 @@ it("keeps manual entry available when loading the target list fails", async () =
   buttonNamed("transfer.tableRenameSave")!.click();
   await startTransfer();
   expect(startDataTransferTask).toHaveBeenCalledWith(expect.objectContaining({ targetTableNames: { orders: "manual_orders" } }), expect.any(String), expect.any(Object));
+});
+
+it("waits for the target schema on first load and after switching databases", async () => {
+  let resolveFirst!: (schemas: string[]) => void;
+  let resolveSecond!: (schemas: string[]) => void;
+  vi.mocked(listSchemas)
+    .mockReturnValueOnce(new Promise<string[]>((resolve) => (resolveFirst = resolve)))
+    .mockReturnValueOnce(new Promise<string[]>((resolve) => (resolveSecond = resolve)));
+  mountDialog("source", undefined, "pg");
+  const requests = () =>
+    vi
+      .mocked(listTables)
+      .mock.calls.filter(([id]) => id === "pg")
+      .map((args) => args.slice(1, 3));
+  await vi.waitFor(() => expect(listSchemas).toHaveBeenCalledWith("pg", "db"));
+  buttonNamed("transfer.tableRenameSet")!.click();
+  await nextTick();
+  await nextTick();
+  expect(requests()).toEqual([]);
+  resolveFirst(["sales"]);
+  await vi.waitFor(() => expect(requests()).toEqual([["db", "sales"]]));
+  document.querySelector<HTMLButtonElement>("#switch-db")!.click();
+  await vi.waitFor(() => expect(listSchemas).toHaveBeenCalledWith("pg", "archive"));
+  expect(requests()).toHaveLength(1);
+  resolveSecond(["public"]);
+  await vi.waitFor(() =>
+    expect(requests()).toEqual([
+      ["db", "sales"],
+      ["archive", "public"],
+    ]),
+  );
 });

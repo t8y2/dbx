@@ -171,6 +171,39 @@ afterEach(() => {
   schemaRequests.length = 0;
 });
 
+it.each(["upper", "lower"] as const)("checks the effective target name and clears a redundant %s mapping", (mode) => {
+  const state = mountDialog();
+  state.treeSelection = { TABLE: ["Orders", "Sales"] };
+  state.targetTableNameCase = mode;
+  state.openTableRename("Orders");
+  const original = mode === "upper" ? "ORDERS" : "orders";
+  expect(state.renameDraft).toBe(original);
+  state.renameDraft = mode === "upper" ? "SALES" : "sales";
+  expect(state.renameDraftCollision).toBe("Sales");
+  state.saveTableRename();
+  expect(state.renameDialogOpen).toBe(true);
+  state.renameDraft = "custom";
+  state.saveTableRename();
+  expect(state.targetTableNames).toEqual({ Orders: "custom" });
+  state.openTableRename("Orders");
+  state.renameDraft = original;
+  state.saveTableRename();
+  expect(state.targetTableNames).toEqual({});
+});
+
+it("keeps the physical table picker hidden for MongoDB and new databases", () => {
+  const state = mountDialog();
+  const store = useConnectionStore();
+  store.connections.push({ id: "mongo", name: "mongo", db_type: "mongodb" } as ConnectionConfig, { id: "mysql", name: "mysql", db_type: "mysql" } as ConnectionConfig);
+  state.targetConnectionId = "mongo";
+  state.targetDatabase = "db";
+  expect(state.canPickTargetTable).toBe(false);
+  state.targetConnectionId = "mysql";
+  state.selectTargetDatabase("new_db");
+  expect(state.pendingDatabase).toBe(true);
+  expect(state.canPickTargetTable).toBe(false);
+});
+
 describe("DataTransferDialog saved task switching", () => {
   it("does not let a source schema lookup started by a form edit overwrite a saved task loaded meanwhile", async () => {
     const state = mountDialog();

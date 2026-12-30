@@ -4,6 +4,7 @@ import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { filterSidebarTree, mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import type { TreeNode } from "@/types/database";
+import { withoutPartitionRows } from "@/lib/sidebar/withoutPartitionRows";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 const compiled = compileConnectionTreeTestScript(["qualifiedGlobalSearch", "keepSearchNavigation", "globalIndexSearchQuery", "filterGloballyIndexedTables"]);
@@ -179,6 +180,8 @@ test.each(["orders", "mydb.orders"])("keeps inactive rows separate from search h
     ref,
     retainInactiveSidebarNodes,
     sidebarDatabaseSearchNodeTypes,
+    hidePartitions: ref(false),
+    withoutPartitionRows,
     displayedTreeNodes: ref(roots),
     filteredNodes: ref(matches),
     store: { connectedIds: new Set(["conn"]), isTreeNodeChildrenLoaded: (id: string) => id === active.id },

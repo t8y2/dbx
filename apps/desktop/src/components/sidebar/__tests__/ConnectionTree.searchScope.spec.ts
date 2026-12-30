@@ -25,6 +25,7 @@ import {
 import { resolveSidebarSearchDatabaseScope, restrictSidebarSearchTreeToDatabase } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
+import { withoutPartitionRows } from "@/lib/sidebar/withoutPartitionRows";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
 const compiled = compileConnectionTreeTestScript([
@@ -98,6 +99,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     searchExpandedIds: ref(new Set<string>()),
     showConnectedConnectionsOnly: ref(false),
     isTreeSearchFiltering: computed(() => !!searchQuery.value),
+    hidePartitions: ref(false),
+    withoutPartitionRows,
     displayedTreeNodes: computed(() => store.treeNodes),
     localTableSearchResults: ref({}),
     indexSearchConnectionIds: ref(new Set<string>()),
@@ -180,6 +183,21 @@ function addConnection(view: ReturnType<typeof fixture>, connectionId: string, c
   if (connected) view.store.connectedIds.add(connectionId);
   return database;
 }
+
+test("hiding partitions excludes them from global search without clearing the cached tree", () => {
+  const view = fixture();
+  const database = view.databases[0]!;
+  view.openDatabase(database);
+  database.children = [{ id: "part", type: "table", connectionId: "conn", database: "app", label: "orders_2025", partitionParentName: "orders" }];
+  view.searchQuery.value = "orders_2025";
+  const ids = () => flattenTree(view.filteredNodes.value).map(({ id }) => id);
+  expect(ids()).toContain("part");
+  view.selectSidebarListOption("hide-partitions");
+  expect(view.selectedSidebarListOptions.value).toContain("hide-partitions");
+  expect(ids()).not.toContain("part");
+  view.selectSidebarListOption("hide-partitions");
+  expect(ids()).toContain("part");
+});
 
 test("expanded branches restrict global matches to visible rows and preserve the live tree when cleared", () => {
   const view = fixture();

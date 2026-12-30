@@ -1041,7 +1041,7 @@ watch(
 
 const connectionSearchNodeTypes = new Set<TreeNodeType>(["connection"]);
 const filteredNodes = computed(() => {
-  let nodes = displayedTreeNodes.value;
+  let nodes = hidePartitions.value ? withoutPartitionRows(displayedTreeNodes.value) : displayedTreeNodes.value;
   if (showConnectedConnectionsOnly.value) {
     nodes = filterSidebarTreeToConnectedConnections(nodes, store.connectedIds);
   }
@@ -1078,6 +1078,7 @@ const filteredNodes = computed(() => {
     const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
     nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches, database);
     nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+    if (hidePartitions.value) nodes = withoutPartitionRows(nodes);
   }
   if (settingsStore.editorSettings.hideCommonColumns) {
     nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
@@ -1098,11 +1099,10 @@ const filteredNodes = computed(() => {
 });
 
 // Inactive rows are navigation targets, not hits or additional search scopes.
-const navigationNodes = computed(() => (hidePartitions.value ? withoutPartitionRows(navigationWithPartitions.value) : navigationWithPartitions.value));
-const navigationWithPartitions = computed(() => {
+const navigationNodes = computed(() => {
   const query = deferredSearchQuery.value;
   if (!keepInactiveVisible.value || !query || activeSearchDatabase.value || (regexMode.value && compileSearchRegex(query).invalid)) return filteredNodes.value;
-  return retainInactiveSidebarNodes(displayedTreeNodes.value, filteredNodes.value, {
+  return retainInactiveSidebarNodes(hidePartitions.value ? withoutPartitionRows(displayedTreeNodes.value) : displayedTreeNodes.value, filteredNodes.value, {
     connectedIds: store.connectedIds,
     isChildrenLoaded: store.isTreeNodeChildrenLoaded,
     openDatabaseKeys: queryStore.openDatabaseKeys,

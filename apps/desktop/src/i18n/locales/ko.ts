@@ -3395,6 +3395,7 @@ export default withEnglishFallback({
     filterBuilderNoMatchingColumns: "일치하는 컬럼이 없습니다",
     filterBuilderValue: "값",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "필터 값 형식",
     filterBuilderValueTypeAuto: "자동",
     filterBuilderValueTypeString: "문자열",
     filterBuilderValueTypeNumber: "숫자",

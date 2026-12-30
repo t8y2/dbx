@@ -3370,6 +3370,7 @@ export default withEnglishFallback({
     filterBuilderColumn: "Columna",
     filterBuilderValue: "Valor",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "Tipo de valor de filtro",
     filterBuilderValueTypeAuto: "Automático",
     filterBuilderValueTypeString: "Cadena",
     filterBuilderValueTypeNumber: "Número",

@@ -3835,6 +3835,7 @@ export default {
     filterBuilderNoMatchingColumns: "No matching columns",
     filterBuilderValue: "Value",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "Filter value type",
     filterBuilderValueTypeAuto: "Auto",
     filterBuilderValueTypeString: "String",
     filterBuilderValueTypeNumber: "Number",

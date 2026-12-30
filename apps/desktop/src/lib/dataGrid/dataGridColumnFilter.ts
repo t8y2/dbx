@@ -1,3 +1,5 @@
+import type { CellValue } from "@/lib/dataGrid/cellValue";
+import { dataGridDistinctValueKey } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
 import type { ColumnInfo, DatabaseType } from "@/types/database";
 import type { DataGridColumnInfo, DataGridContextFilterMode, GridCellValue } from "@/lib/dataGrid/dataGridSql";
 import { buildDataGridColumnValueFilterCondition, buildDataGridColumnValuesFilterCondition } from "@/lib/dataGrid/dataGridSql";
@@ -214,6 +216,26 @@ export function filterModeHasCompleteValue(mode: DataGridContextFilterMode, rawV
   if (filterModeUsesList(mode)) return parseFilterValues(rawValue).length > 0;
   if (filterModeUsesRange(mode)) return rawValue.trim().length > 0 && rawEndValue.trim().length > 0;
   return rawValue.trim().length > 0;
+}
+
+/** Use the same type for parsing and SQL literal generation, without changing catalog metadata. */
+export function filterLiteralColumn(rule: { columnName: string; valueType?: "string" }, column?: DataGridColumnInfo): DataGridColumnInfo | undefined {
+  if (rule.valueType !== "string") return column;
+  return { name: rule.columnName, is_nullable: true, ...column, data_type: "text" };
+}
+
+/** The literal override changes SQL text, not the identity of a candidate
+ * returned by a page or by the database. Keep its original catalog key. */
+export function initialFilterSuggestionValues(rule: { columnName: string; mode: DataGridContextFilterMode; rawValue: string; valueType?: "string" }, column?: DataGridColumnInfo, databaseType?: DatabaseType) {
+  const selected = new Map<string, CellValue>();
+  if (!filterModeUsesList(rule.mode)) return selected;
+  const values = parseFilterValues(rule.rawValue, filterLiteralColumn(rule, column), databaseType);
+  for (const value of values) {
+    if (value !== null && typeof value === "object") continue;
+    const keyValue = rule.valueType === "string" && typeof value === "string" && column && isBooleanType(column.data_type.toLowerCase(), databaseType) ? parseFilterValue(value, column, databaseType) : value;
+    if (keyValue === null || typeof keyValue !== "object") selected.set(dataGridDistinctValueKey(keyValue, column), value);
+  }
+  return selected;
 }
 
 export function parseFilterValue(rawValue: string, columnInfo?: Pick<DataGridColumnInfo, "data_type">, databaseType?: DatabaseType): GridCellValue {

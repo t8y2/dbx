@@ -996,6 +996,18 @@ function blurValueRule(id: string) {
             {{ t("grid.filterBuilderValueShortcutHint") }}
           </div>
           <div class="flex items-center gap-0.5" :class="props.layout === 'text' ? 'col-start-6 row-start-1' : usesExpandedLayout(rule.mode) ? 'col-start-5 row-start-2 self-start' : 'col-start-5 row-start-1'">
+            <select
+              v-if="filterModeNeedsValue(rule.mode)"
+              :value="rule.valueType ?? 'auto'"
+              class="h-6 max-w-20 rounded border bg-background text-xs"
+              :disabled="props.disabled || rule.disabled"
+              :aria-label="t('grid.filterLiteralType')"
+              :title="t('grid.filterLiteralType')"
+              @change="emit('updateRule', rule.id, { valueType: ($event.target as HTMLSelectElement).value === 'string' ? 'string' : undefined })"
+            >
+              <option value="auto">{{ t("grid.filterBuilderValueTypeAuto") }}</option>
+              <option value="string">{{ t("grid.filterBuilderValueTypeString") }}</option>
+            </select>
             <Button
               v-if="filterModeNeedsValue(rule.mode) && !usesExpandedLayout(rule.mode) && rule.rawValue.length >= LONG_FILTER_VALUE_LENGTH"
               type="button"

@@ -3248,6 +3248,7 @@ export default withEnglishFallback({
     filterBuilderColumn: "欄位",
     filterBuilderValue: "值",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "篩選值類型",
     filterBuilderValueTypeAuto: "自動",
     filterBuilderValueTypeString: "字串",
     filterBuilderValueTypeNumber: "數字",

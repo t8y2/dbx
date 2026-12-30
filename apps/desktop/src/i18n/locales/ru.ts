@@ -3498,6 +3498,7 @@ export default withEnglishFallback({
     filterBuilderNoMatchingColumns: "Нет подходящих столбцов",
     filterBuilderValue: "Значение",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "Тип значения фильтра",
     filterBuilderValueTypeAuto: "Авто",
     filterBuilderValueTypeString: "Строка",
     filterBuilderValueTypeNumber: "Число",

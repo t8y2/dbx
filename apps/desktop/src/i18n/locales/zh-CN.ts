@@ -3759,6 +3759,7 @@ export default withEnglishFallback({
     filterBuilderNoMatchingColumns: "没有匹配的字段",
     filterBuilderValue: "值",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "筛选值类型",
     filterBuilderValueTypeAuto: "自动",
     filterBuilderValueTypeString: "字符串",
     filterBuilderValueTypeNumber: "数字",

@@ -3525,6 +3525,7 @@ export default withEnglishFallback({
     filterBuilderColumn: "列",
     filterBuilderValue: "値",
     filterBuilderTextValue: "<?>",
+    filterLiteralType: "フィルター値の型",
     filterBuilderValueTypeAuto: "自動",
     filterBuilderValueTypeString: "文字列",
     filterBuilderValueTypeNumber: "数値",

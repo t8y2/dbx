@@ -11087,6 +11087,13 @@ export default withEnglishFallback({
     completionTriggerModePositional: "Posición inteligente",
     completionTriggerModePositionalDescription: "Muestra sugerencias automáticamente según la posición sintáctica SQL actual.",
     sqlSemanticDiagnosticsEnabled: "Diagnóstico semántico de SQL",
+    oracleInsert_unknownColumn: "La columna «{column}» no aparece en el CREATE TABLE de este script.",
+    oracleInsert_valueCount: "INSERT especifica {expected} columnas, pero VALUES aporta {actual} valores.",
+    oracleInsert_missingParen: "Falta el paréntesis de cierre correspondiente en INSERT.",
+    oracleInsert_missingComma: "Falta una coma antes de este elemento.",
+    oracleInsertLimited: "Script grande. Solo se comprueba la estructura de los INSERT de Oracle visibles, sin comparar las columnas con CREATE TABLE.",
+    sqlLocalDiagnosticsDescription:
+      "Por defecto se comprueban localmente las columnas de resultado duplicadas y los INSERT de Oracle. Desactiva y vuelve a activar la opción para comprobar también tablas y columnas desconocidas. Restablece los valores predeterminados para volver a las comprobaciones locales.",
     sqlSemanticDiagnosticsEnabledDescription: "Por defecto solo se comprueban localmente los nombres de columna duplicados. Desactiva y vuelve a activar la opción para detectar también tablas y columnas desconocidas. Restablece los valores predeterminados para volver a la comprobación local.",
     confirmDangerousSqlExecution: "Confirmar antes de operaciones peligrosas",
     confirmDangerousSqlExecutionDescription: "Cuando se desactiva, el SQL peligroso y la eliminación de filas o documentos se ejecutan sin el diálogo de advertencia.",

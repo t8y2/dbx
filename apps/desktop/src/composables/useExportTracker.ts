@@ -1,6 +1,7 @@
 import { reactive, computed, watch } from "vue";
 import * as api from "@/lib/backend/api";
 import { isTerminalTransferProgress } from "@/lib/backend/transferProgress";
+import { runTableTransfer } from "@/lib/backend/parallelTableTransfer";
 import { uuid } from "@/lib/common/utils";
 import { formatQueryDuration } from "@/lib/format/duration";
 import { autoRevealExportedPathIfConfigured } from "@/lib/export/exportPath";
@@ -33,6 +34,7 @@ export interface SqlFileFailureContext {
 }
 
 export interface DataTransferTaskOptions {
+  tableConcurrency?: number;
   sourceSnapshotWarning?: boolean;
   onStarted?: () => void;
   onDone?: () => void | Promise<void>;
@@ -853,8 +855,16 @@ export function useExportTracker() {
 
     void (async () => {
       try {
-        await api.startTransfer(
+        await runTableTransfer(
           request,
+          options.tableConcurrency ?? 1,
+          { start: api.startTransfer, cancel: (id) => api.cancelTransfer(id), keys: (...args) => api.listForeignKeys(...args), id: uuid },
+          (cancel) => {
+            taskCancelHandlers.set(request.transferId, async () => {
+              markDataTransferTaskCancelling(request.transferId);
+              await cancel();
+            });
+          },
           (progress) => {
             terminalStatus = isTerminalTransferProgress(progress) ? progress.status : terminalStatus;
             updateDataTransferTask(progress.transferId, progress);
@@ -882,6 +892,7 @@ export function useExportTracker() {
           task.oracleRoutineDeployment.executing = false;
           if (task.oracleRoutineDeployment.plan) task.oracleRoutineDeployment.plan.ready = false;
         }
+        taskCancelHandlers.delete(request.transferId);
         activeTransferRuns.delete(request.transferId);
       }
     })();

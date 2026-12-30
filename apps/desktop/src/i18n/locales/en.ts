@@ -10001,6 +10001,8 @@ export default {
     tableNameCaseLower: "Lowercase",
     tableNameCaseUpper: "Uppercase",
     batchSize: "Batch size",
+    tableConcurrency: "Max concurrent tables",
+    tableConcurrencyHint: "For independent MySQL table appends. Runs serially if foreign keys exist or checks fail. Parallel runs record separate history per table.",
     batchSizeAuto: "Automatic",
     operationTimeout: "Operation timeout (seconds)",
     operationTimeoutInherit: "Inherit connections",

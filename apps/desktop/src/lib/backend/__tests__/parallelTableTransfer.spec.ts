@@ -1,0 +1,57 @@
+import { it, expect, vi } from "vitest";
+import type { TransferRequest, TransferProgress } from "../api";
+import { runTableTransfer } from "../parallelTableTransfer";
+const request = { transferId: "group", mode: "append", content: "dataOnly", targetTableNameCase: "preserve", tables: ["a", "b", "c"] } as TransferRequest;
+function harness() {
+  const emit = vi.fn(),
+    started = vi.fn(),
+    register = vi.fn();
+  let maximum = 0,
+    active = 0,
+    id = 0;
+  const api = {
+    id: () => String(++id),
+    cancel: vi.fn(async (_id: string) => {}),
+    keys: vi.fn(async (): Promise<unknown[]> => []),
+    start: vi.fn(async (req: TransferRequest, progress: (event: TransferProgress) => void, onStart: () => void) => {
+      onStart();
+      maximum = Math.max(maximum, ++active);
+      await Promise.resolve();
+      active--;
+      progress({ transferId: req.transferId, table: req.tables[0], status: "tableDone", rowsTransferred: 3 } as TransferProgress);
+      progress({ transferId: req.transferId, status: "done", terminal: true } as TransferProgress);
+    }),
+  };
+  return { api, emit, register, peak: () => maximum, run: (r = request) => runTableTransfer(r, 2, api, register, emit, started) };
+}
+it("caps concurrency and sends a single aggregate terminal event", async () => {
+  const h = harness();
+  await h.run();
+  expect(h.peak()).toBe(2);
+  expect(h.api.start).toHaveBeenCalledTimes(3);
+  expect(h.emit.mock.calls.filter(([p]) => p.terminal)).toEqual([[expect.objectContaining({ transferId: "group", status: "done", rowsTransferred: 9 })]]);
+});
+it("falls back to the exact original request for dependencies or uncertain metadata", async () => {
+  for (const kind of ["dependent", "unknown", "transaction"]) {
+    const h = harness();
+    if (kind === "dependent") h.api.keys.mockResolvedValueOnce([{}]);
+    else if (kind === "unknown") h.api.keys.mockRejectedValueOnce(new Error("unknown"));
+    const req = { ...request, transactionPerTable: kind === "transaction" };
+    await h.run(req);
+    expect(h.api.start).toHaveBeenCalledOnce();
+    expect(h.api.start.mock.calls[0]![0]).toBe(req);
+  }
+});
+it("does not start remaining work after failure or cancellation", async () => {
+  const h = harness();
+  h.api.start.mockRejectedValueOnce(new Error("broken"));
+  await h.run();
+  expect(h.api.start).toHaveBeenCalledTimes(2);
+  expect(h.emit).toHaveBeenLastCalledWith(expect.objectContaining({ status: "error", terminal: true }));
+  const c = harness();
+  const run = c.run();
+  await c.register.mock.calls[0]![0]();
+  await run;
+  expect(c.api.start).not.toHaveBeenCalled();
+  expect(c.emit).toHaveBeenLastCalledWith(expect.objectContaining({ status: "cancelled", terminal: true }));
+});

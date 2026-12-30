@@ -9956,6 +9956,8 @@ export default withEnglishFallback({
     tableNameCaseLower: "转为小写",
     tableNameCaseUpper: "转为大写",
     batchSize: "每批行数",
+    tableConcurrency: "最大并行表数",
+    tableConcurrencyHint: "仅适用于相互独立的 MySQL 表追加。发现外键或无法检查时自动串行。并行时每张表单独记录历史。",
     batchSizeAuto: "自动",
     operationTimeout: "操作超时（秒）",
     operationTimeoutInherit: "继承连接",

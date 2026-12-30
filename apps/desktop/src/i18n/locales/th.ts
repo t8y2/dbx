@@ -11793,6 +11793,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
     sideBySideDiff: "เปรียบเทียบแบบเคียงข้าง",
     noRowOnSide: "ไม่มีเรกคอร์ด",
+    mappingReset: "รีเซ็ตการแมปครั้งนี้",
+    mappingInvalid: "การแมปฟิลด์มีความขัดแย้งหรือใช้ไม่ได้แล้ว โปรดเลือกใหม่อีกครั้ง",
+    mapColumns: "การแมปฟิลด์สำหรับการเปรียบเทียบตารางเดี่ยวครั้งนี้",
+    autoPair: "จับคู่อัตโนมัติ",
   },
   settings: {
     snippetsImport: "นำเข้า",

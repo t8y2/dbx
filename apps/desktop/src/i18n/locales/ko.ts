@@ -9951,6 +9951,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "차이 내보내기 완료: {path}",
     sideBySideDiff: "좌우 비교",
     noRowOnSide: "레코드 없음",
+    mappingReset: "이번 매핑 초기화",
+    mappingInvalid: "필드 매핑에 충돌이 있거나 유효하지 않게 되었습니다. 다시 선택해 주세요.",
+    mapColumns: "이번 단일 테이블 비교의 필드 매핑",
+    autoPair: "자동 매칭",
   },
   settings: {
     snippetsImport: "가져오기",

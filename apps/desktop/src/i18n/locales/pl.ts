@@ -9287,6 +9287,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
     sideBySideDiff: "Porównanie obok siebie",
     noRowOnSide: "Brak rekordów",
+    mappingReset: "Resetuj bieżące mapowanie",
+    mappingInvalid: "Mapowanie pól zawiera konflikty lub wygasło. Wybierz ponownie.",
+    mapColumns: "Mapowanie pól dla tego porównania pojedynczej tabeli",
+    autoPair: "Automatyczne dopasowanie",
   },
   settings: {
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",

@@ -8489,6 +8489,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Fərqlər ixrac edildi: {path}",
     sideBySideDiff: "Yan-yana müqayisə",
     noRowOnSide: "Qeyd yoxdur",
+    mappingReset: "Bu xəritələməni sıfırla",
+    mappingInvalid: "Sahə xəritələməsində konflikt var və ya o etibarsızdır, lütfən yenidən seçin.",
+    mapColumns: "Bu tək cədvəl müqayisəsinin sahə xəritələməsi",
+    autoPair: "Avtomatik uyğunlaşdırma",
   },
   settings: {
     historyRetentionLimit: "Sorğu tarixçəsinin saxlanma həddi",

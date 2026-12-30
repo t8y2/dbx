@@ -10076,6 +10076,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferencias exportadas: {path}",
     sideBySideDiff: "Comparación lado a lado",
     noRowOnSide: "Sin registros",
+    mappingReset: "Restablecer esta asignación",
+    mappingInvalid: "La asignación de campos tiene conflictos o ha dejado de ser válida. Vuelva a seleccionarla.",
+    mapColumns: "Asignación de campos para esta comparación de tabla única",
+    autoPair: "Emparejamiento automático",
   },
   settings: {
     snippetsImport: "Importar",

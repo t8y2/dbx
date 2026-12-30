@@ -10220,6 +10220,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "差分のエクスポートが完了しました: {path}",
     sideBySideDiff: "左右比較",
     noRowOnSide: "レコードなし",
+    mappingReset: "今回のマッピングをリセット",
+    mappingInvalid: "フィールドマッピングに競合があるか無効になっています。再選択してください。",
+    mapColumns: "今回の単一テーブル比較のフィールドマッピング",
+    autoPair: "自動マッチング",
   },
   settings: {
     snippetsImport: "インポート",

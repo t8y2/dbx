@@ -9822,6 +9822,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Differenze esportate: {path}",
     sideBySideDiff: "Confronto affiancato",
     noRowOnSide: "Nessun record",
+    mappingReset: "Reimposta la mappatura corrente",
+    mappingInvalid: "La mappatura dei campi presenta conflitti o non è più valida, seleziona di nuovo.",
+    mapColumns: "Mappatura dei campi per questa comparazione di singola tabella",
+    autoPair: "Abbinamento automatico",
   },
   settings: {
     snippetsImport: "Importa",

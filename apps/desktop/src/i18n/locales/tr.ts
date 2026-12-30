@@ -8374,6 +8374,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
     sideBySideDiff: "Yan yana karşılaştırma",
     noRowOnSide: "Kayıt yok",
+    mappingReset: "Bu eşlemeyi sıfırla",
+    mappingInvalid: "Alan eşlemesinde çakışma var veya geçersiz, lütfen yeniden seçin.",
+    mapColumns: "Bu tek tablo karşılaştırmasının alan eşlemesi",
+    autoPair: "Otomatik eşle",
   },
   settings: {
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",

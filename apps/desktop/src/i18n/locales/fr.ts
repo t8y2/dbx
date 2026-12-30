@@ -10403,6 +10403,10 @@ export default withEnglishFallback({
     ignoredOnlySummary: "{count} lignes supplémentaires ne diffèrent que dans les colonnes ignorées et sont comptées comme identiques",
     sideBySideDiff: "Comparaison côte à côte",
     noRowOnSide: "Aucun enregistrement",
+    mappingReset: "Réinitialiser ce mappage",
+    mappingInvalid: "Le mappage des champs contient des conflits ou n'est plus valide, veuillez sélectionner à nouveau.",
+    mapColumns: "Mappage des champs de cette comparaison de table unique",
+    autoPair: "Correspondance automatique",
   },
   settings: {
     historyRetentionLimit: "Conservation de l'historique des requêtes",

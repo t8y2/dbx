@@ -8922,6 +8922,10 @@ export default withEnglishFallback({
     exportDiffKind: "差異類型",
     exportChangedFields: "變更明細",
     exportDiffSuccess: "差異匯出成功：{path}",
+    mappingReset: "重設本次對應",
+    mappingInvalid: "欄位對應存在衝突或已失效，請重新選擇。",
+    mapColumns: "本次單表比較的欄位對應",
+    autoPair: "自動配對",
   },
   settings: {
     snippetsImport: "匯入",

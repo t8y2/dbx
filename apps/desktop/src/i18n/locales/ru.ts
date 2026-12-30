@@ -11418,6 +11418,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Различия экспортированы: {path}",
     sideBySideDiff: "Сравнение бок о бок",
     noRowOnSide: "Нет записей",
+    mappingReset: "Сбросить текущее сопоставление",
+    mappingInvalid: "Сопоставление полей конфликтует или устарело, выберите заново.",
+    mapColumns: "Сопоставление полей для текущего сравнения одной таблицы",
+    autoPair: "Автоматическое сопоставление",
   },
   settings: {
     snippetsImport: "Импорт",

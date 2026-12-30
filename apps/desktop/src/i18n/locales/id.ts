@@ -9240,6 +9240,10 @@ export default withEnglishFallback({
     exportDiffSuccess: "Perbedaan diekspor: {path}",
     sideBySideDiff: "Perbandingan Berdampingan",
     noRowOnSide: "Tidak ada catatan",
+    mappingReset: "Atur ulang pemetaan ini",
+    mappingInvalid: "Pemetaan kolom memiliki konflik atau sudah tidak valid, silakan pilih ulang.",
+    mapColumns: "Pemetaan kolom untuk perbandingan tabel tunggal ini",
+    autoPair: "Cocokkan otomatis",
   },
   settings: {
     historyRetentionLimit: "Retensi riwayat kueri",

@@ -314,12 +314,16 @@ func (s *server) getTreeDialectColumns(schema, table string) ([]columnInfo, erro
 	if err != nil {
 		return nil, err
 	}
+	return treeTimeseriesColumns(device, values), nil
+}
+
+func treeTimeseriesColumns(device string, values queryResult) []columnInfo {
 	prefix := device + "."
 	result := make([]columnInfo, 0, len(values.Rows))
 	for _, row := range values.Rows {
 		path := metadataRowString(values, row, "Timeseries")
 		name := strings.TrimPrefix(path, prefix)
-		if name == "" || name == path || strings.Contains(name, ".") {
+		if name == "" || name == path || len(splitTreePath(name)) != 1 {
 			continue
 		}
 		encoding := metadataRowString(values, row, "Encoding")
@@ -338,7 +342,7 @@ func (s *server) getTreeDialectColumns(schema, table string) ([]columnInfo, erro
 			Extra:      optionalMetadataString(strings.Join(extra, ", ")),
 		})
 	}
-	return result, nil
+	return result
 }
 
 func (s *server) getTableDialectColumns(schema, table string) ([]columnInfo, error) {
@@ -672,8 +676,32 @@ func treeDevicePath(schema, table string) string {
 	return schema + "." + table
 }
 
+// SHOW DEVICES and SHOW TIMESERIES return path syntax. A dot inside
+// a quoted node belongs to that node; doubled backticks escape a backtick.
+func splitTreePath(path string) []string {
+	var nodes []string
+	start := 0
+	quoted := false
+	for i := 0; i < len(path); i++ {
+		switch path[i] {
+		case '`':
+			if quoted && i+1 < len(path) && path[i+1] == '`' {
+				i++
+				continue
+			}
+			quoted = !quoted
+		case '.':
+			if !quoted {
+				nodes = append(nodes, path[start:i])
+				start = i + 1
+			}
+		}
+	}
+	return append(nodes, path[start:])
+}
+
 func quoteTreePath(value string) string {
-	nodes := strings.Split(strings.TrimSpace(value), ".")
+	nodes := splitTreePath(strings.TrimSpace(value))
 	for index, node := range nodes {
 		nodes[index] = quoteTreeNode(node)
 	}
@@ -681,6 +709,10 @@ func quoteTreePath(value string) string {
 }
 
 func quoteTreeNode(value string) string {
+	if len(value) > 1 && value[0] == '`' && value[len(value)-1] == '`' &&
+		!strings.Contains(strings.ReplaceAll(value[1:len(value)-1], "``", ""), "`") {
+		return value
+	}
 	if simpleTreeNodePattern.MatchString(value) {
 		return value
 	}

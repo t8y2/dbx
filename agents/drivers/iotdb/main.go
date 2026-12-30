@@ -339,13 +339,13 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		result, err := s.listSchemas()
 		return result, false, err
 	case "list_tables":
-		result, err := s.listTables(stringParam(params, "schema"), metadataListConstraintsFromParams(params))
+		result, err := s.listTables(metadataDatabase(params), metadataListConstraintsFromParams(params))
 		return result, false, err
 	case "get_table_comment":
-		result, err := s.getTableComment(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := s.getTableComment(metadataDatabase(params), stringParam(params, "table"))
 		return result, false, err
 	case "list_objects":
-		result, err := s.listObjects(stringParam(params, "schema"), metadataListConstraintsFromParams(params))
+		result, err := s.listObjects(metadataDatabase(params), metadataListConstraintsFromParams(params))
 		return result, false, err
 	case "list_data_types":
 		return iotdbDataTypes(), false, nil
@@ -357,15 +357,15 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		result, err := s.completionAssistantSearch(input)
 		return result, false, err
 	case "get_columns":
-		result, err := s.getColumns(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := s.getColumns(metadataDatabase(params), stringParam(params, "table"))
 		return result, false, err
 	case "list_indexes":
-		result, err := s.listIndexes(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := s.listIndexes(metadataDatabase(params), stringParam(params, "table"))
 		return result, false, err
 	case "list_foreign_keys", "list_triggers", "list_constraints", "list_partitions", "list_subpartitions":
 		return []any{}, false, nil
 	case "get_object_source", "get_table_ddl":
-		result, err := s.getTableDDL(stringParam(params, "schema"), stringParam(params, "table"))
+		result, err := s.getTableDDL(metadataDatabase(params), stringParam(params, "table"))
 		return result, false, err
 	case "get_explain_info":
 		return map[string]any{"plan": "", "has_actual_stats": false}, false, nil
@@ -460,6 +460,12 @@ func (s *server) cancelActiveQuery() {
 	if cancel != nil {
 		cancel()
 	}
+}
+
+// Export sessions can send the selected database without a schema.
+// Resolve it in exactly the same order as ordinary queries.
+func metadataDatabase(params map[string]json.RawMessage) string {
+	return effectiveDatabase(queryOptions{Schema: stringParam(params, "schema"), Database: stringParam(params, "database")})
 }
 
 func queryOptionsFromParams(params map[string]json.RawMessage) queryOptions {

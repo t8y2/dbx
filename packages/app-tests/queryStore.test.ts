@@ -10216,6 +10216,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
       [4, null],
       [3, null],
     ],
+    raw_blob_cells: [{ row_index: 1, column_index: 1, hex: "ab" }],
     raw_key_cells: [2, 1, 4, 3].map((value, row_index) => ({ row_index, column_index: 0, value })),
     large_value_cells: [{ row_index: 1, column_index: 1, original_bytes: 80 }],
     neo4j_node_cells: [{ row_index: 1, column_index: 0, properties: [] }],
@@ -10232,6 +10233,7 @@ test("indexed local sorting preserves row metadata, edits, ties and original ord
   assert.equal(tab.result?.neo4j_node_cells?.[0].row_index, 3);
   assert.equal(tab.result?.graph_data?.cells[0].row, 3);
   assert.equal(tab.result?.large_value_cells?.[0].row_index, 3);
+  assert.equal(tab.result?.raw_blob_cells?.[0].row_index, 3);
   assert.equal(tab.result?.raw_key_cells?.find((c) => c.value === 1)?.row_index, 3);
   assert.equal(tab.resultLocalSortOriginalRows, undefined);
   assert.equal(tab.resultLocalSortOriginalMongoDocuments, undefined);
@@ -10348,6 +10350,67 @@ test("clearing a local sort after append restores the source order and keeps the
   assert.deepEqual(tab.result.rows, [[2], [1], [4]]);
 });
 
+test.each(["oracle", "postgres"] as const)("DDL viewer retains local %s schema choices across raw and formatted modes without another fetch (#15020)", async (kind) => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  setActivePinia(createPinia());
+  const store = useQueryStore();
+  const settings = useSettingsStore();
+  const connection = kind === "oracle" ? oracleConn("ddl-oracle") : conn("ddl-postgres");
+  useConnectionStore().addEphemeralConnection(connection);
+  settings.updateEditorSettings({ generateSqlIncludeDatabaseName: false, generateSqlQuoteIdentifiers: true, includeDdlSchema: true, ddlDisplayMode: "original" });
+  const owner = kind === "oracle" ? "SCOTT" : "app";
+  const raw = 'CREATE TABLE "EMP" ("ID" INT);\nCREATE INDEX "IDX" ON "EMP" ("ID");';
+  let loads = 0;
+  globalThis.fetch = withConnectionHealthMock(async (input) => {
+    const url = String(input);
+    if (url.startsWith("/api/schema/ddl?")) {
+      loads++;
+      return Response.json(raw);
+    }
+    if (url.startsWith("/api/schema/cache")) return Response.json(null);
+    return new Response("unexpected request", { status: 500 });
+  });
+  try {
+    const id = store.createTab(connection.id, "db", "DDL", "query", owner, raw, undefined, { forceNew: true, sourceView: true });
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.ddlViewer = {
+      schema: owner,
+      explicitOwner: owner,
+      tableName: "EMP",
+      formatDialect: kind,
+      displayMode: "original",
+      preferences: { includeDdlStorage: false, compactDdlSql: false, separateDdlIndexes: false, includeDdlSchema: true },
+    };
+    tab.ddlLoad = { startedAt: Date.now() };
+    await store.loadDdlViewerTab(id, true);
+    assert.equal(tab.ddlLoad, undefined);
+    assert.equal(tab.ddlViewer.originalSource, raw);
+    assert.equal(tab.ddlViewer.formattedSource, undefined);
+    const qualified = tab.sql;
+    assert.ok(qualified.includes(`CREATE TABLE "${owner}"."EMP"`));
+    assert.ok(qualified.includes(kind === "oracle" ? 'CREATE INDEX "SCOTT"."IDX" ON "SCOTT"."EMP"' : 'CREATE INDEX "IDX" ON "app"."EMP"'));
+    assert.equal((await store.setDdlViewerDisplayMode(id, "formatted")).ok, true);
+    const formatted = tab.ddlViewer.formattedSource;
+    assert.ok(formatted?.includes(`"${owner}"."EMP"`));
+    tab.ddlViewer.preferences!.includeDdlSchema = false;
+    await store.setDdlViewerDisplayMode(id, "formatted");
+    assert.ok(!tab.sql.includes(`"${owner}".`));
+    await store.setDdlViewerDisplayMode(id, "original");
+    assert.equal(tab.sql, raw);
+    tab.ddlViewer.preferences!.includeDdlSchema = true;
+    await store.setDdlViewerDisplayMode(id, "original");
+    assert.equal(tab.sql, qualified);
+    assert.equal(tab.ddlViewer.formattedSource, formatted);
+    assert.equal(loads, 1);
+    assert.equal(settings.editorSettings.ddlDisplayMode, "original");
+    assert.equal(settings.editorSettings.includeDdlSchema, true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a physical postgres formatDialect (#17260)", async () => {
   const restoreStorage = installMemoryStorage();
   setActivePinia(createPinia());
@@ -10384,7 +10447,7 @@ test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a phy
       tableName: "T_USER",
       formatDialect: "postgres",
       displayMode: "formatted",
-      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false },
+      preferences: { includeDdlStorage: true, compactDdlSql: false, separateDdlIndexes: false, includeDdlSchema: true },
     };
     tab.ddlLoad = { startedAt: Date.now() };
     await store.loadDdlViewerTab(tabId);
@@ -10405,4 +10468,14 @@ test("DDL viewer tab strips optional Kingbase Oracle-mode quotes even with a phy
     globalThis.fetch = originalFetch;
     restoreStorage();
   }
+});
+
+test("appending SQLite pages retains empty metadata and never upgrades an unknown page", () => {
+  const old = { columns: ["id"], rows: [["0xab"]], affected_rows: 0, execution_time_ms: 0 };
+  const text = { ...old, raw_blob_cells: [] };
+  const blob = { ...old, raw_blob_cells: [{ row_index: 0, column_index: 0, hex: "ab" }] };
+  assert.deepEqual(appendQueryResultSegment(text, text, 2).raw_blob_cells, []);
+  assert.deepEqual(appendQueryResultSegment(text, blob, 2).raw_blob_cells, [{ row_index: 1, column_index: 0, hex: "ab" }]);
+  assert.equal(appendQueryResultSegment(old, blob, 2).raw_blob_cells, undefined);
+  assert.equal(appendQueryResultSegment(blob, old, 2).raw_blob_cells, undefined);
 });

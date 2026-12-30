@@ -7370,7 +7370,7 @@ async fn export_database_sql_core_inner_with_phases(
                 Ok(mut obj_source) => {
                     if db_type == DatabaseType::Mysql {
                         let own = if request.schema.is_empty() { &request.database } else { &request.schema };
-                        obj_source.source = unqualify_mysql_view_ddl(&obj_source.source, own);
+                        obj_source.source = super::mysql_view_ddl::unqualify_mysql_view_ddl(&obj_source.source, own);
                     }
                     let source = build_database_export_object_source_sql_with_quote(
                         db_type,
@@ -7800,71 +7800,6 @@ fn build_database_export_object_source_sql_unwrapped(
     };
     let object_name = quote_identifier(object_name, &DatabaseType::Mysql);
     format!("DROP {object_type} IF EXISTS {object_name};\n{source}")
-}
-
-/// Removes the name of its own database from the text of `SHOW CREATE VIEW`.
-///
-/// The server writes `` `db`.`table` `` whenever the session's default database is another one.
-/// Kept in a dump, a restore into another database would create the view in, and read from, the
-/// original one. References to other databases stay, as do a table alias that happens to be
-/// spelled like the database and everything inside text literals. With `ANSI_QUOTES` the server
-/// writes names in double quotes; it always writes text literals in single quotes.
-fn unqualify_mysql_view_ddl(ddl: &str, database: &str) -> String {
-    /// End of the quoted run that starts at `start`; a doubled quote belongs to it.
-    fn quoted_end(bytes: &[u8], start: usize) -> usize {
-        let quote = bytes[start];
-        let mut at = start + 1;
-        while at < bytes.len() {
-            if bytes[at] == b'\\' && quote == b'\'' {
-                at += 2;
-            } else if bytes[at] != quote {
-                at += 1;
-            } else if bytes.get(at + 1) == Some(&quote) {
-                at += 2;
-            } else {
-                return at + 1;
-            }
-        }
-        bytes.len()
-    }
-
-    let bytes = ddl.as_bytes();
-    let own = [quote_identifier(database, &DatabaseType::Mysql), format!("\"{}\"", database.replace('"', "\"\""))];
-    let mut out = String::with_capacity(ddl.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let quote = bytes[at];
-        if !matches!(quote, b'`' | b'"') {
-            let end = if quote == b'\'' {
-                quoted_end(bytes, at)
-            } else {
-                ddl[at..].find(['`', '\'', '"']).map_or(bytes.len(), |next| at + next)
-            };
-            out.push_str(&ddl[at..end]);
-            at = end;
-            continue;
-        }
-        let first_end = quoted_end(bytes, at);
-        let mut end = first_end;
-        let mut parts = 1;
-        while bytes.get(end) == Some(&b'.') && bytes.get(end + 1) == Some(&quote) {
-            end = quoted_end(bytes, end + 1);
-            parts += 1;
-        }
-        // Two parts are `database`.`table` where a table or function is expected, and
-        // `alias`.`column` everywhere else.
-        let before = out.trim_end_matches(|c: char| c == '(' || c.is_whitespace());
-        let word = before.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or_default();
-        let names_an_object = bytes.get(end) == Some(&b'(')
-            || ["from", "join", "straight_join", "view", "nextval", "lastval", "setval"]
-                .iter()
-                .any(|keyword| word.eq_ignore_ascii_case(keyword));
-        let qualified =
-            own.iter().any(|own| ddl[at..first_end] == *own) && (parts > 2 || parts == 2 && names_an_object);
-        out.push_str(&ddl[if qualified { first_end + 1 } else { at }..end]);
-        at = end;
-    }
-    out
 }
 
 /// agent 序列源以空行分块（create sequence / alter ... owner to / alter ... owned by），
@@ -9392,40 +9327,6 @@ mod tests {
             ),
             "DROP VIEW IF EXISTS `mysql_table`;\nCREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `mysql_table` AS select 1;"
         );
-    }
-
-    #[test]
-    fn a_mysql_view_is_exported_without_the_name_of_its_database() {
-        let cases = [
-            // MariaDB qualifies columns, MySQL only tables.
-            (
-                "CREATE VIEW `shop`.`v` AS select `shop`.`t`.`id` AS `id` from `shop`.`t` where `shop`.`t`.`w` <> ''",
-                "CREATE VIEW `v` AS select `t`.`id` AS `id` from `t` where `t`.`w` <> ''",
-            ),
-            (
-                "CREATE VIEW `shop`.`v` AS select `a`.`id` AS `id` from (`shop`.`t` `a` join `crm`.`t` `b` on((`a`.`id` = `b`.`id`)))",
-                "CREATE VIEW `v` AS select `a`.`id` AS `id` from (`t` `a` join `crm`.`t` `b` on((`a`.`id` = `b`.`id`)))",
-            ),
-            // A table named like the database, a literal, and a function of the database.
-            (
-                "CREATE VIEW `shop`.`v` AS select `shop`.`id` AS `id`,'`shop`.`t` it''s \\\' `shop`.' AS `x` from `shop`.`shop`",
-                "CREATE VIEW `v` AS select `shop`.`id` AS `id`,'`shop`.`t` it''s \\\' `shop`.' AS `x` from `shop`",
-            ),
-            (
-                "CREATE VIEW `shop`.`v` AS select `shop`.`f`(1) AS `é` from `shop`.`t``1`",
-                "CREATE VIEW `v` AS select `f`(1) AS `é` from `t``1`",
-            ),
-            // `ANSI_QUOTES`
-            (
-                r#"CREATE VIEW "shop"."v" AS select "shop"."t"."id" AS "id",'"shop"."t"' AS "x" from "shop"."t" join "crm"."t""#,
-                r#"CREATE VIEW "v" AS select "t"."id" AS "id",'"shop"."t"' AS "x" from "t" join "crm"."t""#,
-            ),
-        ];
-        for (source, expected) in cases {
-            assert_eq!(super::unqualify_mysql_view_ddl(source, "shop"), expected);
-            assert_eq!(super::unqualify_mysql_view_ddl(expected, "shop"), expected, "already unqualified");
-        }
-        assert_eq!(super::unqualify_mysql_view_ddl("select 1 from `a``b`.`t`", "a`b"), "select 1 from `t`");
     }
 
     /// 同族方言（Doris/StarRocks 等）同样剥离，避免只覆盖 MySQL 造成漏修。

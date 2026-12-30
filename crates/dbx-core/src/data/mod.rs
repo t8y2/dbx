@@ -11,6 +11,7 @@ pub mod grid_clipboard_guard;
 mod iotdb_export;
 pub mod mongodb_dump;
 pub mod mongodb_import_export;
+mod mysql_view_ddl;
 pub mod navicat_nb3;
 pub mod query_result_export;
 mod sample_pairing;

@@ -5782,7 +5782,9 @@ async function handleKeydown(e: KeyboardEvent) {
     // query tab activated, so the active tab alone cannot decide who Ctrl+S belongs
     // to. Without the surface check the shortcut popped the save-SQL dialog on top of
     // the settings page and silently dropped the edited draft (#13020).
+    const gridFocused = e.target instanceof Element && !!e.target.closest("[data-grid-root], [data-cell-detail-editor-root]");
     const saveShortcutTarget = saveShortcutSurface({
+      gridFocused,
       settingsPageOpen: showSettingsPage.value,
       pluginCenterOpen: showPluginCenter.value,
       driverStoreOpen: showDriverStore.value,
@@ -5793,6 +5795,10 @@ async function handleKeydown(e: KeyboardEvent) {
       e.preventDefault();
       e.stopPropagation();
       void settingsPageRef.value?.applySettingsFromShortcut();
+      return;
+    }
+    if (gridFocused) {
+      e.preventDefault();
       return;
     }
     if (saveShortcutTarget === "query") {

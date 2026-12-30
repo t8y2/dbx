@@ -284,7 +284,7 @@ import {
   isGoToNextPageShortcut,
   isGoToPreviousPageShortcut,
   isModRShortcut,
-  isSaveShortcut,
+  isGridSaveShortcut,
   isToggleTransposeShortcut,
   matchesShortcut,
 } from "@/lib/editor/keyboardShortcuts";
@@ -866,7 +866,7 @@ const dataGridResultLifecycle = useDataGridResultLifecycle({
 });
 const isMac = isMacOS();
 const shortcutMod = isMac ? "Cmd" : "Ctrl";
-const saveShortcutLabel = computed(() => formatShortcut(settingsStore.editorSettings.shortcuts.saveSql));
+const saveShortcutLabel = computed(() => formatShortcut(settingsStore.editorSettings.shortcuts.saveGridChanges));
 const AUTO_REFRESH_INTERVAL_OPTIONS = [5, 10, 30, 60, 300];
 
 function logDataGridTiming(message: string, payload?: Record<string, unknown>) {
@@ -9137,10 +9137,10 @@ watch(valueEditorContainer, async (el) => {
       // 非 temporal 值编辑器（CodeMirror）里按 Ctrl/Cmd+S：仅靠网格全局快捷键不会把
       // 草稿提交成待保存变更，必须在这里认领保存键——先 commitValueEditorEdit 落脏，
       // 再触发保存（#10515；temporal 走 @save→onTemporalCellEditorSave）。
-      // useCellDetailEditor 对每个 keydown 都会回调本钩子，必须先用 isSaveShortcut
+      // useCellDetailEditor 对每个 keydown 都会回调本钩子，必须先用 isGridSaveShortcut
       // 过滤：否则普通按键也被吞掉（preventDefault），编辑器将完全无法输入。
       onSaveShortcut: (event) => {
-        if (!isSaveShortcut(event, settingsStore.editorSettings.shortcuts)) return false;
+        if (!isGridSaveShortcut(event, settingsStore.editorSettings.shortcuts)) return false;
         commitValueEditorEdit();
         void nextTick().then(() => {
           void saveGridChangesFromShortcut();
@@ -13542,7 +13542,7 @@ async function onCellEditKeydown(event: KeyboardEvent) {
   // reuse the same cell edit input, so an IME Enter would otherwise commit
   // the bulk fill (#12470).
   if (isAiPromptImeCompositionEvent(event, cellEditCompositionActive.value)) return;
-  if (isSaveShortcut(event, settingsStore.editorSettings.shortcuts)) {
+  if (isGridSaveShortcut(event, settingsStore.editorSettings.shortcuts)) {
     event.preventDefault();
     event.stopPropagation();
     if (!commitInlineBulkEdit(currentIoTDBTimestampEditValue())) commitEdit();
@@ -13738,7 +13738,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     }
     return;
   }
-  if (isSaveShortcut(event, settingsStore.editorSettings.shortcuts)) {
+  if (isGridSaveShortcut(event, settingsStore.editorSettings.shortcuts)) {
     if (canSaveGridChangesFromShortcut()) {
       event.preventDefault();
       event.stopPropagation();

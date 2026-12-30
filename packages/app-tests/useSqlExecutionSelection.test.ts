@@ -66,6 +66,13 @@ test.each([
     disjointSelection: true as const,
   },
   {
+    scope: "MyBatis条件中的全局变量全部解析后执行完整SQL",
+    prefix: "",
+    selectedSql: "SELECT * FROM orders <where> AND tenant = ${tenant} </where>",
+    expectedSql: "SELECT * FROM orders WHERE tenant = 42",
+    globals: "tenant=42",
+  },
+  {
     scope: "本机全局变量",
     prefix: "",
     selectedSql: "SELECT * FROM ${dev}.orders",

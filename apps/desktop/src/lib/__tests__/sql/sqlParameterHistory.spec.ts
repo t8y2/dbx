@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { clearSqlParameterHistory, loadSqlParameterHistory, MAX_SQL_PARAMETER_HISTORY, rememberSqlParameterValue } from "@/lib/sql/sqlParameterHistory";
+import { clearSqlParameterHistory, loadSqlParameterHistory, MAX_SQL_PARAMETER_HISTORY, rememberSqlParameterValue, rememberSqlParameterValues, loadSqlParameterHistories } from "@/lib/sql/sqlParameterHistory";
 
 const storage = new Map<string, string>();
 
@@ -56,4 +56,19 @@ describe("sqlParameterHistory", () => {
     expect(history[0]).toEqual({ kind: "number", value: String(MAX_SQL_PARAMETER_HISTORY + 1) });
     expect(history.at(-1)).toEqual({ kind: "number", value: "2" });
   });
+});
+
+it("批量读写历史各只访问一次存储，保留大小写键及空值历史", () => {
+  rememberSqlParameterValue("end", { kind: "number", value: "8" });
+  const get = vi.spyOn(localStorage, "getItem");
+  const set = vi.spyOn(localStorage, "setItem");
+  const values = Object.fromEntries(Array.from({ length: 80 }, (_, i) => ["Name" + i, { kind: "number" as const, value: String(i) }]));
+  const result = rememberSqlParameterValues({ ...values, END: { kind: "string", value: "" } });
+  expect(set).toHaveBeenCalledTimes(1);
+  expect(get).toHaveBeenCalledTimes(1);
+  get.mockClear();
+  const histories = loadSqlParameterHistories(["name0", "NAME79", "end", "missing"]);
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(histories).toEqual({ name0: [values.Name0], NAME79: [values.Name79], end: [{ kind: "number", value: "8" }], missing: [] });
+  expect(result.END).toEqual(histories.end);
 });

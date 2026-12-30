@@ -12914,7 +12914,6 @@ struct TableDdlOptions {
     include_partitions: bool,
     portable_oracle: bool,
     include_sqlserver_temporal: bool,
-    include_interval_snapshot: bool,
 }
 
 impl TableDdlOptions {
@@ -12923,35 +12922,30 @@ impl TableDdlOptions {
         include_partitions: false,
         portable_oracle: false,
         include_sqlserver_temporal: false,
-        include_interval_snapshot: false,
     };
     const RELATION_EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
-        include_interval_snapshot: false,
     };
     const TRANSFER: Self = Self {
         include_postgres_access: false,
         include_partitions: false,
         portable_oracle: true,
         include_sqlserver_temporal: false,
-        include_interval_snapshot: false,
     };
     const EXPORT: Self = Self {
         include_postgres_access: false,
         include_partitions: true,
         portable_oracle: true,
         include_sqlserver_temporal: false,
-        include_interval_snapshot: false,
     };
     const DISPLAY: Self = Self {
         include_postgres_access: true,
         include_partitions: true,
         portable_oracle: false,
         include_sqlserver_temporal: true,
-        include_interval_snapshot: true,
     };
 }
 
@@ -13557,7 +13551,7 @@ async fn get_table_ddl_once(
     match &pool {
         PoolKind::Mysql(p, _) => mysql_ddl(p, mysql_table_metadata_catalog(database, schema), table).await,
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(is_opengauss_family_config) => {
-            match opengauss_table_ddl_with_snapshot(p, schema, table, options.include_interval_snapshot).await {
+            match opengauss_table_ddl(p, schema, table).await {
                 Ok(ddl) => Ok(ddl),
                 Err(_) if options.include_partitions => pg_ddl_with_partitions(p, schema, table).await,
                 Err(_) => pg_ddl_compat_first(p, schema, table).await,
@@ -19457,42 +19451,29 @@ mod ddl_tests {
     }
 
     #[test]
-    fn opengauss_interval_partition_snapshot_is_display_only_and_qualified() {
-        const _: () = assert!(TableDdlOptions::DISPLAY.include_interval_snapshot);
-        for options in [
-            TableDdlOptions::SINGLE_RELATION,
-            TableDdlOptions::TRANSFER,
-            TableDdlOptions::RELATION_EXPORT,
-            TableDdlOptions::EXPORT,
-        ] {
-            assert!(!options.include_interval_snapshot);
-        }
-        let sql = opengauss_partition_snapshot_sql("App's", "a\\b");
+    fn opengauss_interval_partition_snapshot_targets_a_qualified_table() {
+        let sql = opengauss_partition_snapshot_sql("App's", "a\\b", 20);
         assert!(sql.contains(r#"n.nspname = E'App''s' AND c.relname = E'a\\b'"#));
         assert!(sql.contains("p.parentid = c.oid AND p.parttype = 'p'"));
+        assert!(sql.ends_with("LIMIT 20"));
     }
 
     #[test]
-    fn opengauss_interval_partition_display_preserves_sql_and_quotes_catalog_values() {
-        let ddl = "CREATE TABLE orders (d date) PARTITION BY RANGE (d) INTERVAL ('1 month') \
-                   (PARTITION p1 VALUES LESS THAN ('2024-06-01'));";
-        let presence = opengauss_ddl_comment_presence(ddl, "public", "orders");
-        assert!(presence.interval_partitioned);
+    fn opengauss_interval_partition_snapshot_quotes_catalog_values_in_comments() {
         let rows = vec![
             vec![serde_json::json!("sys_p1"), serde_json::json!("2024-07-01")],
             vec![serde_json::json!("p\"\r\nnext"), serde_json::json!("2024-08-01\nextra")],
         ];
-        let output = append_opengauss_partition_snapshot(ddl.to_owned(), &rows);
-        assert!(output.starts_with(ddl));
+        let output = render_opengauss_partition_snapshot(&rows, false);
         assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-07-01')"#));
         assert!(output.contains(r#"p"""#));
-        assert!(output[ddl.len()..].trim().lines().all(|line| line.starts_with("-- ")));
-        assert_eq!(append_opengauss_partition_snapshot(ddl.to_owned(), &[]), ddl);
+        assert!(output.lines().all(|line| line.starts_with("-- ")));
+        assert!(render_opengauss_partition_snapshot(&[], false).is_empty());
     }
 
     #[test]
     fn opengauss_snapshot_sorts_temporal_keys_and_preserves_null_elements() {
-        let sql = opengauss_partition_snapshot_sql("app", "orders");
+        let sql = opengauss_partition_snapshot_sql("app", "orders", 20);
         assert!(sql.contains("a.attnum = ANY(pt.partkey)"));
         assert!(sql.contains("p.boundaries[1]::timestamptz"));
         assert!(sql.contains("p.boundaries[1]::timestamp END"));
@@ -19510,22 +19491,25 @@ mod ddl_tests {
             vec![serde_json::json!("sys_p1"), serde_json::json!("2024-04-01 00:00:00+08")],
             vec![serde_json::json!("last"), serde_json::json!("MAXVALUE")],
         ];
-        let output = append_opengauss_partition_snapshot(ddl.to_owned(), &rows);
-        assert!(output.starts_with(ddl));
+        let output = render_opengauss_partition_snapshot(&rows, false);
         assert!(output.contains("-- 当前一级分区快照（含初始分区）"));
         assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-04-01 00:00:00+08')"#));
         assert!(output.ends_with(r#"PARTITION "last" VALUES LESS THAN (MAXVALUE)"#));
     }
 
     #[test]
-    fn opengauss_interval_partition_detection_ignores_defaults_and_ordinary_ranges() {
-        for ddl in [
-            "CREATE TABLE orders (d interval DEFAULT INTERVAL '1 month', c text DEFAULT 'PARTITION BY RANGE')",
-            "CREATE TABLE orders (d date) PARTITION BY RANGE (d) (PARTITION p VALUES LESS THAN (MAXVALUE))",
-            "CREATE TABLE other (d date) PARTITION BY RANGE (d) INTERVAL ('1 month')",
-        ] {
-            assert!(!opengauss_ddl_comment_presence(ddl, "public", "orders").interval_partitioned);
-        }
+    fn opengauss_snapshot_marks_and_excludes_rows_beyond_the_limit() {
+        let limit = OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS;
+        let mut rows = vec![vec![serde_json::json!("p"), serde_json::json!("2024-07-01")]; limit];
+        rows.push(vec![serde_json::json!("beyond_limit"), serde_json::json!("2024-08-01")]);
+
+        let output = render_opengauss_partition_snapshot(&rows, false);
+        assert!(output.contains(&format!("仅显示前 {limit} 个一级分区")));
+        assert_eq!(output.lines().filter(|line| line.starts_with("-- PARTITION ")).count(), limit);
+        assert!(!output.contains("beyond_limit"));
+
+        let output = render_opengauss_partition_snapshot(&rows[..1], true);
+        assert!(output.contains("仅显示前 1 个一级分区"));
     }
 
     #[test]
@@ -20940,15 +20924,6 @@ fn append_postgres_grant_statement(
 }
 
 pub async fn opengauss_table_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -> Result<String, String> {
-    opengauss_table_ddl_with_snapshot(pool, schema, table, false).await
-}
-
-async fn opengauss_table_ddl_with_snapshot(
-    pool: &deadpool_postgres::Pool,
-    schema: &str,
-    table: &str,
-    include_interval_snapshot: bool,
-) -> Result<String, String> {
     let (ddl, trigger_definitions) = postgres_metadata_batch!(
         pool,
         async { first_string_cell(db::postgres::execute_query(pool, &opengauss_table_ddl_sql(schema, table)).await?) },
@@ -20974,7 +20949,6 @@ async fn opengauss_table_ddl_with_snapshot(
     } else {
         db::postgres::get_columns_compat_first(pool, schema, table).await.unwrap_or_default()
     };
-    let interval_partitioned = presence.interval_partitioned;
     let ddl = append_opengauss_missing_comments_with_presence(
         &ddl,
         presence,
@@ -20983,22 +20957,43 @@ async fn opengauss_table_ddl_with_snapshot(
         table_comment.as_deref(),
         &columns,
     );
-    let ddl = append_opengauss_trigger_definitions(ddl, &trigger_definitions);
-    if include_interval_snapshot && interval_partitioned && !schema.is_empty() {
-        // 间隔分区由写入自动创建，原生建表语句只包含初始定义。展示时单独查询当前一级分区。
-        let sql = opengauss_partition_snapshot_sql(schema, table);
-        match db::postgres::execute_query(pool, &sql).await {
-            Ok(result) if !result.truncated && !result.has_more && result.deferred_large_value_cells.is_empty() => {
-                return Ok(append_opengauss_partition_snapshot(ddl, &result.rows));
-            }
-            Ok(_) => log::debug!("[schema][opengauss] incomplete partition snapshot"),
-            Err(error) => log::debug!("[schema][opengauss] partition snapshot unavailable: {error}"),
-        }
-    }
-    Ok(ddl)
+    Ok(append_opengauss_trigger_definitions(ddl, &trigger_definitions))
 }
 
-fn opengauss_partition_snapshot_sql(schema: &str, table: &str) -> String {
+/// Read volatile partition metadata separately from the cacheable table definition.
+pub async fn get_opengauss_interval_partition_snapshot_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+) -> Result<String, String> {
+    if schema.is_empty()
+        || table.is_empty()
+        || !connection_config(state, connection_id).await.as_ref().is_some_and(is_opengauss_family_config)
+    {
+        return Ok(String::new());
+    }
+    retry_metadata_connection(state, connection_id, Some(database), || async {
+        let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
+        let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else {
+            return Ok(String::new());
+        };
+        // One extra row distinguishes a complete snapshot from one at the display limit.
+        let fetch_limit = OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS + 1;
+        let sql = opengauss_partition_snapshot_sql(schema, table, fetch_limit);
+        let result = db::postgres::execute_query_with_max_rows(&pool, &sql, Some(fetch_limit)).await?;
+        if !result.deferred_large_value_cells.is_empty() {
+            return Err("Incomplete openGauss interval partition snapshot".to_owned());
+        }
+        Ok(render_opengauss_partition_snapshot(&result.rows, result.truncated || result.has_more))
+    })
+    .await
+}
+
+const OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS: usize = 10_000;
+
+fn opengauss_partition_snapshot_sql(schema: &str, table: &str, fetch_limit: usize) -> String {
     let literal = |value: &str| format!("E{}", sql_string(&value.replace('\\', "\\\\")));
     // openGauss 间隔分区限定为单个日期或时间键。按实际时间类型排序，保留时区偏移的含义。
     format!(
@@ -21011,38 +21006,43 @@ fn opengauss_partition_snapshot_sql(schema: &str, table: &str) -> String {
          JOIN pg_catalog.pg_partition p ON p.parentid = c.oid AND p.parttype = 'p' \
          WHERE n.nspname = {} AND c.relname = {} \
          ORDER BY CASE WHEN a.atttypid = 'timestamptz'::regtype THEN p.boundaries[1]::timestamptz END NULLS LAST, \
-                  CASE WHEN a.atttypid <> 'timestamptz'::regtype THEN p.boundaries[1]::timestamp END NULLS LAST, p.oid",
+                  CASE WHEN a.atttypid <> 'timestamptz'::regtype THEN p.boundaries[1]::timestamp END NULLS LAST, p.oid \
+         LIMIT {fetch_limit}",
         literal(schema),
         literal(table)
     )
 }
 
-fn append_opengauss_partition_snapshot(mut ddl: String, rows: &[Vec<serde_json::Value>]) -> String {
+fn render_opengauss_partition_snapshot(rows: &[Vec<serde_json::Value>], truncated: bool) -> String {
     // 目录信息只作为单行注释展示，不把自动生成的分区写入可执行的初始定义。
     let single_line = |value: &str| value.replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
-    if !rows.is_empty() {
-        ddl.push_str("\n-- 当前一级分区快照（含初始分区）");
+    if rows.is_empty() && !truncated {
+        return String::new();
     }
-    for row in rows {
+    let mut snapshot = "-- 当前一级分区快照（含初始分区）".to_owned();
+    let visible_rows = rows.len().min(OPENGAUSS_PARTITION_SNAPSHOT_MAX_ROWS);
+    if truncated || visible_rows < rows.len() {
+        snapshot.push_str(&format!("\n-- 快照不完整，仅显示前 {visible_rows} 个一级分区"));
+    }
+    for row in &rows[..visible_rows] {
         let Some(name) = row.first().and_then(serde_json::Value::as_str) else { continue };
-        ddl.push_str("\n-- PARTITION ");
-        ddl.push_str(&pg_ident(&single_line(name)));
+        snapshot.push_str("\n-- PARTITION ");
+        snapshot.push_str(&pg_ident(&single_line(name)));
         if let Some(bound) = row.get(1).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty()) {
-            ddl.push_str(" VALUES LESS THAN (");
+            snapshot.push_str(" VALUES LESS THAN (");
             if bound == "MAXVALUE" {
-                ddl.push_str("MAXVALUE");
+                snapshot.push_str("MAXVALUE");
             } else {
-                ddl.push_str(&sql_string(&single_line(bound)));
+                snapshot.push_str(&sql_string(&single_line(bound)));
             }
-            ddl.push(')');
+            snapshot.push(')');
         }
     }
-    ddl
+    snapshot
 }
 
 #[derive(Default)]
 struct OpengaussDdlCommentPresence {
-    interval_partitioned: bool,
     has_table_comment: bool,
     declared: HashSet<String>,
     commented: HashSet<String>,
@@ -21170,12 +21170,6 @@ fn opengauss_ddl_comment_presence(ddl: &str, schema: &str, table: &str) -> Openg
                     if let Some(name) = identifier(tokens.get(field_start)) {
                         presence.commented.insert(name);
                     }
-                }
-                _ if depth == 0
-                    && keyword(Some(token), "INTERVAL")
-                    && tokens.get(index + 1) == Some(&Token::LParen) =>
-                {
-                    presence.interval_partitioned = true;
                 }
                 _ if depth == 0 && inline_comment(&tokens, index) => presence.has_table_comment = true,
                 _ => {}

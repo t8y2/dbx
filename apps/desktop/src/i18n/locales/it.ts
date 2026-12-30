@@ -12198,6 +12198,9 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Annulla aggiornamento batch",
   },
   databaseExport: {
+    sqlServerSnapshot: "Crea istantanea dello schema",
+    sqlServerSnapshotScope: "Un file SQL per tabella, vista, procedura e funzione di tutti gli schemi visibili del database. Senza dati né opzioni sottostanti.",
+    sqlServerSnapshotResult: "{count} file pronti, {skipped} oggetti ignorati",
     title: "Esporta Database",
     options: "Opzioni",
     includeStructure: "Struttura tabella (DDL)",

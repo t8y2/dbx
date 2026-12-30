@@ -11291,6 +11291,9 @@ export default withEnglishFallback({
     cancelUpgradeAll: "取消批次升級",
   },
   databaseExport: {
+    sqlServerSnapshot: "產生結構快照",
+    sqlServerSnapshotScope: "讀取目前資料庫所有可見結構描述中的資料表、檢視表、預存程序及函式。每個物件一個 SQL 檔案，不含資料列，也不套用下方選項。",
+    sqlServerSnapshotResult: "可儲存 {count} 個檔案，略過 {skipped} 個物件",
     title: "匯出資料庫",
     options: "選項",
     includeStructure: "資料表結構 (DDL)",

@@ -13634,6 +13634,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 已更改，正在重启…",
   },
   databaseExport: {
+    sqlServerSnapshot: "生成结构快照",
+    sqlServerSnapshotScope: "读取当前库全部可见模式中的表、视图、存储过程和函数，每个对象一个 SQL 文件，不含数据，不使用下方勾选项。",
+    sqlServerSnapshotResult: "可保存 {count} 个文件，跳过 {skipped} 个对象",
     title: "导出数据库",
     options: "选项",
     includeStructure: "表结构 (DDL)",

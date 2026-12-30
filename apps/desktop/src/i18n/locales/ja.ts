@@ -12619,6 +12619,9 @@ export default withEnglishFallback({
     cancelUpgradeAll: "一括アップグレードをキャンセル",
   },
   databaseExport: {
+    sqlServerSnapshot: "スキーマのスナップショット作成",
+    sqlServerSnapshotScope: "現在のデータベースで表示可能な全スキーマのテーブル、ビュー、プロシージャ、関数ごとに SQL ファイルを作成します。行データと以下の選択は含みません。",
+    sqlServerSnapshotResult: "保存可能なファイル {count} 件、スキップしたオブジェクト {skipped} 件",
     runInBackground: "バックグラウンドで実行",
     title: "データベースをエクスポート",
     options: "オプション",

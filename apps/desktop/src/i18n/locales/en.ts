@@ -13683,6 +13683,9 @@ export default {
     driverStoreDirSuccess: "{target} changed, restarting…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Create schema snapshot",
+    sqlServerSnapshotScope: "One SQL file per table, view, procedure and function across all visible schemas in this database. No row data. Selections below do not apply.",
+    sqlServerSnapshotResult: "{count} files ready, {skipped} objects skipped",
     title: "Export Database",
     options: "Options",
     includeStructure: "Table structure (DDL)",

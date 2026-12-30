@@ -13803,6 +13803,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} изменён, перезапуск…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Создать снимок схемы",
+    sqlServerSnapshotScope: "Отдельный файл SQL для каждой таблицы, представления, процедуры и функции всех видимых схем этой базы. Без данных и настроек ниже.",
+    sqlServerSnapshotResult: "Файлов готово: {count}, объектов пропущено: {skipped}",
     title: "Экспорт базы данных",
     options: "Параметры",
     includeStructure: "Структура таблиц (DDL)",

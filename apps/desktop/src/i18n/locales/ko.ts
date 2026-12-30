@@ -12298,6 +12298,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} 변경됨, 다시 시작 중…",
   },
   databaseExport: {
+    sqlServerSnapshot: "스키마 스냅샷 생성",
+    sqlServerSnapshotScope: "현재 데이터베이스의 모든 표시 가능한 스키마에서 테이블, 뷰, 프로시저, 함수별로 SQL 파일을 만듭니다. 행 데이터와 아래 선택 사항은 제외됩니다.",
+    sqlServerSnapshotResult: "저장 가능 파일 {count}개, 건너뛴 객체 {skipped}개",
     title: "데이터베이스 내보내기",
     options: "옵션",
     includeStructure: "테이블 구조 (DDL)",

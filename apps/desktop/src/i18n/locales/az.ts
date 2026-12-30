@@ -10700,6 +10700,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} dəyişdirildi, yenidən başladılır…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Sxem görüntüsü yarat",
+    sqlServerSnapshotScope: "Bu bazanın görünən sxemlərində hər cədvəl, görünüş, prosedur və funksiya üçün bir SQL faylı. Sətirlər və aşağıdakı seçimlər daxil deyil.",
+    sqlServerSnapshotResult: "{count} fayl hazırdır, {skipped} obyekt ötürüldü",
     title: "Verilənlər bazasını ixrac et",
     options: "Seçimlər",
     includeStructure: "Cədvəlin quruluşu (DDL)",

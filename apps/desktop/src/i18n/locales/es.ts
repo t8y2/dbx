@@ -12482,6 +12482,9 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Cancelar actualización masiva",
   },
   databaseExport: {
+    sqlServerSnapshot: "Crear instantánea del esquema",
+    sqlServerSnapshotScope: "Un archivo SQL por tabla, vista, procedimiento y función de todos los esquemas visibles de esta base. Sin datos ni las opciones siguientes.",
+    sqlServerSnapshotResult: "{count} archivos listos, {skipped} objetos omitidos",
     title: "Exportar base de datos",
     options: "Opciones",
     includeStructure: "Estructura de tablas (DDL)",

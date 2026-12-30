@@ -11594,6 +11594,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "Zmieniono {target}, ponowne uruchamianie…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Utwórz migawkę schematu",
+    sqlServerSnapshotScope: "Jeden plik SQL na tabelę, widok, procedurę i funkcję we wszystkich widocznych schematach tej bazy. Bez danych i poniższych opcji.",
+    sqlServerSnapshotResult: "Gotowe pliki: {count}, pominięte obiekty: {skipped}",
     title: "Eksportuj bazę danych",
     options: "Opcje",
     includeStructure: "Struktura tabel (DDL)",

@@ -10594,6 +10594,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} değiştirildi, yeniden başlatılıyor…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Şema anlık görüntüsü oluştur",
+    sqlServerSnapshotScope: "Bu veritabanının görünür şemalarındaki her tablo, görünüm, yordam ve işlev için ayrı SQL dosyası oluşturur. Satırlar ve aşağıdaki seçimler dahil değildir.",
+    sqlServerSnapshotResult: "{count} dosya hazır, {skipped} nesne atlandı",
     title: "Veritabanını Dışa Aktar",
     options: "Seçenekler",
     includeStructure: "Tablo yapısı (DDL)",

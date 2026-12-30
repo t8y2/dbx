@@ -11532,6 +11532,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "{target} diubah, memulai ulang…",
   },
   databaseExport: {
+    sqlServerSnapshot: "Buat cuplikan skema",
+    sqlServerSnapshotScope: "Satu berkas SQL per tabel, tampilan, prosedur dan fungsi dari semua skema yang terlihat di basis data ini. Tanpa data atau pilihan di bawah.",
+    sqlServerSnapshotResult: "{count} berkas siap, {skipped} objek dilewati",
     title: "Ekspor Database",
     options: "Opsi",
     includeStructure: "Struktur tabel (DDL)",

@@ -12875,6 +12875,9 @@ export default withEnglishFallback({
     offlineExportJreSkippedSummary: "L'environnement d'exécution JRE ne sera pas inclus ; installez un JRE géré sur la machine cible avant d'exécuter des pilotes JAR.",
   },
   databaseExport: {
+    sqlServerSnapshot: "Créer un instantané du schéma",
+    sqlServerSnapshotScope: "Un fichier SQL par table, vue, procédure et fonction des schémas visibles de cette base. Sans données ni options ci-dessous.",
+    sqlServerSnapshotResult: "{count} fichiers prêts, {skipped} objets ignorés",
     title: "Exporter la base de données",
     options: "Options",
     includeStructure: "Structure des tables (DDL)",

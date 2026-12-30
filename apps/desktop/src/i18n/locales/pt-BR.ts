@@ -12598,6 +12598,9 @@ export default withEnglishFallback({
     cancelUpgradeAll: "Cancelar atualização em lote",
   },
   databaseExport: {
+    sqlServerSnapshot: "Criar instantâneo do esquema",
+    sqlServerSnapshotScope: "Um arquivo SQL por tabela, visão, procedimento e função de todos os esquemas visíveis deste banco. Sem dados nem opções abaixo.",
+    sqlServerSnapshotResult: "{count} arquivos prontos, {skipped} objetos ignorados",
     title: "Exportar banco de dados",
     options: "Opções",
     includeStructure: "Estrutura da tabela (DDL)",

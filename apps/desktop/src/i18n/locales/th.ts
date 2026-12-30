@@ -14159,6 +14159,9 @@ export default withEnglishFallback({
     driverStoreDirSuccess: "เปลี่ยน {target} แล้ว กำลังรีสตาร์ต…",
   },
   databaseExport: {
+    sqlServerSnapshot: "สร้างสแนปช็อตโครงสร้าง",
+    sqlServerSnapshotScope: "สร้างไฟล์ SQL แยกตามตาราง วิว โพรซีเยอร์ และฟังก์ชันในทุกสคีมาที่มองเห็นได้ของฐานข้อมูลนี้ ไม่รวมข้อมูลและไม่ใช้ตัวเลือกด้านล่าง",
+    sqlServerSnapshotResult: "พร้อมบันทึก {count} ไฟล์ ข้าม {skipped} ออบเจ็กต์",
     title: "ส่งออกฐานข้อมูล",
     options: "Options",
     includeStructure: "โครงสร้างตาราง (DDL)",

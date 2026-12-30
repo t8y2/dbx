@@ -89,6 +89,12 @@ it("offers only visible text fields and restores unmodified output when deselect
 });
 
 it.each([
+  ["gaussdb", ["bpchar(8)", "_bpchar", "bpchar[]", "bytea"], [0]],
+  ["kingbase", ["bpchar", "bit", "long"], [0]],
+  ["goldendb", ["enum", "set", "long", "blob"], [0, 1]],
+  ["oceanbase-oracle", ["LONG", "LONG RAW", "enum"], [0]],
+  ["dameng", ["LONG", "LONG RAW", "BLOB"], [0]],
+  ["turso", ["custom_text", "BLOB", ""], [0]],
   ["postgres", ["bpchar", "bpchar(12)", "_bpchar", "text[]", "bytea"], [0, 1]],
   ["mysql", ["enum", "set", "json", "blob", "long"], [0, 1]],
   ["h2", ["CHARACTER LARGE OBJECT", "CHARACTER VARYING(20)", "BINARY LARGE OBJECT"], [0, 1]],

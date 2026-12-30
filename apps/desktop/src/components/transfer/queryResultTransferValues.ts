@@ -152,10 +152,10 @@ export function queryResultTransferIsTextColumnType(sourceType?: string, sourceD
   // SQLite 表达式可能将二进制值以十六进制文本返回，不能只凭单元格内容推断字段类型。
   if (typeof type !== "string" || !type.trim()) return false;
   const name = type.trim();
-  if (sourceDatabaseType === "sqlite" && getSqliteDataTypeHelp(name)?.key === "text") return true;
-  if (sourceDatabaseType === "postgres" && /^bpchar(?:\s*\(\d+\))?$/i.test(name)) return true;
-  if (sourceDatabaseType === "mysql" && /^(?:enum|set)$/i.test(name)) return true;
-  if (sourceDatabaseType === "oracle" && /^long$/i.test(name)) return true;
+  if (sourceDatabaseType && SQLITE_TYPES.has(sourceDatabaseType) && getSqliteDataTypeHelp(name)?.key === "text") return true;
+  if (sourceDatabaseType && POSTGRES_TYPES.has(sourceDatabaseType) && /^bpchar(?:\s*\(\d+\))?$/i.test(name)) return true;
+  if (sourceDatabaseType && MYSQL_TYPES.has(sourceDatabaseType) && /^(?:enum|set)$/i.test(name)) return true;
+  if (sourceDatabaseType && ORACLE_TYPES.has(sourceDatabaseType) && /^long$/i.test(name)) return true;
   return /^(?:n?(?:var)?char2?|character(?: varying)?|(?:tiny|medium|long|n)?text|n?clob|string)(?:\s*\(\s*(?:\d+|max)\s*(?:char|byte)?\s*\))?$/i.test(name);
 }
 

@@ -1790,10 +1790,10 @@ mod tests {
         for (option, value) in [("partitionNames", json!(["archive"])), ("consistencyLevel", json!("Strong"))] {
             let mut body = json!({"dbName":"other","collectionName":"orders","filter":"key == \"abc\"","limit":7});
             body[option] = value;
-            let error = execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}"))
-                .await
-                .err()
-                .expect("unsupported v2 query option must be rejected before sending the request");
+            let result = execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}")).await;
+            let Err(error) = result else {
+                panic!("unsupported v2 query option must be rejected before sending the request");
+            };
             assert_eq!(error, format!("Milvus query option '{option}' requires the Milvus v2 REST API"));
         }
         for filter in ["", "key == \"abc\""] {

@@ -3,7 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import type { TreeNode } from "@/types/database";
 import { refreshSidebarDatabaseAliases, saveSidebarDatabaseAlias, sidebarDatabaseAliasKey } from "../sidebarDatabaseAlias";
 import { sidebarTreeSecondaryValue } from "../sidebarTreeLabel";
-import { filterSidebarTree } from "../sidebarSearchTree";
+import { filterLocallySearchedTables, filterSidebarTree } from "../sidebarSearchTree";
 
 afterEach(() => {
   localStorage.clear();
@@ -21,6 +21,22 @@ it("keeps searchable local notes separate for databases, tables and columns, inc
   expect(display({ ...column, label: "id (bigint)" })).toBe("local-col");
   expect(display(table)).toBe("local-t");
   expect(table.comment).toBe("server comment");
+  const indexed = (query: string, exact = false) =>
+    filterLocallySearchedTables([{ ...database, children: [] }], {
+      enabled: true,
+      queries: { db: query },
+      indexedResults: {
+        db: [
+          { name: "invoice", table_type: "TABLE", schema: "public" },
+          { name: "invoice", table_type: "TABLE", schema: "other" },
+        ],
+      },
+      matchMode: exact ? "exact" : "contains",
+    })[0].children;
+  expect(indexed("local-t")?.map((entry) => entry.schema)).toEqual(["public"]);
+  expect(indexed("local-col")).toHaveLength(1);
+  expect(indexed("other.local-t")).toHaveLength(0);
+  expect(indexed("local-t", true)).toHaveLength(0);
   expect(filterSidebarTree([table], "local-t", new Set())).toHaveLength(1);
   for (const other of [{ database: "other" }, { connectionId: "other" }, { schema: "other" }, { tableName: "other" }, { catalog: "other" }]) {
     expect(display({ ...column, ...other })).toBeUndefined();

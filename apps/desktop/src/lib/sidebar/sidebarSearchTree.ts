@@ -1,5 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
-import { sidebarDatabaseAlias } from "@/lib/sidebar/sidebarDatabaseAlias";
+import { sidebarDatabaseAlias, sidebarTableNotes } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher, type SidebarLabelMatcher, type SidebarSearchMatcherOptions, type SidebarSearchMatchMode } from "@/lib/sidebar/sidebarSearch";
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
@@ -213,10 +213,8 @@ function createLocalTableSearchEntryMatcher(node: TreeNode, query: string, match
   // Table comments participate in fuzzy/contains matching (mirroring global
   // sidebar search and the backend metadata filter) and are skipped in exact mode.
   return (name, comment, schema) => {
-    if (scopeMatches(schema) && (!!matchLabel(name, "object") || (includeComment && !!comment && !!matchLabel(comment, "object")))) {
-      return true;
-    }
-    return !!matchFullQuery && (!!matchFullQuery(name, "object") || (includeComment && !!comment && !!matchFullQuery(comment, "object")));
+    const matches = (match: typeof matchLabel) => !!match(name, "object") || (includeComment && (!!(comment && match(comment, "object")) || (node.type !== "group-views" && node.type !== "group-materialized-views" && !!sidebarTableNotes(node, name, schema)?.some((note) => match(note, "object")))));
+    return (scopeMatches(schema) && matches(matchLabel)) || (!!matchFullQuery && matches(matchFullQuery));
   };
 }
 

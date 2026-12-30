@@ -1,8 +1,33 @@
-import { shallowRef } from "vue";
+import { computed, shallowRef } from "vue";
 import type { TreeNode } from "@/types/database";
 
 const storageKey = "dbx-sidebar-database-aliases";
 const aliases = shallowRef<Record<string, string>>();
+
+// A table index has no column nodes. Group saved notes once per alias
+// change so searching unloaded tables does not walk every note per row.
+const tableNotes = computed(() => {
+  const notes = new Map<string, string[]>();
+  for (const [key, note] of Object.entries(aliases.value ?? {})) {
+    let parts;
+    try {
+      parts = JSON.parse(key);
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(parts) || parts.length !== 8 || (parts[5] !== "table" && parts[5] !== "column")) continue;
+    const id = JSON.stringify([...parts.slice(0, 5), parts[6]]);
+    const saved = notes.get(id);
+    if (saved) saved.push(note);
+    else notes.set(id, [note]);
+  }
+  return notes;
+});
+
+export function sidebarTableNotes(scope: Pick<TreeNode, "connectionId" | "catalog" | "database" | "schema" | "linkedServer">, table: string, schema?: string | null): string[] | undefined {
+  if (!tableNotes.value.size || !scope.connectionId || scope.database == null) return;
+  return tableNotes.value.get(JSON.stringify([scope.connectionId, scope.catalog ?? "", scope.database, schema ?? scope.schema ?? "", scope.linkedServer ?? "", table]));
+}
 
 export function sidebarDatabaseAliasKey(node: TreeNode): string | undefined {
   if (!node.connectionId) return;

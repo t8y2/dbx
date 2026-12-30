@@ -6,6 +6,7 @@ import { flattenTree } from "@/composables/useFlatTree";
 import { connectionShouldDiscoverJdbcSchemas, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
+import { sidebarTableNotes } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearchIndex";
 import { matchesSidebarActionTarget } from "@/lib/sidebar/sidebarActionTarget";
@@ -110,6 +111,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     filterSidebarTree,
     restrictSidebarSearchTreeToDatabase,
     createSidebarLabelMatcher,
+    sidebarTableNotes,
     mergeSidebarRegexIndexScopes,
     mergeSidebarRemoteSearchResults,
     searchQuery,

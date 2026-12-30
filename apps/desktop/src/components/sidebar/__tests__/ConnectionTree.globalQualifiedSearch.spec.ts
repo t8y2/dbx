@@ -1,5 +1,6 @@
 import { computed, ref, type Ref } from "vue";
 import { expect, test } from "vitest";
+import { sidebarTableNotes } from "@/lib/sidebar/sidebarDatabaseAlias";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { retainInactiveSidebarNodes, sidebarDatabaseSearchNodeTypes } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import { filterSidebarTree, mergeSidebarRegexIndexScopes, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
@@ -108,6 +109,7 @@ function fixture(query: string, scopes: SidebarRegexIndexScope[] = [scope("APP")
     globalTableSearchScopes,
     store: { resolveSidebarSearchDetailTable: (node: TreeNode) => node },
     createSidebarLabelMatcher,
+    sidebarTableNotes,
     mergeSidebarRegexIndexScopes,
     splitQualifiedTableQuery,
     qualifiedTableQueryMatchesScope,

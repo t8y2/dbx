@@ -652,6 +652,7 @@ const navigationTypes = new Set<TreeNodeType>([
   "database",
   "schema",
   "mongo-db",
+  "cosmosdb-database",
   "redis-db",
   "doris-catalog",
   "vector-database",

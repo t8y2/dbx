@@ -1489,3 +1489,22 @@ test("pinyin reveals connections but not database names or unrelated navigation 
   assert.equal(search("cwxt").children?.[0].isExpanded, false);
   assert.equal(search("").children?.[0], connection);
 });
+
+test("global search keeps Cosmos DB databases as navigation and filters their containers", () => {
+  const databases: TreeNode[] = ["shop", "archive"].map((name) => ({
+    id: name,
+    type: "cosmosdb-database",
+    label: name,
+    children: [{ id: `${name}:orders-${name}`, type: "cosmosdb-container", label: `orders-${name}` }],
+  }));
+  const nodes: TreeNode[] = [{ id: "c", type: "connection", label: "cosmos", children: databases }];
+  const [connection] = filterSidebarTree(nodes, "orders-shop", new Set(), undefined, { keepNavigation: true });
+  assert.equal(connection.isExpanded, true);
+  assert.deepEqual(
+    connection.children?.map((node) => [node.id, node.isExpanded, node.children?.map((child) => child.label)]),
+    [
+      ["shop", true, ["orders-shop"]],
+      ["archive", false, []],
+    ],
+  );
+});

@@ -372,6 +372,63 @@ it("still projects an already-complete local snapshot immediately without anothe
   expect(patterns).toEqual(["*", "*"]);
 });
 
+function pendingScanResponse() {
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+it.each([" team:* ", "draft:*"])("retains a pending first page across the input %s", async (draft) => {
+  await openBrowser();
+  const response = pendingScanResponse();
+  const previous = fetch;
+  const patterns: string[] = [];
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (!input.endsWith("/redis/scan-keys-batch")) return previous(input, init);
+    patterns.push(JSON.parse(String(init?.body)).pattern);
+    return response.promise;
+  });
+  const input = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  type(input, "team:*");
+  await nextTick();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await vi.waitFor(() => expect(patterns).toEqual(["team:*"]));
+  type(input, draft);
+  await nextTick();
+  type(input, "team:*");
+  await nextTick();
+  response.resolve(Response.json({ cursor: 0, total_keys: 1, keys: [{ key_display: "team:red", key_raw: btoa("team:red"), key_type: "string", ttl: -1 }] }));
+  await waitElement(rowSelector("team:red"));
+  expect(patterns).toEqual(["team:*"]);
+});
+
+it("discards the late first page if the new draft was submitted", async () => {
+  await openBrowser();
+  const first = pendingScanResponse();
+  const previous = fetch;
+  const patterns: string[] = [];
+  const page = (name: string) => Response.json({ cursor: 0, total_keys: 1, keys: [{ key_display: name, key_raw: btoa(name), key_type: "string", ttl: -1 }] });
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    if (!input.endsWith("/redis/scan-keys-batch")) return previous(input, init);
+    patterns.push(JSON.parse(String(init?.body)).pattern);
+    return patterns.length === 1 ? first.promise : page("new:1");
+  });
+  const input = await waitElement<HTMLInputElement>("[data-redis-search-input]");
+  for (const pattern of ["old:*", "new:*"]) {
+    type(input, pattern);
+    await nextTick();
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await vi.waitFor(() => expect(patterns).toContain(pattern));
+  }
+  await waitElement(rowSelector("new:1"));
+  first.resolve(page("old:1"));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(host.querySelector(rowSelector("new:1"))).not.toBeNull();
+  expect(host.querySelector(rowSelector("old:1"))).toBeNull();
+});
+
 it("preserves the current selection when history reapplies the submitted pattern", async () => {
   mockScanPages(() => ({ cursor: 0, keys: ["order-other", "team:red", "team:blue"] }));
   await openBrowser();

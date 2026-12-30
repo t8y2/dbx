@@ -3586,8 +3586,7 @@ function selectSearchHistory(index: number) {
     searchTimer = null;
   }
   searchPending.value = false;
-  searchPattern.value = entry;
-  if (keySearchDraft.value) invalidateKeySearchDraft();
+  setSearchDraft(entry);
   dismissSearchHistoryMenu();
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
@@ -3632,8 +3631,7 @@ function clampKeyTemplateSelection() {
 function selectKeyTemplate(index: number) {
   const template = keyTemplateSuggestions.value[index];
   if (!template) return;
-  searchPattern.value = template;
-  if (keySearchDraft.value) invalidateKeySearchDraft();
+  setSearchDraft(template);
   dismissKeyTemplateMenu();
   void nextTick(() => getSearchInput()?.focus());
 }
@@ -3662,7 +3660,13 @@ function onSearchBlur() {
   }, 150);
 }
 
-function invalidateKeySearchDraft() {
+function setSearchDraft(value: string) {
+  const previous = effectivePattern.value;
+  searchPattern.value = value;
+  if (searchMode.value !== "key" || effectivePattern.value === previous) return;
+  // The initial page still belongs to the submitted MATCH. Discarding it
+  // would leave no rows or cursor when the user undoes the edit.
+  if (loading.value) return;
   if (searchTimer) {
     clearTimeout(searchTimer);
     searchTimer = null;
@@ -3679,7 +3683,8 @@ function invalidateKeySearchDraft() {
   if (scanCursor.value === 0) hasMore.value = false;
 }
 
-function onSearchInput() {
+function onSearchInput(value: string | number) {
+  setSearchDraft(String(value));
   dismissSearchHistoryMenu();
   if (searchMode.value === "key" && redisKeyTemplates.value.length > 0) {
     keyTemplateMenuOpen.value = true;
@@ -3689,7 +3694,7 @@ function onSearchInput() {
     dismissKeyTemplateMenu();
   }
   // A draft must not trigger SCAN on every keystroke.
-  if (searchMode.value === "key") return invalidateKeySearchDraft();
+  if (searchMode.value === "key") return;
   if (searchTimer) clearTimeout(searchTimer);
   // Invalidate in-flight SCAN work as soon as the query changes instead of
   // waiting for the debounce timer to start the replacement search.
@@ -4426,7 +4431,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
               <div class="relative min-w-0">
                 <Search class="pointer-events-none absolute left-2.5 top-1/2 z-[1] h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground/80" />
                 <Input
-                  v-model="searchPattern"
+                  :model-value="searchPattern"
                   data-redis-search-input
                   role="combobox"
                   class="h-8 border-border/70 bg-background pl-8 pr-8 text-xs shadow-sm caret-primary placeholder:text-muted-foreground/80 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/20"
@@ -4436,7 +4441,7 @@ defineExpose({ focusSearch, insertCommand, executeCommand: executeAiCommand });
                   :aria-controls="searchComboboxControls"
                   :aria-activedescendant="searchComboboxActiveDescendant"
                   autocomplete="off"
-                  @input="onSearchInput"
+                  @update:model-value="onSearchInput"
                   @keydown="onSearchKeydown"
                   @focus="onSearchFocus"
                   @blur="onSearchBlur"

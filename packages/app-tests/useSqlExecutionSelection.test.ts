@@ -66,12 +66,27 @@ test.each([
     disjointSelection: true as const,
   },
   {
+    scope: "本机全局变量",
+    prefix: "",
+    selectedSql: "SELECT * FROM ${dev}.orders",
+    expectedSql: "SELECT * FROM demo.orders",
+    globals: "dev=demo",
+  },
+  {
+    scope: "脚本声明优先于全局变量",
+    prefix: "@set dev = local_schema;\n",
+    selectedSql: "SELECT * FROM ${dev}.orders",
+    expectedSql: "SELECT * FROM local_schema.orders",
+    globals: "dev=demo",
+  },
+  {
     scope: "expanded SQL",
     prefix: "@set table_name = orders;\n-- Unselected title\n",
     selectedSql: "SELECT * FROM @table_name",
     expectedSql: "SELECT * FROM orders",
   },
-])("passes through manual selection origin for $scope", async ({ prefix, selectedSql, expectedSql, disjointSelection }) => {
+])("passes through manual selection origin for $scope", async ({ prefix, selectedSql, expectedSql, disjointSelection, globals }) => {
+  if (globals) localStorage.setItem("dbx-sql-global-variables", globals);
   const fullSql = prefix + (disjointSelection ? selectedSql.replace("\n", "\n-- Unselected SQL gap\n") : selectedSql) + ";";
   const selectionFrom = prefix.length;
   const tab = { id: "tab-1", connectionId: "conn-1", database: "app", schema: undefined, title: "SQL", sql: fullSql, mode: "query", isDirty: false, isExecuting: false, isCancelling: false, isExplaining: false };

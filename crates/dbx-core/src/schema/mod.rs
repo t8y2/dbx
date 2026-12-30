@@ -19491,6 +19491,33 @@ mod ddl_tests {
     }
 
     #[test]
+    fn opengauss_snapshot_sorts_temporal_keys_and_preserves_null_elements() {
+        let sql = opengauss_partition_snapshot_sql("app", "orders");
+        assert!(sql.contains("a.attnum = ANY(pt.partkey)"));
+        assert!(sql.contains("p.boundaries[1]::timestamptz"));
+        assert!(sql.contains("p.boundaries[1]::timestamp END"));
+        assert!(sql.contains("NULLS LAST, p.oid"));
+        assert!(sql.contains("array_length(p.boundaries, 1) = 1 THEN COALESCE(p.boundaries[1], 'MAXVALUE')"));
+        assert!(!sql.contains("array_to_string"));
+    }
+
+    #[test]
+    fn opengauss_snapshot_labels_initial_partitions_and_renders_maxvalue() {
+        let ddl = "CREATE TABLE t (d date) PARTITION BY RANGE (d) INTERVAL ('1 month') \
+                   (PARTITION p0 VALUES LESS THAN ('2024-03-01'));";
+        let rows = vec![
+            vec![serde_json::json!("p0"), serde_json::json!("2024-03-01")],
+            vec![serde_json::json!("sys_p1"), serde_json::json!("2024-04-01 00:00:00+08")],
+            vec![serde_json::json!("last"), serde_json::json!("MAXVALUE")],
+        ];
+        let output = append_opengauss_partition_snapshot(ddl.to_owned(), &rows);
+        assert!(output.starts_with(ddl));
+        assert!(output.contains("-- 当前一级分区快照（含初始分区）"));
+        assert!(output.contains(r#"PARTITION "sys_p1" VALUES LESS THAN ('2024-04-01 00:00:00+08')"#));
+        assert!(output.ends_with(r#"PARTITION "last" VALUES LESS THAN (MAXVALUE)"#));
+    }
+
+    #[test]
     fn opengauss_interval_partition_detection_ignores_defaults_and_ordinary_ranges() {
         for ddl in [
             "CREATE TABLE orders (d interval DEFAULT INTERVAL '1 month', c text DEFAULT 'PARTITION BY RANGE')",

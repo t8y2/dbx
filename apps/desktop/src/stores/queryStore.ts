@@ -152,6 +152,7 @@ import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceN
 import { createResultCounts } from "./query/resultCounts";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
 import { prepareBatchQueryPagination, type BatchQueryPaginationPlan } from "@/lib/query/batchQueryPagination";
+import { bindOracleBatchRowIds, bindOracleRowId, prepareOracleBatchRowIds, type OracleBatchRowIds } from "@/lib/query/oracleBatchRowId";
 import { appendLocalSortOrder, captureLocalResultSort, clearLegacySortBaseline, sortResultRows } from "@/lib/query/results/resultOrder";
 import { mysqlTablePageBaseSql } from "@/lib/table/tableDataPageProbe";
 import { beginDataGridNativeSelectionBlock, finishDataGridNativeSelectionBlock } from "@/lib/dataGrid/dataGridNativeSelection";
@@ -8129,6 +8130,13 @@ export const useQueryStore = defineStore("query", () => {
       };
     }
 
+    // A batch result owns its projection even after a switch, refresh or page
+    // replacement. The executed statement may already include a page wrapper.
+    const projection = tab.result.oracleRowIdProjection;
+    if (projection) {
+      sql = projection.sql;
+      hiddenPrimaryKeys = [{ sourceName: DBX_ROWID_COLUMN, alias: projection.alias }];
+    }
     queryExecutionLog("info", "metadata:editability:start", { traceId, elapsed: elapsed?.() });
     // Sources the display parse cannot account for (neither plain tables nor
     // structurally parseable derived tables) skip comment loading entirely.
@@ -8180,6 +8188,9 @@ export const useQueryStore = defineStore("query", () => {
     try {
       const loadedSources = await loadEditableSourcesWithEarlyDisplay(tab, analysis, sources, conn, dbType, executionDatabase, traceId, elapsed, onDisplayReady);
 
+      if (projection && (dbType !== "oracle" || loadedSources.length !== 1 || !shouldIncludeSyntheticRowId(dbType, loadedSources[0]!.tableMeta.primaryKeys, loadedSources[0]!.tableMeta.tableType))) {
+        return { queryEditabilityReason: "primary-key-not-returned" };
+      }
       const allSourceColumns = loadedSources.map((source) => ({ source: source.source, columns: source.tableMeta.columns }));
       // Match DBeaver's safety model: a joined result is writable only when one
       // source table has a complete row identifier and at least one writable column.
@@ -8364,6 +8375,7 @@ export const useQueryStore = defineStore("query", () => {
     // retained owner again: projecting a run may replace its state object.
     const publish = (apply: (owner: ResultPayload) => void) => {
       if (findExecutionTab(tabId) !== tab || (runId && manualTransactionTargetEpoch(tab) !== epoch)) return false;
+      if (pendingQueryDisplayMetadata.get(result) !== pendingDisplay) return false;
       const run = findRun();
       if (runId && run?.result !== result) return false;
       if (tab.result === result && (!runId || tab.activeResultRunId === runId)) {
@@ -8750,6 +8762,7 @@ export const useQueryStore = defineStore("query", () => {
     let appliedQueryResultMaxRowsOverride: number | undefined;
     let pageProbeLimit: number | undefined;
     let batchPagination: BatchQueryPaginationPlan | undefined;
+    let oracleBatch: OracleBatchRowIds | undefined;
     let pageOffset: number | undefined;
     let countSql: string | undefined;
     let exactQueryRowBound: number | undefined;
@@ -9585,7 +9598,14 @@ export const useQueryStore = defineStore("query", () => {
       // script can paginate its separately identified final SELECT.
       if (tab.mode === "query" && !implicitSqlServerBatch) {
         sqlBeforeEditableRewrite = sqlToExecute;
-        const prepared = await prepareEditableQueryExecution(tab, sqlServerPreambleSplit?.query ?? sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
+        const prepareStatement = (statement: string) => prepareEditableQueryExecution(tab, statement, conn, effectiveDbType, executionDatabase, traceId, elapsed, executionConnectionId);
+        const sameOracleTarget = effectiveDbType === "oracle" && executionConnectionId === tab.connectionId && targetDatabase === tab.database && targetSchema === tab.schema && executionCatalog === tab.catalog;
+        if (sameOracleTarget && sqlToExecute === queryBaseSql && !options?.querySort && !options?.pagination?.sessionId && sqlToExecute.includes(";")) {
+          const deadline = performance.now() + QUERY_METADATA_PREFLIGHT_BUDGET_MS;
+          const batch = await waitForQueryMetadataPreflight(prepareOracleBatchRowIds(sqlToExecute, sqlStatementParameterOptions, prepareStatement, () => execution.cancelled() || performance.now() >= deadline));
+          if (batch !== QUERY_METADATA_PREFLIGHT_TIMEOUT) oracleBatch = batch;
+        }
+        const prepared = oracleBatch ? { sql: oracleBatch.sql, metadataSql: queryBaseSql, hiddenPrimaryKeys: [], largeValuePreview: false } : await prepareStatement(sqlServerPreambleSplit?.query ?? sqlToExecute);
         if (execution.cancelled()) return false;
         sqlToExecute = sqlServerPreambleSplit ? prependSqlServerBatchPreamble(sqlServerPreambleSplit.preamble, prepared.sql) : prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
@@ -10276,6 +10296,7 @@ export const useQueryStore = defineStore("query", () => {
           });
         });
       }
+      if (oracleBatch) bindOracleBatchRowIds(annotatedResults.results, oracleBatch, markResultReplayUnavailable);
       const results = offsetBatchQueryResultIndexes(annotatedResults.results, batchResume?.startStatementIndex ?? 0);
       const nextPage = results.length === 1 ? results[0] : undefined;
       if (paginationResult && nextPage) {
@@ -10327,7 +10348,15 @@ export const useQueryStore = defineStore("query", () => {
       // 要跟着走，否则工具栏、标签标题和侧栏仍指向旧库（#9941）。SQL Server 走上面的
       // 分支，它有额外的事务与 reset 语义。
       const mysqlUseDatabase = switchesDatabaseWithUseStatement(effectiveDbType) ? annotatedResults.useDatabase : undefined;
-      if (hiddenPrimaryKeys.length > 0 && results.length === 1) {
+      // Cursor pages carry the projection of the original request, not one
+      // computed from potentially newer dictionary metadata during the fetch.
+      const cursorProjection = options?.pagination?.sessionId && paginationResult?.session_id === options.pagination.sessionId && paginationResult.sourceStatement === nextPage?.sourceStatement ? paginationResult.oracleRowIdProjection : undefined;
+      const oracleProjection = cursorProjection ?? (hiddenPrimaryKeys[0]?.sourceName === DBX_ROWID_COLUMN ? { sql: queryMetadataSql, alias: hiddenPrimaryKeys[0].alias } : undefined);
+      if (effectiveDbType === "oracle" && options?.replaceActiveResultInGroup && nextPage && oracleProjection) {
+        bindOracleRowId(nextPage, oracleProjection);
+        hiddenPrimaryKeys = [];
+        queryMetadataSql = queryBaseSql;
+      } else if (hiddenPrimaryKeys.length > 0 && results.length === 1) {
         const hiddenIndexes = hiddenResultColumnIndexes(results[0]!.columns, hiddenPrimaryKeys);
         if (hiddenIndexes.length > 0) results[0]!.hidden_column_indexes = hiddenIndexes;
         if (hiddenIndexes.length !== hiddenPrimaryKeys.length) queryMetadataSql = queryBaseSql;
@@ -10450,6 +10479,9 @@ export const useQueryStore = defineStore("query", () => {
           producedResult = true;
           return producedResult;
         }
+        // Keep the old grid usable while executing, but never let its write
+        // target survive publication of another Oracle result.
+        if (effectiveDbType === "oracle" && current.mode === "query" && !shouldAppendResult) applyQueryMetadataPatch(current, {});
         for (const result of results) result.sourceExecutionId = executionId;
         if (options?.pagination?.sessionId && current.result && results[0]) {
           const damengSchema = damengResultSchemas.get(toRaw(current.result));
@@ -11076,6 +11108,8 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultTotalRowCountLoading = false;
     // results 数组未变，估算值与当前激活的 result 无关，可直接复用
     touchResult(tab, Date.now(), { reuseEstimatedBytes: true });
+    const connection = tab.mode === "query" ? useConnectionStore().getConfig(tab.connectionId) : undefined;
+    if (effectiveDatabaseTypeForConnection(connection) === "oracle") tab.tableMeta = undefined;
     tab.queryAnalysis = undefined;
     tab.querySourceColumns = undefined;
     tab.queryWriteTargets = undefined;
@@ -11088,7 +11122,6 @@ export const useQueryStore = defineStore("query", () => {
     const sourceStatement = tab.result?.sourceStatement;
     if (tab.mode === "query" && sourceStatement && splitMongoCommandRanges(sourceStatement).length === 0) {
       const metadataStartedAt = performance.now();
-      const connection = useConnectionStore().getConfig(tab.connectionId);
       const executionDatabase = tab.database;
       void analyzeQueryMetadataInBackground(id, sourceStatement, tab.result, executionDatabase, uuid().slice(0, 8), () => `${Math.round(performance.now() - metadataStartedAt)}ms`, effectiveDatabaseTypeForConnection(connection), [], connection);
     }

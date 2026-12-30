@@ -1,3 +1,4 @@
+import type { SqlRegionDialectSpec } from "@/lib/editor/sqlRegionDialectPolicy";
 import { findActiveSqlStatementSpan, matchDollarQuoteTag, tokenizeSqlSemantic, tokenIsIdentifier, unquoteSqlSemanticIdentifier } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { MYBATIS_BRACED_PARAMETER_OPTIONS, readSqlBracedParameterAt } from "@/lib/sql/sqlBracedParameter";
@@ -643,7 +644,15 @@ export interface SqlTextSlice {
  * zero without flattening the entire document or building a full syntax tree.
  * A null result means the selection starts inside a literal or comment.
  */
-export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: number, budget: number, dialectId = "mysql", allowMyBatisPlaceholders = false): (TextRange & { bindings: TextRange[] }) | null | "unresolved" {
+export function inListPasteStatementWindow(
+  doc: SqlTextSlice,
+  from: number,
+  to: number,
+  budget: number,
+  dialectId = "mysql",
+  allowMyBatisPlaceholders = false,
+  dollarQuotes: SqlRegionDialectSpec["regionDollarQuotes"] = dialectId === "postgres" ? "tagged" : "none",
+): (TextRange & { bindings: TextRange[] }) | null | "unresolved" {
   const bindings: TextRange[] = [];
   const state: LexState = { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
   let start = 0;
@@ -656,8 +665,10 @@ export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: 
       // comment delimiters. A partial $tag$ must be read as one token too.
       stop--;
       if (dialectId === "mysql" && chunk.endsWith("--")) stop--;
-      const dollar = chunk.lastIndexOf("$");
-      if (dollar >= 0 && /^\w*$/.test(chunk.slice(dollar + 1))) stop = dollar;
+      if (dollarQuotes === "tagged") {
+        const dollar = chunk.lastIndexOf("$");
+        if (dollar >= 0 && /^\w*$/.test(chunk.slice(dollar + 1))) stop = dollar;
+      }
       if (!stop) return "unresolved";
     }
     const splitCandidate = allowMyBatisPlaceholders && offset + chunk.length < doc.length ? chunk.lastIndexOf("#{") : -1;
@@ -666,6 +677,15 @@ export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: 
       const pos = offset + index;
       const opaque = state.inBlockComment || state.inLineComment || state.quote || state.dollarTag;
       if (pos === from && opaque) return null;
+      // A dollar sign can be part of an identifier, including at a chunk
+      // boundary. This guard only applies to opening tags, never closing ones.
+      if (!opaque && chunk[index] === "$") {
+        const previous = index ? chunk[index - 1] : doc.sliceString(Math.max(0, pos - 1), pos);
+        if (dollarQuotes === "none" || /[\w$\p{ID_Continue}]/u.test(previous) || (dollarQuotes !== "tagged" && chunk[index + 1] !== "$") || (dollarQuotes === "whitespace-bare" && previous && !/\s/.test(previous))) {
+          index++;
+          continue;
+        }
+      }
       // A dash pair in MySQL needs following whitespace to open a comment.
       if (!opaque && dialectId === "mysql" && chunk.startsWith("--", index) && index + 2 < chunk.length && !/\s/.test(chunk[index + 2])) {
         index++;

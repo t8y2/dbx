@@ -1,3 +1,4 @@
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
 import { hasExplicitMyBatisParameterSyntax } from "@/lib/sql/sqlBracedParameter";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { inListPasteStatementWindow } from "@/lib/sql/insertValueHints";
@@ -37,8 +38,15 @@ interface QueryEditorTextActionsOptions {
   toggleBlockComment: (view: EditorViewType) => void;
 }
 
+// MySQL's grammar emits an operator for an empty line comment. Only
+// skip it after the newline, never while the cursor is still on that line.
+function isInListComment(doc: Text, token: ReturnType<SqlWindowTree["resolveInner"]>, before = doc.length) {
+  return /comment/i.test(token.name) || (token.name === "Operator" && token.to < before && token.to - token.from === 2 && doc.sliceString(token.from, token.to + 1) === "--\n");
+}
+
 // Skip comments without treating quoted text or unparsed input as SQL.
-function previousContent(doc: Text, tree: SqlWindowTree, end: number) {
+function previousContent(doc: Text, tree: SqlWindowTree, before: number) {
+  let end = before;
   while (end > 0) {
     const line = doc.lineAt(end);
     const text = doc.sliceString(line.from, end).trimEnd();
@@ -48,7 +56,7 @@ function previousContent(doc: Text, tree: SqlWindowTree, end: number) {
     }
     end = line.from + text.length;
     const token = tree.resolveInner(end, -1);
-    if (!/comment/i.test(token.name)) return /string|quotedidentifier/i.test(token.name) ? null : text;
+    if (!isInListComment(doc, token, before)) return /string|quotedidentifier/i.test(token.name) ? null : text;
     end = token.from;
   }
   return null;
@@ -67,11 +75,17 @@ function needsDashNormalization(doc: Text) {
 }
 
 function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActionsOptions["parseSqlWindowTree"], dialect: QueryEditorProps["dialect"], parameters?: SqlParameterOptions) {
+  const region = state.facet(sqlRegionDialect);
   const mysql = (dialect ?? "mysql") === "mysql";
   const myBatis = mysql && hasExplicitMyBatisParameterSyntax(parameters);
   const { from, to } = state.selection.main;
   const tree = syntaxTree(state);
-  if (syntaxTreeAvailable(state, to) && !(state.facet(language) instanceof StreamLanguage) && !(mysql && parseWindow && needsDashNormalization(state.doc))) {
+  const fullTree = syntaxTreeAvailable(state, to) && !(state.facet(language) instanceof StreamLanguage);
+  const leaf = tree.resolveInner(from, -1);
+  const opaqueLeaf = !myBatis && leaf.to > from && /comment|string|quotedidentifier/i.test(leaf.name);
+  // A quote inside an unrecognized dash comment can also invalidate the next line's leaf.
+  const normalizeDashes = (fullTree || opaqueLeaf) && mysql && parseWindow && needsDashNormalization(state.doc);
+  if (fullTree && !normalizeDashes) {
     const range = parsedInListContext(state.doc, tree, from, to);
     // Parsing up to the selection does not imply the closing ")" is available.
     // A MyBatis overlay can split the opening and closing parentheses
@@ -81,10 +95,9 @@ function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActi
 
   // Stream highlighting has no Parens nodes. Use the statement scanner to
   // avoid starting midway through a comment or dropping distant list items.
-  const leaf = tree.resolveInner(from, -1);
-  if (!myBatis && leaf.to > from && /comment|string|quotedidentifier/i.test(leaf.name)) return null;
+  if (opaqueLeaf && !normalizeDashes) return null;
   if (parseWindow && to - from <= SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
-    const statement = inListPasteStatementWindow(state.doc, from, to, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH, dialect, myBatis);
+    const statement = inListPasteStatementWindow(state.doc, from, to, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH, dialect, myBatis, region.regionDollarQuotes);
     if (!statement || statement === "unresolved") return statement;
     let offset = statement.from;
     const prefix = state.doc.sliceString(offset, from);
@@ -130,7 +143,7 @@ function parsedInListContext(doc: Text, tree: SqlWindowTree, from: number, to: n
   const keyword = previousContent(doc, tree, group.from);
   if (!keyword || !sqlInConditionNeedsListOnly(keyword)) return null;
   let first = group.firstChild?.nextSibling;
-  while (first && /comment/i.test(first.name)) first = first.nextSibling;
+  while (first && isInListComment(doc, first)) first = first.nextSibling;
   if (first && /^(?:select|with|values)$/i.test(doc.sliceString(first.from, first.to))) return null;
 
   const start = group.from + 1;

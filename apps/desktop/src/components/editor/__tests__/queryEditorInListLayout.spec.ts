@@ -1,8 +1,9 @@
-import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import { sqlRegionDialect } from "@/lib/editor/sqlRegionFoldRanges";
+import { createDbxCodeMirrorSqlDialect, sqlRegionDialectSpec } from "@/lib/editor/codemirrorSqlDialect";
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import * as langSql from "@codemirror/lang-sql";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
-import { ensureSyntaxTree, foldable } from "@codemirror/language";
+import { ensureSyntaxTree, foldable, forceParsing } from "@codemirror/language";
 import { EditorState, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { createPinia } from "pinia";
@@ -21,8 +22,15 @@ vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue
 
 function editor(prefix: string, selected = "", multiline = true, suffix = "", stream = false, parameterOptions?: SqlParameterOptions) {
   const doc = prefix + selected + suffix;
-  const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql", undefined, parameterOptions);
-  let state = EditorState.create({ doc, selection: { anchor: prefix.length, head: prefix.length + selected.length }, extensions: [stream ? createLargeDocumentSqlLanguage(langSql, "mysql", "mysql", parameterOptions) : langSql.sql({ dialect }), sqlBlockFoldService] });
+  const database = parameterOptions?.databaseType ?? "mysql";
+  const syntax = database === "postgres" ? "postgres" : "mysql";
+  const dialect = createDbxCodeMirrorSqlDialect(langSql, syntax, database, undefined, parameterOptions);
+  const anchor = prefix.replace(/\r\n?/g, "\n").length;
+  let state = EditorState.create({
+    doc,
+    selection: { anchor, head: anchor + selected.replace(/\r\n?/g, "\n").length },
+    extensions: [sqlRegionDialect.of(sqlRegionDialectSpec(dialect, syntax, database)), stream ? createLargeDocumentSqlLanguage(langSql, syntax, database, parameterOptions) : langSql.sql({ dialect }), sqlBlockFoldService],
+  });
   const view = shallowRef<EditorView | null>({
     get state() {
       return state;
@@ -38,10 +46,10 @@ function editor(prefix: string, selected = "", multiline = true, suffix = "", st
   const actions = useQueryEditorTextActions({
     view,
     settingsStore,
-    props: { modelValue: doc, databaseType: "mysql" },
+    props: { modelValue: doc, databaseType: database },
     selectedSql: ref(selected),
     focusEditor: vi.fn(),
-    sqlBehaviorDialect: () => "mysql",
+    sqlBehaviorDialect: () => syntax,
     sqlStatementParameterOptions: () => parameterOptions ?? { databaseType: "mysql", enabledSyntaxes: ["mybatis"] },
     parseSqlWindowTree: (text) => dialect.language.parser.parse(text),
     getEditorSelection: () => null,
@@ -303,8 +311,9 @@ it.each([
   ["SELECT '", "\\'"],
   ["SELECT ", "$payload$"],
 ])("preserves lexical state when %s%s crosses two scanner chunks", async (start, marker) => {
-  const prefix = start.padEnd(64 * 1024 - Math.floor(marker.length / 2), "x") + marker + "; WHERE id IN (";
-  const e = editor(prefix, "x,y", false, ")", true);
+  const postgres = marker.startsWith("$");
+  const prefix = start.padEnd(64 * 1024 - Math.floor(marker.length / 2), postgres ? " " : "x") + marker + "; WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true, postgres ? { databaseType: "postgres" } : undefined);
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString().slice(prefix.length)).toBe("in ('x', 'y'))");
 });
@@ -314,7 +323,7 @@ it.each([
   ["$payload$", "$payload$"],
 ])("recognizes the end of %s across scanner chunks", async (opening, closing) => {
   const prefix = opening.padEnd(64 * 1024 - Math.floor(closing.length / 2), "x") + closing + "; WHERE id IN (";
-  const e = editor(prefix, "x,y", false, ")", true);
+  const e = editor(prefix, "x,y", false, ")", true, opening.startsWith("$") ? { databaseType: "postgres" } : undefined);
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
 });
@@ -395,4 +404,107 @@ it.each([true, false])("recognizes MySQL dash comments followed by a tab (stream
       expect(e.state().doc.toString(), before).toBe(before + expected);
     }
   }
+});
+
+it.each(["normal", "stream", "delayed"])("keeps MySQL dollar identifiers before IN when a later line needs normalization (%s)", async (mode) => {
+  const head = mode === "delayed" ? "SELECT 1;\n".repeat(16000) : "";
+  const suffix = ")\n--\tnext statement";
+  for (const name of ["a$b$", "a$$", "$tag$", "列$key$"]) {
+    const prefix = head + "SELECT " + name + " FROM t WHERE #{id} = 1 AND id IN (";
+    const e = editor(prefix, "x,y", false, suffix, mode === "stream", myBatis);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y'" + suffix);
+  }
+});
+
+it.each(["normal", "stream", "delayed"])("skips empty MySQL dash comments inside IN without consuming the next line (%s)", async (mode) => {
+  const head = mode === "delayed" ? "SELECT 1;\n".repeat(16000) : "";
+  for (const newline of ["\n", "\r\n"]) {
+    for (const enabledSyntaxes of [myBatis.enabledSyntaxes, []]) {
+      const prefix = head + "WHERE id IN (1, --" + newline + "  ";
+      const e = editor(prefix, "x,y", false, ", 4)", mode === "stream", { ...myBatis, enabledSyntaxes });
+      expect(await e.paste()).toBe(true);
+      expect(e.state().doc.toString().slice(head.length)).toBe("WHERE id IN (1, --\n  'x', 'y', 4)");
+    }
+  }
+});
+
+it.each(["mysql", "postgres"] as const)("keeps the dollar in an identifier at a chunk boundary in %s", async (databaseType) => {
+  const prefix = "SELECT ".padEnd(64 * 1024 - 1, " ") + "a$b$ FROM t WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true, { databaseType });
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+it("does not rewind the MySQL scanner on a dollar followed by a full chunk of identifier text", async () => {
+  const prefix = "SELECT $" + "a".repeat(100000) + " FROM t WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+it("preserves empty comments at the cursor and the following SQL when pasting the clipboard", async () => {
+  vi.mocked(readTextFromClipboard).mockResolvedValueOnce("x,y");
+  const e = editor("WHERE id IN (1, --\n--\n", "", false, ") AND ok = 1");
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe("WHERE id IN (1, --\n--\n'x', 'y') AND ok = 1");
+});
+
+it.each(["bigquery", "spanner", "doris", "starrocks"] as const)("recognizes MyBatis bindings independently of %s dash comment rules", async (databaseType) => {
+  for (const stream of [false, true]) {
+    const prefix = "WHERE id IN (#{id}, ";
+    const e = editor(prefix, "x,y", false, ")", stream, { ...myBatis, databaseType });
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString(), String(stream)).toBe(prefix + "'x', 'y')");
+  }
+});
+
+it.each([true, false])("ignores unmatched quotes after MySQL dash comments when MyBatis is off (stream=%s)", async (stream) => {
+  for (const token of ["'", "`", "/*"]) {
+    const prefix = "WHERE id IN (1, --\tcomment " + token + "\n  ";
+    const e = editor(prefix, "x,y", false, ",4)", stream, { ...myBatis, enabledSyntaxes: [] });
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString(), token).toBe(prefix + "'x', 'y',4)");
+  }
+});
+
+it.each(["doris", "starrocks"] as const)("keeps dash comments in %s without using hash comments", async (databaseType) => {
+  for (const stream of [false, true]) {
+    for (const comment of ["--\tignored", "--"]) {
+      const prefix = "WHERE id IN (1, " + comment + "\n  ";
+      const e = editor(prefix, "x,y", false, ")", stream, { ...myBatis, databaseType });
+      expect(await e.paste()).toBe(true);
+      expect(e.state().doc.toString(), comment).toBe(prefix + "'x', 'y')");
+    }
+  }
+});
+
+it.each(["sqlite", "duckdb", "oracle"] as const)("keeps the %s parse tree when a different statement contains empty comments", async (databaseType) => {
+  const prefix = "SELECT 'foo\\' FROM t WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ");\n--\n", false, { ...myBatis, databaseType });
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe(prefix + "'x', 'y');\n--\n");
+});
+
+it("does not rescan a parsed list because of a later empty dash comment in a long document", async () => {
+  const e = editor("WHERE id IN (", "x,y", false, ")\n--\n" + " ".repeat(1048576));
+  // This case exercises the parsed path, independent of CodeMirror's initial time slice.
+  const view = e.view.value;
+  expect(view && forceParsing(view, e.state().doc.length, 5000)).toBe(true);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().sliceDoc(0, 22)).toBe("WHERE id IN ('x', 'y')");
+});
+
+it.each([true, false])("does not treat the cursor at the end of a dash comment as an IN item (stream=%s)", async (stream) => {
+  vi.mocked(readTextFromClipboard).mockResolvedValueOnce("x,y");
+  const e = editor("WHERE id IN --", "", false, "", stream);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe("WHERE id IN -- in ('x', 'y')");
+});
+
+it.each([true, false])("does not treat a subquery after empty dash comments as an IN list (stream=%s)", async (stream) => {
+  const prefix = "WHERE id IN (--\n--\n SELECT 1, ";
+  const e = editor(prefix, "x,y", false, ")", stream);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
 });

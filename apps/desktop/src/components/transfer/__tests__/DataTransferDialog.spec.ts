@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, h, nextTick, ref, type App } from "vue";
+import { createApp, h, nextTick, ref, type App, type Slots } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { listSchemas, listTables } from "@/lib/backend/api";
 import DataTransferDialog from "../DataTransferDialog.vue";
@@ -28,11 +28,14 @@ vi.mock("@/components/editor/SqlPreviewPanel.vue", () => ({ default: () => null 
 vi.mock("@/components/diff/SchemaDiffDeployStep.vue", () => ({ default: () => null }));
 vi.mock("@/components/transfer/TransferTaskTree.vue", () => ({ default: () => null }));
 vi.mock("@/components/transfer/ObjectSelectionTree.vue", () => ({
-  default: ({ groups, modelValue }: { groups: { kind: string; items: string[] }[]; modelValue: Record<string, string[]> }) => h("output", { "data-selected": (modelValue.TABLE ?? []).join() }, groups.find((g) => g.kind === "TABLE")?.items.join()),
+  default: ({ groups, modelValue }: { groups: { kind: string; items: string[] }[]; modelValue: Record<string, string[]> }, { slots }: { slots: Slots }) => [
+    h("output", { "data-selected": (modelValue.TABLE ?? []).join() }, groups.find((g) => g.kind === "TABLE")?.items.join()),
+    ...(modelValue.TABLE ?? []).map((item) => slots["item-actions"]?.({ kind: "TABLE", item, selected: true })),
+  ],
 }));
 vi.mock("@/components/connection/ConnectionTreeSelect.vue", () => ({ default: () => null }));
 vi.mock("@/components/ui/searchable-select/SearchableSelect.vue", () => ({
-  default: ({ options, "onUpdate:modelValue": update }: { options: string[]; "onUpdate:modelValue": (value: string) => void }) => (options.includes("archive") ? h("button", { id: "switch-db", onClick: () => update("archive") }, "archive") : null),
+  default: ({ options, "onUpdate:modelValue": update }: { options: string[]; "onUpdate:modelValue": (value: string) => void }) => options.map((option) => h("button", { id: option === "archive" ? "switch-db" : undefined, onClick: () => update(option) }, option)),
 }));
 vi.mock("@/components/editor/DangerConfirmDialog.vue", () => ({ default: () => null }));
 vi.mock("@/components/ui/dialog", async () => {
@@ -169,4 +172,42 @@ it("shows preview progress and cancels only the pending review when closed", asy
   finish();
   await nextTick();
   expect(startDataTransferTask).not.toHaveBeenCalled();
+});
+
+const buttonNamed = (name: string) => [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === name);
+
+it("loads the target only when mapping a table and submits the selected physical table", async () => {
+  mountDialog();
+  await vi.waitFor(() => expect(buttonNamed("transfer.tableRenameSet")).toBeDefined());
+  expect(vi.mocked(listTables).mock.calls.every(([id]) => id === "source")).toBe(true);
+  vi.mocked(listTables).mockResolvedValueOnce([
+    { name: "archive_orders", table_type: "BASE TABLE" },
+    { name: "order_view", table_type: "VIEW" },
+    { name: " ambiguous", table_type: "TABLE" },
+  ]);
+  buttonNamed("transfer.tableRenameSet")!.click();
+  await vi.waitFor(() => expect(buttonNamed("archive_orders")).toBeDefined());
+  expect(vi.mocked(listTables).mock.calls.at(-1)?.slice(0, 3)).toEqual(["target", "db", "db"]);
+  expect(buttonNamed("order_view")).toBeUndefined();
+  expect(buttonNamed("ambiguous")).toBeUndefined();
+  buttonNamed("archive_orders")!.click();
+  await nextTick();
+  buttonNamed("transfer.tableRenameSave")!.click();
+  await startTransfer();
+  expect(startDataTransferTask).toHaveBeenCalledWith(expect.objectContaining({ targetTableNames: { orders: "archive_orders" } }), expect.any(String), expect.any(Object));
+});
+
+it("keeps manual entry available when loading the target list fails", async () => {
+  mountDialog();
+  await vi.waitFor(() => expect(buttonNamed("transfer.tableRenameSet")).toBeDefined());
+  vi.mocked(listTables).mockRejectedValueOnce(new Error("unavailable"));
+  buttonNamed("transfer.tableRenameSet")!.click();
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith("userAdmin.loadTablesFailed", 5000));
+  const input = document.querySelector<HTMLInputElement>('input[placeholder="orders"]')!;
+  input.value = "manual_orders";
+  input.dispatchEvent(new Event("input"));
+  await nextTick();
+  buttonNamed("transfer.tableRenameSave")!.click();
+  await startTransfer();
+  expect(startDataTransferTask).toHaveBeenCalledWith(expect.objectContaining({ targetTableNames: { orders: "manual_orders" } }), expect.any(String), expect.any(Object));
 });

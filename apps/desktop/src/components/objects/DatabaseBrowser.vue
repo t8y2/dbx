@@ -27,7 +27,6 @@ import { translateBackendError } from "@/i18n/backend-errors";
 import * as api from "@/lib/backend/api";
 import { filterDatabaseNamesForConnection, filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import { formatObjectBrowserBytes, formatObjectBrowserTimestamp } from "@/lib/table/objectBrowserRows";
-import { requestObjectBrowserSearchFocus } from "@/lib/tabs/objectBrowserSearchFocus";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -283,8 +282,7 @@ function onDatabaseRowMousedown(event: MouseEvent) {
 
 function openDatabase(database: string) {
   const target = objectBrowserTargetForNamespaceRow(props.connection, database);
-  const tabId = queryStore.openObjectBrowser(props.connection.id, target.database, target.schema);
-  void nextTick(() => requestObjectBrowserSearchFocus(tabId));
+  queryStore.openObjectBrowser(props.connection.id, target.database, target.schema);
 }
 
 const pendingCapacity = new Set<string>();

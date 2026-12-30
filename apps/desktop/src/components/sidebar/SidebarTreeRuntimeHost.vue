@@ -1526,9 +1526,9 @@ function runRowClickAction(clickDetail: number) {
   } else if (action === "locate-column") {
     locateColumnInDataGrid(node);
   } else if (action === "open-object-browser") {
-    void openObjectBrowser(false, false, true);
+    void openObjectBrowser();
   } else if (action === "open-object-browser-and-expand") {
-    void openObjectBrowser(false, false, true);
+    void openObjectBrowser();
     if (!node.isExpanded) void toggle(requestId);
   } else if (action === "open-source") {
     openObjectFromRow(requestId);
@@ -2099,9 +2099,9 @@ function onDoubleClick(event: MouseEvent) {
   if (action === "open-database-browser") {
     void openDatabaseBrowser();
   } else if (action === "open-object-browser") {
-    void openObjectBrowser(false, false, true);
+    void openObjectBrowser();
   } else if (action === "open-object-browser-and-expand") {
-    void openObjectBrowser(false, false, true);
+    void openObjectBrowser();
     void toggle(requestId);
   } else if (action === "open-data") {
     openDataImmediately(activeNode.value);

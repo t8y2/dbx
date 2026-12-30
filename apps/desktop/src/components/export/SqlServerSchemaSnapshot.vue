@@ -12,6 +12,7 @@ const store = useConnectionStore();
 const snapshot = shallowRef<Awaited<ReturnType<typeof collectSqlServerSnapshot>>>();
 const count = computed(() => Object.keys(snapshot.value?.files ?? {}).length);
 const reading = ref(false);
+const progress = ref("");
 const saving = ref(false);
 const error = ref("");
 const saved = ref(false);
@@ -20,6 +21,7 @@ let generation = 0;
 function clear() {
   generation++;
   reading.value = false;
+  progress.value = "";
   saving.value = false;
   error.value = "";
   saved.value = false;
@@ -42,10 +44,19 @@ onBeforeUnmount(clear);
 
 async function read() {
   clear();
+  const connection = store.getConfig(props.connectionId);
+  if (connection?.db_type !== "sqlserver") return;
   const current = generation;
   reading.value = true;
   try {
-    const result = await collectSqlServerSnapshot(props.connectionId, props.database, () => current === generation);
+    const result = await collectSqlServerSnapshot(
+      connection,
+      props.database,
+      () => current === generation,
+      (schema, position, total) => {
+        progress.value = schema + " · " + position + " / " + total;
+      },
+    );
     if (current === generation) snapshot.value = result;
   } catch (e) {
     if (current === generation) error.value = e instanceof Error ? e.message : String(e);
@@ -82,6 +93,7 @@ async function save() {
       <Button size="sm" variant="outline" class="shrink-0" :disabled="reading || saving" @click="read">{{ t(reading ? "common.loading" : snapshot ? "common.refresh" : "databaseExport.sqlServerSnapshot") }}</Button>
     </div>
     <div v-if="reading || snapshot" class="flex items-center gap-2">
+      <span v-if="reading" class="mr-auto truncate" role="status">{{ progress }}</span>
       <span v-if="snapshot" class="mr-auto">{{ t("databaseExport.sqlServerSnapshotResult", { count, skipped: snapshot.skipped.length }) }}</span>
       <Button size="sm" variant="outline" :disabled="saving" @click="clear">{{ t("common.cancel") }}</Button>
       <Button v-if="count" size="sm" :disabled="saving" @click="save">{{ t("common.save") }} ZIP</Button>

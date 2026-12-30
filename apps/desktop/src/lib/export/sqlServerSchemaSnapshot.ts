@@ -1,5 +1,7 @@
 import * as api from "@/lib/backend/api";
+import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
+import type { ConnectionConfig } from "@/types/database";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { downloadSavedSqlArchive } from "@/lib/savedSql/savedSqlExport";
 import { promptExportSavePath } from "./exportPath";
@@ -21,7 +23,8 @@ function pathPart(name: string): string {
   return "long-" + prefix + "-" + sqlTextFingerprint(name).replace(":", "-");
 }
 
-export async function collectSqlServerSnapshot(connectionId: string, database: string, isCurrent: () => boolean) {
+export async function collectSqlServerSnapshot(connection: ConnectionConfig, database: string, isCurrent: () => boolean, onProgress?: (schema: string, position: number, total: number) => void) {
+  const connectionId = connection.id;
   const files: Record<string, Uint8Array> = {};
   const skipped: string[] = [];
   const encoder = new TextEncoder();
@@ -29,17 +32,19 @@ export async function collectSqlServerSnapshot(connectionId: string, database: s
     if (!isCurrent()) throw new Error("Snapshot target changed");
   }
 
-  const schemas = await api.listSchemas(connectionId, database, true);
+  // 原生 SQL Server 可返回全部模式，读取对象之前按侧栏的连接配置筛选。
+  const schemas = filterSchemaNamesForConnection(await api.listSchemas(connectionId, database, true), connection, database);
   for (const schema of schemas) {
     checkTarget();
     const objects = await api.listObjects(connectionId, database, schema, ["TABLE", "VIEW", "PROCEDURE", "FUNCTION"]);
-    for (const object of objects) {
+    for (const [index, object] of objects.entries()) {
       checkTarget();
       const { object_type: kind, name } = object;
       if (kind !== "TABLE" && kind !== "VIEW" && kind !== "PROCEDURE" && kind !== "FUNCTION") continue;
       if (!schema || !name || (object.schema && object.schema !== schema)) throw new Error("Invalid SQL Server snapshot identity");
       const path = pathPart(schema) + "/" + kind.toLowerCase() + "s/" + pathPart(name) + ".sql";
       if (path in files) throw new Error("Duplicate SQL Server snapshot path: " + path);
+      onProgress?.(schema, index + 1, objects.length);
       const label = kind + " " + schema + "." + name;
       let sql: string;
       try {

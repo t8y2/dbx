@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ConnectionConfig } from "@/types/database";
 import { collectSqlServerSnapshot } from "../sqlServerSchemaSnapshot";
 const db = vi.hoisted(() => ({ listSchemas: vi.fn(), listObjects: vi.fn(), getTableDdl: vi.fn(), getObjectSource: vi.fn() }));
 vi.mock("@/lib/backend/api", () => db);
 
-const read = () => collectSqlServerSnapshot("server", "demo", () => true);
+const config = { id: "server", db_type: "sqlserver" } as ConnectionConfig;
+const read = () => collectSqlServerSnapshot(config, "demo", () => true);
 const source = "CREATE PROCEDURE dbo.p AS\r\n SELECT N'  测试  ';  \r\n";
 beforeEach(() => {
   vi.resetAllMocks();
@@ -41,6 +43,29 @@ describe("SQL Server 结构快照", () => {
       expect(path).not.toMatch(/\\|\.\.\/|^\//);
       expect(path.split("/").every((part) => part.length < 256)).toBe(true);
     }
+  });
+  it("原生接口返回全部模式时只请求本库可见模式的对象和定义", async () => {
+    db.listSchemas.mockResolvedValue(["dbo", "private", "sales"]);
+    const connection = { ...config, visible_schemas: { demo: ["sales"], other: ["dbo"] } };
+    const progress = vi.fn();
+    const result = await collectSqlServerSnapshot(connection, "demo", () => true, progress);
+    expect(db.listObjects).toHaveBeenCalledTimes(1);
+    expect(db.listObjects.mock.calls[0][2]).toBe("sales");
+    expect(db.getTableDdl.mock.calls.map((call) => call[2])).toEqual(["sales"]);
+    expect(db.getObjectSource.mock.calls.map((call) => call[2])).toEqual(["sales", "sales", "sales"]);
+    expect(Object.keys(result.files)).toHaveLength(4);
+    expect(progress.mock.calls).toEqual([
+      ["sales", 1, 4],
+      ["sales", 2, 4],
+      ["sales", 3, 4],
+      ["sales", 4, 4],
+    ]);
+  });
+  it("可见模式为空时不读取任何对象", async () => {
+    db.listSchemas.mockResolvedValue(["dbo", "private"]);
+    const result = await collectSqlServerSnapshot({ ...config, visible_schemas: { demo: [] } }, "demo", () => true);
+    expect(db.listObjects).not.toHaveBeenCalled();
+    expect(result.files).toEqual({});
   });
   it("转义 Windows 通配符且不与原始百分号文本混淆", async () => {
     db.listSchemas.mockResolvedValue(["a*b"]);
@@ -81,7 +106,7 @@ describe("SQL Server 结构快照", () => {
       current = false;
       return "CREATE TABLE t(id int)";
     });
-    await expect(collectSqlServerSnapshot("server", "demo", () => current)).rejects.toThrow();
+    await expect(collectSqlServerSnapshot(config, "demo", () => current)).rejects.toThrow();
     expect(db.getObjectSource).not.toHaveBeenCalled();
   });
 });

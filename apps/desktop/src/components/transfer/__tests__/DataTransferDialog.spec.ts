@@ -5,7 +5,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { listSchemas, listTables } from "@/lib/backend/api";
 import DataTransferDialog from "../DataTransferDialog.vue";
 
-const { startDataTransferTask, toast, preview } = vi.hoisted(() => ({ startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })), toast: vi.fn(), preview: vi.fn(async (..._args: unknown[]) => ({ missingOwners: [], targetOwner: "" })) }));
+const { startDataTransferTask, toast, preview, metadataGenerationFor } = vi.hoisted(() => ({
+  metadataGenerationFor: vi.fn(() => 0),
+  startDataTransferTask: vi.fn(() => ({ status: "Running", errorMessage: "" })),
+  toast: vi.fn(),
+  preview: vi.fn(async (..._args: unknown[]) => ({ missingOwners: [], targetOwner: "" })),
+}));
 vi.mock("@/composables/useExportTracker", () => ({ useExportTracker: () => ({ startDataTransferTask }) }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("vue-i18n", async (importOriginal) => ({ ...(await importOriginal<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
@@ -14,7 +19,7 @@ vi.mock("@/stores/transferTaskStore", () => ({ useTransferTaskStore: () => ({ in
 vi.mock("@/stores/connectionStore", () => {
   const connections = ["source", "target"].map((id) => ({ id, name: id, db_type: "mysql" }));
   connections.push({ id: "pg", name: "pg", db_type: "postgres" });
-  return { useConnectionStore: () => ({ connections, getConfig: (id: string) => connections.find((c) => c.id === id), ensureConnected: vi.fn() }) };
+  return { useConnectionStore: () => ({ connections, getConfig: (id: string) => connections.find((c) => c.id === id), ensureConnected: vi.fn(), metadataGenerationFor }) };
 });
 vi.mock("@/composables/useDatabaseOptions", () => ({ fetchNamespaceOptionsForConnection: async (id: string) => (id === "pg" ? ["db", "archive"] : ["db"]), namespaceOptionsAreSchemas: () => false }));
 vi.mock("@/lib/backend/api", () => ({
@@ -105,6 +110,75 @@ it("does not reuse a pending schema prefill when switching source databases", as
   await first;
   await nextTick();
   expect(vi.mocked(listTables).mock.calls.map((args) => args.slice(0, 3))).toEqual([["pg", "archive", "public"]]);
+});
+
+it("moves the transfer dialog by its title and resets the offset on reopen", async () => {
+  const open = mountDialog();
+  const header = document.querySelector("header")!;
+  const dialog = document.querySelector<HTMLElement>(".dbx-transfer-dialog")!;
+  vi.spyOn(dialog, "getBoundingClientRect").mockReturnValue(new DOMRect(100, 80, 500, 300));
+  header.setPointerCapture = vi.fn();
+  header.dispatchEvent(new PointerEvent("pointerdown", { button: 0, clientX: 150, clientY: 120, pointerId: 1 }));
+  header.dispatchEvent(new PointerEvent("pointermove", { clientX: 120, clientY: 90, pointerId: 1 }));
+  await nextTick();
+  expect(dialog.style.transform).toBe("translate(-30px, -30px)");
+  open.value = false;
+  await nextTick();
+  open.value = true;
+  await nextTick();
+  expect(document.querySelector<HTMLElement>(".dbx-transfer-dialog")!.style.transform).toBe("");
+});
+
+it("reuses a recent source list on reopen and drops missing selections on explicit refresh", async () => {
+  const open = mountDialog();
+  const tree = () => document.querySelector("output");
+  await vi.waitFor(() => expect(tree()?.dataset.selected).toBe("orders"));
+  open.value = false;
+  await nextTick();
+  open.value = true;
+  await vi.waitFor(() => expect(tree()?.dataset.selected).toBe("orders"));
+  expect(listTables).toHaveBeenCalledOnce();
+  vi.mocked(listTables).mockResolvedValueOnce([{ name: "invoices", table_type: "TABLE" }]);
+  document.querySelector<HTMLButtonElement>('button[aria-label="common.refresh"]')!.click();
+  await vi.waitFor(() => expect(tree()?.textContent).toBe("invoices"));
+  expect(tree()?.dataset.selected).toBe("");
+  expect(startButtons()[0]?.disabled).toBe(true);
+  expect(listTables).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the current selection after a failed refresh and retries on reopen", async () => {
+  const open = mountDialog();
+  const tree = () => document.querySelector("output");
+  await vi.waitFor(() => expect(tree()?.dataset.selected).toBe("orders"));
+  vi.mocked(listTables).mockRejectedValueOnce(new Error("offline"));
+  document.querySelector<HTMLButtonElement>('button[aria-label="common.refresh"]')!.click();
+  await vi.waitFor(() => expect(toast).toHaveBeenCalledWith(expect.stringContaining("offline"), 8000));
+  expect(tree()?.dataset.selected).toBe("orders");
+  open.value = false;
+  await nextTick();
+  open.value = true;
+  await vi.waitFor(() => expect(listTables).toHaveBeenCalledTimes(3));
+});
+
+it("bypasses cached tables when the source metadata generation changes", async () => {
+  const open = mountDialog();
+  await vi.waitFor(() => expect(document.querySelector("output")?.dataset.selected).toBe("orders"));
+  open.value = false;
+  await nextTick();
+  metadataGenerationFor.mockReturnValue(1);
+  open.value = true;
+  await vi.waitFor(() => expect(listTables).toHaveBeenCalledTimes(2));
+});
+
+it("retries failed reads on reopen instead of remembering a partial listing", async () => {
+  vi.mocked(listTables).mockRejectedValueOnce(new Error("unavailable"));
+  const open = mountDialog();
+  await vi.waitFor(() => expect(listTables).toHaveBeenCalledOnce());
+  open.value = false;
+  await nextTick();
+  open.value = true;
+  await vi.waitFor(() => expect(document.querySelector("output")?.dataset.selected).toBe("orders"));
+  expect(listTables).toHaveBeenCalledTimes(2);
 });
 
 describe("data transfer window preference", () => {

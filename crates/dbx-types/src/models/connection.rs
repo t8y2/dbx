@@ -1330,20 +1330,42 @@ impl ConnectionConfig {
     /// connection, used to distinguish same-instance `db@server:table`
     /// references from remote-server references.
     pub fn informix_family_server_name(&self) -> Option<String> {
-        let dedicated = match self.effective_sql_database_type() {
-            DatabaseType::Informix => self.informix_server.trim(),
-            DatabaseType::Gbase8s => self.gbase_server.trim(),
+        let kind = self.effective_sql_database_type();
+        let (key, prefix, dedicated) = match kind {
+            DatabaseType::Informix => ("INFORMIXSERVER", "jdbc:informix-sqli://", self.informix_server.trim()),
+            DatabaseType::Gbase8s => ("GBASEDBTSERVER", "jdbc:gbasedbt-sqli://", self.gbase_server.trim()),
             _ => return None,
         };
-        if !dedicated.is_empty() {
-            return Some(dedicated.to_string());
-        }
-        for source in [self.url_params.as_deref(), self.connection_string.as_deref()].into_iter().flatten() {
-            if let Some(server) = extract_informix_server_param(source) {
-                return Some(server);
+        let url = self.connection_string.as_deref().unwrap_or_default().trim();
+        let extra = self.url_params.as_deref().unwrap_or_default().trim();
+        // 原生驱动直接使用自定义地址，通用 JDBC 还会追加额外参数。此时独立实例字段不参与连接。
+        let (properties, extra) = if !url.is_empty() || self.db_type == DatabaseType::Jdbc {
+            let address = strip_prefix_ignore_ascii_case(url, prefix)?;
+            if address.is_empty() || address.starts_with(['/', ':', ';']) {
+                return None;
             }
+            let appended =
+                if self.db_type == DatabaseType::Jdbc { extra.trim_start_matches(['?', '&', ';', ':']) } else { "" };
+            (informix_url_params(address), appended)
+        } else {
+            ("", extra.trim_start_matches([':', ';']))
+        };
+        let mut servers = properties.split(';').chain(extra.split(';')).filter_map(|param| {
+            let (name, value) = param.split_once('=')?;
+            name.trim().eq_ignore_ascii_case(key).then(|| value.trim())
+        });
+        let Some(server) = servers.next() else {
+            return (url.is_empty() && !dedicated.is_empty()).then(|| dedicated.to_string());
+        };
+        // GBase 8s 的显式参数替代独立字段。Informix 会拼接两者，冲突时保留 SQL 中的实例限定。
+        if url.is_empty()
+            && kind == DatabaseType::Informix
+            && !dedicated.is_empty()
+            && !dedicated.eq_ignore_ascii_case(server)
+        {
+            return None;
         }
-        None
+        (!server.is_empty() && servers.all(|value| value.eq_ignore_ascii_case(server))).then(|| server.to_string())
     }
 
     fn default_database(&self) -> Option<&'static str> {
@@ -3269,50 +3291,28 @@ fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'
         .then(|| &value[prefix.len()..])
 }
 
-fn extract_informix_server_param(source: &str) -> Option<String> {
-    let trimmed = source.trim();
-    if trimmed.is_empty() || trimmed.starts_with("__DBX_SAVED_CREDENTIAL__:") {
-        return None;
-    }
-    let param_block = if let Some(scheme_end) = trimmed.find("://") {
-        let after_scheme = &trimmed[scheme_end + 3..];
-        let tail = if let Some(slash) = after_scheme.find('/') {
-            after_scheme[slash + 1..].split_once(':').map(|(_, params)| params).unwrap_or("")
-        } else {
-            // Skip `host[:port]` authority (including bracketed IPv6) before reading `:param=value`
-            // so the port colon is not mistaken for the start of Informix/GBase 8s properties.
-            let mut authority_end = if after_scheme.starts_with('[') {
-                after_scheme.find(']').map(|idx| idx + 1).unwrap_or(after_scheme.len())
-            } else {
-                after_scheme.find([':', ';', '?', '#']).unwrap_or(after_scheme.len())
-            };
-            if let Some(after_host) = after_scheme[authority_end..].strip_prefix(':') {
-                let port_digits = after_host.bytes().take_while(u8::is_ascii_digit).count();
-                if port_digits > 0
-                    && after_host.as_bytes().get(port_digits).is_none_or(|b| matches!(b, b':' | b';' | b'?' | b'#'))
-                {
-                    authority_end += 1 + port_digits;
-                }
-            }
-            after_scheme[authority_end..].strip_prefix(':').unwrap_or("")
-        };
-        tail.split('#').next().unwrap_or(tail)
+fn informix_url_params(after_scheme: &str) -> &str {
+    let tail = if let Some(slash) = after_scheme.find('/') {
+        after_scheme[slash + 1..].split_once(':').map(|(_, params)| params).unwrap_or("")
     } else {
-        trimmed.trim_start_matches([':', ';'])
-    };
-    for segment in param_block.split(';') {
-        let Some((key, value)) = segment.split_once('=') else {
-            continue;
+        // Skip `host[:port]` authority (including bracketed IPv6) before reading `:param=value`
+        // so the port colon is not mistaken for the start of Informix/GBase 8s properties.
+        let mut authority_end = if after_scheme.starts_with('[') {
+            after_scheme.find(']').map(|idx| idx + 1).unwrap_or(after_scheme.len())
+        } else {
+            after_scheme.find([':', ';', '?', '#']).unwrap_or(after_scheme.len())
         };
-        let key = key.trim();
-        let value = value.trim();
-        if !value.is_empty()
-            && (key.eq_ignore_ascii_case("INFORMIXSERVER") || key.eq_ignore_ascii_case("GBASEDBTSERVER"))
-        {
-            return Some(value.to_string());
+        if let Some(after_host) = after_scheme[authority_end..].strip_prefix(':') {
+            let port_digits = after_host.bytes().take_while(u8::is_ascii_digit).count();
+            if port_digits > 0
+                && after_host.as_bytes().get(port_digits).is_none_or(|b| matches!(b, b':' | b';' | b'?' | b'#'))
+            {
+                authority_end += 1 + port_digits;
+            }
         }
-    }
-    None
+        after_scheme[authority_end..].strip_prefix(':').unwrap_or("")
+    };
+    tail.split('#').next().unwrap_or(tail)
 }
 
 pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result<String, String> {

@@ -1479,6 +1479,7 @@ export default {
     noMatch: "No matches",
   },
   sidebar: {
+    hidePartitions: "Hide table partitions",
     sqlServerDatabaseStatus: {
       restoring: "Restoring",
       recovering: "Recovering",

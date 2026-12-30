@@ -14669,6 +14669,13 @@ export default withEnglishFallback({
     copied: "Copiado",
   },
   serverDashboard: {
+    innodbStatus: "Instantánea de InnoDB",
+    innodbMissing: "Estado incompleto. Compruebe el motor y los permisos.",
+    innodbPages: "Búfer {pages} páginas · Libres {free} · Modificadas {dirty} · Aciertos {hit}",
+    innodbPending: "Lecturas pendientes {reads} · Escrituras pendientes {writes}",
+    innodbIoHint: "Si las colas siguen creciendo, revise la latencia del disco y el vaciado de páginas.",
+    innodbDeadlock: "Último interbloqueo · Compare el orden de bloqueo, revise los índices y acorte las transacciones.",
+    innodbRaw: "Ver estado original (puede incluir SQL)",
     title: "Panel de control del servidor",
     autoRefresh: "Actualización automática",
     off: "Desactivado",

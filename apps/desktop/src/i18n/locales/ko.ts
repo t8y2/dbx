@@ -6353,6 +6353,13 @@ export default withEnglishFallback({
     copied: "복사했습니다",
   },
   serverDashboard: {
+    innodbStatus: "InnoDB 스냅샷",
+    innodbMissing: "상태가 불완전합니다. 엔진 지원 여부와 권한을 확인하세요.",
+    innodbPages: "버퍼 풀 {pages}페이지 · 여유 {free} · 더티 {dirty} · 적중률 {hit}",
+    innodbPending: "읽기 대기 {reads} · 쓰기 대기 {writes}",
+    innodbIoHint: "대기열이 계속 늘면 디스크 지연과 페이지 플러시를 확인하세요.",
+    innodbDeadlock: "최근 교착 상태 · 잠금 순서와 인덱스를 확인하고 트랜잭션을 단축하세요.",
+    innodbRaw: "원문 보기(SQL 포함 가능)",
     title: "서버 대시보드",
     autoRefresh: "자동 새로고침",
     off: "꺼짐",

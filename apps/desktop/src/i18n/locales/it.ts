@@ -14141,6 +14141,13 @@ export default withEnglishFallback({
     copied: "Copiato",
   },
   serverDashboard: {
+    innodbStatus: "Istantanea InnoDB",
+    innodbMissing: "Stato incompleto. Verifica motore e autorizzazioni.",
+    innodbPages: "Buffer {pages} pagine · Libere {free} · Modificate {dirty} · Hit {hit}",
+    innodbPending: "Letture in attesa {reads} · Scritture in attesa {writes}",
+    innodbIoHint: "Se le code crescono, verifica la latenza del disco e la scrittura delle pagine.",
+    innodbDeadlock: "Ultimo deadlock · Confronta l’ordine dei blocchi, verifica gli indici e abbrevia le transazioni.",
+    innodbRaw: "Mostra stato originale (può contenere SQL)",
     title: "Dashboard del server",
     autoRefresh: "Aggiornamento automatico",
     off: "Spento",

@@ -6597,6 +6597,13 @@ export default withEnglishFallback({
     },
   },
   serverDashboard: {
+    innodbStatus: "Снимок InnoDB",
+    innodbMissing: "Неполные данные. Проверьте поддержку движка и права.",
+    innodbPages: "Буфер {pages} стр. · Свободно {free} · Изменено {dirty} · Попадания {hit}",
+    innodbPending: "Ожидают чтения {reads} · Записи {writes}",
+    innodbIoHint: "Если очереди растут, проверьте задержку диска и сброс страниц.",
+    innodbDeadlock: "Последняя взаимоблокировка · Сравните порядок блокировок, проверьте индексы и сократите транзакции.",
+    innodbRaw: "Исходный текст (может содержать SQL)",
     title: "Панель сервера",
     autoRefresh: "Автообновление",
     off: "Выкл.",

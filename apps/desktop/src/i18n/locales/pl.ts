@@ -5591,6 +5591,13 @@ export default withEnglishFallback({
   },
   sqlServerTrace,
   serverDashboard: {
+    innodbStatus: "Migawka InnoDB",
+    innodbMissing: "Niepełny stan. Sprawdź silnik i uprawnienia.",
+    innodbPages: "Pula {pages} stron · Wolne {free} · Zmienione {dirty} · Trafienia {hit}",
+    innodbPending: "Oczekujące odczyty {reads} · Zapisy {writes}",
+    innodbIoHint: "Jeśli kolejki rosną, sprawdź opóźnienie dysku i zapis stron.",
+    innodbDeadlock: "Ostatnie zakleszczenie · Porównaj kolejność blokad, sprawdź indeksy i skróć transakcje.",
+    innodbRaw: "Pokaż oryginał (może zawierać SQL)",
     title: "Panel serwera",
     autoRefresh: "Automatyczne odświeżanie",
     off: "Wył.",

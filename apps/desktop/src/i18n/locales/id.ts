@@ -5545,6 +5545,13 @@ export default withEnglishFallback({
   sqlServerTrace,
   consul,
   serverDashboard: {
+    innodbStatus: "Cuplikan InnoDB",
+    innodbMissing: "Status tidak lengkap. Periksa dukungan mesin dan izin.",
+    innodbPages: "Penyangga {pages} halaman · Bebas {free} · Diubah {dirty} · Rasio hit {hit}",
+    innodbPending: "Baca tertunda {reads} · Tulis tertunda {writes}",
+    innodbIoHint: "Jika antrean terus bertambah, periksa latensi disk dan penulisan halaman.",
+    innodbDeadlock: "Kebuntuan terakhir · Bandingkan urutan kunci, periksa indeks, dan persingkat transaksi.",
+    innodbRaw: "Lihat status asli (mungkin berisi SQL)",
     title: "Dasbor Server",
     autoRefresh: "Segarkan otomatis",
     off: "Nonaktif",

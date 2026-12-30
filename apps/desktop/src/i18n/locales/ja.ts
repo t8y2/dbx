@@ -14599,6 +14599,13 @@ export default withEnglishFallback({
     transactionKillFailed: "トランザクションを強制終了できませんでした: {message}",
   },
   serverDashboard: {
+    innodbStatus: "InnoDB スナップショット",
+    innodbMissing: "状態が不完全です。エンジンの対応状況と権限を確認してください。",
+    innodbPages: "バッファープール {pages} ページ · 空き {free} · ダーティー {dirty} · ヒット率 {hit}",
+    innodbPending: "読み取り待ち {reads} · 書き込み待ち {writes}",
+    innodbIoHint: "待ち件数が増え続ける場合はディスク遅延とページのフラッシュを確認してください。",
+    innodbDeadlock: "直近のデッドロック · ロック順序とインデックスを確認し、トランザクションを短くしてください。",
+    innodbRaw: "原文を表示（SQL を含む場合あり）",
     title: "サーバーダッシュボード",
     autoRefresh: "自動更新",
     off: "オフ",

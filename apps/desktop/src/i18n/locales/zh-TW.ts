@@ -14122,6 +14122,13 @@ export default withEnglishFallback({
     copied: "已複製",
   },
   serverDashboard: {
+    innodbStatus: "InnoDB 狀態快照",
+    innodbMissing: "未取得完整狀態，請確認引擎支援與檢視權限。",
+    innodbPages: "緩衝池 {pages} 頁 · 可用 {free} 頁 · 髒頁 {dirty} · 命中率 {hit}",
+    innodbPending: "等候讀取 {reads} · 等候寫入 {writes}",
+    innodbIoHint: "若待處理的 I/O 持續增加，請檢查磁碟延遲和髒頁寫回速度。",
+    innodbDeadlock: "最近一次死結 · 請比較鎖定順序，檢查條件欄位索引並縮短交易。",
+    innodbRaw: "檢視狀態原文（可能包含 SQL）",
     title: "伺服器儀表板",
     autoRefresh: "自動重新整理",
     off: "關閉",

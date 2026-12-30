@@ -5150,6 +5150,13 @@ export default withEnglishFallback({
   },
   sqlServerTrace,
   serverDashboard: {
+    innodbStatus: "InnoDB anlık görüntüsü",
+    innodbMissing: "Durum eksik. Motor desteğini ve izinleri denetleyin.",
+    innodbPages: "Tampon {pages} sayfa · Boş {free} · Değişen {dirty} · İsabet {hit}",
+    innodbPending: "Bekleyen okuma {reads} · Yazma {writes}",
+    innodbIoHint: "Kuyruk büyürse disk gecikmesini ve sayfa yazımını denetleyin.",
+    innodbDeadlock: "Son kilitlenme · Kilit sırasını ve dizinleri kontrol edip işlemleri kısaltın.",
+    innodbRaw: "Ham durumu göster (SQL içerebilir)",
     title: "Sunucu Panosu",
     autoRefresh: "Otomatik yenile",
     off: "Kapalı",

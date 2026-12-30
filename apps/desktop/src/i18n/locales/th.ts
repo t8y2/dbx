@@ -6779,6 +6779,13 @@ export default withEnglishFallback({
     },
   },
   serverDashboard: {
+    innodbStatus: "ภาพรวม InnoDB",
+    innodbMissing: "สถานะไม่ครบ โปรดตรวจสอบการรองรับและสิทธิ์",
+    innodbPages: "บัฟเฟอร์ {pages} หน้า · ว่าง {free} · แก้ไขแล้ว {dirty} · อัตราพบ {hit}",
+    innodbPending: "รออ่าน {reads} · รอเขียน {writes}",
+    innodbIoHint: "หากคิวยาวขึ้น ให้ตรวจสอบความหน่วงของดิสก์และการเขียนหน้า",
+    innodbDeadlock: "เดดล็อกล่าสุด · ตรวจสอบลำดับการล็อกและดัชนี ลดระยะเวลาธุรกรรม",
+    innodbRaw: "ดูข้อความต้นฉบับ (อาจมี SQL)",
     title: "Dashboard ของ Server",
     autoRefresh: "รีเฟรชอัตโนมัติ",
     off: "ปิด",

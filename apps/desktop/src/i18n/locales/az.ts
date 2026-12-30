@@ -5177,6 +5177,13 @@ export default withEnglishFallback({
   },
   sqlServerTrace,
   serverDashboard: {
+    innodbStatus: "InnoDB vəziyyəti",
+    innodbMissing: "InnoDB məlumatı natamamdır. Dəstəyi və icazələri yoxlayın.",
+    innodbPages: "Bufer {pages} səhifə · Boş {free} · Dəyişmiş {dirty} · İsabət {hit}",
+    innodbPending: "Gözləyən oxuma {reads} · Yazma {writes}",
+    innodbIoHint: "Növbə böyüyürsə, disk gecikməsini və səhifələrin yazılmasını yoxlayın.",
+    innodbDeadlock: "Son qarşılıqlı kilidlənmə · Kilid ardıcıllığını və indeksləri yoxlayın, tranzaksiyaları qısaldın.",
+    innodbRaw: "İlkin məlumatı göstər (SQL ola bilər)",
     title: "Serverin idarəetmə paneli",
     autoRefresh: "Avtomatik yeniləmə",
     off: "Söndürülüb",

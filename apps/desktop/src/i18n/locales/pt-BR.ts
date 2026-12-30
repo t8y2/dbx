@@ -14585,6 +14585,13 @@ export default withEnglishFallback({
     copied: "Copiado",
   },
   serverDashboard: {
+    innodbStatus: "Instantâneo do InnoDB",
+    innodbMissing: "Estado incompleto. Confira o mecanismo e as permissões.",
+    innodbPages: "Buffer {pages} páginas · Livres {free} · Alteradas {dirty} · Acertos {hit}",
+    innodbPending: "Leituras pendentes {reads} · Gravações pendentes {writes}",
+    innodbIoHint: "Se as filas crescerem, confira a latência do disco e a gravação das páginas.",
+    innodbDeadlock: "Último impasse · Compare a ordem dos bloqueios, verifique os índices e encurte as transações.",
+    innodbRaw: "Ver estado original (pode conter SQL)",
     title: "Painel do Servidor",
     autoRefresh: "Atualização automática",
     off: "Desligado",

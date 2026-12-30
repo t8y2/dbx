@@ -6362,6 +6362,13 @@ export default withEnglishFallback({
   },
   sqlServerTrace,
   serverDashboard: {
+    innodbStatus: "Instantané InnoDB",
+    innodbMissing: "État incomplet. Vérifiez le moteur et les droits.",
+    innodbPages: "Tampon {pages} pages · Libres {free} · Modifiées {dirty} · Succès {hit}",
+    innodbPending: "Lectures en attente {reads} · Écritures en attente {writes}",
+    innodbIoHint: "Si les files augmentent, vérifiez la latence du disque et la vidange des pages.",
+    innodbDeadlock: "Dernier interblocage · Comparez l’ordre des verrous, vérifiez les index et raccourcissez les transactions.",
+    innodbRaw: "Afficher le texte brut (peut contenir du SQL)",
     title: "Tableau de bord du serveur",
     autoRefresh: "Actualisation auto",
     off: "Désactivée",

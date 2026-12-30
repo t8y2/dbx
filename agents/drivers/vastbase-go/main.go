@@ -93,6 +93,20 @@ type completionAssistantResponse struct {
 	FallbackUsed bool                           `json:"fallback_used"`
 }
 
+type queryMessage struct {
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+}
+
+// A successful Exec is not safe to replay just to recover a missing count.
+func affectedCount(result sql.Result) (int64, []queryMessage) {
+	rows, err := result.RowsAffected()
+	if err != nil || rows < 0 {
+		return 0, []queryMessage{{Severity: "WARNING", Message: "Affected row count unavailable for one or more statements. The displayed total includes only known counts."}}
+	}
+	return rows, nil
+}
+
 type queryResult struct {
 	Columns         []string        `json:"columns"`
 	ColumnTypes     []string        `json:"column_types"`
@@ -100,6 +114,7 @@ type queryResult struct {
 	SpatialValues   [][]*uint32     `json:"spatial_values,omitempty"`
 	Rows            [][]any         `json:"rows"`
 	AffectedRows    int64           `json:"affected_rows"`
+	Messages        []queryMessage  `json:"messages,omitempty"`
 	ExecutionTimeMS int64           `json:"execution_time_ms"`
 	Truncated       bool            `json:"truncated"`
 }
@@ -111,6 +126,7 @@ type queryPageResult struct {
 	SpatialValues   [][]*uint32     `json:"spatial_values,omitempty"`
 	Rows            [][]any         `json:"rows"`
 	AffectedRows    int64           `json:"affected_rows"`
+	Messages        []queryMessage  `json:"messages,omitempty"`
 	ExecutionTimeMS int64           `json:"execution_time_ms"`
 	Truncated       bool            `json:"truncated"`
 	SessionID       *string         `json:"session_id"`
@@ -716,8 +732,8 @@ func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
 	if err != nil {
 		return queryResult{}, err
 	}
-	affected, _ := execResult.RowsAffected()
-	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
+	affected, messages := affectedCount(execResult)
+	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, Messages: messages, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {
@@ -789,7 +805,7 @@ func (s *server) executeQueryPage(opts queryOptions, pageSize int) (queryPageRes
 	defer s.noteSQLSessionState(sqlText)
 	if !isQuerySQL(sqlText) {
 		result, err := s.executeQuery(opts)
-		return queryPageResult{Columns: result.Columns, ColumnTypes: result.ColumnTypes, SpatialColumns: result.SpatialColumns, SpatialValues: result.SpatialValues, Rows: result.Rows, AffectedRows: result.AffectedRows, ExecutionTimeMS: result.ExecutionTimeMS, Truncated: result.Truncated}, err
+		return queryPageResult{Columns: result.Columns, ColumnTypes: result.ColumnTypes, SpatialColumns: result.SpatialColumns, SpatialValues: result.SpatialValues, Rows: result.Rows, AffectedRows: result.AffectedRows, Messages: result.Messages, ExecutionTimeMS: result.ExecutionTimeMS, Truncated: result.Truncated}, err
 	}
 	rows, conn, cancel, timeout, err := s.queryRowsForPage(sqlText, opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -1024,32 +1040,40 @@ func (s *server) executeTransaction(params map[string]json.RawMessage) (queryRes
 		return queryResult{}, err
 	}
 	var affected int64
+	var messages []queryMessage
 	for _, statement := range statements {
 		result, execErr := tx.ExecContext(ctx, trimStatementSQL(statement))
 		if execErr != nil {
 			_ = tx.Rollback()
 			return queryResult{}, execErr
 		}
-		rows, _ := result.RowsAffected()
+		rows, warning := affectedCount(result)
+		if len(warning) != 0 {
+			messages = warning
+		}
 		affected += rows
 	}
 	if err := tx.Commit(); err != nil {
 		return queryResult{}, err
 	}
-	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
+	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, Messages: messages, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
 func (s *server) executeBatch(params map[string]json.RawMessage) (queryResult, error) {
 	start := time.Now()
 	var affected int64
+	var messages []queryMessage
 	for _, statement := range stringSliceParam(params, "statements") {
 		result, err := s.executeQuery(queryOptions{SQL: statement, Schema: stringParam(params, "schema")})
 		if err != nil {
 			return queryResult{}, err
 		}
+		if len(result.Messages) != 0 {
+			messages = result.Messages
+		}
 		affected += result.AffectedRows
 	}
-	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
+	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, Messages: messages, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
 }
 
 func (s *server) operationConn(schema string, timeoutSecs int) (*sql.Conn, context.Context, context.CancelFunc, error) {
@@ -1582,11 +1606,77 @@ func isQuerySQL(sqlText string) bool {
 		}
 	}
 	switch strings.ToLower(sqlText[:end]) {
-	case "select", "with", "show", "explain":
+	case "with":
+		// A row reader drops the driver's command tag for a CTE ending in
+		// UPDATE ... FROM. Preserve row-returning and ambiguous WITH forms.
+		return !withUpdateFrom(sqlText[end:])
+	case "select", "show", "explain":
 		return true
 	default:
 		return false
 	}
+}
+
+// withUpdateFrom recognizes only a top-level UPDATE ... FROM without
+// RETURNING. It never rewrites or retries the statement. Uncertain dialect
+// constructs stay on the established query path.
+func withUpdateFrom(tail string) bool {
+	// The session sanitizer treats # as a line comment and backslash as
+	// an escape in all modes. Don't let either hide a RETURNING clause.
+	if strings.ContainsAny(tail, "#\\") {
+		return false
+	}
+	text := sanitizeSessionStateSQL(tail)
+	if strings.Contains(text, "*/") || strings.Contains(text, ";") {
+		return false
+	}
+	depth := 0
+	afterGroup, update, from := false, false, false
+	wordByte := func(b byte) bool {
+		return b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '$' || b >= 0x80
+	}
+	for i := 0; i < len(text); {
+		switch text[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth < 0 {
+				return false
+			}
+			afterGroup = depth == 0
+		case ',':
+			if depth == 0 {
+				afterGroup = false
+			}
+		default:
+			if depth == 0 && wordByte(text[i]) {
+				start := i
+				for i < len(text) && wordByte(text[i]) {
+					i++
+				}
+				word := strings.ToLower(text[start:i])
+				if update {
+					if word == "returning" {
+						return false
+					}
+					from = from || word == "from"
+				} else if afterGroup {
+					switch word {
+					case "as": // CTE column-name list, not the query body.
+						afterGroup = false
+					case "update":
+						update = true
+					default:
+						return false
+					}
+				}
+				continue
+			}
+		}
+		i++
+	}
+	return depth == 0 && from
 }
 
 func quoteIdentifier(value string) string {

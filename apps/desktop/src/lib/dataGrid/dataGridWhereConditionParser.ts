@@ -44,6 +44,7 @@ type ParsedFragment = {
   conjunction: "AND" | "OR";
 };
 
+const COMPARISON_PREDICATE = /^(=|!=|<>|>=|<=|>|<)\s*(.+)$/is;
 const COMPARISON_MODES: Record<string, DataGridContextFilterMode> = {
   "=": "equals",
   "!=": "not-equals",
@@ -137,12 +138,15 @@ function isSingleQuotedLiteral(value: string): boolean {
   return /^'(?:[^'\\\r\n]|'')*'$/.test(value);
 }
 
+// 本地表达式与 SQLite 普通字符串都只用成对单引号表示引号，反斜杠保留原值。
+const PLAIN_STRING_LITERAL = /^'(?:[^'\r\n]|'')*'$/;
+
 /** The structured filter adds its own edge wildcards and escapes the body. */
 function parseLikeLiteral(value: string, tildeEscape: boolean, dialect: "postgres" | "sqlite" | undefined): { mode: DataGridContextFilterMode; pattern: string } | null {
   // PostgreSQL's grid builder uses E strings for backslashes and SUB. Decode
   // only those spellings and doubled quotes, keeping other escapes manual.
   const escapeString = dialect === "postgres" && /^E'(?:[^'\\\r\n]|''|\\(?:\\|x1a))*'$/i.test(value);
-  const standardString = dialect === "sqlite" ? /^'(?:[^'\r\n]|'')*'$/.test(value) : isSingleQuotedLiteral(value);
+  const standardString = dialect === "sqlite" ? PLAIN_STRING_LITERAL.test(value) : isSingleQuotedLiteral(value);
   if (!escapeString && !standardString) return null;
   let literal = value.slice(escapeString ? 2 : 1, -1);
   if (escapeString) literal = literal.replace(/\\(\\|x1a)/gi, (_, escape: string) => (escape === "\\" ? "\\" : "\x1a"));
@@ -353,7 +357,7 @@ function parseFragment(fragment: string, columns: readonly string[], options: Pa
   }
 
   // Only literals survive rebuilding. Keep expressions and column comparisons in WHERE.
-  const comparison = /^(=|!=|<>|>=|<=|>|<)\s*(.+)$/is.exec(predicate);
+  const comparison = COMPARISON_PREDICATE.exec(predicate);
   if (!comparison) return null;
   const mode = COMPARISON_MODES[comparison[1]!];
   const value = comparison[2]!.trim();
@@ -460,12 +464,17 @@ export function parseResultExpression(input: string, columns: readonly string[],
     const columnIndex = columns.indexOf(column);
     const predicate = match[2]!.trim();
     const like = /^(NOT\s+)?LIKE\s+(.+)$/is.exec(predicate);
-    if (like && isSingleQuotedLiteral(like[2]!)) return { columnIndex, mode: like[1] ? "not-like" : "like", literal: like[2]! };
+    if (like && PLAIN_STRING_LITERAL.test(like[2]!)) return { columnIndex, mode: like[1] ? "not-like" : "like", literal: like[2]! };
+    const comparison = COMPARISON_PREDICATE.exec(predicate);
+    if (comparison && PLAIN_STRING_LITERAL.test(comparison[2]!)) {
+      const literal = comparison[2]!;
+      if (isNumericColumnType(types[columnIndex]) && !NUMERIC_COMPARISON_LITERAL.test(literal.slice(1, -1))) return null;
+      return { columnIndex, mode: COMPARISON_MODES[comparison[1]!]!, literal };
+    }
     const bool = /^(=|!=|<>)\s*(true|false)$/i.exec(predicate);
     if (bool && !isNumericColumnType(types[columnIndex])) return { columnIndex, mode: COMPARISON_MODES[bool[1]!]!, literal: bool[2]!.toLowerCase() };
     const parsed = parseFragment(source, columns, {});
     if (!parsed || !["equals", "not-equals", "greater-than", "less-than", "greater-than-or-equal", "less-than-or-equal", "is-null", "is-not-null"].includes(parsed.mode)) return null;
-    if (isNumericColumnType(types[columnIndex]) && parsed.value.startsWith("'") && !NUMERIC_COMPARISON_LITERAL.test(parsed.value.slice(1, -1))) return null;
     return { columnIndex, mode: parsed.mode, literal: parsed.value };
   }
 

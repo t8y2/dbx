@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseDataGridWhereCondition } from "../dataGridWhereConditionParser";
 import { appendResultCondition, compileResultExpression } from "../dataGridResultExpression";
 
 const columns = ["status", "amount", "name"];
@@ -58,6 +59,33 @@ describe("local result expressions", () => {
   it("treats a Unicode character as one LIKE wildcard and rejects hidden columns", () => {
     expect(compileResultExpression("name LIKE 'x_y'", columns, types)!([1, 2, "x🌱y"])).toBe(true);
     expect(compileResultExpression("amount >= 1", ["status", "", "name"], types)).toBeNull();
+  });
+
+  it("matches literal path separators in typed and generated values without changing SQL import", () => {
+    const path = "C:\\temp\\O'Brien AND (x)\\";
+    const generated = appendResultCondition("status = 1", "name", "=", path, "AND");
+    const match = compileResultExpression(generated, columns, types);
+    expect(match).not.toBeNull();
+    expect(match!([1, "0", path])).toBe(true);
+    expect(match!([1, "0", path.replace("\\t", "\t")])).toBe(false);
+    expect(match!([2, "0", path])).toBe(false);
+    const typed = "name = 'C:\\temp'";
+    expect(compileResultExpression(typed, columns, types)!([1, "0", "C:\\temp"])).toBe(true);
+    expect(parseDataGridWhereCondition(typed, columns)).toBeNull();
+    expect(parseDataGridWhereCondition("name LIKE '%\\temp%'", columns)).toBeNull();
+  });
+
+  it("keeps repeated backslashes literal in LIKE and NOT LIKE and rejects unescaped quotes", () => {
+    const share = "\\\\server\\folder\\";
+    const expression = appendResultCondition("", "name", "LIKE", share + "%.txt", "AND");
+    const match = compileResultExpression(expression, columns, types);
+    expect(match).not.toBeNull();
+    expect(match!([1, "0", share + "file.txt"])).toBe(true);
+    expect(match!([1, "0", share.slice(1) + "file.txt"])).toBe(false);
+    expect(compileResultExpression("name NOT LIKE 'C:\\temp%'", columns, types)!([1, "0", "C:\\temp.txt"])).toBe(false);
+    expect(compileResultExpression("name = 'O\\'Brien'", columns, types)).toBeNull();
+    expect(compileResultExpression("name = 'a\nb'", columns, types)).toBeNull();
+    expect(compileResultExpression("amount = '1\\2'", columns, types)).toBeNull();
   });
 
   it("supports exact quoted names, empty strings and booleans", () => {

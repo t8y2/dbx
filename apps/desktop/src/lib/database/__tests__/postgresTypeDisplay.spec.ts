@@ -58,3 +58,11 @@ describe("displayColumnDataType", () => {
     expect(displayColumnDataType(undefined, "bigint")).toBe("bigint");
   });
 });
+
+it("uses varchar labels on GaussDB without exposing PostgreSQL aliases for other types", () => {
+  expect(displayColumnDataType("gaussdb", "character varying(60)")).toBe("varchar(60)");
+  expect(displayColumnDataType("gaussdb", "CHARACTER VARYING(4)[]")).toBe("varchar(4)[]");
+  expect(displayColumnDataType("gaussdb", "bigint")).toBe("bigint");
+  expect(displayColumnDataType("gaussdb", '"character varying"')).toBe('"character varying"');
+  expect(displayColumnDataType("mysql", "character varying(60)")).toBe("character varying(60)");
+});

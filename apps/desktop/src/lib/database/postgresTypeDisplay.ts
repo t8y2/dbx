@@ -62,5 +62,7 @@ export function postgresUdtTypeName(dataType: string): string {
  * cross-database type matching; only the human-readable copy is rewritten here.
  */
 export function displayColumnDataType(databaseType: DatabaseType | string | null | undefined, dataType: string): string {
+  // GaussDB M mode deliberately uses MySQL names. Share only the varchar alias.
+  if (databaseType === "gaussdb") return dataType.replace(/^character\s+varying(?=\s*(?:\(|\[|$))/i, "varchar");
   return isPostgresDisplayTypeDatabase(databaseType) ? postgresUdtTypeName(dataType) : dataType;
 }

@@ -3995,9 +3995,7 @@ function gaussdbDataTypeDisplayName(option: string): string {
     if (conn?.driver_profile?.toLowerCase() === "gaussdb-m") {
       return gaussdbMTypeDisplayName(option);
     }
-    // The native PG protocol reports the long alias. Change the label only,
-    // retaining the original type and length in the draft and DDL comparison.
-    return option.replace(/^character\s+varying(?=\s*(?:\(|$))/i, "varchar");
+    return displayColumnDataType("gaussdb", option);
   }
   return option;
 }

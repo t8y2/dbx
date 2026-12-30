@@ -1239,6 +1239,26 @@ func (s *server) finishCatalogColumns(schema, table string, result []columnInfo,
 	return result, nil
 }
 
+// A missing comment can be NULL or an empty string. Match physical
+// attribute numbers, since a dropped column can leave holes in the numbering.
+func (s *server) queryColumnMetadata(catalog, prefix string, query func(string) string) (*sql.Rows, error) {
+	const original = "col_description(a.attrelid, a.attnum)"
+	lookup := fmt.Sprintf("(SELECT d.description FROM %s.%s_description d WHERE d.classoid = 'pg_catalog.pg_class'::regclass AND d.objoid = a.attrelid AND d.objsubid = a.attnum)", catalog, prefix)
+	rows, err := s.metadataQuery(query("COALESCE(NULLIF(" + original + ", ''), " + lookup + ")"))
+	var dbErr *pq.Error
+	if errors.As(err, &dbErr) {
+		switch string(dbErr.Code) {
+		case "42883": // Some versions expose the catalog without col_description.
+			if strings.Contains(strings.ToLower(dbErr.Message), "col_description") {
+				return s.metadataQuery(query(lookup))
+			}
+		case "42501", "42P01", "42704": // Catalog not readable, or no pg_class/regclass alias.
+			return s.metadataQuery(query(original))
+		}
+	}
+	return rows, err
+}
+
 func (s *server) queryCatalogColumns(
 	schema, table string,
 	catalog, prefix, expression string,
@@ -1252,8 +1272,9 @@ func (s *server) queryCatalogColumns(
 		visibilityFunction := vastbaseCatalogFunction(catalog, "sys_table_is_visible", "pg_table_is_visible")
 		relationPredicate = fmt.Sprintf("c.relname = %s AND %s(c.oid)", quoteLiteral(table), visibilityFunction)
 	}
-	query := fmt.Sprintf(`SELECT n.nspname, a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
-	%s(ad.adbin, ad.adrelid), col_description(a.attrelid, a.attnum),
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(`SELECT n.nspname, a.attname, format_type(a.atttypid, a.atttypmod), NOT a.attnotnull,
+	%s(ad.adbin, ad.adrelid), %s,
 	CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 THEN ((a.atttypmod - 4) >> 16) & 65535 END,
 	CASE WHEN t.typname = 'numeric' AND a.atttypmod > 0 THEN (a.atttypmod - 4) & 65535 END,
 	CASE WHEN t.typname IN ('varchar','bpchar') AND a.atttypmod > 0 THEN a.atttypmod - 4 END,
@@ -1261,8 +1282,8 @@ func (s *server) queryCatalogColumns(
 	FROM %s.%s_attribute a JOIN %s.%s_type t ON t.oid = a.atttypid
 	JOIN %s.%s_class c ON c.oid = a.attrelid JOIN %s.%s_namespace n ON n.oid = c.relnamespace
 	LEFT JOIN %s.%s_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
-WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, identityExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
-	rows, err := s.metadataQuery(query)
+WHERE %s AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, expression, comment, identityExpression, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, catalog, prefix, relationPredicate)
+	})
 	if err != nil && !s.catalogIdentityUnsupported && isUndefinedColumn(err, "attidentity") {
 		s.catalogIdentityUnsupported = true
 		return s.queryCatalogColumns(schema, table, catalog, prefix, expression)
@@ -1348,14 +1369,15 @@ func (s *server) queryInformationSchemaColumns(schema, table string, primary map
 	if s.mode.postgresCatalog {
 		catalog, prefix = "pg_catalog", "pg"
 	}
-	query := fmt.Sprintf(`SELECT c.column_name, c.data_type, %s, c.is_nullable, c.column_default,
-	col_description(a.attrelid, a.attnum), c.numeric_precision, c.numeric_scale, c.character_maximum_length
+	rows, err := s.queryColumnMetadata(catalog, prefix, func(comment string) string {
+		return fmt.Sprintf(`SELECT c.column_name, c.data_type, %s, c.is_nullable, c.column_default,
+	%s, c.numeric_precision, c.numeric_scale, c.character_maximum_length
 	FROM information_schema.columns c
 	LEFT JOIN %s.%s_namespace n ON n.nspname = c.table_schema
 	LEFT JOIN %s.%s_class rel ON rel.relnamespace = n.oid AND rel.relname = c.table_name
 	LEFT JOIN %s.%s_attribute a ON a.attrelid = rel.oid AND a.attname = c.column_name AND a.attnum > 0 AND NOT a.attisdropped
-	WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`, fullDataTypeExpression, catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(table))
-	rows, err := s.metadataQuery(query)
+	WHERE c.table_schema = %s AND c.table_name = %s ORDER BY c.ordinal_position`, fullDataTypeExpression, comment, catalog, prefix, catalog, prefix, catalog, prefix, quoteLiteral(schema), quoteLiteral(table))
+	})
 	if err != nil {
 		return nil, err
 	}

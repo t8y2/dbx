@@ -1486,3 +1486,72 @@ func TestVastbaseRoutinePackageFilterSurvivesUnrelatedErrors(t *testing.T) {
 		t.Fatalf("unexpected fallback on permission error: calls=%d list=%v source=%v", calls, listErr, sourceErr)
 	}
 }
+
+func TestColumnMetadataCommentFallback(t *testing.T) {
+	for _, usePG := range []bool{true, false} {
+		for _, restricted := range []bool{true, false} {
+			calls := 0
+			catalog, prefix := "sys_catalog", "sys"
+			if usePG {
+				catalog, prefix = "pg_catalog", "pg"
+			}
+			state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+				calls++
+				lookup := strings.Contains(q, catalog+"."+prefix+"_description d")
+				if lookup && restricted {
+					return nil, &pq.Error{Code: "42501"}
+				}
+				if lookup == restricted || !strings.Contains(q, "col_description(a.attrelid, a.attnum)") {
+					return nil, fmt.Errorf("unexpected comment metadata route: %s", q)
+				}
+				if lookup && (!strings.Contains(q, "d.objoid = a.attrelid AND d.objsubid = a.attnum") || !strings.Contains(q, "d.classoid = 'pg_catalog.pg_class'::regclass")) {
+					return nil, fmt.Errorf("incomplete catalog lookup: %s", q)
+				}
+				return &valueRows{columns: []string{"nspname", "attname", "format_type", "nullable", "default", "comment", "precision", "scale", "length", "identity"}, rows: [][]driver.Value{{"public", "MyName", "text", true, nil, "客户名称", nil, nil, nil, nil}}}, nil
+			}}
+			s := newServer()
+			s.db = openVastbaseCustomTypesDB(t, state)
+			s.mode.postgresCatalog = usePG
+			columns, err := s.queryCatalogColumns("public", "t", catalog, prefix, "pg_get_expr")
+			if err != nil || len(columns) != 1 || columns[0].Comment == nil || *columns[0].Comment != "客户名称" || (calls == 2) != restricted {
+				t.Fatalf("unexpected columns: %+v calls=%d err=%v", columns, calls, err)
+			}
+		}
+	}
+}
+
+func TestColumnMetadataWithoutDescriptionFunction(t *testing.T) {
+	for _, missing := range []string{"col_description", "other_helper"} {
+		calls := 0
+		state := &vastbaseCustomTypesTestState{query: func(q string) (driver.Rows, error) {
+			calls++
+			if calls == 1 {
+				if !strings.Contains(q, "NULLIF(col_description(a.attrelid, a.attnum), '')") {
+					t.Errorf("missing empty comment fallback: %s", q)
+				}
+				return nil, &pq.Error{Code: "42883", Message: "function " + missing + " does not exist"}
+			}
+			if strings.Contains(q, "col_description(") || !strings.Contains(q, "pg_catalog.pg_description") {
+				t.Errorf("unexpected lookup: %s", q)
+			}
+			return &valueRows{columns: []string{"description"}, rows: [][]driver.Value{{"客户名称"}}}, nil
+		}}
+		s := newServer()
+		s.db = openVastbaseCustomTypesDB(t, state)
+		rows, err := s.queryColumnMetadata("pg_catalog", "pg", func(expr string) string { return "SELECT " + expr })
+		if missing == "other_helper" {
+			if err == nil || calls != 1 {
+				t.Fatalf("unrelated function failure must propagate: calls=%d err=%v", calls, err)
+			}
+			continue
+		}
+		if err != nil || calls != 2 || !rows.Next() {
+			t.Fatalf("catalog-only fallback: calls=%d err=%v", calls, err)
+		}
+		var comment string
+		if err := rows.Scan(&comment); err != nil || comment != "客户名称" {
+			t.Fatalf("comment=%q err=%v", comment, err)
+		}
+		rows.Close()
+	}
+}

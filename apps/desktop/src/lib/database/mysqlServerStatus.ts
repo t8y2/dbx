@@ -50,6 +50,33 @@ export function parseStatusResult(result: QueryResult | null | undefined): Statu
   return map;
 }
 
+export function parseInnodbStatus(result: QueryResult) {
+  const raw = result.rows[0]?.[result.columns.findIndex((column) => column.toLowerCase() === "status")];
+  if (result.execution_error || result.truncated || result.has_more || result.large_value_cells?.length || typeof raw !== "string" || !raw.trim()) return null;
+  const text = raw.replace(/\r\n?/g, "\n");
+  // 只解析全局缓冲池段，避免把死锁中的 SQL 或单个缓冲池的数值当成全局指标。
+  const sections = text.split(/^-{3,}\n([A-Z][A-Z /]+)\n-{3,}$/m);
+  const buffer = sections.indexOf("BUFFER POOL AND MEMORY");
+  const pool = buffer >= 0 ? sections[buffer + 1] : "";
+  const metric = (pattern: RegExp) => {
+    const match = pattern.exec(pool);
+    return match ? Number(match[1]) : undefined;
+  };
+  const writes = /^Pending writes:\s*LRU (\d+), flush list (\d+), single page (\d+)/m.exec(pool);
+  const hit = /^Buffer pool hit rate\s+(\d+)\s*\/\s*(\d+)/m.exec(pool);
+  const deadlock = sections.indexOf("LATEST DETECTED DEADLOCK");
+  return {
+    raw,
+    deadlock: deadlock >= 0 ? sections[deadlock + 1]?.trim() : undefined,
+    pages: metric(/^Buffer pool size\s+(\d+)/m),
+    free: metric(/^Free buffers\s+(\d+)/m),
+    dirty: metric(/^Modified db pages\s+(\d+)/m),
+    reads: metric(/^Pending reads\s+(\d+)/m),
+    writes: writes ? Number(writes[1]) + Number(writes[2]) + Number(writes[3]) : undefined,
+    hit: hit && Number(hit[2]) > 0 ? (100 * Number(hit[1])) / Number(hit[2]) : undefined,
+  };
+}
+
 /** QPS between two samples, preferring `Queries` and falling back to `Questions`. */
 export function computeQps(prev: StatusSample, curr: StatusSample): number {
   const hasQueries = curr.status.Queries !== undefined;

@@ -142,7 +142,7 @@ async function runQuery() {
   queryLoading.value = true;
   queryError.value = undefined;
   queryMessages.value = [];
-  selectedMessage.value = undefined;
+  closeDetails();
   try {
     if (isDlqTopicSelected.value) {
       if (dlqUseKeyQuery.value && queryKey.value.trim()) {
@@ -188,32 +188,35 @@ async function runQuery() {
   }
 }
 
+let detailRequest = 0;
+
 async function viewMessageDetails(message: RocketMqDisplayMessage) {
+  closeDetails();
+  const request = detailRequest;
+  selectedMessage.value = message;
   const topic = selectedTopicRef.value;
   const msgId = message.messageId?.trim();
-  resendError.value = undefined;
-  resendSuccess.value = undefined;
-  payloadCopied.value = false;
-  if (isDlqTopicSelected.value || !topic || !msgId) {
-    selectedMessage.value = message;
-    detailError.value = undefined;
-    return;
-  }
+  if (isDlqTopicSelected.value || !topic || !msgId) return;
   detailLoading.value = true;
-  detailError.value = undefined;
   try {
     const result = await mqViewMessage(props.connectionId, topic, msgId);
+    if (request !== detailRequest) return;
     const rows = parseRocketMqMessagesFromResult(result);
     selectedMessage.value = rows[0] ?? message;
   } catch (e: unknown) {
-    detailError.value = formatError(e);
-    selectedMessage.value = message;
+    if (request === detailRequest) detailError.value = formatError(e);
   } finally {
-    detailLoading.value = false;
+    if (request === detailRequest) detailLoading.value = false;
   }
 }
 
 function closeDetails() {
+  // A delayed success or failure must not reopen a dismissed dialog.
+  detailRequest++;
+  if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
+  if (resendSuccessTimer) clearTimeout(resendSuccessTimer);
+  detailLoading.value = false;
+  resendLoading.value = false;
   selectedMessage.value = undefined;
   detailError.value = undefined;
   resendError.value = undefined;
@@ -234,17 +237,19 @@ function closeTraceDialog() {
 }
 
 async function copyPayload() {
+  const request = detailRequest;
   const text = detailPayload.value;
   if (!text) return;
   try {
     await copyToClipboard(text);
+    if (request !== detailRequest) return;
     payloadCopied.value = true;
     if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
     payloadCopiedTimer = setTimeout(() => {
       payloadCopied.value = false;
     }, 2000);
   } catch (e: unknown) {
-    detailError.value = formatError(e);
+    if (request === detailRequest) detailError.value = formatError(e);
   }
 }
 
@@ -260,7 +265,9 @@ async function resendMessage() {
     resendError.value = t("mqMessages.readOnlyCannotSend");
     return;
   }
-  if (!(await confirmMqWrite(t("mqMessages.resendMessage")))) return;
+  const request = detailRequest;
+  if (resendLoading.value || !(await confirmMqWrite(t("mqMessages.resendMessage")))) return;
+  if (request !== detailRequest || props.readOnly || resendLoading.value || !canResend.value) return;
   const topic = resendTopic.value;
   const payloadText = detailPayload.value.trim();
   if (!topic) {
@@ -288,28 +295,27 @@ async function resendMessage() {
       payloadText,
       headers,
     };
-    resendSuccess.value = await mqSendMessage(props.connectionId, req);
+    const result = await mqSendMessage(props.connectionId, req);
+    if (request !== detailRequest) return;
+    resendSuccess.value = result;
     clearResendSuccessLater();
   } catch (e: unknown) {
-    resendError.value = formatError(e);
+    if (request === detailRequest) resendError.value = formatError(e);
   } finally {
-    resendLoading.value = false;
+    if (request === detailRequest) resendLoading.value = false;
   }
 }
 
-onUnmounted(() => {
-  if (payloadCopiedTimer) clearTimeout(payloadCopiedTimer);
-  if (resendSuccessTimer) clearTimeout(resendSuccessTimer);
-});
+onUnmounted(closeDetails);
 
 watch(
-  () => [props.tenant, props.namespace],
+  () => [props.connectionId, props.tenant, props.namespace],
   () => {
     const range = defaultTimeRange();
     queryBeginTime.value = range.begin;
     queryEndTime.value = range.end;
     queryMessages.value = [];
-    selectedMessage.value = undefined;
+    closeDetails();
   },
   { immediate: true },
 );
@@ -326,7 +332,7 @@ watch(
 watch(isDlqTopicSelected, (isDlq) => {
   queryError.value = undefined;
   queryMessages.value = [];
-  selectedMessage.value = undefined;
+  closeDetails();
   if (isDlq) {
     dlqUseKeyQuery.value = false;
   }
@@ -335,12 +341,12 @@ watch(isDlqTopicSelected, (isDlq) => {
 watch(activeQueryMode, () => {
   queryError.value = undefined;
   queryMessages.value = [];
-  selectedMessage.value = undefined;
+  closeDetails();
 });
 
 watch(topicName, () => {
   queryMessages.value = [];
-  selectedMessage.value = undefined;
+  closeDetails();
 });
 </script>
 
@@ -482,8 +488,8 @@ watch(topicName, () => {
       :resend-topic="resendTopic"
       :formatted-detail-payload="formattedDetailPayload"
       :detail-headers="detailHeaders"
-      :can-resend="canResend"
-      :can-view-trace="canViewMessageTrace"
+      :can-resend="!detailLoading && canResend"
+      :can-view-trace="!detailLoading && canViewMessageTrace"
       :read-only="readOnly"
       @close="closeDetails"
       @copy="copyPayload"

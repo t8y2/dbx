@@ -4747,6 +4747,7 @@ export default withEnglishFallback({
     removeFromGroup: "Убрать из группы",
     newSubgroup: "Новая подгруппа",
     deleteGroup: "Удалить группу",
+    groupByDate: "Группировать загруженные таблицы по дате в имени",
     disableGroups: "Скрыть группы",
     enableGroups: "Показать группы",
     deleteGroupConfirmTitle: "Удалить группу",

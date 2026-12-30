@@ -1,3 +1,4 @@
+import { dateTableGroupName } from "./dateTableName";
 import type { ConnectionGroup, TableNameFilter, TableVGroupLayout, TableVGroupOrderEntry, TreeNode } from "@/types/database";
 import { uuid } from "@/lib/common/utils";
 import { markExplicitTreeLayoutOrder } from "@/lib/app/pinnedItems";
@@ -390,6 +391,77 @@ export function reorderTableVGroupEntry(layout: TableVGroupLayout, draggedEntryI
 
   if (!insertNear(order)) order.push(dragged);
   return { ...layout, order };
+}
+
+const dateGroupPrefix = "auto-date-";
+
+/** Group only loaded, ungrouped physical tables. Existing manual group
+ * membership and row identities are left in place. */
+export function dateTableGroups(children: readonly TreeNode[], layout?: TableVGroupLayout): Map<string, Set<string>> {
+  const buckets = new Map<string, Set<string>>();
+  if (layout?.enabled === false) return buckets;
+  const existing = new Set(layout?.groups.filter((group) => group.id.startsWith(dateGroupPrefix)).map((group) => group.name));
+  const reserved = new Set(layout?.groups.filter((group) => !group.id.startsWith(dateGroupPrefix)).map((group) => group.name));
+  for (const child of children) {
+    if (child.type !== "table") continue;
+    const key = dateTableGroupName(child.label);
+    if (!key || reserved.has(key)) continue;
+    if (!buckets.has(key)) buckets.set(key, new Set());
+    buckets.get(key)!.add(child.label);
+  }
+  for (const [key, names] of buckets) if (names.size < 2 && !existing.has(key)) buckets.delete(key);
+  return buckets;
+}
+
+/** A later unfiltered page may extend a folder the user already created.
+ * Never create folders implicitly or override a manual move back to the root. */
+export function extendDateTableGroups(layout: TableVGroupLayout, children: readonly TreeNode[]): TableVGroupLayout {
+  const targets = new Set(layout.groups.filter((group) => group.id.startsWith(dateGroupPrefix)).map((group) => group.name));
+  if (!targets.size || layout.enabled === false) return layout;
+  const assigned = new Set<string>();
+  function collect(entries: readonly TableVGroupOrderEntry[]) {
+    for (const entry of entries) {
+      if (entry.type === "group") collect(entry.children ?? []);
+      else if (!entry.rowType || entry.rowType === "table") assigned.add(entry.name);
+    }
+  }
+  collect(layout.order);
+  return groupDateTables(
+    layout,
+    children.filter((child) => {
+      if (child.type !== "table" || assigned.has(child.label)) return false;
+      const name = dateTableGroupName(child.label);
+      return !!name && targets.has(name);
+    }),
+  );
+}
+
+export function groupDateTables(layout: TableVGroupLayout, children: readonly TreeNode[]): TableVGroupLayout {
+  const buckets = dateTableGroups(children, layout);
+  if (!buckets.size) return layout;
+  const groups = [...layout.groups];
+  const placed = new Set<string>();
+  const order = cloneEntries(layout.order);
+  const targets = new Map(groups.filter((group) => group.id.startsWith(dateGroupPrefix)).map((group) => [group.name, group.id]));
+  for (const [name, names] of buckets) {
+    const id = targets.get(name) ?? dateGroupPrefix + uuid();
+    let folder = targets.has(name) ? findGroupEntry(order, id) : null;
+    if (!folder) {
+      if (targets.has(name)) continue;
+      groups.push({ id, name, collapsed: true });
+      folder = { type: "group", id, children: [] };
+      order.push(folder);
+    }
+    const members = (folder.children ??= []);
+    const existing = new Set(members.flatMap((entry) => (entry.type === "table" ? [entry.name] : [])));
+    for (const table of names) {
+      if (existing.has(table)) continue;
+      placed.add(table);
+      members.push({ type: "table", name: table });
+    }
+  }
+  if (!placed.size) return layout;
+  return { ...layout, enabled: true, groups, order: order.filter((entry) => entry.type !== "table" || !placed.has(entry.name)) };
 }
 
 export function createTableVGroup(layout: TableVGroupLayout, name: string, parentGroupId?: string | null): { layout: TableVGroupLayout; groupId: string } {

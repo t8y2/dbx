@@ -4112,6 +4112,7 @@ export default withEnglishFallback({
     deleteGroupConfirmTitle: "Hapus Grup",
     deleteGroupConfirmMessage: 'Hapus grup "{name}"? Anggotanya akan kembali ke daftar objek; database tidak terpengaruh.',
     groupDeleted: "Grup dihapus",
+    groupByDate: "Kelompokkan tabel yang dimuat berdasarkan akhiran tanggal pada nama tabel",
   },
   connectionGroup: {
     createGroup: "Grup Baru",

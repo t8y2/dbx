@@ -4974,6 +4974,7 @@ export default withEnglishFallback({
     removeFromGroup: "グループから外す",
     newSubgroup: "新規サブグループ",
     deleteGroup: "グループを削除",
+    groupByDate: "読み込み済みテーブルを日付接尾辞でグループ化",
     disableGroups: "グループを非表示",
     enableGroups: "グループを表示",
     deleteGroupConfirmTitle: "グループの削除",

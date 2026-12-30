@@ -3790,6 +3790,7 @@ export default withEnglishFallback({
     deleteGroupConfirmTitle: "Qrupu sil",
     deleteGroupConfirmMessage: '"{name}" qrupu silinsin? Qrupdakı üzvlər siyahıya qayıdır, verilənlər bazası dəyişmir.',
     groupDeleted: "Qrup silindi",
+    groupByDate: "Yüklənmiş cədvəlləri adın sonundakı tarixə görə qruplaşdır",
   },
   connectionGroup: {
     createGroup: "Yeni qrup",

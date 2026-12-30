@@ -4626,6 +4626,7 @@ export default withEnglishFallback({
     removeFromGroup: "移出分組",
     newSubgroup: "新建子分組",
     deleteGroup: "刪除分組",
+    groupByDate: "依日期後綴摺疊已載入的分表",
     disableGroups: "隱藏分組",
     enableGroups: "顯示分組",
     deleteGroupConfirmTitle: "刪除分組",

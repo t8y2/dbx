@@ -4932,6 +4932,7 @@ export default withEnglishFallback({
     removeFromGroup: "นำออกจากกลุ่ม",
     newSubgroup: "กลุ่มย่อยใหม่",
     deleteGroup: "ลบกลุ่ม",
+    groupByDate: "จัดกลุ่มตารางที่โหลดตามวันที่ท้ายชื่อ",
     disableGroups: "ซ่อนกลุ่ม",
     enableGroups: "แสดงกลุ่ม",
     deleteGroupConfirmTitle: "ลบกลุ่ม",

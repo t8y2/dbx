@@ -4599,6 +4599,7 @@ export default withEnglishFallback({
     removeFromGroup: "그룹에서 제거",
     newSubgroup: "새 하위 그룹",
     deleteGroup: "그룹 삭제",
+    groupByDate: "로드된 테이블을 날짜 접미사로 그룹화",
     disableGroups: "그룹 숨기기",
     enableGroups: "그룹 표시",
     deleteGroupConfirmTitle: "그룹 삭제",

@@ -4,6 +4,7 @@ const diagramNamespaceSnapshots = new Map<string, { databases: string[]; schemas
 </script>
 
 <script setup lang="ts">
+import { canFoldDateDiagram, dateDiagramGroups, dateDiagramRows } from "@/lib/diagram/dateDiagramGroups";
 import { loadDiagramTableBatches, supportsDiagramMetadataBatch } from "@/lib/diagram/diagramTableBatch";
 import { tableReads, invalidatePendingTableReads } from "@/lib/metadata/tableMetadataReads";
 import { computed, markRaw, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
@@ -547,8 +548,20 @@ const visibleRelationships = computed(() => {
   return mergeRelationshipsWithInferred(baseRelationships, inferredVisible);
 });
 
+const collapsedDates = ref(new Set<string>());
+watch([open, connectionId, database, effectiveSchemaKey], () => collapsedDates.value.clear());
+const dateGroups = computed(() => {
+  if (!canFoldDateDiagram({ databaseType: selectedConnection.value?.db_type, mode: diagramMode.value, multiSchema: isMultiSchema.value, search: tableSearch.value, scope: loadedDiagramScope.value })) return new Map<string, string[]>();
+  return dateDiagramGroups(visibleTables.value, visibleRelationships.value, new Set(layerStore.layers.flatMap((layer) => layer.tableNames)));
+});
+const displayTables = computed(() => dateDiagramRows(visibleTables.value, dateGroups.value, collapsedDates.value));
+function toggleDateGroup(name: string) {
+  if (collapsedDates.value.has(name)) collapsedDates.value.delete(name);
+  else collapsedDates.value.add(name);
+}
+
 /** Tables/edges currently drawn on the canvas (excludes members of hidden layers). */
-const canvasVisibleTables = computed(() => visibleTables.value.filter((table) => isTableCanvasVisible(getTableKey(table), layerStore.layers) || isTableCanvasVisible(table.name, layerStore.layers)));
+const canvasVisibleTables = computed(() => displayTables.value.filter((table) => isTableCanvasVisible(getTableKey(table), layerStore.layers) || isTableCanvasVisible(table.name, layerStore.layers)));
 
 const canvasVisibleRelationships = computed(() => visibleRelationships.value.filter((rel) => isTableCanvasVisible(rel.sourceTable, layerStore.layers) && isTableCanvasVisible(rel.targetTable, layerStore.layers)));
 
@@ -1059,7 +1072,7 @@ async function handleSyncedDraftTables(_names: string[]) {
 function syncVueFlowNodes() {
   const selected = new Set(nodes.value.filter((node) => node.selected).map((node) => node.id));
   const heights = tableHeightsMap();
-  const tableNodes = toVueFlowNodes(visibleTables.value, positions.value, isMultiSchema.value);
+  const tableNodes = toVueFlowNodes(displayTables.value, positions.value, isMultiSchema.value);
   const layerNodes = toVueFlowLayerNodes(layerStore.layers);
   const vueEdges = toVueFlowEdges(visibleRelationships.value, positions.value, edgeWaypoints.value, heights, edgeHandleHints.value);
   const selfEdgesByTable = new Map<string, typeof vueEdges>();
@@ -1790,6 +1803,9 @@ async function applyLoadedDiagramTables(liveTables: DiagramTable[], mode: Diagra
   const pendingDrafts = drafts.filter((draft) => !liveKeys.has(identity(draft)));
   const patches = loadLiveTablePatches(connectionId.value, database.value, schemaKey);
   const nextTables = applyLiveTablePatches([...liveTables, ...pendingDrafts], patches, selectedSchemas.value.length === 1 ? selectedSchemas.value[0] : undefined);
+  // The next layout starts with an empty position map. Include new shards
+  // even when their previous group was collapsed, so all receive coordinates.
+  collapsedDates.value.clear();
   tables.value = nextTables;
   loadedDiagramScope.value = mode;
   showAllTables.value = mode === "full" && focusedRoots.value.length > 0;
@@ -2435,7 +2451,7 @@ watch(
 );
 
 watch(
-  () => visibleTables.value.map((table) => table.name).join("\n"),
+  () => displayTables.value.map((table) => table.name).join("\n"),
   () => {
     // Search / focus filter: refresh nodes only — do not wipe manual positions
     syncVueFlowNodes();
@@ -2585,6 +2601,10 @@ onUnmounted(() => {
         </DialogContent>
       </Dialog>
 
+      <div v-if="diagramReady && !loadingDiagram && dateGroups.size" class="flex max-h-20 flex-wrap items-center gap-1 overflow-auto px-3 py-1 text-xs">
+        <span>{{ t("tableVGroup.groupByDate") }}</span>
+        <Button v-for="[name, members] of dateGroups" :key="name" size="sm" variant="outline" class="h-6 text-xs" :aria-expanded="!collapsedDates.has(name)" @click="toggleDateGroup(name)"> {{ collapsedDates.has(name) ? "▸" : "▾" }} {{ name }} ({{ members.length }}) </Button>
+      </div>
       <div class="flex min-h-0 flex-1 flex-col bg-muted/20">
         <div class="min-h-0 flex-1 flex overflow-hidden">
           <div v-if="showLayersPanel && diagramReady" class="flex flex-col overflow-hidden" :style="{ width: `${leftPanelWidth}px` }">

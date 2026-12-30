@@ -6,6 +6,8 @@ import {
   applyTableVGroupsToChildren,
   collectTableTreeNames,
   createTableVGroup,
+  extendDateTableGroups,
+  groupDateTables,
   deleteTableVGroups,
   emptyTableVGroupLayout,
   findTableVGroupContainerNode,
@@ -78,6 +80,20 @@ describe("off-page table group members", () => {
   ])("respects LIKE include $includePatterns and exclude $excludePatterns", ({ includePatterns, excludePatterns, expected }) => {
     expect(missingTableVGroupMemberNames(layout, new Set(["already_loaded"]), { includePatterns, excludePatterns })).toEqual(expected);
   });
+});
+
+it("groups valid date suffixes separately and preserves manual folders, invalid dates and real row identities", () => {
+  const manual = createTableVGroup(emptyTableVGroupLayout(), "pinned");
+  const layout = moveTableToVGroup(manual.layout, "log_20240301", manual.groupId);
+  const rows = ["log_20240228", "log_20240229", "log_20240301", "log_20230229", "log_202413", "log_202406", "log_202407", "test_202406"].map(tableNode);
+  const current = applyTableVGroupsToChildren(rows, layout, SCOPE);
+  const next = groupDateTables(layout, current);
+  const grouped = applyTableVGroupsToChildren(current, next, SCOPE);
+  expect(grouped.map((node) => node.label)).toEqual(["pinned", "log_yyyymmdd", "log_yyyymm", "log_20230229", "log_202413", "test_202406"]);
+  expect(grouped[0]?.children?.[0]).toBe(rows[2]);
+  expect(grouped[1]?.isExpanded).toBe(false);
+  expect(grouped[1]?.children).toEqual(rows.slice(0, 2));
+  expect(groupDateTables(next, grouped)).toBe(next);
 });
 
 describe("tableVGroup layout ops", () => {
@@ -627,4 +643,37 @@ describe("container-kind drop and scope isolation", () => {
     expect(tableVGroupScopeKey(resolveTableVGroupScopeFromNode(tree, dbTrigger))).toBe("conn-1\u0000\u0000\u0000db1\u0000\u0000triggers");
     expect(tableVGroupScopeKey(resolveTableVGroupScopeFromNode(tree, tableTrigger))).toBeNull();
   });
+});
+
+it("appends later pages to date groups but does not adopt a same-named manual folder", () => {
+  const rows = ["log_202401", "log_202402"].map(tableNode);
+  const layout = groupDateTables(emptyTableVGroupLayout(), rows);
+  const current = applyTableVGroupsToChildren(rows, layout, SCOPE);
+  const next = groupDateTables(layout, [...current, tableNode("log_202403")]);
+  expect(next.groups).toEqual(layout.groups);
+  expect(applyTableVGroupsToChildren([...rows, tableNode("log_202403")], next, SCOPE)[0]?.children?.map((node) => node.label)).toEqual(["log_202401", "log_202402", "log_202403"]);
+  expect(applyTableVGroupsToChildren(rows, layout, SCOPE)[0]?.children).toHaveLength(2);
+  const manual = createTableVGroup(emptyTableVGroupLayout(), "log_yyyymm").layout;
+  expect(groupDateTables(manual, rows)).toBe(manual);
+});
+
+it("extends only opted-in folders on later pages and preserves persisted manual placements", () => {
+  const initial = groupDateTables(emptyTableVGroupLayout(), ["log_202401", "log_202402"].map(tableNode));
+  const movedOut = moveTableToVGroup(initial, "log_202401", null);
+  const manual = createTableVGroup(movedOut, "manual");
+  const layout = moveTableToVGroup(manual.layout, "log_202403", manual.groupId);
+  const later = ["log_202401", "log_202402", "log_202403", "log_202404", "new_202401", "new_202402"].map(tableNode);
+  const next = extendDateTableGroups(layout, [...later, otherNode("load-more")]);
+  expect(next.groups).toEqual(layout.groups);
+  const restored = normalizeTableVGroupLayout(JSON.parse(JSON.stringify(next)));
+  expect(extendDateTableGroups(restored, later)).toBe(restored);
+  const groups = applyTableVGroupsToChildren(later, restored, SCOPE);
+  expect(groups.find((node) => node.label === "log_yyyymm")?.children?.map((node) => node.label)).toEqual(["log_202402", "log_202404"]);
+  expect(groups.find((node) => node.label === "manual")?.children?.[0]).toBe(later[2]);
+  expect(groups).toContain(later[0]);
+  expect(groups).toContain(later[4]);
+  expect(groups).toContain(later[5]);
+  const disabled = { ...layout, enabled: false };
+  expect(extendDateTableGroups(disabled, later)).toBe(disabled);
+  expect(extendDateTableGroups(emptyTableVGroupLayout(), later).groups).toHaveLength(0);
 });

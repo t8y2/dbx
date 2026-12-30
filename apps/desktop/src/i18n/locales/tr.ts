@@ -3766,6 +3766,7 @@ export default withEnglishFallback({
     deleteGroupConfirmTitle: "Grubu sil",
     deleteGroupConfirmMessage: '"{name}" grubu silinsin mi? Gruptaki üyeler listeye döner, veritabanı değişmez.',
     groupDeleted: "Grup silindi",
+    groupByDate: "Yüklenen tabloları adlarının sonundaki tarihe göre grupla",
   },
   connectionGroup: {
     createGroup: "Yeni Grup",

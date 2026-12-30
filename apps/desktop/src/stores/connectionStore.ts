@@ -65,6 +65,8 @@ import {
   resolveDatabaseVGroupScope,
   collectTableTreeNames,
   createTableVGroup as createTableVGroupOp,
+  extendDateTableGroups,
+  groupDateTables,
   deleteTableVGroups as deleteTableVGroupsOp,
   emptyTableVGroupLayout,
   findTableVGroupContainerNode,
@@ -6972,6 +6974,7 @@ export const useConnectionStore = defineStore("connection", () => {
             targetParent.objectCount = mergedChildren.length;
             setChildren(targetParent, nextChildren);
             if (!searchFilter) {
+              extendLoadedDateGroups(targetParent);
               await savePersistedTreeChildren(schemaCacheKey(parentConnectionId, parentDatabase, parent.schema || "", objectTreeCacheVersion(config, parentDatabase, parent.schema, "objects-simple-v9")), nextChildren, targetParent);
             }
             // 该分支只服务 simple 库/模式表列表；搜索分页结果不是全量，不能作为成员依据。
@@ -7048,6 +7051,7 @@ export const useConnectionStore = defineStore("connection", () => {
           targetParent.objectCount = mergedChildren.length;
           setChildren(targetParent, nextChildren);
           if (!searchFilter) {
+            extendLoadedDateGroups(targetParent);
             await savePersistedTreeChildren(objectGroupCacheKey(targetParent), nextChildren, targetParent);
             if (!parentEpoch.isCurrent() || !searchIsCurrent() || !cacheIsCurrent()) return;
             // 各分组容器按自身类别回收完整列表的失效成员；分页中间态（含
@@ -8790,6 +8794,15 @@ export const useConnectionStore = defineStore("connection", () => {
     updateTableVGroupLayout(resolved.scope, resolved.scopeKey, next);
   }
 
+  function extendLoadedDateGroups(parent: TreeNode) {
+    if (!parent.children || tableVGroupKindOfContainerNode(parent) !== "tables") return;
+    const resolved = resolveTableVGroupScope(parent);
+    const layout = resolved && tableVGroupLayouts.value[resolved.scopeKey];
+    if (!resolved || !layout) return;
+    const next = extendDateTableGroups(layout, parent.children);
+    if (next !== layout) updateTableVGroupLayout(resolved.scope, resolved.scopeKey, next);
+  }
+
   /** 写入某作用域的布局：即时重投影 + 合并 300ms 后落盘。作用域须已解析出 scopeKey。 */
   function updateTableVGroupLayout(scope: TableVGroupScope, scopeKey: string, nextLayout: TableVGroupLayout, tableName?: string, rowType?: string) {
     tableVGroupLayouts.value = { ...tableVGroupLayouts.value, [scopeKey]: nextLayout };
@@ -9882,6 +9895,15 @@ export const useConnectionStore = defineStore("connection", () => {
     tableVGroupLayoutFor(scope: TableVGroupScope) {
       const resolved = resolveTableVGroupScope(scope);
       return resolved ? tableVGroupLayouts.value[resolved.scopeKey] : undefined;
+    },
+    groupLoadedDateTables(node: TreeNode) {
+      const resolved = resolveTableVGroupScope(node);
+      if (!resolved || tableVGroupKindOfContainerNode(node) !== "tables") return;
+      const parent = findTableVGroupContainerNode(treeNodes.value, resolved.scope);
+      if (parent?.id !== node.id || !parent.children) return;
+      const layout = tableVGroupLayouts.value[resolved.scopeKey] ?? emptyTableVGroupLayout();
+      const next = groupDateTables(layout, parent.children);
+      if (next !== layout) updateTableVGroupLayout(resolved.scope, resolved.scopeKey, next);
     },
     createTableVGroup(scope: TableVGroupScope, name: string, parentGroupId?: string | null) {
       const resolved = resolveTableVGroupScope(scope);

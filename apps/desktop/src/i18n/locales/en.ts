@@ -6761,6 +6761,8 @@ export default {
     },
   },
   processList: {
+    sqlServerBlocker: "Blocked by",
+    sqlServerScope: "Only visible user sessions are listed. The longest running request is shown per session. Other sessions and locks may require additional privileges.",
     oracleSerial: "Serial number",
     oracleAuditSession: "Audit session ID",
     oracleLogonTime: "Logon time",

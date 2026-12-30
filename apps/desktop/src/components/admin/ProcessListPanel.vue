@@ -769,6 +769,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
+    <div v-if="effectiveDatabaseTypeForConnection(connection) === 'sqlserver'" class="border-b bg-muted/10 px-3 py-2 text-xs text-muted-foreground">{{ t("processList.sqlServerScope") }}</div>
     <div v-if="transactionMode" class="border-b bg-muted/10 px-3 py-2 text-xs text-muted-foreground">{{ t("processList.transactionScope") }}</div>
 
     <div v-if="selectionSupported && ownSessionId === null && !refreshing" class="border-b px-3 py-2 text-xs text-muted-foreground">{{ t("processList.batchNeedsSession") }}</div>

@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "
 import { sanitizeExportBaseName, saveTextFile } from "@/lib/export/saveTextFile";
 import { MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES, readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { MAX_QUERY_GROUP_TABS, openQueryTabGroup, parseQueryTabGroup, serializeQueryTabGroup } from "@/lib/tabs/queryTabGroupFile";
-import { TAB_TITLE_SUFFIX_MAX_LENGTH } from "@/lib/tabs/tabPresentation";
+import { joinTabTitleParts, TAB_TITLE_SUFFIX_MAX_LENGTH, tabDisplayTitle, tabDisplayTitleParts } from "@/lib/tabs/tabPresentation";
 import { useQueryStore } from "@/stores/queryStore";
 import type { QueryTab } from "@/types/database";
 
@@ -17,6 +17,16 @@ const { t } = useI18n();
 const store = useQueryStore();
 const name = ref(props.source.titleSuffix ?? "");
 const queries = computed(() => props.tabs.filter((tab) => tab.mode === "query" && !tab.objectSource && !tab.sourceView && !tab.sourceLoad && !tab.typeManagementDraft));
+const titles = computed(() => tabDisplayTitleParts(store.tabs, t));
+
+function queryTitle(tab: QueryTab, groupName?: string) {
+  const parts = titles.value.get(tab.id);
+  if (!parts) return tabDisplayTitle(tab, t);
+  // 分组名会在导入时作为后缀恢复，重复保存时不再把它拼入标题。
+  const title = groupName && tab.titleSuffix === groupName ? parts.base : joinTabTitleParts(parts);
+  return title || t("editor.noDatabase");
+}
+
 const selected = ref(queries.value.filter((tab) => (name.value ? tab.titleSuffix === name.value : tab.id === props.source.id)).map((tab) => tab.id));
 const chosen = computed(() => queries.value.filter((tab) => selected.value.includes(tab.id)));
 const picker = ref<HTMLInputElement>();
@@ -28,7 +38,11 @@ async function saveGroup() {
   busy.value = true;
   error.value = "";
   try {
-    const text = serializeQueryTabGroup(name.value, chosen.value);
+    const groupName = name.value.trim();
+    const text = serializeQueryTabGroup(
+      groupName,
+      chosen.value.map((tab) => ({ title: queryTitle(tab, groupName), sql: tab.sql })),
+    );
     if (new Blob([text]).size > MAX_EXTERNAL_SQL_EDITOR_FILE_BYTES) {
       error.value = t("tabs.queryGroupLimit");
       return;
@@ -47,6 +61,7 @@ async function readGroup(event: Event) {
   const file = input.files?.[0];
   if (!file) return;
   input.value = "";
+  preview.value = null;
   busy.value = true;
   error.value = "";
   try {
@@ -85,7 +100,7 @@ function openGroup() {
         <div class="max-h-64 overflow-auto rounded-md border p-2">
           <label v-for="tab in queries" :key="tab.id" class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-sm hover:bg-muted">
             <input v-model="selected" type="checkbox" :value="tab.id" />
-            <span class="truncate">{{ tab.title }}</span>
+            <span class="truncate">{{ queryTitle(tab) }}</span>
             <span class="ml-auto truncate text-xs text-muted-foreground">{{ tab.database }}</span>
           </label>
         </div>

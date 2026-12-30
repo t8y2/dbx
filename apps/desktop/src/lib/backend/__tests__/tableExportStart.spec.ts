@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { startTableExport } from "@/lib/backend/http";
 import type { TableExportRequest } from "@/lib/backend/tauri";
+import { tableCsvExportOptions } from "@/lib/export/tableCsvExportOptions";
 
-const request: TableExportRequest = { exportId: "export-1", connectionId: "local", database: "test", tableName: "orders", filePath: "orders.csv", format: "csv" };
+const request: TableExportRequest = {
+  exportId: "export-1",
+  connectionId: "local",
+  database: "test",
+  tableName: "orders",
+  filePath: "orders.csv",
+  format: "csv",
+  ...tableCsvExportOptions({ csvEncoding: "gbk", csvQuoteMode: "necessary", csvLongIntegerAsText: true, csvNullMode: "empty" }),
+};
 
 describe("web table export", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -26,6 +35,7 @@ describe("web table export", () => {
     const onProgress = vi.fn();
     const result = startTableExport(request, onProgress);
     expect(post).toHaveBeenCalledWith("/api/export/table", expect.objectContaining({ method: "POST", body: JSON.stringify({ request }) }));
+    expect(JSON.parse(post.mock.calls[0]![1].body).request).toMatchObject({ csvEncoding: "gbk", csvQuoteMode: "necessaryExcel", nullLiteral: "" });
     expect(streams).toHaveLength(0);
     await vi.waitFor(() => expect(streams).toHaveLength(1));
     const [source] = streams;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
-import { csvExportMode } from "@/lib/export/csvQuoteMode";
+import { tableCsvExportOptions } from "@/lib/export/tableCsvExportOptions";
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { createDatabaseCollationOptionsForCharset, parseCreateDatabaseCharsetMetadata, type CreateDatabaseCharsetMetadata } from "@/lib/database/createDatabaseCharsetOptions";
 import { MYSQL_CHARACTER_SETS_SQL, MYSQL_COLLATIONS_SQL, mysqlTableCharsetChangeSql, mysqlTableCharsetFromCollation, mysqlTableCollationBelongsToCharset } from "@/lib/table/mysqlTableCollation";
@@ -207,7 +207,6 @@ import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } fr
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
-import { csvNullLiteralForMode } from "@/lib/export/csvNullMode";
 import { copyToClipboard, eventTargetAllowsAppClipboardShortcut, eventTargetUsesNativeClipboard } from "@/lib/common/clipboard";
 import { encodeSpreadsheetTsvCell } from "@/lib/common/spreadsheetTsv";
 import { formatRowsAsSpreadsheetTsv } from "@/lib/common/tableClipboard";
@@ -4671,6 +4670,7 @@ async function exportTableData(
   bigintAsText?: boolean,
 ) {
   const { connectionId, database, schema, catalog, tableName, identifierQuote, databaseType, settings } = captured;
+  const csvOptions = tableCsvExportOptions(settings);
   columnInfos = columnInfos?.map((column) => ({ ...column }));
   const native = isTauriRuntime();
   const mode = native ? (selectedMode ?? getDefaultExportExecutionMode()) : "immediate";
@@ -4771,7 +4771,7 @@ async function exportTableData(
         if (native && task) task.canCancel = false;
         if (format === "json") await read(() => api.exportQueryResultJson(filePath, result.columns, result.rows));
         else if (format === "csv") {
-          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, csvExportMode(settings), csvNullLiteralForMode(settings.csvNullMode), settings.csvEncoding));
+          await read(() => api.exportQueryResultCsv(filePath, result.columns, result.rows, csvOptions.csvQuoteMode, csvOptions.nullLiteral, csvOptions.csvEncoding));
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
@@ -4840,8 +4840,7 @@ async function exportTableData(
               omitDatabaseQualifier: dropsSchemaQualifier(databaseType, settings.generateSqlIncludeDatabaseName, catalog),
             }
           : {}),
-        csvQuoteMode: csvExportMode(settings),
-        nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
+        ...csvOptions,
         columns,
         ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
         columnComments: format === "xlsx" ? columnComments : undefined,
@@ -4877,7 +4876,7 @@ async function exportTableData(
         task.errorMessage = e?.message || String(e);
         task.finishedAt = unknown ? undefined : Date.now();
       }
-      if (!task?.removed) toast(t("grid.exportFailed", { message: e?.message || String(e) }), 5000);
+      if (!task?.removed) toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
       return unknown ? "unknown" : "settled";
     } finally {
       if (native && task) {

@@ -22,3 +22,19 @@ export function parseCustomSqlFunctions(text: string) {
   }
   return { signatures, invalidLines };
 }
+
+export function customSqlFunctionsForEditor(signatures: CustomSqlFunctions, connectionType?: DatabaseType, dialect?: DatabaseType): CustomSqlFunctions {
+  if (!connectionType || !dialect || connectionType === dialect || !signatures?.size) return signatures;
+  // 仅合并兼容模式和驱动映射。Doris等借用MySQL协议的独立数据库仍按自身类型匹配。
+  if (connectionType !== "kingbase" && connectionType !== "gbase" && connectionType !== "gbase8s" && connectionType !== "jdbc") return signatures;
+  const configured = signatures.get(connectionType);
+  if (!configured) return signatures;
+
+  // 当前连接的同名签名优先，不改写其他编辑器共享的方言配置。
+  const merged = new Map(signatures.get(dialect));
+  for (const [name, parameters] of configured) merged.set(name, parameters);
+  return new Map([
+    [dialect, merged],
+    [connectionType, merged],
+  ]);
+}

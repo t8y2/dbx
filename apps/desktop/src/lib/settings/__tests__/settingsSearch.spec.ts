@@ -548,3 +548,9 @@ describe("settings search", () => {
     expect(searchSettings(entries, "不区分", "zh-CN")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "navigation-duplicate-tab-title-mode", category: "navigation", targetId: "navigation" })]));
   });
 });
+
+it("搜索Oracle INSERT时显示与语义诊断开关一致的默认检查说明", () => {
+  const description = "默认在本地检查结果列重名和Oracle INSERT。";
+  const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: false, visibleCategories: allCategories }, (key) => (key === "settings.sqlLocalDiagnosticsDescription" ? description : key), categoryLabels);
+  expect(searchSettings(entries, "Oracle INSERT", "zh-CN")).toContainEqual(expect.objectContaining({ id: "editor-diagnostics", description }));
+});

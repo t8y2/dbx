@@ -11340,6 +11340,7 @@ export default withEnglishFallback({
     shortcutFind: "Localizar",
     shortcutGotoLine: "Ir para a linha",
     shortcutReplace: "Substituir",
+    shortcutSaveGridChanges: "Salvar alterações na grade",
     shortcutSaveSql: "Salvar SQL",
     shortcutAcceptCompletion: "Aceitar autocompletar",
     shortcutTriggerCompletion: "Acionar autocompletar",

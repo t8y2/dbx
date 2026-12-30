@@ -9515,6 +9515,7 @@ export default withEnglishFallback({
     shortcutFind: "Bul",
     shortcutGotoLine: "Satıra git",
     shortcutReplace: "Değiştir",
+    shortcutSaveGridChanges: "Tablo değişikliklerini kaydet",
     shortcutSaveSql: "SQL'i Kaydet",
     shortcutAcceptCompletion: "Tamamlamayı kabul et",
     shortcutTriggerCompletion: "Tamamlamayı tetikle",

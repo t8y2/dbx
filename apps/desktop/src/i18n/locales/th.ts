@@ -12984,6 +12984,7 @@ export default withEnglishFallback({
     shortcutFind: "ค้นหา",
     shortcutGotoLine: "ไปยังบรรทัด",
     shortcutReplace: "แทนที่",
+    shortcutSaveGridChanges: "บันทึกการเปลี่ยนแปลงในตาราง",
     shortcutSaveSql: "บันทึก SQL",
     shortcutAcceptCompletion: "ยอมรับการเติม",
     shortcutTriggerCompletion: "เรียกการเติม",

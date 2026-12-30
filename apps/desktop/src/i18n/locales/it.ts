@@ -10968,6 +10968,7 @@ export default withEnglishFallback({
     shortcutFind: "Trova",
     shortcutGotoLine: "Vai alla riga",
     shortcutReplace: "Sostituisci",
+    shortcutSaveGridChanges: "Salva modifiche alla griglia",
     shortcutSaveSql: "Salva SQL",
     shortcutAcceptCompletion: "Accetta completamento",
     shortcutTriggerCompletion: "Attiva completamento",

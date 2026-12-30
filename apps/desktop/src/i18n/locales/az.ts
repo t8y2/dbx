@@ -9592,6 +9592,7 @@ export default withEnglishFallback({
     shortcutFind: "Tap",
     shortcutGotoLine: "Sətirə keç",
     shortcutReplace: "Əvəz et",
+    shortcutSaveGridChanges: "Cədvəl dəyişikliklərini saxla",
     shortcutSaveSql: "SQL-i yadda saxla",
     shortcutAcceptCompletion: "Tamamlamanı qəbul et",
     shortcutTriggerCompletion: "Tamamlamanı başlat",

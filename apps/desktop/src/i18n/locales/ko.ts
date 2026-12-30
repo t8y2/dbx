@@ -11138,6 +11138,7 @@ export default withEnglishFallback({
     shortcutFind: "찾기",
     shortcutGotoLine: "줄로 이동",
     shortcutReplace: "바꾸기",
+    shortcutSaveGridChanges: "표 변경 사항 저장",
     shortcutSaveSql: "SQL 저장",
     shortcutAcceptCompletion: "완성 수락",
     shortcutTriggerCompletion: "완성 트리거",

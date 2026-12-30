@@ -11312,6 +11312,7 @@ export default withEnglishFallback({
     shortcutFind: "検索",
     shortcutGotoLine: "指定行へ移動",
     shortcutReplace: "置換",
+    shortcutSaveGridChanges: "表の変更を保存",
     shortcutSaveSql: "SQLを保存",
     shortcutAcceptCompletion: "補完を受け入れる",
     shortcutTriggerCompletion: "補完をトリガー",

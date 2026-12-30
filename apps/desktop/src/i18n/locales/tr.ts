@@ -7263,6 +7263,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "Kaynak tabloları SQL dosyasına aktar",
+    saveSqlTables: "Seçimi kaydet",
+    restoreSqlTables: "Seçimi geri yükle",
+    sqlTablesUnavailable: "Seçim kaydedilemiyor veya geri yüklenemiyor. Yerel depolamayı ve kaynak tabloları kontrol edin.",
     selectOrCreateDatabase: "Veritabanı seçin veya yeni ad girin",
     createDatabaseHint: "Onayla birlikte önizlemeden önce veritabanı oluşturulur. Aktarım iptal edilse de korunur.",
     preparingReview: "Aktarım planı hazırlanıyor",

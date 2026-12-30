@@ -10107,6 +10107,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Сохранять шаблонные заполнители в строках в одинарных кавычках",
   },
   transfer: {
+    exportSourceSql: "Экспорт исходных таблиц в SQL",
+    saveSqlTables: "Сохранить выбор",
+    restoreSqlTables: "Восстановить выбор",
+    sqlTablesUnavailable: "Не удалось сохранить или восстановить выбор. Проверьте локальное хранилище и исходные таблицы.",
     selectOrCreateDatabase: "Выберите базу или введите новое имя",
     createDatabaseHint: "После подтверждения база будет создана до предпросмотра и сохранится при отмене переноса.",
     preparingReview: "Подготовка плана переноса",

@@ -7722,6 +7722,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "將來源資料表匯出至SQL檔案",
+    saveSqlTables: "儲存選取範圍",
+    restoreSqlTables: "還原選取範圍",
+    sqlTablesUnavailable: "無法儲存或還原選取範圍，請檢查本機儲存空間與來源資料表。",
     selectOrCreateDatabase: "選擇資料庫或輸入新庫名",
     createDatabaseHint: "確認後會在傳輸預覽前建立資料庫。取消傳輸會保留新資料庫。",
     preparingReview: "正在產生傳輸計畫",

@@ -8038,6 +8038,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "Ekspor tabel sumber ke SQL",
+    saveSqlTables: "Simpan pilihan",
+    restoreSqlTables: "Pulihkan pilihan",
+    sqlTablesUnavailable: "Tidak dapat menyimpan atau memulihkan pilihan. Periksa penyimpanan lokal dan tabel sumber.",
     selectOrCreateDatabase: "Pilih basis data atau masukkan nama baru",
     createDatabaseHint: "Setelah dikonfirmasi, basis data dibuat sebelum pratinjau dan tetap ada jika transfer dibatalkan.",
     preparingReview: "Menyiapkan rencana transfer",

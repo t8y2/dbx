@@ -8988,6 +8988,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "シングルクォート文字列内のテンプレートプレースホルダーを保持する",
   },
   transfer: {
+    exportSourceSql: "ソーステーブルをSQLファイルに出力",
+    saveSqlTables: "選択を保存",
+    restoreSqlTables: "選択を復元",
+    sqlTablesUnavailable: "選択を保存または復元できません。ローカルストレージとソーステーブルを確認してください。",
     selectOrCreateDatabase: "データベースを選択または新しい名前を入力",
     createDatabaseHint: "確認するとプレビュー前にデータベースを作成します。転送を中止しても残ります。",
     preparingReview: "転送計画を準備中",

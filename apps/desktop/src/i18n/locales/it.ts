@@ -8638,6 +8638,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Mantieni i segnaposto del template nelle stringhe racchiuse tra virgolette singole",
   },
   transfer: {
+    exportSourceSql: "Esporta tabelle di origine in SQL",
+    saveSqlTables: "Salva selezione",
+    restoreSqlTables: "Ripristina selezione",
+    sqlTablesUnavailable: "Impossibile salvare o ripristinare la selezione. Controlla lo spazio locale e le tabelle di origine.",
     selectOrCreateDatabase: "Scegli un database o inserisci un nuovo nome",
     createDatabaseHint: "Alla conferma il database verrà creato prima dell’anteprima e mantenuto se annulli il trasferimento.",
     preparingReview: "Preparazione del piano di trasferimento",

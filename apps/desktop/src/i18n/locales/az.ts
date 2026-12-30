@@ -7367,6 +7367,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "Mənbə cədvəllərini SQL faylına ixrac et",
+    saveSqlTables: "Seçimi saxla",
+    restoreSqlTables: "Seçimi bərpa et",
+    sqlTablesUnavailable: "Seçimi saxlamaq və ya bərpa etmək olmur. Yerli yaddaşı və mənbə cədvəllərini yoxlayın.",
     selectOrCreateDatabase: "Verilənlər bazası seçin və ya yeni ad yazın",
     createDatabaseHint: "Təsdiqdən sonra baza önizləmədən əvvəl yaradılır və köçürmə ləğv edilsə də saxlanılır.",
     preparingReview: "Köçürmə planı hazırlanır",

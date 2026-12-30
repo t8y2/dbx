@@ -8058,6 +8058,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "Eksportuj tabele źródłowe do SQL",
+    saveSqlTables: "Zapisz wybór",
+    restoreSqlTables: "Przywróć wybór",
+    sqlTablesUnavailable: "Nie można zapisać ani przywrócić wyboru. Sprawdź pamięć lokalną i tabele źródłowe.",
     selectOrCreateDatabase: "Wybierz bazę lub wpisz nową nazwę",
     createDatabaseHint: "Po potwierdzeniu baza powstanie przed podglądem i pozostanie po anulowaniu transferu.",
     preparingReview: "Przygotowywanie planu transferu",

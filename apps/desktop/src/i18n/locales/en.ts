@@ -9914,6 +9914,10 @@ export default {
     },
   },
   transfer: {
+    exportSourceSql: "Export source tables to SQL",
+    saveSqlTables: "Save selection",
+    restoreSqlTables: "Restore selection",
+    sqlTablesUnavailable: "Cannot save or restore the selection. Check local storage and source tables.",
     selectOrCreateDatabase: "Select a database or enter a new name",
     createDatabaseHint: "Confirm to create the database before preview. Canceling the transfer will keep it.",
     preparingReview: "Preparing transfer review",

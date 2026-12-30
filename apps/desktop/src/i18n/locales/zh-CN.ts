@@ -9870,6 +9870,10 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    exportSourceSql: "导出源表到SQL文件",
+    saveSqlTables: "保存选表",
+    restoreSqlTables: "恢复选表",
+    sqlTablesUnavailable: "无法保存或恢复选表，请检查本地存储和源表。",
     selectOrCreateDatabase: "选择数据库或输入新库名",
     createDatabaseHint: "确认后会在传输预览前建库。取消传输会保留新库。",
     preparingReview: "正在生成传输计划",

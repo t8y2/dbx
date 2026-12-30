@@ -9035,6 +9035,10 @@ export default withEnglishFallback({
     targetChanged: "La connexion ou la base de données a changé pendant que les paramètres étaient en attente, la demande a été annulée. Relancez la requête.",
   },
   transfer: {
+    exportSourceSql: "Exporter les tables sources en SQL",
+    saveSqlTables: "Enregistrer la sélection",
+    restoreSqlTables: "Restaurer la sélection",
+    sqlTablesUnavailable: "Impossible d’enregistrer ou de restaurer la sélection. Vérifiez le stockage local et les tables sources.",
     selectOrCreateDatabase: "Sélectionnez une base ou saisissez un nouveau nom",
     createDatabaseHint: "La base sera créée après confirmation avant l’aperçu et conservée si vous annulez le transfert.",
     title: "Transfert de données",

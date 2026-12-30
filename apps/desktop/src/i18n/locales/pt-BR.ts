@@ -8931,6 +8931,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Preservar os placeholders de modelo em strings entre aspas simples",
   },
   transfer: {
+    exportSourceSql: "Exportar tabelas de origem para SQL",
+    saveSqlTables: "Salvar seleção",
+    restoreSqlTables: "Restaurar seleção",
+    sqlTablesUnavailable: "Não foi possível salvar ou restaurar a seleção. Verifique o armazenamento local e as tabelas de origem.",
     selectOrCreateDatabase: "Selecione um banco ou digite um novo nome",
     createDatabaseHint: "Ao confirmar, o banco será criado antes da prévia e mantido se você cancelar a transferência.",
     preparingReview: "Preparando o plano de transferência",

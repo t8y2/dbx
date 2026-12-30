@@ -8841,6 +8841,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Conservar los marcadores de posición de plantilla en cadenas entre comillas simples",
   },
   transfer: {
+    exportSourceSql: "Exportar tablas de origen a SQL",
+    saveSqlTables: "Guardar selección",
+    restoreSqlTables: "Restaurar selección",
+    sqlTablesUnavailable: "No se puede guardar o restaurar la selección. Comprueba el almacenamiento local y las tablas de origen.",
     selectOrCreateDatabase: "Selecciona una base o introduce un nombre nuevo",
     createDatabaseHint: "Al confirmar se creará la base antes de la vista previa. Se conservará si cancelas la transferencia.",
     preparingReview: "Preparando el plan de transferencia",

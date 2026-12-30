@@ -8667,6 +8667,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "작은따옴표 문자열의 템플릿 자리 표시자 유지",
   },
   transfer: {
+    exportSourceSql: "원본 테이블을 SQL 파일로 내보내기",
+    saveSqlTables: "선택 저장",
+    restoreSqlTables: "선택 복원",
+    sqlTablesUnavailable: "선택을 저장하거나 복원할 수 없습니다. 로컬 저장소와 원본 테이블을 확인하세요.",
     selectOrCreateDatabase: "데이터베이스 선택 또는 새 이름 입력",
     createDatabaseHint: "확인하면 미리 보기 전에 데이터베이스가 생성됩니다. 전송을 취소해도 유지됩니다.",
     preparingReview: "전송 계획 준비 중",

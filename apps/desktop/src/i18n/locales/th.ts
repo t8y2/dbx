@@ -10427,6 +10427,10 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "เก็บตัวแทนที่ของเทมเพลตไว้ในสตริงที่อยู่ในเครื่องหมายคำพูดเดี่ยว",
   },
   transfer: {
+    exportSourceSql: "ส่งออกตารางต้นทางเป็นไฟล์ SQL",
+    saveSqlTables: "บันทึกการเลือก",
+    restoreSqlTables: "คืนค่าการเลือก",
+    sqlTablesUnavailable: "ไม่สามารถบันทึกหรือคืนค่าการเลือกได้ โปรดตรวจสอบพื้นที่จัดเก็บในเครื่องและตารางต้นทาง",
     selectOrCreateDatabase: "เลือกฐานข้อมูลหรือป้อนชื่อใหม่",
     createDatabaseHint: "เมื่อยืนยัน ระบบจะสร้างฐานข้อมูลก่อนแสดงตัวอย่างและเก็บไว้แม้ยกเลิกการถ่ายโอน",
     preparingReview: "กำลังเตรียมแผนการถ่ายโอน",

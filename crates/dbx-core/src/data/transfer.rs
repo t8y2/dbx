@@ -4718,13 +4718,19 @@ fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
 /// MySQL can say too; a sequence, a function or a default of a type that takes none is left out.
 fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
     static CONSTANT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-        Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\))?)?\z"#)
+        Regex::new(r#"(?s)\A\(?('(?:[^']|'')*'|-?[0-9.]+)\)?(?:::[a-zA-Z_ ."]+(?:\([0-9, ]+\)[a-zA-Z_ ]*)?)?\z"#)
             .expect("valid constant regex")
     });
     static NOW: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r"\A(?:NOW\(\)|(?:CURRENT_TIMESTAMP|LOCALTIMESTAMP)(?:\([0-6]\))?)\z").expect("valid time regex")
     });
+    // An offset, `infinity` or a date before Christ would refuse the table.
+    static MOMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"\A'(?:\d{4}-\d\d-\d\d(?: \d\d:\d\d:\d\d(?:\.\d+)?)?|\d\d:\d\d:\d\d(?:\.\d+)?)'\z")
+            .expect("valid moment regex")
+    });
     let (base, digits) = target_type.split_once('(').unwrap_or((target_type, ""));
+    let constant = CONSTANT.captures(value).map(|found| found[1].to_string());
     match base.trim().to_ascii_uppercase().as_str() {
         "TINYTEXT" | "TEXT" | "MEDIUMTEXT" | "LONGTEXT" | "BLOB" | "LONGBLOB" | "JSON" => None,
         "TINYINT" if value.eq_ignore_ascii_case("true") => Some("1".into()),
@@ -4733,8 +4739,9 @@ fn postgres_to_mysql_default(value: &str, target_type: &str) -> Option<String> {
             "" => "CURRENT_TIMESTAMP".into(),
             digits => format!("CURRENT_TIMESTAMP({digits}"),
         }),
+        "DATETIME" | "DATE" | "TIME" => constant.filter(|value| MOMENT.is_match(value)),
         // A backslash is an ordinary character in PostgreSQL's constants.
-        _ => CONSTANT.captures(value).map(|found| found[1].replace('\\', r"\\")),
+        _ => constant.map(|value| value.replace('\\', r"\\")),
     }
 }
 
@@ -4787,7 +4794,7 @@ fn column_default_clause(
         if default_value.is_empty() {
             return None;
         }
-        if is_postgres_transfer_dialect(source_db) {
+        if is_postgres_transfer_dialect(source_db) && *target_db == DatabaseType::Mysql {
             return postgres_to_mysql_default(default_value, target_type).map(|value| format!("DEFAULT {value}"));
         }
         return Some(format!("DEFAULT {}", format_mysql_default_literal(default_value, &column.data_type)));
@@ -5995,8 +6002,20 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             }
         }
         serde_json::Value::String(s) => {
-            // PostgreSQL's text protocol spells bytes `\x…`. Every target below knows `0x…`.
+            // PostgreSQL's text protocol spells bytes `\x…`. These targets know them as `0x…`; those
+            // that read `\x…` themselves, such as Kingbase, keep it.
             let prefixed = column_type
+                .filter(|_| {
+                    matches!(
+                        db_type,
+                        DatabaseType::Mysql
+                            | DatabaseType::SqlServer
+                            | DatabaseType::Sqlite
+                            | DatabaseType::H2
+                            | DatabaseType::Db2
+                            | DatabaseType::Xugu
+                    )
+                })
                 .filter(|kind| is_binary_transfer_column_type(kind))
                 .and_then(|_| s.strip_prefix(r"\x"))
                 .filter(|hex| is_postgres_bytea_hex_payload(hex))
@@ -32026,6 +32045,11 @@ SELECT 1 FROM dual"#
             ("true", "TINYINT(1)", Some("1")),
             ("now()", "DATETIME(6)", Some("CURRENT_TIMESTAMP(6)")),
             ("CURRENT_TIMESTAMP", "DATETIME", Some("CURRENT_TIMESTAMP")),
+            ("'2024-01-01 00:00:00'::timestamp(3) without time zone", "DATETIME(3)", Some("'2024-01-01 00:00:00'")),
+            ("'12:30:00'::time(3) without time zone", "TIME(3)", Some("'12:30:00'")),
+            ("'2024-01-01'::date", "DATE", Some("'2024-01-01'")),
+            ("'2024-01-01 00:00:00+00'::timestamp with time zone", "DATETIME(6)", None),
+            ("'infinity'::timestamp without time zone", "DATETIME(6)", None),
             ("nextval('boats_nr_seq'::regclass)", "INT", None),
             ("'{}'::jsonb", "JSON", None),
             ("'none'::text", "TEXT", None),
@@ -32034,6 +32058,12 @@ SELECT 1 FROM dual"#
         ] {
             assert_eq!(postgres_to_mysql_default(value, target).as_deref(), expected, "{value}");
         }
+        // The other databases of the family take other types, so their defaults stay as they were.
+        let column = db::ColumnInfo { column_default: Some("now()".into()), ..test_column("at", "timestamp") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Postgres, &DatabaseType::Doris, "TIMESTAMP"),
+            Some("DEFAULT now()".into())
+        );
     }
 
     #[test]
@@ -32054,6 +32084,7 @@ SELECT 1 FROM dual"#
             (DatabaseType::Sqlite, "BLOB", "X'00ff10'"),
             (DatabaseType::SqlServer, "VARBINARY(MAX)", "0x00ff10"),
             (DatabaseType::Postgres, "BYTEA", "decode('00ff10', 'hex')"),
+            (DatabaseType::Kingbase, "BYTEA", r"'\x00ff10'"),
             (DatabaseType::Mysql, "TEXT", r"'\\x00ff10'"),
         ] {
             assert_eq!(escape_value_typed(&json!(r"\x00ff10"), &target, Some(kind)), literal, "{target:?}");

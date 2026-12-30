@@ -133,6 +133,7 @@ public final class DbxJdbcPlugin {
     );
     private static final JdbcDriverQuirks USE_CATALOG_QUIRKS = DEFAULT_QUIRKS.withUseCatalogFallbackSql(true);
     private static final JdbcDriverQuirks HIVE_QUIRKS = USE_CATALOG_QUIRKS.withSchemasAsDatabasesFallback(true);
+    private static final JdbcDriverQuirks PHOENIX_THIN_QUIRKS = DEFAULT_QUIRKS.withIgnoreCatalogForSchemaMetadata(true);
     private static final JdbcDriverQuirks KINGBASE_QUIRKS = DEFAULT_QUIRKS.withIgnoreCatalogForSchemaMetadata(true);
     private static final JdbcDriverQuirks SQLSERVER_QUIRKS = DEFAULT_QUIRKS.withMergeEmptyCatalogSchemas(true);
     private static final JdbcDriverQuirks TAOS_QUIRKS = DEFAULT_QUIRKS
@@ -180,6 +181,7 @@ public final class DbxJdbcPlugin {
         new JdbcDriverQuirkRule("jdbc:starrocks:", USE_CATALOG_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:doris:", USE_CATALOG_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:hive2:", HIVE_QUIRKS),
+        new JdbcDriverQuirkRule("jdbc:phoenix:thin:", PHOENIX_THIN_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:kingbase", KINGBASE_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:sqlserver:", SQLSERVER_QUIRKS),
         new JdbcDriverQuirkRule("jdbc:jtds:sqlserver:", SQLSERVER_QUIRKS),
@@ -3108,6 +3110,11 @@ public final class DbxJdbcPlugin {
             return;
         }
         String catalog = emptyToNull(database);
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            String target = emptyToNull(schema) != null ? schema : catalog;
+            if (target != null) conn.setSchema(target);
+            return;
+        }
         if (catalog != null) {
             try {
                 conn.setCatalog(catalog);
@@ -3219,6 +3226,20 @@ public final class DbxJdbcPlugin {
         }
         if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
             addDatabasesFromSqlitePragma(conn, result);
+        }
+        if (quirks == PHOENIX_THIN_QUIRKS) {
+            // Query Server可能把远端不支持Catalog的异常包装成普通SQLException。
+            if (catalogFailure != null && !(catalogFailure instanceof SQLFeatureNotSupportedException)
+                && !String.valueOf(catalogFailure.getMessage()).contains("java.sql.SQLFeatureNotSupportedException")) {
+                throw catalogFailure;
+            }
+            if (result.isEmpty()) {
+                try (ResultSet schemas = metadata.getSchemas()) {
+                    while (schemas.next()) addDatabase(result, schemas.getString("TABLE_SCHEM"));
+                }
+            }
+            addDatabase(result, optionalText(connection, "database"));
+            return result;
         }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
@@ -3995,6 +4016,7 @@ public final class DbxJdbcPlugin {
         JdbcDriverQuirks quirks
     ) throws SQLException {
         String schemaPattern = emptyToNull(schema);
+        if (schemaPattern == null && quirks == PHOENIX_THIN_QUIRKS) return emptyToNull(database);
         if (schemaPattern == null || !quirks.caseInsensitiveSchemaMetadata()) {
             return schemaPattern;
         }

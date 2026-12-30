@@ -88,3 +88,28 @@ test("keeps the rule isolated to Oracle-family database types", () => {
   expect(supportsOracleSyntaxDiagnostics()).toBe(false);
   expect(buildOracleSyntaxDiagnostics(sql, "mysql")).toEqual([]);
 });
+
+test("Oracle本地检查识别引号列名、函数参数和缺少的逗号", async () => {
+  const { analyzeSqlDiagnosticDocument } = await import("../../apps/desktop/src/lib/sql/sqlDiagnosticAnalysis.ts");
+  const sql = `CREATE TABLE demo.t ("Code" NUMBER(10,2), msg VARCHAR2(32), CONSTRAINT pk PRIMARY KEY ("Code"));
+INSERT INTO demo.t ("Code", msg) VALUES (nvl(:n,0), q'[it''s, (;)]');
+INSERT INTO demo.t (code, msg) VALUES (1, 'a,b');
+INSERT INTO demo.t ("Code" msg) VALUES (2, 'ok');`;
+  const result = analyzeSqlDiagnosticDocument({ sql, databaseType: "oracle", cursor: 0, visibleRanges: [{ from: 0, to: sql.length }], duplicateColumnsOnly: true });
+  expect(result.oracleInsertIssues.map((issue) => [issue.code, sql.slice(issue.from, issue.to)])).toEqual([
+    ["unknownColumn", "code"],
+    ["missingComma", "msg"],
+  ]);
+});
+
+test("不推断跨模式、已变更表、未声明表和INSERT SELECT的列", async () => {
+  const { analyzeSqlDiagnosticDocument } = await import("../../apps/desktop/src/lib/sql/sqlDiagnosticAnalysis.ts");
+  const sql = `CREATE TABLE demo.t (id NUMBER);
+INSERT INTO other.t (other_col) VALUES (SYSDATE);
+INSERT INTO t (id, label) SELECT id, label FROM dual;
+INSERT INTO demo.t (id) VALUES (NVL(func(1,2), /* , */ 0));
+ALTER TABLE demo.t ADD label VARCHAR2(10);
+INSERT INTO demo.t (id, label) VALUES (3, 'ok');`;
+  const result = analyzeSqlDiagnosticDocument({ sql, databaseType: "oracle", cursor: 0, visibleRanges: [{ from: 0, to: sql.length }], duplicateColumnsOnly: true });
+  expect(result.oracleInsertIssues).toEqual([]);
+});

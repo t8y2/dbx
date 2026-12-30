@@ -93,6 +93,7 @@ fn large_value_preview_kind(
                 None
             }
         }
+        Some(DatabaseType::Dameng) if matches!(base.as_str(), "text" | "clob") => Some(LargeValuePreviewKind::Text),
         Some(DatabaseType::Db2) => {
             if matches!(base.as_str(), "blob" | "binary" | "varbinary" | "longvarbinary") {
                 Some(LargeValuePreviewKind::Binary)
@@ -224,6 +225,8 @@ fn build_large_value_preview_items(options: &TableDataSelectSqlOptions) -> Optio
                 format!("SUBSTR({quoted}, 1, CASE WHEN LENGTH({quoted}) >= {prefix_size} THEN {prefix_size} ELSE LENGTH({quoted}) END) AS {quoted}"),
                 "T",
             ),
+            // 达梦多取一个字符供原有预览标记判断截断，短文本无需再回表读取。
+            Some(DatabaseType::Dameng) => (format!("SUBSTR({quoted}, 1, {prefix_size}) AS {quoted}"), "T"),
             Some(DatabaseType::Oracle) if kind == LargeValuePreviewKind::Binary => (
                 // RAWTOHEX yields the 0x-prefixed hex shape the client-side
                 // binary preview truncation expects.
@@ -410,9 +413,12 @@ pub fn build_table_data_select_sql_with_database(
     // Oracle previews ride the ROWNUM inline view: the truncated projections
     // and marker columns live in the inner SELECT, and the outer page SELECT
     // re-selects them by alias so markers survive pagination.
-    let oracle_preview_items =
-        build_large_value_preview_items(&options).filter(|_| database_type == Some(DatabaseType::Oracle));
-    let select_columns = if let Some(items) = &oracle_preview_items {
+    let rownum_preview_items = if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::Dameng)) {
+        build_large_value_preview_items(&options)
+    } else {
+        None
+    };
+    let select_columns = if let Some(items) = &rownum_preview_items {
         let mut projections = Vec::with_capacity(items.len() + 1);
         if include_oracle_row_id {
             projections.push(format!("ROWIDTOCHAR(t.ROWID) AS \"{DBX_ROWID_COLUMN}\""));
@@ -448,7 +454,7 @@ pub fn build_table_data_select_sql_with_database(
         )
     };
     let rownum_select_columns = quoted_table_columns_or_star(database_type, &options.columns);
-    let page_select_columns = if let Some(items) = &oracle_preview_items {
+    let page_select_columns = if let Some(items) = &rownum_preview_items {
         let mut columns = Vec::with_capacity(items.len() + 1);
         if include_oracle_row_id {
             columns.push(format!("\"{DBX_ROWID_COLUMN}\""));
@@ -528,7 +534,7 @@ pub fn build_table_data_select_sql_with_database(
             format!("SELECT {select_columns} FROM {table_alias}{where_clause}{order}{offset} LIMIT {limit}")
         }
         TablePaginationStrategy::Rownum => {
-            let rownum_inner_select_columns = if include_oracle_row_id || oracle_preview_items.is_some() {
+            let rownum_inner_select_columns = if include_oracle_row_id || rownum_preview_items.is_some() {
                 &select_columns
             } else {
                 &rownum_select_columns

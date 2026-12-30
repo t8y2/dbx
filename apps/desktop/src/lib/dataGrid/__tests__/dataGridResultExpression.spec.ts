@@ -118,3 +118,14 @@ describe("local result expressions", () => {
     },
   );
 });
+
+it.each(["bool", "BOOLEAN"])("compares quoted panel values on %s columns without coercing text", (type) => {
+  const expression = appendResultCondition("", "active", "=", "true", "AND");
+  const equals = compileResultExpression(expression, ["active"], [type])!;
+  const differs = compileResultExpression("active <> 'FALSE'", ["active"], [type])!;
+  expect([true, false, null].filter((value) => equals([value]))).toEqual([true]);
+  expect([true, false, null].filter((value) => differs([value]))).toEqual([true]);
+  const text = compileResultExpression(expression, ["active"], ["varchar"])!;
+  expect(text(["true"])).toBe(true);
+  expect(text([true])).toBe(false);
+});

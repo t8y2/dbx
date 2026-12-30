@@ -1,5 +1,5 @@
 import type { CellValue } from "./cellValue";
-import { formatFilterRawValue } from "./dataGridColumnFilter";
+import { formatFilterRawValue, parseFilterValue } from "./dataGridColumnFilter";
 import { isNumericColumnType } from "./dataGridColumnType";
 import { compareResultFilterValues } from "./gridClientFilter";
 import { parseResultExpression, type ResultExpression } from "./dataGridWhereConditionParser";
@@ -58,7 +58,9 @@ export function compileResultExpression(input: string, columns: readonly string[
     const value = quoted ? literal.slice(1, -1).replaceAll("''", "'") : literal;
     const numeric = isNumericColumnType(types[columnIndex]);
     const booleanLiteral = !quoted && (literal === "true" || literal === "false");
-    const needle = booleanLiteral ? literal === "true" : value;
+    // 可视化条件会给值加引号，只采纳列类型明确的布尔转换，其他字面量保留原文。
+    const typed = quoted ? parseFilterValue(literal, { data_type: types[columnIndex] ?? "" }) : undefined;
+    const needle = booleanLiteral ? literal === "true" : typeof typed === "boolean" ? typed : value;
     return (row) => {
       const cell = row[columnIndex];
       if (mode === "is-null") return cell == null;

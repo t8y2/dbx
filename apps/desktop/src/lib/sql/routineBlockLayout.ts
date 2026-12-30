@@ -1,4 +1,4 @@
-import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { tokenIsIdentifier, tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 
 /**
@@ -314,6 +314,7 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
   let groupWidth = 0;
   let groupType = "";
   let previousEnd = -1;
+  let declarationIndent: string | undefined;
   const finishGroup = () => {
     for (const { index, width } of group) parts[index] = " ".repeat(groupWidth - width + 1);
     group = [];
@@ -322,7 +323,8 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
 
   for (let i = 0; i < tokens.length; i += 1) {
     const first = tokens[i];
-    if (first.depth !== 0 || first.kind !== "word") continue;
+    if (first.depth !== 0 || !tokenIsIdentifier(first)) continue;
+    if (first.normalized === "begin") declarationIndent = undefined;
     const start = first.span.start;
     const gap = sql.slice(tokens[i - 1]?.span.end ?? 0, start);
     const indent = /\n([ \t]+)$/.exec(gap)?.[1];
@@ -345,11 +347,18 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
       continue;
     }
 
+    // 块排版已将声明区缩进一级，只在该层按“变量名 类型”识别声明，避免把执行语句当成声明。
+    const previous = previousSignificantToken(tokens, i);
+    const afterHeader = previous?.normalized === "is" || previous?.normalized === "as";
+    if (afterHeader) declarationIndent = indent;
     // 只对齐同一层连续的简单声明或赋值。注释、控制语句和空行都会中断分组。
     const next = tokens[i + 1];
     if (!next || !/^[ \t]*$/.test(sql.slice(first.span.end, next.span.start))) continue;
     const assignment = sql.startsWith(":=", next.span.start);
-    if (!assignment && !["number", "varchar2", "varchar", "char", "nvarchar2", "date", "timestamp", "integer", "boolean", "pls_integer", "clob", "blob", "raw"].includes(wordAt(tokens, i + 1))) continue;
+    if (!assignment) {
+      if (indent !== declarationIndent || (!afterHeader && previous?.text !== ";") || !tokenIsIdentifier(next)) continue;
+      if (ROUTINE_KEYWORDS.has(first.normalized) || ["cursor", "type", "subtype", "pragma", "end"].includes(first.normalized)) continue;
+    }
     const type = indent + (assignment ? "assignment" : "declaration");
     if (type !== groupType || previousEnd !== start - indent.length - 1) finishGroup();
     groupType = type;

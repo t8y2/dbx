@@ -229,3 +229,12 @@ describe("过程排版的方言与回退边界", () => {
     expect(await formatSqlText(sql, "dameng")).toBe("CREATE PROCEDURE p\nAS\nBEGIN\n  x := 1;\n  v_total := 2;\n  SELECT\n  id\n  FROM items\n  WHERE\n  id > 0;\nEND;");
   });
 });
+
+it("声明对齐在游标和BEGIN处分组，不改执行块内的语句间距", async () => {
+  const sql = "CREATE PROCEDURE p IS a INT; v_qty app.qty_type; CURSOR cur IS SELECT id FROM orders; b items%ROWTYPE; v_sum DECIMAL; BEGIN OPEN cur; CLOSE cur; END;";
+  const options = { indentStyle: "tabularRightFirstKeyword" } as const;
+  const result = await formatSqlText(sql, "oracle", options);
+  expect(result).toMatch(/\n  a {5}INT;\n  v_qty app.qty_type;\n  CURSOR cur IS/i);
+  expect(result).toMatch(/\n  b {5}items.*;\n  v_sum DECIMAL;\nBEGIN\n  OPEN cur;\n  CLOSE cur;/i);
+  expect(await formatSqlText(result, "oracle", options)).toBe(result);
+});

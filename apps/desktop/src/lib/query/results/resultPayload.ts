@@ -1,6 +1,5 @@
-import { markRaw } from "vue";
+import { markRaw, toRaw } from "vue";
 import type { QueryResult, QueryTab, ResultPayload } from "@/types/database";
-import { extractGraphCells } from "@/lib/graph/graphResult";
 import { extractNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
 
 export function captureResultPayload(owner: ResultPayload): ResultPayload {
@@ -19,14 +18,25 @@ export function captureResultPayload(owner: ResultPayload): ResultPayload {
   } satisfies Record<keyof ResultPayload, unknown>;
 }
 
+// A page may be published through several result owners. Only wire rows can
+// contain envelopes. Derived rows already carry the extracted cell metadata.
+const normalizedRows = new WeakSet<QueryResult["rows"]>();
+
 export function markQueryResultRowsRaw(result: QueryResult): QueryResult {
-  extractNeo4jNodeCells(result);
-  extractGraphCells(result);
+  if (!normalizedRows.has(toRaw(result.rows))) {
+    extractNeo4jNodeCells(result, true);
+  }
+  return markNormalizedRowsRaw(result);
+}
+
+export function markNormalizedRowsRaw(result: QueryResult): QueryResult {
+  normalizedRows.add(toRaw(result.rows));
   markRaw(result.rows);
   if (result.local_sort) markRaw(result.local_sort.order);
   if (result.neo4j_node_cells) markRaw(result.neo4j_node_cells);
   if (result.large_value_cells) markRaw(result.large_value_cells);
   if (result.raw_key_cells) markRaw(result.raw_key_cells);
+  if (result.raw_blob_cells) markRaw(result.raw_blob_cells);
   if (result.mongo_documents) markRaw(result.mongo_documents);
   if (result.mongo_copy_documents) markRaw(result.mongo_copy_documents);
   return result;
@@ -68,6 +78,7 @@ export function releaseResultObjectPayload(result: QueryResult): void {
   result.mongo_copy_documents = undefined;
   result.large_value_cells = undefined;
   result.raw_key_cells = undefined;
+  result.raw_blob_cells = undefined;
   result.elasticsearch_raw_body = undefined;
   result.redis_console_output = undefined;
   result.messages = undefined;
@@ -77,6 +88,7 @@ export function releaseResultObjectPayload(result: QueryResult): void {
   result.sourceQualifier = undefined;
   result.sourceName = undefined;
   result.sourceStatement = undefined;
+  result.sourcePreamble = undefined;
 }
 
 export function assignDisplayedResult(tab: QueryTab, result: QueryResult) {

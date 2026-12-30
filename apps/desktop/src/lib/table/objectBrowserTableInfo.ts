@@ -1,3 +1,16 @@
+import type { ObjectDdlRequest } from "@/lib/metadata/objectDdlCache";
+import type { TreeNode } from "@/types/database";
+import type { ObjectBrowserRow } from "./objectBrowserRows";
+
+export function objectBrowserStructurePeekTarget(row: Pick<ObjectBrowserRow, "id" | "comment">, request: ObjectDdlRequest, overview: { request: ObjectDdlRequest; comment: string | null } | null): TreeNode {
+  const { connectionId, database, schema, tableName, catalog } = request;
+  const source = overview?.request;
+  const sameDatabase = source && source.connectionId === connectionId && source.database === database && source.catalog === catalog;
+  const sameTable = sameDatabase && source.schema === schema && source.tableName === tableName && source.objectType === request.objectType && source.exactIdentity === request.exactIdentity;
+  const comment = row.comment?.trim() || (sameTable ? overview?.comment : undefined);
+  return { id: row.id, type: "table", label: tableName, comment, connectionId, database, schema, catalog };
+}
+
 type SearchableTableInfoColumn = {
   name: string;
   data_type: string;

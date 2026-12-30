@@ -66,6 +66,49 @@ describe("refreshMetadataAfterSqlExecution", () => {
     await expect(loadObjectMetadataFacet(request, "columns", async () => ["new-column"])).resolves.toEqual({ value: ["new-column"], cacheStatus: "remote" });
   });
 
+  it.each([
+    "CREATE OR REPLACE ALGORITHM=UNDEFINED DEFINER=`report`@`localhost` SQL SECURITY DEFINER VIEW archive.v AS SELECT 1 AS id",
+    "ALTER ALGORITHM = MERGE DEFINER = CURRENT_USER() SQL SECURITY INVOKER VIEW archive.v AS SELECT id FROM archive.t",
+    "CREATE SQL SECURITY INVOKER VIEW archive.v AS SELECT id FROM archive.t",
+    "CREATE ALGORITHM=TEMPTABLE DEFINER='u'@'h' SQL SECURITY DEFINER VIEW archive.v AS SELECT 1 AS id",
+    "ALTER DEFINER='u' @ 'h' SQL SECURITY INVOKER VIEW archive.v AS SELECT id FROM archive.t",
+    "CREATE OR REPLACE /* view options */ ALGORITHM = MERGE VIEW archive.v AS SELECT id FROM archive.t",
+    "USE archive; CREATE DEFINER=CURRENT_USER SQL SECURITY INVOKER VIEW v AS SELECT id FROM t",
+  ])("refreshes both completion and sidebar for MySQL view DDL with modifiers: %s", async (sql) => {
+    const store = makeStore();
+    await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, sql, undefined, { databaseType: "mysql" });
+    expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, "archive", undefined);
+    expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, "archive");
+    expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, "archive", undefined);
+    expect(store.loadDatabases).not.toHaveBeenCalled();
+  });
+
+  it.each(["CREATE UNLOGGED TABLE audit.events (id int)", "CREATE UNLOGGED SEQUENCE audit.event_seq", "CREATE FOREIGN TABLE audit.events (id int) SERVER remote", "ALTER FOREIGN TABLE audit.events ADD COLUMN name text", "DROP FOREIGN TABLE audit.events"])(
+    "refreshes both completion and sidebar for PostgreSQL DDL with modifiers: %s",
+    async (sql) => {
+      const store = makeStore();
+      await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, sql, "public", { databaseType: "postgres" });
+      expect(store.invalidateMetadataCache).toHaveBeenCalledWith(request.connectionId, request.database, "audit");
+      expect(store.invalidateCompletionCache).toHaveBeenCalledWith(request.connectionId, request.database);
+      expect(store.refreshObjectListTreeNode).toHaveBeenCalledWith(request.connectionId, request.database, "audit");
+    },
+  );
+
+  it.each([
+    "SELECT 'CREATE ALGORITHM=MERGE DEFINER=''u''@''h'' SQL SECURITY DEFINER VIEW archive.v AS SELECT 1' AS ddl",
+    "SELECT 1 /* ALTER DEFINER='u'@'h' SQL SECURITY INVOKER VIEW archive.v AS SELECT 1 */",
+    "SELECT 1; -- CREATE UNLOGGED TABLE archive.events (id int)\nSELECT 2",
+    "SELECT 1; # DROP FOREIGN TABLE archive.events",
+    "SELECT 'DEFINER=''u''@''h''' AS modifier",
+  ])("leaves completion and sidebar intact for quoted or commented DDL: %s", async (sql) => {
+    const store = makeStore();
+    await refreshMetadataAfterSqlExecution(store, request.connectionId, request.database, sql, undefined, { databaseType: "mysql" });
+    expect(store.invalidateMetadataCache).not.toHaveBeenCalled();
+    expect(store.invalidateCompletionCache).not.toHaveBeenCalled();
+    expect(store.refreshObjectListTreeNode).not.toHaveBeenCalled();
+    expect(store.loadDatabases).not.toHaveBeenCalled();
+  });
+
   it("uses the supplied schema for unqualified DDL and skips tree refresh when disconnected", async () => {
     const store = makeStore();
     mocks.getTableDisplayDdl.mockResolvedValueOnce("old ddl");

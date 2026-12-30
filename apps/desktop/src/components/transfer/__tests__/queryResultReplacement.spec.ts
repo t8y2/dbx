@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref, type App, type ComponentPublicInstance } from "vue";
 import { createI18n } from "vue-i18n";
-import type { QueryResult } from "@/types/database";
+import type { DatabaseType, QueryResult } from "@/types/database";
 import QueryResultTransferDialog from "../QueryResultTransferDialog.vue";
 
 const { write, toast } = vi.hoisted(() => ({ write: vi.fn(), toast: vi.fn() }));
@@ -32,9 +32,9 @@ const result = {
   ],
 } as QueryResult;
 
-async function mount(full = result) {
+async function mount(full = result, sourceDatabaseType?: DatabaseType, preview = result) {
   const dialog = ref<ComponentPublicInstance>();
-  app = createApp(() => h(QueryResultTransferDialog, { ref: dialog, open: true, sourceConnectionId: "src", sourceDatabase: "shop", result, loadResult: async () => full }));
+  app = createApp(() => h(QueryResultTransferDialog, { ref: dialog, open: true, sourceConnectionId: "src", sourceDatabase: "shop", sourceDatabaseType, result: preview, loadResult: async () => full }));
   app.use(createI18n({ legacy: false, missingWarn: false, fallbackWarn: false }));
   app.mount(document.createElement("div"));
   const state = (dialog.value as unknown as { $: { setupState: Record<string, any> } }).$.setupState;
@@ -86,4 +86,23 @@ it("offers only visible text fields and restores unmodified output when deselect
   state.confirmTransfer();
   await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
   expect(write.mock.calls[0]![2].join("\n")).toContain("('test', 'test')");
+});
+
+it.each([
+  ["postgres", ["bpchar", "bpchar(12)", "_bpchar", "text[]", "bytea"], [0, 1]],
+  ["mysql", ["enum", "set", "json", "blob", "long"], [0, 1]],
+  ["h2", ["CHARACTER LARGE OBJECT", "CHARACTER VARYING(20)", "BINARY LARGE OBJECT"], [0, 1]],
+  ["oracle", ["LONG", "VARCHAR2(40 BYTE)", "LONG RAW", "LongVarRaw"], [0, 1]],
+  ["sqlite", ["custom_text", "CHARACTER(32)", "POINT TEXT", "", "BLOB", "custom"], [0, 1]],
+  ["sqlserver", ["nvarchar(max)", "rowversion", "long", "bpchar", "enum", "set"], [0]],
+] as const)("only offers declared text fields for %s", async (source, types, expected) => {
+  const preview = { ...result, columns: types.map((_, index) => "c" + index), column_types: [...types], hidden_column_indexes: [] };
+  const state = await mount(preview, source, preview);
+  expect(state.replacementColumns.map((item: { index: number }) => item.index)).toEqual(expected);
+});
+
+it("does not infer a text column from encoded bytes or missing result metadata", async () => {
+  const preview = { ...result, column_types: undefined, rows: [["0x4142", "hello", null]] };
+  const state = await mount(preview, "sqlite", preview);
+  expect(state.replacementColumns).toEqual([]);
 });

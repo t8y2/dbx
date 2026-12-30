@@ -1,5 +1,6 @@
 import type { DatabaseType } from "@/types/database";
 import { parseBinaryCellBytes } from "@/lib/dataGrid/binaryCellDownload";
+import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
 import { binaryQueryResultValueHex } from "./queryResultTransfer";
 import { normalizeQueryResultColumnType } from "./queryResultTransfer";
 
@@ -144,6 +145,18 @@ export function queryResultTransferIsBinaryColumnType(sourceType?: string, sourc
   sourceType = normalizeSourceType(sourceType, sourceDatabaseType);
   if (postgresArrayElementType(sourceType, sourceDatabaseType)) return false;
   return BINARY_COLUMN_TYPE_RE.test(sourceType || "") || (sourceDatabaseType === "sqlserver" && /\b(?:timestamp|rowversion)\b/i.test(sourceType || ""));
+}
+
+export function queryResultTransferIsTextColumnType(sourceType?: string, sourceDatabaseType?: DatabaseType): boolean {
+  const type = normalizeSourceType(sourceType, sourceDatabaseType);
+  // SQLite 表达式可能将二进制值以十六进制文本返回，不能只凭单元格内容推断字段类型。
+  if (typeof type !== "string" || !type.trim()) return false;
+  const name = type.trim();
+  if (sourceDatabaseType === "sqlite" && getSqliteDataTypeHelp(name)?.key === "text") return true;
+  if (sourceDatabaseType === "postgres" && /^bpchar(?:\s*\(\d+\))?$/i.test(name)) return true;
+  if (sourceDatabaseType === "mysql" && /^(?:enum|set)$/i.test(name)) return true;
+  if (sourceDatabaseType === "oracle" && /^long$/i.test(name)) return true;
+  return /^(?:n?(?:var)?char2?|character(?: varying)?|(?:tiny|medium|long|n)?text|n?clob|string)(?:\s*\(\s*(?:\d+|max)\s*(?:char|byte)?\s*\))?$/i.test(name);
 }
 
 export function queryResultTransferIsBooleanColumnType(sourceType?: string): boolean {

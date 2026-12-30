@@ -40,7 +40,7 @@ import {
 import { postgresTransferSequenceSyncSql, queryResultTransferInsertSql, withSqlServerIdentityInsert } from "./queryResultTransferStatements";
 import { adaptMysqlDdlCollations, mysqlDdlCollations, temporalColumnTypesFromDdl } from "./queryResultTransferDdl";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
-import { queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
+import { queryResultTransferIsTextColumnType, queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
 
 const open = defineModel<boolean>("open", { default: false });
 const props = defineProps<{
@@ -191,9 +191,7 @@ const replacementFrom = ref("");
 const replacementTo = ref("");
 const replacementColumns = computed(() => {
   const hidden = new Set(props.result.hidden_column_indexes);
-  return props.result.columns
-    .map((name, index) => ({ name, index }))
-    .filter(({ index }) => !hidden.has(index) && /^(?:n?(?:var)?char2?|character(?: varying)?|(?:tiny|medium|long|n)?text|n?clob|string)(?:\s*\(\s*(?:\d+|max)\s*(?:char|byte)?\s*\))?$/i.test(props.result.column_types?.[index]?.trim() ?? ""));
+  return props.result.columns.map((name, index) => ({ name, index })).filter(({ index }) => !hidden.has(index) && queryResultTransferIsTextColumnType(props.result.column_types?.[index], props.sourceDatabaseType));
 });
 const replacement = computed(() => {
   const column = replacementColumns.value.find(({ index }) => index === replacementIndex.value);

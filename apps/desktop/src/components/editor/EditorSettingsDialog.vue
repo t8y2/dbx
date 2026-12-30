@@ -3697,6 +3697,7 @@ function resetAllDefaults() {
   editLinuxFloatingFrameEnabled.value = DEFAULT_DESKTOP_SETTINGS.linux_floating_frame_enabled ?? true;
   editQuitOnClose.value = DEFAULT_DESKTOP_SETTINGS.quit_on_close;
   desktopCloseBehaviorResetPending.value = true;
+  editDockIconFollowsSystem.value = DEFAULT_EDITOR_SETTINGS.dockIconFollowsSystem;
   editIconTheme.value = DEFAULT_DESKTOP_SETTINGS.icon_theme;
   editDebugLoggingEnabled.value = DEFAULT_DESKTOP_SETTINGS.debug_logging_enabled;
   editMetadataCacheMaxMemoryMb.value = DEFAULT_DESKTOP_SETTINGS.metadata_cache_max_memory_mb;
@@ -11213,11 +11214,11 @@ onUnmounted(() => {
 
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
-                <div v-if="isMacOS()" class="flex items-center justify-between gap-4">
+                <div v-if="!isWeb && isMacOS()" class="flex items-center justify-between gap-4">
                   <Label for="dock-icon-auto">{{ t("settings.dockIconFollowsSystem") }}</Label>
                   <Switch id="dock-icon-auto" v-model="editDockIconFollowsSystem" />
                 </div>
-                <div v-if="!isMacOS() || !editDockIconFollowsSystem" class="settings-appearance-choice-grid settings-icon-theme-grid">
+                <div v-if="isWeb || !isMacOS() || !editDockIconFollowsSystem" class="settings-appearance-choice-grid settings-icon-theme-grid">
                   <Button type="button" variant="outline" class="settings-choice-card h-auto min-w-0 justify-start overflow-hidden whitespace-normal border p-3" :class="editIconTheme === 'default' ? 'dbx-choice-selected' : ''" @click="setIconTheme('default')">
                     <div class="flex w-full min-w-0 items-center gap-3 text-left">
                       <img :src="webPath('/icon-preview-default.png')" alt="DBX" class="h-12 w-12 shrink-0" />

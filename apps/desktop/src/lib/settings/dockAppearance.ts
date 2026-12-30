@@ -1,23 +1,30 @@
 import { watch } from "vue";
 import type { DesktopIconTheme } from "@/stores/settingsStore";
 
-// Only the main macOS webview owns this preference. Keep the existing native
-// icon enum so older clients still display the last selected Dock asset.
-export function followDockAppearance(enabled: () => boolean, dark: () => boolean, current: () => DesktopIconTheme, setIcon: (icon: DesktopIconTheme) => Promise<void>) {
-  let pending = Promise.resolve();
+// WebView media queries follow the forced app theme on macOS. Read the native
+// preference only while enabled, scheduling each check after the previous one.
+export function followDockAppearance(enabled: () => boolean, readSystemDark: () => Promise<boolean>, current: () => DesktopIconTheme, setIcon: (icon: DesktopIconTheme) => Promise<void>) {
   return watch(
-    () => (enabled() ? (dark() ? "black" : "default") : null),
-    (icon, _previous, onCleanup) => {
-      if (!icon) return;
-      let stale = false;
+    enabled,
+    (active, _previous, onCleanup) => {
+      if (!active) return;
+      let stopped = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
       onCleanup(() => {
-        stale = true;
+        stopped = true;
+        clearTimeout(timer);
       });
-      pending = pending
-        .then(async () => {
-          if (!stale && enabled() && current() !== icon) await setIcon(icon);
-        })
-        .catch((error) => console.error("Unable to update the Dock icon", error));
+      async function refresh() {
+        try {
+          const icon = (await readSystemDark()) ? "black" : "default";
+          if (!stopped && enabled() && current() !== icon) await setIcon(icon);
+        } catch (error) {
+          console.error("Unable to update the Dock icon", error);
+        } finally {
+          if (!stopped) timer = setTimeout(refresh, 5000);
+        }
+      }
+      void refresh();
     },
     { immediate: true },
   );

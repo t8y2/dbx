@@ -392,7 +392,7 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
       : undefined;
   toast(message, duration, action);
 }
-const { isDark, systemPrefersDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
+const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
 const trackedUpdateTaskCount = computed(() => countActiveUpdateBlockingTasks(activeBackgroundTaskCount.value, queryStore.tabs));
@@ -446,7 +446,7 @@ const detachedContextTabId = windowContext.kind === "detached-tab" ? windowConte
 if (isDesktop && isMacOS() && windowContext.kind === "main") {
   followDockAppearance(
     () => settingsStore.isDesktopSettingsLoaded && settingsStore.editorSettings.dockIconFollowsSystem,
-    () => systemPrefersDark.value,
+    async () => (await import("@tauri-apps/api/core")).invoke<boolean>("macos_system_dark_mode"),
     () => settingsStore.desktopSettings.icon_theme,
     (icon_theme) => settingsStore.updateDesktopSettings({ icon_theme }),
   );

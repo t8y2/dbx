@@ -269,7 +269,6 @@ export function useTheme() {
 
   return {
     isDark,
-    systemPrefersDark,
     themeMode,
     themePalette,
     customUiColors,

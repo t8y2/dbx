@@ -144,6 +144,17 @@ pub struct DriverStoreMigrationResult {
     pub migrated_agents: bool,
 }
 
+// A forced NSApplication appearance also overrides the WebView media query.
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn macos_system_dark_mode() -> bool {
+    use objc2_foundation::{NSString, NSUserDefaults};
+
+    NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str("AppleInterfaceStyle"))
+        .is_some_and(|style| style.to_string().eq_ignore_ascii_case("dark"))
+}
+
 #[tauri::command]
 pub async fn load_desktop_settings(state: State<'_, Arc<AppState>>) -> Result<DesktopSettings, String> {
     state.storage.load_desktop_settings().await

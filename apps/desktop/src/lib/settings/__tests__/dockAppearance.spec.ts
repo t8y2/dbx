@@ -1,44 +1,48 @@
 import { ref, nextTick } from "vue";
-import { expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { followDockAppearance } from "../dockAppearance";
-it("waits for desktop settings and follows appearance only when requested", async () => {
-  const enabled = ref(false),
-    dark = ref(true);
-  const icon = ref<"default" | "black">("default");
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+it("reads native appearance only while enabled and skips an unchanged icon", async () => {
+  vi.useFakeTimers();
+  const enabled = ref(false);
+  const read = vi.fn().mockResolvedValue(true);
+  let icon: "default" | "black" = "default";
   const set = vi.fn(async (value: "default" | "black") => {
-    icon.value = value;
+    icon = value;
   });
   const stop = followDockAppearance(
     () => enabled.value,
-    () => dark.value,
-    () => icon.value,
+    read,
+    () => icon,
     set,
   );
-  await nextTick();
-  expect(set).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
   enabled.value = true;
-  await vi.waitFor(() => expect(icon.value).toBe("black"));
-  dark.value = false;
-  await vi.waitFor(() => expect(icon.value).toBe("default"));
+  await nextTick();
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(set).toHaveBeenCalledExactlyOnceWith("black");
+  read.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(set).toHaveBeenLastCalledWith("default");
   enabled.value = false;
-  dark.value = true;
   await nextTick();
-  await nextTick();
-  expect(set).toHaveBeenCalledTimes(2);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(read).toHaveBeenCalledTimes(3);
   stop();
 });
-it("does not rewrite the matching startup icon or an obsolete change", async () => {
-  const dark = ref(true);
+
+it("ignores a native preference read that completes after the watcher stops", async () => {
   const set = vi.fn(async () => {});
   const stop = followDockAppearance(
     () => true,
-    () => dark.value,
-    () => "black",
+    async () => true,
+    () => "default",
     set,
   );
-  await nextTick();
-  expect(set).not.toHaveBeenCalled();
-  dark.value = false;
   stop();
   await nextTick();
   expect(set).not.toHaveBeenCalled();

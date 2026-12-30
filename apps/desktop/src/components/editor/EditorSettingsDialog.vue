@@ -968,6 +968,7 @@ const editQueryResultsOnRight = ref(settingsStore.editorSettings.queryResultsOnR
 const editColorizeConnectionSidebar = ref(settingsStore.editorSettings.colorizeConnectionSidebar);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
 const editColorizeConnectionTabsScope = ref<ConnectionTabColorScope>(settingsStore.editorSettings.colorizeConnectionTabsScope);
+const editDockIconFollowsSystem = ref(settingsStore.editorSettings.dockIconFollowsSystem);
 const editTabGroupMode = ref<TabGroupMode>(settingsStore.editorSettings.tabGroupMode);
 const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMode);
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
@@ -1574,6 +1575,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     colorizeConnectionSidebar: editColorizeConnectionSidebar.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
     colorizeConnectionTabsScope: editColorizeConnectionTabsScope.value,
+    dockIconFollowsSystem: editDockIconFollowsSystem.value,
     tabGroupMode: editTabGroupMode.value,
     tabSortMode: editTabSortMode.value,
     tabMaxWidth: editTabMaxWidth.value,
@@ -2474,6 +2476,7 @@ function syncEditorSettingsDraftFromStore() {
   editColorizeConnectionSidebar.value = settingsStore.editorSettings.colorizeConnectionSidebar;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
   editColorizeConnectionTabsScope.value = settingsStore.editorSettings.colorizeConnectionTabsScope;
+  editDockIconFollowsSystem.value = settingsStore.editorSettings.dockIconFollowsSystem;
   editTabGroupMode.value = settingsStore.editorSettings.tabGroupMode;
   editTabSortMode.value = settingsStore.editorSettings.tabSortMode;
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
@@ -2707,6 +2710,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   colorizeConnectionSidebar: editColorizeConnectionSidebar,
   colorizeConnectionTabs: editColorizeConnectionTabs,
   colorizeConnectionTabsScope: editColorizeConnectionTabsScope,
+  dockIconFollowsSystem: editDockIconFollowsSystem,
   tabGroupMode: editTabGroupMode,
   tabSortMode: editTabSortMode,
   tabMaxWidth: editTabMaxWidth,
@@ -3207,7 +3211,7 @@ function hasChanges(): boolean {
     editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon ||
     editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start ||
     editQuitOnClose.value !== settingsStore.desktopSettings.quit_on_close ||
-    editIconTheme.value !== settingsStore.desktopSettings.icon_theme ||
+    (!(isMacOS() && editDockIconFollowsSystem.value) && editIconTheme.value !== settingsStore.desktopSettings.icon_theme) ||
     editDebugLoggingEnabled.value !== settingsStore.desktopSettings.debug_logging_enabled ||
     editMetadataCacheMaxMemoryMb.value !== settingsStore.desktopSettings.metadata_cache_max_memory_mb ||
     editDuckDbWorkerProcessIsolation.value !== settingsStore.desktopSettings.duckdb_worker_process_isolation ||
@@ -3277,7 +3281,7 @@ async function persistSettings() {
     linux_floating_frame_enabled: editLinuxFloatingFrameEnabled.value,
     quit_on_close: editQuitOnClose.value,
     close_action_prompted: desktopCloseBehaviorResetPending.value ? false : true,
-    icon_theme: editIconTheme.value,
+    icon_theme: isMacOS() && editDockIconFollowsSystem.value ? settingsStore.desktopSettings.icon_theme : editIconTheme.value,
     debug_logging_enabled: editDebugLoggingEnabled.value,
     metadata_cache_max_memory_mb: metadataCacheMaxMemoryMb,
     duckdb_worker_process_isolation: editDuckDbWorkerProcessIsolation.value,
@@ -3451,6 +3455,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editColorizeConnectionSidebar.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionSidebar;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
     editColorizeConnectionTabsScope.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
+    editDockIconFollowsSystem.value = DEFAULT_EDITOR_SETTINGS.dockIconFollowsSystem;
     editTabGroupMode.value = DEFAULT_EDITOR_SETTINGS.tabGroupMode;
     editTabSortMode.value = DEFAULT_EDITOR_SETTINGS.tabSortMode;
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
@@ -11208,7 +11213,11 @@ onUnmounted(() => {
 
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
-                <div class="settings-appearance-choice-grid settings-icon-theme-grid">
+                <div v-if="isMacOS()" class="flex items-center justify-between gap-4">
+                  <Label for="dock-icon-auto">{{ t("settings.dockIconFollowsSystem") }}</Label>
+                  <Switch id="dock-icon-auto" v-model="editDockIconFollowsSystem" />
+                </div>
+                <div v-if="!isMacOS() || !editDockIconFollowsSystem" class="settings-appearance-choice-grid settings-icon-theme-grid">
                   <Button type="button" variant="outline" class="settings-choice-card h-auto min-w-0 justify-start overflow-hidden whitespace-normal border p-3" :class="editIconTheme === 'default' ? 'dbx-choice-selected' : ''" @click="setIconTheme('default')">
                     <div class="flex w-full min-w-0 items-center gap-3 text-left">
                       <img :src="webPath('/icon-preview-default.png')" alt="DBX" class="h-12 w-12 shrink-0" />

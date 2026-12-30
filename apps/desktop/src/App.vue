@@ -132,6 +132,7 @@ import { executionDeadlineOverride, resolveExecutableSql, resolveExecutableSqlWi
 import { uuid } from "@/lib/common/utils";
 import { getPlatform, isMacOS, isWindows } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { followDockAppearance } from "@/lib/settings/dockAppearance";
 import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { localSqlSaveFileName } from "@/lib/sql/localSqlSaveFileName";
@@ -391,7 +392,7 @@ function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
       : undefined;
   toast(message, duration, action);
 }
-const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
+const { isDark, systemPrefersDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
 const trackedUpdateTaskCount = computed(() => countActiveUpdateBlockingTasks(activeBackgroundTaskCount.value, queryStore.tabs));
@@ -442,6 +443,14 @@ const componentUpdates = useComponentUpdates({ isDesktop: isDesktop || isUpdateP
 const windowContext = resolveWindowContext();
 const isDetachedWindowContext = windowContext.kind === "detached-tab";
 const detachedContextTabId = windowContext.kind === "detached-tab" ? windowContext.tabId : undefined;
+if (isDesktop && isMacOS() && windowContext.kind === "main") {
+  followDockAppearance(
+    () => settingsStore.isDesktopSettingsLoaded && settingsStore.editorSettings.dockIconFollowsSystem,
+    () => systemPrefersDark.value,
+    () => settingsStore.desktopSettings.icon_theme,
+    (icon_theme) => settingsStore.updateDesktopSettings({ icon_theme }),
+  );
+}
 let updateWindowReady = false;
 let updatePreparation: Awaited<ReturnType<typeof setupUpdatePreparation>> | undefined;
 const translateUpdateSurface: UpdateConfigTranslator = (key, named) => (named ? t(key, named) : t(key));

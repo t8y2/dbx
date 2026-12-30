@@ -11674,6 +11674,7 @@ export default {
     tabMaxWidthWide: "Wide (320px)",
     iconTheme: "Icon and logo style",
     iconThemeDefault: "Default",
+    dockIconFollowsSystem: "Match Dock icon to system appearance",
     iconThemeDefaultDescription: "Use the color DBX app icon.",
     iconThemeBlack: "Black",
     iconThemeBlackDescription: "Use the black DBX logo in the app.",

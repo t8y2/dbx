@@ -81,6 +81,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "colorizeConnectionSidebar",
   "colorizeConnectionTabs",
   "colorizeConnectionTabsScope",
+  "dockIconFollowsSystem",
   "tabGroupMode",
   "tabSortMode",
   "tabMaxWidth",

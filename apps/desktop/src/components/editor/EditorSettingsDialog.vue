@@ -435,6 +435,7 @@ import {
   type EditorSettingsDraftKey,
   type EditorSettingsImportPatch,
 } from "@/lib/settings/editorSettingsDraft";
+import { loadSqlGlobalVariables, parseSqlGlobalVariables, saveSqlGlobalVariables } from "@/lib/sql/sqlGlobalVariables";
 import { applyEditorSettingsDraftToRefs, type EditorSettingsDraftRefMap } from "@/lib/settings/applyEditorSettingsDraft";
 import { pickTransferableDesktopSettings, serializeSettingsTransfer, sortTransferCategories, transferCategoryForKey, type SettingsTransferCategoryId, type SettingsTransferExtras, type TransferableDesktopSettings, type TransferableDesktopSettingsKey } from "@/lib/settings/settingsTransfer";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -1064,6 +1065,10 @@ const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns
 const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
 const editTableColumnTemplateRows = ref<TableColumnTemplateGridRow[]>(tableColumnTemplateRowsFromSettings(settingsStore.editorSettings.tableColumnTemplateFields));
 const editTableColumnTemplateDatabaseType = ref<DatabaseType>(TABLE_COLUMN_TEMPLATE_DATABASE_TYPES[0] ?? "mysql");
+const savedSqlGlobalVariables = ref("");
+const editSqlGlobalVariables = ref("");
+const sqlGlobalVariablesChanged = computed(() => editSqlGlobalVariables.value !== savedSqlGlobalVariables.value);
+const sqlGlobalVariablesInvalid = computed(() => sqlGlobalVariablesChanged.value && !parseSqlGlobalVariables(editSqlGlobalVariables.value));
 const editSqlVariableSubstitutionEnabled = ref(settingsStore.editorSettings.sqlVariableSubstitutionEnabled);
 const editSqlVariableSyntaxOverrides = ref<SqlVariableSyntaxOverrides>(normalizeSqlVariableSyntaxOverrides(settingsStore.editorSettings.sqlVariableSyntaxOverrides));
 const editSqlVariableSyntaxDatabaseType = ref<DatabaseType>(SQL_VARIABLE_SYNTAX_DATABASE_TYPES[0] ?? "mysql");
@@ -2902,6 +2907,8 @@ watch(
   (open) => {
     if (open) {
       syncEditorSettingsDraftFromStore();
+      savedSqlGlobalVariables.value = loadSqlGlobalVariables();
+      editSqlGlobalVariables.value = savedSqlGlobalVariables.value;
       void historyRetention.load();
       void mcpHistoryRetention.load();
       editShowTrayIcon.value = settingsStore.desktopSettings.show_tray_icon;
@@ -3181,7 +3188,16 @@ const queryResultRowLimitDraftTouched = computed(
 );
 const hasBlockingQueryResultRowLimit = computed(() => queryResultRowLimitViolated.value && queryResultRowLimitDraftTouched.value);
 const hasApplyBlocker = computed(
-  () => historyRetention.invalid.value || mcpHistoryRetention.invalid.value || historyRetentionSaving.value || mcpHistoryRetentionSaving.value || hasBlockingShortcutConflicts.value || hasBlockingFormatterConfig.value || hasBlockingQueryResultRowLimit.value || preferredTableAliasInvalid.value,
+  () =>
+    historyRetention.invalid.value ||
+    mcpHistoryRetention.invalid.value ||
+    historyRetentionSaving.value ||
+    mcpHistoryRetentionSaving.value ||
+    hasBlockingShortcutConflicts.value ||
+    hasBlockingFormatterConfig.value ||
+    hasBlockingQueryResultRowLimit.value ||
+    preferredTableAliasInvalid.value ||
+    sqlGlobalVariablesInvalid.value,
 );
 
 async function cleanupMcpHistory() {
@@ -3203,6 +3219,7 @@ function hasChanges(): boolean {
     mcpHistoryRetention.changed.value ||
     hasImportedSettingsPendingApply.value ||
     hasEditorDraftChanges.value ||
+    sqlGlobalVariablesChanged.value ||
     editLinuxFloatingFrameEnabled.value !== (settingsStore.desktopSettings.linux_floating_frame_enabled ?? true) ||
     editShowTrayIcon.value !== settingsStore.desktopSettings.show_tray_icon ||
     editMinimizeToTrayOnStart.value !== settingsStore.desktopSettings.minimize_to_tray_on_start ||
@@ -3296,6 +3313,10 @@ async function persistSettings() {
     await connectionStore.refreshSidebarObjectPagination();
   }
   await commitMcpPolicyDraft();
+  if (sqlGlobalVariablesChanged.value) {
+    if (!saveSqlGlobalVariables(editSqlGlobalVariables.value)) throw new Error(t("settings.sqlGlobalVariablesSaveError"));
+    savedSqlGlobalVariables.value = editSqlGlobalVariables.value;
+  }
 }
 
 function applySettingsErrorToast(error: unknown) {
@@ -3422,6 +3443,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTableHoverLookupMode.value = DEFAULT_EDITOR_SETTINGS.tableHoverLookupMode;
     editExternalSqlEditorMaxMb.value = DEFAULT_EDITOR_SETTINGS.externalSqlEditorMaxMb;
     editClickTableNavigationTarget.value = DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
+    editSqlGlobalVariables.value = "";
     editSqlVariableSubstitutionEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlVariableSubstitutionEnabled;
     editSqlVariableSyntaxOverrides.value = normalizeSqlVariableSyntaxOverrides(DEFAULT_EDITOR_SETTINGS.sqlVariableSyntaxOverrides);
   } else if (tab === "formatter") {
@@ -3680,6 +3702,7 @@ function resetAllDefaults() {
   editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
   editSavedSqlOpenTargetMode.value = DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode;
   editAiSqlApplyTargetMode.value = DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode;
+  editSqlGlobalVariables.value = "";
   editSqlVariableSubstitutionEnabled.value = DEFAULT_EDITOR_SETTINGS.sqlVariableSubstitutionEnabled;
   editSqlVariableSyntaxOverrides.value = normalizeSqlVariableSyntaxOverrides(DEFAULT_EDITOR_SETTINGS.sqlVariableSyntaxOverrides);
   editWelcomePageMode.value = DEFAULT_EDITOR_SETTINGS.welcomePageMode;
@@ -10532,6 +10555,21 @@ onUnmounted(() => {
                       </SelectContent>
                     </Select>
                   </div>
+                </div>
+                <div class="settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="sql-global-variables">{{ t("settings.sqlGlobalVariables") }}</Label>
+                  <p id="sql-global-variables-help" class="text-xs text-muted-foreground">{{ t("settings.sqlGlobalVariablesHint", { token: SQL_VARIABLE_SYNTAX_TOKENS.shell }) }}</p>
+                  <textarea
+                    id="sql-global-variables"
+                    v-model="editSqlGlobalVariables"
+                    rows="3"
+                    class="w-full rounded-md border bg-background p-2 font-mono text-sm"
+                    placeholder="dev=demo_schema"
+                    spellcheck="false"
+                    :aria-invalid="sqlGlobalVariablesInvalid"
+                    :aria-describedby="sqlGlobalVariablesInvalid ? 'sql-global-variables-error' : 'sql-global-variables-help'"
+                  />
+                  <p v-if="sqlGlobalVariablesInvalid" id="sql-global-variables-error" class="text-xs text-destructive">{{ t("settings.sqlGlobalVariablesInvalid") }}</p>
                 </div>
                 <div class="grid gap-3 md:grid-cols-2">
                   <div v-for="key in SQL_VARIABLE_SYNTAX_KEYS" :key="key" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2" :class="{ 'opacity-50': !editSqlVariableSubstitutionEnabled }">

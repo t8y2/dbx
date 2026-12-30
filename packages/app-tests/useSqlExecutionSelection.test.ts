@@ -366,3 +366,28 @@ test.each(["SELECT 1--1", "SELECT a$tag$ FROM t", 'SELECT "a\\"b"'])("a routed m
     ],
   );
 });
+
+test.each([
+  { scope: "仅剩未配置参数", data: "dev=demo", enabled: true, expected: "demo" },
+  { scope: "语法开关关闭", data: "dev=demo", enabled: false, expected: "${dev}" },
+  { scope: "配置无效", data: "dev=demo\ndev=duplicate", enabled: true, expected: "${dev}" },
+])("全局变量和普通参数混用时保留弹窗与原语法开关（$scope）", async ({ data, enabled, expected }) => {
+  const config = connection();
+  const sql = "SELECT * FROM ${dev}.orders WHERE id=:id";
+  const tab = { id: "source", connectionId: config.id, database: "app", title: "SQL", sql, mode: "query" };
+  const store = useQueryStore();
+  store.tabs.push(tab as any);
+  useConnectionStore().connections = [config] as any;
+  useSettingsStore().editorSettings.sqlVariableSyntaxOverrides = { mysql: { shell: enabled } };
+  localStorage.setItem("dbx-sql-global-variables", data);
+  const execution = useSqlExecution({ activeTab: computed(() => tab as any), activeConnection: computed(() => config as any), executableSql: computed(() => sql), activeOutputView: ref("result") });
+  const run = vi.spyOn(store, "executeCurrentSql").mockResolvedValue(undefined);
+  await execution.tryExecute();
+  assert.equal(execution.showSqlParameterDialog.value, true);
+  assert.equal(execution.sqlParameterSourceSql.value, "SELECT * FROM " + expected + ".orders WHERE id=:id");
+  assert.deepEqual(
+    execution.sqlParameterNames.value.map(({ name }) => name),
+    enabled && expected === "${dev}" ? ["dev", "id"] : ["id"],
+  );
+  assert.equal(run.mock.calls.length, 0);
+});

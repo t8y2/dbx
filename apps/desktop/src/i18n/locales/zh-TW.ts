@@ -11110,6 +11110,9 @@ export default withEnglishFallback({
     dataGridTypeColorSchemeLight: "淺色主題配色",
     dataGridTypeColorSchemeDark: "深色主題配色",
     dataGridTypeColorSchemeBuiltIn: "內建配色",
+    nonTabularAuto: "自動",
+    nonTabularOutputDescription: "單條 SQL 未傳回結果集時，自動模式會依語句與訊息選擇檢視。沒有訊息時顯示摘要。",
+    nonTabularOutput: "無表格結果時預設顯示",
   },
   driverStore: {
     jreDirRemoveFailed: "無法刪除舊的 JRE 目錄：{path}（原始錯誤：{error}）",

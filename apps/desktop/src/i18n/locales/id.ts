@@ -11350,6 +11350,9 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Di DuckDB, perluas referensi $name melalui deklarasi variabel inline.",
     dataGridAutoLoadTableText: "Muat otomatis teks lengkap halaman saat ini",
     dataGridAutoLoadTableTextDescription: "Saat menelusuri data tabel, muat otomatis konten lengkap teks panjang pada halaman saat ini. Pada halaman besar, ini dapat meningkatkan waktu pemuatan dan penggunaan memori.",
+    nonTabularAuto: "Otomatis",
+    nonTabularOutputDescription: "Saat satu pernyataan SQL tidak mengembalikan kumpulan hasil, mode otomatis memilih tampilan berdasarkan pernyataan dan pesan. Jika tidak ada pesan, tampilkan ringkasan.",
+    nonTabularOutput: "Tampilan default saat tidak ada hasil tabel",
   },
   driverStore: {
     jreDirRemoveFailed: "Gagal menghapus direktori JRE lama: {path} (galat asli: {error})",

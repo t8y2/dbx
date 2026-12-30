@@ -10413,6 +10413,9 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "DuckDB'de satır içi değişken bildirimiyle $name başvurularını genişletir.",
     dataGridAutoLoadTableText: "Geçerli sayfanın tam metnini otomatik olarak yükle",
     dataGridAutoLoadTableTextDescription: "Tablo verilerine göz atarken geçerli sayfadaki uzun metinlerin tam içeriğini otomatik olarak yükle. Büyük sayfalarda yükleme süresini ve bellek kullanımını artırabilir.",
+    nonTabularAuto: "Otomatik",
+    nonTabularOutputDescription: "Tek bir SQL sonuç kümesi döndürmediğinde otomatik mod, ifadeye ve mesaja göre görünüm seçer. Mesaj yoksa özet gösterilir.",
+    nonTabularOutput: "Tablo sonucu olmadığında varsayılan gösterim",
   },
   driverStore: {
     jreDirRemoveFailed: "Eski JRE dizini kaldırılamadı: {path} (özgün hata: {error})",

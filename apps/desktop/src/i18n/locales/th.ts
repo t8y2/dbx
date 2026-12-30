@@ -13978,6 +13978,9 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "ขยายการอ้างอิง $name ผ่านการประกาศตัวแปรแบบอินไลน์ใน DuckDB",
     dataGridAutoLoadTableText: "โหลดข้อความเต็มของหน้าปัจจุบันอัตโนมัติ",
     dataGridAutoLoadTableTextDescription: "เมื่อเรียกดูข้อมูลในตาราง จะโหลดเนื้อหาเต็มของข้อความยาวในหน้าปัจจุบันโดยอัตโนมัติ เมื่อพบหน้าขนาดใหญ่อาจทำให้เวลาโหลดและการใช้หน่วยความจำเพิ่มขึ้น",
+    nonTabularAuto: "อัตโนมัติ",
+    nonTabularOutputDescription: "เมื่อ SQL เดียวไม่ส่งคืนชุดผลลัพธ์ โหมดอัตโนมัติจะเลือกมุมมองตามคำสั่งและข้อความ หากไม่มีข้อความจะแสดงสรุป",
+    nonTabularOutput: "แสดงเป็นค่าเริ่มต้นเมื่อไม่มีผลลัพธ์เป็นตาราง",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

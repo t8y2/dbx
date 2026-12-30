@@ -12693,6 +12693,9 @@ export default withEnglishFallback({
     sqlVariableSyntax_dollarDescription: "Dans DuckDB, développe les références $name via des déclarations de variables en ligne.",
     dataGridAutoLoadTableText: "Charger automatiquement le texte complet de la page actuelle",
     dataGridAutoLoadTableTextDescription: "Lorsque vous parcourez les données d'une table, charge automatiquement le contenu intégral des textes longs de la page actuelle. Pour les pages volumineuses, cela peut augmenter le temps de chargement et la consommation de mémoire.",
+    nonTabularAuto: "Automatique",
+    nonTabularOutputDescription: "Lorsqu'une requête SQL unique ne renvoie aucun jeu de résultats, le mode Automatique choisit la vue en fonction de l'instruction et des messages. En l'absence de message, un résumé s'affiche.",
+    nonTabularOutput: "Affichage par défaut sans résultat tabulaire",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

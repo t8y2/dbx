@@ -117,6 +117,7 @@ export type ShortcutActionId =
   | "toggleTranspose"
   | "cancelSearch"
   | "toggleSidebar"
+  | "toggleActiveConnectionFilter"
   | "toggleZenMode"
   | "copySidebarSelection"
   | "pasteSidebarSelection"
@@ -949,6 +950,13 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     labelKey: "settings.shortcutToggleZenMode",
     scope: "global",
     defaultShortcut: "Shift+Mod+F12",
+  },
+  {
+    id: "toggleActiveConnectionFilter",
+    labelKey: "sidebar.showActiveConnectionsOnly",
+    scope: "global",
+    // Leave unassigned by default. Some WebViews reserve F12 for DevTools.
+    defaultShortcut: "",
   },
   {
     id: "disconnectAllActiveConnections",

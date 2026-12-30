@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { useId } from "vue";
 import { useI18n } from "vue-i18n";
+import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 
 defineProps<{
   activeConnectionCount: number;
   pressed: boolean;
+  shortcut?: string;
 }>();
 
 const emit = defineEmits<{
@@ -17,7 +19,7 @@ const activeConnectionStatusId = useId();
 </script>
 
 <template>
-  <LightTooltip :text="t('sidebar.showActiveConnectionsOnly')" side="top" :delay="300" nowrap>
+  <LightTooltip :text="formatShortcutTooltip(t('sidebar.showActiveConnectionsOnly'), shortcut)" side="top" :delay="300" nowrap>
     <button
       type="button"
       data-active-connection-filter

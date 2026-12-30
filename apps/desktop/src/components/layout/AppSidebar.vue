@@ -144,6 +144,10 @@ function locateTabInSidebar(tab: QueryTab) {
   return connectionTreeRef.value?.locateTabInSidebar(tab);
 }
 
+function toggleActiveConnectionFilter() {
+  connectionTreeRef.value?.toggleActiveConnectionFilter();
+}
+
 function disconnectAllActiveConnections() {
   return connectionTreeRef.value?.disconnectAllActiveConnections();
 }
@@ -239,7 +243,7 @@ async function focusSelectedNode() {
   await connectionTreeRef.value?.focusSelectedNode?.();
 }
 
-defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, focusSelectedNode, openTableStructureForSelection, refreshSidebar, refreshTree });
+defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, toggleActiveConnectionFilter, focusSelectedNode, openTableStructureForSelection, refreshSidebar, refreshTree });
 </script>
 
 <template>

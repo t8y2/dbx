@@ -198,6 +198,7 @@ import {
   isFocusSqlEditorShortcut,
   isToggleAiPanelShortcut,
   isToggleSidebarShortcut,
+  isToggleActiveConnectionFilterShortcut,
   isToggleZenModeShortcut,
   isZoomInShortcut,
   isZoomOutShortcut,
@@ -5641,6 +5642,12 @@ async function handleKeydown(e: KeyboardEvent) {
   if (!showSettingsPage.value && !showPluginCenter.value && !showDriverStore.value) {
     const target = e.target instanceof Element ? e.target : null;
     const canUseShortcut = !target?.closest('[role="dialog"], [role="alertdialog"], input, textarea, [contenteditable="true"]:not(.cm-content)');
+    if (canUseShortcut && appSidebarRef.value && connectionStore.connectedIds.size && isToggleActiveConnectionFilterShortcut(e, shortcuts)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) appSidebarRef.value.toggleActiveConnectionFilter();
+      return;
+    }
     if (!e.repeat && canUseShortcut && isCommitTransactionShortcut(e, shortcuts) && contentAreaRef.value?.commitTransaction()) {
       e.preventDefault();
       e.stopPropagation();

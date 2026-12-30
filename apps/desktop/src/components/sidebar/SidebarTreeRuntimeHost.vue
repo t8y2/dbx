@@ -572,7 +572,7 @@ const damengInvalidTarget = shallowRef<ReturnType<typeof damengInvalidObjectsTar
 const damengInvalidConnection = computed(() => {
   const target = damengInvalidTarget.value;
   const connection = target && connectionStore.getConfig(target.connectionId);
-  return connection?.db_type === "dameng" && !connectionIsEffectivelyReadOnly(connection) ? connection : undefined;
+  return connection && effectiveDatabaseTypeForConnection(connection) === "dameng" && !connectionIsEffectivelyReadOnly(connection) ? connection : undefined;
 });
 
 function openDamengInvalidSource(object: OracleInvalidObject) {
@@ -10562,6 +10562,7 @@ defineExpose({
       }
     "
     @open-source="openDamengInvalidSource"
+    @compile-finished="({ connectionId, database, schema }) => connectionStore.refreshObjectListTreeNode(connectionId, database, schema)"
   />
   <OracleTableGrantsDialog v-if="oracleTableGrantsTarget" :target="oracleTableGrantsTarget" @close="oracleTableGrantsTarget = null" />
   <Dialog

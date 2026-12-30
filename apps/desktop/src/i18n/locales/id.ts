@@ -11617,7 +11617,7 @@ export default withEnglishFallback({
     oneShotBackup: "Cadangkan sekarang",
     oneShotDescription: "Jalankan pencadangan database satu kali. Hasilnya akan muncul di riwayat pencadangan setelah selesai.",
     startBackup: "Mulai pencadangan",
-    noSupportedConnections: "Buat koneksi MySQL atau PostgreSQL sebelum menambahkan jadwal pencadangan.",
+    noSupportedConnections: "Buat koneksi MySQL, PostgreSQL, openGauss, KingbaseES atau Dameng sebelum menambahkan jadwal pencadangan.",
     editSchedule: "Edit jadwal",
     defaultScheduleName: "Pencadangan database",
     oneShotName: "Pencadangan satu kali",

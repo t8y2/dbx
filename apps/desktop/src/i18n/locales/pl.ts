@@ -11679,7 +11679,7 @@ export default withEnglishFallback({
     oneShotBackup: "Utwórz kopię teraz",
     oneShotDescription: "Wykonaj jednorazową kopię zapasową bazy danych. Pojawi się ona w historii po zakończeniu.",
     startBackup: "Rozpocznij tworzenie kopii",
-    noSupportedConnections: "Utwórz połączenie MySQL lub PostgreSQL przed dodaniem harmonogramu kopii.",
+    noSupportedConnections: "Utwórz połączenie MySQL, PostgreSQL, openGauss, KingbaseES lub Dameng przed dodaniem harmonogramu kopii.",
     editSchedule: "Edytuj harmonogram",
     defaultScheduleName: "Kopia bazy danych",
     oneShotName: "Kopia jednorazowa",

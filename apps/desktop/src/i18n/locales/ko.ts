@@ -12378,7 +12378,7 @@ export default withEnglishFallback({
     title: "데이터베이스 백업",
     schedules: "백업 일정",
     addSchedule: "일정 추가",
-    noSupportedConnections: "백업 일정을 추가하려면 먼저 MySQL 또는 PostgreSQL 연결을 만들어 주세요.",
+    noSupportedConnections: "백업 일정을 추가하려면 먼저 MySQL, PostgreSQL, openGauss, KingbaseES 또는 Dameng 연결을 만들어 주세요.",
     editSchedule: "일정 편집",
     defaultScheduleName: "데이터베이스 백업",
     noSchedules: "백업 일정이 없습니다",

@@ -14653,7 +14653,7 @@ export default withEnglishFallback({
     title: "データベースバックアップ",
     schedules: "バックアップスケジュール",
     addSchedule: "新規スケジュール",
-    noSupportedConnections: "バックアップスケジュールを追加するには、先に MySQL または PostgreSQL 接続を作成してください。",
+    noSupportedConnections: "バックアップスケジュールを追加するには、先に MySQL、PostgreSQL、openGauss、KingbaseES または Dameng 接続を作成してください。",
     editSchedule: "スケジュール編集",
     defaultScheduleName: "データベースバックアップ",
     noSchedules: "バックアップスケジュールがありません",

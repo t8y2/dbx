@@ -14885,7 +14885,7 @@ export default withEnglishFallback({
     title: "Copia de seguridad de la base de datos",
     schedules: "Planes de copia de seguridad",
     addSchedule: "Nuevo plan",
-    noSupportedConnections: "Crea una conexión MySQL o PostgreSQL antes de añadir un plan de copia de seguridad.",
+    noSupportedConnections: "Crea una conexión MySQL, PostgreSQL, openGauss, KingbaseES o Dameng antes de añadir un plan de copia de seguridad.",
     editSchedule: "Editar plan",
     defaultScheduleName: "Copia de seguridad de la base de datos",
     noSchedules: "No hay planes de copia de seguridad",

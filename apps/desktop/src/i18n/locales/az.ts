@@ -10785,7 +10785,7 @@ export default withEnglishFallback({
     oneShotBackup: "İndi ehtiyat nüsxə yarat",
     oneShotDescription: "Verilənlər bazasının birdəfəlik ehtiyat nüsxəsini yaradın. Tamamlandıqda ehtiyat nüsxələmə tarixçəsində görünəcək.",
     startBackup: "Ehtiyat nüsxələməni başlat",
-    noSupportedConnections: "Ehtiyat nüsxələmə cədvəli əlavə etməzdən əvvəl MySQL və ya PostgreSQL əlaqəsi yaradın.",
+    noSupportedConnections: "Ehtiyat nüsxələmə cədvəli əlavə etməzdən əvvəl MySQL, PostgreSQL, openGauss, KingbaseES və ya Dameng əlaqəsi yaradın.",
     editSchedule: "Cədvəli redaktə et",
     defaultScheduleName: "Verilənlər bazasının ehtiyat nüsxəsi",
     oneShotName: "Birdəfəlik ehtiyat nüsxə",

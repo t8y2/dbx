@@ -14176,7 +14176,7 @@ export default withEnglishFallback({
     title: "資料庫備份",
     schedules: "備份計畫",
     addSchedule: "新建計畫",
-    noSupportedConnections: "請先建立 MySQL 或 PostgreSQL 連線，再新增備份計畫。",
+    noSupportedConnections: "請先建立 MySQL、PostgreSQL、openGauss、人大金倉 或 達夢 連線，再新增備份計畫。",
     editSchedule: "編輯計畫",
     defaultScheduleName: "資料庫備份",
     noSchedules: "暫無備份計畫",

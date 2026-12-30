@@ -306,11 +306,30 @@ test("explicit backup databases fail when any configured target is missing", () 
   assert.throws(() => resolveScheduledDatabaseBackupTargets(["app", "renamed"], ["app"]), /renamed/);
 });
 
+test("Kingbase and Dameng support SQL and gzip backups but never Navicat archives", () => {
+  for (const type of ["kingbase", "dameng"] as const) {
+    assert.equal(supportsScheduledDatabaseBackup(type), true);
+    assert.equal(supportsNavicatBackupFormat([type]), false);
+    assert.equal(supportsNavicatBackupFormat(["postgres", type]), false);
+    for (const format of ["none", "gzip"] as const) {
+      const config = normalizeDatabaseBackupSchedule(schedule({ connectionId: type, outputCompression: format }));
+      assert.equal(config?.outputCompression, format);
+    }
+  }
+});
+
+test("Kingbase and Dameng do not allow automatic or explicit system backup targets", () => {
+  assert.deepEqual(resolveScheduledDatabaseBackupTargets([], ["TEMPLATE0", "app", "template1"], "kingbase"), ["app"]);
+  assert.throws(() => resolveScheduledDatabaseBackupTargets(["template1"], ["app", "template1"], "kingbase"), /template1/);
+  assert.deepEqual(resolveScheduledDatabaseBackupTargets([], ["SYS", "Sales", "SYSDBA", "SYS_DBA", "SYSTEM", "sales"], "dameng"), ["Sales", "sales"]);
+  assert.throws(() => resolveScheduledDatabaseBackupTargets(["SYSDBA"], ["SYSDBA", "Sales"], "dameng"), /SYSDBA/);
+});
+
 test("scheduled backups are limited to databases with consistent snapshot support", () => {
   assert.equal(supportsScheduledDatabaseBackup("postgres"), true);
   assert.equal(supportsScheduledDatabaseBackup("mysql"), true);
   assert.equal(supportsScheduledDatabaseBackup("opengauss"), true);
-  assert.equal(supportsScheduledDatabaseBackup("dameng"), false);
+  assert.equal(supportsScheduledDatabaseBackup("oracle"), false);
   assert.equal(supportsScheduledDatabaseBackup("sqlite"), false);
   assert.equal(supportsScheduledDatabaseBackup("sqlserver"), false);
 });

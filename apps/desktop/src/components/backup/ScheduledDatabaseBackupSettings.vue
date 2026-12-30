@@ -39,7 +39,7 @@ import { databaseBackupTableSelectionScopeKey, normalizeDatabaseBackupTableTarge
 import { getLastBackupDirectory, setLastBackupDirectory } from "@/lib/export/exportPath";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import { fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
+import { listDatabaseBackupTargets } from "@/lib/backup/databaseBackupMetadata";
 
 const { t, locale } = useI18n();
 const { toast } = useToast();
@@ -477,8 +477,7 @@ async function loadDatabases(dialog: BackupDialogKind, targetDraft: DatabaseBack
   try {
     const loadNames = async () => {
       await connectionStore.ensureConnected(connectionId);
-      const config = connectionStore.getConfig(connectionId);
-      return config?.db_type === "dameng" ? await fetchNamespaceOptionsForConnection(connectionId, config) : (await api.listDatabases(connectionId)).map((database) => database.name);
+      return listDatabaseBackupTargets(connectionId, connectionStore.getConfig(connectionId));
     };
     let names: string[];
     try {

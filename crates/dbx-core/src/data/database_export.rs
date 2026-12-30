@@ -3718,6 +3718,65 @@ const POSTGRES_BACKUP_SCHEMAS_SQL: &str = "SELECT n.nspname FROM pg_catalog.pg_n
      AND n.nspname NOT LIKE 'pg_temp_%' \
      AND pg_catalog.has_schema_privilege(n.oid, 'USAGE') ORDER BY n.nspname";
 
+fn dameng_backup_auto_reconnect(params: &str) -> bool {
+    // The JDBC driver can silently switch sessions below the DBX agent.
+    // A scheduled transaction must fail instead of resuming on a new session.
+    let decoded = percent_encoding::percent_decode_str(params).decode_utf8_lossy();
+    decoded.split(['?', '&', ';']).any(|part| {
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        matches!(key.trim().to_ascii_lowercase().as_str(), "autoreconnect" | "reconnect" | "doswitch")
+            && !matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off")
+    })
+}
+
+pub(crate) fn agent_user_schema(kind: DatabaseType, name: &str) -> bool {
+    if name.trim().is_empty() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    match kind {
+        DatabaseType::Dameng => !matches!(
+            lower.as_str(),
+            "_sys_statistics"
+                | "ctisys"
+                | "dba"
+                | "sys"
+                | "sys_dba"
+                | "sys_phm"
+                | "sysauditor"
+                | "sysdba"
+                | "sysdbo"
+                | "syssso"
+                | "system"
+        ),
+        DatabaseType::Kingbase => {
+            !matches!(
+                lower.as_str(),
+                "anon"
+                    | "dbms_job"
+                    | "dbms_scheduler"
+                    | "dbms_sql"
+                    | "information_schema"
+                    | "kdb_schedule"
+                    | "perf"
+                    | "pg_bitmapindex"
+                    | "pg_catalog"
+                    | "pg_toast"
+                    | "src_restrict"
+                    | "sys"
+                    | "sys_catalog"
+                    | "sys_hm"
+                    | "sysaudit"
+                    | "sysmac"
+                    | "wmsys"
+            ) && !["dbms_", "pg_temp_", "pg_toast_temp_", "sys_temp_", "sys_toast_temp_", "xlog_"]
+                .iter()
+                .any(|prefix| lower.starts_with(prefix))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) async fn list_database_backup_schemas_core(
     state: &crate::connection::AppState,
     connection_id: &str,
@@ -3730,6 +3789,19 @@ pub(crate) async fn list_database_backup_schemas_core(
         .get(connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
+    if db_type == DatabaseType::Kingbase {
+        let mut names = crate::schema::list_schemas_core(state, connection_id, database).await?;
+        names.retain(|name| agent_user_schema(db_type, name));
+        if names.iter().any(|name| name.trim() != name) {
+            return Err("Cannot resolve a Kingbase schema with leading or trailing spaces".into());
+        }
+        names.sort();
+        names.dedup();
+        return Ok(names);
+    }
+    if db_type == DatabaseType::Dameng && !agent_user_schema(db_type, database) {
+        return Err("A user schema is required for Dameng backups".into());
+    }
     if !matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
         return Ok(vec![database.to_string()]);
     }
@@ -3764,18 +3836,39 @@ pub async fn begin_database_backup_snapshot_core_for_export(
         crate::query::mysql_data_charset_policy::EXPORT_UNSUPPORTED,
     )
     .await?;
-    let db_type = state
-        .configs
-        .read()
-        .await
-        .get(connection_id)
-        .map(|config| config.db_type)
-        .ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
-    if !matches!(db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::OpenGauss) {
-        return Err(
-            "Consistent database backup snapshots are only supported for MySQL, PostgreSQL, and openGauss".to_string()
-        );
+    let db_type = {
+        let configs = state.configs.read().await;
+        let config =
+            configs.get(connection_id).ok_or_else(|| format!("Connection config not found: {connection_id}"))?;
+        if config.db_type == DatabaseType::Dameng
+            && config.url_params.as_deref().is_some_and(dameng_backup_auto_reconnect)
+        {
+            return Err("Disable automatic JDBC reconnection before starting a Dameng backup".into());
+        }
+        config.db_type
+    };
+    if !matches!(
+        db_type,
+        DatabaseType::Mysql
+            | DatabaseType::Postgres
+            | DatabaseType::OpenGauss
+            | DatabaseType::Kingbase
+            | DatabaseType::Dameng
+    ) {
+        return Err("This connection does not support consistent database backup snapshots".to_string());
     }
+    // Discover schemas before opening the agent snapshot. Metadata requests
+    // must never execute on (or replace) the pinned data connection.
+    let agent_schemas = if matches!(db_type, DatabaseType::Kingbase | DatabaseType::Dameng) {
+        if db_type == DatabaseType::Kingbase
+            && matches!(database.to_ascii_lowercase().as_str(), "template0" | "template1")
+        {
+            return Err("Cannot back up a Kingbase template database".into());
+        }
+        Some(list_database_backup_schemas_core(state, connection_id, database).await?)
+    } else {
+        None
+    };
 
     let session_id = if let Some(export_id) = export_id {
         // Do not use `await_export_operation` here: if the transaction is
@@ -3804,7 +3897,9 @@ pub async fn begin_database_backup_snapshot_core_for_export(
         crate::query::begin_database_backup_snapshot(state, connection_id, database).await?
     };
 
-    let schemas_result = if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+    let schemas_result = if let Some(names) = agent_schemas {
+        Ok(names)
+    } else if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
         let operation = crate::query::execute_in_manual_transaction(
             state,
             &session_id,
@@ -4034,9 +4129,9 @@ fn remaining_rows_under_limit(row_limit: Option<u64>, exported: u64) -> Option<u
 /// Appends an optional sort order and a server-side row cap to the export's
 /// self-generated snapshot SELECT. The statement is always a plain
 /// `SELECT ... FROM ...` built by [`database_export_select_sql`], and the
-/// snapshot path only streams MySQL / PostgreSQL manual transactions (the other
-/// transaction kinds are rejected before any SQL runs), so both clauses are
-/// valid for every engine that reaches it. Combined with the batch-budget guard
+/// scheduled Kingbase/Dameng backups always use an uncapped SELECT. For capped
+/// MySQL / PostgreSQL exports both clauses are supported by the server.
+/// Combined with the batch-budget guard
 /// this bounds the query result, the written rows, and — with the sort column —
 /// keeps the capped rows in the requested order.
 fn append_snapshot_order_and_limit(sql: &str, order_by: Option<&str>, remaining: usize) -> String {
@@ -6819,6 +6914,12 @@ async fn export_database_sql_core_inner_with_phases(
                 }
             }
 
+            if col_names.is_empty()
+                && request.snapshot_session_id.is_some()
+                && matches!(db_type, DatabaseType::Dameng | DatabaseType::Kingbase)
+            {
+                return Err(format!("No column metadata available for backup table {table_name}"));
+            }
             if !col_names.is_empty() {
                 let primary_keys = columns
                     .iter()
@@ -6833,6 +6934,12 @@ async fn export_database_sql_core_inner_with_phases(
                     !primary_keys.is_empty() && primary_key_indices.len() == primary_keys.len();
 
                 if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
+                    let agent_snapshot = matches!(db_type, DatabaseType::Kingbase | DatabaseType::Dameng);
+                    if agent_snapshot {
+                        for ty in col_types.iter().flatten() {
+                            crate::query::backup_agent::validate_column_type(ty)?;
+                        }
+                    }
                     // #14750: cap the self-generated snapshot SELECT so the engine stops
                     // sending rows at the limit instead of streaming the whole table to
                     // satisfy connection reuse. The batch guard below is the correctness
@@ -6882,6 +6989,9 @@ async fn export_database_sql_core_inner_with_phases(
                             batch_size,
                             Some(cancel_token.clone()),
                             |rows| {
+                                if agent_snapshot && rows.iter().any(|row| row.len() != col_names.len()) {
+                                    return Err("Backup row no longer matches the selected columns".into());
+                                }
                                 // PostgreSQL and MySQL consume the token while waiting for rows. Retain this
                                 // batch-boundary check so cancellation also wins while a batch is being written.
                                 if snapshot_batch_cancelled(&db_type, &request.export_id) {
@@ -7814,6 +7924,26 @@ fn strip_agent_sequence_owned_by(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_backup_discovery_omits_internal_schemas() {
+        use super::{agent_user_schema, DatabaseType};
+        for params in ["?doSwitch=2", "x=y;RECONNECT=4", "x=1&auto%52econnect=true"] {
+            assert!(super::dameng_backup_auto_reconnect(params));
+        }
+        for params in ["", "?reconnect=0&autoReconnect=false", "key=value;doSwitch=off"] {
+            assert!(!super::dameng_backup_auto_reconnect(params));
+        }
+        for name in ["SYS", "SysDba", "sys_phm", " ", "CTISYS"] {
+            assert!(!agent_user_schema(DatabaseType::Dameng, name));
+        }
+        for name in ["pg_catalog", "pg_temp_2", "sys_toast_temp_4", "DBMS_JOB", ""] {
+            assert!(!agent_user_schema(DatabaseType::Kingbase, name));
+        }
+        assert!(agent_user_schema(DatabaseType::Kingbase, "public"));
+        assert!(agent_user_schema(DatabaseType::Dameng, "SALES"));
+        assert!(!agent_user_schema(DatabaseType::Oracle, "SALES"));
+    }
+
     use super::{
         append_snapshot_order_and_limit, begin_database_backup_snapshot_core_for_export,
         build_database_export_object_source_sql, build_database_export_object_source_sql_with_quote,

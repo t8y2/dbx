@@ -14195,7 +14195,7 @@ export default withEnglishFallback({
     title: "Backup del database",
     schedules: "Pianificazioni di backup",
     addSchedule: "Nuova pianificazione",
-    noSupportedConnections: "Crea una connessione MySQL o PostgreSQL prima di aggiungere una pianificazione di backup.",
+    noSupportedConnections: "Crea una connessione MySQL, PostgreSQL, openGauss, KingbaseES o Dameng prima di aggiungere una pianificazione di backup.",
     editSchedule: "Modifica pianificazione",
     defaultScheduleName: "Backup del database",
     noSchedules: "Nessuna pianificazione di backup",

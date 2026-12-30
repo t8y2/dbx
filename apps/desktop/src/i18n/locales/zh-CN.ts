@@ -13719,7 +13719,7 @@ export default withEnglishFallback({
     oneShotBackup: "立即备份",
     oneShotDescription: "立即执行一次数据库备份，完成后将出现在备份历史中。",
     startBackup: "开始备份",
-    noSupportedConnections: "请先创建 MySQL 或 PostgreSQL 连接，再新建备份计划。",
+    noSupportedConnections: "请先创建 MySQL、PostgreSQL、openGauss、人大金仓 或 达梦 连接，再新建备份计划。",
     editSchedule: "编辑计划",
     defaultScheduleName: "数据库备份",
     oneShotName: "一次性备份",

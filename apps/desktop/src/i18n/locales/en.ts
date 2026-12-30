@@ -13768,7 +13768,7 @@ export default {
     oneShotBackup: "Back up now",
     oneShotDescription: "Run a one-time database backup. It will appear in backup history when complete.",
     startBackup: "Start backup",
-    noSupportedConnections: "Create a MySQL or PostgreSQL connection before adding a backup schedule.",
+    noSupportedConnections: "Create a MySQL, PostgreSQL, openGauss, KingbaseES or Dameng connection before adding a backup schedule.",
     editSchedule: "Edit schedule",
     defaultScheduleName: "Database backup",
     oneShotName: "One-time backup",

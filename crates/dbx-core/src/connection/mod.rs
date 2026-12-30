@@ -500,6 +500,8 @@ pub enum TxnConnection {
     Mysql(Option<mysql_async::Conn>),
     /// Dedicated agent multi_session workload client with an open sticky TX.
     Agent {
+        /// Only a successful, isolated backup transaction may stream rows.
+        backup_snapshot: bool,
         client: Arc<db::agent_driver::PooledAgentClient>,
         /// Client-session id used when opening the dedicated agent pool.
         client_session_id: String,
@@ -17847,6 +17849,7 @@ for line in sys.stdin:
             state.workload_session_pool_cleanup_guard("conn", Some("analytics"), client_session_id).await.unwrap();
 
         drop(TxnConnection::Agent {
+            backup_snapshot: false,
             client: manual_txn_client,
             client_session_id: client_session_id.to_string(),
             database: Some("analytics".to_string()),

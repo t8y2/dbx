@@ -628,6 +628,7 @@ async fn manual_transaction_uses_original_agent_session_without_transaction_cont
     let fixture = Fixture::new().await;
     let guard = fixture.state.workload_session_pool_cleanup_guard("conn", Some("APP"), "ordinary-tab").await.unwrap();
     let connection = Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
+        backup_snapshot: false,
         client: fixture.client.clone(),
         client_session_id: "ordinary-tab".into(),
         database: Some("APP".into()),

@@ -13888,7 +13888,7 @@ export default withEnglishFallback({
     oneShotBackup: "Создать копию сейчас",
     oneShotDescription: "Запустить разовое резервное копирование базы данных. По завершении оно появится в истории.",
     startBackup: "Начать копирование",
-    noSupportedConnections: "Перед добавлением расписания создайте подключение MySQL или PostgreSQL.",
+    noSupportedConnections: "Перед добавлением расписания создайте подключение MySQL, PostgreSQL, openGauss, KingbaseES или Dameng.",
     editSchedule: "Изменить расписание",
     defaultScheduleName: "Резервная копия базы данных",
     oneShotName: "Разовое резервное копирование",

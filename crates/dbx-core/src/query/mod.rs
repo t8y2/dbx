@@ -1,3 +1,4 @@
+pub(crate) mod backup_agent;
 pub mod batch_progress;
 pub use dbx_drivers::query_messages;
 pub mod document_ops;
@@ -7956,7 +7957,8 @@ async fn begin_transaction_session(
     workspace_client_session_id: Option<&str>,
 ) -> Result<String, String> {
     let schema = normalize_execution_schema(schema);
-    if !consistent_snapshot && connection_database_type(state, connection_id).await == Some(DatabaseType::SqlServer) {
+    let transaction_kind = connection_database_type(state, connection_id).await;
+    if !consistent_snapshot && transaction_kind == Some(DatabaseType::SqlServer) {
         return sqlserver_manual_transaction::begin(state, connection_id, database, schema, catalog).await;
     }
     let mysql_catalog_dialect = connection_mysql_catalog_dialect(state, connection_id).await;
@@ -7978,7 +7980,12 @@ async fn begin_transaction_session(
         match &pool {
             PoolKind::Postgres(pg) => TxnPoolHandle::Postgres(pg.clone()),
             PoolKind::Mysql(mp, _) => TxnPoolHandle::Mysql(mp.clone()),
-            PoolKind::Agent(_) if !consistent_snapshot => TxnPoolHandle::Agent,
+            PoolKind::Agent(_)
+                if !consistent_snapshot
+                    || matches!(transaction_kind, Some(DatabaseType::Kingbase | DatabaseType::Dameng)) =>
+            {
+                TxnPoolHandle::Agent
+            }
             PoolKind::ExternalDriver { .. } if !consistent_snapshot => TxnPoolHandle::ExternalDriver,
             _ => return Err("Manual transaction is not supported for this database type".to_string()),
         }
@@ -8039,6 +8046,14 @@ async fn begin_transaction_session(
             let client_session_id = format!("manual-txn-{}", uuid::Uuid::new_v4());
             let agent_pool_key =
                 state.get_or_create_pool_for_session(connection_id, pool_database, Some(&client_session_id)).await?;
+            // The snapshot setup future can be dropped during BEGIN or SET.
+            // Arm cleanup before either RPC, even for a canceled export.
+            let Some(cleanup_guard) =
+                state.workload_session_pool_cleanup_guard(connection_id, pool_database, &client_session_id).await
+            else {
+                let _ = state.close_client_session_pool(connection_id, pool_database, &client_session_id).await;
+                return Err("Manual transaction requires a dedicated Agent session".to_string());
+            };
             let client = {
                 let pool_handle = state.pool_handle(&agent_pool_key).await;
                 match pool_handle.as_ref() {
@@ -8049,24 +8064,37 @@ async fn begin_transaction_session(
                     }
                 }
             };
-            let begin_result = {
+            let begin_result = async {
                 let mut locked = client.lock().await;
-                locked
+                if consistent_snapshot && !locked.supports_capability(db::agent_driver::AgentCapability::PagedQuery) {
+                    return Err("The driver does not support backup cursors".to_string());
+                }
+                let receipt = locked
                     .begin_manual_transaction::<serde_json::Value>(schema_for_execution_context(db_type, schema))
-                    .await
-            };
+                    .await?;
+                if consistent_snapshot {
+                    // This must be the first statement on the pinned connection.
+                    let setup = async {
+                        let sql = backup_agent::snapshot_sql(db_type, &receipt)?;
+                        let params = agent_execute_query_params(sql, None, None, QueryExecutionOptions::default());
+                        locked.execute_query::<db::QueryResult>(params).await
+                    }
+                    .await;
+                    if let Err(error) = setup {
+                        let _ = locked.rollback_manual_transaction::<serde_json::Value>().await;
+                        return Err(error);
+                    }
+                }
+                Ok(())
+            }
+            .await;
             if let Err(error) = begin_result {
                 let _ = state.close_client_session_pool(connection_id, pool_database, &client_session_id).await;
                 return Err(format!("BEGIN manual transaction failed: {error}"));
             }
-            let Some(cleanup_guard) =
-                state.workload_session_pool_cleanup_guard(connection_id, pool_database, &client_session_id).await
-            else {
-                let _ = state.close_client_session_pool(connection_id, pool_database, &client_session_id).await;
-                return Err("Manual transaction requires a dedicated Agent session".to_string());
-            };
             (
                 TxnConnection::Agent {
+                    backup_snapshot: consistent_snapshot,
                     client,
                     client_session_id,
                     database: pool_database.map(str::to_string),
@@ -8640,6 +8668,9 @@ pub(crate) async fn execute_in_manual_transaction_with_cancel(
                     execute_manual_txn_mysql_statement(conn, statement, row_limit, mysql_data_charset).await
                 }
             }
+            TxnConnection::Agent { backup_snapshot: true, .. } => {
+                Err("Agent backup snapshots only support streaming exports".into())
+            }
             TxnConnection::Agent { client, .. } => {
                 if let Some(bound) = options.bound_statements.as_ref() {
                     match client
@@ -8975,6 +9006,10 @@ where
         }
         TxnConnection::Mysql(None) => Err(MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string()),
         TxnConnection::SqlServer { .. } => Err("Streaming SQL Server manual transactions is not supported".to_owned()),
+        TxnConnection::Agent { client, backup_snapshot: true, .. } => {
+            backup_agent::stream(client, sql, batch_size, operation_budget.query_timeout, cancel_token, &mut on_batch)
+                .await
+        }
         TxnConnection::Agent { .. } => {
             Err("Streaming rows inside an agent manual transaction is not supported".to_string())
         }
@@ -9119,11 +9154,12 @@ async fn rollback_manual_txn_connection_with_postgres_timeout(
             conn.query_drop("ROLLBACK").await.map_err(|e| format!("ROLLBACK failed: {e}"))?;
         }
         TxnConnection::Mysql(None) => return Ok(TransactionOutcome::Unknown),
-        TxnConnection::Agent { client, .. } => {
+        TxnConnection::Agent { client, backup_snapshot, .. } => {
             let mut locked = client.lock().await;
             match locked.rollback_manual_transaction::<serde_json::Value>().await {
+                Ok(receipt) if *backup_snapshot => backup_agent::confirm_transaction(&receipt)?,
                 Ok(_) => {}
-                Err(error) if error.to_ascii_lowercase().contains("no manual transaction") => {
+                Err(error) if !*backup_snapshot && error.to_ascii_lowercase().contains("no manual transaction") => {
                     outcome = TransactionOutcome::Unknown;
                 }
                 Err(error) => return Err(format!("ROLLBACK failed: {error}")),
@@ -9561,6 +9597,9 @@ pub async fn commit_manual_transaction(state: &AppState, txn_session_id: &str) -
             conn.query_drop("COMMIT").await.map_err(|e| format!("COMMIT failed: {e}"))?;
         }
         TxnConnection::Mysql(None) => return Err(MANUAL_TRANSACTION_SESSION_NOT_FOUND_ERROR.to_string()),
+        TxnConnection::Agent { backup_snapshot: true, .. } => {
+            return Err("Agent backup snapshots cannot be committed".into());
+        }
         TxnConnection::Agent { client, .. } => {
             let mut locked = client.lock().await;
             locked
@@ -16550,6 +16589,7 @@ for line in sys.stdin:
                 workspace_client_session_id: None,
                 sqlserver: None,
                 connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Agent {
+                    backup_snapshot: false,
                     client: Arc::new(crate::db::agent_driver::PooledAgentClient::new(client)),
                     client_session_id,
                     database: None,

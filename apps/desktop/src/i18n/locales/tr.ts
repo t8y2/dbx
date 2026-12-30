@@ -10679,7 +10679,7 @@ export default withEnglishFallback({
     oneShotBackup: "Şimdi yedekle",
     oneShotDescription: "Tek seferlik bir veritabanı yedeklemesi çalıştırın. Tamamlandığında yedekleme geçmişinde görünecek.",
     startBackup: "Yedeklemeyi başlat",
-    noSupportedConnections: "Yedekleme zamanlaması eklemeden önce bir MySQL veya PostgreSQL bağlantısı oluşturun.",
+    noSupportedConnections: "Yedekleme zamanlaması eklemeden önce bir MySQL, PostgreSQL, openGauss, KingbaseES veya Dameng bağlantısı oluşturun.",
     editSchedule: "Zamanlamayı düzenle",
     defaultScheduleName: "Veritabanı yedeği",
     oneShotName: "Tek seferlik yedekleme",

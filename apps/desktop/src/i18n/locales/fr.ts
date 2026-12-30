@@ -12959,7 +12959,7 @@ export default withEnglishFallback({
     oneShotBackup: "Sauvegarder maintenant",
     oneShotDescription: "Lance une sauvegarde unique de la base de données. Elle apparaîtra dans l'historique des sauvegardes une fois terminée.",
     startBackup: "Démarrer la sauvegarde",
-    noSupportedConnections: "Créez une connexion MySQL ou PostgreSQL avant d'ajouter une planification de sauvegarde.",
+    noSupportedConnections: "Créez une connexion MySQL, PostgreSQL, openGauss, KingbaseES ou Dameng avant d'ajouter une planification de sauvegarde.",
     editSchedule: "Modifier la planification",
     defaultScheduleName: "Sauvegarde de base de données",
     oneShotName: "Sauvegarde unique",

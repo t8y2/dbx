@@ -21,6 +21,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DamengAgentPagingTest {
     @Test
+    void backupCursorPreservesVarchar2LeadingZerosWhenDriverReportsNumeric() {
+        DamengAgent agent = new DamengAgent();
+        TestSupport.setPrivateConnection(
+            agent, singleValueConnection("CODE", Types.NUMERIC, java.math.BigDecimal.ONE, "001", null, "VARCHAR2")
+        );
+        JsonRpcServer server = new JsonRpcServer(agent);
+        String begin = handleRequest(server, """
+            {"jsonrpc":"2.0","id":1,"method":"begin_manual_transaction","params":{}}
+            """);
+        assertTrue(begin.contains("\"manualTransactionPinned\":true"), begin);
+        String page = handleRequest(server, """
+            {"jsonrpc":"2.0","id":2,"method":"execute_query_page","params":{"sql":"SELECT CODE FROM sample","pageSize":1}}
+            """);
+        assertTrue(page.contains("\"rows\":[[\"001\"]]"), page);
+        String rollback = handleRequest(server, """
+            {"jsonrpc":"2.0","id":3,"method":"rollback_manual_transaction","params":{}}
+            """);
+        assertTrue(rollback.contains("\"ok\":true"), rollback);
+    }
+
+    @Test
     void executeQueryPageSerializesBitValuesAsNumericBytes() {
         assertBitResponse(Boolean.FALSE, "0");
         assertBitResponse(Boolean.TRUE, "1");
@@ -176,16 +197,32 @@ class DamengAgentPagingTest {
         String stringValue,
         byte[] bytesValue
     ) {
-        Statement statement = singleValueStatement(columnLabel, sqlType, objectValue, stringValue, bytesValue);
+        return singleValueConnection(columnLabel, sqlType, objectValue, stringValue, bytesValue, null);
+    }
+
+    private static Connection singleValueConnection(
+        String columnLabel,
+        int sqlType,
+        Object objectValue,
+        String stringValue,
+        byte[] bytesValue,
+        String typeName
+    ) {
+        Statement statement = singleValueStatement(columnLabel, sqlType, objectValue, stringValue, bytesValue, typeName);
+        boolean[] autoCommit = {true};
         return proxy(Connection.class, (method, args) -> {
             String name = method.getName();
             if ("createStatement".equals(name)) {
                 return statement;
             }
             if ("getAutoCommit".equals(name)) {
-                return true;
+                return autoCommit[0];
             }
-            if ("setAutoCommit".equals(name) || "commit".equals(name) || "rollback".equals(name) || "close".equals(name)) {
+            if ("setAutoCommit".equals(name)) {
+                autoCommit[0] = (boolean) args[0];
+                return null;
+            }
+            if ("commit".equals(name) || "rollback".equals(name) || "close".equals(name)) {
                 return null;
             }
             if ("isClosed".equals(name)) {
@@ -200,9 +237,10 @@ class DamengAgentPagingTest {
         int sqlType,
         Object objectValue,
         String stringValue,
-        byte[] bytesValue
+        byte[] bytesValue,
+        String typeName
     ) {
-        ResultSet resultSet = singleValueResultSet(columnLabel, sqlType, objectValue, stringValue, bytesValue);
+        ResultSet resultSet = singleValueResultSet(columnLabel, sqlType, objectValue, stringValue, bytesValue, typeName);
         return proxy(Statement.class, (method, args) -> {
             String name = method.getName();
             if ("execute".equals(name)) {
@@ -226,10 +264,11 @@ class DamengAgentPagingTest {
         int sqlType,
         Object objectValue,
         String stringValue,
-        byte[] bytesValue
+        byte[] bytesValue,
+        String typeName
     ) {
         final int[] index = {-1};
-        ResultSetMetaData metadata = singleValueMetadata(columnLabel, sqlType);
+        ResultSetMetaData metadata = singleValueMetadata(columnLabel, sqlType, typeName);
         return proxy(ResultSet.class, (method, args) -> {
             String name = method.getName();
             if ("next".equals(name)) {
@@ -260,6 +299,9 @@ class DamengAgentPagingTest {
                 }
                 return (byte) 0;
             }
+            if ("getBigDecimal".equals(name)) {
+                return objectValue;
+            }
             if ("getString".equals(name)) {
                 return stringValue;
             }
@@ -276,7 +318,7 @@ class DamengAgentPagingTest {
         });
     }
 
-    private static ResultSetMetaData singleValueMetadata(String columnLabel, int sqlType) {
+    private static ResultSetMetaData singleValueMetadata(String columnLabel, int sqlType, String typeName) {
         return proxy(ResultSetMetaData.class, (method, args) -> {
             String name = method.getName();
             if ("getColumnCount".equals(name)) {
@@ -284,6 +326,9 @@ class DamengAgentPagingTest {
             }
             if ("getColumnLabel".equals(name)) {
                 return columnLabel;
+            }
+            if ("getColumnTypeName".equals(name)) {
+                return typeName;
             }
             if ("getColumnType".equals(name)) {
                 return sqlType;

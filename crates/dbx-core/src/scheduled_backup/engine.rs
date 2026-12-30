@@ -234,20 +234,42 @@ impl BackupService {
             .into_iter()
             .find(|c| c.id == job.config.connection_id)
             .ok_or("Saved backup connection is unavailable")?;
-        if !matches!(connection.db_type, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::OpenGauss) {
+        let kind = connection.db_type;
+        let agent_backup = matches!(kind, DatabaseType::Kingbase | DatabaseType::Dameng);
+        if !agent_backup && !matches!(kind, DatabaseType::Mysql | DatabaseType::Postgres | DatabaseType::OpenGauss) {
             return Err("This connection does not support consistent scheduled backups".into());
         }
         if !connection.save_password || connection.one_time {
             return Err("Unattended backups require a saved connection and saved credentials".into());
         }
-        let postgres = matches!(connection.db_type, DatabaseType::Postgres | DatabaseType::OpenGauss);
+        if agent_backup && !matches!(job.config.output_compression.as_str(), "none" | "gzip") {
+            return Err("Only SQL and gzip backups are supported for this connection".into());
+        }
+        let postgres = matches!(kind, DatabaseType::Postgres | DatabaseType::OpenGauss | DatabaseType::Kingbase);
+        let default_database = connection.database.clone();
         job.run.connection_name = connection.name.clone();
         state.configs.write().await.insert(connection.id.clone(), connection);
         check_cancel(stop)?;
-        let available: Vec<String> =
-            schema::list_databases_core(state, &job.config.connection_id).await?.into_iter().map(|d| d.name).collect();
+        let available: Vec<String> = if kind == DatabaseType::Dameng {
+            schema::list_schemas_core(state, &job.config.connection_id, default_database.as_deref().unwrap_or(""))
+                .await?
+                .into_iter()
+                .filter(|name| database_export::agent_user_schema(kind, name))
+                .collect()
+        } else {
+            schema::list_databases_core(state, &job.config.connection_id)
+                .await?
+                .into_iter()
+                .map(|d| d.name)
+                .filter(|name| kind != DatabaseType::Kingbase || !system_database(name, true))
+                .collect()
+        };
         let databases = if job.config.databases.is_empty() {
-            available.iter().filter(|name| !system_database(name, postgres)).cloned().collect::<Vec<_>>()
+            available
+                .iter()
+                .filter(|name| agent_backup || !system_database(name, postgres))
+                .cloned()
+                .collect::<Vec<_>>()
         } else {
             for name in &job.config.databases {
                 if !available.contains(name) {
@@ -260,7 +282,7 @@ impl BackupService {
             return Err("No databases are available for this backup".into());
         }
         let mut sensitive = true;
-        if !postgres && job.config.table_filter_mode != "all" {
+        if kind == DatabaseType::Mysql && job.config.table_filter_mode != "all" {
             if let Ok(result) = query::execute_sql_statement(
                 state,
                 &job.config.connection_id,
@@ -382,6 +404,9 @@ impl BackupService {
             // including time spent persisting progress and closing metadata pools.
             let _keep_alive = query::keep_manual_transaction_alive(state, &snapshot.session_id).await?;
             let result = async {
+                if agent_backup && snapshot.schemas != schemas {
+                    return Err("The list of schemas changed while preparing the backup".to_owned());
+                }
                 for (schema_index, (schema_name, selected_tables, excluded_tables)) in targets.iter().enumerate() {
                     check_cancel(stop)?;
                     let stem = if schemas.len() > 1 { format!("{database}.{schema_name}") } else { database.clone() };

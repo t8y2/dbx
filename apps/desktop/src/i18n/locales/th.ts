@@ -14244,7 +14244,7 @@ export default withEnglishFallback({
     oneShotBackup: "สำรองข้อมูลตอนนี้",
     oneShotDescription: "สำรองฐานข้อมูลครั้งเดียว จะปรากฏในประวัติเมื่อเสร็จ",
     startBackup: "เริ่มสำรองข้อมูล",
-    noSupportedConnections: "สร้างการเชื่อมต่อ MySQL หรือ PostgreSQL ก่อนเพิ่มกำหนดการสำรองข้อมูล",
+    noSupportedConnections: "สร้างการเชื่อมต่อ MySQL, PostgreSQL, openGauss, KingbaseES หรือ Dameng ก่อนเพิ่มกำหนดการสำรองข้อมูล",
     editSchedule: "แก้ไขกำหนดการ",
     defaultScheduleName: "การสำรองฐานข้อมูล",
     oneShotName: "สำรองข้อมูลครั้งเดียว",

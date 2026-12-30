@@ -961,13 +961,12 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       display: "none",
     },
     // 光标是零宽元素，可见部分只来自 border-left。在 WebView 页面缩放（uiScale）下
-    // 1 CSS px 不再映射为整数设备像素，1.2px 的小数边框加上 transform 造成的独立绘制层
-    // 会被 WebKit 舍入丢弃，表现为光标在部分列/部分窗口宽度下不显示。
-    // 因此：用 margin-top 代替 transform（不产生绘制层），并给边框整数宽度。
+    // 1 CSS px 不再映射为整数设备像素，1.2px 的小数边框容易被 WebKit 舍入丢弃，
+    // 表现为光标在部分列/部分窗口宽度下不显示；因此给边框整数宽度且不引入 transform 绘制层。
+    // 垂直位置和高度交由 CodeMirror drawSelection 按实际文本几何测量写入内联 top/height，
+    // 避免固定 1.6em 高度与 -0.3em 偏移在自定义行高下溢出或偏位。
     // 颜色仍由各主题的 borderLeftColor 提供，无需改动主题。
     ".cm-cursor": {
-      height: "1.6em !important",
-      marginTop: "-0.3em",
       borderLeftWidth: "2px",
       marginLeft: "-1px",
     },

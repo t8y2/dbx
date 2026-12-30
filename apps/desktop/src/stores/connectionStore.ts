@@ -5386,6 +5386,8 @@ export const useConnectionStore = defineStore("connection", () => {
                 if (cached.hit) {
                   if (cached.isStale) refreshStaleTreeNode(node);
                   else scheduleMissingPrimaryVisibleObjectNamesRefresh(connectionId, config, options);
+                  // The cache leaves out the Agent, whose state only the server knows.
+                  void sqlServerAgentTree.probe(connectionId);
                   await expandCatalogLessJdbcDefaultDatabase(treeNodeLoadTarget(load), config);
                   return;
                 }

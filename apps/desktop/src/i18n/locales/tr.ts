@@ -2658,6 +2658,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Sütunlarda ara...",
     filterBuilderNoMatchingColumns: "Eşleşen sütun yok",
     filterBuilderValue: "Değer",
+    filterLiteralType: "Filtre değeri türü",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Otomatik",
     filterBuilderValueTypeString: "Dize",
@@ -3316,7 +3317,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Görünür doğrudan yetkiler",
     postgresTablePrivilegesReview: "Lütfen mevcut tabloda yapılacak yetki değişikliklerini onaylayın.",
     copyExtractorMultiColumnFormat: "Akıllı kopyalama çok sütunlu biçimi",
-    filterLiteralType: "Filtre değeri türü",
   },
   exportProgress: {
     connectionChanged: "Dışa aktarma bağlantısı değişti. Yeni bir dışa aktarma başlatın.",

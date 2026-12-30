@@ -3647,6 +3647,7 @@ export default withEnglishFallback({
     clearElasticsearchTextSearch: "ล้างการค้นหาในดัชนี",
     filterBuilderNoMatchingColumns: "ไม่มีคอลัมน์ที่ตรงกัน",
     filterBuilderValue: "ค่า",
+    filterLiteralType: "ชนิดของค่าตัวกรอง",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "อัตโนมัติ",
     filterBuilderValueTypeString: "String",
@@ -4439,7 +4440,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "การให้สิทธิ์โดยตรงที่มองเห็นได้",
     postgresTablePrivilegesReview: "โปรดยืนยันการเปลี่ยนแปลงสิทธิ์ที่จะดำเนินการกับตารางปัจจุบัน",
     copyExtractorMultiColumnFormat: "รูปแบบหลายคอลัมน์ของการคัดลอกอัจฉริยะ",
-    filterLiteralType: "ชนิดของค่าตัวกรอง",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

@@ -3321,6 +3321,7 @@ export default withEnglishFallback({
     filterBuilderSearchColumns: "Rechercher des colonnes...",
     filterBuilderNoMatchingColumns: "Aucune colonne correspondante",
     filterBuilderValue: "Valeur",
+    filterLiteralType: "Type de valeur du filtre",
     filterBuilderTextValue: "<?>",
     filterBuilderValueTypeAuto: "Auto",
     filterBuilderValueTypeString: "Chaîne",
@@ -4192,7 +4193,6 @@ export default withEnglishFallback({
     postgresTablePrivilegesDirect: "Autorisations directes visibles",
     postgresTablePrivilegesReview: "Veuillez confirmer les modifications de privilèges à appliquer à la table actuelle.",
     copyExtractorMultiColumnFormat: "Format multicolonnes pour la copie intelligente",
-    filterLiteralType: "Type de valeur du filtre",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",

@@ -491,7 +491,7 @@ export function normalizeWhereInput(whereInput?: string): string {
  *   vertex/edge value instead of separate property columns.
  */
 export function requiresEagerTableMetadataForDataOpen(databaseType: DatabaseType | undefined): boolean {
-  return databaseType === "mysql" || databaseType === "postgres" || databaseType === "oracle" || databaseType === "salesforce" || databaseType === "neo4j" || databaseType === "nebula";
+  return databaseType === "mysql" || databaseType === "postgres" || databaseType === "oracle" || databaseType === "dameng" || databaseType === "salesforce" || databaseType === "neo4j" || databaseType === "nebula";
 }
 
 export function buildDamengPartitionSelectSql(options: { schema?: string; database?: string; tableName: string; partitionName: string; isSubpartition?: boolean; quoteIdentifiers?: boolean }): string {

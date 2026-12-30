@@ -103,6 +103,27 @@ describe("queryStore table data refresh", () => {
     ]);
   });
 
+  it.each([true, false])("达梦表数据仅在能按键回读时发送预览标志和预算（有主键=%s）", async (hasKey) => {
+    const connectionId = "dm-preview";
+    mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "dameng", database: "APP" });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab(connectionId, "APP", "LOGS", "data", "APP");
+    const column = { name: "ID", data_type: "INT", is_nullable: false, is_primary_key: hasKey, column_default: null, extra: null };
+    const columns = [column, { ...column, name: "BODY", data_type: "TEXT", is_primary_key: false }];
+    store.setTableMeta(tabId, { tableName: "LOGS", schema: "APP", columns, primaryKeys: hasKey ? ["ID"] : [] });
+    await store.executeTabSql(tabId, 'SELECT * FROM "APP"."LOGS"', { pagination: { limit: 100, offset: 0 } });
+    expect(mocks.executeMulti).toHaveBeenCalledOnce();
+    const options = mocks.executeMulti.mock.calls[0]?.[5];
+    if (hasKey) {
+      expect(options).toMatchObject({ tableDataPreview: true, resultKeyColumns: ["ID"] });
+      expect(options.maxResultBytes).toBeGreaterThan(0);
+    } else {
+      expect(options.tableDataPreview).toBeUndefined();
+      expect(options.maxResultBytes).toBeUndefined();
+    }
+  });
+
   it.each([false, true])("keeps the loaded page and stops using an expired OceanBase cursor (append=%s)", async (append) => {
     const connectionId = "ob-page-test";
     const sql = "SELECT id FROM users";

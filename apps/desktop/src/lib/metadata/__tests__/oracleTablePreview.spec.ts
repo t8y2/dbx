@@ -7,6 +7,7 @@ import { canPreviewOracleTable, clearTableMetadataCache, getCachedTableMetadata 
 
 const mocks = vi.hoisted(() => ({
   generation: 1,
+  databaseType: "oracle",
   tabs: [] as QueryTab[],
   getColumns: vi.fn(),
   listIndexes: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSett
 vi.mock("@/stores/tunnelProfileStore", () => ({ useTunnelProfileStore: () => ({}) }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
-    getConfig: () => ({ id: "conn", db_type: "oracle", driver_profile: "oracle", username: "HR" }),
+    getConfig: () => ({ id: "conn", db_type: mocks.databaseType, driver_profile: mocks.databaseType, username: "HR" }),
     metadataGenerationFor: () => mocks.generation,
     ensureConnected: async () => {},
     warmConnection: vi.fn(),
@@ -59,6 +60,7 @@ const openers = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.databaseType = "oracle";
   mocks.tabs.length = 0;
   clearTableMetadataCache();
   mocks.getColumns.mockResolvedValue([id, clob]);
@@ -144,4 +146,26 @@ it("keeps compatibility profiles, views, defaults and proxy dialects on the full
   expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "database")).toBe(false);
   expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", "ID=1")).toBe(false);
   expect(canPreviewOracleTable(oracle, "oracle", "TABLE", "none", undefined, "ID DESC")).toBe(false);
+});
+
+describe.each(Object.entries(openers))("达梦首次打开表 %s", (_, open) => {
+  it("冷启动首条查询就按主键预览长文本，元数据只加载一次", async () => {
+    mocks.databaseType = "dameng";
+    mocks.getColumns.mockResolvedValue([id, { ...clob, data_type: "TEXT" }]);
+    mocks.listIndexes.mockResolvedValue([primary]);
+    await open();
+    expect(mocks.buildTableSelectSql.mock.calls[0]?.[0]).toMatchObject({ primaryKeys: ["ID"], columns: ["ID", "TXT"], columnTypes: ["NUMBER", "TEXT"], largeValuePreviewSize: 512 });
+    expect(mocks.getColumns).toHaveBeenCalledOnce();
+    expect(mocks.listIndexes).toHaveBeenCalledOnce();
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
+  it("没有行标识时不截断全文", async () => {
+    mocks.databaseType = "dameng";
+    mocks.getColumns.mockResolvedValue([clob]);
+    mocks.listIndexes.mockResolvedValue([]);
+    await open();
+    expect(mocks.buildTableSelectSql.mock.calls[0]?.[0]).not.toHaveProperty("largeValuePreviewSize");
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
 });

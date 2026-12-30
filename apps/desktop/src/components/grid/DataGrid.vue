@@ -7090,7 +7090,7 @@ const searchedRowOrder = computed(() => {
     const columns = visibleColumnIndexes.value;
     // 按显示格式匹配完整文本，保留脱敏和列格式，不受网格绘制长度上限影响。
     const format = (value: CellValue, column: number) => formatCell(value, column, undefined, false);
-    indices = filterGridRowOrder(indices, (index) => match(rows[index], columns, format));
+    indices = filterGridRowOrder(indices, (index) => match(getGridRowData(rows[index], index), columns, format));
   }
   const q = deferredClientSearchText.value;
   if (q && dataGridSearchMode.value === "filter" && !replaceOpen.value && searchTarget.value === "data") {

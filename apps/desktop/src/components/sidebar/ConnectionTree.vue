@@ -117,6 +117,7 @@ import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksD
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
+import { filterLoadedTableNames } from "@/lib/sidebar/filterLoadedTableNames";
 import { parseSidebarObjectNameFilterScopeKey } from "@/lib/sidebar/sidebarObjectNameFilter";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { cancelPendingSidebarDataOpen, runSidebarDataOpenImmediately, type SidebarDataOpenRequest } from "@/lib/sidebar/sidebarDataOpenCoordinator";
@@ -172,6 +173,9 @@ const connectionIndexSearchQueries = ref<Record<string, string>>({});
 const indexSearchConnectionIds = computed(() => new Set(store.connections.filter((connection) => connection.db_type === "elasticsearch" || connection.db_type === "easysearch").map((connection) => connection.id)));
 const { toast } = useToast();
 const searchQuery = ref("");
+const splitFilter = ref(false);
+const databaseNames = ref("");
+const tableNames = ref("");
 const searchHistory = ref<InstanceType<typeof ObjectSearchHistory>>();
 const deferredSearchQuery = ref("");
 const regexMode = ref(false);
@@ -447,6 +451,7 @@ const connectionListSortMenuItems = computed(() => [
 const isConnectionListAlphabeticallySorted = computed(() => settingsStore.editorSettings.sidebarConnectionSortMode !== "manual");
 const sidebarListOptionsLabel = computed(() => [t("sidebar.listOptions"), settingsStore.editorSettings.sidebarGlobalSearchLocal ? t("sidebar.globalLocalSearch") : t("settings.searchSettings")].join(" · "));
 const sidebarListOptionItems = computed(() => [
+  { value: "split-filter", label: t("sidebar.splitFilter"), role: "menuitemcheckbox" as const },
   {
     value: "local-search",
     label: t("sidebar.globalLocalSearch"),
@@ -514,6 +519,7 @@ const sidebarListOptionItems = computed(() => [
     : []),
 ]);
 const selectedSidebarListOptions = computed(() => [
+  ...(splitFilter.value ? ["split-filter"] : []),
   `match:${searchMatchMode.value}`,
   `sort:${settingsStore.editorSettings.sidebarConnectionSortMode}`,
   ...selectedSearchScopes.value.map((scope) => `scope:${scope}`),
@@ -552,6 +558,10 @@ function toggleSearchScope(scope: SearchScope) {
 }
 
 function selectSidebarListOption(value: string) {
+  if (value === "split-filter") {
+    splitFilter.value = !splitFilter.value;
+    return;
+  }
   if (value === "local-search") {
     if (!regexMode.value && !searchOnlyExpandedBranches.value) settingsStore.updateEditorSettings({ sidebarGlobalSearchLocal: !settingsStore.editorSettings.sidebarGlobalSearchLocal });
     return;
@@ -1144,7 +1154,7 @@ const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
 });
 
 const flatNodes = computed<FlatTreeNode[]>(() => {
-  const nodes = insertSidebarTableSearchControls(flattenTree(navigationNodes.value), {
+  const nodes = insertSidebarTableSearchControls(flattenTree(splitFilter.value ? filterLoadedTableNames(navigationNodes.value, databaseNames.value, tableNames.value) : navigationNodes.value), {
     enabled: shouldRenderSidebarTableSearchControls(),
     sidebarObjectDisplay: settingsStore.editorSettings.sidebarObjectDisplay,
     activeQueries: store.sidebarTableSearchQueries,
@@ -3977,6 +3987,11 @@ defineExpose({
         </LightTooltip>
         <ActiveConnectionFilterButton :active-connection-count="store.connectedIds.size" :pressed="showConnectedConnectionsOnly" @toggle="showConnectedConnectionsOnly = !showConnectedConnectionsOnly" />
       </div>
+    </div>
+    <div v-if="splitFilter" class="flex shrink-0 gap-1 px-2 pb-2" :title="t('sidebar.splitFilter')">
+      <input v-model="databaseNames" type="search" class="min-w-0 flex-1 rounded border bg-background px-1 text-xs" :aria-label="t('sidebar.filterDbNames')" :placeholder="t('sidebar.filterDbNames')" />
+      <input v-model="tableNames" type="search" class="min-w-0 flex-1 rounded border bg-background px-1 text-xs" :aria-label="t('sidebar.filterTableNames')" :placeholder="t('sidebar.filterTableNames')" />
+      <button type="button" class="p-1" :aria-label="t('common.close')" @click="splitFilter = false"><X class="size-3" /></button>
     </div>
     <section v-if="settingsStore.editorSettings.sidebarShowPinnedObjects !== false && pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
       <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">

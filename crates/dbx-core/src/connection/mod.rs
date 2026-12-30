@@ -195,9 +195,9 @@ pub(crate) struct MysqlTransactionMarker {
 }
 
 #[derive(Clone)]
-pub(crate) struct MysqlPoolGeneration(Arc<()>);
+pub(crate) struct PoolGeneration(Arc<()>);
 
-impl MysqlPoolGeneration {
+impl PoolGeneration {
     fn owns(&self, publication: &PoolPublication) -> bool {
         Arc::ptr_eq(&self.0, &publication.identity)
     }
@@ -238,10 +238,6 @@ impl PoolPublication {
 
     fn owns_mysql_transaction(&self, marker: &MysqlTransactionMarker) -> bool {
         self.mysql_transaction.as_ref().is_some_and(|flag| Arc::ptr_eq(flag, &marker.preserved))
-    }
-
-    fn mysql_generation(&self) -> MysqlPoolGeneration {
-        MysqlPoolGeneration(self.identity.clone())
     }
 
     fn has_preserved_transaction(&self) -> bool {
@@ -2118,6 +2114,25 @@ impl AppState {
     /// the caller can perform any asynchronous database operation.
     pub async fn pool_handle(&self, pool_key: &str) -> Option<PoolKind> {
         self.connections.read().await.get(pool_key).cloned()
+    }
+
+    /// Read both values under the same guard. A second lookup could see
+    /// a new publication of the very same driver handle.
+    pub(crate) async fn pool_handle_with_generation(&self, pool_key: &str) -> Option<(PoolKind, PoolGeneration)> {
+        let connections = self.connections.read().await;
+        let pool = connections.get(pool_key)?;
+        let publication = connections.publications.get(pool_key)?;
+        Some((pool.clone(), PoolGeneration(publication.identity.clone())))
+    }
+
+    pub(crate) async fn mysql_pool_with_generation(
+        &self,
+        pool_key: &str,
+    ) -> Option<(db::mysql::MySqlPool, MysqlMode, PoolGeneration)> {
+        let (PoolKind::Mysql(pool, mode), generation) = self.pool_handle_with_generation(pool_key).await? else {
+            return None;
+        };
+        Some((pool, mode, generation))
     }
 
     async fn pool_publication_snapshot(&self, pool_key: &str) -> Option<PoolPublicationSnapshot> {
@@ -6714,59 +6729,22 @@ impl AppState {
         self.remove_stale_pool_if_current(pool_key, &checked.publication).await
     }
 
-    /// A late rollback failure must not evict a replacement tab pool, even
-    /// when the same driver handle has been published under a new generation.
-    pub(crate) async fn remove_mysql_pool_if_current(
-        &self,
-        pool_key: &str,
-        pool: &db::mysql::MySqlPool,
-        marker: Option<&MysqlTransactionMarker>,
-    ) -> bool {
-        let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool)) {
-            return false;
-        }
-        if let Some(marker) = marker {
-            if !snapshot.publication.owns_mysql_transaction(marker) {
-                return false;
-            }
-        }
-        self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
-    }
-
+    /// A late error must not evict a replacement pool, even when the
+    /// registry has re-published the same driver handle under the same key.
     pub(crate) async fn remove_mysql_pool_if_generation_current(
         &self,
         pool_key: &str,
-        pool: &db::mysql::MySqlPool,
-        generation: &MysqlPoolGeneration,
+        generation: &PoolGeneration,
         marker: Option<&MysqlTransactionMarker>,
     ) -> bool {
         let Some(snapshot) = self.pool_publication_snapshot(pool_key).await else { return false };
-        if !matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
+        if !matches!(snapshot.pool, PoolKind::Mysql(..))
             || !generation.owns(&snapshot.publication)
+            || marker.is_some_and(|marker| !snapshot.publication.owns_mysql_transaction(marker))
         {
             return false;
         }
-        if let Some(marker) = marker {
-            if !snapshot.publication.owns_mysql_transaction(marker) {
-                return false;
-            }
-        }
         self.remove_stale_pool_if_current(pool_key, &snapshot.publication).await
-    }
-
-    pub(crate) async fn mysql_pool_generation(&self, pool_key: &str) -> Option<MysqlPoolGeneration> {
-        self.pool_publication_snapshot(pool_key).await.map(|snapshot| snapshot.publication.mysql_generation())
-    }
-
-    pub(crate) async fn mysql_pool_generation_for_pool(
-        &self,
-        pool_key: &str,
-        pool: &db::mysql::MySqlPool,
-    ) -> Option<MysqlPoolGeneration> {
-        let snapshot = self.pool_publication_snapshot(pool_key).await?;
-        matches!(&snapshot.pool, PoolKind::Mysql(current, _) if current.is_same_pool(pool))
-            .then(|| snapshot.publication.mysql_generation())
     }
 
     async fn remove_stale_pool_if_current(&self, pool_key: &str, checked_publication: &PoolPublication) -> bool {
@@ -14556,15 +14534,19 @@ sleep 30
         checkout(true).await.unwrap().1.set_preserved(true);
         let (_, committing) = checkout(false).await.unwrap();
         assert!(committing.is_preserved());
+        let (_, old_generation) = state.pool_handle_with_generation(key).await.unwrap();
         // Re-publish the same driver handle. Its marker must belong to the new generation.
         state.connections.write().await.insert(key.into(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal));
         assert!(checkout(false).await.unwrap_err().contains("not finished"));
-        assert!(!state.remove_mysql_pool_if_current(key, &pool, Some(&committing)).await);
+        // A failed checkout has no transaction marker, so only the generation can guard cleanup.
+        assert!(!state.remove_mysql_pool_if_generation_current(key, &old_generation, None).await);
+        let (_, _, generation) = state.mysql_pool_with_generation(key).await.unwrap();
+        assert!(!state.remove_mysql_pool_if_generation_current(key, &generation, Some(&committing)).await);
         committing.set_preserved(false);
         drop(committing);
         let (_, current) = checkout(false).await.unwrap();
         assert!(!current.is_preserved());
-        assert!(state.remove_mysql_pool_if_current(key, &pool, Some(&current)).await);
+        assert!(state.remove_mysql_pool_if_generation_current(key, &generation, Some(&current)).await);
     }
 
     #[tokio::test]

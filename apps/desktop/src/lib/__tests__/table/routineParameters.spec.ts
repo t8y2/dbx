@@ -354,6 +354,38 @@ describe("达梦过程参数", () => {
     expect(sql).toContain(`"APP"."FIND_VALUE"('demo')`);
   });
 
+  it.each(["IF NOT EXISTS APP.FIND_VALUE", '"APP"."FIND_VALUE" WITH ENCRYPTION', "IF NOT EXISTS APP.FIND_VALUE WITH ENCRYPTION", "FIND_VALUE"])("识别达梦过程声明 %s 和OUT IN参数", async (header) => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({ source: `CREATE PROCEDURE ${header}(price OUT IN DEC(9, 2), note OUT VARCHAR2) AS BEGIN NULL; END;` });
+    const parameters = await loadRoutineParameters(target);
+    expect(parameters).toMatchObject([
+      { name: "price", mode: "INOUT", dataType: "DEC(9, 2)", ordinal: 1 },
+      { name: "note", mode: "OUT", dataType: "VARCHAR2", ordinal: 2 },
+    ]);
+  });
+
+  it("优先按顺序使用通用JDBC的结构化元数据，排除返回值", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockResolvedValue({
+      source: "",
+      routine_parameters: [
+        { mode: "OUT", name: "RESULT", type_name: "INTEGER", ordinal: 2 },
+        { mode: "RETURN", type_name: "INTEGER", ordinal: 0 },
+        { mode: "IN", name: "WORD", type_name: "VARCHAR", jdbc_type: 12, length: 100, ordinal: 1 },
+      ],
+    });
+    await expect(loadRoutineParameters(target)).resolves.toMatchObject([
+      { name: "WORD", mode: "IN", dataType: "VARCHAR(100)", ordinal: 1 },
+      { name: "RESULT", mode: "OUT", dataType: "INTEGER", ordinal: 2 },
+    ]);
+  });
+
+  it("字典为空且读取声明失败时保留错误，避免误判为无参过程", async () => {
+    apiMocks.executeQuery.mockResolvedValue(queryResult(columns, []));
+    apiMocks.getObjectSource.mockRejectedValue(new Error("source unavailable"));
+    await expect(loadRoutineParameters(target)).rejects.toThrow("source unavailable");
+  });
+
   it("字典已返回参数时不加载源码", async () => {
     apiMocks.executeQuery.mockResolvedValue(queryResult(columns, [["P_ID", "INTEGER", "IN", 1, "N"]]));
     await expect(loadRoutineParameters(target)).resolves.toMatchObject([{ name: "P_ID", dataType: "INTEGER" }]);

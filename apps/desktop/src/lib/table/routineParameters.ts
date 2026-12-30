@@ -39,6 +39,8 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
   if (options.databaseType === "dameng" && !result.rows.length) {
     // 达梦字典可能没有参数行，按当前模式读取声明，避免把有参过程当成无参过程。
     const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
+    const jdbc = jdbcRoutineMetadata(source.routine_parameters);
+    if (jdbc) return jdbc.parameters;
     const metadata = routineDeclarationMetadata(source.source, "dameng");
     return metadata.kind === "PROCEDURE" ? metadata.parameters : [];
   }
@@ -392,10 +394,13 @@ function routineDeclarationMetadata(definition: string, dialect: "xugu" | "damen
   if (kindIndex < 0) return { parameters: [] };
 
   const kind = tokens[kindIndex].text.toUpperCase() as "PROCEDURE" | "FUNCTION";
-  const nameEndIndex = xuguRoutineNameEndIndex(tokens, kindIndex + 1);
+  let nameStart = kindIndex + 1;
+  if (dialect === "dameng" && isWord(tokens[nameStart], "IF") && isWord(tokens[nameStart + 1], "NOT") && isWord(tokens[nameStart + 2], "EXISTS")) nameStart += 3;
+  const nameEndIndex = xuguRoutineNameEndIndex(tokens, nameStart);
   if (nameEndIndex < 0) return { kind, parameters: [] };
 
   let headerIndex = nameEndIndex;
+  if (dialect === "dameng" && isWord(tokens[headerIndex], "WITH") && isWord(tokens[headerIndex + 1], "ENCRYPTION")) headerIndex += 2;
   let parameterCloseIndex = -1;
   let parameters: RoutineParameter[] = [];
   if (tokens[headerIndex]?.text === "(") {
@@ -510,7 +515,7 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
 
   const parameters: RoutineParameter[] = [];
   for (const [index, [start, end]] of ranges.entries()) {
-    const parameter = parseXuguRoutineParameter(definition, tokens, start, end, index + 1);
+    const parameter = parseXuguRoutineParameter(definition, tokens, start, end, index + 1, dialect);
     // 丢掉某个形参会导致后续实参错位，声明必须完整可解析。
     if (!parameter && dialect === "dameng") return [];
     if (parameter) parameters.push(parameter);
@@ -518,7 +523,7 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
   return parameters;
 }
 
-function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number): RoutineParameter | null {
+function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number, dialect: "xugu" | "dameng"): RoutineParameter | null {
   if (startIndex >= endIndex || !isIdentifierToken(tokens[startIndex])) return null;
   const name = unquoteXuguIdentifier(tokens[startIndex].text);
   let typeStartIndex = startIndex + 1;
@@ -535,8 +540,9 @@ function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[
       typeStartIndex += 1;
     }
   } else if (isWord(tokens[typeStartIndex], "OUT")) {
-    mode = "OUT";
-    typeStartIndex += 1;
+    const inOut = dialect === "dameng" && isWord(tokens[typeStartIndex + 1], "IN");
+    mode = inOut ? "INOUT" : "OUT";
+    typeStartIndex += inOut ? 2 : 1;
   }
 
   let depth = 0;

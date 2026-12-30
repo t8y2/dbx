@@ -44,6 +44,7 @@ import { saveWorkspaceWindow, loadWorkspaceWindow, restoreWorkspaceWindows, list
 const state = (id: string): OpenTabsStatePayload => ({
   tabs: [{ id, title: id, sql: `SELECT '${id}';`, connectionId: "conn", database: "db" }],
   activeTabId: id,
+  sidebarExpansion: [["conn", [`conn:${id}`]]],
   groups: [{ id: "pane", tabIds: [id], activeTabId: id }],
   focusedGroupId: "pane",
   orientation: "vertical",

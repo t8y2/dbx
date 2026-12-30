@@ -1345,7 +1345,10 @@ async function toggle(requestId = beginNavigationRequest()) {
       }
       node.isExpanded = true;
       const liveNode = findSidebarActionTarget(connectionStore.treeNodes, createSidebarActionTarget(node));
-      if (liveNode) liveNode.isExpanded = true;
+      if (liveNode) {
+        liveNode.isExpanded = true;
+        void connectionStore.restoreWorkspaceSidebar(liveNode);
+      }
     } else if (node.type === "mq-tenant" && node.connectionId) {
       await connectionStore.ensureConnected(node.connectionId);
       queryStore.openMqAdmin(node.connectionId, { tenant: node.mqTenant || node.label, initialTab: node.mqInitialTab });

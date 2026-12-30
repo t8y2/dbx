@@ -1,3 +1,4 @@
+import { pendingWorkspaceSidebar, workspaceSidebarSnapshot } from "@/lib/app/workspaceSidebar";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
 import { defineStore } from "pinia";
 import type { SqlFilePreview } from "@/lib/backend/api";
@@ -5209,7 +5210,8 @@ export const useConnectionStore = defineStore("connection", () => {
     );
   }
 
-  async function loadDatabases(connectionId: string, options?: LoadTreeOptions) {
+  const cachedRootRefreshes = new Map<string, Promise<boolean>>();
+  async function loadDatabases(connectionId: string, options?: LoadTreeOptions & { cachedRootRefresh?: boolean }) {
     if (options?.force) {
       // Single-database engines keep their schemas under the connection root, so
       // creating or dropping one lands here instead of loadSchemas. A forced
@@ -5225,7 +5227,14 @@ export const useConnectionStore = defineStore("connection", () => {
       if (cacheHit) {
         // Render the last known metadata immediately; network validation and refresh
         // continue in the background so opening a connection never waits on them.
-        void loadDatabases(connectionId, { ...options, force: true }).catch(() => undefined);
+        const refresh = loadDatabases(connectionId, { ...options, force: true, cachedRootRefresh: true }).then(
+          () => true,
+          () => false,
+        );
+        cachedRootRefreshes.set(connectionId, refresh);
+        void refresh.then(() => {
+          if (cachedRootRefreshes.get(connectionId) === refresh) cachedRootRefreshes.delete(connectionId);
+        });
         return;
       }
     }
@@ -5426,7 +5435,8 @@ export const useConnectionStore = defineStore("connection", () => {
             }
           }
           const liveNode = treeNodeLoadTarget(load);
-          if (liveNode) liveNode.isExpanded = true;
+          // The cache already expanded this root. A later user collapse takes precedence.
+          if (liveNode && !options?.cachedRootRefresh) liveNode.isExpanded = true;
           if (options?.force) void loadSidebarDatabaseStorage(connectionId, { force: true });
         } catch (e) {
           recordMetadataLoadError(connectionId, e, load);
@@ -7624,6 +7634,34 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
+  const pendingSidebar = ref(new Map<string, string[]>());
+  const workspaceSidebarExpansion = computed(() => workspaceSidebarSnapshot(treeNodes.value, pendingSidebar.value));
+  function stageWorkspaceSidebar(snapshot: unknown) {
+    pendingSidebar.value = pendingWorkspaceSidebar(snapshot);
+  }
+
+  // Restore lazily on a deliberate connection open. Restoring a workspace
+  // must not reconnect every server on startup or override a newer collapse.
+  async function restoreWorkspaceSidebar(node: TreeNode) {
+    const id = node.connectionId;
+    if (!id || node.type !== "connection" || !node.isExpanded || activeTreeLoadSearchFilter()) return;
+    const pending = pendingSidebar.value.get(id);
+    if (!pending) return;
+    // The first click can paint cached children while the same click's connection
+    // attempt is still in flight. Reuse its refresh and never trigger another connect.
+    const refresh = cachedRootRefreshes.get(id);
+    if (refresh && !(await refresh)) return;
+    if (!node.isExpanded || !connectedIds.value.has(id) || findConnectionNode(id) !== node || pendingSidebar.value.get(id) !== pending || activeTreeLoadSearchFilter()) return;
+    pendingSidebar.value.delete(id);
+    const epoch = treeNodeLoads.observe(node.id);
+    const current = () => epoch.isCurrent() && connectedIds.value.has(id) && !!node.isExpanded && !activeTreeLoadSearchFilter() && findConnectionNode(id) === node;
+    try {
+      await restoreExpandedChildren(node, new Set(pending), { connectedOnly: true }, current);
+    } catch (error) {
+      if (current()) recordMetadataLoadError(id, error);
+    }
+  }
+
   function collectExpandedNodeIds(nodes: TreeNode[], ids = new Set<string>()): Set<string> {
     for (const node of nodes) {
       if (node.isExpanded) ids.add(node.id);
@@ -9635,6 +9673,9 @@ export const useConnectionStore = defineStore("connection", () => {
     setBeforeConnectHandler,
     initFromDisk,
     loadDatabases,
+    workspaceSidebarExpansion,
+    stageWorkspaceSidebar,
+    restoreWorkspaceSidebar,
     loadSidebarDatabaseStorage,
     loadSidebarTableStorage,
     sidebarTableSizeBytes,

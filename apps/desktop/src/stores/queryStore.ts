@@ -1212,7 +1212,10 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
         const path = paths.get(saved.id);
         if (path) saved.sqlRecoveryPath = path;
       }
-      if (isTauriRuntime()) await saveWorkspaceWindow(payload);
+      if (isTauriRuntime()) {
+        const sidebarExpansion = useConnectionStore().workspaceSidebarExpansion;
+        await saveWorkspaceWindow(sidebarExpansion?.length ? { ...payload, sidebarExpansion } : payload);
+      }
       if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
     });
   return saveTabsQueue;
@@ -2587,6 +2590,9 @@ export const useQueryStore = defineStore("query", () => {
     const saved = ownSaved ?? (isDetachedTabWindow() ? null : await api.loadOpenTabsState().catch(() => null));
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
+      if (ownSaved?.sidebarExpansion && (restoreWorkspace || useSettingsStore().editorSettings.openTabsRestoreMode !== "none")) {
+        useConnectionStore().stageWorkspaceSidebar(ownSaved.sidebarExpansion);
+      }
       const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });
       await reconcileDocumentBookmarks(restored.tabs);
       applyRestoredOpenTabs(restored);

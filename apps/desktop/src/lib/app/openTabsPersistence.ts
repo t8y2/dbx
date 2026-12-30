@@ -126,6 +126,7 @@ export interface PersistedEditorGroup {
 
 /** Shared open-tabs transport payload — the single definition both backend adapters persist. */
 export interface OpenTabsStatePayload {
+  sidebarExpansion?: import("./workspaceSidebar").WorkspaceSidebar;
   tabs: unknown[];
   activeTabId: string | null;
   closedQueryDrafts?: unknown[];

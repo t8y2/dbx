@@ -30,6 +30,7 @@ const TAB_GROUP_DRAG_THRESHOLD = 6;
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { tableViewStrip } from "@/lib/tabs/tableViewStrip";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -1665,9 +1666,26 @@ const filteredPinnedTabs = computed(() => {
   const query = tabSearchQuery.value.trim().toLocaleLowerCase();
   return query ? sortedPinnedTabs.value.filter((tab) => tabMatchesSearch(tab, query)) : sortedPinnedTabs.value;
 });
+const tableViews = computed(() => {
+  if (settingsStore.editorSettings.dataTabReuseMode !== "same-table" || isTabBarCollapsed.value || tabSearchQuery.value.trim()) {
+    return { tabs: sortedRegularTabs.value, pairs: new Map<string, QueryTab>() };
+  }
+  return tableViewStrip(sortedRegularTabs.value, props.activeTabId, queryStore.recentTabIds);
+});
+
+function tableViewHasDraft(tab: QueryTab) {
+  const peer = tableViews.value.pairs.get(tab.id);
+  return !!peer && (isDirtyTab(peer) || peer.hasPendingNestedDraft || peer.hasPendingDataEditorDraft || (peer.pendingDataChangeCount ?? 0) > 0);
+}
+
+function switchTableView(tab: QueryTab) {
+  const peer = tableViews.value.pairs.get(tab.id);
+  if (peer) activateTab(peer.id);
+}
+
 const filteredRegularTabs = computed(() => {
   const query = tabSearchQuery.value.trim().toLocaleLowerCase();
-  return query ? sortedRegularTabs.value.filter((tab) => tabMatchesSearch(tab, query)) : sortedRegularTabs.value;
+  return query ? sortedRegularTabs.value.filter((tab) => tabMatchesSearch(tab, query)) : tableViews.value.tabs;
 });
 
 function buildStripEntries(section: QueryTab[], pinned: boolean): StripEntry[] {
@@ -2203,16 +2221,23 @@ function closeTab(tab: QueryTab) {
  * pinned/regular section, so the menu closes exactly the pills shown on that
  * side even when a non-manual sort mode reorders the strip.
  */
+function tabsBehindPills(tabs: QueryTab[]) {
+  return tabs.flatMap((tab) => {
+    const peer = tableViews.value.pairs.get(tab.id);
+    return peer ? [tab, peer] : [tab];
+  });
+}
+
 function tabsToLeftInDisplayOrder(tab: QueryTab) {
-  const section = tab.pinned ? sortedPinnedTabs.value : sortedRegularTabs.value;
+  const section = tab.pinned ? sortedPinnedTabs.value : tableViews.value.tabs;
   const targetIndex = section.findIndex((item) => item.id === tab.id);
-  return targetIndex < 0 ? [] : section.slice(0, targetIndex);
+  return targetIndex < 0 ? [] : tabsBehindPills(section.slice(0, targetIndex));
 }
 
 function tabsToRightInDisplayOrder(tab: QueryTab) {
-  const section = tab.pinned ? sortedPinnedTabs.value : sortedRegularTabs.value;
+  const section = tab.pinned ? sortedPinnedTabs.value : tableViews.value.tabs;
   const targetIndex = section.findIndex((item) => item.id === tab.id);
-  return targetIndex < 0 ? [] : section.slice(targetIndex + 1);
+  return targetIndex < 0 ? [] : tabsBehindPills(section.slice(targetIndex + 1));
 }
 
 function hasTabsToRight(tab: QueryTab) {
@@ -3083,6 +3108,21 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                                 <span v-if="tabTitleSuffixText(entry.tab)" class="tab-title-suffix max-w-full shrink-0 overflow-hidden pl-1 text-ellipsis whitespace-nowrap" :style="tabTitleStyle(entry.tab)" data-tab-title-suffix>{{ tabTitleSuffixText(entry.tab) }}</span>
                               </span>
                             </span>
+                            <button
+                              v-if="tableViews.pairs.has(entry.tab.id)"
+                              type="button"
+                              class="inline-flex shrink-0 items-center rounded border border-border px-1 py-0.5 hover:bg-muted-foreground/20"
+                              :data-table-view-peer="tableViews.pairs.get(entry.tab.id)?.id"
+                              :title="entry.tab.mode === 'data' ? t('contextMenu.editStructure') : t('contextMenu.viewData')"
+                              :aria-label="entry.tab.mode === 'data' ? t('contextMenu.editStructure') : t('contextMenu.viewData')"
+                              @pointerdown.stop
+                              @mousedown.stop
+                              @dblclick.stop
+                              @click.stop="switchTableView(entry.tab)"
+                            >
+                              <TabModeIcon :tab="tableViews.pairs.get(entry.tab.id)!" class="h-3.5 w-3.5" />
+                              <span v-if="tableViewHasDraft(entry.tab)" class="dirty-tab-marker" aria-hidden="true">*</span>
+                            </button>
                             <ReadOnlySessionControl v-if="!isTabBarCollapsed" :connection-id="entry.tab.connectionId" compact />
                             <button
                               v-if="entry.tab.pinned && !isTabBarCollapsed"

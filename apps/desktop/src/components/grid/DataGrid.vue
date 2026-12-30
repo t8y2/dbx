@@ -138,7 +138,7 @@ import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { dataGridCellDisplayText, dataGridCellEditorText } from "@/lib/dataGrid/dataGridCellCoercion";
 import { resolveDataGridBusyStartedAt } from "@/lib/dataGrid/dataGridBusyElapsed";
 import { buildDataGridMultiColumnAlterSql, resolveDataGridAlterTargetColumns } from "@/lib/dataGrid/dataGridCopyAlterSql";
-import { buildTableSelectSql, normalizeWhereInput, qualifyTableReferencesInSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
+import { buildTableSelectSql, normalizeWhereInput, qualifiedTableName, qualifyTableReferencesInSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import { dataGridExecutedQueryConditions } from "@/lib/dataGrid/dataGridExecutedQuery";
 import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
@@ -530,7 +530,7 @@ import { reserveDataGridHeaderLine } from "@/lib/dataGrid/dataGridHeaderLayout";
 import { buildColumnIndexMap, columnIndexCacheAction, columnIndexColorClass, columnIndexNameKey, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 import { getDatabaseCapability, isSchemaAware, supportsTableStructureEditing } from "@/lib/database/databaseCapabilities";
 import { loadTableDataQueryDefaults, removeTableDataQueryDefaults, saveTableDataQueryDefaults, type TableDataQueryDefaultsScope } from "@/lib/table/tableDataQueryDefaults";
-import { rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
+import { loadDataGridConditionHistory, rememberDataGridConditionHistory } from "@/lib/dataGrid/dataGridConditionHistory";
 import { buildDataGridLocalFilterOptions, restoreDataGridLocalColumnFilters, type DataGridLocalFilterOption } from "@/lib/dataGrid/dataGridLocalColumnFilterState";
 import { effectiveDatabaseTypeForConnection, gaussdbCountQueryDopHint } from "@/lib/database/jdbcDialect";
 import { orderDataGridFilterModeOptions } from "@/lib/dataGrid/dataGridFilterModeOrder";
@@ -1527,6 +1527,39 @@ const conditionHistoryScope = computed(() => ({
   schema: props.tableMeta?.schema ?? props.schema,
   tableName: props.tableMeta?.tableName,
 }));
+const projectionScope = computed(() => ({ ...conditionHistoryScope.value, database: props.tableMeta?.database || props.database }));
+const projectionInput = ref("");
+const projectionHistory = ref<string[]>([]);
+const projectionListId = "projection-" + dataGridTraceId;
+watch(
+  projectionScope,
+  (scope) => {
+    projectionInput.value = "";
+    projectionHistory.value = loadDataGridConditionHistory("select", scope);
+  },
+  { immediate: true },
+);
+
+// A projection may contain aggregates or omit keys. Open it as an unexecuted
+// query so its results cannot inherit the source table's editing metadata.
+function openProjectionQuery() {
+  const table = props.tableMeta;
+  const database = projectionScope.value.database;
+  const columns = projectionInput.value.trim();
+  if (!table || !props.connectionId || !database || !columns) return;
+  const name = qualifiedTableName({
+    databaseType: resolvedDatabaseType.value,
+    database,
+    schema: table.schema,
+    tableName: table.tableName,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
+  });
+  const condition = normalizeWhereInput(displayedWhereInput.value);
+  const sql = "SELECT " + columns + " FROM " + name + (condition ? " WHERE " + condition : "");
+  projectionHistory.value = rememberDataGridConditionHistory("select", projectionScope.value, columns);
+  queryStore.createTab(props.connectionId, database, table.tableName, "query", table.schema, sql, table.catalog, { forceNew: true });
+}
+
 type LocalFilterMode = "local" | "server";
 type LocalColumnFilterDraft = {
   columnIndex: number;
@@ -17838,6 +17871,13 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 </div>
               </template>
               <template v-if="canShowWhereSearch">
+                <form v-if="canUseWhereSearch && resolvedDatabaseType === 'mysql' && connectionId && (tableMeta?.database || database)" class="flex min-w-0 items-center gap-1 px-1" @submit.prevent="openProjectionQuery">
+                  <button type="submit" class="text-xs font-medium disabled:text-muted-foreground" :title="t('grid.openProjectionQuery')" :disabled="!projectionInput.trim()">SELECT</button>
+                  <input v-model="projectionInput" :list="projectionListId" placeholder="COUNT(1)" :aria-label="t('grid.openProjectionQuery')" class="h-7 w-32 min-w-0 rounded border bg-background px-1.5 text-xs" @keydown.enter.stop />
+                  <datalist :id="projectionListId">
+                    <option v-for="entry in projectionHistory" :key="entry" :value="entry" />
+                  </datalist>
+                </form>
                 <DataGridQueryControls
                   ref="queryControlsRef"
                   :where-input="displayedWhereInput"

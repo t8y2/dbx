@@ -3827,6 +3827,7 @@ export default {
     filterModeOrderMoveUp: "Move operator up",
     filterModeOrderMoveDown: "Move operator down",
     filterModeOrderReset: "Reset order",
+    openProjectionQuery: "Open SELECT columns or expressions in a new query",
     filterBuilderColumn: "Column",
     filterBuilderSearchColumns: "Search columns...",
     elasticsearchTextSearch: "Search index (supports wildcards)",

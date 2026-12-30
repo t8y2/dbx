@@ -3367,6 +3367,7 @@ export default withEnglishFallback({
     filterModeOrderMoveUp: "Move operator up",
     filterModeOrderMoveDown: "Move operator down",
     filterModeOrderReset: "Reset order",
+    openProjectionQuery: "Abrir columnas o expresiones SELECT en una consulta nueva",
     filterBuilderColumn: "Columna",
     filterBuilderValue: "Valor",
     filterBuilderTextValue: "<?>",

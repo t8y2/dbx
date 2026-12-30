@@ -81,3 +81,14 @@ test("forgets a single condition without clearing other scoped history", () => {
   assert.deepEqual(loadDataGridConditionHistory("where", scope), ["email LIKE '%@example.com'"]);
   assert.deepEqual(loadDataGridConditionHistory("orderBy", scope), ["created_at DESC"]);
 });
+
+test("projection history keeps literal case, isolates tables and limits entries to twenty", () => {
+  const scope = { connectionId: "c", database: "db", tableName: "orders" };
+  for (let i = 0; i < 21; i++) rememberDataGridConditionHistory("select", scope, "id, " + i);
+  for (const text of ["'a'", "'A'", "'a'"]) rememberDataGridConditionHistory("select", scope, text);
+  const entries = loadDataGridConditionHistory("select", scope);
+  assert.equal(entries.length, 20);
+  assert.deepEqual(entries.slice(0, 3), ["'a'", "'A'", "id, 20"]);
+  assert.deepEqual(loadDataGridConditionHistory("select", { ...scope, tableName: "people" }), []);
+  assert.deepEqual(loadDataGridConditionHistory("where", scope), []);
+});

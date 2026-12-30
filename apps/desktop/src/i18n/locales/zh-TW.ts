@@ -3245,6 +3245,7 @@ export default withEnglishFallback({
     filterBuilderEnableRule: "啟用條件",
     filterBuilderDisableRule: "停用條件",
     filterBuilderReorderRule: "拖曳或使用方向鍵排序條件",
+    openProjectionQuery: "在新查詢中開啟 SELECT 欄位或運算式",
     filterBuilderColumn: "欄位",
     filterBuilderValue: "值",
     filterBuilderTextValue: "<?>",

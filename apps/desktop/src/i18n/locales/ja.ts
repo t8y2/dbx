@@ -3522,6 +3522,7 @@ export default withEnglishFallback({
     filterModeOrderMoveUp: "演算子を上へ移動",
     filterModeOrderMoveDown: "演算子を下へ移動",
     filterModeOrderReset: "順序をリセット",
+    openProjectionQuery: "SELECT の列または式を新しいクエリで開く",
     filterBuilderColumn: "列",
     filterBuilderValue: "値",
     filterBuilderTextValue: "<?>",

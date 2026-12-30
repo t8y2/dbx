@@ -3387,6 +3387,7 @@ export default withEnglishFallback({
     filterModeOrderMoveUp: "연산자 위로 이동",
     filterModeOrderMoveDown: "연산자 아래로 이동",
     filterModeOrderReset: "순서 재설정",
+    openProjectionQuery: "새 쿼리에서 SELECT 열 또는 식 열기",
     filterBuilderColumn: "컬럼",
     filterBuilderSearchColumns: "컬럼 검색...",
     elasticsearchTextSearch: "인덱스 검색(와일드카드 지원)",

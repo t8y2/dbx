@@ -3490,6 +3490,7 @@ export default withEnglishFallback({
     filterModeOrderMoveUp: "Переместить оператор вверх",
     filterModeOrderMoveDown: "Переместить оператор вниз",
     filterModeOrderReset: "Сбросить порядок",
+    openProjectionQuery: "Открыть столбцы или выражения SELECT в новом запросе",
     filterBuilderColumn: "Столбец",
     filterBuilderSearchColumns: "Поиск столбцов...",
     elasticsearchTextSearch: "Поиск по индексу (с подстановочными знаками)",

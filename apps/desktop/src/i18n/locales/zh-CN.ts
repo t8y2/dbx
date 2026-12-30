@@ -3751,6 +3751,7 @@ export default withEnglishFallback({
     filterModeOrderMoveUp: "上移运算符",
     filterModeOrderMoveDown: "下移运算符",
     filterModeOrderReset: "恢复默认顺序",
+    openProjectionQuery: "在新查询中打开 SELECT 字段或表达式",
     filterBuilderColumn: "字段",
     filterBuilderSearchColumns: "搜索字段...",
     elasticsearchTextSearch: "搜索索引（支持通配符）",

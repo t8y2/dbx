@@ -429,6 +429,10 @@ export function isAcceptCompletionShortcut(event: ShortcutLikeEvent, shortcuts?:
   return matchesShortcut(event, actionShortcut("acceptCompletion", shortcuts));
 }
 
+export function isGridSaveShortcutTarget(target: Element): boolean {
+  return !!target.closest("[data-grid-root], [data-cell-detail-editor-root], [data-grid-detail-dialog]");
+}
+
 export function isObjectSourceSaveShortcutTarget(target: { closest(selector: string): unknown } | null | undefined): boolean {
   return !!target?.closest("[data-object-source-editor], [data-object-source-preview]");
 }

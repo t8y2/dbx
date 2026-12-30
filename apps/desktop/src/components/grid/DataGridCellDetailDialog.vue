@@ -131,7 +131,7 @@ watch(
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent v-if="detail" class="sm:max-w-[840px] max-h-[85vh] flex flex-col overflow-hidden">
+    <DialogContent v-if="detail" data-grid-detail-dialog class="sm:max-w-[840px] max-h-[85vh] flex flex-col overflow-hidden">
       <DialogHeader class="shrink-0 pr-8">
         <DialogTitle class="flex min-w-0 items-center gap-2 text-sm">
           <Info class="h-4 w-4 shrink-0 text-muted-foreground" />

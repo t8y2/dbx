@@ -1,0 +1,47 @@
+import { describe, it, expect } from "vitest";
+import { parseInnodbStatus } from "@/lib/database/mysqlServerStatus";
+
+describe("InnoDB 状态快照", () => {
+  it("按列名定位，多行死锁记录不跨区，按实际分母换算命中率", () => {
+    const raw = `=====================================
+INNODB MONITOR OUTPUT
+------------------------
+LATEST DETECTED DEADLOCK
+------------------------
+2026-12-30 08:00:00
+*** (1) TRANSACTION:
+UPDATE orders SET amount = 100 WHERE id = 1
+*** WE ROLL BACK TRANSACTION (1)
+------------
+TRANSACTIONS
+------------
+----------------------
+BUFFER POOL AND MEMORY
+----------------------
+Buffer pool size   8192
+Free buffers       243
+Modified db pages  521
+Pending reads      3
+Pending writes: LRU 1, flush list 2, single page 0
+Buffer pool hit rate 995 / 1000
+`.replaceAll("\n", "\r\n");
+    const summary = parseInnodbStatus({ columns: ["STATUS", "Engine"], rows: [[raw, "InnoDB"]], affected_rows: 0, execution_time_ms: 1 });
+    expect(summary).toMatchObject({ raw, pages: 8192, free: 243, dirty: 521, reads: 3, writes: 3, hit: 99.5 });
+    expect(summary?.deadlock).toContain("WE ROLL BACK");
+    expect(summary?.deadlock).not.toContain("TRANSACTIONS");
+  });
+  it("未知格式只保留原文，不能把缺失或分母为零当成零命中", () => {
+    const raw = "Buffer pool hit rate 0 / 0\nSELECT 'LATEST DETECTED DEADLOCK'";
+    const summary = parseInnodbStatus({ columns: ["Status"], rows: [[raw]], affected_rows: 0, execution_time_ms: 1 });
+    expect(summary?.raw).toBe(raw);
+    expect(summary?.hit).toBeUndefined();
+    expect(summary?.deadlock).toBeUndefined();
+    expect(summary?.writes).toBeUndefined();
+  });
+  it("空响应及截断结果不输出诊断", () => {
+    const result = { columns: ["Status"], rows: [[""]], affected_rows: 0, execution_time_ms: 1 };
+    expect(parseInnodbStatus(result)).toBeNull();
+    expect(parseInnodbStatus({ ...result, rows: [["partial"]], truncated: true })).toBeNull();
+    expect(parseInnodbStatus({ ...result, rows: [["partial"]], has_more: true })).toBeNull();
+  });
+});

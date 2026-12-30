@@ -214,6 +214,7 @@ import {
 import { customTypeCapabilities, sidebarObjectKindsForDatabase, supportsOracleFamilyTypeManagement, supportsTypeObjectSource, supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
 import { qualifiedNameForSidebarNode } from "@/lib/sidebar/sidebarTableNameCopy";
+import { spannerIndexTarget, prepareSpannerIndexSql, type SpannerIndexTarget } from "@/lib/table/spannerIndex";
 import { schemaIndexIsSameOwner, schemaIndexNodeIdentity } from "@/lib/table/schemaIndexNavigation";
 import { mongoCollectionTableTypeFromNode, mongoCreateDatabasePreview, mongoDropIndexFailureCount } from "@/lib/sidebar/mongoCollectionMutation";
 import { dataTabOpenModeFromTreeClick, isSameHBaseTable, isSameTable, type DataTabOpenMode } from "@/lib/sidebar/dataTabOpenPolicy";
@@ -2380,6 +2381,24 @@ async function openObjectBrowser(eventReadOnly = false, openEventEditor: boolean
     if (requestId !== undefined && !isCurrentNavigationRequest(requestId)) return;
     toastConnectFailed(node.connectionId, e);
     openDriverStoreForInstallError(e?.message || String(e));
+  }
+}
+
+async function openSpannerIndexSql(target: SpannerIndexTarget, action: "edit" | "drop") {
+  const { connectionId, database, schema, name } = target;
+  try {
+    const config = connectionStore.getConfig(connectionId);
+    if (config?.db_type !== "spanner" || connectionIsEffectivelyReadOnly(config)) return;
+    await connectionStore.ensureConnected(connectionId);
+    const quote = await connectionStore.ensureConnectionIdentifierQuote(connectionId, database);
+    const sql = await prepareSpannerIndexSql(target, quote, action, (query) => api.executeQuery(connectionId, database, query, schema, undefined, { maxRows: 2 }));
+    if (!sql) {
+      toast(`${t("common.failed")} (${name})`);
+      return;
+    }
+    openSqlTemplateTab(connectionId, database, schema, undefined, sql, name);
+  } catch (error) {
+    toast(t("contextMenu.tableOperationFailed", { message: error instanceof Error ? error.message : String(error) }), { persistent: true });
   }
 }
 
@@ -9648,6 +9667,12 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) {
       items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
+    }
+    const spannerIndex = currentDatabaseType() === "spanner" ? spannerIndexTarget(node) : undefined;
+    if (spannerIndex && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(spannerIndex.connectionId))) {
+      items.push({ label: "", separator: true });
+      items.push({ label: t("contextMenu.editIndex") + " · SQL", action: () => openSpannerIndexSql(spannerIndex, "edit"), icon: PencilRuler });
+      items.push({ label: t("contextMenu.dropIndex") + " · SQL", action: () => openSpannerIndexSql(spannerIndex, "drop"), icon: Trash2 });
     }
     if (node.type === "index" && canOpenStructureEditor.value) {
       items.push({ label: "", separator: true });

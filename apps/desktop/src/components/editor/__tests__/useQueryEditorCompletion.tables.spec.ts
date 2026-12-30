@@ -1,6 +1,6 @@
-import { CompletionContext, snippetCompletion } from "@codemirror/autocomplete";
+import { CompletionContext, insertCompletionText, snippetCompletion } from "@codemirror/autocomplete";
 import type { EditorView } from "@codemirror/view";
-import { EditorState } from "@codemirror/state";
+import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { computed, shallowRef } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { createEditorCompletionCachePool } from "@/lib/metadata/editorCompletionCache";
@@ -289,5 +289,49 @@ describe("unscoped and interactive table completion (#17168)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("片段中的自动表别名", () => {
+  async function expand(template: string, autoAliasTables = true, preferredTableAlias = "") {
+    const { completion, settings, runtime } = editor("mysql", [{ name: "bfm_priv", type: "table" }]);
+    Object.assign(settings, { autoAliasTables, preferredTableAlias, snippets: [{ id: "row", prefix: "srow", label: "行查询", body: template }] });
+    runtime.codeMirrorInsertCompletionText = insertCompletionText;
+    let state = EditorState.create({ doc: "srow", selection: { anchor: 4 }, extensions: [EditorState.allowMultipleSelections.of(true)] });
+    const dispatch = vi.fn((spec: Transaction | TransactionSpec, ...rest: TransactionSpec[]) => {
+      state = (spec instanceof Transaction ? spec : state.update(spec, ...rest)).state;
+    });
+    const view = {
+      get state() {
+        return state;
+      },
+      dispatch,
+    } as unknown as EditorView;
+    const snippet = completion.exactSqlSnippet("srow", 0);
+    if (!snippet || typeof snippet.apply !== "function") throw new Error("未找到片段");
+    snippet.apply(view, snippet, 0, 4);
+    state = state.update(state.replaceSelection("bfm")).state;
+    const cursor = state.selection.main.head;
+    const result = await completion.provideSqlCompletions(new CompletionContext(state, cursor, true));
+    const table = result?.options.find((item) => item.type === "table");
+    if (!result || !table || typeof table.apply !== "function") throw new Error("未找到表补全");
+    dispatch.mockClear();
+    table.apply(view, table, result.from, cursor);
+    expect(dispatch).toHaveBeenCalledOnce();
+    return state.sliceDoc();
+  }
+
+  it("表名和多个投影限定符在同一事务中更新", async () => {
+    expect(await expand("SELECT ${2:DBX_ALIAS}.*, ${2:DBX_ALIAS}.ROWID FROM ${1:table};")).toBe("SELECT bp.*, bp.ROWID FROM bfm_priv bp;");
+  });
+
+  it("复用首选别名，跳过字符串、注释与手写同名文本", async () => {
+    const template = "SELECT ${2:DBX_ALIAS}.*, '${2:DBX_ALIAS}.x', DBX_ALIAS.y /* ${2:DBX_ALIAS}.z */ FROM ${1:table};";
+    expect(await expand(template, true, "src")).toBe("SELECT src.*, 'DBX_ALIAS.x', DBX_ALIAS.y /* DBX_ALIAS.z */ FROM bfm_priv src;");
+  });
+
+  it("尊重关闭自动别名和普通联动字段", async () => {
+    expect(await expand("SELECT ${2:DBX_ALIAS}.* FROM ${1:table};", false)).toBe("SELECT DBX_ALIAS.* FROM bfm_priv;");
+    expect(await expand("SELECT ${2:t}.* FROM ${1:table};")).toBe("SELECT t.* FROM bfm_priv bp;");
   });
 });

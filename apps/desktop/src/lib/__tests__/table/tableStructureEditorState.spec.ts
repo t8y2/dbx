@@ -315,6 +315,20 @@ describe("tableStructureEditorState", () => {
     });
   });
 
+  it("preserves Kingbase temporal qualifiers while editing precision and keeps JSON types distinct", () => {
+    const types = ["timestamp(6) with time zone", "time(0) without time zone", "json", "jsonb", "json[]"];
+    const drafts = createColumnDrafts(
+      types.map((data_type, index) => ({ name: `c${index}`, data_type, is_nullable: true, column_default: null, is_primary_key: false })),
+      "kingbase",
+    );
+    expect(drafts.map((column) => column.dataType)).toEqual(types);
+    const base = drafts.map((column) => dataTypeBaseInputValue("kingbase", column.dataType));
+    expect(base).toEqual(["timestamp with time zone", "time without time zone", "json", "jsonb", "json[]"]);
+    expect(dataTypeLengthInputValue("kingbase", drafts[1]!.dataType)).toBe("0");
+    expect(combineDataTypeForDatabase("kingbase", base[0]!, "3")).toBe("timestamp(3) with time zone");
+    expect(combineDataTypeForDatabase("kingbase", base[1]!, "3")).toBe("time(3) without time zone");
+  });
+
   describe("PostgreSQL temporal precision", () => {
     it("keeps the time-zone qualifier returned by PostgreSQL metadata", () => {
       const drafts = createColumnDrafts(

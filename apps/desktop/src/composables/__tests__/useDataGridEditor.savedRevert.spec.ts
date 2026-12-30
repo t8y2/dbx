@@ -3,7 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { computed, ref } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
+import { clearDataGridPendingSnapshotsForTab, dataGridPendingChangesState, useDataGridEditor, type DataGridSaveConfirmationRequest, type DataGridRevertConfirmationRequest } from "@/composables/useDataGridEditor";
 import { clearAllDataGridSavedRevertHistory } from "@/lib/dataGrid/dataGridSavedRevertHistory";
 import i18n from "@/i18n";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
@@ -60,6 +60,7 @@ interface TestEditorConfig {
   columns?: ColumnInfo[];
   rows?: CellValue[][];
   tableName?: string;
+  reviewSqlChanges?: (request: DataGridSaveConfirmationRequest) => Promise<boolean>;
   confirmRevertSavedChange?: (request: DataGridRevertConfirmationRequest) => Promise<boolean>;
   onSaveConflict?: (message: string) => void;
   manualSession?: () => string | undefined;
@@ -100,6 +101,7 @@ function createTestEditor(config: TestEditorConfig = {}) {
     onExecuteSql: computed(() => undefined),
     onSaveConflict,
     manualTransactionSessionId: computed(() => config.manualSession?.()),
+    reviewSqlChanges: computed(() => config.reviewSqlChanges),
     confirmRevertSavedChange: computed(() => config.confirmRevertSavedChange),
     sql: computed(() => `SELECT * FROM ${tableName.value}`),
     searchText: ref(""),
@@ -192,6 +194,41 @@ afterEach(() => {
   clearDataGridPendingSnapshotsForTab("tab-other");
 });
 
+describe("optional SQL review (#10738)", () => {
+  const statements = ["UPDATE ledger SET note='demo' WHERE id=1"];
+  it("keeps cancelled drafts, does not auto-write, and reviews the actual SQL before a manual transaction write", async () => {
+    const review = vi.fn().mockResolvedValue(false);
+    mocks.prepareDataGridSave.mockResolvedValue({ statements, rollbackStatements: [] });
+    const { editor } = createTestEditor({ reviewSqlChanges: review, manualSession: () => "txn" });
+    editor.applyCellValue(0, 1, "demo");
+    await editor.saveChanges({ autoSave: true });
+    expect(review).not.toHaveBeenCalled();
+    await editor.saveChanges();
+    expect(review).toHaveBeenCalledWith({ updates: 1, deletes: 0, inserts: 0, targetLabel: "ledger", statements });
+    expect(editor.hasPendingChanges.value).toBe(true);
+    expect(mocks.executeInManualTransaction).not.toHaveBeenCalled();
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+  });
+  it("retains mandatory production confirmation and does not prompt again", async () => {
+    const review = vi.fn().mockResolvedValue(true);
+    mocks.getConfig.mockReturnValue({ id: "conn-1", name: "Prod", db_type: "mysql", read_only: false, is_production: true });
+    mocks.prepareDataGridSave.mockResolvedValue({ statements, rollbackStatements: [] });
+    const { editor } = createTestEditor({ reviewSqlChanges: review });
+    editor.applyCellValue(0, 1, "demo");
+    await editor.saveChanges();
+    expect(mocks.requestProductionConfirmation).toHaveBeenCalledTimes(1);
+    expect(review).not.toHaveBeenCalled();
+  });
+  it("only writes after explicit confirmation", async () => {
+    const review = vi.fn().mockResolvedValue(true);
+    mocks.prepareDataGridSave.mockResolvedValue({ statements, rollbackStatements: [] });
+    const { editor } = createTestEditor({ reviewSqlChanges: review });
+    editor.applyCellValue(0, 1, "demo");
+    await editor.saveChanges();
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(editor.hasPendingChanges.value).toBe(false);
+  });
+});
 describe("useDataGridEditor saved-change revert (#15818)", () => {
   it("records exact pre-commit inverse SQL after save and reverts UPDATE (NULL/whitespace/DECIMAL/DATETIME/BLOB) cleanly", async () => {
     const rollbackSql =

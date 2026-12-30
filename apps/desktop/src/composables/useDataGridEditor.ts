@@ -183,6 +183,8 @@ export interface UseDataGridEditorOptions {
   dataGridQuickEntryEnabled?: ComputedRef<boolean>;
   confirmDangerousRowDeletion?: ComputedRef<boolean>;
   /** Optional operator review before a save is executed. Auto-save never bypasses it. */
+  /** Optional review of SQL-backed writes. Dedicated and production reviews take priority. */
+  reviewSqlChanges?: ComputedRef<((request: DataGridSaveConfirmationRequest) => Promise<boolean>) | undefined>;
   confirmSaveRequest?: ComputedRef<((request: DataGridSaveConfirmationRequest) => Promise<boolean>) | undefined>;
   /** Optional operator review before reverting an already-saved batch. */
   confirmRevertSavedChange?: ComputedRef<((request: DataGridRevertConfirmationRequest) => Promise<boolean>) | undefined>;
@@ -2218,7 +2220,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       // Tag originals only. New input keeps the grid's existing binary editor semantics.
       for (const index of new Set([...snapshot.dirtyRows.keys(), ...snapshot.deletedRows])) {
         const row = rows[index];
-        if (row) saveRows[index] = row.map((value) => typeof value === "string" ? { $dbxSqliteText: value } : value);
+        if (row) saveRows[index] = row.map((value) => (typeof value === "string" ? { $dbxSqliteText: value } : value));
       }
       for (const { row_index, column_index, hex } of blobCells) {
         const row = saveRows[row_index];
@@ -2807,7 +2809,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   async function saveChanges(saveOptions: SaveChangesOptions = {}) {
     if (!editable.value) return;
-    if (saveOptions.autoSave && manualSaveRequired.value) return;
+    if (saveOptions.autoSave && (manualSaveRequired.value || (!customSaveHandler?.value && options.reviewSqlChanges?.value))) return;
     if (isSaving.value) {
       if (saveOptions.autoSave) pendingAutoSaveRequested = true;
       return;
@@ -3038,7 +3040,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     // a failure leaves earlier records applied) let the host review the operation
     // list first. Auto-save never writes without that review, matching the
     // production-database interlock above.
-    const confirmSaveRequest = options.confirmSaveRequest?.value;
+    const confirmSaveRequest = options.confirmSaveRequest?.value ?? (productionAssessment.active && productionAssessment.isMutation ? undefined : options.reviewSqlChanges?.value);
     if (confirmSaveRequest) {
       if (saveOptions.autoSave) {
         await finishInterruptedSaveChanges(snapshot, saveRecord);

@@ -142,6 +142,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "externalSqlEditorMaxMb",
   "infiniteScroll",
   "regexMaxMatchCount",
+  "reviewGridChanges",
   "autoCalculateTotalRows",
   "flatteningMultiLineText",
   "dataGridShowWhitespace",

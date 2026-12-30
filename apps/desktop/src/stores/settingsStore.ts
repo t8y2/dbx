@@ -1246,6 +1246,7 @@ export interface EditorSettings {
   flatteningMultiLineText: boolean;
   dataGridShowWhitespace: boolean;
   regexMaxMatchCount: number;
+  reviewGridChanges: boolean;
   autoCalculateTotalRows: boolean;
   mongoViewMode: "document" | "table";
   showColumnCommentsInHeader: boolean;
@@ -1752,6 +1753,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   flatteningMultiLineText: false,
   dataGridShowWhitespace: false,
   regexMaxMatchCount: 1000,
+  reviewGridChanges: false,
   autoCalculateTotalRows: false,
   mongoViewMode: "document",
   showColumnCommentsInHeader: true,
@@ -2628,6 +2630,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     flatteningMultiLineText: settings.flatteningMultiLineText ?? DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText,
     dataGridShowWhitespace: settings.dataGridShowWhitespace ?? DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace,
     regexMaxMatchCount: typeof settings.regexMaxMatchCount === "number" && Number.isFinite(settings.regexMaxMatchCount) && settings.regexMaxMatchCount >= 100 && settings.regexMaxMatchCount <= 10000 ? Math.round(settings.regexMaxMatchCount) : DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount,
+    reviewGridChanges: settings.reviewGridChanges ?? DEFAULT_EDITOR_SETTINGS.reviewGridChanges,
     autoCalculateTotalRows: settings.autoCalculateTotalRows ?? DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows,
     mongoViewMode: settings.mongoViewMode === "table" ? "table" : DEFAULT_EDITOR_SETTINGS.mongoViewMode,
     showColumnCommentsInHeader: settings.showColumnCommentsInHeader ?? DEFAULT_EDITOR_SETTINGS.showColumnCommentsInHeader,
@@ -3734,6 +3737,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.regexMaxMatchCount !== undefined)
       editorSettings.value.regexMaxMatchCount =
         typeof partial.regexMaxMatchCount === "number" && Number.isFinite(partial.regexMaxMatchCount) && partial.regexMaxMatchCount >= 100 && partial.regexMaxMatchCount <= 10000 ? Math.round(partial.regexMaxMatchCount) : DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
+    if (partial.reviewGridChanges !== undefined) editorSettings.value.reviewGridChanges = partial.reviewGridChanges === true;
     if (partial.autoCalculateTotalRows !== undefined) editorSettings.value.autoCalculateTotalRows = partial.autoCalculateTotalRows === true;
     if (partial.mongoViewMode !== undefined) editorSettings.value.mongoViewMode = partial.mongoViewMode;
     if (partial.showColumnCommentsInHeader !== undefined) editorSettings.value.showColumnCommentsInHeader = partial.showColumnCommentsInHeader;

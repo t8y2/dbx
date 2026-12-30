@@ -5564,6 +5564,7 @@ const {
   statements: saveConfirmStatements,
   request: requestDataGridSaveConfirmation,
   confirm: confirmDataGridSave,
+  cancel: cancelDataGridSave,
 } = useDataGridSaveConfirmation();
 const isSalesforceGrid = computed(() => resolvedDatabaseType.value === "salesforce");
 const isInfluxDbV1DeleteGrid = computed(() => props.customSaveHandler?.confirmation === "influxdb-v1-delete");
@@ -5597,10 +5598,19 @@ const salesforceSaveConfirmDetails = computed(() => {
   return lines.filter((line) => !!line).join("\n");
 });
 const saveConfirmSql = computed(() => saveConfirmStatements.value.join("\n"));
-const saveConfirmTitle = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmTitle") : t("grid.salesforceSaveConfirmTitle")));
-const saveConfirmMessage = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmMessage", { count: saveConfirmDeletes.value }) : t("grid.salesforceSaveConfirmMessage", { count: saveConfirmTotal.value })));
-const saveConfirmDetails = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteTarget", { measurement: saveConfirmTarget.value || "—" }) : salesforceSaveConfirmDetails.value));
-const saveConfirmLabel = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirm") : t("grid.salesforceSaveConfirm")));
+const isSqlReview = computed(() => !isSalesforceGrid.value && !isInfluxDbV1DeleteGrid.value);
+const saveConfirmTitle = computed(() => (isSqlReview.value ? t("grid.reviewTitle") : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmTitle") : t("grid.salesforceSaveConfirmTitle")));
+const saveConfirmMessage = computed(() =>
+  isSqlReview.value
+    ? t("grid.reviewMessage", { count: saveConfirmTotal.value, table: saveConfirmTarget.value || "—" })
+    : isInfluxDbV1DeleteGrid.value
+      ? t("grid.influxDeleteConfirmMessage", { count: saveConfirmDeletes.value })
+      : t("grid.salesforceSaveConfirmMessage", { count: saveConfirmTotal.value }),
+);
+const saveConfirmDetails = computed(() => (isSqlReview.value ? salesforceSaveConfirmSummary.value : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteTarget", { measurement: saveConfirmTarget.value || "—" }) : salesforceSaveConfirmDetails.value));
+const saveConfirmLabel = computed(() => (isSqlReview.value ? t("grid.reviewApply") : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirm") : t("grid.salesforceSaveConfirm")));
+onDeactivated(cancelDataGridSave);
+watch(() => [props.connectionId, props.tabId, props.viewGeneration], cancelDataGridSave);
 watch(saveConfirmOpen, (isOpen) => {
   if (!isOpen || !isSalesforceGrid.value || !props.connectionId) return;
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
@@ -5681,6 +5691,7 @@ const editor = useDataGridEditor({
   rowStatusFilter,
   dataGridQuickEntryEnabled: computed(() => settingsStore.editorSettings.dataGridQuickEntry),
   confirmDangerousRowDeletion: computed(() => settingsStore.editorSettings.confirmDangerousSqlExecution),
+  reviewSqlChanges: computed(() => (settingsStore.editorSettings.reviewGridChanges ? requestDataGridSaveConfirmation : undefined)),
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
   confirmRevertSavedChange: computed(() => requestRevertSavedConfirmation),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
@@ -20468,7 +20479,17 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     />
     <!-- Specialized non-transactional saves are reviewed here first. Cancel (or closing)
          denies the request and keeps the pending rows staged. -->
-    <DangerConfirmDialog v-model:open="saveConfirmOpen" :title="saveConfirmTitle" :message="saveConfirmMessage" :details-text="saveConfirmDetails" :sql="saveConfirmSql" :confirm-label="saveConfirmLabel" :close-on-confirm="false" @confirm="confirmDataGridSave" />
+    <DangerConfirmDialog
+      v-model:open="saveConfirmOpen"
+      :initial-focus="isSqlReview ? 'cancel' : 'confirm'"
+      :title="saveConfirmTitle"
+      :message="saveConfirmMessage"
+      :details-text="saveConfirmDetails"
+      :sql="saveConfirmSql"
+      :confirm-label="saveConfirmLabel"
+      :close-on-confirm="false"
+      @confirm="confirmDataGridSave"
+    />
     <!-- Post-save revert executes inverse SQL against committed data; review first. -->
     <DangerConfirmDialog
       v-model:open="revertSavedConfirmOpen"

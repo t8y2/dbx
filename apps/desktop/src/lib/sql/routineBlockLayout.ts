@@ -141,7 +141,7 @@ export function protectOracleRoutineComments(sql: string, tabWidth: number): { s
  * Oracle package specifications also have an `IS`/`END` declaration block
  * without a `BEGIN`.
  */
-export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth: number, useTabs: boolean): string {
+export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth: number, useTabs: boolean, tabularRoutine = false): string {
   if (!sql.trim()) return sql;
 
   const tokens = tokenizeSqlSemantic(sql, dialectId);
@@ -193,7 +193,8 @@ export function indentRoutineBlocks(sql: string, dialectId: string, indentWidth:
     const isBlockBegin = word === "begin" && tokenValue.depth === 0 && !NON_BLOCK_BEGIN.has(nextWord);
     // Package members have their own signatures and declaration sections.
     // They must not inherit the package header's completed state.
-    const startsMember = packageBody && (word === "procedure" || word === "function") && (previous?.text === ";" || previousWord === "is" || previousWord === "as");
+    const nestedRoutine = tabularRoutine && declarationLevels[declarationLevels.length - 1] === level - 1;
+    const startsMember = (packageBody || nestedRoutine) && (word === "procedure" || word === "function") && (previous?.text === ";" || previousWord === "is" || previousWord === "as");
     if (startsMember) {
       startLine();
       headerDone = false;
@@ -314,7 +315,7 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
   let groupWidth = 0;
   let groupType = "";
   let previousEnd = -1;
-  let declarationIndent: string | undefined;
+  const declarationIndents: string[] = [];
   const finishGroup = () => {
     for (const { index, width } of group) parts[index] = " ".repeat(groupWidth - width + 1);
     group = [];
@@ -324,10 +325,14 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
   for (let i = 0; i < tokens.length; i += 1) {
     const first = tokens[i];
     if (first.depth !== 0 || !tokenIsIdentifier(first)) continue;
-    if (first.normalized === "begin") declarationIndent = undefined;
     const start = first.span.start;
     const gap = sql.slice(tokens[i - 1]?.span.end ?? 0, start);
     const indent = /\n([ \t]+)$/.exec(gap)?.[1];
+    if (first.normalized === "begin") {
+      // 子程序进入执行块时只退出它自己的声明区，父级的同层声明仍需继续对齐。
+      while (declarationIndents.length && declarationIndents[declarationIndents.length - 1].length > (indent?.length ?? 0)) declarationIndents.pop();
+      continue;
+    }
     if (!indent) continue;
     if (["select", "insert", "update", "delete", "merge", "with"].includes(first.normalized)) {
       let end = i + 1;
@@ -350,13 +355,13 @@ export async function alignRoutineStatements(sql: string, formatStatement: (stat
     // 块排版已将声明区缩进一级，只在该层按“变量名 类型”识别声明，避免把执行语句当成声明。
     const previous = previousSignificantToken(tokens, i);
     const afterHeader = previous?.normalized === "is" || previous?.normalized === "as";
-    if (afterHeader) declarationIndent = indent;
+    if (afterHeader && declarationIndents[declarationIndents.length - 1] !== indent) declarationIndents.push(indent);
     // 只对齐同一层连续的简单声明或赋值。注释、控制语句和空行都会中断分组。
     const next = tokens[i + 1];
     if (!next || !/^[ \t]*$/.test(sql.slice(first.span.end, next.span.start))) continue;
     const assignment = sql.startsWith(":=", next.span.start);
     if (!assignment) {
-      if (indent !== declarationIndent || (!afterHeader && previous?.text !== ";") || !tokenIsIdentifier(next)) continue;
+      if (indent !== declarationIndents[declarationIndents.length - 1] || (!afterHeader && previous?.text !== ";") || !tokenIsIdentifier(next)) continue;
       if (ROUTINE_KEYWORDS.has(first.normalized) || ["cursor", "type", "subtype", "pragma", "end"].includes(first.normalized)) continue;
     }
     const type = indent + (assignment ? "assignment" : "declaration");

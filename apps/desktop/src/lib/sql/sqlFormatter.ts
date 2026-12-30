@@ -985,7 +985,7 @@ async function formatSqlBatch(sql: string, dialect: SqlFormatDialect, normalized
   // clause layout prints their statements at column 0. Re-indent them once all
   // other passes have run, i.e. on text that is already the final SQL.
   const applyRoutineBlockLayout = async (formatted: string): Promise<string> => {
-    let indented = indentRoutineBlocks(formatted, tabularRoutine ? "oracle" : dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs);
+    let indented = indentRoutineBlocks(formatted, tabularRoutine ? "oracle" : dialect, normalizedSettings.tabWidth, normalizedSettings.useTabs, tabularRoutine);
     if (tabularRoutine) {
       indented = await alignRoutineStatements(indented, async (statement) => {
         // 外层已还原数据库链接，内嵌语句再次分词前需保护链接后缀。

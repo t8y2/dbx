@@ -12,7 +12,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function mount(doc: string, bounded = true) {
+async function mount(doc: string, bounded = true, myBatis = () => true) {
   const runtime = createQueryEditorCodeMirrorRuntime();
   const modules = await runtime.load();
   const configured = configureQueryEditorSqlExtensions({
@@ -20,6 +20,7 @@ async function mount(doc: string, bounded = true) {
     modules,
     props: { databaseType: "mysql", dialect: "mysql" },
     sqlBehaviorDialect: () => "mysql",
+    sqlStatementParameterOptions: () => ({ databaseType: "mysql", enabledSyntaxes: myBatis() ? ["mybatis"] : [] }),
     sqlDriverProfile: { value: undefined },
     completion: {},
     batchSelection: {},
@@ -107,4 +108,16 @@ it("cancels remaining work on destruction", async () => {
   view.destroy();
   vi.advanceTimersByTime(500);
   expect(parse).toHaveBeenCalledTimes(1);
+});
+
+it("does not reuse a MyBatis window parser after disabling placeholders", async () => {
+  let enabled = true;
+  const sql = "SELECT #{id} FROM tasks";
+  const { parse } = await mount(sql, true, () => enabled);
+  const token = () => parse(sql).resolveInner(sql.indexOf("id") + 1, -1).name;
+  expect(token()).toBe("SqlParameter");
+  enabled = false;
+  expect(token()).toBe("LineComment");
+  enabled = true;
+  expect(token()).toBe("SqlParameter");
 });

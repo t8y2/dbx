@@ -643,7 +643,8 @@ export interface SqlTextSlice {
  * zero without flattening the entire document or building a full syntax tree.
  * A null result means the selection starts inside a literal or comment.
  */
-export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: number, budget: number, dialectId = "mysql"): TextRange | null | "unresolved" {
+export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: number, budget: number, dialectId = "mysql", allowMyBatisPlaceholders = false): (TextRange & { bindings: TextRange[] }) | null | "unresolved" {
+  const bindings: TextRange[] = [];
   const state: LexState = { depth: 0, inLineComment: false, inBlockComment: false, quote: null, dollarTag: null };
   let start = 0;
   let offset = 0;
@@ -654,24 +655,47 @@ export function inListPasteStatementWindow(doc: SqlTextSlice, from: number, to: 
       // Leave one lookahead character for escapes, doubled quotes and
       // comment delimiters. A partial $tag$ must be read as one token too.
       stop--;
+      if (dialectId === "mysql" && chunk.endsWith("--")) stop--;
       const dollar = chunk.lastIndexOf("$");
       if (dollar >= 0 && /^\w*$/.test(chunk.slice(dollar + 1))) stop = dollar;
       if (!stop) return "unresolved";
     }
+    const splitCandidate = allowMyBatisPlaceholders && offset + chunk.length < doc.length ? chunk.lastIndexOf("#{") : -1;
     let index = 0;
     while (index < stop) {
       const pos = offset + index;
-      if (pos === from && (state.inBlockComment || state.inLineComment || state.quote || state.dollarTag)) return null;
+      const opaque = state.inBlockComment || state.inLineComment || state.quote || state.dollarTag;
+      if (pos === from && opaque) return null;
+      // A dash pair in MySQL needs following whitespace to open a comment.
+      if (!opaque && dialectId === "mysql" && chunk.startsWith("--", index) && index + 2 < chunk.length && !/\s/.test(chunk[index + 2])) {
+        index++;
+        continue;
+      }
+      // Track only live bindings. The same spans also let the bounded
+      // parser see one list instead of a separate subtree per parameter.
+      if (!opaque && allowMyBatisPlaceholders && chunk.startsWith("#{", index)) {
+        const split = index === splitCandidate && !chunk.includes("}", index);
+        const input = split ? doc.sliceString(pos, Math.min(doc.length, pos + budget)) : chunk;
+        const parameter = readSqlBracedParameterAt(input, split ? 0 : index, MYBATIS_BRACED_PARAMETER_OPTIONS);
+        if (parameter) {
+          index += parameter.end - parameter.start;
+          if (pos - start <= budget) bindings.push({ from: pos, to: offset + index });
+          continue;
+        }
+      }
       if (pos >= to && pos - start > budget) return "unresolved";
       if (chunk[index] === ";" && isLexStateClean(state)) {
-        if (pos >= to) return { from: start, to: pos };
-        if (pos < from) start = pos + 1;
+        if (pos >= to) return { from: start, to: pos, bindings };
+        if (pos < from) {
+          start = pos + 1;
+          bindings.length = 0;
+        }
       }
-      index = stepLexState(chunk, index, state, dialectId, false);
+      index = stepLexState(chunk, index, state, dialectId, allowMyBatisPlaceholders);
     }
     offset += index;
   }
-  return doc.length - start > budget ? "unresolved" : { from: start, to: doc.length };
+  return doc.length - start > budget ? "unresolved" : { from: start, to: doc.length, bindings };
 }
 
 /**

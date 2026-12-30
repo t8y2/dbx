@@ -648,8 +648,8 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
   const sqlFunctionHighlightPlugin = createSqlFunctionHighlight({ ViewPlugin, Decoration, syntaxTree });
 
   codeMirrorRuntime.parseSqlWindowTree = createSqlWindowTreeParser(langSql, {
-    key: () => `${options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect}|${props.databaseType}|${sqlDriverProfile.value}`,
-    dialect: () => createDbxCodeMirrorSqlDialect(langSql, options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect, props.databaseType, sqlDriverProfile.value),
+    key: () => `${options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect}|${props.databaseType}|${sqlDriverProfile.value}|${JSON.stringify(sqlStatementParameterOptions())}`,
+    dialect: () => createDbxCodeMirrorSqlDialect(langSql, options.sqlSyntaxDialect?.() ?? props.syntaxDialect ?? props.dialect, props.databaseType, sqlDriverProfile.value, sqlStatementParameterOptions()),
   });
 
   codeMirrorRuntime.buildSqlLanguageExtension = () => {

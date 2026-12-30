@@ -1,3 +1,5 @@
+import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import * as langSql from "@codemirror/lang-sql";
 import { createLargeDocumentSqlLanguage } from "@/lib/editor/codemirrorLargeDocumentSqlLanguage";
 import { ensureSyntaxTree, foldable } from "@codemirror/language";
@@ -17,9 +19,10 @@ vi.mock("@/lib/common/clipboard", () => ({ readTextFromClipboard: vi.fn() }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-function editor(prefix: string, selected = "", multiline = true, suffix = "", stream = false) {
+function editor(prefix: string, selected = "", multiline = true, suffix = "", stream = false, parameterOptions?: SqlParameterOptions) {
   const doc = prefix + selected + suffix;
-  let state = EditorState.create({ doc, selection: { anchor: prefix.length, head: prefix.length + selected.length }, extensions: [stream ? createLargeDocumentSqlLanguage(langSql) : langSql.sql(), sqlBlockFoldService] });
+  const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql", undefined, parameterOptions);
+  let state = EditorState.create({ doc, selection: { anchor: prefix.length, head: prefix.length + selected.length }, extensions: [stream ? createLargeDocumentSqlLanguage(langSql, "mysql", "mysql", parameterOptions) : langSql.sql({ dialect }), sqlBlockFoldService] });
   const view = shallowRef<EditorView | null>({
     get state() {
       return state;
@@ -39,7 +42,8 @@ function editor(prefix: string, selected = "", multiline = true, suffix = "", st
     selectedSql: ref(selected),
     focusEditor: vi.fn(),
     sqlBehaviorDialect: () => "mysql",
-    parseSqlWindowTree: (text) => langSql.MySQL.language.parser.parse(text),
+    sqlStatementParameterOptions: () => parameterOptions ?? { databaseType: "mysql", enabledSyntaxes: ["mybatis"] },
+    parseSqlWindowTree: (text) => dialect.language.parser.parse(text),
     getEditorSelection: () => null,
     toggleLineComment: vi.fn(),
     toggleBlockComment: vi.fn(),
@@ -294,7 +298,7 @@ it.each([true, false])("does not trust semicolons inside a long comment or strin
 
 it.each([
   ["", "/*"],
-  ["", "--"],
+  ["", "-- "],
   ["SELECT '", "''"],
   ["SELECT '", "\\'"],
   ["SELECT ", "$payload$"],
@@ -313,4 +317,82 @@ it.each([
   const e = editor(prefix, "x,y", false, ")", true);
   expect(await e.paste()).toBe(true);
   expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+const myBatis: SqlParameterOptions = { databaseType: "mysql", enabledSyntaxes: ["mybatis"] };
+it.each(["normal", "stream", "delayed"])("respects MyBatis bindings around the current IN item (%s)", async (mode) => {
+  const head = mode === "delayed" ? "SELECT 'data';\n".repeat(10000) : "";
+  for (const [before, after, expectedBefore = before] of [
+    ["WHERE id = #{id} AND id IN (", ")"],
+    ["WHERE a=#{id} AND b=1--1 AND id IN (", ")"],
+    ["WHERE b=1--1 AND id IN (#{id}, ", ")"],
+    ["WHERE id = #{id} AND id IN (\n  ", ")", "WHERE id = #{id} AND id IN ("],
+    ["WHERE id IN (#{user.id}, ", ")"],
+    ["WHERE id IN (", ", #{id})"],
+    ["WHERE a = #{ 用户.编号 } AND b = #{id} AND id NOT IN (", ")"],
+    ["WHERE a = '#{literal}' AND b = #{id} /* #{comment} */ AND id IN (", ")"],
+  ]) {
+    const e = editor(head + before, "x,y", false, after, mode === "stream", myBatis);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(head.length), before).toBe(expectedBefore + "'x', 'y'" + after);
+  }
+});
+
+it.each([true, false])("keeps disabled, malformed, and commented MyBatis syntax inside hash comments (stream=%s)", async (stream) => {
+  for (const [start, enabled] of [
+    ["#{id}", false],
+    ["#{bad-name}", true],
+    ["# #{id}", true],
+  ] as const) {
+    const prefix = "WHERE x = " + start + " AND id IN (";
+    const e = editor(prefix, "x,y", false, ")", stream, enabled ? myBatis : { ...myBatis, enabledSyntaxes: [] });
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString()).toBe(prefix + "in ('x', 'y'))");
+  }
+});
+
+it("recognizes a MyBatis binding split across every scanner chunk boundary", async () => {
+  const token = "#{ user.id }";
+  for (let split = 1; split < token.length; split++) {
+    const prefix = "SELECT 1;".padEnd(64 * 1024 - split - 10, " ") + "WHERE a = " + token + " AND id IN (";
+    const e = editor(prefix, "x,y", false, ")", true, myBatis);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length), String(split)).toBe("'x', 'y')");
+  }
+});
+
+it.each(["SELECT '#{foo';", "-- #{bin", "/* #{abc */;", "# #{ignored"])("does not stall at a literal or commented partial binding in %s", async (start) => {
+  const prefix = start + "\n" + "SELECT 1;\n".repeat(7200) + "WHERE id IN (";
+  const e = editor(prefix, "x,y", false, ")", true, myBatis);
+  expect(await e.paste()).toBe(true);
+  expect(e.state().doc.toString().slice(prefix.length)).toBe("'x', 'y')");
+});
+
+it.each([1, 2])("distinguishes MySQL subtraction and comments across a chunk with %i dashes at the end", async (split) => {
+  const head = "SELECT ".padEnd(64 * 1024 - split - 1, " ") + "1--";
+  for (const [tail, expected] of [
+    ["1; WHERE id IN (", "'x', 'y')"],
+    ["; WHERE id IN (", "'x', 'y')"],
+    [" ; WHERE id IN (", "in ('x', 'y'))"],
+    ["\t; WHERE id IN (", "in ('x', 'y'))"],
+  ]) {
+    const prefix = head + tail;
+    const e = editor(prefix, "x,y", false, ")", true, myBatis);
+    expect(await e.paste()).toBe(true);
+    expect(e.state().doc.toString().slice(prefix.length), tail).toBe(expected);
+  }
+});
+
+it.each([true, false])("recognizes MySQL dash comments followed by a tab (stream=%s)", async (stream) => {
+  for (const enabledSyntaxes of [myBatis.enabledSyntaxes, []]) {
+    for (const [before, expected] of [
+      ["WHERE n=1--\t1 AND id IN (", "in ('x', 'y'))"],
+      ["WHERE id IN (1, --\tignored\n  ", "'x', 'y')"],
+      ["WHERE x=1--\t AND id IN (\n ", "in ('x', 'y'))"],
+    ]) {
+      const e = editor(before, "x,y", false, ")", stream, { ...myBatis, enabledSyntaxes });
+      expect(await e.paste()).toBe(true);
+      expect(e.state().doc.toString(), before).toBe(before + expected);
+    }
+  }
 });

@@ -1,3 +1,5 @@
+import { hasExplicitMyBatisParameterSyntax } from "@/lib/sql/sqlBracedParameter";
+import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { inListPasteStatementWindow } from "@/lib/sql/insertValueHints";
 import { sqlDocumentText } from "@/lib/editor/sqlDocumentText";
 import { ref, computed, type ShallowRef, type Ref } from "vue";
@@ -28,6 +30,7 @@ interface QueryEditorTextActionsOptions {
   settingsStore: ReturnType<typeof useSettingsStore>;
   sqlBehaviorDialect: () => QueryEditorProps["dialect"];
   focusEditor: () => void;
+  sqlStatementParameterOptions?: () => SqlParameterOptions;
   parseSqlWindowTree?: (text: string) => SqlWindowTree | undefined;
   getEditorSelection: () => typeof import("@codemirror/state").EditorSelection | null;
   toggleLineComment: (view: EditorViewType) => void;
@@ -51,21 +54,37 @@ function previousContent(doc: Text, tree: SqlWindowTree, end: number) {
   return null;
 }
 
-function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActionsOptions["parseSqlWindowTree"], dialect: QueryEditorProps["dialect"]) {
+// CodeMirror's MySQL grammar only recognizes a literal space after "--".
+// Use a normalized analysis copy for other horizontal whitespace.
+const dashWhitespace = /--[^\S \r\n]/g;
+
+function needsDashNormalization(doc: Text) {
+  const lines = doc.iterLines();
+  while (!lines.next().done) {
+    if (lines.value.search(dashWhitespace) >= 0) return true;
+  }
+  return false;
+}
+
+function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActionsOptions["parseSqlWindowTree"], dialect: QueryEditorProps["dialect"], parameters?: SqlParameterOptions) {
+  const mysql = (dialect ?? "mysql") === "mysql";
+  const myBatis = mysql && hasExplicitMyBatisParameterSyntax(parameters);
   const { from, to } = state.selection.main;
   const tree = syntaxTree(state);
-  if (syntaxTreeAvailable(state, to) && !(state.facet(language) instanceof StreamLanguage)) {
+  if (syntaxTreeAvailable(state, to) && !(state.facet(language) instanceof StreamLanguage) && !(mysql && parseWindow && needsDashNormalization(state.doc))) {
     const range = parsedInListContext(state.doc, tree, from, to);
     // Parsing up to the selection does not imply the closing ")" is available.
-    if (range || syntaxTreeAvailable(state, state.doc.length)) return range;
+    // A MyBatis overlay can split the opening and closing parentheses
+    // between separate trees, even when parsing has finished.
+    if (range || (!myBatis && syntaxTreeAvailable(state, state.doc.length))) return range;
   }
 
   // Stream highlighting has no Parens nodes. Use the statement scanner to
   // avoid starting midway through a comment or dropping distant list items.
   const leaf = tree.resolveInner(from, -1);
-  if (leaf.to > from && /comment|string|quotedidentifier/i.test(leaf.name)) return null;
+  if (!myBatis && leaf.to > from && /comment|string|quotedidentifier/i.test(leaf.name)) return null;
   if (parseWindow && to - from <= SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH) {
-    const statement = inListPasteStatementWindow(state.doc, from, to, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH, dialect);
+    const statement = inListPasteStatementWindow(state.doc, from, to, SQL_IN_LIST_PASTE_MAX_SOURCE_LENGTH, dialect, myBatis);
     if (!statement || statement === "unresolved") return statement;
     let offset = statement.from;
     const prefix = state.doc.sliceString(offset, from);
@@ -75,7 +94,19 @@ function inListPasteContext(state: EditorState, parseWindow: QueryEditorTextActi
     // parenthesis. Avoid building syntax nodes for it on the UI thread.
     if (firstIn > 4096 && /^[\w,.\s]+$/.test(prefix.slice(0, firstIn))) offset += firstIn;
     const doc = state.doc.slice(offset, statement.to);
-    const parsed = parseWindow(doc.toString());
+    const sql = doc.toString();
+    // Keep document offsets and newlines intact while parsing a single
+    // balanced list across MyBatis parameter boundaries.
+    let cursor = 0;
+    const parts: string[] = [];
+    for (const binding of statement.bindings) {
+      const start = binding.from - offset;
+      const end = binding.to - offset;
+      parts.push(sql.slice(cursor, start), "0", sql.slice(start + 1, end).replace(/[^\r\n]/g, " "));
+      cursor = end;
+    }
+    const analysis = cursor ? parts.join("") + sql.slice(cursor) : sql;
+    const parsed = parseWindow(mysql ? analysis.replace(dashWhitespace, "-- ") : analysis);
     if (parsed) {
       const range = parsedInListContext(doc, parsed, from - offset, to - offset);
       return range && { ...range, from: offset + range.from, to: offset + range.to };
@@ -345,7 +376,7 @@ export function useQueryEditorTextActions(options: QueryEditorTextActionsOptions
     if (view.value !== currentView || props.readOnly) return false;
     const state = currentView.state;
     if (state.doc !== originalDoc || !state.selection.main.eq(selection)) return false;
-    const context = inListPasteContext(state, options.parseSqlWindowTree, sqlBehaviorDialect());
+    const context = inListPasteContext(state, options.parseSqlWindowTree, sqlBehaviorDialect(), options.sqlStatementParameterOptions?.());
     // A clipped statement could already own both the IN and the parentheses.
     // Leave the document untouched rather than guessing a replacement.
     if (context === "unresolved") return false;

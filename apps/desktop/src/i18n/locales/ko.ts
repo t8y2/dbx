@@ -5350,6 +5350,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "스키마 새로 고침에 실패하여 이전 결과를 표시했습니다.",
   },
   contextMenu: {
+    compileInvalidDameng: "유효하지 않은 객체 컴파일",
     customizeCellMenu: "셀 메뉴 사용자 지정…",
     customizeCellMenuTitle: "셀 메뉴 사용자 지정",
     customizeTabMenu: "탭 메뉴 사용자 지정…",

@@ -5673,6 +5673,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "รีเฟรช schema ไม่สำเร็จ ได้แสดงผลลัพธ์ครั้งก่อนแล้ว",
   },
   contextMenu: {
+    compileInvalidDameng: "คอมไพล์ออบเจ็กต์ที่ไม่ถูกต้อง",
     customizeCellMenu: "ปรับแต่งเมนูเซลล์…",
     customizeCellMenuTitle: "ปรับแต่งเมนูเซลล์",
     customizeTabMenu: "ปรับแต่งเมนูแท็บ…",

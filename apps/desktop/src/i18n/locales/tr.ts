@@ -4450,6 +4450,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Schema yenilenemedi, önceki sonuç gösteriliyor.",
   },
   contextMenu: {
+    compileInvalidDameng: "Geçersiz nesneleri derle",
     renameWorkspaceWindow: "Pencereyi yeniden adlandır: {name}",
     workspaceWindowName: "Pencere adı",
     openConnection: "Bağlantıyı Aç",

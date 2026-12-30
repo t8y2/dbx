@@ -5380,6 +5380,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "重新整理 schema 失敗，已顯示上一次的結果。",
   },
   contextMenu: {
+    compileInvalidDameng: "編譯無效物件",
     splitTab: "分割",
     batchCloseTabs: "批次關閉",
     copyTabName: "複製分頁名稱",

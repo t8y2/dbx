@@ -5451,6 +5451,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "Échec de l'actualisation du schéma, les résultats précédents sont affichés.",
   },
   contextMenu: {
+    compileInvalidDameng: "Compiler les objets non valides",
     renameWorkspaceWindow: "Renommer la fenêtre : {name}",
     workspaceWindowName: "Nom de la fenêtre",
     customizeCellMenu: "Personnaliser le menu des cellules…",

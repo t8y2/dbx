@@ -5868,6 +5868,7 @@ export default {
     schemaRefreshFailed: "Could not refresh schemas. Showing the last list.",
   },
   contextMenu: {
+    compileInvalidDameng: "Compile invalid objects",
     splitTab: "Split",
     batchCloseTabs: "Close multiple tabs",
     copyTabName: "Copy Tab Name",

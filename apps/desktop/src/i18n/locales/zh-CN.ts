@@ -5786,6 +5786,7 @@ export default withEnglishFallback({
     schemaRefreshFailed: "刷新 schema 失败，已显示上一次的结果。",
   },
   contextMenu: {
+    compileInvalidDameng: "编译无效对象",
     splitTab: "拆分",
     batchCloseTabs: "批量关闭",
     copyTabName: "复制标签页名称",

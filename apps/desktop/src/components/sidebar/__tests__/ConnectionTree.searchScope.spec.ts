@@ -3,8 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { flattenTree } from "@/composables/useFlatTree";
-import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
-import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
+import { connectionShouldDiscoverJdbcSchemas, connectionUsesTreeSchemaMode, effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, mergeSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
@@ -132,9 +131,8 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,
-    connectionUsesDatabaseObjectTreeMode,
+    connectionUsesTreeSchemaMode,
     effectiveDatabaseTypeForConnection,
-    usesTreeSchemaMode,
     toast: onError,
   };
   const scope = effectScope();

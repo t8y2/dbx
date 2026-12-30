@@ -488,9 +488,13 @@ function finishDataTransferTask(task: ExportTask) {
   }
 }
 
+export function isCompletedManualFileExport(task: ExportTask): boolean {
+  return task.status === "Done" && (task.kind === "table-export" || task.kind === "database-export" || task.kind === "data-dictionary") && task.databaseExportSource !== "scheduled";
+}
+
 function finishExportTask(task: ExportTask) {
   task.finishedAt ??= Date.now();
-  if (task.status === "Done" && (task.kind === "table-export" || task.kind === "database-export" || task.kind === "data-dictionary") && task.databaseExportSource !== "scheduled" && task.filePath) {
+  if (isCompletedManualFileExport(task) && task.filePath) {
     void autoRevealExportedPathIfConfigured(task.filePath);
   }
 }

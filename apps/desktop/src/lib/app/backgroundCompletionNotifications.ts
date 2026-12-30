@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { watch, type Ref } from "vue";
-import type { ExportTask } from "@/composables/useExportTracker";
+import { isCompletedManualFileExport, type ExportTask } from "@/composables/useExportTracker";
 import i18n from "@/i18n";
 import { supportsBackgroundSystemNotifications } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -22,9 +22,8 @@ export async function notifyBackgroundCompletion(kind: "query" | "export"): Prom
 }
 
 function isCompletedManualExport(task: ExportTask): boolean {
-  const exportTask = task.kind === "table-export" || task.kind === "database-export";
   const rootTask = !task.manualExportRootId || task.manualExportRootId === task.exportId;
-  return exportTask && rootTask && task.status === "Done" && task.databaseExportSource !== "scheduled" && !task.restored && !task.removed;
+  return isCompletedManualFileExport(task) && rootTask && !task.restored && !task.removed;
 }
 
 export function watchExportCompletionNotifications(tasks: Ref<ExportTask[]>): void {

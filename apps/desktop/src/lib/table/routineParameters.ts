@@ -36,6 +36,12 @@ export async function loadRoutineParameters(options: LoadRoutineParametersOption
   const sql = routineParametersQuery(options);
   if (!sql) return [];
   const result = await queryRoutineParameters(options, sql, 200);
+  if (options.databaseType === "dameng" && !result.rows.length) {
+    // 达梦字典可能没有参数行，按当前模式读取声明，避免把有参过程当成无参过程。
+    const source = await api.getObjectSource(options.connectionId, options.database, options.schema || options.database, options.routineName, "PROCEDURE");
+    const metadata = routineDeclarationMetadata(source.source, "dameng");
+    return metadata.kind === "PROCEDURE" ? metadata.parameters : [];
+  }
   return routineParametersFromResult(result, options.databaseType);
 }
 
@@ -376,6 +382,10 @@ interface XuguRoutineToken {
  * is never interpreted and malformed definitions fail closed with no metadata.
  */
 export function xuguRoutineMetadataFromDefinition(definition: string): XuguRoutineMetadata {
+  return routineDeclarationMetadata(definition, "xugu");
+}
+
+function routineDeclarationMetadata(definition: string, dialect: "xugu" | "dameng"): RoutineMetadata {
   const tokens = tokenizeXuguRoutineDefinition(definition);
   if (!tokens) return { parameters: [] };
   const kindIndex = tokens.findIndex((token) => isWord(token, "PROCEDURE") || isWord(token, "FUNCTION"));
@@ -391,7 +401,7 @@ export function xuguRoutineMetadataFromDefinition(definition: string): XuguRouti
   if (tokens[headerIndex]?.text === "(") {
     parameterCloseIndex = matchingTokenParenIndex(tokens, headerIndex);
     if (parameterCloseIndex < 0) return { kind, parameters: [] };
-    parameters = parseXuguRoutineParameters(definition, tokens, headerIndex + 1, parameterCloseIndex);
+    parameters = parseXuguRoutineParameters(definition, tokens, headerIndex + 1, parameterCloseIndex, dialect);
     headerIndex = parameterCloseIndex + 1;
   }
 
@@ -484,7 +494,7 @@ function matchingTokenParenIndex(tokens: XuguRoutineToken[], openIndex: number):
   return -1;
 }
 
-function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number): RoutineParameter[] {
+function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, dialect: "xugu" | "dameng"): RoutineParameter[] {
   const ranges: Array<[number, number]> = [];
   let depth = 0;
   let rangeStart = startIndex;
@@ -498,10 +508,14 @@ function parseXuguRoutineParameters(definition: string, tokens: XuguRoutineToken
   }
   ranges.push([rangeStart, endIndex]);
 
-  return ranges.flatMap(([start, end], ordinalIndex) => {
-    const parameter = parseXuguRoutineParameter(definition, tokens, start, end, ordinalIndex + 1);
-    return parameter ? [parameter] : [];
-  });
+  const parameters: RoutineParameter[] = [];
+  for (const [index, [start, end]] of ranges.entries()) {
+    const parameter = parseXuguRoutineParameter(definition, tokens, start, end, index + 1);
+    // 丢掉某个形参会导致后续实参错位，声明必须完整可解析。
+    if (!parameter && dialect === "dameng") return [];
+    if (parameter) parameters.push(parameter);
+  }
+  return parameters;
 }
 
 function parseXuguRoutineParameter(definition: string, tokens: XuguRoutineToken[], startIndex: number, endIndex: number, ordinal: number): RoutineParameter | null {

@@ -7558,6 +7558,8 @@ export default withEnglishFallback({
       deleteFailed: "Silmək alınmadı: {message}",
     },
     batchSizeAuto: "Avtomatik",
+    tableConcurrency: "Maksimum paralel cədvəl sayı",
+    tableConcurrencyHint: "Yalnız bir-birindən asılı olmayan MySQL cədvəllərinin əlavəsi üçün tətbiq olunur. Xarici açar aşkar edildikdə və ya yoxlama mümkün olmadıqda avtomatik ardıcıl işləyir. Paralel işləyərkən hər cədvəl üçün tarixçə ayrıca qeyd olunur.",
   },
   tableImport: {
     title: "Cədvəl məlumatlarını idxal et",

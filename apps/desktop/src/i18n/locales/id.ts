@@ -8230,6 +8230,8 @@ export default withEnglishFallback({
       deleteFailed: "Gagal menghapus: {message}",
     },
     batchSizeAuto: "Otomatis",
+    tableConcurrency: "Maksimum tabel paralel",
+    tableConcurrencyHint: "Hanya berlaku untuk penambahan tabel MySQL yang saling independen. Jika ditemukan foreign key atau pemeriksaan tidak dapat dilakukan, proses otomatis berurutan. Saat paralel, setiap tabel mencatat riwayat secara terpisah.",
   },
 
   tableImport: {

@@ -8264,6 +8264,8 @@ export default withEnglishFallback({
       deleteFailed: "Usuwanie nie powiodło się: {message}",
     },
     batchSizeAuto: "Automatycznie",
+    tableConcurrency: "Maksymalna liczba tabel równoległych",
+    tableConcurrencyHint: "Dotyczy wyłącznie dołączania niezależnych tabel MySQL. Po wykryciu kluczy obcych lub gdy nie można przeprowadzić sprawdzenia, automatycznie przechodzi na tryb szeregowy. W trybie równoległym historia jest zapisywana osobno dla każdej tabeli.",
   },
   tableImport: {
     title: "Aktualizacja zabezpieczeń danych",

@@ -10648,6 +10648,8 @@ export default withEnglishFallback({
     tableRenameCollision: "ตารางอื่นที่เลือกไว้ใช้ชื่อนี้แล้ว：「{table}」",
     tableRenameSave: "บันทึก",
     batchSizeAuto: "อัตโนมัติ",
+    tableConcurrency: "จำนวนตารางสูงสุดที่ทำงานพร้อมกัน",
+    tableConcurrencyHint: "ใช้ได้เฉพาะกับการเพิ่มข้อมูลต่อท้ายในตาราง MySQL ที่เป็นอิสระต่อกันเท่านั้น หากพบ Foreign Key หรือไม่สามารถตรวจสอบได้ จะสลับเป็นแบบทำงานทีละรายการอัตโนมัติ เมื่อทำงานแบบขนาน แต่ละตารางจะบันทึกประวัติแยกกัน",
   },
   tableImport: {
     title: "นำเข้าข้อมูล Table",

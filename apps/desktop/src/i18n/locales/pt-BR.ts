@@ -9153,6 +9153,8 @@ export default withEnglishFallback({
     tableFilterExamples: "Há duas formas suportadas: um predicado WHERE (id <= 90000) ou um SELECT completo (select * from t_order where id <= 90000). Prefira select * e inclua todas as colunas transferidas.",
     tableFilterSave: "Salvar",
     batchSizeAuto: "Automático",
+    tableConcurrency: "Número máximo de tabelas em paralelo",
+    tableConcurrencyHint: "Aplica-se apenas à anexação de tabelas MySQL independentes entre si. Quando chaves estrangeiras são detectadas ou não é possível verificar, executa em série automaticamente. No modo paralelo, cada tabela registra o histórico separadamente.",
   },
   tableImport: {
     title: "Importar Dados da Tabela",

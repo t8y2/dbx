@@ -7445,6 +7445,8 @@ export default withEnglishFallback({
       deleteFailed: "Silme başarısız: {message}",
     },
     batchSizeAuto: "Otomatik",
+    tableConcurrency: "Maksimum paralel tablo sayısı",
+    tableConcurrencyHint: "Yalnızca birbirinden bağımsız MySQL tablolarına ekleme işlemleri için geçerlidir. Yabancı anahtar bulunduğunda veya kontrol edilemediğinde otomatik olarak seri çalışır. Paralel çalışmada her tablo için geçmiş ayrı ayrı kaydedilir.",
   },
   tableImport: {
     title: "Tablo Verisi İçe Aktar",

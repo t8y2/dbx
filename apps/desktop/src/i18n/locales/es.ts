@@ -9065,6 +9065,8 @@ export default withEnglishFallback({
     tableRenameCollision: "Otra tabla ya seleccionada usa este nombre: «{table}».",
     tableRenameSave: "Guardar",
     batchSizeAuto: "Automático",
+    tableConcurrency: "Número máximo de tablas en paralelo",
+    tableConcurrencyHint: "Solo se aplica a anexados de tablas MySQL independientes entre sí. Si se detectan claves foráneas o no se pueden comprobar, se ejecuta en serie automáticamente. En modo paralelo, cada tabla registra su historial por separado.",
   },
   tableImport: {
     title: "Importar datos a tabla",

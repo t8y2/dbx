@@ -9209,6 +9209,8 @@ export default withEnglishFallback({
     tableFilterExamples: "2つの形式に対応しています: WHERE 条件式（id <= 90000）または完全な SELECT 文（select * from t_order where id <= 90000）。SELECT 文は select * を推奨し、転送対象のすべての列を含めてください。",
     tableFilterSave: "保存",
     batchSizeAuto: "自動",
+    tableConcurrency: "最大並列テーブル数",
+    tableConcurrencyHint: "相互に独立した MySQL テーブルの追加にのみ適用されます。外部キーが検出された場合、または検出できない場合は自動的に直列実行されます。並列実行時はテーブルごとに個別に履歴が記録されます。",
   },
   tableImport: {
     title: "テーブルデータをインポート",

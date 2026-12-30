@@ -7934,6 +7934,8 @@ export default withEnglishFallback({
     tableRenameHint: "目標端將以此名稱建立並寫入該表。填寫來源表名則保持不變。",
     tableRenameCollision: "已選取的另一張表已使用此名稱：「{table}」。",
     tableRenameSave: "儲存",
+    tableConcurrency: "最大並行資料表數",
+    tableConcurrencyHint: "僅適用於彼此獨立的 MySQL 資料表附加。偵測到外鍵或無法檢查時，會自動改為序列執行。並行時每張資料表會分別記錄歷史。",
   },
   tableImport: {
     previewImportWriteSql: "預覽匯入 SQL",

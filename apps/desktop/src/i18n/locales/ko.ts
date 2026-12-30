@@ -8874,6 +8874,8 @@ export default withEnglishFallback({
     tableRenameCollision: "이미 선택된 다른 테이블이 이 이름을 사용 중입니다: 「{table}」.",
     tableRenameSave: "저장",
     batchSizeAuto: "자동",
+    tableConcurrency: "최대 병렬 테이블 수",
+    tableConcurrencyHint: "상호 독립적인 MySQL 테이블 추가에만 적용됩니다. 외래 키가 발견되거나 확인할 수 없을 때 자동으로 직렬 실행됩니다. 병렬 실행 시 각 테이블의 기록이 별도로 저장됩니다.",
   },
   tableImport: {
     title: "테이블 데이터 가져오기",

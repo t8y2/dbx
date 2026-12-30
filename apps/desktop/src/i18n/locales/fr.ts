@@ -9257,6 +9257,8 @@ export default withEnglishFallback({
     tableRenameSet: "Renommer",
     tableRenameTitle: "Nom de table cible pour « {table} »",
     batchSizeAuto: "Automatique",
+    tableConcurrency: "Nombre maximal de tables en parallèle",
+    tableConcurrencyHint: "S'applique uniquement à l'ajout de tables MySQL indépendantes. En cas de clé étrangère détectée ou d'impossibilité de vérifier, l'exécution devient automatiquement séquentielle. En mode parallèle, l'historique est enregistré séparément pour chaque table.",
   },
   tableImport: {
     title: "Importer des données de table",

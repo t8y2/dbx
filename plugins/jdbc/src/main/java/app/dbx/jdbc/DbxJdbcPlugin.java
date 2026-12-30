@@ -3360,6 +3360,23 @@ public final class DbxJdbcPlugin {
         return result;
     }
 
+    private static boolean isDlcConnection(JsonNode connection) {
+        return urlMatchesPrefix(optionalText(connection, "connection_string"), "jdbc:dlc:")
+            || "com.tencent.cloud.dlc.jdbc.DlcDriver".equalsIgnoreCase(optionalText(connection, "jdbc_driver_class"));
+    }
+
+    private static String dlcDatabase(JsonNode connection, String database, String schema) {
+        if (!isDlcConnection(connection)) return null;
+        return emptyToNull(schema) != null ? schema : emptyToNull(database);
+    }
+
+    private static boolean matchesDlcDatabase(ResultSet rs, String database) throws SQLException {
+        if (database == null) return true;
+        // DLC可能忽略筛选参数并返回整个目录，需在分页前核对每行所属库。
+        String schema = emptyToNull(rs.getString("TABLE_SCHEM"));
+        return database.equals(schema != null ? schema : rs.getString("TABLE_CAT"));
+    }
+
     private static JsonNode listTables(
         JsonNode connection,
         String database,
@@ -3416,9 +3433,10 @@ public final class DbxJdbcPlugin {
         }
         String catalog = metadataCatalog(database, quirks);
         String schemaPattern = resolveSchemaPattern(meta, database, schema, quirks);
-        boolean catalogHadTables = appendTables(result, meta, catalog, schemaPattern, types, filter, limit, offset);
+        String dlc = dlcDatabase(connection, database, schema);
+        boolean catalogHadTables = appendTables(result, meta, catalog, schemaPattern, types, filter, limit, offset, dlc);
         if (!catalogHadTables && catalog != null) {
-            appendTables(result, meta, null, schemaPattern, types, filter, limit, offset);
+            appendTables(result, meta, null, schemaPattern, types, filter, limit, offset, dlc);
         }
         return result;
     }
@@ -3523,9 +3541,10 @@ public final class DbxJdbcPlugin {
         if (!kingbase) {
             String[] tableTypes = constrainedJdbcTableTypes(jdbcTableTypes(meta), objectTypes);
             if (tableTypes.length > 0) {
-                appendTableObjects(result, meta, catalog, schemaPattern, schema, tableTypes);
+                String dlc = dlcDatabase(connection, database, schema);
+                appendTableObjects(result, meta, catalog, schemaPattern, schema, tableTypes, dlc);
                 if (result.isEmpty() && catalog != null) {
-                    appendTableObjects(result, meta, null, schemaPattern, schema, tableTypes);
+                    appendTableObjects(result, meta, null, schemaPattern, schema, tableTypes, dlc);
                 }
             }
         }
@@ -4039,7 +4058,8 @@ public final class DbxJdbcPlugin {
         String[] types,
         String filter,
         int limit,
-        int offset
+        int offset,
+        String dlc
     ) throws SQLException {
         String normalizedFilter = filter == null ? "" : filter.trim().toLowerCase(Locale.ROOT);
         int skipped = 0;
@@ -4047,6 +4067,7 @@ public final class DbxJdbcPlugin {
         boolean found = false;
         try (ResultSet rs = meta.getTables(catalog, schema, "%", types)) {
             while (rs.next()) {
+                if (!matchesDlcDatabase(rs, dlc)) continue;
                 found = true;
                 String name = rs.getString("TABLE_NAME");
                 String comment = rs.getString("REMARKS");
@@ -4213,10 +4234,12 @@ public final class DbxJdbcPlugin {
         String catalog,
         String schemaPattern,
         String schema,
-        String[] tableTypes
+        String[] tableTypes,
+        String dlc
     ) throws SQLException {
         try (ResultSet rs = meta.getTables(catalog, schemaPattern, "%", tableTypes)) {
             while (rs.next()) {
+                if (!matchesDlcDatabase(rs, dlc)) continue;
                 ObjectNode item = MAPPER.createObjectNode();
                 item.put("name", rs.getString("TABLE_NAME"));
                 item.put("object_type", rs.getString("TABLE_TYPE"));
@@ -5647,7 +5670,7 @@ public final class DbxJdbcPlugin {
             if (exactIdentity) throw e;
             result.removeAll();
             try {
-                appendTables(result, conn.getMetaData(), null, owner, new String[]{"TABLE", "VIEW"}, null, 0, 0);
+                appendTables(result, conn.getMetaData(), null, owner, new String[]{"TABLE", "VIEW"}, null, 0, 0, null);
             } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
             }
             return result;
@@ -5674,7 +5697,7 @@ public final class DbxJdbcPlugin {
         } catch (SQLException e) {
             result.removeAll();
             try {
-                appendTableObjects(result, conn.getMetaData(), null, owner, schemaLabel, new String[]{"TABLE", "VIEW"});
+                appendTableObjects(result, conn.getMetaData(), null, owner, schemaLabel, new String[]{"TABLE", "VIEW"}, null);
             } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
             }
         }
@@ -5757,7 +5780,7 @@ public final class DbxJdbcPlugin {
             }
         } catch (SQLException e) {
             try {
-                appendTableObjects(result, conn.getMetaData(), null, owner, schemaLabel, new String[]{"SYNONYM", "ALIAS"});
+                appendTableObjects(result, conn.getMetaData(), null, owner, schemaLabel, new String[]{"SYNONYM", "ALIAS"}, null);
             } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
             }
         }
@@ -5949,6 +5972,11 @@ public final class DbxJdbcPlugin {
                     return item;
                 }
             }
+        }
+
+        if (isDlcConnection(connection) && "TABLE".equals(normalizeObjectType(objectType))) {
+            // 只访问所选库，避免失败后改查目录下的同名对象。
+            return hive2ShowCreateObjectSource(conn, null, dlcDatabase(connection, database, schema), name, objectType);
         }
 
         if (isHive2RoutinesConnection(connection)) {

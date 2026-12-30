@@ -1,19 +1,24 @@
 import * as api from "@/lib/backend/api";
+import { sqlTextFingerprint } from "@/lib/sql/sqlTextFingerprint";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { downloadSavedSqlArchive } from "@/lib/savedSql/savedSqlExport";
 import { promptExportSavePath } from "./exportPath";
 
 // 大写字母单独标记，避免在大小写不敏感的文件系统中覆盖同名对象。
-// 每段加前缀以避开设备名，长标识符按固定长度拆分，不依赖目录遍历顺序。
-function pathPart(name: string): string {
-  const encoded = encodeURIComponent(name)
+// 每段加前缀以避开设备名，长标识符用原名指纹缩短，为解压目录预留路径长度。
+function encodeName(name: string): string {
+  return encodeURIComponent(name)
     .replaceAll("~", "%7E")
     .replaceAll(".", "%2E")
+    .replaceAll("*", "%2A")
     .replace(/%[0-9A-F]{2}|[A-Z]/g, (part) => (part.length === 1 ? "~" + part : part));
-  return encoded
-    .match(/.{1,180}/g)!
-    .map((part) => "db-" + part)
-    .join("/");
+}
+
+function pathPart(name: string): string {
+  const encoded = encodeName(name);
+  if (encoded.length <= 80) return "db-" + encoded;
+  const prefix = encodeName(Array.from(name).slice(0, 5).join(""));
+  return "long-" + prefix + "-" + sqlTextFingerprint(name).replace(":", "-");
 }
 
 export async function collectSqlServerSnapshot(connectionId: string, database: string, isCurrent: () => boolean) {

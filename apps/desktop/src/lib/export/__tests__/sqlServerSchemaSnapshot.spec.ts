@@ -42,6 +42,32 @@ describe("SQL Server 结构快照", () => {
       expect(path.split("/").every((part) => part.length < 256)).toBe(true);
     }
   });
+  it("转义 Windows 通配符且不与原始百分号文本混淆", async () => {
+    db.listSchemas.mockResolvedValue(["a*b"]);
+    db.listObjects.mockResolvedValue(["x*y", "x%2Ay", "x?y"].map((name) => ({ object_type: "TABLE", name })));
+    const paths = Object.keys((await read()).files);
+    expect(paths).toHaveLength(3);
+    for (const path of paths) expect(path).not.toMatch(/[<>:"\\|?*]/);
+    expect(paths).toContain("db-a%2Ab/tables/db-x%2Ay.sql");
+  });
+  it("长模式及同前缀长对象保持短路径，重排不影响路径与定义对应关系", async () => {
+    const prefix = "表".repeat(127);
+    db.listSchemas.mockResolvedValue([prefix + "甲", prefix + "乙"]);
+    const objects = ["甲", "乙"].map((suffix) => ({ object_type: "TABLE", name: prefix + suffix }));
+    db.listObjects.mockResolvedValue(objects);
+    db.getTableDdl.mockImplementation(async (_id, _db, schema, name) => schema + "." + name);
+    const first = await read();
+    db.listObjects.mockResolvedValue([...objects].reverse());
+    expect(await read()).toEqual(first);
+    const paths = Object.keys(first.files);
+    expect(new Set(paths.map((path) => path.toLowerCase())).size).toBe(4);
+    for (const path of paths) {
+      expect(path.length).toBeLessThan(200);
+      expect(() => decodeURIComponent(path)).not.toThrow();
+      expect(path.split("/")).toHaveLength(3);
+      expect(path).not.toMatch(/[<>:"\\|?*]/);
+    }
+  });
   it("报告不可读对象，不输出空定义", async () => {
     db.getTableDdl.mockRejectedValue(new Error("denied"));
     db.getObjectSource.mockResolvedValueOnce({ source: "  " });

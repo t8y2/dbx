@@ -97,3 +97,37 @@ it("does not report a partial grant as common or keep a pending action after cha
   expect(document.querySelector("pre")).toBeNull();
   expect(api.executeMulti).toHaveBeenCalledTimes(1);
 });
+
+it.each(["throw", "execution_error"])("retains the grant error and clears the pending privileges after %s", async (mode) => {
+  await mount();
+  choose(alice);
+  await nextTick();
+  choose("UPDATE");
+  await click("授权");
+  if (mode === "throw") api.executeMulti.mockRejectedValueOnce(new Error("grant denied"));
+  else api.executeMulti.mockResolvedValueOnce([{ execution_error: true, rows: [["grant denied"]] }]);
+  await click("授权");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("grant denied"));
+  await vi.waitFor(() => expect(checkboxes().find((el) => el.value === "UPDATE")?.checked).toBe(false));
+  expect(document.querySelector("pre")).toBeNull();
+  expect(checkboxes().find((el) => el.value === alice)?.checked).toBe(true);
+  expect(api.executeQuery).toHaveBeenCalledTimes(3);
+  expect(api.executeMulti).toHaveBeenCalledTimes(1);
+});
+
+it("retries failed readback without repeating the grant or preparing a revoke", async () => {
+  await mount();
+  choose(alice);
+  await nextTick();
+  choose("SELECT");
+  await click("授权");
+  api.executeQuery.mockRejectedValueOnce(new Error("readback failed"));
+  await click("授权");
+  await vi.waitFor(() => expect(document.querySelector('[role="alert"]')?.textContent).toContain("readback failed"));
+  api.executeQuery.mockResolvedValueOnce({ rows: [[alice, "SELECT,UPDATE"]] });
+  await click("重试");
+  await vi.waitFor(() => expect(checkboxes().find((el) => el.value === "SELECT")?.checked).toBe(false));
+  expect(document.querySelector('[role="alert"]')).toBeNull();
+  expect(api.executeQuery).toHaveBeenCalledTimes(4);
+  expect(api.executeMulti).toHaveBeenCalledTimes(1);
+});

@@ -952,6 +952,8 @@ const editConfirmDangerousSqlExecution = ref(settingsStore.editorSettings.confir
 const editBlockDdlExecution = ref(settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution);
 const editContinueOnErrorOnBatch = ref(settingsStore.editorSettings.continueOnErrorOnBatch);
 const editConfirmUnsavedSqlClose = ref(settingsStore.editorSettings.confirmUnsavedSqlClose);
+const editSqlDraftBackupFolder = ref(settingsStore.editorSettings.sqlDraftBackupFolder);
+const editSqlDraftBackupMinutes = ref(settingsStore.editorSettings.sqlDraftBackupMinutes);
 const editAppCloseUnsavedTabsMode = ref<AppCloseUnsavedTabsMode>(settingsStore.editorSettings.appCloseUnsavedTabsMode);
 const editSavedSqlOpenTargetMode = ref<SavedSqlOpenTargetMode>(settingsStore.editorSettings.savedSqlOpenTargetMode);
 const editAiSqlApplyTargetMode = ref<AiSqlApplyTargetMode>(settingsStore.editorSettings.aiSqlApplyTargetMode);
@@ -1558,6 +1560,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     blockDdlExecution: editConfirmDangerousSqlExecution.value && editBlockDdlExecution.value,
     continueOnErrorOnBatch: editContinueOnErrorOnBatch.value,
     confirmUnsavedSqlClose: editConfirmUnsavedSqlClose.value,
+    sqlDraftBackupFolder: editSqlDraftBackupFolder.value,
+    sqlDraftBackupMinutes: editSqlDraftBackupMinutes.value,
     appCloseUnsavedTabsMode: editAppCloseUnsavedTabsMode.value,
     savedSqlOpenTargetMode: editSavedSqlOpenTargetMode.value,
     aiSqlApplyTargetMode: editAiSqlApplyTargetMode.value,
@@ -2458,6 +2462,8 @@ function syncEditorSettingsDraftFromStore() {
   editBlockDdlExecution.value = settingsStore.editorSettings.confirmDangerousSqlExecution && settingsStore.editorSettings.blockDdlExecution;
   editContinueOnErrorOnBatch.value = settingsStore.editorSettings.continueOnErrorOnBatch;
   editConfirmUnsavedSqlClose.value = settingsStore.editorSettings.confirmUnsavedSqlClose;
+  editSqlDraftBackupFolder.value = settingsStore.editorSettings.sqlDraftBackupFolder;
+  editSqlDraftBackupMinutes.value = settingsStore.editorSettings.sqlDraftBackupMinutes;
   editAppCloseUnsavedTabsMode.value = settingsStore.editorSettings.appCloseUnsavedTabsMode;
   editSavedSqlOpenTargetMode.value = settingsStore.editorSettings.savedSqlOpenTargetMode;
   editAiSqlApplyTargetMode.value = settingsStore.editorSettings.aiSqlApplyTargetMode;
@@ -2691,6 +2697,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   confirmDangerousSqlExecution: editConfirmDangerousSqlExecution,
   blockDdlExecution: editBlockDdlExecution,
   confirmUnsavedSqlClose: editConfirmUnsavedSqlClose,
+  sqlDraftBackupFolder: editSqlDraftBackupFolder,
+  sqlDraftBackupMinutes: editSqlDraftBackupMinutes,
   appCloseUnsavedTabsMode: editAppCloseUnsavedTabsMode,
   savedSqlOpenTargetMode: editSavedSqlOpenTargetMode,
   aiSqlApplyTargetMode: editAiSqlApplyTargetMode,
@@ -3415,6 +3423,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
     editContinueOnErrorOnBatch.value = DEFAULT_EDITOR_SETTINGS.continueOnErrorOnBatch;
     editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
+    editSqlDraftBackupFolder.value = DEFAULT_EDITOR_SETTINGS.sqlDraftBackupFolder;
+    editSqlDraftBackupMinutes.value = DEFAULT_EDITOR_SETTINGS.sqlDraftBackupMinutes;
     editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
     editSavedSqlOpenTargetMode.value = DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode;
     editAiSqlApplyTargetMode.value = DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode;
@@ -3677,6 +3687,8 @@ function resetAllDefaults() {
   editConfirmDangerousSqlExecution.value = DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution;
   editBlockDdlExecution.value = DEFAULT_EDITOR_SETTINGS.blockDdlExecution;
   editConfirmUnsavedSqlClose.value = DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose;
+  editSqlDraftBackupFolder.value = DEFAULT_EDITOR_SETTINGS.sqlDraftBackupFolder;
+  editSqlDraftBackupMinutes.value = DEFAULT_EDITOR_SETTINGS.sqlDraftBackupMinutes;
   editAppCloseUnsavedTabsMode.value = DEFAULT_EDITOR_SETTINGS.appCloseUnsavedTabsMode;
   editSavedSqlOpenTargetMode.value = DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode;
   editAiSqlApplyTargetMode.value = DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode;
@@ -10400,6 +10412,18 @@ onUnmounted(() => {
                       <SelectItem value="new">{{ t("settings.aiSqlApplyTargetNew") }}</SelectItem>
                     </SelectContent>
                   </Select>
+                </div>
+
+                <div class="settings-item space-y-2 rounded-md border bg-muted/20 p-3 md:col-span-2" data-editor-sql-draft-backup>
+                  <div class="flex items-center justify-between gap-2">
+                    <Label for="editor-sql-draft-backup">{{ t("settings.sqlDraftBackupMinutes") }}</Label>
+                    <Input id="editor-sql-draft-backup" v-model.number="editSqlDraftBackupMinutes" type="number" min="0" max="1440" step="1" class="h-8 w-24 text-right" />
+                  </div>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sqlDraftBackupDescription") }}</p>
+                  <div v-if="editSqlDraftBackupMinutes > 0" class="flex items-center justify-between gap-2">
+                    <Label for="editor-sql-draft-folder">{{ t("settings.sqlDraftBackupFolder") }}</Label>
+                    <Input id="editor-sql-draft-folder" v-model="editSqlDraftBackupFolder" maxlength="80" :placeholder="DEFAULT_EDITOR_SETTINGS.sqlDraftBackupFolder" class="h-8 w-48" />
+                  </div>
                 </div>
 
                 <div class="settings-item rounded-md border bg-muted/20 p-3 md:col-span-2" data-editor-unsaved-sql-settings>

@@ -1199,6 +1199,8 @@ export interface EditorSettings {
   confirmDangerousSqlExecution: boolean;
   blockDdlExecution: boolean;
   confirmUnsavedSqlClose: boolean;
+  sqlDraftBackupFolder: string;
+  sqlDraftBackupMinutes: number;
   appCloseUnsavedTabsMode: AppCloseUnsavedTabsMode;
   savedSqlOpenTargetMode: SavedSqlOpenTargetMode;
   aiSqlApplyTargetMode: AiSqlApplyTargetMode;
@@ -1710,6 +1712,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   confirmDangerousSqlExecution: true,
   blockDdlExecution: false,
   confirmUnsavedSqlClose: true,
+  sqlDraftBackupFolder: "DBX Drafts",
+  sqlDraftBackupMinutes: 0,
   appCloseUnsavedTabsMode: "keep-drafts",
   savedSqlOpenTargetMode: "saved",
   aiSqlApplyTargetMode: "current",
@@ -2428,6 +2432,15 @@ function normalizeTableInfoTab(value: unknown): TableInfoTab {
   return typeof value === "string" && TABLE_INFO_TABS.has(value as TableInfoTab) ? (value as TableInfoTab) : DEFAULT_EDITOR_SETTINGS.tableInfoActiveTab;
 }
 
+function normalizeSqlDraftBackupMinutes(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 1440 ? value : 0;
+}
+
+function normalizeSqlDraftBackupFolder(value: unknown): string {
+  const name = typeof value === "string" ? value.trim() : "";
+  return name && !/[<>:"/\\|?*\p{Cc}]|^\.+$/u.test(name) ? name.slice(0, 80) : DEFAULT_EDITOR_SETTINGS.sqlDraftBackupFolder;
+}
+
 export function normalizeEditorSettings(settings: Partial<EditorSettings>, existing?: EditorSettings): EditorSettings {
   const legacyExcludeDdlStorage = (settings as { excludeDdlStorage?: unknown }).excludeDdlStorage;
   const legacyTimeoutSettings = settings as Partial<EditorSettings> & { queryTimeoutSecs?: unknown; queryTimeoutInheritanceMigrationVersion?: unknown };
@@ -2588,6 +2601,8 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     confirmDangerousSqlExecution: settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution,
     blockDdlExecution: (settings.confirmDangerousSqlExecution ?? DEFAULT_EDITOR_SETTINGS.confirmDangerousSqlExecution) && (typeof settings.blockDdlExecution === "boolean" ? settings.blockDdlExecution : DEFAULT_EDITOR_SETTINGS.blockDdlExecution),
     confirmUnsavedSqlClose: settings.confirmUnsavedSqlClose ?? DEFAULT_EDITOR_SETTINGS.confirmUnsavedSqlClose,
+    sqlDraftBackupFolder: normalizeSqlDraftBackupFolder(settings.sqlDraftBackupFolder),
+    sqlDraftBackupMinutes: normalizeSqlDraftBackupMinutes(settings.sqlDraftBackupMinutes),
     appCloseUnsavedTabsMode: normalizeAppCloseUnsavedTabsMode(settings.appCloseUnsavedTabsMode),
     savedSqlOpenTargetMode: settings.savedSqlOpenTargetMode === "current" ? "current" : DEFAULT_EDITOR_SETTINGS.savedSqlOpenTargetMode,
     aiSqlApplyTargetMode: normalizeAiSqlApplyTargetMode(settings.aiSqlApplyTargetMode, DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode),
@@ -3690,6 +3705,8 @@ export const useSettingsStore = defineStore("settings", () => {
       editorSettings.value.blockDdlExecution = editorSettings.value.confirmDangerousSqlExecution && partial.blockDdlExecution === true;
     }
     if (partial.confirmUnsavedSqlClose !== undefined) editorSettings.value.confirmUnsavedSqlClose = partial.confirmUnsavedSqlClose;
+    if (partial.sqlDraftBackupFolder !== undefined) editorSettings.value.sqlDraftBackupFolder = normalizeSqlDraftBackupFolder(partial.sqlDraftBackupFolder);
+    if (partial.sqlDraftBackupMinutes !== undefined) editorSettings.value.sqlDraftBackupMinutes = normalizeSqlDraftBackupMinutes(partial.sqlDraftBackupMinutes);
     if (partial.appCloseUnsavedTabsMode !== undefined) editorSettings.value.appCloseUnsavedTabsMode = normalizeAppCloseUnsavedTabsMode(partial.appCloseUnsavedTabsMode);
     if (partial.savedSqlOpenTargetMode !== undefined) editorSettings.value.savedSqlOpenTargetMode = partial.savedSqlOpenTargetMode === "current" ? "current" : "saved";
     if (partial.aiSqlApplyTargetMode !== undefined) editorSettings.value.aiSqlApplyTargetMode = normalizeAiSqlApplyTargetMode(partial.aiSqlApplyTargetMode, DEFAULT_EDITOR_SETTINGS.aiSqlApplyTargetMode);

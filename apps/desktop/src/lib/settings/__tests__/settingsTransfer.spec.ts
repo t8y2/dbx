@@ -998,3 +998,10 @@ describe("settingsTransfer", () => {
     }
   });
 });
+
+it("transfers SQL draft backup preferences and rejects invalid intervals", () => {
+  expect(DEFAULT_EDITOR_SETTINGS.sqlDraftBackupMinutes).toBe(0);
+  const settings = { sqlDraftBackupMinutes: 5, sqlDraftBackupFolder: "日常草稿" };
+  expect(parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, ...settings }))).toMatchObject({ ok: true, value: { editorSettings: settings } });
+  for (const value of [-1, 0.5, 1441, "5"]) expect(parseSettingsTransferFile(fileWith({ sqlDraftBackupMinutes: value })).ok).toBe(false);
+});

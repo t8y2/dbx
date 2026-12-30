@@ -1382,6 +1382,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Selecionar pasta",
     searchPlaceholder: "Pesquisar pastas...",
     createFolderFailed: "Falha ao criar pasta: {message}",
+    fileRevisions: "Salvamento automático e comparação de versões",
+    fileAutoSave: "Após 2 segundos sem edição, grava o texto original neste arquivo SQL",
+    fileRevisionLimit: "Somente na guia atual, mantém as 10 versões mais recentes (limite de 256K caracteres). Restaurar no editor desativa o salvamento automático; é necessário gravar manualmente no disco.",
+    fileSavePaused: "Salvamento automático pausado. Verifique alterações, conteúdo e tamanho do arquivo e salve manualmente.",
+    fileVersion: "Versão selecionada",
+    fileCurrent: "Texto atual",
+    fileRestore: "Substituir o conteúdo do editor pela versão selecionada",
   },
   sqlLibrary: {
     undoFileOperation: "Desfazer última operação de arquivo",

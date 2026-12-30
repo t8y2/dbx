@@ -1382,6 +1382,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Seleccionar carpeta",
     searchPlaceholder: "Buscar carpetas...",
     createFolderFailed: "Error al crear carpeta: {message}",
+    fileRevisions: "Autoguardado y comparación de versiones",
+    fileAutoSave: "Al detener la edición durante 2 segundos, se escribe el texto original en este archivo SQL",
+    fileRevisionLimit: "Solo la pestaña actual, se conservan las últimas 10 versiones (límite de 256K caracteres). Restaurar al editor desactiva el autoguardado; es necesario guardar manualmente en disco.",
+    fileSavePaused: "Autoguardado en pausa. Revise los cambios del archivo, el contenido y el tamaño y, después, guarde manualmente.",
+    fileVersion: "Versión seleccionada",
+    fileCurrent: "Texto actual",
+    fileRestore: "Reemplazar el contenido del editor con la versión seleccionada",
   },
   sqlLibrary: {
     undoFileOperation: "Deshacer la última operación de archivo",

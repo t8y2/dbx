@@ -1555,6 +1555,13 @@ export default withEnglishFallback({
     folderPlaceholder: "フォルダーを選択",
     searchPlaceholder: "フォルダーを検索...",
     createFolderFailed: "フォルダーの作成に失敗しました: {message}",
+    fileRevisions: "自動保存とバージョン比較",
+    fileAutoSave: "編集が止まってから2秒後に元のテキストをこのSQLファイルに書き込みます",
+    fileRevisionLimit: "現在のタブのみ対象で、直近10バージョンを保持します（256K文字まで）。エディターへ復元すると自動保存は無効になるため、手動でディスクに書き込む必要があります。",
+    fileSavePaused: "自動保存は一時停止されました。ファイルの変更、内容、サイズを確認してから手動で保存してください。",
+    fileVersion: "選択したバージョン",
+    fileCurrent: "現在のテキスト",
+    fileRestore: "選択したバージョンでエディターの内容を置き換える",
   },
   sqlLibrary: {
     undoFileOperation: "直前のファイル操作を元に戻す",

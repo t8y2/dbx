@@ -865,6 +865,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Bir klasör seçin",
     searchPlaceholder: "Klasörlerde ara...",
     createFolderFailed: "Klasör oluşturulamadı: {message}",
+    fileRevisions: "Otomatik kaydetme ve sürüm karşılaştırması",
+    fileAutoSave: "Düzenleme durduktan 2 saniye sonra orijinal metni bu SQL dosyasına yazar",
+    fileRevisionLimit: "Yalnızca geçerli sekme için son 10 sürüm saklanır (256K karakter sınırı). Düzenleyiciye geri yüklemek otomatik kaydetmeyi kapatır; diske el ile yazmanız gerekir.",
+    fileSavePaused: "Otomatik kaydetme duraklatıldı. Lütfen dosya değişikliklerini, içeriği ve boyutu kontrol ettikten sonra el ile kaydedin.",
+    fileVersion: "Seçilen sürüm",
+    fileCurrent: "Geçerli metin",
+    fileRestore: "Düzenleyici içeriğini seçilen sürümle değiştir",
   },
   sqlLibrary: {
     undoFileOperation: "Son dosya işlemini geri al",

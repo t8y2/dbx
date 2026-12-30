@@ -1243,6 +1243,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Sélectionner un dossier",
     searchPlaceholder: "Rechercher des dossiers...",
     createFolderFailed: "Échec de la création du dossier : {message}",
+    fileRevisions: "Enregistrement automatique et comparaison des versions",
+    fileAutoSave: "Écrit le texte d'origine dans ce fichier SQL 2 secondes après l'arrêt de l'édition",
+    fileRevisionLimit: "Onglet actuel uniquement, conserve les 10 dernières versions (limite de 256K caractères). La restauration dans l'éditeur désactive l'enregistrement automatique ; vous devez enregistrer manuellement sur le disque.",
+    fileSavePaused: "L'enregistrement automatique est en pause. Veuillez vérifier les modifications du fichier, son contenu et sa taille, puis enregistrer manuellement.",
+    fileVersion: "Version sélectionnée",
+    fileCurrent: "Texte actuel",
+    fileRestore: "Remplacer le contenu de l'éditeur par la version sélectionnée",
   },
   sqlLibrary: {
     undoFileOperation: "Annuler la dernière opération sur les fichiers",

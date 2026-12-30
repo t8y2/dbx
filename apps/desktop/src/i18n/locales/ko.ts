@@ -1380,6 +1380,13 @@ export default withEnglishFallback({
     folderPlaceholder: "폴더를 선택하세요",
     searchPlaceholder: "폴더 검색...",
     createFolderFailed: "폴더 만들기에 실패했습니다: {message}",
+    fileRevisions: "자동 저장 및 버전 비교",
+    fileAutoSave: "편집을 멈추고 2초 후 원문을 이 SQL 파일에 기록합니다",
+    fileRevisionLimit: "현재 탭에서만 최근 10개 버전을 보관합니다(256K 문자 제한). 편집기로 복원하면 자동 저장이 꺼지며 디스크에 수동으로 기록해야 합니다.",
+    fileSavePaused: "자동 저장이 일시 중지되었습니다. 파일 변경, 내용 및 크기를 확인한 후 수동으로 저장하세요.",
+    fileVersion: "선택한 버전",
+    fileCurrent: "현재 텍스트",
+    fileRestore: "선택한 버전으로 편집기 내용 바꾸기",
   },
   sqlLibrary: {
     undoFileOperation: "마지막 파일 작업 실행 취소",

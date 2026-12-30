@@ -1371,6 +1371,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Seleziona cartella",
     searchPlaceholder: "Cerca cartelle...",
     createFolderFailed: "Impossibile creare la cartella: {message}",
+    fileRevisions: "Salvataggio automatico e confronto versioni",
+    fileAutoSave: "2 secondi dopo la fine della modifica, il testo originale viene scritto in questo file SQL",
+    fileRevisionLimit: "Solo per la scheda corrente, mantiene le ultime 10 versioni (limite 256K caratteri). Il ripristino nell'editor disattiva il salvataggio automatico; salvare manualmente su disco.",
+    fileSavePaused: "Salvataggio automatico sospeso. Controlla modifiche al file, contenuto e dimensione, quindi salva manualmente.",
+    fileVersion: "Versione selezionata",
+    fileCurrent: "Testo corrente",
+    fileRestore: "Sostituisci il contenuto dell'editor con la versione selezionata",
   },
   sqlLibrary: {
     undoFileOperation: "Annulla l’ultima operazione sui file",

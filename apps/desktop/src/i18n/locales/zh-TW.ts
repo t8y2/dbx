@@ -1361,6 +1361,13 @@ export default withEnglishFallback({
     folderPlaceholder: "選擇資料夾",
     searchPlaceholder: "搜尋資料夾...",
     createFolderFailed: "建立資料夾失敗：{message}",
+    fileRevisions: "自動儲存與版本比對",
+    fileAutoSave: "編輯停止 2 秒後將原文寫入此 SQL 檔案",
+    fileRevisionLimit: "僅限目前分頁，保留最近 10 個版本（限 256K 字元）。還原至編輯器會關閉自動儲存，需手動寫入磁碟。",
+    fileSavePaused: "已暫停自動儲存。請檢查檔案變更、內容及大小後手動儲存。",
+    fileVersion: "所選版本",
+    fileCurrent: "目前文字",
+    fileRestore: "以所選版本取代編輯器內容",
   },
   sqlLibrary: {
     undoFileOperation: "復原上一次檔案操作",

@@ -865,6 +865,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Qovluq seçin",
     searchPlaceholder: "Qovluq axtarışı...",
     createFolderFailed: "Qovluğu yaratmaq mümkün olmadı: {message}",
+    fileRevisions: "Avtomatik yadda saxlama və versiya müqayisəsi",
+    fileAutoSave: "Redaktə dayandıqdan 2 saniyə sonra orijinal mətni bu SQL faylına yazır",
+    fileRevisionLimit: "Yalnız cari tab üçün son 10 versiya saxlanılır (256K simvol limiti). Redaktora bərpa avtomatik yadda saxlamanı söndürür; diskə əl ilə yazmaq lazımdır.",
+    fileSavePaused: "Avtomatik yadda saxlama dayandırıldı. Fayl dəyişikliklərini, məzmunu və ölçüsünü yoxladıqdan sonra əl ilə yadda saxlayın.",
+    fileVersion: "Seçilmiş versiya",
+    fileCurrent: "Cari mətn",
+    fileRestore: "Redaktor məzmununu seçilmiş versiya ilə əvəz et",
   },
   sqlLibrary: {
     undoFileOperation: "Son fayl əməliyyatını geri al",

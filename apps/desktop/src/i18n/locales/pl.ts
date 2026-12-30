@@ -1124,6 +1124,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Wybierz folder",
     searchPlaceholder: "Szukaj folderów...",
     createFolderFailed: "Nie udało się utworzyć folderu: {message}",
+    fileRevisions: "Automatyczny zapis i porównywanie wersji",
+    fileAutoSave: "Po zaprzestaniu edycji przez 2 sekundy oryginalna treść zostanie zapisana w tym pliku SQL",
+    fileRevisionLimit: "Tylko bieżąca karta, zachowuje ostatnie 10 wersji (limit 256K znaków). Przywrócenie do edytora wyłączy automatyczny zapis; konieczny będzie ręczny zapis na dysku.",
+    fileSavePaused: "Automatyczny zapis został wstrzymany. Sprawdź zmiany w pliku, jego zawartość i rozmiar, a następnie zapisz ręcznie.",
+    fileVersion: "Wybrana wersja",
+    fileCurrent: "Bieżący tekst",
+    fileRestore: "Zastąp zawartość edytora wybraną wersją",
   },
   sqlLibrary: {
     undoFileOperation: "Cofnij ostatnią operację na pliku",

@@ -1063,6 +1063,13 @@ export default withEnglishFallback({
     folderPlaceholder: "Pilih folder",
     searchPlaceholder: "Cari folder...",
     createFolderFailed: "Gagal membuat folder: {message}",
+    fileRevisions: "Simpan Otomatis dan Perbandingan Versi",
+    fileAutoSave: "Setelah berhenti mengedit selama 2 detik, tulis teks asli ke file SQL ini",
+    fileRevisionLimit: "Hanya tab saat ini, simpan 10 versi terbaru (batas 256K karakter). Memulihkan ke editor akan menonaktifkan simpan otomatis, perlu menulis ke disk secara manual.",
+    fileSavePaused: "Simpan otomatis dijeda. Periksa perubahan file, konten, dan ukuran lalu simpan secara manual.",
+    fileVersion: "Versi yang dipilih",
+    fileCurrent: "Teks saat ini",
+    fileRestore: "Ganti konten editor dengan versi yang dipilih",
   },
   sqlLibrary: {
     undoFileOperation: "Urungkan operasi berkas terakhir",

@@ -8852,7 +8852,8 @@ export default withEnglishFallback({
     tableRenameSave: "Salva",
     batchSizeAuto: "Automatico",
     tableConcurrency: "Numero massimo di tabelle parallele",
-    tableConcurrencyHint: "Si applica solo all'aggiunta di tabelle MySQL reciprocamente indipendenti. Se vengono rilevate chiavi esterne o non è possibile eseguire il controllo, il processo passa automaticamente in modalità seriale. In modalità parallela, la cronologia viene registrata separatamente per ogni tabella.",
+    tableConcurrencyHint:
+      "Si applica solo all'aggiunta di tabelle MySQL reciprocamente indipendenti. Se vengono rilevate chiavi esterne o non è possibile eseguire il controllo, il processo passa automaticamente in modalità seriale. In modalità parallela, la cronologia viene registrata separatamente per ogni tabella.",
   },
   tableImport: {
     title: "Importa Dati Tabella",

@@ -1,3 +1,4 @@
+import { captureTransactionFinish } from "./manualTransactionHistory";
 import * as api from "@/lib/backend/api";
 import type { PlRoutineTransactionEndReason } from "@/lib/backend/pl-routine";
 import { useRoutineExecutionStore } from "@/stores/routineExecutionStore";
@@ -242,6 +243,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
   function finishTrackedManualTransaction(tab: QueryTab, sessionId: string, commit: boolean): Promise<void> {
     const pending = pendingManualTransactionFinishes.get(tab);
     if (pending?.sessionId === sessionId) return pending.promise;
+    const recordFinish = captureTransactionFinish(tab, sessionId);
     const routine = tab.mode === "pl-routine";
     const routineStore = routine && !commit ? useRoutineExecutionStore() : undefined;
     const originalWorkspace = routineStore?.workspaces[tab.id];
@@ -259,9 +261,11 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       try {
         if (commit) {
           await api.commitManualTransaction(sessionId);
+          recordFinish?.("COMMIT");
           if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
         } else {
           await api.rollbackManualTransaction(sessionId);
+          recordFinish?.("ROLLBACK");
           if (routineStore && originalExecutionId && routineStore.workspaces[tab.id] === originalWorkspace && tab.txnSessionId === sessionId && tabs.value.includes(tab)) {
             routineStore.acknowledgeTransactionRollback(tab.id, originalExecutionId, sessionId);
           }
@@ -298,11 +302,13 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     if (isSqlServerTransactionTab(tab)) {
       if (tab.isExecuting || pendingSqlServerTransactionEnds.has(tab)) return;
       const sessionId = tab.txnSessionId;
+      const recordFinish = captureTransactionFinish(tab, sessionId);
       const epoch = manualTransactionTargetEpoch(tab);
       tab.txnStatus = "ending";
       const ending = (async () => {
         try {
           await api.commitManualTransaction(sessionId);
+          recordFinish?.("COMMIT");
           if (tab.txnSessionId === sessionId) {
             flushTransactionIndexRefresh(tab);
             clearManualTransactionSession(tab);
@@ -339,6 +345,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
       const pending = pendingSqlServerTransactionEnds.get(tab);
       if (pending) return pending;
       const sessionId = tab.txnSessionId;
+      const recordFinish = captureTransactionFinish(tab, sessionId);
       const epoch = manualTransactionTargetEpoch(tab);
       tab.txnStatus = "ending";
       const ending = (async () => {
@@ -354,6 +361,7 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
           }
           if (tab.txnSessionId !== sessionId) return;
           await api.rollbackManualTransaction(sessionId);
+          recordFinish?.("ROLLBACK");
           if (tab.txnSessionId === sessionId) {
             clearManualTransactionSession(tab);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
@@ -375,10 +383,12 @@ export function createManualTransactions({ tabs, defaultAutoCommitForDbTypeWithS
     }
     const sessionId = tab.txnSessionId;
     if (tab.mode === "pl-routine") return finishTrackedManualTransaction(tab, sessionId, false);
+    const recordFinish = captureTransactionFinish(tab, sessionId);
     // Remove the old session before the backend responds: a target switch may
     // start a new transaction while this rollback is still in flight.
     clearManualTransactionSession(tab);
     await api.rollbackManualTransaction(sessionId);
+    recordFinish?.("ROLLBACK");
   }
 
   function noteDiscardedRoutineTransaction(id: string, sessionId: string, reason?: PlRoutineTransactionEndReason) {

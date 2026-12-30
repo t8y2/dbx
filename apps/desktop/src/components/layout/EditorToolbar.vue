@@ -48,6 +48,8 @@ import ProductionContextBadge from "@/components/common/ProductionContextBadge.v
 import ObjectSourceSaveMenu from "@/components/objects/ObjectSourceSaveMenu.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { transactionHistory } from "@/stores/query/manualTransactionHistory";
 import { useQueryStore } from "@/stores/queryStore";
 import { sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -475,6 +477,7 @@ const transactionModeBadge = computed(() => (isManualTransactionMode.value ? "M"
 // executed). Every other database keeps the existing rule. An auto-commit tab
 // that kept the user's explicit transaction always offers both actions: that
 // transaction exists only because the user asked for it.
+const txnHistory = computed(() => transactionHistory(props.activeTab));
 const showTxnActions = computed(() => {
   if (hasOpenAutoCommitTransaction.value) return true;
   if (props.stickyProvenReadOnlyState) return isTransactionActive.value && props.txnPossiblyDirty === true;
@@ -1142,6 +1145,19 @@ defineExpose({
           </TooltipTrigger>
           <TooltipContent>{{ transactionTooltip }}</TooltipContent>
         </Tooltip>
+        <Popover v-if="txnHistory" :key="txnHistory.target">
+          <PopoverTrigger as-child>
+            <Button variant="ghost" class="h-6 px-1.5 text-xs tabular-nums" :aria-label="t('history.viewDetails') + ' · SQL × ' + txnHistory.count" :title="txnHistory.target"> SQL × {{ txnHistory.count }} </Button>
+          </PopoverTrigger>
+          <PopoverContent class="w-96 max-w-[90vw]">
+            <div class="select-text break-all font-mono text-xs">{{ txnHistory.target }}</div>
+            <ol class="mt-2 max-h-[50vh] list-decimal overflow-y-auto pl-10 text-xs" :start="txnHistory.count - txnHistory.statements.length + 1">
+              <li v-for="(statement, index) in txnHistory.statements" :key="index">
+                <pre class="select-text whitespace-pre-wrap break-words py-1">{{ statement }}</pre>
+              </li>
+            </ol>
+          </PopoverContent>
+        </Popover>
         <!-- Commit button (only when a transaction action is warranted) -->
         <Tooltip v-if="showTxnActions">
           <TooltipTrigger as-child>

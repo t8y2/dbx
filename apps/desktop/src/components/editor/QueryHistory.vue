@@ -185,6 +185,7 @@ function isLegacyResponse(value?: string | null): boolean {
 
 function entryTitle(entry: HistoryEntry) {
   if (isMcpEntry(entry)) return entry.mcp_tool_name || entry.operation || "MCP call";
+  if (entry.target?.startsWith("Tx:") && entry.operation) return entry.operation + " · " + entry.target;
   return entry.target || entry.operation || truncateSql(entry.sql);
 }
 
@@ -894,6 +895,17 @@ onBeforeUnmount(() => {
               <div class="min-w-0 break-words">{{ value }}</div>
             </template>
           </div>
+          <Button
+            v-if="selectedEntry.target?.startsWith('Tx:') && !isMcpEntry(selectedEntry)"
+            variant="outline"
+            size="sm"
+            @click="
+              searchText = selectedEntry.target ?? '';
+              activeFilter = 'all';
+              selectedEntry = null;
+            "
+            >{{ t("history.search") }} · {{ selectedEntry.target }}</Button
+          >
           <div v-if="selectedEntry.source === 'mcp' || historyEntrySource(selectedEntry) === 'MCP'" class="space-y-2">
             <div v-if="selectedMcpSql">
               <div class="mb-1 flex items-center justify-between">

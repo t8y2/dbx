@@ -1,3 +1,4 @@
+import { recordTransactionSql } from "@/stores/query/manualTransactionHistory";
 import { shouldReportOracleCompilationErrors } from "@/lib/query/oracleCompilationErrors";
 import { getCurrentScope, onScopeDispose, ref, watch, type Ref, type ComputedRef } from "vue";
 import { useI18n } from "vue-i18n";
@@ -808,7 +809,8 @@ export function useSqlExecution(deps: {
       syntaxDialect: options.syntaxDialect,
       rangeDialect: jdbcStatementRangeDialect(executionConnection),
     };
-    const statementCount = splitSqlStatementRanges(sql, executionDatabaseType, sqlStatementParameterOptions).length;
+    const statements = splitSqlStatementRanges(sql, executionDatabaseType, sqlStatementParameterOptions);
+    const statementCount = statements.length;
     const redisConsoleSelected = executionDatabaseType === "redis" && tab.uiState?.redisResultViewMode === "console";
     // A single write/DDL statement has no result grid to show while it runs, so
     // it starts on the summary tab where the in-flight status is rendered
@@ -889,6 +891,7 @@ export function useSqlExecution(deps: {
       void requestQueryAttention(message);
     }
     historyStore.add({
+      ...recordTransactionSql(displayed, currentTab, connName, statements),
       connection_id: currentTab.connectionId,
       connection_name: connName,
       database: currentTab.database,

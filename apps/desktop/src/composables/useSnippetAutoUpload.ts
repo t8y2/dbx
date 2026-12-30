@@ -1,7 +1,7 @@
 import { onMounted, onUnmounted } from "vue";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { appendDebugLog } from "@/lib/backend/debugLog";
-import { initializeSnippetSyncId, snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus, type SnippetSyncConfig, type SnippetSyncSummary } from "@/lib/backend/api";
+import { initializeSnippetSyncId, snippetPassphraseStatus, snippetSyncSettings, snippetSyncUpload, snippetTokenStatus, type SyncSelection, type SnippetSyncConfig, type SnippetSyncSummary } from "@/lib/backend/api";
 import {
   isSnippetAutoUploadProtected,
   markSnippetAutoUploadProtected,
@@ -60,6 +60,22 @@ export function prepareManualSnippetSync({ provider, instanceUrl, snippetId, rep
   };
 }
 
+// Pin the target before displaying the export selection so an account change
+// cannot redirect a pending upload. Existing encrypted backups remain protected.
+export async function snippetShortcutTarget() {
+  const { provider, instanceUrl } = readSnippetAutoUploadConfig();
+  const { snippetId: id } = await snippetSyncSettings(provider, instanceUrl);
+  const snippetId = id?.trim();
+  if (!snippetId || isSnippetAutoUploadProtected(provider, instanceUrl, snippetId)) return;
+  const hash = readSnippetRemoteContentHash(provider, instanceUrl, snippetId);
+  if (!hash) return;
+  const account = { provider, instanceUrl, snippetId };
+  const [token, password] = await Promise.all([snippetTokenStatus(account), snippetPassphraseStatus(account)]);
+  if (token.hasSavedToken && password.hasSavedPassphrase) return { ...account, hash };
+}
+
+type ShortcutTarget = NonNullable<Awaited<ReturnType<typeof snippetShortcutTarget>>>;
+
 export function useSnippetAutoUpload() {
   const settingsStore = useSettingsStore();
   let timer: ReturnType<typeof window.setInterval> | undefined;
@@ -80,23 +96,25 @@ export function useSnippetAutoUpload() {
     }, config.intervalMinutes * 60_000);
   }
 
-  async function runAutoUpload() {
+  async function runAutoUpload(shortcut?: { target: ShortcutTarget; selection: SyncSelection }) {
     const { provider, instanceUrl, enabled } = readSnippetAutoUploadConfig();
-    if (uploading || !enabled) return;
+    if (uploading || (!enabled && !shortcut)) return;
+    if (shortcut && (shortcut.target.provider !== provider || shortcut.target.instanceUrl !== instanceUrl || shortcut.selection.includeSecrets || shortcut.selection.syncCredentials)) return;
     uploading = true;
     const isActive = () => {
       const current = readSnippetAutoUploadConfig();
-      return current.enabled && current.provider === provider && current.instanceUrl === instanceUrl;
+      return (shortcut || current.enabled) && current.provider === provider && current.instanceUrl === instanceUrl;
     };
     const pause = () => writeSnippetAutoUploadFields(provider, instanceUrl, { enabled: false, intervalMinutes: readSnippetAutoUploadConfig().intervalMinutes });
     try {
-      await withSnippetSyncLock(async () => {
+      return await withSnippetSyncLock(async () => {
         if (!isActive()) return;
         const settings = await snippetSyncSettings(provider, instanceUrl);
         if (!isActive()) return;
         const snippetId = settings.snippetId?.trim();
         const readBaseline = () => (snippetId ? readSnippetRemoteContentHash(provider, instanceUrl, snippetId) : undefined);
         const remoteContentHash = readBaseline();
+        if (shortcut && (snippetId !== shortcut.target.snippetId || remoteContentHash !== shortcut.target.hash)) return;
         // The switch belongs to the instance. A different snippet or a newer
         // baseline can take its place during any of these async calls.
         const stillCurrent = async () => {
@@ -126,7 +144,7 @@ export function useSnippetAutoUpload() {
 
         let summary;
         try {
-          summary = await snippetSyncUpload(account, settingsStore.editorSettings, undefined, false, undefined, readSnippetAutoUploadSelection(provider, instanceUrl), remoteContentHash, true);
+          summary = await snippetSyncUpload(account, settingsStore.editorSettings, undefined, false, undefined, shortcut?.selection ?? readSnippetAutoUploadSelection(provider, instanceUrl), remoteContentHash, true);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           const protectedSnapshot = message.includes("Automatic upload is paused because this snippet includes encrypted credentials");
@@ -158,10 +176,12 @@ export function useSnippetAutoUpload() {
           unchanged: summary.unchanged,
           exportedAt: summary.exportedAt,
         });
+        return shortcut ? summary : undefined;
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       appendDebugLog("error", "[DBX][snippet:auto-upload:error]", { provider, message });
+      if (shortcut) throw error;
     } finally {
       uploading = false;
     }
@@ -181,6 +201,7 @@ export function useSnippetAutoUpload() {
 
   return {
     scheduleSnippetAutoUpload: schedule,
-    runSnippetAutoUpload: runAutoUpload,
+    runSnippetAutoUpload: () => runAutoUpload(),
+    uploadSelectedSnippet: (target: ShortcutTarget, selection: SyncSelection) => runAutoUpload({ target, selection }),
   };
 }

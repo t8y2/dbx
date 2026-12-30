@@ -84,7 +84,7 @@ import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
 import { useS3AutoUpload } from "@/composables/useS3AutoUpload";
-import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
+import { useSnippetAutoUpload, snippetShortcutTarget } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
 import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
@@ -95,6 +95,7 @@ import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelecti
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
+import { shallowRef } from "vue";
 import * as api from "@/lib/backend/api";
 import { connectionRedactedNameLabel } from "@/lib/connection/connectionPresentation";
 import { quickConnectionOpenTarget } from "@/lib/connection/connectionOpenTarget";
@@ -282,6 +283,7 @@ import { FLOATING_OPEN_FILESYSTEM_EVENT, FLOATING_OPEN_WORKBENCH_EVENT, type Flo
 import { OPEN_PLUGIN_AI_CONVERSATION, type AiPluginConversationRequest } from "@/lib/ai/aiPluginConversation";
 import type { PluginAiRecommendationHostUpdate } from "@/lib/plugins/pluginHostBridge";
 
+const SnippetSelectionDialog = defineAsyncComponent(() => import("@/components/editor/CloudSyncSelectionDialog.vue"));
 const MultiDbExecuteDialog = defineAsyncComponent(() => import("@/components/editor/MultiDbExecuteDialog.vue"));
 const AiAssistant = defineAsyncComponent(() => import("@/components/editor/AiAssistant.vue"));
 const PluginWorkbenchTab = defineAsyncComponent(() => import("@/components/plugins/PluginWorkbenchTab.vue"));
@@ -1701,7 +1703,45 @@ const {
 useVisibilityChange();
 useWebDavAutoUpload();
 useS3AutoUpload();
-useSnippetAutoUpload();
+const { uploadSelectedSnippet } = useSnippetAutoUpload();
+const snippetCatalog = shallowRef<api.SyncSnapshotCatalog | null>(null);
+let selectedSnippet: Awaited<ReturnType<typeof snippetShortcutTarget>>;
+async function showSnippetUpload() {
+  if (immediateSyncing.value || snippetCatalog.value) return;
+  immediateSyncing.value = true;
+  try {
+    selectedSnippet = await snippetShortcutTarget();
+    if (!selectedSnippet) {
+      openSettings("sync", "sync-snippet");
+      return;
+    }
+    snippetCatalog.value = await api.cloudSyncLocalCatalog(settingsStore.editorSettings);
+  } catch {
+    openSettings("sync", "sync-snippet");
+  } finally {
+    immediateSyncing.value = false;
+  }
+}
+async function uploadSnippetSelection(selection: api.SyncSelection) {
+  if (immediateSyncing.value || !selectedSnippet || !snippetCatalog.value) return;
+  const target = selectedSnippet;
+  selectedSnippet = undefined;
+  snippetCatalog.value = null;
+  immediateSyncing.value = true;
+  try {
+    const summary = await uploadSelectedSnippet(target, selection);
+    if (!summary) {
+      openSettings("sync", "sync-snippet");
+      return;
+    }
+    toast(t("settings.syncSnippetUploadSuccess", { bytes: summary.bytes, id: summary.snippetId }), 3000);
+  } catch {
+    toast(t("settings.snippetReviewRequired"), 5000);
+    openSettings("sync", "sync-snippet");
+  } finally {
+    immediateSyncing.value = false;
+  }
+}
 const { cancelQueuedBackups } = useScheduledDatabaseBackups({ scheduler: true });
 
 const appVersion = ref("");
@@ -1750,8 +1790,9 @@ async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) 
 
 async function openImmediateSync() {
   const syncMethod = readSyncMethod();
-  if (syncMethod === "snippet" || syncMethod === "local") {
-    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
+  if (syncMethod === "snippet") return showSnippetUpload();
+  if (syncMethod === "local") {
+    openSettings("sync", "sync-local");
     return;
   }
   if (syncMethod === "s3") {
@@ -6381,6 +6422,7 @@ onUnmounted(() => {
           @open-plugin-center="openPluginCenterPage()"
           @check-updates="handleToolbarUpdateClick"
           @immediate-sync="openImmediateSync"
+          @upload-snippet="showSnippetUpload"
           @open-transfer="dialogs.showTransferDialog.value = true"
           @open-sql-file="dialogs.showSqlFileDialog.value = true"
           @open-sql-editor-file="openSqlFile"
@@ -7096,6 +7138,7 @@ onUnmounted(() => {
         :database-type="queryEditorDdlDatabaseType"
         :dialect="queryEditorDdlDialect"
       />
+      <SnippetSelectionDialog v-if="snippetCatalog" :open="true" mode="upload" :catalog="snippetCatalog" :secrets-passphrase-available="false" @update:open="snippetCatalog = null" @confirm="uploadSnippetSelection" />
       <McpSqlApprovalDialog v-if="isDesktop && !isDetachedWindowContext" />
       <QueryEditorObjectSourceDialog
         v-if="queryEditorObjectSourceTarget"

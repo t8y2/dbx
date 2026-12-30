@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { appendDebugLog } from "@/lib/backend/debugLog";
 import { isSnippetAutoUploadProtected, markSnippetAutoUploadProtected, readSnippetAutoUploadConfig, readSnippetRemoteContentHash, writeSnippetAutoUploadFields, writeSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
-import { prepareManualSnippetSync, useSnippetAutoUpload } from "../useSnippetAutoUpload";
+import { snippetShortcutTarget, prepareManualSnippetSync, useSnippetAutoUpload } from "../useSnippetAutoUpload";
 
 const api = vi.hoisted(() => ({ snippetSyncSettings: vi.fn(), initializeSnippetSyncId: vi.fn(), snippetTokenStatus: vi.fn(), snippetSyncUpload: vi.fn() }));
 vi.mock("vue", () => ({ onMounted: () => {}, onUnmounted: () => {} }));
@@ -375,4 +375,32 @@ it.each([true, false])("keeps only protected version evidence on a failed manual
   expect(readSnippetRemoteContentHash(...target)).toBe(encryptedSecretsPresent ? "v2" : "v1");
   expect(isSnippetAutoUploadProtected(...target)).toBe(encryptedSecretsPresent);
   expect(readSnippetAutoUploadConfig().enabled).toBe(true);
+});
+
+it("uploads only confirmed data to the pinned snippet while the timer is disabled", async () => {
+  writeSnippetAutoUploadFields("gitlab", instance, { enabled: false, intervalMinutes: 5 });
+  api.snippetSyncUpload.mockResolvedValueOnce(manualResult);
+  const captured = await snippetShortcutTarget();
+  const selection = { savedSqlFiles: ["demo"], includeSecrets: false, syncCredentials: false };
+  const { uploadSelectedSnippet } = useSnippetAutoUpload();
+  expect(await uploadSelectedSnippet(captured!, selection)).toEqual(manualResult);
+  expect(api.snippetSyncUpload).toHaveBeenCalledExactlyOnceWith(account, {}, undefined, false, undefined, selection, "v1", true);
+  expect(readSnippetAutoUploadConfig().enabled).toBe(false);
+  expect(readSnippetRemoteContentHash(...target)).toBe("v2");
+});
+it("refuses changed targets, changed hashes and credentials after opening the selection", async () => {
+  const captured = await snippetShortcutTarget();
+  const { uploadSelectedSnippet } = useSnippetAutoUpload();
+  const selection = { includeSecrets: false, syncCredentials: false };
+  await uploadSelectedSnippet(captured!, { ...selection, includeSecrets: true });
+  api.snippetSyncSettings.mockResolvedValueOnce({ snippetId: "different" });
+  await uploadSelectedSnippet(captured!, selection);
+  writeSnippetRemoteContentHash(...target, "changed");
+  await uploadSelectedSnippet(captured!, selection);
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
+});
+it("requires a remembered token before showing the quick upload", async () => {
+  api.snippetTokenStatus.mockResolvedValueOnce({ hasSavedToken: false });
+  expect(await snippetShortcutTarget()).toBeUndefined();
+  expect(api.snippetSyncUpload).not.toHaveBeenCalled();
 });

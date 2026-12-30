@@ -129,6 +129,7 @@ const emit = defineEmits<{
   "consolidate-workspace-windows": [];
   "rename-workspace-window": [label: string, name: string];
   "immediate-sync": [];
+  "upload-snippet": [];
   logout: [];
 }>();
 
@@ -1043,6 +1044,9 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
         <Button v-if="toolbarItems.pluginCenter" variant="ghost" size="sm" :class="[toolbarTextButtonClass, { 'rounded-r-none': showPluginCenterShortcuts }]" @click="emit('open-plugin-center')">
           <PlugZap class="h-3.5 w-3.5" />
           <span :class="toolbarTextLabelClass">{{ t("toolbar.pluginCenter") }}</span>
+        </Button>
+        <Button v-if="toolbarItems.pluginCenter && !toolbarItems.immediateSync" variant="ghost" size="icon" class="h-8 w-8 shrink-0" :disabled="immediateSyncing" :title="t('toolbar.uploadSnippet')" :aria-label="t('toolbar.uploadSnippet')" @click="emit('upload-snippet')">
+          <RefreshCw class="size-3.5" />
         </Button>
         <PluginShortcutToolbar v-if="showPluginCenterShortcuts" dropdown-only :menu-anchor="pluginCenterGroup" @layout-change="handlePluginToolbarLayout" />
       </div>

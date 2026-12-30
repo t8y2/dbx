@@ -2,6 +2,7 @@ import jdbcDialectCases from "../../../../../../crates/dbx-sql-core/tests/jdbc-d
 import { describe, expect, it } from "vitest";
 import type { ConnectionConfig } from "@/types/database";
 import { databaseObjectTreeNodeSchema } from "@/lib/database/databaseFeatureSupport";
+import { qualifiedTableName } from "@/lib/table/tableSelectSql";
 import { shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import {
   GAUSSDB_DWS_PRODUCT_PROFILE,
@@ -961,4 +962,31 @@ it.each([
   ["jdbc:hive2://example.org/default?x=a?b&kyuubi.engine.type=TRINO", "", ""],
 ] as const)("uses the effective Kyuubi engine in %s with %s", (connection_string, url_params, expected) => {
   expect(connectionObjectTreeQuerySchema({ db_type: "kyuubi", connection_string, url_params }, "app")).toBe(expected);
+});
+
+describe("自定义Kyuubi JDBC的Trino引擎", () => {
+  const config = { db_type: "jdbc", jdbc_driver_paths: ["/drivers/kyuubi-hive-jdbc-shaded-1.12.0.jar"], connection_string: "jdbc:hive2://example.test/default" } satisfies Partial<ConnectionConfig>;
+
+  it.each(["?kyuubi.engine.type=TRINO", "#kyuubi.engine.type=trino", ";hivevar:kyuubi.engine.type=%54RINO"])("按显式参数%s生成双引号并保留所选模式", (suffix) => {
+    const connection = { ...config, connection_string: config.connection_string + suffix };
+    const databaseType = effectiveDatabaseTypeForConnection(connection);
+    expect(qualifiedTableName({ databaseType, schema: "order", tableName: 'a"b' })).toBe('"order"."a""b"');
+    expect(databaseType).toBe("trino");
+    expect(connectionUsesDatabaseObjectTreeMode(connection)).toBe(false);
+    expect(connectionDatabaseMetadataSchema(connection, "iceberg")).toBe("");
+    expect(connectionObjectTreeQuerySchema(connection, "iceberg", "sales")).toBe("sales");
+    expect(connectionQueryExecutionSchema(connection, "iceberg", "sales", true)).toBe("sales");
+  });
+
+  it("保留未指定引擎和后续覆盖为Spark的反引号路径", () => {
+    const connection = config;
+    expect(inferJdbcDialect(connection)).toBe("mysql");
+    expect(inferJdbcDialect({ ...connection, connection_string: config.connection_string + "?kyuubi.engine.type=TRINO", url_params: "kyuubi.engine.type=SPARK" })).toBe("mysql");
+    expect(inferJdbcDialect({ ...connection, url_params: "other=foo%3Bkyuubi.engine.type%3DTRINO" })).toBe("mysql");
+    expect(inferJdbcDialect({ db_type: "jdbc", connection_string: "jdbc:mysql://example.test/db", url_params: "kyuubi.engine.type=TRINO" })).toBe("mysql");
+  });
+
+  it("连接参数和驱动类能在URL不可见时确认引擎", () => {
+    expect(inferJdbcDialect({ db_type: "jdbc", jdbc_driver_class: "org.apache.kyuubi.jdbc.KyuubiHiveDriver", url_params: "kyuubi.engine.type=TRINO" })).toBe("trino");
+  });
 });

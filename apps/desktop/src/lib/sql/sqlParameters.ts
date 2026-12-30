@@ -268,6 +268,19 @@ export function hasQuotedBracedSqlParameters(sql: string, options?: SqlParameter
   });
 }
 
+export function substituteSqlGlobalVariables(sql: string, values: ReadonlyMap<string, string>, options?: SqlParameterOptions): string {
+  let from = 0;
+  const parts: string[] = [];
+  for (const occurrence of findSqlParameterOccurrences(sql, { ...options, preserveQuotedBracedParameters: true })) {
+    if (occurrence.syntax !== "shell" || occurrence.replacement || !occurrence.token.startsWith("${")) continue;
+    const value = values.get(occurrence.name.toLowerCase());
+    if (value === undefined) continue;
+    parts.push(sql.slice(from, occurrence.start), value);
+    from = occurrence.end;
+  }
+  return from ? parts.join("") + sql.slice(from) : sql;
+}
+
 export function substituteSqlParameters(sql: string, values: Record<string, SqlParameterInput>, options?: SqlParameterOptions): string {
   const occurrences = findSqlParameterOccurrences(sql, options);
   if (!occurrences.length) return sql;

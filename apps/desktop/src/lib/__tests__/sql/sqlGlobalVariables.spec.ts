@@ -13,17 +13,17 @@ describe("本机SQL全局变量", () => {
     expect(parseSqlGlobalVariables("")).toEqual(new Map());
   });
 
-  it.each(["dev=", "=bad", "1a=v", "bad", "a=x\nA=y", "a=b; SELECT 2", "a=b c", "a='b'", "a=${b}"])("不接受无效或有歧义的配置 %s", (source) => {
+  it.each(["dev=", "=bad", "1a=v", "bad", "a=x\nA=y", "a=b; SELECT 2", "a=b c", "a=-1", "a='b'", "a=${b}"])("不接受无效或有歧义的配置 %s", (source) => {
     expect(parseSqlGlobalVariables(source)).toBeNull();
   });
 
   it("只替换启用的未加引号的花括号变量，保留其他参数", () => {
-    const sql = "SELECT '${dev}', :dev, @dev, ${tenant}, ${other} FROM ${DEV}.orders /* ${dev} */ -- ${dev}";
+    const sql = "SELECT '${dev}', \"${dev}\", :dev, @dev, ${tenant}, ${other} FROM ${DEV}.orders /* ${dev} */ -- ${dev}";
     const values = new Map([
       ["dev", "demo"],
       ["tenant", "42"],
     ]);
-    expect(substituteSqlGlobalVariables(sql, values, { databaseType: "mysql" })).toBe("SELECT '${dev}', :dev, @dev, 42, ${other} FROM demo.orders /* ${dev} */ -- ${dev}");
+    expect(substituteSqlGlobalVariables(sql, values, { databaseType: "mysql" })).toBe("SELECT '${dev}', \"${dev}\", :dev, @dev, 42, ${other} FROM demo.orders /* ${dev} */ -- ${dev}");
     expect(substituteSqlGlobalVariables(sql, values, { databaseType: "mysql", enabledSyntaxes: ["named"] })).toBe(sql);
   });
 

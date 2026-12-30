@@ -20973,12 +20973,18 @@ async fn opengauss_table_ddl_with_snapshot(
 
 fn opengauss_partition_snapshot_sql(schema: &str, table: &str) -> String {
     let literal = |value: &str| format!("E{}", sql_string(&value.replace('\\', "\\\\")));
+    // openGauss 间隔分区限定为单个日期或时间键。按实际时间类型排序，保留时区偏移的含义。
     format!(
-        "SELECT p.relname::text, array_to_string(p.boundaries, ',') \
+        "SELECT p.relname::text, \
+                CASE WHEN array_length(p.boundaries, 1) = 1 THEN COALESCE(p.boundaries[1], 'MAXVALUE') END \
          FROM pg_catalog.pg_class c \
          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         JOIN pg_catalog.pg_partition pt ON pt.parentid = c.oid AND pt.parttype = 'r' AND pt.partstrategy = 'i' \
+         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(pt.partkey) \
          JOIN pg_catalog.pg_partition p ON p.parentid = c.oid AND p.parttype = 'p' \
-         WHERE n.nspname = {} AND c.relname = {} ORDER BY p.boundaries, p.oid",
+         WHERE n.nspname = {} AND c.relname = {} \
+         ORDER BY CASE WHEN a.atttypid = 'timestamptz'::regtype THEN p.boundaries[1]::timestamptz END NULLS LAST, \
+                  CASE WHEN a.atttypid <> 'timestamptz'::regtype THEN p.boundaries[1]::timestamp END NULLS LAST, p.oid",
         literal(schema),
         literal(table)
     )
@@ -20987,13 +20993,20 @@ fn opengauss_partition_snapshot_sql(schema: &str, table: &str) -> String {
 fn append_opengauss_partition_snapshot(mut ddl: String, rows: &[Vec<serde_json::Value>]) -> String {
     // 目录信息只作为单行注释展示，不把自动生成的分区写入可执行的初始定义。
     let single_line = |value: &str| value.replace(['\r', '\n', '\u{2028}', '\u{2029}'], " ");
+    if !rows.is_empty() {
+        ddl.push_str("\n-- 当前一级分区快照（含初始分区）");
+    }
     for row in rows {
         let Some(name) = row.first().and_then(serde_json::Value::as_str) else { continue };
         ddl.push_str("\n-- PARTITION ");
         ddl.push_str(&pg_ident(&single_line(name)));
         if let Some(bound) = row.get(1).and_then(serde_json::Value::as_str).filter(|value| !value.is_empty()) {
             ddl.push_str(" VALUES LESS THAN (");
-            ddl.push_str(&sql_string(&single_line(bound)));
+            if bound == "MAXVALUE" {
+                ddl.push_str("MAXVALUE");
+            } else {
+                ddl.push_str(&sql_string(&single_line(bound)));
+            }
             ddl.push(')');
         }
     }

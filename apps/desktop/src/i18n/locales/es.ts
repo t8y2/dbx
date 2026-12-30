@@ -10623,6 +10623,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "Mostrar indicadores de índice junto a los nombres",
     showIndexIndicatorsInHeaderDescription: "Usa iconos para indicar el tipo de índice de cada columna en el encabezado: clave primaria (naranja), índice único (rojo), índice regular (verde).",
     compactColumnHeaderActions: "Compactar herramientas del encabezado",
+    compactColumnHeaderActionsConflict: "Al activar esta opción se desactiva «{setting}».",
     compactColumnHeaderActionsDescription: "Mueve formatear y filtrar a un menú de más acciones para priorizar el nombre de columna.",
     queryResultHeaderClickOpensFilter: "Filtrar al pulsar el nombre de una columna de resultados",
     queryResultHeaderClickOpensFilterDescription: "Pulsa el nombre de una columna de los resultados para abrir el filtro de valores locales. El botón de ordenación sigue disponible en el encabezado.",

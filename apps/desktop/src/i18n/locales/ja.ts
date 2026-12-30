@@ -10758,6 +10758,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "列名の横にインデックス指標を表示",
     showIndexIndicatorsInHeaderDescription: "グリッド列ヘッダーにインデックスの種類をアイコンで表示します: 主キー（オレンジ）、一意インデックス（赤）、通常インデックス（緑）。",
     compactColumnHeaderActions: "列ヘッダーツールをコンパクトに",
+    compactColumnHeaderActionsConflict: "オンにすると「{setting}」がオフになります。",
     compactColumnHeaderActionsDescription: "フォーマッターとローカルフィルターツールをもっと見るメニューに移動し、列名を優先表示します。",
     queryResultHeaderClickOpensFilter: "結果の列名をクリックしてフィルターを開く",
     queryResultHeaderClickOpensFilterDescription: "クエリ結果の列名をクリックすると、ローカル値フィルターが開きます。列ヘッダーの並べ替えボタンは引き続き使えます。",

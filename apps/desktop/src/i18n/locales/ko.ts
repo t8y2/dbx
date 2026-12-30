@@ -10505,6 +10505,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "컬럼 이름 옆에 인덱스 표시",
     showIndexIndicatorsInHeaderDescription: "그리드 컬럼 헤더에 인덱스 유형을 아이콘으로 표시합니다: 기본키(주황색), 고유 인덱스(빨간색), 일반 인덱스(녹색).",
     compactColumnHeaderActions: "컴팩트한 컬럼 머리글 도구",
+    compactColumnHeaderActionsConflict: "이 옵션을 켜면 “{setting}”이 꺼집니다.",
     compactColumnHeaderActionsDescription: "포매터와 로컬 필터 도구를 더보기 메뉴로 이동하여 컬럼 이름에 우선순위를 둡니다.",
     queryResultHeaderClickOpensFilter: "결과 열 이름을 클릭하여 필터 열기",
     queryResultHeaderClickOpensFilterDescription: "쿼리 결과에서 열 이름을 클릭하면 로컬 값 필터가 열립니다. 열 머리글의 정렬 버튼도 계속 사용할 수 있습니다.",

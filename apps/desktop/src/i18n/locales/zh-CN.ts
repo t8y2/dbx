@@ -11811,6 +11811,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "在字段名旁显示索引标识",
     showIndexIndicatorsInHeaderDescription: "在结果表头字段名旁用图标标识字段的索引类型：主键（橙色）、唯一索引（红色）、普通索引（绿色）。",
     compactColumnHeaderActions: "收起字段表头工具",
+    compactColumnHeaderActionsConflict: "开启后会关闭“{setting}”。",
     compactColumnHeaderActionsDescription: "将格式化、本地筛选收进更多菜单，优先显示字段名称。",
     hideColumnHeaderActions: "将字段表头工具移至右键菜单",
     hideColumnHeaderActionsDescription: "右键点击字段表头可使用排序、格式化和按值筛选。表头留出更多空间显示字段名。",

@@ -10875,6 +10875,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "Afficher les indicateurs d'index à côté des noms de colonne",
     showIndexIndicatorsInHeaderDescription: "Utilise des icônes pour indiquer le type d'index de chaque colonne dans l'en-tête de la grille : clé primaire (orange), index unique (rouge), index ordinaire (vert).",
     compactColumnHeaderActions: "Outils d'en-tête de colonne compacts",
+    compactColumnHeaderActionsConflict: "Activer cette option désactive « {setting} ».",
     compactColumnHeaderActionsDescription: "Déplace les outils de formatage et de filtre local dans un menu supplémentaire pour donner la priorité aux noms de colonne.",
     queryResultHeaderClickOpensFilter: "Filtrer les résultats de requête en cliquant sur une colonne",
     queryResultHeaderClickOpensFilterDescription: "Un clic simple sur l’en-tête d’une colonne du résultat ouvre le filtre local de ses valeurs.",

@@ -1017,6 +1017,11 @@ const editShowIndexIndicatorsInHeader = ref(settingsStore.editorSettings.showInd
 const editCompactColumnHeaderActions = ref(settingsStore.editorSettings.compactColumnHeaderActions);
 const editQueryResultHeaderClickOpensFilter = ref(settingsStore.editorSettings.queryResultHeaderClickOpensFilter);
 const editHideColumnHeaderActions = ref(settingsStore.editorSettings.hideColumnHeaderActions);
+function setCompactColumnHeaderActions(enabled: boolean) {
+  if (enabled) editHideColumnHeaderActions.value = false;
+  editCompactColumnHeaderActions.value = enabled;
+}
+
 const editDataGridQuickEntry = ref(settingsStore.editorSettings.dataGridQuickEntry);
 const editDataGridFilterEditorView = ref<DataGridFilterEditorView>(settingsStore.editorSettings.dataGridFilterEditorView);
 const editDataGridToolbarLayout = ref<DataGridToolbarLayout>(settingsStore.editorSettings.dataGridToolbarLayout);
@@ -12628,11 +12633,11 @@ onUnmounted(() => {
                     <Label for="compact-column-header-actions">
                       {{ t("settings.compactColumnHeaderActions") }}
                     </Label>
-                    <p class="text-xs text-muted-foreground">
-                      {{ t("settings.compactColumnHeaderActionsDescription") }}
+                    <p id="compact-column-header-actions-description" class="text-xs text-muted-foreground">
+                      {{ editHideColumnHeaderActions ? t("settings.compactColumnHeaderActionsConflict", { setting: t("settings.hideColumnHeaderActions") }) : t("settings.compactColumnHeaderActionsDescription") }}
                     </p>
                   </div>
-                  <Switch id="compact-column-header-actions" v-model="editCompactColumnHeaderActions" :disabled="editHideColumnHeaderActions" />
+                  <Switch id="compact-column-header-actions" aria-describedby="compact-column-header-actions-description" :model-value="editCompactColumnHeaderActions && !editHideColumnHeaderActions" @update:model-value="setCompactColumnHeaderActions" />
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">

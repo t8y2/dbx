@@ -10368,6 +10368,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "Mostra gli indicatori di indice accanto ai nomi",
     showIndexIndicatorsInHeaderDescription: "Utilizza icone per indicare il tipo di indice di ciascuna colonna nell'intestazione: chiave primaria (arancione), indice univoco (rosso), indice normale (verde).",
     compactColumnHeaderActions: "Strumenti intestazione colonna compatti",
+    compactColumnHeaderActionsConflict: "Attivando questa opzione si disattiva «{setting}».",
     compactColumnHeaderActionsDescription: "Sposta gli strumenti del formattatore e dei filtri locali in un menu 'altro' in modo che i nomi delle colonne abbiano la priorità.",
     queryResultHeaderClickOpensFilter: "Filtra facendo clic sul nome della colonna dei risultati",
     queryResultHeaderClickOpensFilterDescription: "Fai clic sul nome di una colonna nei risultati per aprire il filtro locale dei valori. Il pulsante di ordinamento resta disponibile nell'intestazione.",

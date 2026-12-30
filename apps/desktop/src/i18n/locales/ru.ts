@@ -11964,6 +11964,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "Показывать индикаторы индексов рядом с именами столбцов",
     showIndexIndicatorsInHeaderDescription: "Показывать значками тип индекса каждого столбца в заголовке сетки: первичный ключ (оранжевый), уникальный индекс (красный), обычный индекс (зелёный).",
     compactColumnHeaderActions: "Компактные инструменты заголовка столбца",
+    compactColumnHeaderActionsConflict: "Включение этой опции отключает «{setting}».",
     compactColumnHeaderActionsDescription: "Перенести инструменты форматирования и локального фильтра в меню «ещё», чтобы имена столбцов были приоритетнее.",
     queryResultHeaderClickOpensFilter: "Фильтровать по щелчку на имени столбца результатов",
     queryResultHeaderClickOpensFilterDescription: "Щёлкните по имени столбца в результатах запроса, чтобы открыть локальный фильтр значений. Кнопка сортировки остаётся доступной в заголовке.",

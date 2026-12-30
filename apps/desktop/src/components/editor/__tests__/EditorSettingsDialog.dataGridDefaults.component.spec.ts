@@ -44,3 +44,41 @@ it("resets automatic full text loading from both the data tab and the global res
     localStorage.clear();
   }
 });
+
+it("lets users reactivate compact headers while menu-only mode is active and preserves the previous preference", async () => {
+  const app = createApp({ render: () => h(EditorSettingsDialog, { variant: "page", initialTab: "data" }) });
+  app.use(createPinia());
+  app.use(createI18n({ legacy: false, locale: "en", missingWarn: false, fallbackWarn: false, messages: { en: { settings: { hideColumnHeaderActions: "Use menu", compactColumnHeaderActionsConflict: "Enabling turns off {setting}" } } } }));
+  const host = document.createElement("div");
+  document.body.append(host);
+  try {
+    app.mount(host);
+    const compact = () => host.querySelector<HTMLButtonElement>("#compact-column-header-actions")!;
+    const hide = () => host.querySelector<HTMLButtonElement>("#hide-column-header-actions")!;
+    const hint = () => document.getElementById(compact().getAttribute("aria-describedby")!)?.textContent?.trim();
+    await vi.waitFor(() => expect(compact()?.getAttribute("aria-checked")).toBe("true"));
+    compact().click();
+    await nextTick();
+    hide().click();
+    await nextTick();
+    expect(compact().disabled).toBe(false);
+    expect(hint()).toBe("Enabling turns off Use menu");
+    expect(compact().getAttribute("aria-checked")).toBe("false");
+    compact().click();
+    await nextTick();
+    expect(hide().getAttribute("aria-checked")).toBe("false");
+    expect(compact().getAttribute("aria-checked")).toBe("true");
+    hide().click();
+    await nextTick();
+    expect(compact().getAttribute("aria-checked")).toBe("false");
+    hide().click();
+    await nextTick();
+    expect(hint()).toBe("settings.compactColumnHeaderActionsDescription");
+    expect(compact().disabled).toBe(false);
+    expect(compact().getAttribute("aria-checked")).toBe("true");
+  } finally {
+    app.unmount();
+    host.remove();
+    localStorage.clear();
+  }
+});

@@ -9467,6 +9467,7 @@ export default withEnglishFallback({
     showIndexIndicatorsInHeader: "在欄位名稱旁顯示索引標識",
     showIndexIndicatorsInHeaderDescription: "在資料表格欄位名稱旁用圖示標識欄位的索引類型：主鍵（橙色）、唯一索引（紅色）、普通索引（綠色）。",
     compactColumnHeaderActions: "收起欄位表頭工具",
+    compactColumnHeaderActionsConflict: "開啟後會關閉「{setting}」。",
     compactColumnHeaderActionsDescription: "將格式設定和本機篩選工具移到更多選單，讓欄位名稱優先顯示。",
     queryResultHeaderClickOpensFilter: "點擊結果欄名開啟篩選",
     queryResultHeaderClickOpensFilterDescription: "單擊查詢結果的欄名可開啟本機值篩選。仍可使用欄標題的排序按鈕。",

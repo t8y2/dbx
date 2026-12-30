@@ -558,10 +558,18 @@ fn is_milvus_vector_data_type(data_type: &str) -> bool {
 
 fn milvus_field_info(field: &Value) -> Option<MilvusFieldInfo> {
     let name = field.get("fieldName").or_else(|| field.get("name"))?.as_str()?.to_string();
-    let data_type = milvus_data_type(field)?;
+    let raw_type = milvus_data_type(field)?;
+    // REST v1 includes the vector dimension or string length in the type name.
+    let sized = raw_type
+        .strip_suffix(')')
+        .and_then(|s| s.split_once('('))
+        .and_then(|(name, size)| Some((name, size.parse::<u32>().ok()?)));
+    let data_type = sized.map_or(raw_type.as_str(), |(name, _)| name).to_string();
     Some(MilvusFieldInfo {
         name,
-        dimension: is_milvus_vector_data_type(&data_type).then(|| milvus_dimension(field)).flatten(),
+        dimension: is_milvus_vector_data_type(&data_type)
+            .then(|| milvus_dimension(field).or_else(|| sized.map(|(_, size)| size)))
+            .flatten(),
         data_type,
         primary_key: milvus_flag(field, &["primaryKey", "isPrimaryKey", "is_primary_key"]),
         auto_id: milvus_flag(field, &["autoId", "auto_id"]),
@@ -790,7 +798,7 @@ pub async fn find_documents(
 
 pub async fn execute_rest_query(client: &VectorClient, input: &str) -> Result<QueryResult, String> {
     let start = Instant::now();
-    let request = parse_rest_query(client, input)?;
+    let request = parse_rest_query(client, input).await?;
     let origin = request
         .try_clone()
         .and_then(|request| request.build().ok())
@@ -877,14 +885,46 @@ fn milvus_business_error(body: &Value) -> Option<String> {
     Some(format!("Milvus error (code {code}): {detail}"))
 }
 
-fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest::RequestBuilder, String> {
+async fn milvus_collection_query(client: &VectorClient, mut body: Value) -> Result<reqwest::RequestBuilder, String> {
+    if client.milvus_v1.load(Ordering::Relaxed) && body["filter"].as_str() == Some("") {
+        // REST v1 requires a non-empty expression. Only synthesize one for a
+        // bounded browse request. Primary keys are non-null in Milvus.
+        let collection =
+            body["collectionName"].as_str().filter(|s| !s.is_empty()).ok_or("Missing Milvus collection")?;
+        if body["limit"].as_u64().unwrap_or_default() == 0 {
+            return Err("Milvus v1 browsing requires a positive limit".into());
+        }
+        let database = body["dbName"].as_str().unwrap_or_default();
+        let detail = get_milvus_collection_detail(client, database, collection).await?;
+        let key = detail
+            .milvus_schema
+            .and_then(|schema| schema.fields.into_iter().find(|field| field.primary_key))
+            .ok_or("Milvus v1 browsing requires a primary key")?;
+        let name = key.name;
+        if name.is_empty()
+            || name.starts_with(|c: char| c.is_ascii_digit())
+            || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        {
+            return Err("Unsupported Milvus primary key name".into());
+        }
+        let value = match key.data_type.as_str() {
+            "Int64" => "0",
+            "VarChar" | "String" => "\"\"",
+            _ => return Err("Unsupported Milvus primary key type".into()),
+        };
+        body["filter"] = Value::String(format!("{name} == {value} or {name} != {value}"));
+    }
+    Ok(client.post(client.milvus_query_path()).json(&body))
+}
+
+async fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest::RequestBuilder, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(format!("{} query cannot be empty", client.kind.label()));
     }
 
     if !starts_with_http_method(trimmed) {
-        return default_collection_query(client, trimmed);
+        return default_collection_query(client, trimmed).await;
     }
 
     let (head, body) = trimmed.split_once('\n').map_or((trimmed, ""), |(head, body)| (head.trim(), body.trim()));
@@ -892,6 +932,16 @@ fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest::Reque
     let method = parts.next().unwrap_or("").to_ascii_uppercase();
     let path = parts.next().ok_or_else(|| "Vector query path is required".to_string())?;
     let path = if path.starts_with('/') { path.to_string() } else { format!("/{path}") };
+    if client.kind == VectorDbKind::Milvus && client.milvus_v1.load(Ordering::Relaxed) {
+        let endpoint = path.trim_end_matches('/');
+        if method == "POST" && matches!(endpoint, "/v2/vectordb/entities/query" | "/v1/vector/query") {
+            let json: Value = serde_json::from_str(body).map_err(|e| format!("Vector query body must be JSON: {e}"))?;
+            return milvus_collection_query(client, json).await;
+        }
+        if endpoint.starts_with("/v2/vectordb/") {
+            client.require_milvus_v2()?;
+        }
+    }
     let req = match method.as_str() {
         "GET" => client.get(&path),
         "POST" => client.post(&path),
@@ -907,7 +957,7 @@ fn parse_rest_query(client: &VectorClient, input: &str) -> Result<reqwest::Reque
     }
 }
 
-fn default_collection_query(client: &VectorClient, collection: &str) -> Result<reqwest::RequestBuilder, String> {
+async fn default_collection_query(client: &VectorClient, collection: &str) -> Result<reqwest::RequestBuilder, String> {
     let collection = collection.trim();
     if collection.is_empty() {
         return Err("Vector collection name cannot be empty".to_string());
@@ -916,13 +966,19 @@ fn default_collection_query(client: &VectorClient, collection: &str) -> Result<r
         VectorDbKind::Qdrant => Ok(client
             .post(&format!("/collections/{}/points/scroll", path_segment(collection)))
             .json(&serde_json::json!({ "limit": 100, "with_payload": true, "with_vector": false }))),
-        VectorDbKind::Milvus => Ok(client.post(client.milvus_query_path()).json(&serde_json::json!({
-            "dbName": client.database_or_default(),
-            "collectionName": collection,
-            "filter": "",
-            "limit": 100,
-            "outputFields": ["*"],
-        }))),
+        VectorDbKind::Milvus => {
+            milvus_collection_query(
+                client,
+                serde_json::json!({
+                    "dbName": client.database_or_default(),
+                    "collectionName": collection,
+                    "filter": "",
+                    "limit": 100,
+                    "outputFields": ["*"],
+                }),
+            )
+            .await
+        }
         VectorDbKind::Weaviate => Ok(client.get(&format!("/v1/objects?class={}&limit=100", query_value(collection)))),
         VectorDbKind::ChromaDb => Ok(client
             .post(&client.chroma_collection_path(collection, Some("get")))
@@ -1289,8 +1345,8 @@ mod tests {
         assert_eq!(mixed.rows[2], vec![Value::Null, Value::Null, json!(7)]);
     }
 
-    #[test]
-    fn source_routes_match_complete_segments_after_query_and_trailing_slash() {
+    #[tokio::test]
+    async fn source_routes_match_complete_segments_after_query_and_trailing_slash() {
         let qdrant =
             VectorClient::new(VectorDbKind::Qdrant, "http://localhost:6333", None, None, false, Duration::from_secs(1));
         for (query, expected) in [
@@ -1299,13 +1355,13 @@ mod tests {
             ("GET /collections/name/points/search", ResponseOrigin::Generic),
             ("POST /collections/name/points/search/batch", ResponseOrigin::Generic),
         ] {
-            let request = parse_rest_query(&qdrant, query).unwrap().build().unwrap();
+            let request = parse_rest_query(&qdrant, query).await.unwrap().build().unwrap();
             assert_eq!(response_origin(&qdrant, &request), expected);
         }
     }
 
-    #[test]
-    fn response_origin_matches_endpoints_below_configured_proxy_path() {
+    #[tokio::test]
+    async fn response_origin_matches_endpoints_below_configured_proxy_path() {
         for (kind, query, expected) in [
             (VectorDbKind::Qdrant, "POST /collections/docs/points/scroll", ResponseOrigin::QdrantPointsObject),
             (VectorDbKind::Weaviate, "GET /v1/objects?class=Article", ResponseOrigin::WeaviateRestObjects),
@@ -1324,7 +1380,7 @@ mod tests {
                 false,
                 Duration::from_secs(1),
             );
-            let request = parse_rest_query(&client, query).unwrap().build().unwrap();
+            let request = parse_rest_query(&client, query).await.unwrap().build().unwrap();
             assert!(request.url().path().starts_with("/proxy/vector/"));
             assert_eq!(response_origin(&client, &request), expected);
         }
@@ -1669,12 +1725,15 @@ mod tests {
     #[tokio::test]
     async fn milvus_404_negotiates_v1_for_this_connection_and_all_generated_reads() {
         let collections = json!({"code":200,"data":["orders"]});
+        let detail_response = json!({"code":200,"data":{"fields":[{"name":"id","type":"Int64","primaryKey":true},{"name":"emb","type":"FloatVector(128)"}]}});
         let (client, server) = milvus_server(vec![
             (404, json!({})),
             (200, collections.clone()),
             (200, collections),
-            (200, json!({"code":200,"data":{"fields":[{"name":"id","type":"Int64","primaryKey":true}]}})),
+            (200, detail_response.clone()),
+            (200, detail_response.clone()),
             (200, json!({"code":200,"data":[{"id":42}]})),
+            (200, detail_response),
         ])
         .await;
         let clone = client.clone();
@@ -1682,28 +1741,57 @@ mod tests {
         assert_eq!(super::list_databases(&clone).await.unwrap(), vec!["db 1"]);
         assert_eq!(super::list_collections(&clone).await.unwrap()[0].name, "orders");
         let detail = super::get_milvus_collection_detail(&client, "", "orders").await.unwrap();
+        assert_eq!(detail.dimension, Some(128));
         assert!(detail.milvus_schema.unwrap().fields[0].primary_key);
         let page = find_documents(&clone, "", "orders", 7, 5).await.unwrap();
         assert_eq!(page.documents, vec![json!({"id":42})]);
         assert!(super::drop_collection(&clone, "db 1", "orders").await.unwrap_err().contains("v2 REST API"));
+        let default_path = default_collection_query(&client, "orders").await.unwrap().build().unwrap();
         let requests = server.await.unwrap();
         assert!(requests[0].starts_with("POST /v2/vectordb/collections/list "));
         for request in &requests[1..3] {
             assert!(request.starts_with("GET /v1/vector/collections?dbName=db+1 "));
         }
         assert!(requests[3].starts_with("GET /v1/vector/collections/describe?dbName=db+1&collectionName=orders "));
-        assert!(requests[4].starts_with("POST /v1/vector/query "));
-        let body: Value = serde_json::from_str(requests[4].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(requests[3].lines().next(), requests[4].lines().next());
+        assert!(requests[5].starts_with("POST /v1/vector/query "));
+        let body: Value = serde_json::from_str(requests[5].split_once("\r\n\r\n").unwrap().1).unwrap();
         assert_eq!(body["dbName"], "db 1");
+        assert_eq!(body["filter"], "id == 0 or id != 0");
         assert_eq!(body["offset"], 7);
         assert_eq!(body["limit"], 5);
-        assert_eq!(
-            default_collection_query(&client, "orders").unwrap().build().unwrap().url().path(),
-            "/v1/vector/query"
-        );
+        assert_eq!(default_path.url().path(), "/v1/vector/query");
         let other =
             VectorClient::new(VectorDbKind::Milvus, &client.base_url, None, None, false, Duration::from_secs(1));
         assert_eq!(other.milvus_query_path(), "/v2/vectordb/entities/query");
+    }
+
+    #[tokio::test]
+    async fn milvus_v1_routes_explicit_browser_queries_and_rejects_v2_mutations() {
+        let (client, server) = milvus_server(vec![
+            (200, json!({"code":200,"data":{"fields":[{"name":"key","type":"VarChar(32)","primaryKey":true}]}})),
+            (200, json!({"code":200,"data":[]})),
+            (200, json!({"code":200,"data":[]})),
+        ])
+        .await;
+        client.milvus_v1.store(true, std::sync::atomic::Ordering::Relaxed);
+        for filter in ["", "key == \"abc\""] {
+            let body = json!({"dbName":"other","collectionName":"orders","filter":filter,"limit":7});
+            execute_rest_query(&client, &format!("POST /v2/vectordb/entities/query\n{body}")).await.unwrap();
+        }
+        for op in ["upsert", "delete", "search"] {
+            let error =
+                execute_rest_query(&client, &format!("POST /v2/vectordb/entities/{op}\n{{}}")).await.err().unwrap();
+            assert!(error.contains("v2 REST API"));
+        }
+        let requests = server.await.unwrap();
+        assert!(requests[0].starts_with("GET /v1/vector/collections/describe?dbName=other&collectionName=orders "));
+        for (request, expected) in requests[1..].iter().zip(["key == \"\" or key != \"\"", "key == \"abc\""]) {
+            assert!(request.starts_with("POST /v1/vector/query "));
+            let body: Value = serde_json::from_str(request.split_once("\r\n\r\n").unwrap().1).unwrap();
+            assert_eq!(body["filter"], expected);
+            assert_eq!(body["limit"], 7);
+        }
     }
 
     #[tokio::test]
@@ -2053,8 +2141,8 @@ mod tests {
         assert!(rename_collection(&client, "default", "events", "").await.unwrap_err().contains("must not be empty"));
     }
 
-    #[test]
-    fn chroma_collection_paths_encode_every_dynamic_segment() {
+    #[tokio::test]
+    async fn chroma_collection_paths_encode_every_dynamic_segment() {
         let client = VectorClient::new(
             VectorDbKind::ChromaDb,
             "https://api.trychroma.com",
@@ -2070,7 +2158,7 @@ mod tests {
             "/api/v2/tenants/tenant%20%2Feu/databases/support%2Fkb/collections/collection%2Fid/get%2Fby-id"
         );
         assert_eq!(
-            default_collection_query(&client, "collection/id").unwrap().build().unwrap().url().path(),
+            default_collection_query(&client, "collection/id").await.unwrap().build().unwrap().url().path(),
             "/api/v2/tenants/tenant%20%2Feu/databases/support%2Fkb/collections/collection%2Fid/get"
         );
     }

@@ -3181,6 +3181,11 @@ impl AppState {
         if wait_for_drain {
             self.wait_for_pool_drain(&pool_key).await;
         }
+        if let PoolKind::Mysql(ref mysql_pool, _) = pool {
+            if self.is_mysql_multi_statement_batch_disabled(&config.id).await {
+                mysql_pool.record_multi_statement_batch_support(false);
+            }
+        }
         #[cfg(feature = "mq-admin")]
         let mq_keepalive_adapter = if matches!(&pool, PoolKind::MessageQueue) {
             self.mq_registry.get_cached_adapter(&config.id).await
@@ -7564,6 +7569,17 @@ impl AppState {
 
     pub(crate) async fn disable_mysql_multi_statement_batch(&self, connection_id: &str) {
         self.mysql_multi_statement_batch_disabled.write().await.insert(connection_id.to_string());
+    }
+
+    pub(crate) async fn disable_mysql_multi_statement_batch_for_pool(
+        &self,
+        connection_id: Option<&str>,
+        pool: &db::mysql::MySqlPool,
+    ) {
+        pool.record_multi_statement_batch_support(false);
+        if let Some(conn_id) = connection_id {
+            self.disable_mysql_multi_statement_batch(conn_id).await;
+        }
     }
 
     #[cfg(test)]
@@ -13404,6 +13420,26 @@ mod tests {
         assert!(state.pool_publication_snapshot("conn").await.unwrap().publication.is_same(&current.publication));
         state.discard_connection_pool_receipt(&current).await;
         assert!(state.pool_handle("conn").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn newly_inserted_mysql_pool_inherits_multi_statement_batch_disabled() {
+        let (state, _dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "mysql-disabled-18356".to_string();
+        state.disable_mysql_multi_statement_batch(&config.id).await;
+
+        let pool = db::mysql::MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+        assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unknown);
+
+        state
+            .insert_connection_pool(config.id.clone(), PoolKind::Mysql(pool.clone(), MysqlMode::Normal), &config)
+            .await
+            .unwrap();
+        assert_eq!(pool.multi_statement_batch_support(), db::mysql::MySqlMultiStatementBatchSupport::Unsupported);
+
+        let _ = state.drain_connection_pools(&config.id).await;
+        assert!(!state.is_mysql_multi_statement_batch_disabled(&config.id).await);
     }
 
     #[tokio::test]

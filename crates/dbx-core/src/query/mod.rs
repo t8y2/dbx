@@ -6052,10 +6052,7 @@ async fn execute_multi_mysql(
                             "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe returned unsupported",
                             trace_id
                         );
-                        pool.record_multi_statement_batch_support(false);
-                        if let Some(conn_id) = connection_id.as_deref() {
-                            state.disable_mysql_multi_statement_batch(conn_id).await;
-                        }
+                        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
                         false
                     }
                     Ok(db::mysql::MySqlMultiStatementProbe::ProtocolDesync) => {
@@ -6063,10 +6060,7 @@ async fn execute_multi_mysql(
                             "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe hit packets out of sync",
                             trace_id
                         );
-                        pool.record_multi_statement_batch_support(false);
-                        if let Some(conn_id) = connection_id.as_deref() {
-                            state.disable_mysql_multi_statement_batch(conn_id).await;
-                        }
+                        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                         state.remove_pool_by_key(pool_key).await;
                         return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(
@@ -6130,9 +6124,7 @@ async fn execute_multi_mysql(
     let multi_statement_batch_downgraded = executor.multi_statement_batch_downgraded;
     drop(executor);
     if multi_statement_batch_downgraded {
-        if let Some(conn_id) = connection_id.as_deref() {
-            state.disable_mysql_multi_statement_batch(conn_id).await;
-        }
+        state.disable_mysql_multi_statement_batch_for_pool(connection_id.as_deref(), pool).await;
     }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return

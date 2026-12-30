@@ -7,13 +7,34 @@ use std::sync::LazyLock;
 const MAX_STATEMENTS: usize = 100;
 const SEPARATOR: &str = "\n;\n";
 
-pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> Option<usize> {
-    if db::mysql::probe_non_result_batch_support_on_conn(conn).await != db::mysql::MySqlMultiStatementProbe::Supported {
-        return None;
+pub(super) enum MySqlInsertPacketProbe {
+    Supported(usize),
+    Unsupported,
+    ProtocolDesync,
+    Inconclusive,
+}
+
+pub(super) struct MySqlInsertPacketError {
+    pub(super) message: String,
+    pub(super) disable_multi_statement: bool,
+}
+
+pub(super) async fn probe_packet_limit(conn: &mut mysql_async::Conn) -> MySqlInsertPacketProbe {
+    match db::mysql::probe_non_result_batch_support_on_conn(conn).await {
+        db::mysql::MySqlMultiStatementProbe::Supported => {}
+        db::mysql::MySqlMultiStatementProbe::Unsupported => return MySqlInsertPacketProbe::Unsupported,
+        db::mysql::MySqlMultiStatementProbe::ProtocolDesync => return MySqlInsertPacketProbe::ProtocolDesync,
+        db::mysql::MySqlMultiStatementProbe::Inconclusive => return MySqlInsertPacketProbe::Inconclusive,
     }
-    let max_packet = db::mysql::max_allowed_packet_on_conn(conn).await.ok()?;
-    db::mysql::mysql_sql_statement_hard_limit(max_packet)
+    let Ok(max_packet) = db::mysql::max_allowed_packet_on_conn(conn).await else {
+        return MySqlInsertPacketProbe::Inconclusive;
+    };
+    match db::mysql::mysql_sql_statement_hard_limit(max_packet)
         .map(|bytes| bytes.min(crate::sql::SQL_FILE_INSERT_STATEMENT_MAX_BYTES))
+    {
+        Some(limit) => MySqlInsertPacketProbe::Supported(limit),
+        None => MySqlInsertPacketProbe::Inconclusive,
+    }
 }
 
 fn is_batchable_insert(sql: &str) -> bool {
@@ -75,7 +96,7 @@ impl MySqlFilePacket<'_> {
         conn: &mut mysql_async::Conn,
         token: &CancellationToken,
         timeout: Option<Duration>,
-    ) -> Result<(), String> {
+    ) -> Result<(), MySqlInsertPacketError> {
         let clock = Arc::new(StreamProgressClock::new());
         let mut record = |_: usize, result: &QueryResult| {
             clock.mark();
@@ -88,12 +109,17 @@ impl MySqlFilePacket<'_> {
             Some(token),
             timeout.map(timeout_error_for).unwrap_or_default(),
         )
-        .await?;
+        .await
+        .map_err(|message| MySqlInsertPacketError { message, disable_multi_statement: false })?;
+        let disable_multi_statement = outcome.protocol_desync || outcome.fewer_results_than_expected;
         if let Some(error) = outcome.error {
-            return Err(error);
+            return Err(MySqlInsertPacketError { message: error, disable_multi_statement });
         }
         if outcome.results.len() != self.expected {
-            return Err(db::mysql::mysql_batch_fewer_results_error(self.expected, outcome.results.len()));
+            return Err(MySqlInsertPacketError {
+                message: db::mysql::mysql_batch_fewer_results_error(self.expected, outcome.results.len()),
+                disable_multi_statement: true,
+            });
         }
         Ok(())
     }

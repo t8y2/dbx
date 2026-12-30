@@ -457,9 +457,16 @@ impl MySqlSqlFileExecutor {
                 .then(|| db::mysql::session_status_from_last_ok(conn))
                 .flatten();
             let sql = packet.sql;
+            let mut disable_multi_statement = false;
             let result = if packet.expected > 1 {
                 // Only enabled on the pinned, non-retrying import transaction.
-                packet.execute_inserts(conn, child_token, self.budget.query_timeout).await
+                match packet.execute_inserts(conn, child_token, self.budget.query_timeout).await {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        disable_multi_statement = error.disable_multi_statement;
+                        Err(error.message)
+                    }
+                }
             } else {
                 wait_for_query_opt(
                     Some(child_token.clone()),
@@ -469,6 +476,14 @@ impl MySqlSqlFileExecutor {
                 .await
                 .map(|result| (packet.on_result)(result.affected_rows))
             };
+            if disable_multi_statement {
+                self.insert_packet_limit = None;
+                if let Some(PoolKind::Mysql(pool, _)) = state.pool_handle(&self.pool_key).await.as_ref() {
+                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), pool).await;
+                } else {
+                    state.disable_mysql_multi_statement_batch(&self.connection_id).await;
+                }
+            }
 
             if result.is_ok() {
                 // Reconnects should reopen the most recent `USE` target rather than
@@ -614,14 +629,41 @@ impl MySqlSqlFileExecutor {
             && !pool.is_stateless_http_tunnel()
             && pool.data_charset().is_none()
             && pool.multi_statement_batch_support() != db::mysql::MySqlMultiStatementBatchSupport::Unsupported
+            && !state.is_mysql_multi_statement_batch_disabled(&self.connection_id).await
         {
             // Probe before SET autocommit and user SQL, never between statements
             // that may inspect ROW_COUNT() or other session diagnostics.
-            let conn = self.conn.as_mut().expect("connection just acquired");
-            self.insert_packet_limit = wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
-                Ok(mysql_insert_batch::probe_packet_limit(conn).await)
-            })
-            .await?;
+            let probe = {
+                let conn = self.conn.as_mut().expect("connection just acquired");
+                wait_for_result_opt(Some(token.clone()), self.budget.query_timeout, async {
+                    Ok(mysql_insert_batch::probe_packet_limit(conn).await)
+                })
+                .await?
+            };
+            match probe {
+                mysql_insert_batch::MySqlInsertPacketProbe::Supported(limit) => {
+                    pool.record_multi_statement_batch_support(true);
+                    self.insert_packet_limit = Some(limit);
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::Unsupported => {
+                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), &pool).await;
+                    self.insert_packet_limit = None;
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::ProtocolDesync => {
+                    state.disable_mysql_multi_statement_batch_for_pool(Some(&self.connection_id), &pool).await;
+                    if let Some(conn) = self.conn.take() {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                    }
+                    state.remove_pool_by_key(&self.pool_key).await;
+                    return Err(
+                        "MySQL server/proxy returned packets out of sync during the multi-statement capability probe. Multi-statement batching has been disabled for this connection; retry the import to execute statements sequentially."
+                            .to_string(),
+                    );
+                }
+                mysql_insert_batch::MySqlInsertPacketProbe::Inconclusive => {
+                    self.insert_packet_limit = None;
+                }
+            }
         }
         Ok(())
     }

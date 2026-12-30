@@ -324,20 +324,85 @@ function findColumnAttributePositions(line: string, dialect: SqlFormatDialect): 
   };
 }
 
-export function uppercaseDdlColumnTypes(sql: string, dialect: SqlFormatDialect): string {
-  const body = findCreateTableBody(tokenizeSqlSemantic(sql, dialect));
-  if (!body) return sql;
-
-  const lines = sql.split("\n");
+function computeLineStarts(lines: readonly string[]): number[] {
   const lineStarts: number[] = [];
   let offset = 0;
   for (const line of lines) {
     lineStarts.push(offset);
     offset += line.length + 1;
   }
+  return lineStarts;
+}
 
-  const firstBodyLine = findLineIndex(lineStarts, body.start) + 1;
-  const lastBodyLine = findLineIndex(lineStarts, body.end);
+function normalizeMultilineCreateTableBody(sql: string, tokens: readonly SqlSemanticToken[], body: DdlSpan): string {
+  const lines = sql.split("\n");
+  const lineStarts = computeLineStarts(lines);
+  const openLine = findLineIndex(lineStarts, body.start);
+  const closeLine = findLineIndex(lineStarts, body.end);
+  if (openLine === closeLine) return sql;
+
+  const openLineText = lines[openLine]!;
+  const openLineEnd = lineStarts[openLine]! + openLineText.replace(/\r$/, "").length;
+  const openRest = sql.slice(body.start, openLineEnd);
+  const openLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.end > body.start && token.span.start < openLineEnd);
+  const needsOpenBreak = openLineHasCode && openRest.trim().length > 0;
+
+  const closeLineStart = lineStarts[closeLine]!;
+  const closeBefore = sql.slice(closeLineStart, body.end);
+  const closeLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.end > closeLineStart && token.span.start < body.end);
+  const needsCloseBreak = closeLineHasCode && closeBefore.trim().length > 0;
+
+  if (!needsOpenBreak && !needsCloseBreak) return sql;
+
+  const eol = sql.includes("\r\n") ? "\r\n" : "\n";
+  const tableIndent = openLineText.match(/^[ \t]*/)?.[0] ?? "";
+  const columnIndent = `${tableIndent}  `;
+  const spans: Array<DdlSpan & { text: string }> = [];
+
+  if (needsOpenBreak) {
+    const leadingWs = openRest.match(/^[ \t]*/)?.[0].length ?? 0;
+    spans.push({ start: body.start, end: body.start + leadingWs, text: `${eol}${columnIndent}` });
+    const lastNormalizedLine = needsCloseBreak ? closeLine : closeLine - 1;
+    for (let lineIndex = openLine + 1; lineIndex <= lastNormalizedLine; lineIndex += 1) {
+      const line = lines[lineIndex]!;
+      const lineStart = lineStarts[lineIndex]!;
+      const contentStart = lineStart + (line.match(/^[ \t]*/)?.[0].length ?? 0);
+      const token = tokens.find((candidate) => candidate.span.start === contentStart);
+      // Only re-indent lines starting at a top-level definition token so multiline
+      // string literals and block comments keep their internal whitespace intact.
+      if (!token || token.depth !== 1) continue;
+      spans.push({ start: lineStart, end: contentStart, text: columnIndent });
+    }
+  }
+
+  if (needsCloseBreak) {
+    const trailingWs = closeBefore.match(/[ \t]*$/)?.[0].length ?? 0;
+    spans.push({ start: body.end - trailingWs, end: body.end, text: `${eol}${tableIndent}` });
+  }
+
+  return applyDdlSpans(sql, spans);
+}
+
+function resolveNormalizedCreateTableBody(sql: string, dialect: SqlFormatDialect): { sql: string; body: DdlSpan } | undefined {
+  const initialTokens = tokenizeSqlSemantic(sql, dialect);
+  const initialBody = findCreateTableBody(initialTokens);
+  if (!initialBody) return undefined;
+
+  const normalizedSql = normalizeMultilineCreateTableBody(sql, initialTokens, initialBody);
+  const body = normalizedSql === sql ? initialBody : findCreateTableBody(tokenizeSqlSemantic(normalizedSql, dialect));
+  if (!body) return undefined;
+  return { sql: normalizedSql, body };
+}
+
+export function uppercaseDdlColumnTypes(sql: string, dialect: SqlFormatDialect): string {
+  const resolved = resolveNormalizedCreateTableBody(sql, dialect);
+  if (!resolved) return sql;
+
+  const lines = resolved.sql.split("\n");
+  const lineStarts = computeLineStarts(lines);
+
+  const firstBodyLine = findLineIndex(lineStarts, resolved.body.start) + 1;
+  const lastBodyLine = findLineIndex(lineStarts, resolved.body.end);
   for (let lineIndex = firstBodyLine; lineIndex < lastBodyLine; lineIndex += 1) {
     const line = lines[lineIndex]!;
     if (!readColumnAlignment(line, lineIndex, dialect)) continue;
@@ -403,73 +468,12 @@ export function applyTableDdlPreviewPreferences(ddl: string, databaseType: Datab
   return applyDdlSpans(sql, spans);
 }
 
-function computeLineStarts(lines: readonly string[]): number[] {
-  const lineStarts: number[] = [];
-  let offset = 0;
-  for (const line of lines) {
-    lineStarts.push(offset);
-    offset += line.length + 1;
-  }
-  return lineStarts;
-}
-
-function normalizeMultilineCreateTableBody(sql: string, tokens: readonly SqlSemanticToken[], body: DdlSpan): string {
-  const lines = sql.split("\n");
-  const lineStarts = computeLineStarts(lines);
-  const openLine = findLineIndex(lineStarts, body.start);
-  const closeLine = findLineIndex(lineStarts, body.end);
-  if (openLine === closeLine) return sql;
-
-  const openLineText = lines[openLine]!;
-  const openLineEnd = lineStarts[openLine]! + openLineText.replace(/\r$/, "").length;
-  const openRest = sql.slice(body.start, openLineEnd);
-  const openLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.start >= body.start && token.span.start < openLineEnd);
-  const needsOpenBreak = openLineHasCode && openRest.trim().length > 0;
-
-  const closeLineStart = lineStarts[closeLine]!;
-  const closeBefore = sql.slice(closeLineStart, body.end);
-  const closeLineHasCode = tokens.some((token) => token.kind !== "comment" && token.span.start >= closeLineStart && token.span.start < body.end);
-  const needsCloseBreak = closeLineHasCode && closeBefore.trim().length > 0;
-
-  if (!needsOpenBreak && !needsCloseBreak) return sql;
-
-  const eol = sql.includes("\r\n") ? "\r\n" : "\n";
-  const tableIndent = openLineText.match(/^[ \t]*/)?.[0] ?? "";
-  const columnIndent = `${tableIndent}  `;
-  const spans: Array<DdlSpan & { text: string }> = [];
-
-  if (needsOpenBreak) {
-    const leadingWs = openRest.match(/^[ \t]*/)?.[0].length ?? 0;
-    spans.push({ start: body.start, end: body.start + leadingWs, text: `${eol}${columnIndent}` });
-    const lastNormalizedLine = needsCloseBreak ? closeLine : closeLine - 1;
-    for (let lineIndex = openLine + 1; lineIndex <= lastNormalizedLine; lineIndex += 1) {
-      const line = lines[lineIndex]!;
-      const lineStart = lineStarts[lineIndex]!;
-      const contentStart = lineStart + (line.match(/^[ \t]*/)?.[0].length ?? 0);
-      const token = tokens.find((candidate) => candidate.span.start === contentStart);
-      // Only re-indent lines starting at a top-level definition token so multiline
-      // string literals and block comments keep their internal whitespace intact.
-      if (!token || token.depth !== 1) continue;
-      spans.push({ start: lineStart, end: contentStart, text: columnIndent });
-    }
-  }
-
-  if (needsCloseBreak) {
-    const trailingWs = closeBefore.match(/[ \t]*$/)?.[0].length ?? 0;
-    spans.push({ start: body.end - trailingWs, end: body.end, text: `${eol}${tableIndent}` });
-  }
-
-  return applyDdlSpans(sql, spans);
-}
-
 export function alignDdlColumnDefinitions(sql: string, dialect: SqlFormatDialect): string {
-  const initialTokens = tokenizeSqlSemantic(sql, dialect);
-  const initialBody = findCreateTableBody(initialTokens);
-  if (!initialBody) return sql;
+  const resolved = resolveNormalizedCreateTableBody(sql, dialect);
+  if (!resolved) return sql;
 
-  const normalizedSql = normalizeMultilineCreateTableBody(sql, initialTokens, initialBody);
-  const body = normalizedSql === sql ? initialBody : findCreateTableBody(tokenizeSqlSemantic(normalizedSql, dialect));
-  if (!body) return normalizedSql;
+  const normalizedSql = resolved.sql;
+  const body = resolved.body;
 
   const lines = normalizedSql.split("\n");
   const lineStarts = computeLineStarts(lines);

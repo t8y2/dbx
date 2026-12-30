@@ -105,6 +105,16 @@ GROUP BY customer_id;`;
   indent',
   "NAME"  VARCHAR2(20)
 );`);
+
+    const withClosingLiteral = `CREATE TABLE "T" (
+  "ID" NUMBER,
+  "NOTE" VARCHAR2(50) DEFAULT 'a
+b');`;
+    expect(alignDdlColumnDefinitions(withClosingLiteral, "oracle")).toBe(`CREATE TABLE "T" (
+  "ID"    NUMBER,
+  "NOTE"  VARCHAR2(50) DEFAULT 'a
+b'
+);`);
   });
 });
 
@@ -121,6 +131,31 @@ describe("uppercaseDdlColumnTypes", () => {
     expect(formatted).toContain("id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'bigint not null'");
     expect(formatted).toContain("created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP");
     expect(formatted).toContain("label VARCHAR(40) DEFAULT 'varchar default'");
+  });
+
+  it("uppercases and aligns first/last lowercase columns sharing paren lines (#18310)", () => {
+    const sql = `CREATE TABLE "AA_AESTQ" ("ID" varchar2(50),
+                         "CUSTID" varchar2(36),
+                         "UPDATE_TIME" date) NOCOMPRESS;`;
+
+    expect(uppercaseDdlColumnTypes(sql, "oracle")).toBe(`CREATE TABLE "AA_AESTQ" (
+  "ID" VARCHAR2(50),
+  "CUSTID" VARCHAR2(36),
+  "UPDATE_TIME" DATE
+) NOCOMPRESS;`);
+
+    expect(
+      applyDdlDisplayPreferences(sql, {
+        dialect: "oracle",
+        databaseType: "oracle",
+        includeDatabaseName: false,
+        quoteIdentifiers: true,
+      }),
+    ).toBe(`CREATE TABLE "AA_AESTQ" (
+  "ID"           VARCHAR2(50),
+  "CUSTID"       VARCHAR2(36),
+  "UPDATE_TIME"  DATE
+) NOCOMPRESS;`);
   });
 
   it("leaves non-table SQL unchanged", () => {

@@ -105,7 +105,7 @@ function firstUnobscuredRowIndex() {
   return api?.findItemIndex((api.getScroll().start ?? 0) + redisStickyHeight(sticky.value)) ?? 0;
 }
 defineExpose({
-  getDisplayedRows: () => source,
+  getDisplayedRows: () => (active.value && !treeBlocked.value && !working.value ? source : []),
   revealKey: (index: number) => {
     if (index < firstUnobscuredRowIndex()) positionRow(index);
     else scroller.value?.scrollToItem(index, { align: "nearest" });

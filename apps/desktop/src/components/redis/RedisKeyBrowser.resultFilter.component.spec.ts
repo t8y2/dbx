@@ -2,23 +2,30 @@
 import { createPinia } from "pinia";
 import { TooltipProvider } from "reka-ui";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createApp, h, nextTick, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import { createI18n } from "vue-i18n";
 import zhMessages from "@/i18n/locales/zh-CN";
 import { clearRedisKeyBrowserState, restoreRedisKeyBrowserState, saveRedisKeyBrowserState } from "@/lib/tabs/redisKeyBrowserStateCache";
 import { useConnectionStore } from "@/stores/connectionStore";
 import type { ConnectionConfig } from "@/types/database";
 import RedisKeyBrowser from "./RedisKeyBrowser.vue";
+import RedisGroupedKeyList from "./RedisGroupedKeyList.vue";
+import { defaultRedisKeyGrouping } from "@/lib/redis/redisKeyGrouping";
+
+const scrollToItem = vi.fn();
 
 vi.mock("vue-virtual-scroller", async (importOriginal) => {
   const original = await importOriginal<typeof import("vue-virtual-scroller")>();
   const { defineComponent, h } = await import("vue");
   const RecycleScroller = defineComponent({
     props: { items: { type: Array, default: () => [] } },
-    setup(props, { slots }) {
+    setup(props, { slots, expose }) {
+      const revision = ref(0);
+      expose({ scrollToItem, getScroll: () => ({ start: 0, end: 90 }), findItemIndex: () => 0, updateVisibleItems: () => revision.value++ });
       return () =>
         h(
           "div",
+          { "data-revision": revision.value },
           props.items.map((item, index) => slots.default?.({ item, index, active: true })),
         );
     },
@@ -140,6 +147,27 @@ afterEach(() => {
   clearRedisKeyBrowserState(stateKey);
   localStorage.clear();
   vi.unstubAllGlobals();
+});
+
+it("reveals a grouped key and stops exposing stale rows when the tree is unavailable", async () => {
+  const list = ref<InstanceType<typeof RedisGroupedKeyList>>();
+  const treeAllowed = ref(true);
+  const config = { ...defaultRedisKeyGrouping(), enabled: true, inner_view: "tree" as const };
+  const keys = examples.map(({ name, type, ttl }) => ({ key_display: name, key_raw: btoa(name), key_type: type, ttl }));
+  app = createApp({
+    render: () => h(TooltipProvider, {}, { default: () => h(RedisGroupedKeyList, { ref: list, keys, config, treeAllowed: treeAllowed.value, scope: "demo", separator: ":", structureRevision: 0, selected: null, checked: new Set<string>(), busy: false, metadataEpoch: 0 }) }),
+  });
+  app.use(createI18n({ legacy: false, locale: "zh-CN", messages: { "zh-CN": zh } }));
+  app.mount(host);
+  (await waitElement("[data-redis-group-header]")).click();
+  await vi.waitFor(() => expect(list.value?.getDisplayedRows().some((row) => row.kind === "key")).toBe(true));
+  const index = list.value!.getDisplayedRows().findIndex((row) => row.kind === "key");
+  scrollToItem.mockClear();
+  list.value!.revealKey(index);
+  expect(scrollToItem).toHaveBeenCalledWith(index, { align: "nearest" });
+  treeAllowed.value = false;
+  await nextTick();
+  expect(list.value!.getDisplayedRows()).toHaveLength(0);
 });
 
 it("moves through visible search results without taking over inputs or changing checked keys", async () => {

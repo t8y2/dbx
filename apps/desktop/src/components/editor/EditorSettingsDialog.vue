@@ -973,6 +973,7 @@ const editTabSortMode = ref<TabSortMode>(settingsStore.editorSettings.tabSortMod
 const editTabMaxWidth = ref<number>(settingsStore.editorSettings.tabMaxWidth);
 const editTabDoubleClickAction = ref<EditorSettings["tabDoubleClickAction"]>(settingsStore.editorSettings.tabDoubleClickAction);
 const editTabGroupRows = ref<TabGroupRowMode>(settingsStore.editorSettings.tabGroupRows);
+const editMainWindowTitle = ref(settingsStore.editorSettings.mainWindowTitle);
 const editTabGroupFollowsSidebar = ref(settingsStore.editorSettings.tabGroupFollowsSidebar);
 const editLinuxFloatingFrameEnabled = ref(settingsStore.desktopSettings.linux_floating_frame_enabled ?? true);
 const LINUX_FLOATING_FRAME_UNAVAILABLE_KEYS: Record<string, string> = {
@@ -1579,6 +1580,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     tabMaxWidth: editTabMaxWidth.value,
     tabDoubleClickAction: editTabDoubleClickAction.value,
     tabGroupRows: editTabGroupRows.value,
+    mainWindowTitle: editMainWindowTitle.value,
     tabGroupFollowsSidebar: editTabGroupFollowsSidebar.value,
     showColumnCommentsInHeader: editShowColumnCommentsInHeader.value,
     dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea.value,
@@ -2479,6 +2481,7 @@ function syncEditorSettingsDraftFromStore() {
   editTabMaxWidth.value = settingsStore.editorSettings.tabMaxWidth;
   editTabDoubleClickAction.value = settingsStore.editorSettings.tabDoubleClickAction;
   editTabGroupRows.value = settingsStore.editorSettings.tabGroupRows;
+  editMainWindowTitle.value = settingsStore.editorSettings.mainWindowTitle;
   editTabGroupFollowsSidebar.value = settingsStore.editorSettings.tabGroupFollowsSidebar;
   editShowColumnCommentsInHeader.value = settingsStore.editorSettings.showColumnCommentsInHeader;
   editDataGridColumnCommentsInInfoArea.value = settingsStore.editorSettings.dataGridColumnCommentsInInfoArea;
@@ -2712,6 +2715,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   tabMaxWidth: editTabMaxWidth,
   tabDoubleClickAction: editTabDoubleClickAction,
   tabGroupRows: editTabGroupRows,
+  mainWindowTitle: editMainWindowTitle,
   tabGroupFollowsSidebar: editTabGroupFollowsSidebar,
   showColumnCommentsInHeader: editShowColumnCommentsInHeader,
   dataGridColumnCommentsInInfoArea: editDataGridColumnCommentsInInfoArea,
@@ -3456,6 +3460,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editTabMaxWidth.value = DEFAULT_EDITOR_SETTINGS.tabMaxWidth;
     editTabDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.tabDoubleClickAction;
     editTabGroupRows.value = DEFAULT_EDITOR_SETTINGS.tabGroupRows;
+    editMainWindowTitle.value = DEFAULT_EDITOR_SETTINGS.mainWindowTitle;
     editTabGroupFollowsSidebar.value = DEFAULT_EDITOR_SETTINGS.tabGroupFollowsSidebar;
     editShowTrayIcon.value = DEFAULT_DESKTOP_SETTINGS.show_tray_icon;
     editMinimizeToTrayOnStart.value = DEFAULT_DESKTOP_SETTINGS.minimize_to_tray_on_start;
@@ -11206,6 +11211,10 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <div v-if="!isWeb" class="settings-item space-y-2">
+                <Label for="main-window-title">{{ t("settings.mainWindowTitle") }}</Label>
+                <Input id="main-window-title" v-model="editMainWindowTitle" placeholder="DBX" maxlength="96" />
+              </div>
               <div class="settings-appearance-group" data-icon-theme-settings>
                 <Label>{{ t("settings.iconTheme") }}</Label>
                 <div class="settings-appearance-choice-grid settings-icon-theme-grid">

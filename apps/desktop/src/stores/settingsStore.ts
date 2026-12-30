@@ -1,3 +1,4 @@
+import { normalizeMainWindowTitle } from "@/lib/settings/mainWindowTitle";
 import { sqlDiagnosticsPolicy, sqlDiagnosticsModeForSwitch } from "@/lib/settings/sqlSemanticDiagnostics";
 import { normalizeUpdateDownloadSource } from "@/lib/updates/downloadSource";
 import { DEFAULT_TOOLBAR_ITEM_ORDER, normalizePinnedToolbarMenuItems, normalizeToolbarItemOrder, type ToolbarItemKey, type ToolbarMenuItemKey } from "@/lib/settings/toolbarCustomization";
@@ -1228,6 +1229,7 @@ export interface EditorSettings {
   tabDoubleClickAction: "default" | "close" | "none";
   /** 分组标签在水平标签栏中的行数：single 为分组与标签混排一行，two-row 为分组独占一行。 */
   tabGroupRows: TabGroupRowMode;
+  mainWindowTitle: string;
   tabGroupFollowsSidebar: boolean;
   appLayout: "separated" | "classic";
   webLogoPosition: WebLogoPosition;
@@ -1735,6 +1737,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   tabMaxWidth: 0,
   tabDoubleClickAction: "default",
   tabGroupRows: "single",
+  mainWindowTitle: "",
   tabGroupFollowsSidebar: false,
   appLayout: "classic",
   webLogoPosition: "left",
@@ -2611,6 +2614,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     tabMaxWidth: normalizeTabMaxWidth(settings.tabMaxWidth),
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
     tabGroupRows: normalizeTabGroupRows(settings.tabGroupRows),
+    mainWindowTitle: normalizeMainWindowTitle(settings.mainWindowTitle),
     tabGroupFollowsSidebar: settings.tabGroupFollowsSidebar === true,
     appLayout: settings.appLayout ?? DEFAULT_EDITOR_SETTINGS.appLayout,
     webLogoPosition: normalizeWebLogoPosition(settings.webLogoPosition),
@@ -3716,6 +3720,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.tabMaxWidth !== undefined) editorSettings.value.tabMaxWidth = normalizeTabMaxWidth(partial.tabMaxWidth);
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
     if (partial.tabGroupRows !== undefined) editorSettings.value.tabGroupRows = normalizeTabGroupRows(partial.tabGroupRows);
+    if (partial.mainWindowTitle !== undefined) editorSettings.value.mainWindowTitle = normalizeMainWindowTitle(partial.mainWindowTitle);
     if (partial.tabGroupFollowsSidebar !== undefined) editorSettings.value.tabGroupFollowsSidebar = partial.tabGroupFollowsSidebar === true;
     if (partial.appLayout !== undefined) editorSettings.value.appLayout = partial.appLayout;
     if (partial.webLogoPosition !== undefined) editorSettings.value.webLogoPosition = normalizeWebLogoPosition(partial.webLogoPosition);

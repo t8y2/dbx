@@ -86,6 +86,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "tabMaxWidth",
   "tabDoubleClickAction",
   "tabGroupRows",
+  "mainWindowTitle",
   "tabGroupFollowsSidebar",
   "showColumnCommentsInHeader",
   "dataGridColumnCommentsInInfoArea",

@@ -419,6 +419,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     targetId: "appearance",
     keywordKeys: ["settings.colorizeConnectionTabsScope", "settings.colorizeConnectionTabsScopeAll", "settings.colorizeConnectionTabsScopeActive"],
   },
+  { id: "appearance-title", category: "appearance", titleKey: "settings.mainWindowTitle", targetId: "appearance", visible: desktopOnly },
   { id: "appearance-icons", category: "appearance", titleKey: "settings.iconTheme", targetId: "appearance", visible: desktopOnly },
   { id: "appearance-connection-icon-style", category: "appearance", titleKey: "settings.sidebarConnectionIconStyle", descriptionKey: "settings.sidebarConnectionIconStyleDescription", targetId: "appearance" },
   {

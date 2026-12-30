@@ -15,6 +15,7 @@ import AgentOfflineExportDialog from "@/components/config/AgentOfflineExportDial
 import { useToast } from "@/composables/useToast";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { createBrowserFilePicker } from "@/lib/common/browserFilePicker";
+import { beginLiveOperation, withLiveOperation, createLiveProgressListener } from "@/composables/useLiveOperations";
 import { uuid } from "@/lib/common/utils";
 import { countAvailableDriverUpdates } from "@/lib/connection/agentDriverUpdateBadge";
 import type { JdbcDriverInfo, JdbcLocalBundleInfo, JdbcMavenBundleInfo, JdbcPluginStatus } from "@/types/database";
@@ -231,7 +232,7 @@ let runtimeTimer: ReturnType<typeof setInterval> | null = null;
 const DRIVER_RUNTIME_POLL_MS = 5000;
 const OFFLINE_DRIVER_DOWNLOAD_URL = "https://dbxio.com/cn/drivers";
 
-let unlisten: (() => void) | null = null;
+const progressListener = createLiveProgressListener();
 const lastAgentProgressPercent: Record<string, number> = {};
 const lastJdbcPluginProgressPercent = ref<number | null>(null);
 
@@ -481,12 +482,19 @@ async function installDriver(dbType: string) {
     queueDriverInstall(dbType);
     return;
   }
-  await runDriverInstall(dbType);
-  await runQueuedDriverInstalls();
+  // Keep a single listener across gaps between queued installs, even after tab close.
+  const releaseListener = progressListener.retain();
+  try {
+    await runDriverInstall(dbType);
+    await runQueuedDriverInstalls();
+  } finally {
+    releaseListener();
+  }
 }
 
 async function runDriverInstall(dbType: string) {
   const label = driverLabel(dbType);
+  let finishInstall: (() => void) | undefined;
   installing.value = dbType;
   resetAgentInstallProgress();
   try {
@@ -510,9 +518,18 @@ async function runDriverInstall(dbType: string) {
     }
     const operationId = uuid();
     activeAgentOperationId.value = operationId;
+    finishInstall = beginLiveOperation({
+      label: () => [label, t("driverStore.installing"), getAgentProgressText(dbType)].filter(Boolean).join(" · "),
+      cancellable: () => activeAgentOperationId.value === operationId && isDriverInstallCancellable(dbType),
+      cancel: async () => {
+        if (activeAgentOperationId.value === operationId) await cancelDriverInstall(dbType);
+      },
+    });
     cancellableAgentInstallDbType.value = dbType;
     await api.installAgent(dbType, operationId);
     notifyComponentUpdatesChanged();
+    finishInstall();
+    finishInstall = undefined;
     await refreshAgents();
     toast(t("driverStore.driverInstallSuccess", { label }));
   } catch (e: any) {
@@ -522,6 +539,7 @@ async function runDriverInstall(dbType: string) {
     }
     toast(t("driverStore.driverInstallFailed", { label, error: backendError(e) }));
   } finally {
+    finishInstall?.();
     installing.value = null;
     activeAgentOperationId.value = null;
     cancellableAgentInstallDbType.value = null;
@@ -544,6 +562,7 @@ async function upgradeAll() {
   if (agentPackageBusy.value || preparingUpgradeAll.value || upgradingAll.value) return;
   if (!upgradeAllMatchesFullUpdateSet(builtinDriverRows.value, driverStatusFilter.value)) return;
   preparingUpgradeAll.value = true;
+  const releaseListener = progressListener.retain();
   try {
     const updatableDbTypes = upgradeAllDriverTypes(builtinDriverRows.value, driverStatusFilter.value);
     if (updatableDbTypes.length === 0) return;
@@ -560,7 +579,16 @@ async function upgradeAll() {
     upgradingTotal.value = updatableDbTypes.length;
     queuedDriverInstalls.value = [];
     resetAgentInstallProgress();
-    const result = await api.upgradeAllAgents(activeAgentOperationId.value);
+    const batchId = activeAgentOperationId.value;
+    const result = await withLiveOperation(
+      {
+        label: () => t("driverStore.upgradingProgress", { current: upgradingCompletedCount.value, total: upgradingTotal.value }),
+        cancel: async () => {
+          if (activeAgentOperationId.value === batchId) await cancelUpgradeAll();
+        },
+      },
+      () => api.upgradeAllAgents(batchId),
+    );
     notifyComponentUpdatesChanged();
     await refreshAgents();
     if (result.cancelled > 0 && result.failed.length === 0) {
@@ -580,6 +608,7 @@ async function upgradeAll() {
     }
     toast(t("driverStore.upgradeAllFailed", { error: backendError(e) }));
   } finally {
+    releaseListener();
     preparingUpgradeAll.value = false;
     upgradingAll.value = false;
     activeAgentOperationId.value = null;
@@ -1447,7 +1476,7 @@ onMounted(async () => {
 
   void forceRefresh().catch(() => undefined);
 
-  unlisten = await api.listenAgentInstallProgress((payload) => {
+  const unlisten = await api.listenAgentInstallProgress((payload) => {
     const incoming = payload as DriverInstallProgress;
     if (!isDriverInstallProgressForOperation(incoming, activeAgentOperationId.value)) return;
     const channel = driverInstallProgressChannel(incoming);
@@ -1482,6 +1511,7 @@ onMounted(async () => {
       void refreshAgents();
     }
   });
+  progressListener.attach(unlisten);
   void loadJdbcDrivers();
   void loadJdbcPluginStatus();
 });
@@ -1489,7 +1519,7 @@ onMounted(async () => {
 onUnmounted(() => {
   driverPicker.cancel();
   window.removeEventListener(COMPONENT_DRIVER_UPDATES_CHANGED_EVENT, handleComponentDriverUpdatesChanged);
-  unlisten?.();
+  progressListener.detach();
   stopDriverRuntimePolling();
 });
 

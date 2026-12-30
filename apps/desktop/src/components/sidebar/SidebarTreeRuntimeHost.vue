@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { withLiveOperation } from "@/composables/useLiveOperations";
 import { objectContextMenuIcons } from "@/components/objects/objectContextMenuIcons";
 import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
@@ -5676,29 +5677,30 @@ async function confirmBatchDrop() {
         database: first.database!,
         sql: batchSql,
         source: t("production.sourceSidebar"),
-        execute: async () => {
-          if (foreignKeyScope) {
-            const outcome = await runSidebarForeignKeyChecksBatch(
-              foreignKeyScope,
+        execute: () =>
+          withLiveOperation({ label: () => t("contextMenu.batchDrop", { count: targets.length }) + " · " + batchDropProgress.value.completed + "/" + targets.length }, async () => {
+            if (foreignKeyScope) {
+              const outcome = await runSidebarForeignKeyChecksBatch(
+                foreignKeyScope,
+                plan,
+                (completed) => {
+                  batchDropProgress.value = { completed, total: targets.length };
+                },
+                { continueOnError: batchDropContinueOnError.value },
+              );
+              return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
+            }
+            return runBatchTableDrop({
+              databaseType: databaseTypeForNode(first),
               plan,
-              (completed) => {
-                batchDropProgress.value = { completed, total: targets.length };
+              continueOnError: batchDropContinueOnError.value,
+              executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
+              executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
+              onProgress: (progress) => {
+                batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
               },
-              { continueOnError: batchDropContinueOnError.value },
-            );
-            return { succeeded: outcome.succeeded, failures: outcome.failed, failed: outcome.failed[0]?.error };
-          }
-          return runBatchTableDrop({
-            databaseType: databaseTypeForNode(first),
-            plan,
-            continueOnError: batchDropContinueOnError.value,
-            executeStatement: (sql) => api.executeQuery(first.connectionId!, first.database!, sql),
-            executeBatch: (sql, onProgress, options) => api.executeMultiWithProgress(first.connectionId!, first.database!, sql, onProgress, undefined, options?.continueOnError ? { continueOnError: true } : undefined),
-            onProgress: (progress) => {
-              batchDropProgress.value = { completed: Math.min(progress.completed, targets.length), total: targets.length };
-            },
-          });
-        },
+            });
+          }),
       });
       if (!result) return;
 

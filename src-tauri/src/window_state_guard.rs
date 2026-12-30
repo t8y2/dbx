@@ -103,12 +103,12 @@ impl WindowGeometry {
 
 /// The window-state plugin caches `Resized` events without a non-zero check, so
 /// a transient 0x0 or minimized-sized event can end up in the state file, and
-/// `set_size` does not enforce the window's minimum size. Resizing is capped
-/// below by the minimum, so a persisted size under it (at 1x scale, the lowest
-/// physical size that minimum can have) is corrupt and falls back to the default.
-pub(crate) fn sane_window_size(saved: (u32, u32), default_scale: f64) -> (u32, u32) {
+/// `set_size` does not enforce a minimum size. When the user opts out of the
+/// configured lower bound, still reject zero dimensions.
+pub(crate) fn sane_window_size(saved: (u32, u32), default_scale: f64, allow_small: bool) -> (u32, u32) {
     let scale = if default_scale.is_finite() && default_scale >= 1.0 { default_scale } else { 1.0 };
-    let (width, height) = sane_logical_size((saved.0 as f64 / scale).round(), (saved.1 as f64 / scale).round());
+    let (width, height) =
+        sane_logical_size((saved.0 as f64 / scale).round(), (saved.1 as f64 / scale).round(), allow_small);
     ((width * scale).round() as u32, (height * scale).round() as u32)
 }
 
@@ -130,6 +130,14 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
     };
+    let allow_small = app
+        .try_state::<crate::data_dir::DataDirResolution>()
+        .is_some_and(|profile| dbx_core::storage::prefers_small_main_window(&profile.data_dir.join("dbx.db")));
+    if allow_small {
+        if let Err(error) = window.set_min_size(None::<LogicalSize<f64>>) {
+            log::warn!("[WINDOW] Cannot clear the minimum window size: {error}");
+        }
+    }
     let state = load_main_window_state(app);
     let stored = load_main_window_geometry(app);
     if state.is_none() && stored.is_none() {
@@ -148,7 +156,10 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
     // is the setup issue #13168 is about. Elsewhere displays have separate pixel
     // origins, so the pre-existing physical path is kept.
     let geometry = cfg!(target_os = "macos")
-        .then(|| shared_frame_base(primary.as_ref()).and_then(|_| restore_geometry(stored, state.as_ref(), &monitors)))
+        .then(|| {
+            shared_frame_base(primary.as_ref())
+                .and_then(|_| restore_geometry(stored, state.as_ref(), &monitors, allow_small))
+        })
         .flatten();
     match geometry.filter(|geometry| set_logical_geometry(&window, geometry)) {
         // No plugin save here: tao applies the frame asynchronously, so the
@@ -157,7 +168,7 @@ pub(crate) fn restore_main_window_state<R: Runtime>(app: &AppHandle<R>) {
         Some(geometry) => persist_logical_geometry(app, &geometry),
         None => {
             if let Some(state) = &state {
-                restore_physical_window_state(&window, state, &monitors);
+                restore_physical_window_state(&window, state, &monitors, allow_small);
             }
         }
     }
@@ -183,17 +194,18 @@ fn restore_geometry(
     stored: Option<WindowGeometry>,
     state: Option<&PersistedWindowState>,
     monitors: &[MonitorRect],
+    allow_small: bool,
 ) -> Option<WindowGeometry> {
     let (geometry, factor) = match stored.filter(WindowGeometry::is_usable) {
         Some(stored) => {
-            let (width, height) = sane_logical_size(stored.width, stored.height);
+            let (width, height) = sane_logical_size(stored.width, stored.height, allow_small);
             (LogicalRect { width, height, ..stored.logical() }, clean_scale_factor(stored.scale_factor))
         }
         None => {
             let pixels = saved_physical_rect(state?);
             let monitor = matching_monitor(pixels, monitors)?;
             let factor = monitor.scale_factor;
-            let (width, height) = sane_window_size((pixels.width, pixels.height), factor);
+            let (width, height) = sane_window_size((pixels.width, pixels.height), factor, allow_small);
             let rect = PhysicalWindowRect { width, height, ..pixels };
             (point_frame(rect, factor, &monitor), factor)
         }
@@ -204,8 +216,14 @@ fn restore_geometry(
 }
 
 /// `sane_window_size` for a size already in points.
-fn sane_logical_size(width: f64, height: f64) -> (f64, f64) {
-    let sane = |value: f64, min: u32, default: u32| if value >= f64::from(min) { value } else { f64::from(default) };
+fn sane_logical_size(width: f64, height: f64, allow_small: bool) -> (f64, f64) {
+    let sane = |value: f64, min: u32, default: u32| {
+        if value.is_finite() && (value >= f64::from(min) || (allow_small && value >= 1.0)) {
+            value
+        } else {
+            f64::from(default)
+        }
+    };
     (sane(width, MIN_WINDOW_SIZE.0, DEFAULT_WINDOW_SIZE.0), sane(height, MIN_WINDOW_SIZE.1, DEFAULT_WINDOW_SIZE.1))
 }
 
@@ -354,10 +372,11 @@ fn restore_physical_window_state<R: Runtime>(
     window: &WebviewWindow<R>,
     state: &PersistedWindowState,
     monitors: &[MonitorRect],
+    allow_small: bool,
 ) {
     let persisted_rect = saved_physical_rect(state);
     let scale_factor = clean_scale_factor(window.scale_factor().unwrap_or(1.0));
-    let (width, height) = sane_window_size((persisted_rect.width, persisted_rect.height), scale_factor);
+    let (width, height) = sane_window_size((persisted_rect.width, persisted_rect.height), scale_factor, allow_small);
     let saved_rect = PhysicalWindowRect { x: persisted_rect.x, y: persisted_rect.y, width, height };
     let fallback_monitor = window
         .current_monitor()

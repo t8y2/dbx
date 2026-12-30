@@ -331,6 +331,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "dataGridWhereRatio",
     "defaultAutoKeepResults",
     "pinResultTabOnClick",
+    "nonTabularOutput",
     "multiStatementDefaultView",
     "defaultExplainView",
     "dataGridAutoTransposeSingleRow",

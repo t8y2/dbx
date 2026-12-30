@@ -1283,6 +1283,7 @@ function setRedisResultViewMode(mode: RedisResultViewMode) {
 function selectOutputView(tabId: string, view: TabOutputView) {
   queryStore.updateTabUiState(tabId, {
     activeOutputView: view,
+    selectedOutputWhileRunning: props.activeTab.isExecuting,
     autoSwitchedToMessagesDuringExecution: false,
   });
   emit("update:activeOutputView", tabId, view);
@@ -1650,7 +1651,16 @@ watch(
 watch(
   () => liveResultMessages.value?.length ?? 0,
   (count, previousCount) => {
-    if (count > 0 && !previousCount && props.activeTab.isExecuting && !props.editorOnly && !hasTabularResult.value && (props.activeOutputView === "result" || props.activeOutputView === "summary")) {
+    if (
+      count > 0 &&
+      !previousCount &&
+      settingsStore.editorSettings.nonTabularOutput !== "summary" &&
+      !props.activeTab.uiState?.selectedOutputWhileRunning &&
+      props.activeTab.isExecuting &&
+      !props.editorOnly &&
+      !hasTabularResult.value &&
+      (props.activeOutputView === "result" || props.activeOutputView === "summary")
+    ) {
       queryStore.updateTabUiState(props.activeTab.id, {
         activeOutputView: "messages",
         autoSwitchedToMessagesDuringExecution: true,
@@ -1684,7 +1694,7 @@ watch(
     }
     if (hasExecutionSummary.value && (!hasTabularResult.value || props.activeTab.result?.server_message === true) && props.activeOutputView === "result") {
       const result = props.activeTab.result;
-      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result) : "summary");
+      emit("update:activeOutputView", props.activeTab.id, result ? defaultViewForResult(result, undefined, settingsStore.editorSettings.nonTabularOutput) : "summary");
       return;
     }
   },

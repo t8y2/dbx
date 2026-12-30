@@ -2846,6 +2846,7 @@ export interface TabUiState {
   resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
   /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
+  selectedOutputWhileRunning?: boolean;
   autoSwitchedToMessagesDuringExecution?: boolean;
   /**
    * Execution id whose batch run already auto-switched the output view to the

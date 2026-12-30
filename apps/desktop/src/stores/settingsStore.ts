@@ -951,7 +951,9 @@ const RESULT_RUN_DISPLAY_MODES = ["tabs", "list"] as const;
 export type ResultRunDisplayMode = (typeof RESULT_RUN_DISPLAY_MODES)[number];
 export const RESULT_TAB_NAMING_MODES = ["source", "ordinal", "comment"] as const;
 export type ResultTabNamingMode = (typeof RESULT_TAB_NAMING_MODES)[number];
+const NON_TABULAR_OUTPUTS = ["auto", "summary", "messages"] as const;
 const MULTI_STATEMENT_DEFAULT_VIEWS = ["result", "summary"] as const;
+export type NonTabularOutput = (typeof NON_TABULAR_OUTPUTS)[number];
 export type MultiStatementDefaultView = (typeof MULTI_STATEMENT_DEFAULT_VIEWS)[number];
 export const DEFAULT_EXPLAIN_VIEWS = ["canvas", "tree", "summary", "table", "raw"] as const;
 export type DefaultExplainView = (typeof DEFAULT_EXPLAIN_VIEWS)[number];
@@ -1329,6 +1331,7 @@ export interface EditorSettings {
   showQueryResultDdlButton: boolean;
   defaultAutoKeepResults: boolean;
   pinResultTabOnClick: boolean;
+  nonTabularOutput: NonTabularOutput;
   multiStatementDefaultView: MultiStatementDefaultView;
   defaultExplainView: DefaultExplainView;
   dataGridAutoTransposeSingleRow: boolean;
@@ -1807,6 +1810,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   showQueryResultDdlButton: true,
   defaultAutoKeepResults: false,
   pinResultTabOnClick: true,
+  nonTabularOutput: "auto",
   multiStatementDefaultView: "result",
   defaultExplainView: "canvas",
   dataGridAutoTransposeSingleRow: false,
@@ -2161,6 +2165,10 @@ function normalizeResultRunDisplayMode(value: unknown): ResultRunDisplayMode {
 
 function normalizeResultTabNamingMode(value: unknown): ResultTabNamingMode {
   return RESULT_TAB_NAMING_MODES.includes(value as ResultTabNamingMode) ? (value as ResultTabNamingMode) : DEFAULT_EDITOR_SETTINGS.resultTabNamingMode;
+}
+
+function normalizeNonTabularOutput(value: unknown): NonTabularOutput {
+  return NON_TABULAR_OUTPUTS.includes(value as NonTabularOutput) ? (value as NonTabularOutput) : DEFAULT_EDITOR_SETTINGS.nonTabularOutput;
 }
 
 function normalizeMultiStatementDefaultView(value: unknown): MultiStatementDefaultView {
@@ -2683,6 +2691,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     showQueryResultDdlButton: settings.showQueryResultDdlButton !== false,
     defaultAutoKeepResults: settings.defaultAutoKeepResults === true,
     pinResultTabOnClick: settings.pinResultTabOnClick !== false,
+    nonTabularOutput: normalizeNonTabularOutput(settings.nonTabularOutput),
     multiStatementDefaultView: normalizeMultiStatementDefaultView(settings.multiStatementDefaultView),
     defaultExplainView: normalizeDefaultExplainView(settings.defaultExplainView),
     dataGridAutoTransposeSingleRow: settings.dataGridAutoTransposeSingleRow === true,
@@ -3798,6 +3807,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.showQueryResultDdlButton !== undefined) editorSettings.value.showQueryResultDdlButton = partial.showQueryResultDdlButton !== false;
     if (partial.defaultAutoKeepResults !== undefined) editorSettings.value.defaultAutoKeepResults = partial.defaultAutoKeepResults === true;
     if (partial.pinResultTabOnClick !== undefined) editorSettings.value.pinResultTabOnClick = partial.pinResultTabOnClick !== false;
+    if (partial.nonTabularOutput !== undefined) editorSettings.value.nonTabularOutput = normalizeNonTabularOutput(partial.nonTabularOutput);
     if (partial.multiStatementDefaultView !== undefined) editorSettings.value.multiStatementDefaultView = normalizeMultiStatementDefaultView(partial.multiStatementDefaultView);
     if (partial.defaultExplainView !== undefined) editorSettings.value.defaultExplainView = normalizeDefaultExplainView(partial.defaultExplainView);
     if (partial.dataGridAutoTransposeSingleRow !== undefined) editorSettings.value.dataGridAutoTransposeSingleRow = partial.dataGridAutoTransposeSingleRow === true;

@@ -113,6 +113,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "dataGridWhereRatio",
   "defaultAutoKeepResults",
   "pinResultTabOnClick",
+  "nonTabularOutput",
   "multiStatementDefaultView",
   "defaultExplainView",
   "dataGridAutoTransposeSingleRow",

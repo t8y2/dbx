@@ -96,3 +96,16 @@ describe("SQL Server result messages", () => {
     expect(defaultViewForResult({ ...blockOutput, sourceStatement: "INSERT INTO t VALUES (1)" }, "BEGIN NULL; END;")).toBe("messages");
   });
 });
+
+describe("non-tabular output preference", () => {
+  const ddl = { ...messageResult, server_message: false, columns: [], rows: [], affected_rows: 1, messages: [{ severity: "INFO", message: "altered" }] };
+  it("uses the configured output for DDL and preserves the automatic default", () => {
+    expect(defaultViewForResult(ddl, "ALTER TABLE t ADD c int", "messages")).toBe("messages");
+    expect(defaultViewForResult(ddl, undefined, "auto")).toBe("summary");
+    expect(defaultViewForResult({ ...ddl, affected_rows: 0 }, undefined, "summary")).toBe("summary");
+  });
+  it("requires a visible message and supports server message rows", () => {
+    expect(defaultViewForResult({ ...ddl, messages: [] }, undefined, "messages")).toBe("summary");
+    expect(defaultViewForResult(messageResult, undefined, "messages")).toBe("messages");
+  });
+});

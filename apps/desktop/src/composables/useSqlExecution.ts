@@ -819,7 +819,7 @@ export function useSqlExecution(deps: {
     if (deps.activeTab.value?.id === executionTabId) {
       deps.activeOutputView.value = redisConsoleSelected ? "result" : statementCount > 1 ? settingsStore.editorSettings.multiStatementDefaultView : autoSummaryWhileRunning ? "summary" : "result";
     }
-    updateExecutionTabUiState(tab, { autoSwitchedToMessagesDuringExecution: false });
+    updateExecutionTabUiState(tab, { autoSwitchedToMessagesDuringExecution: false, selectedOutputWhileRunning: false });
     const connName = executionConnection?.name || "";
     const start = Date.now();
     const isRedis = executionDatabaseType === "redis";
@@ -856,8 +856,8 @@ export function useSqlExecution(deps: {
         deps.activeOutputView.value = "messages";
       }
     } else if (currentTab.result && !currentTab.result.columns.length && !currentTab.results?.some((result) => result.columns.length > 0)) {
-      if (executionTabStillActive && deps.activeOutputView.value !== "messages") {
-        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql) : "summary";
+      if (executionTabStillActive && deps.activeOutputView.value !== "messages" && !currentTab.uiState?.selectedOutputWhileRunning) {
+        deps.activeOutputView.value = statementCount === 1 ? defaultViewForResult(currentTab.result, sql, settingsStore.editorSettings.nonTabularOutput) : "summary";
       }
     } else if (currentTab.uiState?.autoSwitchedToMessagesDuringExecution) {
       const hasTabularData =
@@ -1242,7 +1242,14 @@ export function useSqlExecution(deps: {
       if (!workerId && deps.activeTab.value?.id === tab.id) {
         // 末尾不再写死 summary：没有网格可显示时交给 defaultViewForResult，它会从结果自带的
         // 语句认出过程块，把块自己写的输出显示出来（#16539）。没有消息时结果仍是 summary。
-        deps.activeOutputView.value = success && latest.result?.server_message === true ? "messages" : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length)) ? "result" : latest.result ? defaultViewForResult(latest.result) : "summary";
+        deps.activeOutputView.value =
+          success && latest.result?.server_message === true
+            ? "messages"
+            : success && (latest.result?.columns.length || latest.results?.some((result) => result.columns.length))
+              ? "result"
+              : latest.result
+                ? defaultViewForResult(latest.result, undefined, settingsStore.editorSettings.nonTabularOutput)
+                : "summary";
       }
       // A target that ran inside a manual transaction keeps its own worker and
       // session alive, and reports the transaction the merged view settles.

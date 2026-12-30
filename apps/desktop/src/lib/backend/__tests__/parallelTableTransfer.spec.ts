@@ -1,7 +1,19 @@
 import { it, expect, vi } from "vitest";
 import type { TransferRequest, TransferProgress } from "../api";
 import { runTableTransfer } from "../parallelTableTransfer";
-const request = { transferId: "group", mode: "append", content: "dataOnly", targetTableNameCase: "preserve", tables: ["a", "b", "c"] } as TransferRequest;
+const request = {
+  sourceConnectionId: "from",
+  targetConnectionId: "to",
+  sourceDatabase: "source",
+  targetDatabase: "target",
+  sourceSchema: "src",
+  targetSchema: "dst",
+  transferId: "group",
+  mode: "append",
+  content: "dataOnly",
+  targetTableNameCase: "preserve",
+  tables: ["a", "b", "c"],
+} as TransferRequest;
 function harness() {
   const emit = vi.fn(),
     started = vi.fn(),
@@ -27,6 +39,8 @@ function harness() {
 it("caps concurrency and sends a single aggregate terminal event", async () => {
   const h = harness();
   await h.run();
+  expect(h.api.keys).toHaveBeenCalledWith("from", "source", "src", "a", undefined);
+  expect(h.api.keys).toHaveBeenCalledWith("to", "target", "dst", "a", undefined);
   expect(h.peak()).toBe(2);
   expect(h.api.start).toHaveBeenCalledTimes(3);
   expect(h.emit.mock.calls.filter(([p]) => p.terminal)).toEqual([[expect.objectContaining({ transferId: "group", status: "done", rowsTransferred: 9 })]]);

@@ -4,7 +4,7 @@ import { isTerminalTransferProgress } from "./transferProgress";
 interface Transport {
   start: (request: TransferRequest, progress: (value: TransferProgress) => void, started: () => void) => Promise<void>;
   cancel: (id: string) => Promise<void>;
-  keys: (id: string, database: string, schema: string, table: string, catalog?: string, exact?: boolean) => Promise<unknown[]>;
+  keys: (id: string, database: string, schema: string, table: string, catalog?: string) => Promise<unknown[]>;
   id: () => string;
 }
 
@@ -47,9 +47,9 @@ export async function runTableTransfer(request: TransferRequest, limit: number, 
   try {
     for (const table of request.tables) {
       if (stopped) break;
-      const source = await api.keys(request.sourceConnectionId, request.sourceDatabase, request.sourceSchema, table, request.sourceCatalog, true);
+      const source = await api.keys(request.sourceConnectionId, request.sourceDatabase, request.sourceSchema, table, request.sourceCatalog);
       if (stopped) break;
-      const target = await api.keys(request.targetConnectionId, request.targetDatabase, request.targetSchema, table, request.targetCatalog, true);
+      const target = await api.keys(request.targetConnectionId, request.targetDatabase, request.targetSchema, table, request.targetCatalog);
       if (source.length || target.length) {
         serial = true;
         break;

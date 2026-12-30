@@ -2372,6 +2372,8 @@ async fn execute_select_prepared(
     );
     let mut truncated = false;
 
+    let mut budget = super::QuerySnapshotBudget::current();
+    let row_limit = budget.as_mut().map_or(row_limit, |limit| limit.include_columns(&columns, &column_types));
     let rows_start = Instant::now();
     while let Some(row_result) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2393,6 +2395,10 @@ async fn execute_select_prepared(
             }
             values.push(value);
         }
+        if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+            truncated = true;
+            break;
+        }
         result_rows.push(values);
         spatial_values.push(row_srids);
     }
@@ -2412,6 +2418,7 @@ async fn execute_select_prepared(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -2456,6 +2463,8 @@ async fn execute_select_text(
             .filter_map(|(index, col_type)| (*col_type == PgColType::Geometry).then_some(index)),
     );
     let mut truncated = false;
+    let mut budget = super::QuerySnapshotBudget::current();
+    let mut row_limit = row_limit;
 
     while let Some(message) = stream.next().await {
         if let Some(progress_clock) = progress_clock {
@@ -2477,6 +2486,12 @@ async fn execute_select_text(
                         .map(|c| client.decode(c.name()))
                         .collect::<Result<_, _>>()
                         .map_err(pg_error_to_string)?;
+                }
+                if result_rows.is_empty() {
+                    if let Some(limit) = &mut budget {
+                        row_limit =
+                            limit.include_columns(&columns, prepared_column_types.as_deref().unwrap_or_default());
+                    }
                 }
                 if result_rows.len() >= row_limit {
                     truncated = true;
@@ -2502,6 +2517,10 @@ async fn execute_select_text(
                         }
                     }
                 }
+                if budget.as_mut().is_some_and(|limit| !limit.accept_row(&values, &row_srids, &[], &[])) {
+                    truncated = true;
+                    break;
+                }
                 result_rows.push(values);
                 spatial_values.push(row_srids);
             }
@@ -2523,6 +2542,7 @@ async fn execute_select_text(
         column_sortables: Vec::new(),
         spatial_columns,
         raw_key_cells: Vec::new(),
+        raw_blob_cells: None,
         spatial_values,
         rows: result_rows,
         affected_rows: 0,
@@ -5992,6 +6012,7 @@ fn gauss_partition_nodes(
             is_leaf: !has_children,
             row_estimate: row.row_estimate,
             total_bytes: None,
+            tablespace: None,
             children: child_nodes,
         });
     }
@@ -6153,6 +6174,7 @@ fn build_partition_nodes(
             is_leaf: children.is_empty(),
             row_estimate,
             total_bytes,
+            tablespace: None,
             children,
         });
     }
@@ -10823,6 +10845,7 @@ pub async fn execute_query_with_max_rows(
                 column_sortables: Vec::new(),
                 spatial_columns: vec![],
                 raw_key_cells: Vec::new(),
+                raw_blob_cells: None,
                 spatial_values: vec![],
                 rows: vec![],
                 affected_rows: affected,
@@ -11686,6 +11709,7 @@ async fn execute_query_with_max_rows_inner(
             column_sortables: Vec::new(),
             spatial_columns: vec![],
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: vec![],
             rows: vec![],
             affected_rows: affected,
@@ -20035,6 +20059,7 @@ cat >&3"#,
             column_sortables: Vec::new(),
             spatial_columns: Vec::new(),
             raw_key_cells: Vec::new(),
+            raw_blob_cells: None,
             spatial_values: Vec::new(),
             rows: vec![vec![
                 serde_json::json!("amount"),

@@ -81,6 +81,33 @@ describe("joined row updates", () => {
 });
 
 describe("joined save options", () => {
+  it("passes the PostgreSQL identifier quote preference to each edited table", () => {
+    const targets = sources.map(({ tableKey, primaryKeys, sourceColumns }) => ({ tableMeta: { tableName: tableKey, primaryKeys }, sourceColumns }));
+    const groups = joinedSaveOptions(targets, {
+      databaseType: "postgres",
+      quoteIdentifiers: false,
+      columns: ["id", "name", "id", "title"],
+      rows: [[1, "user", 20, "paper"]],
+      dirtyRows: new Map([[0, new Map([[1, "renamed"], [3, "retitled"]])]]),
+      newRows: [],
+      deletedRows: new Set(),
+    });
+    expect(groups.map((group) => group.quoteIdentifiers)).toEqual([false, false]);
+  });
+
+  it("keeps the Kingbase compatibility mode when routing flag edits to their source table", () => {
+    const options = joinedSaveOptions([{ tableMeta: { tableName: "flags", primaryKeys: ["id"] }, sourceColumns: ["id", "flag"] }], {
+      databaseType: "kingbase",
+      compatibilityMode: "sqlserver",
+      columns: ["id", "flag"],
+      rows: [[7, false]],
+      dirtyRows: new Map([[0, new Map([[1, true]])]]),
+      newRows: [],
+      deletedRows: new Set(),
+    });
+    expect(options[0]?.compatibilityMode).toBe("sqlserver");
+  });
+
   it("keeps the connected server version so saved rows are addressed like the rows that were read", () => {
     const options = joinedSaveOptions([{ tableMeta: { tableName: "events", primaryKeys: ["id"] }, sourceColumns: ["id", "name"] }], {
       databaseType: "neo4j",

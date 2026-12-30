@@ -63,6 +63,7 @@ import {
   canSidebarTreeNodeShowExpander,
   canTreeNodePin,
   isSidebarCommentSupportedType,
+  sidebarTreeCommentBelowName,
   sidebarTreeNodeComment,
   trailingCommentAvailableWidth,
   trailingCommentGapPx,
@@ -78,6 +79,7 @@ import {
   createTableReferenceDragEndEvent,
   createTableReferenceDropEvent,
   createTableReferenceHoverEvent,
+  isDraggableSchemaName,
   createTableReferencePayload,
   setActiveTableReferencePayload,
   type QueryEditorTableReferencePayload,
@@ -221,6 +223,7 @@ const props = defineProps<{
   pendingRename?: boolean;
   highlighted?: boolean;
   commentLabelWidth?: number;
+  rowSize?: number;
   /** This row is rendered as the fixed database/schema context. */
   isStickyContext?: boolean;
 }>();
@@ -919,6 +922,8 @@ const trailingComment = computed(() => {
   return sidebarTreeNodeComment(activeNode.value, settingsStore.editorSettings.sidebarShowConnectionNotes);
 });
 
+const showCommentBelowName = computed(() => settingsStore.editorSettings.sidebarObjectInfoMode === "comment-below" && sidebarTreeCommentBelowName(activeNode.value));
+
 const connectionEndpointText = computed(() => {
   if (activeNode.value.type !== "connection" || !settingsStore.editorSettings.sidebarShowConnectionEndpoints) return null;
   return connectionEndpointUserLabel(activeNode.value.connectionId ? connectionStore.getConfig(activeNode.value.connectionId) : undefined) || null;
@@ -1045,7 +1050,7 @@ const databaseOpenVisual = computed(() => {
 
 const connectionColor = computed(() => {
   const connectionId = activeNode.value.connectionId;
-  const explicitColor = connectionId ? connectionStore.getConfig(connectionId)?.color : undefined;
+  const explicitColor = connectionId && settingsStore.editorSettings.colorizeConnectionSidebar ? connectionStore.getConfig(connectionId)?.color : undefined;
   return explicitColor || activeNode.value.sidebarColor || "";
 });
 
@@ -1069,6 +1074,7 @@ const rowStyle = computed(() => {
   const backgroundColor = hexToRgba(color, isActiveConnectionScope.value ? 0.14 : 0.08);
   return {
     paddingLeft: paddingLeft.value,
+    height: showCommentBelowName.value && props.rowSize ? `${props.rowSize}px` : undefined,
     paddingRight: props.isStickyContext && !showProductionBadge.value ? "72px" : showProductionRowMarker.value || (activeNode.value.type === "connection" && showProductionBadge.value) ? "8px" : trailingComment.value ? "12px" : undefined,
     "--tree-connection-row-bg": backgroundColor,
     "--tree-connection-row-hover-bg": hexToRgba(color, isActiveConnectionScope.value ? 0.2 : 0.16),
@@ -1387,6 +1393,7 @@ function clearTreeDragTarget() {
 const canDragTableReference = computed(() => {
   if (props.referenceDragDisabled || !activeNode.value.connectionId) return false;
   if (isDatabaseVGroupMember(activeNode.value)) return true;
+  if (activeNode.value.type === "schema") return isDraggableSchemaName(activeNode.value.schema);
   if (activeNode.value.database == null) return false;
   if (activeNode.value.type === "table" || activeNode.value.type === "view" || activeNode.value.type === "materialized_view") return true;
   return activeNode.value.type === "column" && !!activeNode.value.tableName;
@@ -1411,6 +1418,7 @@ function selectedTreeNodesInVisibleOrder(): TreeNode[] {
 
 function tableReferenceDragLabel(payload: QueryEditorTableReferencePayload): string {
   if (payload.referenceType === "database") return databaseDragSource?.label || payload.database;
+  if (payload.referenceType === "schema") return payload.schema || payload.database;
   if (payload.referenceType === "column") {
     const names = payload.columnNames?.length ? payload.columnNames : payload.columnName ? [payload.columnName] : [];
     if (names.length <= 3) return names.join(", ");
@@ -1436,6 +1444,18 @@ function tableReferenceDragPayload(): QueryEditorTableReferencePayload | null {
       connectionId: activeNode.value.connectionId,
       database: activeNode.value.database,
       referenceType: "database",
+      databaseType: currentDatabaseType(),
+      driverProfile: currentDriverProfile(),
+    });
+  }
+  if (activeNode.value.type === "schema") {
+    const schemaName = activeNode.value.schema;
+    if (!isDraggableSchemaName(schemaName)) return null;
+    return createTableReferencePayload({
+      connectionId: activeNode.value.connectionId,
+      database: activeNode.value.database ?? schemaName,
+      schema: schemaName,
+      referenceType: "schema",
       databaseType: currentDatabaseType(),
       driverProfile: currentDriverProfile(),
     });
@@ -1788,6 +1808,7 @@ function onKeydown(event: KeyboardEvent) {
         ]"
         :tabindex="selectionVisual.selected || selectionVisual.multiSelected ? 0 : -1"
         :data-node-id="node.id"
+        :data-sidebar-comment-below="showCommentBelowName || undefined"
         :style="rowStyle"
         @click="onClick"
         @dblclick="onDoubleClick"
@@ -1830,7 +1851,10 @@ function onKeydown(event: KeyboardEvent) {
         </span>
         <div
           ref="trailingCommentLayoutRef"
-          :class="[hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents', { 'overflow-hidden': !usesFullWidthLabel && settingsStore.editorSettings.sidebarObjectInfoMode === 'comment-and-size' }]"
+          :class="[
+            showCommentBelowName ? 'flex min-w-0 flex-1 flex-col items-stretch' : hasTrailingMetadata() ? (usesFullWidthLabel ? 'flex min-w-max flex-1 items-center' : 'flex flex-1 min-w-0 items-center') : 'contents',
+            { 'overflow-hidden': !usesFullWidthLabel && settingsStore.editorSettings.sidebarObjectInfoMode === 'comment-and-size' },
+          ]"
         >
           <div
             ref="trailingCommentLeadingRef"
@@ -1971,7 +1995,10 @@ function onKeydown(event: KeyboardEvent) {
               {{ t("editor.defaultSchema") }}
             </Badge>
           </div>
-          <span v-if="trailingComment && !isRightAlignedComment()" class="sidebar-object-comment ml-4 min-w-0 flex-1 truncate text-left" :class="{ 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel }"
+          <span
+            v-if="trailingComment && !isRightAlignedComment()"
+            class="sidebar-object-comment min-w-0 truncate text-left"
+            :class="{ 'ml-4 flex-1': !showCommentBelowName, 'sidebar-object-comment--below': showCommentBelowName, 'sidebar-object-comment--windows': useWindowsSidebarCommentFont, 'sidebar-object-comment--horizontal': usesFullWidthLabel && !showCommentBelowName }"
             ><template v-if="commentHighlightSegments(node, trailingComment)"
               ><template v-for="(segment, index) in commentHighlightSegments(node, trailingComment)" :key="index"
                 ><mark v-if="segment.matched" class="sidebar-search-highlight">{{ segment.text }}</mark
@@ -2058,6 +2085,14 @@ function onKeydown(event: KeyboardEvent) {
   opacity: 0.6;
   /* Sidebar rows repaint on hover; avoid heavier font shaping and fallback here. */
   text-rendering: auto;
+}
+
+[data-sidebar-comment-below] {
+  line-height: 1.25;
+}
+
+.sidebar-object-comment--below {
+  contain: inline-size;
 }
 
 .sidebar-object-comment--right {

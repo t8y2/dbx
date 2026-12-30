@@ -166,7 +166,9 @@ fn build_iotdb_insert_statement(
     }
     let columns = insert_pairs
         .iter()
-        .map(|(column, _)| data_grid_identifier(Some(DatabaseType::Iotdb), column, options.identifier_quote.as_deref()))
+        .map(|(column, _)| {
+            data_grid_identifier(Some(DatabaseType::Iotdb), column, options.identifier_quote.as_deref(), true)
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let values = insert_pairs
@@ -176,7 +178,7 @@ fn build_iotdb_insert_statement(
                 value,
                 Some(DatabaseType::Iotdb),
                 column_info_for(iotdb_column_info(options), column),
-                options.identifier_quote.as_deref(),
+                options.literal_context(),
             )
         })
         .collect::<Vec<_>>()
@@ -198,7 +200,8 @@ fn build_iotdb_delete_statement(
         save_columns,
         row,
         iotdb_column_info(options),
-        options.identifier_quote.as_deref(),
+        options.literal_context(),
+        true,
     );
     if where_clause.is_empty() {
         return None;
@@ -245,6 +248,7 @@ mod tests {
         DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::Iotdb),
             identifier_quote: None,
+            compatibility_mode: None,
             server_version: None,
             table_meta: DataGridTableMeta {
                 catalog: None,

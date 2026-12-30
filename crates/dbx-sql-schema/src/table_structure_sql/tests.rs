@@ -254,6 +254,26 @@ fn db2_requires_a_default_for_new_nonnullable_columns() {
         ("VARCHAR(32)", "'guest'", "'guest'"),
         ("CHAR(12)", "O'Brien", "'O''Brien'"),
         ("VARCHAR(32)", "test (new)", "'test (new)'"),
+        ("CLOB(512)", "guest", "'guest'"),
+        ("VARGRAPHIC(32)", "guest", "'guest'"),
+        ("BLOB(32)", "guest", "BLOB('guest')"),
+        ("BINARY LARGE OBJECT", "O'Brien", "BLOB('O''Brien')"),
+        ("BLOB", "'guest'", "BLOB('guest')"),
+        ("BLOB", "X'4100'", "BLOB(X'4100')"),
+        ("BLOB", "SYSIBM.BLOB('abc')", "SYSIBM.BLOB('abc')"),
+        ("BLOB", "blob(X'00FE')", "blob(X'00FE')"),
+        ("BLOB", "'NULL'", "BLOB('NULL')"),
+        ("BLOB", "EMPTY_BLOB()", "EMPTY_BLOB()"),
+        ("BLOB", "sysibm.empty_blob ( )", "sysibm.empty_blob ( )"),
+        ("CLOB", "EMPTY_CLOB()", "EMPTY_CLOB()"),
+        ("DBCLOB", "EMPTY_DBCLOB()", "EMPTY_DBCLOB()"),
+        ("BLOB", "EMPTY_CLOB()", "BLOB('EMPTY_CLOB()')"),
+        ("BLOB", "BLOB('O''Brien')", "BLOB('O''Brien')"),
+        ("BLOB", "BLOB(CURRENT  SCHEMA)", "BLOB(CURRENT  SCHEMA)"),
+        ("BLOB", "BLOB(CURRENT USER)", "BLOB(CURRENT USER)"),
+        ("BLOB", "''", "BLOB('')"),
+        ("BLOB", "BLOB(sample)", "BLOB('BLOB(sample)')"),
+        ("BLOB", "X'123'", "BLOB('X''123''')"),
         ("DATE", "2000-01-01", "'2000-01-01'"),
         ("TIME", "'12:34:56'", "'12:34:56'"),
         ("TIMESTAMP(6)", "CURRENT TIMESTAMP", "CURRENT TIMESTAMP"),
@@ -264,6 +284,23 @@ fn db2_requires_a_default_for_new_nonnullable_columns() {
         let valid = build_table_structure_change_sql(opts.clone());
         assert!(valid.warnings.is_empty() && valid.statements.len() == 1, "{valid:?}");
         assert!(valid.statements[0].contains(&format!("DEFAULT {expected}")), "{valid:?}");
+    }
+}
+
+#[test]
+fn db2_blob_null_and_absent_defaults_stay_absent() {
+    let mut added = column("DATA");
+    added.data_type = "BLOB(32)".into();
+    let mut opts = structure_change_options(DatabaseType::Db2, Some("APP"), "T", vec![added]);
+    for value in ["", " ", "NULL", "  nUlL  "] {
+        opts.columns[0].default_value = value.into();
+        opts.columns[0].is_nullable = true;
+        let nullable = build_table_structure_change_sql(opts.clone());
+        assert!(nullable.warnings.is_empty(), "{nullable:?}");
+        assert_eq!(nullable.statements, [r#"ALTER TABLE "APP"."T" ADD COLUMN "DATA" BLOB(32);"#]);
+        opts.columns[0].is_nullable = false;
+        let required = build_table_structure_change_sql(opts.clone());
+        assert!(required.statements.is_empty() && !required.warnings.is_empty(), "{required:?}");
     }
 }
 

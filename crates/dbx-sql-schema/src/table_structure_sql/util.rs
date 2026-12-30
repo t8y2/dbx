@@ -567,12 +567,61 @@ pub(super) fn is_string_type_for_default(dialect: StructureDialect, base_type: &
     }
 }
 
+fn db2_lob_default(base_type: &str, value: &str) -> Option<String> {
+    let lob = match base_type.to_ascii_uppercase().as_str() {
+        "BLOB" | "BINARY LARGE OBJECT" => "BLOB",
+        "CLOB" => "CLOB",
+        "DBCLOB" => "DBCLOB",
+        _ => return None,
+    };
+    let literal = |text: &str| {
+        is_sql_string_literal(text)
+            || text
+                .strip_prefix(['X', 'x'])
+                .and_then(|s| s.strip_prefix('\''))
+                .and_then(|s| s.strip_suffix('\''))
+                .is_some_and(|hex| hex.len() % 2 == 0 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if let Some((function, arg)) = value.strip_suffix(')').and_then(|s| s.split_once('(')) {
+        let function = function.trim().to_ascii_uppercase();
+        let function = function.strip_prefix("SYSIBM.").unwrap_or(&function);
+        let arg = arg.trim();
+        if arg.is_empty() && function.strip_prefix("EMPTY_") == Some(lob) {
+            return Some(value.to_string());
+        }
+        if lob == "BLOB"
+            && function == "BLOB"
+            && (literal(arg)
+                || matches!(
+                    arg.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_uppercase().as_str(),
+                    "CURRENT USER"
+                        | "CURRENT_USER"
+                        | "SESSION_USER"
+                        | "SYSTEM_USER"
+                        | "USER"
+                        | "CURRENT SCHEMA"
+                        | "CURRENT_SCHEMA"
+                ))
+        {
+            return Some(value.to_string());
+        }
+    }
+    // Db2 requires a BLOB cast around the default constant, including quoted strings.
+    if lob != "BLOB" {
+        return None;
+    }
+    Some(if literal(value) { format!("BLOB({value})") } else { format!("BLOB({})", quote_string(value)) })
+}
+
 pub(super) fn format_default_for_sql(dialect: StructureDialect, data_type: &str, default_value: &str) -> String {
     if default_value.is_empty() {
         return String::new();
     }
     let base_type = data_type.split('(').next().unwrap_or(data_type).trim();
     if dialect == StructureDialect::Db2 {
+        if let Some(default) = db2_lob_default(base_type, default_value) {
+            return default;
+        }
         if is_sql_string_literal(default_value) {
             return default_value.to_string();
         }

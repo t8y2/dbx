@@ -1629,6 +1629,7 @@ export default withEnglishFallback({
     displayModeConnection: "接続別にグループ化",
   },
   connection: {
+    autoQueryMetadata: "この端末で列コメントの表示と結果編集に必要なクエリ列のメタデータを自動取得",
     defaultSqlSaveDirectory: "SQL の既定の保存先",
     chooseSqlSaveDirectory: "SQL の保存先を選択",
     clearSqlSaveDirectory: "SQL の保存先をクリア",

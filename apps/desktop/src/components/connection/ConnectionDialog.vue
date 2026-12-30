@@ -84,6 +84,7 @@ import {
 } from "@/lib/plugins/frontendPlugin";
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { automaticQueryMetadata, saveAutomaticQueryMetadata } from "@/lib/connection/queryMetadataPreference";
 import { getSqlFileDefaultSaveDirectory, saveSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { isWindows } from "@/lib/backend/platform";
 import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
@@ -388,6 +389,8 @@ const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValu
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
 const sqlSaveDirectory = ref("");
+const autoQueryMetadata = ref(true);
+let initialAutoQueryMetadata = true;
 let initialSqlSaveDirectory = "";
 
 const props = defineProps<{
@@ -3416,6 +3419,8 @@ watch(
       sqlSaveDirectory.value = initialSqlSaveDirectory;
     }
     if (syncAction === "preserve") return;
+    initialAutoQueryMetadata = automaticQueryMetadata(savedConfig?.id);
+    autoQueryMetadata.value = initialAutoQueryMetadata;
     showConnectionUrlCopyConfirm.value = false;
     // Hydrate a detached edit draft before form watchers observe it. Do not
     // mutate the saved record or apply create defaults to an ID update. Only
@@ -7475,6 +7480,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
     return false;
   }
   const wasEditing = !!editingId.value;
+  const metadataPreference = supportsAutomaticTableLoading.value && autoQueryMetadata.value !== initialAutoQueryMetadata ? autoQueryMetadata.value : undefined;
   const changedSqlSaveDirectory = isDesktop && sqlSaveDirectory.value !== initialSqlSaveDirectory ? sqlSaveDirectory.value : undefined;
   const connectAfterSave = options.connectAfterSave ?? (!wasEditing && !isJdbcConnection.value);
   const closeOnSuccess = options.closeOnSuccess ?? true;
@@ -7510,6 +7516,18 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       connectionSaved = true;
       await persistConnectionNoteVisibilityDraft();
       draftTestConnectionId.value = uuid();
+    }
+    if (metadataPreference !== undefined) {
+      if (!saveAutomaticQueryMetadata(savedConfig.id, metadataPreference)) {
+        // The connection itself already exists. A local-storage retry must
+        // update that connection, even when the first Save was a creation.
+        if (!wasEditing) {
+          editingId.value = savedConfig.id;
+          store.startEditing(savedConfig.id);
+        }
+        throw new Error(t("connection.autoQueryMetadata"));
+      }
+      initialAutoQueryMetadata = metadataPreference;
     }
     if (closeOnSuccess) {
       if (wasEditing) store.stopEditing();
@@ -11708,6 +11726,12 @@ function openExternalUrl(url: string) {
                       </label>
                       <p class="text-xs leading-5 text-muted-foreground">{{ t("connection.autoLoadAllTablesHint") }}</p>
                     </div>
+                  </div>
+                  <div v-if="supportsAutomaticTableLoading" class="grid grid-cols-4 items-start gap-4">
+                    <label class="col-span-3 col-start-2 flex cursor-pointer items-center gap-2">
+                      <Switch v-model="autoQueryMetadata" />
+                      <span class="text-sm font-medium">{{ t("connection.autoQueryMetadata") }}</span>
+                    </label>
                   </div>
                   <!-- Documentation notes are a relational-only feature, so this
                      follows the same isSchemaAware gate as the row above. -->

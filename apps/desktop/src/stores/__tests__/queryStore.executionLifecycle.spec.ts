@@ -1,3 +1,4 @@
+import { automaticQueryMetadata, saveAutomaticQueryMetadata } from "@/lib/connection/queryMetadataPreference";
 import { useToast } from "@/composables/useToast";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 import { clearTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
@@ -101,6 +102,33 @@ describe("query execution ownership", () => {
     expect(vi.mocked(api.executeMulti).mock.calls.map((call) => call[5]?.clientSessionId)).toEqual([id, two!.id]);
     return { store, id, tab, a, b, first, second, result, one: one!, two: two! };
   }
+
+  it("honors the per-connection metadata opt-out for named projections and background enrichment (#7547)", async () => {
+    const entries = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => entries.get(key) ?? null, setItem: (key: string, value: string) => entries.set(key, value) });
+    try {
+      clearTableMetadataCache();
+      const { store, id, tab } = setupSql();
+      vi.spyOn(api, "analyzeEditableQueryEditability").mockImplementation(async (sql) => analyzeEditableQueryEditability(sql));
+      vi.mocked(api.executeMulti).mockResolvedValue([{ ...emptyResult(), columns: ["name"], rows: [["test"]] }]);
+      vi.mocked(api.getColumns).mockResolvedValue([{ name: "name", data_type: "TEXT", is_nullable: false, is_primary_key: false, column_default: null, extra: null }]);
+      vi.mocked(api.listIndexes).mockResolvedValue([]);
+      expect(saveAutomaticQueryMetadata("original", false)).toBe(true);
+      expect(automaticQueryMetadata("another")).toBe(true);
+      await store.executeCurrentSql("SELECT name FROM customers", { tabId: id });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(tab.result?.rows).toEqual([["test"]]);
+      expect(tab.queryAnalysis).toBeUndefined();
+      expect(api.getColumns).not.toHaveBeenCalled();
+      expect(api.listIndexes).not.toHaveBeenCalled();
+      expect(saveAutomaticQueryMetadata("original", true)).toBe(true);
+      await store.executeCurrentSql("SELECT name FROM customers", { tabId: id });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(api.getColumns).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("matches ByteHouse MySQL SELECT * comments and types by returned name even when metadata is reordered", async () => {
     clearTableMetadataCache();

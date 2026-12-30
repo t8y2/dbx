@@ -1446,6 +1446,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Carica automaticamente i metadati delle colonne per i commenti e la modifica dei risultati su questo dispositivo",
     defaultSqlSaveDirectory: "Cartella predefinita per salvare SQL",
     chooseSqlSaveDirectory: "Scegli la cartella per salvare SQL",
     clearSqlSaveDirectory: "Rimuovi la cartella per salvare SQL",

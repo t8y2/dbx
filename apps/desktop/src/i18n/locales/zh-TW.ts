@@ -1436,6 +1436,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "在本機自動載入查詢欄位中繼資料，用於顯示備註和編輯結果",
     defaultSqlSaveDirectory: "SQL 預設儲存目錄",
     chooseSqlSaveDirectory: "選擇 SQL 儲存目錄",
     clearSqlSaveDirectory: "清除 SQL 儲存目錄",

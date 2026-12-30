@@ -1454,6 +1454,7 @@ export default withEnglishFallback({
     displayModeConnection: "연결별 그룹화",
   },
   connection: {
+    autoQueryMetadata: "이 기기에서 주석 표시와 결과 편집을 위해 쿼리 열 메타데이터 자동 로드",
     mqttPublishHistory: "발행 기록 (최근 50개)",
     mqttDeletePublishHistory: "발행 기록 삭제: {topic}",
     defaultSqlSaveDirectory: "기본 SQL 저장 폴더",

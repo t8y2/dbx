@@ -1600,6 +1600,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "在本机自动加载查询列元数据，用于显示备注和编辑结果",
     defaultSqlSaveDirectory: "SQL 默认保存目录",
     chooseSqlSaveDirectory: "选择 SQL 保存目录",
     clearSqlSaveDirectory: "清除 SQL 保存目录",

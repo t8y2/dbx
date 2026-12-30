@@ -1530,6 +1530,7 @@ export default withEnglishFallback({
     displayModeConnection: "จัดกลุ่มตามการเชื่อมต่อ",
   },
   connection: {
+    autoQueryMetadata: "โหลดข้อมูลเมตาของคอลัมน์คำสั่งค้นหาอัตโนมัติเพื่อแสดงความคิดเห็นและแก้ไขผลลัพธ์บนอุปกรณ์นี้",
     mqttPublishHistory: "ประวัติการเผยแพร่ (50 รายการล่าสุด)",
     mqttDeletePublishHistory: "ลบประวัติการเผยแพร่: {topic}",
     defaultSqlSaveDirectory: "โฟลเดอร์เริ่มต้นสำหรับบันทึก SQL",

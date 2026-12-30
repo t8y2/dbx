@@ -1666,6 +1666,7 @@ export default {
   },
 
   connection: {
+    autoQueryMetadata: "Automatically load query column metadata for comments and editing on this device",
     defaultSqlSaveDirectory: "Default SQL save directory",
     chooseSqlSaveDirectory: "Choose SQL save directory",
     clearSqlSaveDirectory: "Clear SQL save directory",

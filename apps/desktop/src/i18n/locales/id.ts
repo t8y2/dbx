@@ -1132,6 +1132,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Otomatis muat metadata kolom kueri untuk komentar dan pengeditan di perangkat ini",
     parameterEditor: {
       hiveJdbcSemicolon: "Driver JDBC ini memotong nilai parameter yang berisi titik koma. Hapus titik koma atau %3B dari nilai tersebut.",
     },

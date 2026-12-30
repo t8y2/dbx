@@ -936,6 +936,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Bu cihazda şərhlər və redaktə üçün sorğu sütunlarının metadatasını avtomatik yüklə",
     parameterEditor: {
       hiveJdbcSemicolon: "Bu JDBC drayveri nöqtəli vergül olan parametr dəyərlərini kəsir. Dəyərdən nöqtəli vergülü və ya %3B-ni silin.",
     },

@@ -1,3 +1,4 @@
+import { automaticQueryMetadata } from "@/lib/connection/queryMetadataPreference";
 import { hasParallelReads, isCompletedParallelResult } from "@/lib/sql/queryExecutionState";
 import { cloneBatchSqlExecution, touchResult, clearResultRuns, activeResultRunOwnsDisplayedResult, projectResultRun, nextResultRunSequence } from "@/lib/query/results/resultRun";
 import { clearResultNavigationState, publishResultGeneration, applyLocalSortView, type ResultPublicationOrigin } from "@/lib/query/results/resultViewState";
@@ -7849,7 +7850,7 @@ export const useQueryStore = defineStore("query", () => {
     executionConnectionId = tab.connectionId,
   ): Promise<EditableQueryExecutionPreparation> {
     const unchanged = { sql, metadataSql: sql, hiddenPrimaryKeys: [], largeValuePreview: false };
-    if (!databaseType || !HIDDEN_QUERY_KEY_DATABASE_TYPES.has(databaseType) || !tab.connectionId) return unchanged;
+    if (!databaseType || !HIDDEN_QUERY_KEY_DATABASE_TYPES.has(databaseType) || !tab.connectionId || !automaticQueryMetadata(executionConnectionId)) return unchanged;
 
     try {
       if (hasTopLevelKeyword(sql, ["GROUP", "HAVING"], databaseType)) return unchanged;
@@ -8354,7 +8355,7 @@ export const useQueryStore = defineStore("query", () => {
     runId?: string,
   ) {
     const tab = tabs.value.find((t) => t.id === tabId);
-    if (!tab) return;
+    if (!tab || !automaticQueryMetadata(result.sourceExecutionTarget?.connectionId ?? connection?.id ?? tab.connectionId)) return;
     const epoch = manualTransactionTargetEpoch(tab);
     const findRun = () => (runId ? tab.resultRuns?.find((run) => run.id === runId) : undefined);
     const captured = findRun();
@@ -10990,6 +10991,7 @@ export const useQueryStore = defineStore("query", () => {
     // Resolve on a detached context: checking a non-active result must never
     // replace the visible grid or apply its metadata to another result.
     const location = queryResultExecutionLocation(tab, result);
+    if (purpose === "display" && tab.mode === "query" && !automaticQueryMetadata(location.connectionId)) return undefined;
     const connection = useConnectionStore().getConfig(location.connectionId);
     const databaseType = effectiveDatabaseTypeForConnection(connection);
     const damengSchema = damengResultSchemas.get(toRaw(result));

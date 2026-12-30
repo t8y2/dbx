@@ -1318,6 +1318,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Charger automatiquement les métadonnées des colonnes pour afficher les commentaires et modifier les résultats sur cet appareil",
     mqttPublishHistory: "Historique des publications (50 dernières)",
     mqttDeletePublishHistory: "Supprimer de l’historique : {topic}",
     title: "Nouvelle connexion",

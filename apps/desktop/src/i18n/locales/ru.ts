@@ -1426,6 +1426,7 @@ export default withEnglishFallback({
     displayModeConnection: "По подключениям",
   },
   connection: {
+    autoQueryMetadata: "Автоматически загружать метаданные столбцов запроса для комментариев и редактирования на этом устройстве",
     mqttPublishHistory: "История публикаций (последние 50)",
     mqttDeletePublishHistory: "Удалить из истории: {topic}",
     defaultSqlSaveDirectory: "Папка сохранения SQL по умолчанию",

@@ -936,6 +936,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Bu cihazda yorumlar ve düzenleme için sorgu sütunu meta verilerini otomatik yükle",
     parameterEditor: {
       hiveJdbcSemicolon: "Bu JDBC sürücüsü noktalı virgül içeren parametre değerlerini keser. Değerden noktalı virgülü veya %3B ifadesini kaldırın.",
     },

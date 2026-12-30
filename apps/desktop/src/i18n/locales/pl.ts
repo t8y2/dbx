@@ -1195,6 +1195,7 @@ export default withEnglishFallback({
   },
 
   connection: {
+    autoQueryMetadata: "Automatycznie wczytuj metadane kolumn zapytania na tym urządzeniu do wyświetlania komentarzy i edycji",
     parameterEditor: {
       hiveJdbcSemicolon: "Ten sterownik JDBC obcina wartości parametrów zawierające średniki. Usuń średniki lub %3B z wartości.",
     },

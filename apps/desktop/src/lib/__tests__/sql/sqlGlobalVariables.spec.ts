@@ -55,6 +55,12 @@ describe("MyBatis块内的本机全局变量", () => {
     expect(substituteSqlParameters(result, { ids: { kind: "number", value: "3,5" }, status: { kind: "string", value: "ok" } }, options)).toBe("SELECT * FROM orders WHERE (tenant, id, seq) IN ((42, 3, 0),(42, 5, 1)) AND status = 'ok'");
   });
 
+  it("内层循环继承外层局部名，离开循环后恢复同名全局变量", () => {
+    const sql = '<foreach collection="rows" item="id"><foreach collection="cols" item="idx">${id} + ${idx} + ${tenant}</foreach></foreach> + ${id}';
+    const expected = '<foreach collection="rows" item="id"><foreach collection="cols" item="idx">${id} + ${idx} + 42</foreach></foreach> + 900';
+    expect(substituteSqlGlobalVariables(sql, globals, options)).toBe(expected);
+  });
+
   it("保留XML属性、字符串、注释和未配置变量，并遵循语法开关", () => {
     const sql = '<foreach collection="ids" item="id" separator=" > ${tenant} "> ${tenant} + ${unknown} + \'${tenant}\' /* ${tenant} */ </foreach>';
     expect(substituteSqlGlobalVariables(sql, globals, options)).toBe(sql.replace("> ${tenant} +", "> 42 +"));

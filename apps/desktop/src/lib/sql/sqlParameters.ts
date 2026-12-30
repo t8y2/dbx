@@ -269,16 +269,39 @@ export function hasQuotedBracedSqlParameters(sql: string, options?: SqlParameter
 }
 
 export function substituteSqlGlobalVariables(sql: string, values: ReadonlyMap<string, string>, options?: SqlParameterOptions): string {
-  let from = 0;
+  const scanOptions = { ...options, preserveQuotedBracedParameters: true };
   const parts: string[] = [];
-  for (const occurrence of findSqlParameterOccurrences(sql, { ...options, preserveQuotedBracedParameters: true })) {
-    if (occurrence.syntax !== "shell" || occurrence.replacement || !occurrence.token.startsWith("${")) continue;
-    const value = values.get(occurrence.name.toLowerCase());
-    if (value === undefined) continue;
-    parts.push(sql.slice(from, occurrence.start), value);
-    from = occurrence.end;
+  let from = 0;
+  let hasWhere = false;
+
+  function visit(source: string, offset: number, locals: readonly string[]) {
+    for (const occurrence of findSqlParameterOccurrences(source, scanOptions)) {
+      const { foreach, where } = occurrence;
+      const body = foreach?.body ?? where?.body;
+      if (body !== undefined) {
+        if (where) hasWhere = true;
+        if (!body.includes("${")) continue;
+        // 仅遍历标签正文，循环项和索引在嵌套块内遮蔽同名全局变量。
+        const names = [...locals];
+        if (foreach) names.push(foreach.item.toLowerCase());
+        if (foreach?.index) names.push(foreach.index.toLowerCase());
+        visit(body, offset + findXmlTagEnd(source, occurrence.start) + 1, names);
+        continue;
+      }
+      if (occurrence.syntax !== "shell" || occurrence.replacement || !occurrence.token.startsWith("${")) continue;
+      const name = occurrence.name.toLowerCase();
+      const value = values.get(name);
+      if (value === undefined || locals.includes(name)) continue;
+      parts.push(sql.slice(from, offset + occurrence.start), value);
+      from = offset + occurrence.end;
+    }
   }
-  return from ? parts.join("") + sql.slice(from) : sql;
+
+  visit(sql, 0, []);
+  if (!from) return sql;
+  const expanded = parts.join("") + sql.slice(from);
+  // 无剩余参数时不会打开弹窗，仍需将where标签和XML比较符渲染为SQL。
+  return hasWhere && !extractSqlParameterDescriptors(expanded, options).length ? substituteSqlParameters(expanded, {}, options) : expanded;
 }
 
 export function substituteSqlParameters(sql: string, values: Record<string, SqlParameterInput>, options?: SqlParameterOptions): string {
